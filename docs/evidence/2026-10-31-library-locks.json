@@ -1,1311 +1,1311 @@
 {
- "schema_version": 1,
- "scope": "How far each library in docs/LIBRARY_SUPPORT.md has actually been taken, with the evidence behind its status. A lock here means `rsiplat-images resolve` produced a hash-complete offline wheel set against the pinned base and the library installs from it with --require-hashes --no-index. An endpoint result means the library produced a real score against a configured model, not that it imported.",
- "endpoint": {
-  "base_url": "https://api.example.com/v1",
-  "model": "deepseek-v4.1-flash",
-  "note": "a reasoning model: 13 of 16 completion tokens were reasoning tokens in the first probe, so a judge prompt needs a generous max_tokens"
- },
- "libraries": [
-  {
-   "id": "deepeval",
-   "version": "4.3.2",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 66,
-   "requirements_sha256": "1d93fec7c1eedec4648660164f3813f40269fcf596492e2e75af33d5a1770e5a",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "endpoint_result": {
-    "metric": "deepeval.metrics.AnswerRelevancyMetric",
-    "judge": "deepeval.models.OpenAIModel(base_url=..., generation_kwargs={max_tokens: 8192})",
-    "scores": [
-     1.0,
-     0.0
-    ],
-    "cases": [
-     "relevant answer to capital of France",
-     "irrelevant answer to the same question"
-    ],
-    "separates_relevant_from_irrelevant": true,
-    "wall_s": 14.3
-   },
-   "status": "smoke_verified",
-   "not_yet": [
-    "only AnswerRelevancyMetric is offered: the metrics that also need retrieval context are a different input contract and the bridge does not accept one"
-   ],
-   "settled_since": {
-    "date": "2026-11-04",
-    "what": "the platform adapter was driven against this same judge endpoint from inside the pushed image, job adpsmoke-deepeval-20261104-115903-11aa49, so the row is smoke_verified and no longer adapter_unverified",
-    "evidence": "artifacts/adapter-smoke/deepeval.json"
-   }
+  "schema_version": 1,
+  "scope": "How far each library in docs/LIBRARY_SUPPORT.md has actually been taken, with the evidence behind its status. A lock here means `rsiplat-images resolve` produced a hash-complete offline wheel set against the pinned base and the library installs from it with --require-hashes --no-index. An endpoint result means the library produced a real score against a configured model, not that it imported.",
+  "endpoint": {
+    "base_url": "https://api.example.com/v1",
+    "model": "deepseek-v4.1-flash",
+    "note": "a reasoning model: 13 of 16 completion tokens were reasoning tokens in the first probe, so a judge prompt needs a generous max_tokens"
   },
-  {
-   "id": "evalscope",
-   "version": "1.14.1",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 112,
-   "requirements_sha256": "ab60aaf324aaa7e36640ca0aefc139d62b77424bf2f85cccd142fdaf3c3d1147",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "endpoint_result": {
-    "benchmark": "general_qa, evalscope's own custom-dataset benchmark, three local rows",
-    "eval_type": "server -- 1.14.1 refuses 'service' and names the right one in the error",
-    "samples": 3,
-    "metrics": {
-     "rouge_l_recall": 0.3333,
-     "rouge_l_f1": 0.0833,
-     "bleu_1": 0.0
-    },
-    "also_measured": {
-     "avg_latency_s": 2.2,
-     "avg_output_tps": 13.94,
-     "avg_input_tokens": 12,
-     "avg_output_tokens": 31
-    },
-    "reading": "the scores say more about the fixture than about the model: one-word references against sentence-long answers. What is verified is that evalscope loaded a local set, drove the endpoint, computed BLEU and ROUGE and per-request latency, and wrote a report, offline but for the endpoint",
-    "wall_s": 9.3
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "no platform evaluation adapter, so nothing a run config can select",
-    "only the custom-dataset path is exercised; the 219 built-in benchmarks download from ModelScope and none was tried"
-   ]
-  },
-  {
-   "id": "ragas",
-   "version": "0.4.3",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 93,
-   "requirements_sha256": "73ea7b69e6a9c8d3ae348d1ff860e0bc9310badbe4a3d20ce7d92bf48dc90429",
-   "constraints_sha256": "6528f97bf0bd5d8de51e767f56ada18fba957b11ea822a5401427f7625db9653",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "what_the_constraint_changed": {
-    "without": {
-     "langchain-community": "0.4.2",
-     "outcome": "install succeeds, `import ragas.evaluation` raises ModuleNotFoundError on langchain_community.chat_models.vertexai"
-    },
-    "with": {
-     "langchain-community": "0.3.31",
-     "outcome": "imports and runs"
-    }
-   },
-   "endpoint_result": {
-    "metric": "ragas.metrics.collections.Faithfulness",
-    "judge": "ragas.llms.llm_factory(provider='openai', client=AsyncOpenAI(base_url=...))",
-    "cases": {
-     "grounded answer": 1.0,
-     "answer that invents a date and a city": 0.0
-    },
-    "separates_grounded_from_invented": true,
-    "wall_s": 12.7
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "no platform evaluation adapter, so nothing a run config can select",
-    "only an LLM-judged metric is exercised; the metrics that need embeddings were not, because the configured endpoint was not asked for an embedding model"
-   ]
-  },
-  {
-   "id": "guidellm",
-   "version": "0.8.1",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "extra_index_urls": [
-    "https://download.pytorch.org/whl/cpu"
-   ],
-   "locked_wheels": 86,
-   "requirements_sha256": "8d4b40e32710f2fbdb297c65f152cc816afe97ef3d0d9f57f4f74964b929a82d",
-   "constraints_sha256": "7c3990f000b7c83e4632df17e862904eec2dc06aa6005794ca6723101e7f1b3e",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "what_the_constraint_changed": {
-    "without": "torch resolved from PyPI, which is the CUDA build: the dry-run downloaded for 35 minutes without producing a report and was stopped",
-    "with": {
-     "torch": "2.9.1+cpu",
-     "nvidia_wheels": 0,
-     "wheelhouse": "311 MB"
-    }
-   },
-   "endpoint_result": {
-    "profile": "concurrent, one stream, three requests, 24-token synthetic prompts, 256 output tokens",
-    "requests": {
-     "successful": 3,
-     "errored": 0,
-     "incomplete": 0
-    },
-    "measured": {
-     "requests_per_second": 0.292,
-     "output_tokens_per_second": 74.83,
-     "request_latency_s_mean": 2.561,
-     "time_to_first_token_ms_mean": 960.9,
-     "inter_token_latency_ms_mean": 6.17,
-     "time_per_output_token_ms_mean": 9.9
-    },
-    "wall_s": 16.6
-   },
-   "two_things_it_needed": [
-    "a tokenizer. synthetic_text builds prompts of a token length, so it calls AutoTokenizer.from_pretrained(model) -- and deepseek-v4.1-flash is not a Hugging Face repository, so it fails with 'not a local folder and is not a valid model identifier'. An explicit public tokenizer (gpt2 here) makes it run, at the cost that prompt and output token counts are that tokenizer's, not the served model's",
-    "the API key as a backend field, which the environment does not supply: GUIDELLM__OPENAI__API_KEY is reported as set but not recognized, and without a key the run completes with 3 of 3 requests 401. A backend field on the command line would be in the process list, so the scenario file is written inside the container from the environment and deleted before the run ends"
-   ],
-   "status": "image_prepared",
-   "not_yet": [
-    "nothing in the platform reads a guidellm report; it is a tool run beside a run, not a selected adapter",
-    "token counts come from a stand-in tokenizer, so they measure the harness and the endpoint's timing rather than the served model's tokenisation"
-   ]
-  },
-  {
-   "id": "trl",
-   "version": "1.17.1",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 54,
-   "requirements_sha256": "ee5b64d99b546b9276dbfc8e7cab94d36fa9e0c51d542a3547015cd44ebe187e",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "constraints": "torch==2.9.1+cpu from the PyTorch CPU index",
-   "cpu_result": {
-    "ran": "trl.SFTTrainer, --network=none, 4 CPUs, HF_HUB_OFFLINE=1",
-    "model": "HuggingFaceTB/SmolLM2-135M-Instruct, staged on disk",
-    "dataset_carrier": "datasets.Dataset built in the process from 32 chat rows",
-    "trainable_parameters": 134515008,
-    "steps": 12,
-    "loss_first": 5.1235,
-    "loss_last": 2.2891,
-    "token_accuracy_first": 0.4107,
-    "token_accuracy_last": 0.6364,
-    "train_runtime_s": 17.55,
-    "samples_per_second": 1.367,
-    "transformers": "5.22.1",
-    "torch": "2.9.1+cpu"
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "no platform training adapter, so nothing a run config can select",
-    "only SFT: DPO and GRPO were imported but never run",
-    "CPU only; no GPU, no multi-device, no real post-training dataset"
-   ]
-  },
-  {
-   "id": "opencompass",
-   "version": "0.5.4",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 123,
-   "requirements_sha256": "9fc67fa8a7c2b5325e364b2a2719e8d6ecc86a335fa998547535e8dbdfe6f2ec",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "constraints": "pyarrow<18, and torch==2.9.1+cpu from the PyTorch CPU index",
-   "upstream_incompatibility": {
-    "found": "opencompass 0.5.4 requires numpy<2.0.0,>=1.23.4, and datasets pulls pyarrow, whose 18 and later releases need numpy 2 at run time but do not declare it in their metadata",
-    "symptom": "ImportError: pyarrow requires NumPy 2.0 or newer, found 1.26.4",
-    "legal_metadata": true,
-    "held_back_to": "pyarrow<18 (17.0.0 is the last release built against numpy 1)",
-    "verified_after_constraint": "pyarrow 17.0.0, numpy 1.26.4, opencompass 0.5.4 all import"
-   },
-   "endpoint_result": {
-    "ran": "opencompass <config> -w /out --debug, exit 0",
-    "model_class": "opencompass.models.OpenAISDK",
-    "dataset": "opencompass.datasets.CustomDataset over a five-item jsonl carried beside the config, references as lists",
-    "postprocessor": "think_pred with re_pattern '</think>\\s*(.*)', because the model returns its reasoning in the same content field",
-    "evaluator": "EMEvaluator",
-    "score": 100.0,
-    "correct": 5,
-    "items": 5,
-    "wall_s": 25
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "no platform evaluation adapter, so nothing a run config can select",
-    "none of the built-in benchmarks was run: they fetch from ModelScope or HuggingFace",
-    "a five-item arithmetic set proves the pipeline, not the library's real coverage"
-   ]
-  },
-  {
-   "id": "genai_perf",
-   "version": "0.0.16",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 70,
-   "requirements_sha256": "e3d233a44ad57a4d6e6d9a90d2c9106803b666fbc509e33d63270d267bd84806",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "entry_points": [
-    "genai-perf",
-    "perf_analyzer"
-   ],
-   "endpoint_result": {
-    "ran": "genai-perf profile --endpoint-type chat --request-count 4 --concurrency 1, real prompts from a jsonl, tokenizer gpt2 staged on disk, exit 0",
-    "requests": 4,
-    "request_latency_ms": {
-     "avg": 1250.45,
-     "min": 925.45,
-     "max": 2136.39,
-     "p50": 969.98
-    },
-    "request_throughput_per_s": 0.8,
-    "output_token_throughput_per_s": 0.8,
-    "input_sequence_length_tokens": 12.75,
-    "output_sequence_length_tokens": 1.0,
-    "wall_s": 11
-   },
-   "upstream_incompatibility": {
-    "found": "genai_perf 0.0.16 reads choices[0] of every streamed chunk (_extract_openai_chat_text_output), and this endpoint ends a stream with a usage-only chunk whose choices are empty",
-    "symptom": "IndexError: list index out of range, after all requests have been sent",
-    "evidence": "its own profile.json: 4 requests, 20 chunks in the first, exactly one with \"choices\": [] carrying the usage block",
-    "worked_around_by": "profiling without --streaming, which costs the TTFT and inter-token-latency metrics"
-   },
-   "measurement_caveat": {
-    "found": "genai-perf counts only the content field, so a reasoning model's decode work is almost invisible to it",
-    "measured": "73 reasoning tokens against 8 text tokens over the four requests: it reports 8 of the 85 tokens the endpoint actually generated",
-    "also": "synthetic prompts made it worse: with random tokens every request spent its whole output budget reasoning (text_tokens 0 at both 64 and 512) and the run measured zero, which is why the smoke feeds real prompts"
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "no platform perf adapter, so nothing a run config can select",
-    "streaming metrics (TTFT, inter-token latency) unmeasured against this endpoint",
-    "never pointed at a model we serve ourselves, which is what it is for"
-   ]
-  },
-  {
-   "id": "peft",
-   "version": "0.21.2",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 47,
-   "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
-   "shared_lock": "examples/framework_images/resolve_training_base.json, with pytorch, transformers, accelerate and deepspeed",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "cpu_result": {
-    "ran": "peft.get_peft_model with LoraConfig(r=8, alpha=16, q_proj+v_proj), --network=none, 4 CPUs",
-    "base_parameters": 134515008,
-    "lora_trainable": 460800,
-    "trainable_fraction": 0.003426,
-    "steps": 6,
-    "loss_first": 6.6581,
-    "loss_last": 5.4824,
-    "seconds": 1.4
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "only LoRA: no QLoRA, no adapter merge, no save-and-reload round trip",
-    "CPU only, single process"
-   ]
-  },
-  {
-   "id": "accelerate",
-   "version": "1.15.0",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 47,
-   "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
-   "shared_lock": "examples/framework_images/resolve_training_base.json",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "cpu_result": {
-    "ran": "accelerate.Accelerator(cpu=True).prepare(model, optimizer) and Accelerator.backward over the peft run above",
-    "device": "cpu",
-    "steps": 6,
-    "loss_first": 6.6581,
-    "loss_last": 5.4824
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "the thing it exists for is untested: no multi-device, no distributed launch, no mixed precision, no `accelerate launch`"
-   ]
-  },
-  {
-   "id": "deepspeed",
-   "version": "0.19.9",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 47,
-   "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
-   "shared_lock": "examples/framework_images/resolve_training_base.json",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "image_requirement": {
-    "found": "the wheel is not self-sufficient. On a CPU accelerator DeepSpeed JIT-builds its deepspeed_shm_comm extension when the process group comes up, so the image needs a C++ toolchain at run time, not just at build time",
-    "symptom": "RuntimeError: Error building extension 'deepspeed_shm_comm' ... /bin/sh: 1: c++: not found, on the pinned python slim base",
-    "needs": [
-     "g++ (Debian 14.2.0)",
-     "libgomp1"
-    ],
-    "platform_consequence": "FrameworkImageSpec carries pip distributions only, so this is a base-image choice rather than something a descriptor can add. base_image accepts any image, so the fix is a base with the toolchain, built and pushed and pinned by digest"
-   },
-   "cpu_result": {
-    "ran": "deepspeed.initialize with ZeRO stage 2 on gloo, --network=none, 4 CPUs, on a base with g++ and libgomp1 added",
-    "zero_stage": 2,
-    "world_size": 1,
-    "optimizer": "DeepSpeedZeroOptimizer",
-    "steps": 3,
-    "loss_first": 6.6581,
-    "loss_last": 5.8803,
-    "seconds": 4.6
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "no base image with the toolchain is pinned by digest, so the prepare descriptor cannot be written yet",
-    "stage 3, offload and multi-rank untested; one rank on gloo is not what ZeRO is for"
-   ]
-  },
-  {
-   "id": "lighteval",
-   "version": "0.13.0",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 151,
-   "requirements_sha256": "99ca766f7c78f12dd1614070cc7f7e94463ca4806713be9e2183817a79bdae1b",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "constraints_and_why": [
-    "torch==2.9.1+cpu, from the PyTorch CPU index: lighteval reaches torch through accelerate and an endpoint evaluation never sees a GPU",
-    "huggingface-hub==0.35.3: lighteval asks for >=0.30.2 while its dependencies cap it below 1.0, so pip walked down from 1.25 one release at a time and the resolve was killed at 38 minutes without converging",
-    "aiobotocore==3.10.0, boto3==1.43.117, botocore==1.43.117: there is exactly one point that satisfies everyone -- litellm wants boto3>=1.43.117, that boto3 wants botocore>=1.43.117,<1.44, and the only aiobotocore reaching botocore 1.43 wants botocore<1.43.118. Without it pip reported ResolutionImpossible",
-    "diskcache==5.6.3: litellm's disk cache needs it and lighteval's LiteLLM model imports that module, so without it the import fails with 'Please install litellm with litellm[caching]'",
-    "xxhash==3.5.0: see upstream_incompatibility below"
-   ],
-   "upstream_incompatibility": {
-    "found": "lighteval 0.13.0's details logger calls xxhash.xxh64(doc.query) on a str (logging/info_loggers.py:272), and it runs on the main path -- not only under --save-details. python-xxhash 3.x hashed a str's utf-8 bytes; 4.0 removed that",
-    "symptom": "TypeError: Strings must be encoded before hashing, raised after the model has already answered every sample, so the evaluation is lost at the end",
-    "verified": "in this image xxhash 4.0.2 raises on a str while 3.5.0 returns 44bc2cf5ad770999 for 'abc', the same digest 4.x gives for b'abc'",
-    "held_back_to": "xxhash==3.5.0"
-   },
-   "image_requirements": {
-    "git": "GitPython refuses to import without a git binary: 'Bad git executable'. The image needs git, or GIT_PYTHON_REFRESH=quiet",
-    "network_to_build_the_task_registry": "constructing Registry() imports all 646 default task modules, and one downloads tinyBenchmarks.pkl from raw.githubusercontent.com at import time; nltk also fetches punkt. An offline image cannot even list lighteval's tasks"
-   },
-   "endpoint_result": {
-    "ran": "lighteval endpoint litellm 'model_name=openai/<model>,base_url=<endpoint>' 'gsm8k|0' --max-samples 4, exit 0",
-    "task": "gsm8k, 0-shot (task names in 0.13.0 are bare, not suite|task|fewshot|truncate)",
-    "metric": "extractive_match",
-    "score": 1.0,
-    "stderr": 0.0,
-    "samples": 4,
-    "evaluation_seconds": 54.68,
-    "wall_s": 76
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "no platform evaluation adapter, so nothing a run config can select",
-    "four samples of one task out of 646; nothing says anything about the rest",
-    "--save-details still cannot be used, and the image has no git"
-   ]
-  },
-  {
-   "id": "llama_cpp",
-   "version": "0.3.36",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 6,
-   "requirements_sha256": "408a49e4fb313f21b42e748adeeedd4fd866c0fb7bc93801c2e23c2497bc008a",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "extra_index_urls": [
-    "https://abetlen.github.io/llama-cpp-python/whl/cpu"
-   ],
-   "note_on_the_index": "PyPI ships llama-cpp-python as a source distribution that compiles llama.cpp, which this base cannot do. The project's own CPU wheel index has a prebuilt cp312 wheel, so the lock is 6 wheels and needs no toolchain -- the opposite of deepspeed's problem, solved by naming a second index rather than a different base",
-   "cpu_result": {
-    "ran": "llama_cpp.Llama(n_ctx=512, n_threads=4, seed=17), --network=none, 4 CPUs",
-    "model": "Qwen/Qwen2.5-0.5B-Instruct-GGUF qwen2.5-0.5b-instruct-q4_k_m.gguf",
-    "model_bytes": 491400032,
-    "n_embd": 896,
-    "n_vocab": 151936,
-    "load_seconds": 1.16,
-    "generate_seconds": 1.3,
-    "completion_tokens": 32,
-    "tokens_per_second": 24.6,
-    "answers_correct": "3 of 3: '12', 'Yellow', and a correct sentence about unit tests"
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "no platform inference adapter, so nothing a run config can select",
-    "one 0.5B Q4_K_M model on CPU; no larger model, no GPU offload, no server mode",
-    "its OpenAI-compatible server (llama_cpp.server) was never started"
-   ]
-  },
-  {
-   "id": "swebench",
-   "version": "5.0.2",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 77,
-   "requirements_sha256": "5c8fa93976e2ba71b7a5d16dc44bbad5332018b5f9ec5723baa2cefaff068230",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "result": {
-    "ran": "swebench.harness.grading.get_eval_report over logs a real pytest run on this machine wrote, wrapped in swebench's own '>>>>> Start/End Test Output' markers and parsed by parse_log_pytest",
-    "parsers_registered": 57,
-    "fixed_log": {
-     "resolved": true,
-     "FAIL_TO_PASS_success": 1,
-     "PASS_TO_PASS_success": 3,
-     "PASS_TO_PASS_failure": 0
-    },
-    "broken_log": {
-     "resolved": false,
-     "FAIL_TO_PASS_failure": 1,
-     "PASS_TO_PASS_success": 3,
-     "PASS_TO_PASS_failure": 0
-    },
-    "how_the_two_logs_differ": "one environment variable flips a single guard test, so the same suite produced both verdicts",
-    "dataset_loads": {
-     "name": "princeton-nlp/SWE-bench_Lite",
-     "instance_id": "astropy__astropy-12907",
-     "fail_to_pass": 2,
-     "pass_to_pass": 13
-    }
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "no platform evaluation adapter, so nothing a run config can select",
-    "the evaluation it exists for is untested: run_evaluation builds a container per instance, which needs docker inside the unit, and the test ids graded here are ours rather than a real instance's"
-   ]
-  },
-  {
-   "id": "browsergym",
-   "version": "0.14.3",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 182,
-   "requirements_sha256": "c0b3c691b94626d535170fc672e20a39542d74f23a949e40725d0a32e0c064e5",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "locked_components": [
-    "browsergym 0.14.3 and its nine sub-packages (core, experiments, miniwob, webarena, webarenalite, webarena-verified, visualwebarena, assistantbench, workarena 0.5.3)",
-    "playwright 1.44.0",
-    "gymnasium 1.4.0",
-    "weblinx-browsergym 0.0.3"
-   ],
-   "image_requirement": {
-    "found": "the wheels install a browser driver, not a browser. Without a browser binary and chromium's runtime libraries no episode can start",
-    "playwright_install_with_deps_fails": "playwright 1.44.0's `install --with-deps` names Debian 12 packages and this base is Debian 13: ttf-unifont and ttf-ubuntu-font-family have no installation candidate, and it aborts with 'Failed to install browsers'",
-    "what_worked": "let apt install the distro chromium so its dependencies come in, then `playwright install chromium` for playwright's own pinned build (chromium-1117)",
-    "do_not_purge": "removing the distro chromium afterwards takes libgobject-2.0.so.0 with it and playwright's chrome exits 127 with 'error while loading shared libraries' -- what the image needs is those libraries, not that browser",
-    "platform_consequence": "the second library here whose image needs something pip cannot deliver (deepspeed needs g++ and libgomp1). This is not a missing platform capability: base_image accepts any image and ExistingFrameworkImageSpec (kind: \"prebuilt\") accepts one built elsewhere. What is missing is a base that carries these things, built and pushed and pinned by digest -- the same authorization the locks are waiting on"
-   },
-   "offline_result": {
-    "ran": "gymnasium.make('browsergym/openended', headless=True) over a local file:// page, --network=none, 4 CPUs",
-    "observation_keys": 15,
-    "page_url": "file:///page/page.html",
-    "before": {
-     "axtree_says_not_clicked": true,
-     "axtree_says_clicked": false
-    },
-    "action": "click('7') -- bid 7 is what the environment assigned to the button, read back out of its own flattened AXTree",
-    "after": {
-     "axtree_says_not_clicked": false,
-     "axtree_says_clicked": true,
-     "last_action_error": "",
-     "reward": 0,
-     "terminated": false,
-     "truncated": false
-    },
-    "action_set": "browsergym.core.action.highlevel.HighLevelActionSet(subsets=['chat','bid'])"
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "no base with a browser is pinned by digest, so no prepare descriptor can be written",
-    "no platform evaluation adapter, so nothing a run config can select",
-    "none of the real task suites was run: miniwob needs its HTML served, webarena and visualwebarena need hosted sites, workarena needs a ServiceNow instance",
-    "the page here is ours; the environment-owned scoring those suites provide is untested"
-   ]
-  },
-  {
-   "id": "ollama",
-   "version": "0.6.3",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "/usr/local/bin/python",
-   "proxied_egress": true,
-   "locked_wheels": 12,
-   "requirements_sha256": "3b1c041248a7321d3f48f40fe14f8ad2fcd3432211e57bc07a2f0a4d4243d3e2",
-   "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
-   "two_versions": {
-    "client": "the pip package, 0.6.3 -- this is what the lock covers",
-    "server": "v0.40.13, a 1.5GB ollama-linux-amd64.tar.zst GitHub release asset; there is no CPU-only slim asset any more, and the file is .tar.zst while this host has no zstd, so it is unpacked in a build stage that installs one"
-   },
-   "image_requirement": {
-    "found": "the wheels give a client and no server, so the locked image alone cannot answer a single request",
-    "needs": [
-     "the ollama server binary and its lib/ollama runners on the image",
-     "LD_LIBRARY_PATH pointing at lib/ollama"
-    ],
-    "platform_consequence": "the third library here whose image needs something pip cannot deliver, alongside deepspeed and browsergym. base_image accepts any image, so the fix is the same: a base carrying the server, built and pushed and pinned by digest"
-   },
-   "offline_result": {
-    "ran": "ollama serve plus `ollama create smoke -f Modelfile`, then the locked python client against 127.0.0.1:11434, --network=none, 4 CPUs",
-    "model_source": "FROM /models/gguf/qwen2.5-0.5b-instruct-q4_k_m.gguf -- a Modelfile over a local file, so no pull from ollama's registry and no network at all",
-    "server_version": "0.40.13",
-    "client_version": "0.6.3",
-    "models_listed": [
-     "smoke:latest"
-    ],
-    "model_details": {
-     "family": "qwen2",
-     "parameter_size": "630.17M",
-     "quantization_level": "Q4_K_M"
-    },
-    "answers": [
-     {
-      "prompt": "what is 7 + 5",
-      "reply": "12",
-      "eval_count": 3,
-      "total_duration_ms": 1327.6
-     },
-     {
-      "prompt": "colour of a ripe banana",
-      "reply": "Yellow",
-      "eval_count": 2,
-      "total_duration_ms": 117.9
-     }
-    ],
-    "chat_seconds": 1.45,
-    "embeddings": {
-     "status_code": 501,
-     "message": "This server does not support embeddings. Start it with --embeddings"
-    }
-   },
-   "status": "image_prepared",
-   "not_yet": [
-    "no base carrying the server is pinned by digest, so no prepare descriptor can be written",
-    "no platform inference adapter, so nothing a run config can select",
-    "the model management it exists for is untested: nothing was pulled from ollama's registry, no tags, no concurrent requests, no GPU",
-    "embeddings were never obtained, only refused"
-   ]
-  },
-  {
-   "id": "sglang",
-   "version": "0.5.6",
-   "distribution": "sglang",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 46,
-   "requirements_sha256": "726307e0a6a2094e92722a2c0017967564924583e92a7a683e8129b6803b9522",
-   "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 81s on the GPU node, no network at all",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": {
-    "job": "libgpu-sglang-20261101-011330-10782016 on one NVIDIA H200",
-    "model": "qwen3-14b-answerfact-step2000, a local Qwen3ForCausalLM checkpoint of 13 shards served with --dtype bfloat16 --tp 1 --mem-fraction-static 0.70",
-    "server_ready_seconds": 71,
-    "throughput": {
-     "requests": 8,
-     "concurrency": 8,
-     "seconds": 0.46,
-     "completion_tokens": 207,
-     "prompt_tokens": 216,
-     "output_tokens_per_second": 453.9
-    },
-    "faithfulness": {
-     "method": "the same three prompts at temperature 0, once through sglang's OpenAI-compatible endpoint and once through transformers' own generate() on the same checkpoint and chat template, in the same job after the server released the card",
-     "prompts_agreeing": 3,
-     "prompts_total": 3,
-     "byte_identical": true,
-     "reading": "this is what is verified: sglang reproduces the reference implementation's greedy decode exactly. It is NOT verified that the answers are correct -- they are not. The checkpoint ignores its input and emits memorised answer-fact text (two unrelated prompts both returned the same sentence about eigenvectors of A+B), so an arithmetic check against it fails under transformers too. The degenerate content belongs to this overfit step-2000 SFT checkpoint, not to sglang."
-    }
-   },
-   "status": "smoke_verified",
-   "not_yet": [
-    "no image pushed, so no digest-pinned receipt and no image_prepared",
-    "the platform adapter (rsiplat.inferencers.sglang:SglangBatchAdapter) has now been run end to end against a real model -- Qwen3-4B-Instruct-2507 on one H200 through the real lease, transfer and exec path on 2026-11-02, 8 items, 155 measured completion tokens, all eight answers right (artifacts/adapter-smoke/sglang.json) -- so the status is smoke_verified. The first attempt hung instead, and fixing it is why the worker now carries an __main__ guard: Engine's spawned children re-imported the worker and died. It is not implemented: no run has selected it, and only in-process Engine, n=1, tp_size=1 and the qwen3 family have been exercised",
-    "no instruction-following checkpoint on this cluster, so serving quality is unmeasured: only engine faithfulness and throughput are",
-    "the torch downgrade to 2.9.1+cu128 is unreconciled with the base's 2.10.0+cu130, so sglang cannot yet share an image with an adapter built on the base's torch"
-   ],
-   "replaces_in_base": {
-    "torch": "the base carries 2.10.0+cu130; sglang 0.5.6 pins and installs 2.9.1+cu128",
-    "transformers": "the base carries 5.2.0; sglang's pin installs 4.57.1",
-    "reading": "a real constraint on what can share one image: an adapter that needs the base's torch 2.10/transformers 5.2 cannot sit in the same image as this sglang lock"
-   }
-  },
-  {
-   "id": "lmdeploy",
-   "version": "0.18.0",
-   "distribution": "lmdeploy",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 33,
-   "requirements_sha256": "e6dfde5ad6c6c04c1f887c32964b8c01e01637e199344ea71fa072a28d31d98d",
-   "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 30s on the GPU node, no network at all",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": {
-    "job": "libgpu-lmdeploy-20261101-012111-72398371 on one NVIDIA H200",
-    "model": "qwen3-14b-answerfact-step2000, a local Qwen3ForCausalLM checkpoint of 13 shards loaded by the TurboMind engine with dtype bfloat16, tp 1, cache_max_entry_count 0.6",
-    "engine_load_seconds": 26.9,
-    "throughput": {
-     "requests": 8,
-     "batched": true,
-     "seconds": 0.98,
-     "generated_tokens": 244,
-     "output_tokens_per_second": 248.9
-    },
-    "faithfulness": {
-     "method": "the same three prompts at temperature 0, once through lmdeploy's pipeline and once through transformers' own generate() on the same checkpoint and chat template, in the same job",
-     "prompts_agreeing": 3,
-     "prompts_total": 3,
-     "byte_identical": true,
-     "reading": "TurboMind's greedy decode reproduces the reference implementation exactly on this checkpoint. As with sglang, the answers are not correct and that is the checkpoint's doing: it ignores its input and returns memorised answer-fact text, identically under transformers."
-    }
-   },
-   "status": "smoke_verified",
-   "not_yet": [
-    "no image pushed, so no digest-pinned receipt and no image_prepared",
-    "the platform adapter (rsiplat.inferencers.lmdeploy:LmdeployBatchAdapter) has now been run end to end against a real model -- Qwen3-4B-Instruct-2507 on one H200 through the real lease, transfer and exec path on 2026-11-02, 8 items, 144 measured completion tokens, all eight answers right (artifacts/adapter-smoke/lmdeploy.json) -- so the status is smoke_verified. It is not implemented: no run has selected it, and only turbomind, n=1, tp=1 and the qwen3 family have been exercised",
-    "serving quality is still unmeasured, and the throughput above is the library's own rather than the adapter's: the adapter records no generation time, so a tokens/s cannot be read out of one of its runs. The claim that this cluster holds no instruction-following checkpoint was wrong -- Qwen3-4B-Instruct-2507 is one, and the adapter smoke used it",
-    "only the TurboMind backend was exercised; the PyTorch backend and the quantisation paths lmdeploy is chosen for (AWQ, KV-cache INT) are untested",
-    "the transformers upgrade to 5.22.1 is unreconciled with the 4.57.1 that the sglang lock installs, so the two inference locks cannot share one image either"
-   ],
-   "replaces_in_base": {
-    "torch": "unchanged at 2.10.0+cu130 -- lmdeploy's manylinux wheel carries its own precompiled turbomind kernels and does not pin a different torch, unlike sglang",
-    "transformers": "the base carries 5.2.0; lmdeploy's pin installs 5.22.1, an upgrade rather than a downgrade",
-    "reading": "lmdeploy and an adapter built on the base's torch 2.10 can share one image; sglang and that adapter cannot"
-   }
-  },
-  {
-   "id": "litgpt",
-   "version": "0.5.13",
-   "distribution": "litgpt",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 9,
-   "requirements_sha256": "7944753e2c50f66310f309b5ff686769d9e38093eac2da0be0fc8c68b38a5ff6",
-   "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 3s on the GPU node, no network at all",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": {
-    "job": "libgpu-litgpt-20261101-012404-45764684 on one NVIDIA H200",
-    "model": "litgpt's own GPT implementation at its pythia-160m config (162,322,944 parameters, 12 layers, hidden 768, padded vocab 50304, block 256) built from the package's bundled config, so nothing was downloaded",
-    "training": {
-     "task": "a learnable synthetic sequence: the next token is the successor modulo 64, so a falling loss is learning and not noise",
-     "steps": 24,
-     "first_loss": 10.9252,
-     "final_loss": 0.006,
-     "loss_curve_every_4": [
-      10.9252,
-      0.1597,
-      0.0236,
-      0.0122,
-      0.0086,
-      0.0068,
-      0.006
-     ],
-     "next_token_accuracy_after": 1.0,
-     "seconds": 1.55,
-     "tokens": 49152,
-     "train_tokens_per_second": 31769.9,
-     "peak_gpu_gib": 4.19
-    },
-    "reading": "litgpt's model, loss and optimizer path run on this GPU and learn: 24 steps took the loss from 10.9252 to 0.006 and next-token accuracy to 1.0 on a task the model can actually fit. Same shape of evidence as the locked trl result."
-   },
-   "status": "library_locked",
-   "not_yet": [
-    "no image pushed, so no digest-pinned receipt and no image_prepared",
-    "no platform training adapter, so nothing a run config can select",
-    "nothing real was fine-tuned: the measured run is litgpt's own small config on synthetic tokens, not a checkpoint conversion. litgpt needs an HF checkpoint converted into its own format first, and that conversion was not run",
-    "the Qwen3 architecture of the one local checkpoint is not among litgpt's supported configs, so the conversion has no input on this cluster yet"
-   ],
-   "replaces_in_base": {
-    "torch": "unchanged at 2.10.0+cu130",
-    "transformers": "unchanged at 5.2.0",
-    "reading": "litgpt's 9 wheels are lightning, jsonargparse and their helpers only. It is the one GPU lock so far that changes nothing the base already carries, so it can share an image with any adapter built on the base."
-   }
-  },
-  {
-   "id": "ray_serve",
-   "version": "2.59.0",
-   "distribution": "ray",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 1,
-   "requirements_sha256": "9230d138079fcefd8379978b3884293a9fa30a2127a8bf14fa126c5e2c0f1666",
-   "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 6s on the GPU node, no network at all",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": {
-    "job": "libgpu-ray-serve-20261101-012711-32147885 on one NVIDIA H200",
-    "workload": "a single Ray Serve deployment holding the local qwen3-14b-answerfact-step2000 checkpoint in bfloat16 behind an HTTP route, driven over 127.0.0.1:8000 -- not a benchmark, six sequential requests",
-    "deployment": {
-     "ray": "2.59.0",
-     "ray_actor_options": "num_gpus 1, num_cpus 2",
-     "application_status_after_the_run": "ApplicationStatus.RUNNING",
-     "served_a_real_answer": true,
-     "first_answer_new_tokens": 32
-    },
-    "throughput": {
-     "requests": 6,
-     "sequential": true,
-     "seconds": 5.61,
-     "new_tokens": 196,
-     "output_tokens_per_second": 34.9,
-     "mean_latency_s": 0.94
-    },
-    "reading": "what is verified is the serving layer: Ray Serve started a controller and an HTTP proxy, placed a GPU actor, loaded real weights inside it and answered real requests, offline. The 34.9 output tokens/s is the speed of transformers' generate() inside a Serve actor at concurrency 1, and is NOT comparable to the sglang and lmdeploy numbers in this record -- Ray Serve is an orchestration layer and the engine under it here was plain transformers."
-   },
-   "status": "library_locked",
-   "not_yet": [
-    "no image pushed, so no digest-pinned receipt and no image_prepared",
-    "no platform inference adapter, so nothing a run config can select",
-    "only one deployment on one node was exercised: no replica autoscaling, no multi-node placement group, no model composition, which are the reasons to choose Ray Serve at all",
-    "ray[serve] was never resolved as an extra -- the lock works only because this base already carries starlette, fastapi and uvicorn, so the same lock on a leaner image would not install"
-   ],
-   "replaces_in_base": {
-    "torch": "unchanged at 2.10.0+cu130",
-    "reading": "the lock is one wheel, because the extras that ray[serve] would pull are already in the base: starlette 0.52.1, fastapi 0.133.1, uvicorn 0.41.0, aiohttp 3.13.3 were all present and `from ray import serve` imported against them. This is why resolving against the digest-pinned base matters -- the lock is the delta to that exact image, not a standalone dependency set."
-   }
-  },
-  {
-   "id": "megatron_lm",
-   "version": "0.20.0",
-   "distribution": "megatron-core",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 1,
-   "requirements_sha256": "82fff8e4def476953fb03433455c683a42e98501dd611e58f9eaaa354d0ce04f",
-   "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 2s on the GPU node, no network at all",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": {
-    "job": "libgpu-megatron-lm-20261101-014722-43392560 on one NVIDIA H200",
-    "workload": "a GPTModel built from megatron-core's own layer spec and trained for 24 optimizer steps on a learnable synthetic sequence -- not a pretraining run and not a benchmark",
-    "parallel_state": {
-     "tensor_model_parallel_world_size": 1,
-     "pipeline_model_parallel_world_size": 1,
-     "data_parallel_world_size": 1,
-     "note": "initialize_model_parallel and model_parallel_cuda_manual_seed both ran, so megatron-core's parallel machinery is exercised at degree 1"
-    },
-    "model": {
-     "parameters": 13724672,
-     "num_layers": 4,
-     "hidden_size": 512,
-     "layer_spec": "get_gpt_layer_local_spec",
-     "dtype": "float32",
-     "vocab_size": 1024,
-     "sequence_length": 128
-    },
-    "training": {
-     "steps": 24,
-     "first_loss": 7.1,
-     "final_loss": 0.033,
-     "loss_curve_every_4": [
-      7.1,
-      4.047,
-      2.2099,
-      0.3461,
-      0.1201,
-      0.0663,
-      0.033
-     ],
-     "seconds": 1.29,
-     "tokens": 24576,
-     "train_tokens_per_second": 19073.8,
-     "peak_gpu_gib": 1.17
-    },
-    "reading": "megatron-core's model, loss and optimizer path run on this GPU and learn. The local layer spec was used on purpose: the default spec wants transformer_engine, which this base does not carry, so what is proven is the transformer-engine-free path.",
-    "first_attempt_failed": "an earlier job with bf16=True raised 'expected scalar type BFloat16 but found Float' -- megatron-core's bf16 flag means the module is already half precision and does not cast for you (job libgpu-megatron-lm-20261101-014246-66861449)"
-   },
-   "status": "library_locked",
-   "not_yet": [
-    "no image pushed, so no digest-pinned receipt and no image_prepared",
-    "no platform training adapter, so nothing a run config can select",
-    "degree-1 parallelism only: tensor, pipeline, sequence and context parallelism are the reason to choose Megatron and none of them was exercised, which needs more than one GPU",
-    "the transformer_engine path, its fused kernels and FP8 are untested because the base does not carry transformer_engine",
-    "no real checkpoint was trained or converted: the measured run is a 13.7M-parameter model on synthetic tokens"
-   ],
-   "replaces_in_base": {
-    "torch": "unchanged at 2.10.0+cu130",
-    "reading": "the lock is one wheel: megatron-core's manylinux wheel against this base needs nothing added. It can share an image with any adapter built on the base."
-   }
-  },
-  {
-   "id": "unsloth",
-   "version": "2026.10.11",
-   "distribution": "unsloth",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 17,
-   "requirements_sha256": "7aa8610f3b0cb468b99e65c23c222b57400e19094c71fdfc46bbc2167c335832",
-   "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 16s on the GPU node, no network at all",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": {
-    "job": "libgpu-unsloth-20261101-015136-97250930 on one NVIDIA H200",
-    "workload": "FastLanguageModel loaded the local qwen3-14b-answerfact-step2000 checkpoint in bfloat16, attached a rank-8 LoRA to the attention projections, and took 10 AdamW steps over eight short fixed strings -- not a dataset and not a benchmark",
-    "model": {
-     "load_seconds": 16.0,
-     "total_parameters": 14778792960,
-     "trainable_parameters": 10485760,
-     "trainable_fraction": 0.00071
-    },
-    "training": {
-     "steps": 10,
-     "first_loss": 6.897,
-     "final_loss": 6.4071,
-     "loss_curve": [
-      6.897,
-      6.8905,
-      6.8745,
-      6.85,
-      6.8081,
-      6.7552,
-      6.6858,
-      6.6044,
-      6.5142,
-      6.4071
-     ],
-     "seconds": 4.55,
-     "tokens_per_step": 168,
-     "peak_gpu_gib": 27.91
-    },
-    "its_own_fast_path_did_not_engage": {
-     "mlp_autograd_patching": "unsloth reported it could not patch MLP layers with its manual autograd engine",
-     "triton_kernels": "import failed: cannot import name 'SparseMatrix' from 'triton_kernels.tensor' -- the base's triton_kernels is a different version from the one unsloth expects",
-     "xformers": "unsloth reported the installed xformers does not match and told us to reinstall it",
-     "reading": "this is the honest limit of the result. unsloth loaded a real 14B checkpoint and a LoRA trained on it with a falling loss, but the fused kernels and patched autograd that are the whole reason to choose unsloth did not engage on this base. What ran was, in effect, peft LoRA under unsloth's loader -- so no speed or memory claim for unsloth can be made from this run."
-    }
-   },
-   "status": "library_locked",
-   "not_yet": [
-    "no image pushed, so no digest-pinned receipt and no image_prepared",
-    "no platform training adapter, so nothing a run config can select",
-    "unsloth's own fast path is unverified and currently broken on this base: its triton_kernels and xformers expectations are not met and its MLP autograd patching declined to engage, so the library's reason for existing is untested here",
-    "4-bit loading, its gradient-checkpointing variant and its export paths were not exercised",
-    "no real dataset: ten steps over eight fixed strings show the loss falling, not that a fine-tune converges"
-   ],
-   "replaces_in_base": {
-    "torch": "unchanged at 2.10.0+cu130",
-    "transformers": "unchanged at 5.2.0",
-    "peft": "the base carries 0.12.0; unsloth's pin installs 0.21.2",
-    "reading": "unsloth takes the base's torch as it finds it, which is why it installs at all here, but it moves peft forward by nine minor versions"
-   }
-  },
-  {
-   "id": "openrlhf",
-   "version": "0.11.2",
-   "distribution": "openrlhf",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 16,
-   "requirements_sha256": "6717b92f1042ef9af14167822133563c7405309b0822e856637b9aeff19fe171",
-   "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 16s on the GPU node, no network at all",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": {
-    "job": "libgpu-openrlhf-20261101-020042-42826175 on one NVIDIA H200",
-    "workload": "openrlhf's own Actor loaded the local qwen3-14b-answerfact-step2000 checkpoint in bfloat16 with a rank-8 LoRA, and its own GPTLMLoss drove 12 AdamW steps over a learnable synthetic sequence -- no rollout, no reward model, no ray, no deepspeed",
-    "model": {
-     "load_seconds": 39.4,
-     "total_parameters": 14778792960,
-     "trainable_parameters": 10485760,
-     "actor_class": "Actor",
-     "wrapped": "PeftModelForCausalLM"
-    },
-    "training": {
-     "loss_class": "openrlhf.models.loss.GPTLMLoss",
-     "steps": 12,
-     "first_loss": 6.3438,
-     "final_loss": 3.9375,
-     "loss_curve": [
-      6.3438,
-      6.3125,
-      6.5312,
-      6.25,
-      6.2188,
-      5.6875,
-      5.5,
-      5.3125,
-      4.875,
-      4.5938,
-      4.3438,
-      3.9375
-     ],
-     "seconds": 1.86,
-     "tokens": 1536,
-     "train_tokens_per_second": 826.9,
-     "peak_gpu_gib": 29.2
-    },
-    "reading": "openrlhf's Actor wrapper and its supervised loss run on this GPU against a real 14B checkpoint and learn. That is the supervised half of the library.",
-    "rl_losses_not_exercised": "a follow-on probe of PolicyLoss and ValueLoss failed with TypeError: PolicyLoss.__init__() got an unexpected keyword argument 'clip_eps' -- 0.11.2 takes a different signature from the one the probe assumed, so the PPO losses are untested rather than broken"
-   },
-   "status": "library_locked",
-   "not_yet": [
-    "no image pushed, so no digest-pinned receipt and no image_prepared",
-    "no platform training adapter, so nothing a run config can select",
-    "the RLHF half is untested: PolicyLoss and ValueLoss were never successfully called, and the ray-based actor/critic/reward/reference topology that openrlhf exists to orchestrate was not run at all -- that needs more than one GPU",
-    "no deepspeed ZeRO stage was exercised, and openrlhf's launchers assume it",
-    "no real dataset: twelve steps on a synthetic sequence show the loss falling, not a converging fine-tune"
-   ],
-   "replaces_in_base": {
-    "torch": "unchanged at 2.10.0+cu130",
-    "reading": "openrlhf's 16 wheels take the base's torch as they find it, so it can share an image with an adapter built on the base"
-   }
-  },
-  {
-   "id": "verl",
-   "version": "0.9.1",
-   "distribution": "verl",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 9,
-   "requirements_sha256": "3862aca268d6b7c22f7e00501e51763a907cae66758d78002d55316887a1feb6",
-   "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 10s on the GPU node, no network at all",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": {
-    "job": "libgpu-verl-20261101-020248-68931635 on one NVIDIA H200",
-    "workload": "verl's own PPO clip objective driving 10 AdamW steps on the local qwen3-14b-answerfact-step2000 checkpoint in bfloat16 with a rank-8 LoRA, on a synthetic reward that prefers higher token ids -- no rollout engine, no ray, no FSDP sharding, no hydra config",
-    "advantage_estimators_available": 14,
-    "advantage_estimator_names": [
-     "compute_gae_advantage_return",
-     "compute_grpo_outcome_advantage",
-     "compute_rloo_outcome_advantage",
-     "compute_remax_outcome_advantage",
-     "compute_reinforce_plus_plus_outcome_advantage",
-     "compute_opo_outcome_advantage",
-     "compute_gpg_outcome_advantage",
-     "compute_gdpo_outcome_advantage"
-    ],
-    "model": {
-     "load_seconds": 13.6,
-     "total_parameters": 14778792960,
-     "trainable_parameters": 10485760
-    },
-    "training": {
-     "loss_function": "verl.trainer.ppo.core_algos.compute_policy_loss, PPO clip, token-mean aggregation",
-     "steps": 10,
-     "first_loss": -2.3e-05,
-     "final_loss": -0.190512,
-     "loss_curve": [
-      -2.3e-05,
-      -0.007996,
-      -0.025382,
-      -0.063994,
-      -0.102623,
-      -0.142436,
-      -0.167176,
-      -0.178601,
-      -0.187858,
-      -0.190512
-     ],
-     "importance_ratio_first_last": [
-      1.0,
-      1.06005
-     ],
-     "mean_kl_penalty_after": 0.10393014,
-     "seconds": 1.38,
-     "peak_gpu_gib": 28.53
-    },
-    "reading": "the surrogate is negative by construction, so the number to read is the importance ratio: it moved from 1.0 to 1.06005 and the KL penalty from zero to 0.1039, which means verl's own policy-gradient math really did move the policy. What is verified is the algorithm core on a real 14B checkpoint, not the distributed system around it."
-   },
-   "status": "library_locked",
-   "not_yet": [
-    "no image pushed, so no digest-pinned receipt and no image_prepared",
-    "no platform training adapter, so nothing a run config can select",
-    "the distributed trainer is untested: ray, the FSDP and Megatron workers, the rollout engine and the hydra entry points are the reason to choose verl and none of them ran -- they need more than one GPU",
-    "no reward model and no real rollout: the advantages came from a synthetic reward, so nothing here says an RL run converges",
-    "thirteen of the fourteen advantage estimators were only enumerated, not executed; only the PPO clip policy loss and the kl penalty were called"
-   ],
-   "replaces_in_base": {
-    "torch": "unchanged at 2.10.0+cu130",
-    "reading": "verl's 9 wheels take the base's torch as they find it, so it can share an image with an adapter built on the base"
-   }
-  },
-  {
-   "id": "ms_swift",
-   "version": "4.6.0",
-   "distribution": "ms-swift",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 16,
-   "requirements_sha256": "c4dddd7ce262a6c2e63125f939cdfd3c96608c748cf9b490a93d89dbf4d6d7d3",
-   "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 3s on the GPU node, no network at all",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": {
-    "job": "libgpu-ms-swift-20261101-020923-64489042 and the confirming run libgpu-ms-swift-20261101-021859-40177446, both on one NVIDIA H200",
-    "workload": "`swift sft`, ms-swift's own command-line entry point, run against the local qwen3-14b-answerfact-step2000 checkpoint over a 24-row local chat JSONL for 6 steps -- not a dataset from its hub and not a benchmark",
-    "training": {
-     "command": "swift sft --model <local 14B> --model_type qwen3 --template qwen3 --tuner_type lora --tuner_backend peft --lora_rank 8 --target_modules q_proj k_proj v_proj o_proj --max_steps 6",
-     "exit_code": 0,
-     "seconds": 103,
-     "logged_steps": 6,
-     "first_loss": 2.826474189758301,
-     "final_loss": 2.778907060623169,
-     "loss_curve": [
-      2.8265,
-      3.8632,
-      5.2864,
-      5.2767,
-      3.8084,
-      2.7789
-     ],
-     "trainer_state": "/var/tmp/swift_out/v0-20261031-181026/checkpoint-6/trainer_state.json"
-    },
-    "reading": "what is verified is that ms-swift's own CLI drives a real training loop against a real 14B checkpoint offline and writes a checkpoint and a trainer state. The loss is NOT evidence of learning: over six steps on twenty-four rows it goes up before it comes down (2.83, 3.86, 5.29, 5.28, 3.81, 2.78), which is noise, not a curve.",
-    "api_drift_found": {
-     "swift.llm": "gone in 4.6.0 -- sft_main, SftArguments and pretrain_main are exported from the top-level `swift` package, and an older `from swift.llm import ...` fails with a bare ModuleNotFoundError that looks like a broken install and is not one",
-     "train_type": "removed; SftArguments has 329 fields and the tuner selector is now `tuner_type`",
-     "model_type_and_template": "both have to be named for this checkpoint: it matches ['qwen3','qwen3_emb','qwen3_reranker'] by model and ['qwen3','deepseek_r1','qwen3_guard','yufeng_xguard','qwen3_thinking','qwen3_nothinking'] by template, and ms-swift refuses to guess",
-     "cost": "four jobs were spent on these: three discovering the arguments one error at a time, and one reading the checkpoint back"
-    },
-    "checkpoint_read_back": {
-     "checkpoint": "checkpoint-6",
-     "files": [
-      "adapter_config.json",
-      "adapter_model.safetensors",
-      "optimizer.pt",
-      "scheduler.pt",
-      "trainer_state.json",
-      "args.json"
-     ],
-     "adapter": {
-      "peft_type": "LORA",
-      "r": 8,
-      "lora_alpha": 16.0,
-      "target_modules": [
-       "v_proj",
-       "o_proj",
-       "k_proj",
-       "q_proj"
+  "libraries": [
+    {
+      "id": "deepeval",
+      "version": "4.3.2",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 66,
+      "requirements_sha256": "1d93fec7c1eedec4648660164f3813f40269fcf596492e2e75af33d5a1770e5a",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "endpoint_result": {
+        "metric": "deepeval.metrics.AnswerRelevancyMetric",
+        "judge": "deepeval.models.OpenAIModel(base_url=..., generation_kwargs={max_tokens: 8192})",
+        "scores": [
+          1.0,
+          0.0
+        ],
+        "cases": [
+          "relevant answer to capital of France",
+          "irrelevant answer to the same question"
+        ],
+        "separates_relevant_from_irrelevant": true,
+        "wall_s": 14.3
+      },
+      "status": "smoke_verified",
+      "not_yet": [
+        "only AnswerRelevancyMetric is offered: the metrics that also need retrieval context are a different input contract and the bridge does not accept one"
       ],
-      "task_type": "CAUSAL_LM"
-     },
-     "saved_parameter_count": 10485760,
-     "reading": "it trained a rank-8 LoRA, not the full model: the only tensor file saved is adapter_model.safetensors and it holds 10,485,760 parameters, the same count the unsloth and openrlhf runs report for the same rank on the same checkpoint. The two runs produced an identical loss curve, so the first one -- which left tuner_type at its default -- was LoRA as well, and `swift sft` does not default to a full fine-tune the way the megatron-side default suggested it might"
+      "settled_since": {
+        "date": "2026-11-04",
+        "what": "the platform adapter was driven against this same judge endpoint from inside the pushed image, job adpsmoke-deepeval-20261104-115903-11aa49, so the row is smoke_verified and no longer adapter_unverified",
+        "evidence": "artifacts/adapter-smoke/deepeval.json"
+      }
+    },
+    {
+      "id": "evalscope",
+      "version": "1.14.1",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 112,
+      "requirements_sha256": "ab60aaf324aaa7e36640ca0aefc139d62b77424bf2f85cccd142fdaf3c3d1147",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "endpoint_result": {
+        "benchmark": "general_qa, evalscope's own custom-dataset benchmark, three local rows",
+        "eval_type": "server -- 1.14.1 refuses 'service' and names the right one in the error",
+        "samples": 3,
+        "metrics": {
+          "rouge_l_recall": 0.3333,
+          "rouge_l_f1": 0.0833,
+          "bleu_1": 0.0
+        },
+        "also_measured": {
+          "avg_latency_s": 2.2,
+          "avg_output_tps": 13.94,
+          "avg_input_tokens": 12,
+          "avg_output_tokens": 31
+        },
+        "reading": "the scores say more about the fixture than about the model: one-word references against sentence-long answers. What is verified is that evalscope loaded a local set, drove the endpoint, computed BLEU and ROUGE and per-request latency, and wrote a report, offline but for the endpoint",
+        "wall_s": 9.3
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "no platform evaluation adapter, so nothing a run config can select",
+        "only the custom-dataset path is exercised; the 219 built-in benchmarks download from ModelScope and none was tried"
+      ]
+    },
+    {
+      "id": "ragas",
+      "version": "0.4.3",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 93,
+      "requirements_sha256": "73ea7b69e6a9c8d3ae348d1ff860e0bc9310badbe4a3d20ce7d92bf48dc90429",
+      "constraints_sha256": "6528f97bf0bd5d8de51e767f56ada18fba957b11ea822a5401427f7625db9653",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "what_the_constraint_changed": {
+        "without": {
+          "langchain-community": "0.4.2",
+          "outcome": "install succeeds, `import ragas.evaluation` raises ModuleNotFoundError on langchain_community.chat_models.vertexai"
+        },
+        "with": {
+          "langchain-community": "0.3.31",
+          "outcome": "imports and runs"
+        }
+      },
+      "endpoint_result": {
+        "metric": "ragas.metrics.collections.Faithfulness",
+        "judge": "ragas.llms.llm_factory(provider='openai', client=AsyncOpenAI(base_url=...))",
+        "cases": {
+          "grounded answer": 1.0,
+          "answer that invents a date and a city": 0.0
+        },
+        "separates_grounded_from_invented": true,
+        "wall_s": 12.7
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "no platform evaluation adapter, so nothing a run config can select",
+        "only an LLM-judged metric is exercised; the metrics that need embeddings were not, because the configured endpoint was not asked for an embedding model"
+      ]
+    },
+    {
+      "id": "guidellm",
+      "version": "0.8.1",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "extra_index_urls": [
+        "https://download.pytorch.org/whl/cpu"
+      ],
+      "locked_wheels": 86,
+      "requirements_sha256": "8d4b40e32710f2fbdb297c65f152cc816afe97ef3d0d9f57f4f74964b929a82d",
+      "constraints_sha256": "7c3990f000b7c83e4632df17e862904eec2dc06aa6005794ca6723101e7f1b3e",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "what_the_constraint_changed": {
+        "without": "torch resolved from PyPI, which is the CUDA build: the dry-run downloaded for 35 minutes without producing a report and was stopped",
+        "with": {
+          "torch": "2.9.1+cpu",
+          "nvidia_wheels": 0,
+          "wheelhouse": "311 MB"
+        }
+      },
+      "endpoint_result": {
+        "profile": "concurrent, one stream, three requests, 24-token synthetic prompts, 256 output tokens",
+        "requests": {
+          "successful": 3,
+          "errored": 0,
+          "incomplete": 0
+        },
+        "measured": {
+          "requests_per_second": 0.292,
+          "output_tokens_per_second": 74.83,
+          "request_latency_s_mean": 2.561,
+          "time_to_first_token_ms_mean": 960.9,
+          "inter_token_latency_ms_mean": 6.17,
+          "time_per_output_token_ms_mean": 9.9
+        },
+        "wall_s": 16.6
+      },
+      "two_things_it_needed": [
+        "a tokenizer. synthetic_text builds prompts of a token length, so it calls AutoTokenizer.from_pretrained(model) -- and deepseek-v4.1-flash is not a Hugging Face repository, so it fails with 'not a local folder and is not a valid model identifier'. An explicit public tokenizer (gpt2 here) makes it run, at the cost that prompt and output token counts are that tokenizer's, not the served model's",
+        "the API key as a backend field, which the environment does not supply: GUIDELLM__OPENAI__API_KEY is reported as set but not recognized, and without a key the run completes with 3 of 3 requests 401. A backend field on the command line would be in the process list, so the scenario file is written inside the container from the environment and deleted before the run ends"
+      ],
+      "status": "image_prepared",
+      "not_yet": [
+        "nothing in the platform reads a guidellm report; it is a tool run beside a run, not a selected adapter",
+        "token counts come from a stand-in tokenizer, so they measure the harness and the endpoint's timing rather than the served model's tokenisation"
+      ]
+    },
+    {
+      "id": "trl",
+      "version": "1.17.1",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 54,
+      "requirements_sha256": "ee5b64d99b546b9276dbfc8e7cab94d36fa9e0c51d542a3547015cd44ebe187e",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "constraints": "torch==2.9.1+cpu from the PyTorch CPU index",
+      "cpu_result": {
+        "ran": "trl.SFTTrainer, --network=none, 4 CPUs, HF_HUB_OFFLINE=1",
+        "model": "HuggingFaceTB/SmolLM2-135M-Instruct, staged on disk",
+        "dataset_carrier": "datasets.Dataset built in the process from 32 chat rows",
+        "trainable_parameters": 134515008,
+        "steps": 12,
+        "loss_first": 5.1235,
+        "loss_last": 2.2891,
+        "token_accuracy_first": 0.4107,
+        "token_accuracy_last": 0.6364,
+        "train_runtime_s": 17.55,
+        "samples_per_second": 1.367,
+        "transformers": "5.22.1",
+        "torch": "2.9.1+cpu"
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "no platform training adapter, so nothing a run config can select",
+        "only SFT: DPO and GRPO were imported but never run",
+        "CPU only; no GPU, no multi-device, no real post-training dataset"
+      ]
+    },
+    {
+      "id": "opencompass",
+      "version": "0.5.4",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 123,
+      "requirements_sha256": "9fc67fa8a7c2b5325e364b2a2719e8d6ecc86a335fa998547535e8dbdfe6f2ec",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "constraints": "pyarrow<18, and torch==2.9.1+cpu from the PyTorch CPU index",
+      "upstream_incompatibility": {
+        "found": "opencompass 0.5.4 requires numpy<2.0.0,>=1.23.4, and datasets pulls pyarrow, whose 18 and later releases need numpy 2 at run time but do not declare it in their metadata",
+        "symptom": "ImportError: pyarrow requires NumPy 2.0 or newer, found 1.26.4",
+        "legal_metadata": true,
+        "held_back_to": "pyarrow<18 (17.0.0 is the last release built against numpy 1)",
+        "verified_after_constraint": "pyarrow 17.0.0, numpy 1.26.4, opencompass 0.5.4 all import"
+      },
+      "endpoint_result": {
+        "ran": "opencompass <config> -w /out --debug, exit 0",
+        "model_class": "opencompass.models.OpenAISDK",
+        "dataset": "opencompass.datasets.CustomDataset over a five-item jsonl carried beside the config, references as lists",
+        "postprocessor": "think_pred with re_pattern '</think>\\s*(.*)', because the model returns its reasoning in the same content field",
+        "evaluator": "EMEvaluator",
+        "score": 100.0,
+        "correct": 5,
+        "items": 5,
+        "wall_s": 25
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "no platform evaluation adapter, so nothing a run config can select",
+        "none of the built-in benchmarks was run: they fetch from ModelScope or HuggingFace",
+        "a five-item arithmetic set proves the pipeline, not the library's real coverage"
+      ]
+    },
+    {
+      "id": "genai_perf",
+      "version": "0.0.16",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 70,
+      "requirements_sha256": "e3d233a44ad57a4d6e6d9a90d2c9106803b666fbc509e33d63270d267bd84806",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "entry_points": [
+        "genai-perf",
+        "perf_analyzer"
+      ],
+      "endpoint_result": {
+        "ran": "genai-perf profile --endpoint-type chat --request-count 4 --concurrency 1, real prompts from a jsonl, tokenizer gpt2 staged on disk, exit 0",
+        "requests": 4,
+        "request_latency_ms": {
+          "avg": 1250.45,
+          "min": 925.45,
+          "max": 2136.39,
+          "p50": 969.98
+        },
+        "request_throughput_per_s": 0.8,
+        "output_token_throughput_per_s": 0.8,
+        "input_sequence_length_tokens": 12.75,
+        "output_sequence_length_tokens": 1.0,
+        "wall_s": 11
+      },
+      "upstream_incompatibility": {
+        "found": "genai_perf 0.0.16 reads choices[0] of every streamed chunk (_extract_openai_chat_text_output), and this endpoint ends a stream with a usage-only chunk whose choices are empty",
+        "symptom": "IndexError: list index out of range, after all requests have been sent",
+        "evidence": "its own profile.json: 4 requests, 20 chunks in the first, exactly one with \"choices\": [] carrying the usage block",
+        "worked_around_by": "profiling without --streaming, which costs the TTFT and inter-token-latency metrics"
+      },
+      "measurement_caveat": {
+        "found": "genai-perf counts only the content field, so a reasoning model's decode work is almost invisible to it",
+        "measured": "73 reasoning tokens against 8 text tokens over the four requests: it reports 8 of the 85 tokens the endpoint actually generated",
+        "also": "synthetic prompts made it worse: with random tokens every request spent its whole output budget reasoning (text_tokens 0 at both 64 and 512) and the run measured zero, which is why the smoke feeds real prompts"
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "no platform perf adapter, so nothing a run config can select",
+        "streaming metrics (TTFT, inter-token latency) unmeasured against this endpoint",
+        "never pointed at a model we serve ourselves, which is what it is for"
+      ]
+    },
+    {
+      "id": "peft",
+      "version": "0.21.2",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 47,
+      "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
+      "shared_lock": "examples/framework_images/resolve_training_base.json, with pytorch, transformers, accelerate and deepspeed",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "cpu_result": {
+        "ran": "peft.get_peft_model with LoraConfig(r=8, alpha=16, q_proj+v_proj), --network=none, 4 CPUs",
+        "base_parameters": 134515008,
+        "lora_trainable": 460800,
+        "trainable_fraction": 0.003426,
+        "steps": 6,
+        "loss_first": 6.6581,
+        "loss_last": 5.4824,
+        "seconds": 1.4
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "only LoRA: no QLoRA, no adapter merge, no save-and-reload round trip",
+        "CPU only, single process"
+      ]
+    },
+    {
+      "id": "accelerate",
+      "version": "1.15.0",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 47,
+      "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
+      "shared_lock": "examples/framework_images/resolve_training_base.json",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "cpu_result": {
+        "ran": "accelerate.Accelerator(cpu=True).prepare(model, optimizer) and Accelerator.backward over the peft run above",
+        "device": "cpu",
+        "steps": 6,
+        "loss_first": 6.6581,
+        "loss_last": 5.4824
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "the thing it exists for is untested: no multi-device, no distributed launch, no mixed precision, no `accelerate launch`"
+      ]
+    },
+    {
+      "id": "deepspeed",
+      "version": "0.19.9",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 47,
+      "requirements_sha256": "9077ac00a96706c8e833a5ab498012d8e7e1755165517a52a86b1fba36e7a97f",
+      "shared_lock": "examples/framework_images/resolve_training_base.json",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "image_requirement": {
+        "found": "the wheel is not self-sufficient. On a CPU accelerator DeepSpeed JIT-builds its deepspeed_shm_comm extension when the process group comes up, so the image needs a C++ toolchain at run time, not just at build time",
+        "symptom": "RuntimeError: Error building extension 'deepspeed_shm_comm' ... /bin/sh: 1: c++: not found, on the pinned python slim base",
+        "needs": [
+          "g++ (Debian 14.2.0)",
+          "libgomp1"
+        ],
+        "platform_consequence": "FrameworkImageSpec carries pip distributions only, so this is a base-image choice rather than something a descriptor can add. base_image accepts any image, so the fix is a base with the toolchain, built and pushed and pinned by digest"
+      },
+      "cpu_result": {
+        "ran": "deepspeed.initialize with ZeRO stage 2 on gloo, --network=none, 4 CPUs, on a base with g++ and libgomp1 added",
+        "zero_stage": 2,
+        "world_size": 1,
+        "optimizer": "DeepSpeedZeroOptimizer",
+        "steps": 3,
+        "loss_first": 6.6581,
+        "loss_last": 5.8803,
+        "seconds": 4.6
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "no base image with the toolchain is pinned by digest, so the prepare descriptor cannot be written yet",
+        "stage 3, offload and multi-rank untested; one rank on gloo is not what ZeRO is for"
+      ]
+    },
+    {
+      "id": "lighteval",
+      "version": "0.13.0",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 151,
+      "requirements_sha256": "99ca766f7c78f12dd1614070cc7f7e94463ca4806713be9e2183817a79bdae1b",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "constraints_and_why": [
+        "torch==2.9.1+cpu, from the PyTorch CPU index: lighteval reaches torch through accelerate and an endpoint evaluation never sees a GPU",
+        "huggingface-hub==0.35.3: lighteval asks for >=0.30.2 while its dependencies cap it below 1.0, so pip walked down from 1.25 one release at a time and the resolve was killed at 38 minutes without converging",
+        "aiobotocore==3.10.0, boto3==1.43.117, botocore==1.43.117: there is exactly one point that satisfies everyone -- litellm wants boto3>=1.43.117, that boto3 wants botocore>=1.43.117,<1.44, and the only aiobotocore reaching botocore 1.43 wants botocore<1.43.118. Without it pip reported ResolutionImpossible",
+        "diskcache==5.6.3: litellm's disk cache needs it and lighteval's LiteLLM model imports that module, so without it the import fails with 'Please install litellm with litellm[caching]'",
+        "xxhash==3.5.0: see upstream_incompatibility below"
+      ],
+      "upstream_incompatibility": {
+        "found": "lighteval 0.13.0's details logger calls xxhash.xxh64(doc.query) on a str (logging/info_loggers.py:272), and it runs on the main path -- not only under --save-details. python-xxhash 3.x hashed a str's utf-8 bytes; 4.0 removed that",
+        "symptom": "TypeError: Strings must be encoded before hashing, raised after the model has already answered every sample, so the evaluation is lost at the end",
+        "verified": "in this image xxhash 4.0.2 raises on a str while 3.5.0 returns 44bc2cf5ad770999 for 'abc', the same digest 4.x gives for b'abc'",
+        "held_back_to": "xxhash==3.5.0"
+      },
+      "image_requirements": {
+        "git": "GitPython refuses to import without a git binary: 'Bad git executable'. The image needs git, or GIT_PYTHON_REFRESH=quiet",
+        "network_to_build_the_task_registry": "constructing Registry() imports all 646 default task modules, and one downloads tinyBenchmarks.pkl from raw.githubusercontent.com at import time; nltk also fetches punkt. An offline image cannot even list lighteval's tasks"
+      },
+      "endpoint_result": {
+        "ran": "lighteval endpoint litellm 'model_name=openai/<model>,base_url=<endpoint>' 'gsm8k|0' --max-samples 4, exit 0",
+        "task": "gsm8k, 0-shot (task names in 0.13.0 are bare, not suite|task|fewshot|truncate)",
+        "metric": "extractive_match",
+        "score": 1.0,
+        "stderr": 0.0,
+        "samples": 4,
+        "evaluation_seconds": 54.68,
+        "wall_s": 76
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "no platform evaluation adapter, so nothing a run config can select",
+        "four samples of one task out of 646; nothing says anything about the rest",
+        "--save-details still cannot be used, and the image has no git"
+      ]
+    },
+    {
+      "id": "llama_cpp",
+      "version": "0.3.36",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 6,
+      "requirements_sha256": "408a49e4fb313f21b42e748adeeedd4fd866c0fb7bc93801c2e23c2497bc008a",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "extra_index_urls": [
+        "https://abetlen.github.io/llama-cpp-python/whl/cpu"
+      ],
+      "note_on_the_index": "PyPI ships llama-cpp-python as a source distribution that compiles llama.cpp, which this base cannot do. The project's own CPU wheel index has a prebuilt cp312 wheel, so the lock is 6 wheels and needs no toolchain -- the opposite of deepspeed's problem, solved by naming a second index rather than a different base",
+      "cpu_result": {
+        "ran": "llama_cpp.Llama(n_ctx=512, n_threads=4, seed=17), --network=none, 4 CPUs",
+        "model": "Qwen/Qwen2.5-0.5B-Instruct-GGUF qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        "model_bytes": 491400032,
+        "n_embd": 896,
+        "n_vocab": 151936,
+        "load_seconds": 1.16,
+        "generate_seconds": 1.3,
+        "completion_tokens": 32,
+        "tokens_per_second": 24.6,
+        "answers_correct": "3 of 3: '12', 'Yellow', and a correct sentence about unit tests"
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "no platform inference adapter, so nothing a run config can select",
+        "one 0.5B Q4_K_M model on CPU; no larger model, no GPU offload, no server mode",
+        "its OpenAI-compatible server (llama_cpp.server) was never started"
+      ]
+    },
+    {
+      "id": "swebench",
+      "version": "5.0.2",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 77,
+      "requirements_sha256": "5c8fa93976e2ba71b7a5d16dc44bbad5332018b5f9ec5723baa2cefaff068230",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "result": {
+        "ran": "swebench.harness.grading.get_eval_report over logs a real pytest run on this machine wrote, wrapped in swebench's own '>>>>> Start/End Test Output' markers and parsed by parse_log_pytest",
+        "parsers_registered": 57,
+        "fixed_log": {
+          "resolved": true,
+          "FAIL_TO_PASS_success": 1,
+          "PASS_TO_PASS_success": 3,
+          "PASS_TO_PASS_failure": 0
+        },
+        "broken_log": {
+          "resolved": false,
+          "FAIL_TO_PASS_failure": 1,
+          "PASS_TO_PASS_success": 3,
+          "PASS_TO_PASS_failure": 0
+        },
+        "how_the_two_logs_differ": "one environment variable flips a single guard test, so the same suite produced both verdicts",
+        "dataset_loads": {
+          "name": "princeton-nlp/SWE-bench_Lite",
+          "instance_id": "astropy__astropy-12907",
+          "fail_to_pass": 2,
+          "pass_to_pass": 13
+        }
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "no platform evaluation adapter, so nothing a run config can select",
+        "the evaluation it exists for is untested: run_evaluation builds a container per instance, which needs docker inside the unit, and the test ids graded here are ours rather than a real instance's"
+      ]
+    },
+    {
+      "id": "browsergym",
+      "version": "0.14.3",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 182,
+      "requirements_sha256": "c0b3c691b94626d535170fc672e20a39542d74f23a949e40725d0a32e0c064e5",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "locked_components": [
+        "browsergym 0.14.3 and its nine sub-packages (core, experiments, miniwob, webarena, webarenalite, webarena-verified, visualwebarena, assistantbench, workarena 0.5.3)",
+        "playwright 1.44.0",
+        "gymnasium 1.4.0",
+        "weblinx-browsergym 0.0.3"
+      ],
+      "image_requirement": {
+        "found": "the wheels install a browser driver, not a browser. Without a browser binary and chromium's runtime libraries no episode can start",
+        "playwright_install_with_deps_fails": "playwright 1.44.0's `install --with-deps` names Debian 12 packages and this base is Debian 13: ttf-unifont and ttf-ubuntu-font-family have no installation candidate, and it aborts with 'Failed to install browsers'",
+        "what_worked": "let apt install the distro chromium so its dependencies come in, then `playwright install chromium` for playwright's own pinned build (chromium-1117)",
+        "do_not_purge": "removing the distro chromium afterwards takes libgobject-2.0.so.0 with it and playwright's chrome exits 127 with 'error while loading shared libraries' -- what the image needs is those libraries, not that browser",
+        "platform_consequence": "the second library here whose image needs something pip cannot deliver (deepspeed needs g++ and libgomp1). This is not a missing platform capability: base_image accepts any image and ExistingFrameworkImageSpec (kind: \"prebuilt\") accepts one built elsewhere. What is missing is a base that carries these things, built and pushed and pinned by digest -- the same authorization the locks are waiting on"
+      },
+      "offline_result": {
+        "ran": "gymnasium.make('browsergym/openended', headless=True) over a local file:// page, --network=none, 4 CPUs",
+        "observation_keys": 15,
+        "page_url": "file:///page/page.html",
+        "before": {
+          "axtree_says_not_clicked": true,
+          "axtree_says_clicked": false
+        },
+        "action": "click('7') -- bid 7 is what the environment assigned to the button, read back out of its own flattened AXTree",
+        "after": {
+          "axtree_says_not_clicked": false,
+          "axtree_says_clicked": true,
+          "last_action_error": "",
+          "reward": 0,
+          "terminated": false,
+          "truncated": false
+        },
+        "action_set": "browsergym.core.action.highlevel.HighLevelActionSet(subsets=['chat','bid'])"
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "no base with a browser is pinned by digest, so no prepare descriptor can be written",
+        "no platform evaluation adapter, so nothing a run config can select",
+        "none of the real task suites was run: miniwob needs its HTML served, webarena and visualwebarena need hosted sites, workarena needs a ServiceNow instance",
+        "the page here is ours; the environment-owned scoring those suites provide is untested"
+      ]
+    },
+    {
+      "id": "ollama",
+      "version": "0.6.3",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "/usr/local/bin/python",
+      "proxied_egress": true,
+      "locked_wheels": 12,
+      "requirements_sha256": "3b1c041248a7321d3f48f40fe14f8ad2fcd3432211e57bc07a2f0a4d4243d3e2",
+      "offline_install": "pip install --no-index --no-deps --require-hashes -r requirements.lock: ok",
+      "two_versions": {
+        "client": "the pip package, 0.6.3 -- this is what the lock covers",
+        "server": "v0.40.13, a 1.5GB ollama-linux-amd64.tar.zst GitHub release asset; there is no CPU-only slim asset any more, and the file is .tar.zst while this host has no zstd, so it is unpacked in a build stage that installs one"
+      },
+      "image_requirement": {
+        "found": "the wheels give a client and no server, so the locked image alone cannot answer a single request",
+        "needs": [
+          "the ollama server binary and its lib/ollama runners on the image",
+          "LD_LIBRARY_PATH pointing at lib/ollama"
+        ],
+        "platform_consequence": "the third library here whose image needs something pip cannot deliver, alongside deepspeed and browsergym. base_image accepts any image, so the fix is the same: a base carrying the server, built and pushed and pinned by digest"
+      },
+      "offline_result": {
+        "ran": "ollama serve plus `ollama create smoke -f Modelfile`, then the locked python client against 127.0.0.1:11434, --network=none, 4 CPUs",
+        "model_source": "FROM /models/gguf/qwen2.5-0.5b-instruct-q4_k_m.gguf -- a Modelfile over a local file, so no pull from ollama's registry and no network at all",
+        "server_version": "0.40.13",
+        "client_version": "0.6.3",
+        "models_listed": [
+          "smoke:latest"
+        ],
+        "model_details": {
+          "family": "qwen2",
+          "parameter_size": "630.17M",
+          "quantization_level": "Q4_K_M"
+        },
+        "answers": [
+          {
+            "prompt": "what is 7 + 5",
+            "reply": "12",
+            "eval_count": 3,
+            "total_duration_ms": 1327.6
+          },
+          {
+            "prompt": "colour of a ripe banana",
+            "reply": "Yellow",
+            "eval_count": 2,
+            "total_duration_ms": 117.9
+          }
+        ],
+        "chat_seconds": 1.45,
+        "embeddings": {
+          "status_code": 501,
+          "message": "This server does not support embeddings. Start it with --embeddings"
+        }
+      },
+      "status": "image_prepared",
+      "not_yet": [
+        "no base carrying the server is pinned by digest, so no prepare descriptor can be written",
+        "no platform inference adapter, so nothing a run config can select",
+        "the model management it exists for is untested: nothing was pulled from ollama's registry, no tags, no concurrent requests, no GPU",
+        "embeddings were never obtained, only refused"
+      ]
+    },
+    {
+      "id": "sglang",
+      "version": "0.5.6",
+      "distribution": "sglang",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 46,
+      "requirements_sha256": "726307e0a6a2094e92722a2c0017967564924583e92a7a683e8129b6803b9522",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 81s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-sglang-20261101-011330-10782016 on one NVIDIA H200",
+        "model": "qwen3-14b-answerfact-step2000, a local Qwen3ForCausalLM checkpoint of 13 shards served with --dtype bfloat16 --tp 1 --mem-fraction-static 0.70",
+        "server_ready_seconds": 71,
+        "throughput": {
+          "requests": 8,
+          "concurrency": 8,
+          "seconds": 0.46,
+          "completion_tokens": 207,
+          "prompt_tokens": 216,
+          "output_tokens_per_second": 453.9
+        },
+        "faithfulness": {
+          "method": "the same three prompts at temperature 0, once through sglang's OpenAI-compatible endpoint and once through transformers' own generate() on the same checkpoint and chat template, in the same job after the server released the card",
+          "prompts_agreeing": 3,
+          "prompts_total": 3,
+          "byte_identical": true,
+          "reading": "this is what is verified: sglang reproduces the reference implementation's greedy decode exactly. It is NOT verified that the answers are correct -- they are not. The checkpoint ignores its input and emits memorised answer-fact text (two unrelated prompts both returned the same sentence about eigenvectors of A+B), so an arithmetic check against it fails under transformers too. The degenerate content belongs to this overfit step-2000 SFT checkpoint, not to sglang."
+        }
+      },
+      "status": "smoke_verified",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "the platform adapter (rsiplat.inferencers.sglang:SglangBatchAdapter) has now been run end to end against a real model -- Qwen3-4B-Instruct-2507 on one H200 through the real lease, transfer and exec path on 2026-11-02, 8 items, 155 measured completion tokens, all eight answers right (artifacts/adapter-smoke/sglang.json) -- so the status is smoke_verified. The first attempt hung instead, and fixing it is why the worker now carries an __main__ guard: Engine's spawned children re-imported the worker and died. It is not implemented: no run has selected it, and only in-process Engine, n=1, tp_size=1 and the qwen3 family have been exercised",
+        "no instruction-following checkpoint on this cluster, so serving quality is unmeasured: only engine faithfulness and throughput are",
+        "the torch downgrade to 2.9.1+cu128 is unreconciled with the base's 2.10.0+cu130, so sglang cannot yet share an image with an adapter built on the base's torch"
+      ],
+      "replaces_in_base": {
+        "torch": "the base carries 2.10.0+cu130; sglang 0.5.6 pins and installs 2.9.1+cu128",
+        "transformers": "the base carries 5.2.0; sglang's pin installs 4.57.1",
+        "reading": "a real constraint on what can share one image: an adapter that needs the base's torch 2.10/transformers 5.2 cannot sit in the same image as this sglang lock"
+      }
+    },
+    {
+      "id": "lmdeploy",
+      "version": "0.18.0",
+      "distribution": "lmdeploy",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 33,
+      "requirements_sha256": "e6dfde5ad6c6c04c1f887c32964b8c01e01637e199344ea71fa072a28d31d98d",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 30s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-lmdeploy-20261101-012111-72398371 on one NVIDIA H200",
+        "model": "qwen3-14b-answerfact-step2000, a local Qwen3ForCausalLM checkpoint of 13 shards loaded by the TurboMind engine with dtype bfloat16, tp 1, cache_max_entry_count 0.6",
+        "engine_load_seconds": 26.9,
+        "throughput": {
+          "requests": 8,
+          "batched": true,
+          "seconds": 0.98,
+          "generated_tokens": 244,
+          "output_tokens_per_second": 248.9
+        },
+        "faithfulness": {
+          "method": "the same three prompts at temperature 0, once through lmdeploy's pipeline and once through transformers' own generate() on the same checkpoint and chat template, in the same job",
+          "prompts_agreeing": 3,
+          "prompts_total": 3,
+          "byte_identical": true,
+          "reading": "TurboMind's greedy decode reproduces the reference implementation exactly on this checkpoint. As with sglang, the answers are not correct and that is the checkpoint's doing: it ignores its input and returns memorised answer-fact text, identically under transformers."
+        }
+      },
+      "status": "smoke_verified",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "the platform adapter (rsiplat.inferencers.lmdeploy:LmdeployBatchAdapter) has now been run end to end against a real model -- Qwen3-4B-Instruct-2507 on one H200 through the real lease, transfer and exec path on 2026-11-02, 8 items, 144 measured completion tokens, all eight answers right (artifacts/adapter-smoke/lmdeploy.json) -- so the status is smoke_verified. It is not implemented: no run has selected it, and only turbomind, n=1, tp=1 and the qwen3 family have been exercised",
+        "serving quality is still unmeasured, and the throughput above is the library's own rather than the adapter's: the adapter records no generation time, so a tokens/s cannot be read out of one of its runs. The claim that this cluster holds no instruction-following checkpoint was wrong -- Qwen3-4B-Instruct-2507 is one, and the adapter smoke used it",
+        "only the TurboMind backend was exercised; the PyTorch backend and the quantisation paths lmdeploy is chosen for (AWQ, KV-cache INT) are untested",
+        "the transformers upgrade to 5.22.1 is unreconciled with the 4.57.1 that the sglang lock installs, so the two inference locks cannot share one image either"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130 -- lmdeploy's manylinux wheel carries its own precompiled turbomind kernels and does not pin a different torch, unlike sglang",
+        "transformers": "the base carries 5.2.0; lmdeploy's pin installs 5.22.1, an upgrade rather than a downgrade",
+        "reading": "lmdeploy and an adapter built on the base's torch 2.10 can share one image; sglang and that adapter cannot"
+      }
+    },
+    {
+      "id": "litgpt",
+      "version": "0.5.13",
+      "distribution": "litgpt",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 9,
+      "requirements_sha256": "7944753e2c50f66310f309b5ff686769d9e38093eac2da0be0fc8c68b38a5ff6",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 3s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-litgpt-20261101-012404-45764684 on one NVIDIA H200",
+        "model": "litgpt's own GPT implementation at its pythia-160m config (162,322,944 parameters, 12 layers, hidden 768, padded vocab 50304, block 256) built from the package's bundled config, so nothing was downloaded",
+        "training": {
+          "task": "a learnable synthetic sequence: the next token is the successor modulo 64, so a falling loss is learning and not noise",
+          "steps": 24,
+          "first_loss": 10.9252,
+          "final_loss": 0.006,
+          "loss_curve_every_4": [
+            10.9252,
+            0.1597,
+            0.0236,
+            0.0122,
+            0.0086,
+            0.0068,
+            0.006
+          ],
+          "next_token_accuracy_after": 1.0,
+          "seconds": 1.55,
+          "tokens": 49152,
+          "train_tokens_per_second": 31769.9,
+          "peak_gpu_gib": 4.19
+        },
+        "reading": "litgpt's model, loss and optimizer path run on this GPU and learn: 24 steps took the loss from 10.9252 to 0.006 and next-token accuracy to 1.0 on a task the model can actually fit. Same shape of evidence as the locked trl result."
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "nothing real was fine-tuned: the measured run is litgpt's own small config on synthetic tokens, not a checkpoint conversion. litgpt needs an HF checkpoint converted into its own format first, and that conversion was not run",
+        "the Qwen3 architecture of the one local checkpoint is not among litgpt's supported configs, so the conversion has no input on this cluster yet"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "transformers": "unchanged at 5.2.0",
+        "reading": "litgpt's 9 wheels are lightning, jsonargparse and their helpers only. It is the one GPU lock so far that changes nothing the base already carries, so it can share an image with any adapter built on the base."
+      }
+    },
+    {
+      "id": "ray_serve",
+      "version": "2.59.0",
+      "distribution": "ray",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 1,
+      "requirements_sha256": "9230d138079fcefd8379978b3884293a9fa30a2127a8bf14fa126c5e2c0f1666",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 6s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-ray-serve-20261101-012711-32147885 on one NVIDIA H200",
+        "workload": "a single Ray Serve deployment holding the local qwen3-14b-answerfact-step2000 checkpoint in bfloat16 behind an HTTP route, driven over 127.0.0.1:8000 -- not a benchmark, six sequential requests",
+        "deployment": {
+          "ray": "2.59.0",
+          "ray_actor_options": "num_gpus 1, num_cpus 2",
+          "application_status_after_the_run": "ApplicationStatus.RUNNING",
+          "served_a_real_answer": true,
+          "first_answer_new_tokens": 32
+        },
+        "throughput": {
+          "requests": 6,
+          "sequential": true,
+          "seconds": 5.61,
+          "new_tokens": 196,
+          "output_tokens_per_second": 34.9,
+          "mean_latency_s": 0.94
+        },
+        "reading": "what is verified is the serving layer: Ray Serve started a controller and an HTTP proxy, placed a GPU actor, loaded real weights inside it and answered real requests, offline. The 34.9 output tokens/s is the speed of transformers' generate() inside a Serve actor at concurrency 1, and is NOT comparable to the sglang and lmdeploy numbers in this record -- Ray Serve is an orchestration layer and the engine under it here was plain transformers."
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform inference adapter, so nothing a run config can select",
+        "only one deployment on one node was exercised: no replica autoscaling, no multi-node placement group, no model composition, which are the reasons to choose Ray Serve at all",
+        "ray[serve] was never resolved as an extra -- the lock works only because this base already carries starlette, fastapi and uvicorn, so the same lock on a leaner image would not install"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "reading": "the lock is one wheel, because the extras that ray[serve] would pull are already in the base: starlette 0.52.1, fastapi 0.133.1, uvicorn 0.41.0, aiohttp 3.13.3 were all present and `from ray import serve` imported against them. This is why resolving against the digest-pinned base matters -- the lock is the delta to that exact image, not a standalone dependency set."
+      }
+    },
+    {
+      "id": "megatron_lm",
+      "version": "0.20.0",
+      "distribution": "megatron-core",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 1,
+      "requirements_sha256": "82fff8e4def476953fb03433455c683a42e98501dd611e58f9eaaa354d0ce04f",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 2s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-megatron-lm-20261101-014722-43392560 on one NVIDIA H200",
+        "workload": "a GPTModel built from megatron-core's own layer spec and trained for 24 optimizer steps on a learnable synthetic sequence -- not a pretraining run and not a benchmark",
+        "parallel_state": {
+          "tensor_model_parallel_world_size": 1,
+          "pipeline_model_parallel_world_size": 1,
+          "data_parallel_world_size": 1,
+          "note": "initialize_model_parallel and model_parallel_cuda_manual_seed both ran, so megatron-core's parallel machinery is exercised at degree 1"
+        },
+        "model": {
+          "parameters": 13724672,
+          "num_layers": 4,
+          "hidden_size": 512,
+          "layer_spec": "get_gpt_layer_local_spec",
+          "dtype": "float32",
+          "vocab_size": 1024,
+          "sequence_length": 128
+        },
+        "training": {
+          "steps": 24,
+          "first_loss": 7.1,
+          "final_loss": 0.033,
+          "loss_curve_every_4": [
+            7.1,
+            4.047,
+            2.2099,
+            0.3461,
+            0.1201,
+            0.0663,
+            0.033
+          ],
+          "seconds": 1.29,
+          "tokens": 24576,
+          "train_tokens_per_second": 19073.8,
+          "peak_gpu_gib": 1.17
+        },
+        "reading": "megatron-core's model, loss and optimizer path run on this GPU and learn. The local layer spec was used on purpose: the default spec wants transformer_engine, which this base does not carry, so what is proven is the transformer-engine-free path.",
+        "first_attempt_failed": "an earlier job with bf16=True raised 'expected scalar type BFloat16 but found Float' -- megatron-core's bf16 flag means the module is already half precision and does not cast for you (job libgpu-megatron-lm-20261101-014246-66861449)"
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "degree-1 parallelism only: tensor, pipeline, sequence and context parallelism are the reason to choose Megatron and none of them was exercised, which needs more than one GPU",
+        "the transformer_engine path, its fused kernels and FP8 are untested because the base does not carry transformer_engine",
+        "no real checkpoint was trained or converted: the measured run is a 13.7M-parameter model on synthetic tokens"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "reading": "the lock is one wheel: megatron-core's manylinux wheel against this base needs nothing added. It can share an image with any adapter built on the base."
+      }
+    },
+    {
+      "id": "unsloth",
+      "version": "2026.10.11",
+      "distribution": "unsloth",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 17,
+      "requirements_sha256": "7aa8610f3b0cb468b99e65c23c222b57400e19094c71fdfc46bbc2167c335832",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 16s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-unsloth-20261101-015136-97250930 on one NVIDIA H200",
+        "workload": "FastLanguageModel loaded the local qwen3-14b-answerfact-step2000 checkpoint in bfloat16, attached a rank-8 LoRA to the attention projections, and took 10 AdamW steps over eight short fixed strings -- not a dataset and not a benchmark",
+        "model": {
+          "load_seconds": 16.0,
+          "total_parameters": 14778792960,
+          "trainable_parameters": 10485760,
+          "trainable_fraction": 0.00071
+        },
+        "training": {
+          "steps": 10,
+          "first_loss": 6.897,
+          "final_loss": 6.4071,
+          "loss_curve": [
+            6.897,
+            6.8905,
+            6.8745,
+            6.85,
+            6.8081,
+            6.7552,
+            6.6858,
+            6.6044,
+            6.5142,
+            6.4071
+          ],
+          "seconds": 4.55,
+          "tokens_per_step": 168,
+          "peak_gpu_gib": 27.91
+        },
+        "its_own_fast_path_did_not_engage": {
+          "mlp_autograd_patching": "unsloth reported it could not patch MLP layers with its manual autograd engine",
+          "triton_kernels": "import failed: cannot import name 'SparseMatrix' from 'triton_kernels.tensor' -- the base's triton_kernels is a different version from the one unsloth expects",
+          "xformers": "unsloth reported the installed xformers does not match and told us to reinstall it",
+          "reading": "this is the honest limit of the result. unsloth loaded a real 14B checkpoint and a LoRA trained on it with a falling loss, but the fused kernels and patched autograd that are the whole reason to choose unsloth did not engage on this base. What ran was, in effect, peft LoRA under unsloth's loader -- so no speed or memory claim for unsloth can be made from this run."
+        }
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "unsloth's own fast path is unverified and currently broken on this base: its triton_kernels and xformers expectations are not met and its MLP autograd patching declined to engage, so the library's reason for existing is untested here",
+        "4-bit loading, its gradient-checkpointing variant and its export paths were not exercised",
+        "no real dataset: ten steps over eight fixed strings show the loss falling, not that a fine-tune converges"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "transformers": "unchanged at 5.2.0",
+        "peft": "the base carries 0.12.0; unsloth's pin installs 0.21.2",
+        "reading": "unsloth takes the base's torch as it finds it, which is why it installs at all here, but it moves peft forward by nine minor versions"
+      }
+    },
+    {
+      "id": "openrlhf",
+      "version": "0.11.2",
+      "distribution": "openrlhf",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 16,
+      "requirements_sha256": "6717b92f1042ef9af14167822133563c7405309b0822e856637b9aeff19fe171",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 16s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-openrlhf-20261101-020042-42826175 on one NVIDIA H200",
+        "workload": "openrlhf's own Actor loaded the local qwen3-14b-answerfact-step2000 checkpoint in bfloat16 with a rank-8 LoRA, and its own GPTLMLoss drove 12 AdamW steps over a learnable synthetic sequence -- no rollout, no reward model, no ray, no deepspeed",
+        "model": {
+          "load_seconds": 39.4,
+          "total_parameters": 14778792960,
+          "trainable_parameters": 10485760,
+          "actor_class": "Actor",
+          "wrapped": "PeftModelForCausalLM"
+        },
+        "training": {
+          "loss_class": "openrlhf.models.loss.GPTLMLoss",
+          "steps": 12,
+          "first_loss": 6.3438,
+          "final_loss": 3.9375,
+          "loss_curve": [
+            6.3438,
+            6.3125,
+            6.5312,
+            6.25,
+            6.2188,
+            5.6875,
+            5.5,
+            5.3125,
+            4.875,
+            4.5938,
+            4.3438,
+            3.9375
+          ],
+          "seconds": 1.86,
+          "tokens": 1536,
+          "train_tokens_per_second": 826.9,
+          "peak_gpu_gib": 29.2
+        },
+        "reading": "openrlhf's Actor wrapper and its supervised loss run on this GPU against a real 14B checkpoint and learn. That is the supervised half of the library.",
+        "rl_losses_not_exercised": "a follow-on probe of PolicyLoss and ValueLoss failed with TypeError: PolicyLoss.__init__() got an unexpected keyword argument 'clip_eps' -- 0.11.2 takes a different signature from the one the probe assumed, so the PPO losses are untested rather than broken"
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "the RLHF half is untested: PolicyLoss and ValueLoss were never successfully called, and the ray-based actor/critic/reward/reference topology that openrlhf exists to orchestrate was not run at all -- that needs more than one GPU",
+        "no deepspeed ZeRO stage was exercised, and openrlhf's launchers assume it",
+        "no real dataset: twelve steps on a synthetic sequence show the loss falling, not a converging fine-tune"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "reading": "openrlhf's 16 wheels take the base's torch as they find it, so it can share an image with an adapter built on the base"
+      }
+    },
+    {
+      "id": "verl",
+      "version": "0.9.1",
+      "distribution": "verl",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 9,
+      "requirements_sha256": "3862aca268d6b7c22f7e00501e51763a907cae66758d78002d55316887a1feb6",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 10s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-verl-20261101-020248-68931635 on one NVIDIA H200",
+        "workload": "verl's own PPO clip objective driving 10 AdamW steps on the local qwen3-14b-answerfact-step2000 checkpoint in bfloat16 with a rank-8 LoRA, on a synthetic reward that prefers higher token ids -- no rollout engine, no ray, no FSDP sharding, no hydra config",
+        "advantage_estimators_available": 14,
+        "advantage_estimator_names": [
+          "compute_gae_advantage_return",
+          "compute_grpo_outcome_advantage",
+          "compute_rloo_outcome_advantage",
+          "compute_remax_outcome_advantage",
+          "compute_reinforce_plus_plus_outcome_advantage",
+          "compute_opo_outcome_advantage",
+          "compute_gpg_outcome_advantage",
+          "compute_gdpo_outcome_advantage"
+        ],
+        "model": {
+          "load_seconds": 13.6,
+          "total_parameters": 14778792960,
+          "trainable_parameters": 10485760
+        },
+        "training": {
+          "loss_function": "verl.trainer.ppo.core_algos.compute_policy_loss, PPO clip, token-mean aggregation",
+          "steps": 10,
+          "first_loss": -2.3e-05,
+          "final_loss": -0.190512,
+          "loss_curve": [
+            -2.3e-05,
+            -0.007996,
+            -0.025382,
+            -0.063994,
+            -0.102623,
+            -0.142436,
+            -0.167176,
+            -0.178601,
+            -0.187858,
+            -0.190512
+          ],
+          "importance_ratio_first_last": [
+            1.0,
+            1.06005
+          ],
+          "mean_kl_penalty_after": 0.10393014,
+          "seconds": 1.38,
+          "peak_gpu_gib": 28.53
+        },
+        "reading": "the surrogate is negative by construction, so the number to read is the importance ratio: it moved from 1.0 to 1.06005 and the KL penalty from zero to 0.1039, which means verl's own policy-gradient math really did move the policy. What is verified is the algorithm core on a real 14B checkpoint, not the distributed system around it."
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "the distributed trainer is untested: ray, the FSDP and Megatron workers, the rollout engine and the hydra entry points are the reason to choose verl and none of them ran -- they need more than one GPU",
+        "no reward model and no real rollout: the advantages came from a synthetic reward, so nothing here says an RL run converges",
+        "thirteen of the fourteen advantage estimators were only enumerated, not executed; only the PPO clip policy loss and the kl penalty were called"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "reading": "verl's 9 wheels take the base's torch as they find it, so it can share an image with an adapter built on the base"
+      }
+    },
+    {
+      "id": "ms_swift",
+      "version": "4.6.0",
+      "distribution": "ms-swift",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 16,
+      "requirements_sha256": "c4dddd7ce262a6c2e63125f939cdfd3c96608c748cf9b490a93d89dbf4d6d7d3",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 3s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-ms-swift-20261101-020923-64489042 and the confirming run libgpu-ms-swift-20261101-021859-40177446, both on one NVIDIA H200",
+        "workload": "`swift sft`, ms-swift's own command-line entry point, run against the local qwen3-14b-answerfact-step2000 checkpoint over a 24-row local chat JSONL for 6 steps -- not a dataset from its hub and not a benchmark",
+        "training": {
+          "command": "swift sft --model <local 14B> --model_type qwen3 --template qwen3 --tuner_type lora --tuner_backend peft --lora_rank 8 --target_modules q_proj k_proj v_proj o_proj --max_steps 6",
+          "exit_code": 0,
+          "seconds": 103,
+          "logged_steps": 6,
+          "first_loss": 2.826474189758301,
+          "final_loss": 2.778907060623169,
+          "loss_curve": [
+            2.8265,
+            3.8632,
+            5.2864,
+            5.2767,
+            3.8084,
+            2.7789
+          ],
+          "trainer_state": "/var/tmp/swift_out/v0-20261031-181026/checkpoint-6/trainer_state.json"
+        },
+        "reading": "what is verified is that ms-swift's own CLI drives a real training loop against a real 14B checkpoint offline and writes a checkpoint and a trainer state. The loss is NOT evidence of learning: over six steps on twenty-four rows it goes up before it comes down (2.83, 3.86, 5.29, 5.28, 3.81, 2.78), which is noise, not a curve.",
+        "api_drift_found": {
+          "swift.llm": "gone in 4.6.0 -- sft_main, SftArguments and pretrain_main are exported from the top-level `swift` package, and an older `from swift.llm import ...` fails with a bare ModuleNotFoundError that looks like a broken install and is not one",
+          "train_type": "removed; SftArguments has 329 fields and the tuner selector is now `tuner_type`",
+          "model_type_and_template": "both have to be named for this checkpoint: it matches ['qwen3','qwen3_emb','qwen3_reranker'] by model and ['qwen3','deepseek_r1','qwen3_guard','yufeng_xguard','qwen3_thinking','qwen3_nothinking'] by template, and ms-swift refuses to guess",
+          "cost": "four jobs were spent on these: three discovering the arguments one error at a time, and one reading the checkpoint back"
+        },
+        "checkpoint_read_back": {
+          "checkpoint": "checkpoint-6",
+          "files": [
+            "adapter_config.json",
+            "adapter_model.safetensors",
+            "optimizer.pt",
+            "scheduler.pt",
+            "trainer_state.json",
+            "args.json"
+          ],
+          "adapter": {
+            "peft_type": "LORA",
+            "r": 8,
+            "lora_alpha": 16.0,
+            "target_modules": [
+              "v_proj",
+              "o_proj",
+              "k_proj",
+              "q_proj"
+            ],
+            "task_type": "CAUSAL_LM"
+          },
+          "saved_parameter_count": 10485760,
+          "reading": "it trained a rank-8 LoRA, not the full model: the only tensor file saved is adapter_model.safetensors and it holds 10,485,760 parameters, the same count the unsloth and openrlhf runs report for the same rank on the same checkpoint. The two runs produced an identical loss curve, so the first one -- which left tuner_type at its default -- was LoRA as well, and `swift sft` does not default to a full fine-tune the way the megatron-side default suggested it might"
+        }
+      },
+      "status": "smoke_verified",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "the platform adapter (rsiplat.trainers.ms_swift:MsSwiftAdapter) has now been run end to end against a real model -- Qwen3-4B-Instruct-2507 on one H200 through the real lease, transfer, training bootstrap and output download on 2026-11-02, six steps, a collected checkpoint-6 holding a 5,898,240-parameter rank-8 LoRA (artifacts/adapter-smoke/ms_swift.json) -- so the status is smoke_verified. Getting there needed one adapter fix: ms-swift's unconditional last-checkpoint symlink made the output uncollectable, because a unit cannot hand a link back. It is not implemented: no run has selected it, only swift sft and a LoRA tuner have been exercised, and no inference adapter here consumes a PEFT adapter directory",
+        "nothing converged: six steps over twenty-four rows with a non-monotonic loss shows the trainer runs, not that a fine-tune works",
+        "none of the reasons to choose ms-swift was exercised: no RLHF trainer, no megatron backend, no sequence parallelism, no export or quantisation path, and none of its own dataset hub"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "trl": "the lock adds trl 0.29.1, datasets 4.8.4 and the aliyun/oss client ms-swift needs for its own hub",
+        "reading": "ms-swift's 16 wheels take the base's torch as they find it"
+      }
+    },
+    {
+      "id": "promptfoo",
+      "version": "0.125.1",
+      "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
+      "python": "not applicable: promptfoo is a Node tool, run from node_modules/.bin/promptfoo",
+      "node": "v22.23.4, unpacked from the official tarball into /opt/node, because Debian 13 packages 20.19.2 and promptfoo 0.125.1 requires >= 22.22.0",
+      "proxied_egress": true,
+      "lock_kind": "npm package-lock.json, not a pip requirements lock. locked_wheels below is its entry count and requirements_sha256 its sha256, so that one shape of record covers both kinds; 682 of the 683 entries carry an integrity hash and the one that does not is the root project.",
+      "locked_wheels": 683,
+      "requirements_sha256": "d12e586e047874d3251ed6a6f4d2517f579dcfac5ced351dd8aced506a311eae",
+      "offline_install": "npm ci --offline --cache <dir> with --network none: 620 packages in 10s, ok",
+      "endpoint_result": {
+        "command": "promptfoo eval --no-cache",
+        "cases": 2,
+        "assertion": "promptfoo's own `contains` assertion on each case",
+        "successes": 2,
+        "failures": 0,
+        "errors": 0,
+        "total_tokens": 75,
+        "duration_ms": 1797,
+        "output": "runtime/framework_images/20261031/promptfoo_smoke.json"
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image receipt, and not for want of an image: FrameworkImageSpec and ExistingFrameworkImageSpec both name a library by pip distribution version and prepare probes it with importlib.metadata, so neither can express an npm tool. Expressing one is platform work, not packaging work.",
+        "the node 22 base it ran in was built but not pushed, so nothing about it is digest-pinned yet",
+        "no platform adapter: no entry point, so a run configuration cannot select it by name",
+        "only the openai-compatible provider over the configured endpoint was exercised; none of promptfoo's red-teaming or RAG features was"
+      ]
+    },
+    {
+      "id": "roll",
+      "version": "0.3.0",
+      "distribution": "roll",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 1,
+      "requirements_sha256": "e1ea5c78298eaa90ec5b54247dc5d2bfab6c255f409c06e2ac5f86aee88d933e",
+      "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 1s on the GPU node, no network at all",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": {
+        "job": "libgpu-roll-20261101-145956-96788076 on one NVIDIA H200",
+        "workload": "ROLL's own actor path, not a hand-rolled one: roll.models.model_providers.default_actor_model_provider built the model from a roll.configs.ModelArguments pointing at the local qwen3-14b-answerfact-step2000, then 12 AdamW steps over a learnable synthetic sequence, then ROLL's own adaptive KL controller on a measured KL. No ray, no rollout, no reward worker.",
+        "model": {
+          "provider": "roll.models.model_providers.default_actor_model_provider",
+          "load_seconds": 28.0,
+          "wrapped": "PeftModelForCausalLM",
+          "total_parameters": 14778792960,
+          "trainable_parameters": 10485760
+        },
+        "training": {
+          "steps": 12,
+          "first_loss": 6.3336,
+          "final_loss": 3.9259,
+          "loss_curve": [
+            6.3336,
+            6.3027,
+            6.5344,
+            6.2356,
+            6.2135,
+            5.693,
+            5.4815,
+            5.3197,
+            4.8914,
+            4.5888,
+            4.3349,
+            3.9259
+          ],
+          "seconds": 3.71,
+          "tokens": 1536,
+          "train_tokens_per_second": 414.2,
+          "peak_gpu_gib": 28.0
+        },
+        "kl_controller": {
+          "controller": "roll.utils.kl_controller.AdaptiveKLController",
+          "measured_kl_adapter_vs_base": 0.56095099,
+          "init_coef": 0.2,
+          "coef_trajectory": [
+            0.2,
+            0.202048,
+            0.204117,
+            0.206207,
+            0.208319
+          ],
+          "reading": "the KL is measured on the model ROLL loaded, by running it once with the adapter on and once with it disabled, so the number the controller reacts to is real"
+        },
+        "reading": "what is verified is ROLL's own model-construction path and its own KL controller, against a real 14B checkpoint, with a falling loss. That is the single-process core of the library."
+      },
+      "status": "library_locked",
+      "not_yet": [
+        "no image pushed, so no digest-pinned receipt and no image_prepared",
+        "no platform training adapter, so nothing a run config can select",
+        "the distributed pipeline is untested: ROLL exists to orchestrate actor, critic, reward and reference workers over ray, and none of that ran -- it needs more than one GPU",
+        "none of ROLL's rule-based reward workers under roll/pipeline/rlvr/rewards was executed, so no reward signal was scored",
+        "no real dataset: twelve steps on a synthetic sequence show the loss falling, not a converging RL run"
+      ],
+      "replaces_in_base": {
+        "torch": "unchanged at 2.10.0+cu130",
+        "reading": "the lock is one wheel and nothing else, because the base already satisfies every ROLL dependency. This is the measured answer to the catalog's note that ROLL's image is the base the prepared images derive from: the base carries ROLL's whole dependency environment -- ray 2.48.0, megatron-core 0.16.0rc0, vllm, hydra-core 1.3.2, tensordict 0.11.0, codetiming 1.4.0 -- and the only thing it was missing was ROLL's own package. pip resolved 0 dependencies to fetch from the index."
+      },
+      "source": {
+        "route": "GitHub, not an index: PyPI's `roll` is pyrates/roll, a web microframework",
+        "repo": "https://github.com/alibaba/ROLL.git",
+        "commit": "d3506ea9e280ae720fb74df9f82db6efac1c72d5",
+        "built": "wheel built inside the pinned GPU base image, by the same interpreter that runs it (pip 26.0.1, setuptools 80.10.2), so the UNKNOWN-0.0.0 stub the control host's setuptools 59.6.0 produces cannot happen",
+        "built_wheel": "roll-0.3.0-py3-none-any.whl",
+        "wheel_verified_from": "its own METADATA: Name roll, Version 0.3.0",
+        "commit_is_the_version": "0.3.0 is what the project calls itself; the commit is what identifies what ran"
+      }
+    },
+    {
+      "id": "slime",
+      "version": "0.4.0",
+      "distribution": "slime",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 33,
+      "requirements_sha256": "c2d6461bb01ab707aa98e37cf5c3779ac651184093f1d75f03d283de500ff37c",
+      "offline_install": "33 locked wheels installed with --no-index --require-hashes in 6s",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": "job libgpu-slime-20261101-151349-30483909. slime's own PPO objective, slime.utils.ppo_utils.compute_policy_loss(ppo_kl, advantages, eps_clip, eps_clip_high, eps_clip_c), drove 10 real optimizer steps on the local qwen3-14b-answerfact-step2000 checkpoint (14,778,792,960 parameters) with a 10,485,760-parameter LoRA: loss -0.000023 -> -0.191174 over the 10 steps in 5.04s, peak 28.49 GiB. The importance ratio slime's own importance_weights(mode='tis') saw moved 1.0 -> 1.0755 and the KL from its own compute_approx_kl(kl_loss_type='k3') moved 0.0 -> 0.30039525, so the objective was tracking a policy that actually changed. slime.rollout.rm_hub.deepscaler.get_deepscaler_rule_based_reward scored a correct boxed answer 1 and a wrong one 0 on real strings, so the rule-based reward separates.",
+      "status": "library_locked",
+      "not_yet": [
+        "The checkpoint was loaded by transformers + peft, NOT by slime's own Megatron backend, which needs a multi-process parallel launch; so slime's optimizer objective and reward rule are exercised, its training backend is not.",
+        "No SGLang rollout and no ray: generation and the actor/rollout topology did not run.",
+        "compute_gspo_kl and compute_cispo_loss were only introspected (their signatures are recorded), not driven.",
+        "No image has been pushed and no rsiplat adapter exists, so this is a locked and GPU-measured library, not an integrated one."
+      ],
+      "source": {
+        "repo": "https://github.com/THUDM/slime.git",
+        "commit": "540ea919e45b8b929198abce008a103be9cfc779",
+        "built_in": "the digest-pinned GPU base, so the wheel is built by the same interpreter that runs it",
+        "source_wheel": "slime-0.4.0-cp312-cp312-manylinux1_x86_64.whl",
+        "source_wheel_sha256": "09777b31c6ba5c86f10d55ea78d42bbc3a684f96d140a2e45402aaa7301b9636",
+        "why_from_source": "slime publishes no wheel on PyPI; the commit is the version."
+      }
+    },
+    {
+      "id": "dare",
+      "version": "a464293a",
+      "distribution": "none -- DARE has no pyproject.toml and no setup.py, so the commit is the version",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 2,
+      "requirements_sha256": "4dd340da3d4ae796171f3a67a7148f4535450a76da750fbefe6247a040c375b8",
+      "offline_install": "2 locked wheels (transformers 4.57.1 + huggingface-hub 0.36.2) installed with --no-index --require-hashes; exit 0",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": "job libgpu-dare-20261101-160318-99872872. DARE's own dLLM RL core, verl/trainer/ppo/dllm_core_algos.py, imported inside the digest-pinned base and exposes the paper's seven objectives (compute_policy_loss, _bgpo, _ebpo, _espo, _spg, compute_mdpo_policy_loss, compute_dpo_loss) and seven masking forward processes (d1, coupled_grpo, bgpo, ebpo, espo, spg, vrpo). Its own _forward_process_d1 ran on real token tensors and returned its three documented outputs, masking 71 tokens. Two of its objectives then drove four real optimizer steps each on the local 14B Qwen3 checkpoint with a 10,485,760-parameter LoRA, producing finite losses that moved as the policy moved: compute_policy_loss 0.0 -> 0.001602 and the paper's BGPO -0.000088 -> 0.000300, peak 29.94 GiB.",
+      "status": "library_locked",
+      "not_yet": [
+        "DARE was NOT driven against a diffusion LM. JetLM/SDAR-1.7B-Chat is on disk and was tried first; its trust_remote_code modelling imports LossKwargs from transformers.utils, which transformers 4.57.1 -- DARE's OWN pin -- no longer provides. Finding some third transformers version that satisfies both would be a hand-resolved environment, not DARE's, so it was not done. This is the single gate on DARE: a dLLM backbone the project's own pin can load.",
+        "The backbone actually used, qwen3-14b-answerfact-step2000, is autoregressive, so DARE's masking and objectives were exercised as real tensor math and real gradients, not against a diffusion model's likelihood.",
+        "EBPO and SPG were not driven: EBPO wants one composite ELBO per sample with shape [B] and SPG takes a log_prob this probe did not build. Their signatures are recorded; they are untested here, not broken.",
+        "None of DARE's FSDP SFT/DPO trainers ran, there was no ray and no rollout, and the vendored OpenCompass evaluation side was not run at all.",
+        "No image is pushed and no rsiplat adapter exists."
+      ],
+      "source": {
+        "repo": "https://github.com/yjyddq/DARE.git",
+        "commit": "a464293a206bdd8d234a7222151f9e7e66ed49e3",
+        "identified_by": "The catalog carried the bare string 'dare' with no org/repo. The upstream is yjyddq/DARE, confirmed two ways that agree: the arXiv HTML of 'DARE: Diffusion Large Language Models Alignment and Reinforcement Executor' (arXiv:2604.04215) links it, and GitHub's own repository search returns it under the topics verl, diffusion-language-models and alignment. Its README then matches every term of this row's description -- LLaDA 48 mentions, Dream 21, SDAR 24, verl 4, OpenCompass 13, preference 5, PEFT 7, SFT 19. An earlier candidate (Gen-Verse/dLLM-RL) was rejected because it mentions verl and OpenCompass zero times.",
+        "how_it_is_run": "upstream's own instruction is a checkout on PYTHONPATH; DARE vendors its own forks of verl (311 py files, 56 of them dLLM-specific) and opencompass inside the repo, and only the vendored opencompass has a setup.py."
+      },
+      "locked_what": "Not DARE -- there is no DARE distribution to lock. What is locked is transformers==4.57.1 from DARE's own requirements.txt, because the base ships transformers 5.2.0. That resolved to a 2-wheel hash-pinned delta against the digest-pinned base."
+    },
+    {
+      "id": "lmms_eval",
+      "version": "0.7.4",
+      "distribution": "lmms-eval",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 48,
+      "requirements_sha256": "7f8fa83530884a181a6ccba147ed54cc5b89bf81948f6d3fc5ff1a3d836b6a37",
+      "offline_install": "48 locked wheels installed with --no-index --require-hashes in 12s",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": "job libgpu-lmms-eval-20261101-165901-42238869. lmms-eval 0.7.4 scored Qwen2.5-VL-3B-Instruct on AI2D and produced exact_match 0.825, stderr 0.0608, over 40 of that split's 3088 test questions (lmms-eval's own --limit), through its own qwen2_5_vl model class and its own flexible-extract path. The metric is lmms-eval's own rule-based exact_match with ignore_case and ignore_punctuation; no judge model and no API key were involved, so the number is not another LLM's opinion. The score was read out of lmms-eval's own results file, 20261101_165949_results.json, not computed here.",
+      "status": "adapter_unverified",
+      "not_yet": [
+        "40 of 3088 questions on ONE task. AI2D is one of the 58 task groups the wheel ships; nothing else in lmms-eval's benchmark set has been run, and this number says nothing about the rest.",
+        "The task config is a copy. The base image's datasets raises ConnectionError(OfflineModeIsEnabled) rather than falling back to its cache, so the hub id lmms-lab-encoder/ai2d cannot be resolved in a job with no network. The copied ai2d task, renamed ai2d_cached so the run says so, points at the very parquet shards that hub id resolves to (test-00000-of-00002.parquet and test-00001-of-00002.parquet, 62292686 and 77173738 bytes). Rows, images, prompt and metric are untouched, but a plain unmodified lmms-eval task will not run offline on this base.",
+        "The checkpoint had to be fetched over the mihomo relay rather than the platform's egress proxy, which does not reach huggingface.co at all.",
+        "A platform adapter now exists and a run configuration can select it by name, but it has not been run against the real library: that needs one GPU lease with the multimodal checkpoint. So the row is adapter_unverified, not smoke_verified."
+      ]
+    },
+    {
+      "id": "vlmevalkit",
+      "version": "0.1.0",
+      "distribution": "vlmeval",
+      "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "python": "/usr/bin/python3",
+      "proxied_egress": true,
+      "locked_wheels": 73,
+      "requirements_sha256": "5b2eca93e45d805b8ed1bec9b31cb954d86c6ecb4941557218b1d12752a27429",
+      "offline_install": "73 locked wheels in 17s, plus the 1-wheel rouge-score correction; both exit 0",
+      "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
+      "gpu_result": "job libgpu-vlmevalkit-20261101-172322-3215483. VLMEvalKit ran real inference over 300 real MMBench dev EN rows with Qwen2.5-VL-3B-Instruct, through its own Qwen2VLChat class and its own dataset loader, in 91 seconds at about 3.3 rows/s, and wrote its predictions to its own xlsx. The rows are the first 300 of the genuine MMBench_dev_en TSV (4317 rows, answer spread A 80 / B 116 / C 54 / D 50 in the subset), carried under the name MMBench_dev_en_first300 so a number on it cannot be read as a number on the split.",
+      "status": "library_locked",
+      "not_yet": [
+        "NO VLMEvalKit accuracy number was obtained, and none is claimed. Forced to its own rule-based judge (--judge exact_matching) it completes and then writes an EMPTY accuracy table -- the acc.csv is 18 bytes, the header '\"split\",\"Overall\"' and no rows -- because only 3 of the 300 predictions are a bare letter; the rest are of the form 'B. The group of people is physically eng...', and the extractor drops them rather than scoring them.",
+        "Left to itself VLMEvalKit's MMBench path builds an LLM judge instead: it logs 'Using API Base: https://api.openai.com/v1/chat/completions; API Key:' with an empty key and, with no egress, sat there 43 minutes and wrote no score. So on this benchmark VLMEvalKit effectively requires a judge model, which is a dependency on another LLM that the platform has not decided to take.",
+        "As a cross-check only, and NOT as VLMEvalKit's metric: counting its saved predictions whose text begins with the gold letter gives 240 of 300, 0.80. That is arithmetic done here on its output file, it is not a VLMEvalKit score, and it is not comparable to a published MMBench number.",
+        "The checkpoint came over the mihomo relay because the platform's egress proxy does not reach huggingface.co; the MMBench TSV came from a Hugging Face mirror because VLMEvalKit's own host, opencompass.openxlab.space, is unreachable from here on both proxies.",
+        "No image is pushed and no rsiplat evaluator adapter exists."
+      ],
+      "source": {
+        "repo": "https://github.com/open-compass/VLMEvalKit.git",
+        "commit": "e6fcedaf159a88bc504c7a6d2da947282ba0896f",
+        "built_in": "the digest-pinned GPU base",
+        "source_wheel": "vlmeval-0.1.0-py3-none-any.whl",
+        "source_wheel_sha256": "93d0ea7502b85af327b46dbd7c7e5a626c9ee8bc0a1e0a4cbcf833f64146046d",
+        "why_from_source": "its setup.py declares version 0.1.0 for every commit, so the commit is the real identity."
+      },
+      "locked_what": "73 wheels from its own declared dependencies, plus one correction: VLMEvalKit's requirements.txt asks for 'rouge' (distribution rouge 1.0.1, module 'rouge') while its own code does 'from rouge_score import rouge_scorer' in vlmeval/dataset/utils/mmlongbench_metrics.py:15, which is the different distribution rouge-score. A faithful resolution of its declared dependencies therefore cannot satisfy its imports, and the first job died on ModuleNotFoundError: No module named 'rouge_score'. rouge-score 0.1.2 is locked separately as resolved/vlmevalkit-extra so the record shows it is a correction to upstream's dependency NAME, not a version chosen here."
     }
-   },
-   "status": "smoke_verified",
-   "not_yet": [
-    "no image pushed, so no digest-pinned receipt and no image_prepared",
-    "the platform adapter (rsiplat.trainers.ms_swift:MsSwiftAdapter) has now been run end to end against a real model -- Qwen3-4B-Instruct-2507 on one H200 through the real lease, transfer, training bootstrap and output download on 2026-11-02, six steps, a collected checkpoint-6 holding a 5,898,240-parameter rank-8 LoRA (artifacts/adapter-smoke/ms_swift.json) -- so the status is smoke_verified. Getting there needed one adapter fix: ms-swift's unconditional last-checkpoint symlink made the output uncollectable, because a unit cannot hand a link back. It is not implemented: no run has selected it, only swift sft and a LoRA tuner have been exercised, and no inference adapter here consumes a PEFT adapter directory",
-    "nothing converged: six steps over twenty-four rows with a non-monotonic loss shows the trainer runs, not that a fine-tune works",
-    "none of the reasons to choose ms-swift was exercised: no RLHF trainer, no megatron backend, no sequence parallelism, no export or quantisation path, and none of its own dataset hub"
-   ],
-   "replaces_in_base": {
-    "torch": "unchanged at 2.10.0+cu130",
-    "trl": "the lock adds trl 0.29.1, datasets 4.8.4 and the aliyun/oss client ms-swift needs for its own hub",
-    "reading": "ms-swift's 16 wheels take the base's torch as they find it"
-   }
-  },
-  {
-   "id": "promptfoo",
-   "version": "0.125.1",
-   "base_image": "python@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea",
-   "python": "not applicable: promptfoo is a Node tool, run from node_modules/.bin/promptfoo",
-   "node": "v22.23.4, unpacked from the official tarball into /opt/node, because Debian 13 packages 20.19.2 and promptfoo 0.125.1 requires >= 22.22.0",
-   "proxied_egress": true,
-   "lock_kind": "npm package-lock.json, not a pip requirements lock. locked_wheels below is its entry count and requirements_sha256 its sha256, so that one shape of record covers both kinds; 682 of the 683 entries carry an integrity hash and the one that does not is the root project.",
-   "locked_wheels": 683,
-   "requirements_sha256": "d12e586e047874d3251ed6a6f4d2517f579dcfac5ced351dd8aced506a311eae",
-   "offline_install": "npm ci --offline --cache <dir> with --network none: 620 packages in 10s, ok",
-   "endpoint_result": {
-    "command": "promptfoo eval --no-cache",
-    "cases": 2,
-    "assertion": "promptfoo's own `contains` assertion on each case",
-    "successes": 2,
-    "failures": 0,
-    "errors": 0,
-    "total_tokens": 75,
-    "duration_ms": 1797,
-    "output": "runtime/framework_images/20261031/promptfoo_smoke.json"
-   },
-   "status": "library_locked",
-   "not_yet": [
-    "no image receipt, and not for want of an image: FrameworkImageSpec and ExistingFrameworkImageSpec both name a library by pip distribution version and prepare probes it with importlib.metadata, so neither can express an npm tool. Expressing one is platform work, not packaging work.",
-    "the node 22 base it ran in was built but not pushed, so nothing about it is digest-pinned yet",
-    "no platform adapter: no entry point, so a run configuration cannot select it by name",
-    "only the openai-compatible provider over the configured endpoint was exercised; none of promptfoo's red-teaming or RAG features was"
-   ]
-  },
-  {
-   "id": "roll",
-   "version": "0.3.0",
-   "distribution": "roll",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 1,
-   "requirements_sha256": "e1ea5c78298eaa90ec5b54247dc5d2bfab6c255f409c06e2ac5f86aee88d933e",
-   "offline_install": "pip install --no-index --no-cache-dir --find-links wheels -r requirements.lock: ok in 1s on the GPU node, no network at all",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": {
-    "job": "libgpu-roll-20261101-145956-96788076 on one NVIDIA H200",
-    "workload": "ROLL's own actor path, not a hand-rolled one: roll.models.model_providers.default_actor_model_provider built the model from a roll.configs.ModelArguments pointing at the local qwen3-14b-answerfact-step2000, then 12 AdamW steps over a learnable synthetic sequence, then ROLL's own adaptive KL controller on a measured KL. No ray, no rollout, no reward worker.",
-    "model": {
-     "provider": "roll.models.model_providers.default_actor_model_provider",
-     "load_seconds": 28.0,
-     "wrapped": "PeftModelForCausalLM",
-     "total_parameters": 14778792960,
-     "trainable_parameters": 10485760
-    },
-    "training": {
-     "steps": 12,
-     "first_loss": 6.3336,
-     "final_loss": 3.9259,
-     "loss_curve": [
-      6.3336,
-      6.3027,
-      6.5344,
-      6.2356,
-      6.2135,
-      5.693,
-      5.4815,
-      5.3197,
-      4.8914,
-      4.5888,
-      4.3349,
-      3.9259
-     ],
-     "seconds": 3.71,
-     "tokens": 1536,
-     "train_tokens_per_second": 414.2,
-     "peak_gpu_gib": 28.0
-    },
-    "kl_controller": {
-     "controller": "roll.utils.kl_controller.AdaptiveKLController",
-     "measured_kl_adapter_vs_base": 0.56095099,
-     "init_coef": 0.2,
-     "coef_trajectory": [
-      0.2,
-      0.202048,
-      0.204117,
-      0.206207,
-      0.208319
-     ],
-     "reading": "the KL is measured on the model ROLL loaded, by running it once with the adapter on and once with it disabled, so the number the controller reacts to is real"
-    },
-    "reading": "what is verified is ROLL's own model-construction path and its own KL controller, against a real 14B checkpoint, with a falling loss. That is the single-process core of the library."
-   },
-   "status": "library_locked",
-   "not_yet": [
-    "no image pushed, so no digest-pinned receipt and no image_prepared",
-    "no platform training adapter, so nothing a run config can select",
-    "the distributed pipeline is untested: ROLL exists to orchestrate actor, critic, reward and reference workers over ray, and none of that ran -- it needs more than one GPU",
-    "none of ROLL's rule-based reward workers under roll/pipeline/rlvr/rewards was executed, so no reward signal was scored",
-    "no real dataset: twelve steps on a synthetic sequence show the loss falling, not a converging RL run"
-   ],
-   "replaces_in_base": {
-    "torch": "unchanged at 2.10.0+cu130",
-    "reading": "the lock is one wheel and nothing else, because the base already satisfies every ROLL dependency. This is the measured answer to the catalog's note that ROLL's image is the base the prepared images derive from: the base carries ROLL's whole dependency environment -- ray 2.48.0, megatron-core 0.16.0rc0, vllm, hydra-core 1.3.2, tensordict 0.11.0, codetiming 1.4.0 -- and the only thing it was missing was ROLL's own package. pip resolved 0 dependencies to fetch from the index."
-   },
-   "source": {
-    "route": "GitHub, not an index: PyPI's `roll` is pyrates/roll, a web microframework",
-    "repo": "https://github.com/alibaba/ROLL.git",
-    "commit": "d3506ea9e280ae720fb74df9f82db6efac1c72d5",
-    "built": "wheel built inside the pinned GPU base image, by the same interpreter that runs it (pip 26.0.1, setuptools 80.10.2), so the UNKNOWN-0.0.0 stub the control host's setuptools 59.6.0 produces cannot happen",
-    "built_wheel": "roll-0.3.0-py3-none-any.whl",
-    "wheel_verified_from": "its own METADATA: Name roll, Version 0.3.0",
-    "commit_is_the_version": "0.3.0 is what the project calls itself; the commit is what identifies what ran"
-   }
-  },
-  {
-   "id": "slime",
-   "version": "0.4.0",
-   "distribution": "slime",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 33,
-   "requirements_sha256": "c2d6461bb01ab707aa98e37cf5c3779ac651184093f1d75f03d283de500ff37c",
-   "offline_install": "33 locked wheels installed with --no-index --require-hashes in 6s",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": "job libgpu-slime-20261101-151349-30483909. slime's own PPO objective, slime.utils.ppo_utils.compute_policy_loss(ppo_kl, advantages, eps_clip, eps_clip_high, eps_clip_c), drove 10 real optimizer steps on the local qwen3-14b-answerfact-step2000 checkpoint (14,778,792,960 parameters) with a 10,485,760-parameter LoRA: loss -0.000023 -> -0.191174 over the 10 steps in 5.04s, peak 28.49 GiB. The importance ratio slime's own importance_weights(mode='tis') saw moved 1.0 -> 1.0755 and the KL from its own compute_approx_kl(kl_loss_type='k3') moved 0.0 -> 0.30039525, so the objective was tracking a policy that actually changed. slime.rollout.rm_hub.deepscaler.get_deepscaler_rule_based_reward scored a correct boxed answer 1 and a wrong one 0 on real strings, so the rule-based reward separates.",
-   "status": "library_locked",
-   "not_yet": [
-    "The checkpoint was loaded by transformers + peft, NOT by slime's own Megatron backend, which needs a multi-process parallel launch; so slime's optimizer objective and reward rule are exercised, its training backend is not.",
-    "No SGLang rollout and no ray: generation and the actor/rollout topology did not run.",
-    "compute_gspo_kl and compute_cispo_loss were only introspected (their signatures are recorded), not driven.",
-    "No image has been pushed and no rsiplat adapter exists, so this is a locked and GPU-measured library, not an integrated one."
-   ],
-   "source": {
-    "repo": "https://github.com/THUDM/slime.git",
-    "commit": "540ea919e45b8b929198abce008a103be9cfc779",
-    "built_in": "the digest-pinned GPU base, so the wheel is built by the same interpreter that runs it",
-    "source_wheel": "slime-0.4.0-cp312-cp312-manylinux1_x86_64.whl",
-    "source_wheel_sha256": "09777b31c6ba5c86f10d55ea78d42bbc3a684f96d140a2e45402aaa7301b9636",
-    "why_from_source": "slime publishes no wheel on PyPI; the commit is the version."
-   }
-  },
-  {
-   "id": "dare",
-   "version": "a464293a",
-   "distribution": "none -- DARE has no pyproject.toml and no setup.py, so the commit is the version",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 2,
-   "requirements_sha256": "4dd340da3d4ae796171f3a67a7148f4535450a76da750fbefe6247a040c375b8",
-   "offline_install": "2 locked wheels (transformers 4.57.1 + huggingface-hub 0.36.2) installed with --no-index --require-hashes; exit 0",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": "job libgpu-dare-20261101-160318-99872872. DARE's own dLLM RL core, verl/trainer/ppo/dllm_core_algos.py, imported inside the digest-pinned base and exposes the paper's seven objectives (compute_policy_loss, _bgpo, _ebpo, _espo, _spg, compute_mdpo_policy_loss, compute_dpo_loss) and seven masking forward processes (d1, coupled_grpo, bgpo, ebpo, espo, spg, vrpo). Its own _forward_process_d1 ran on real token tensors and returned its three documented outputs, masking 71 tokens. Two of its objectives then drove four real optimizer steps each on the local 14B Qwen3 checkpoint with a 10,485,760-parameter LoRA, producing finite losses that moved as the policy moved: compute_policy_loss 0.0 -> 0.001602 and the paper's BGPO -0.000088 -> 0.000300, peak 29.94 GiB.",
-   "status": "library_locked",
-   "not_yet": [
-    "DARE was NOT driven against a diffusion LM. JetLM/SDAR-1.7B-Chat is on disk and was tried first; its trust_remote_code modelling imports LossKwargs from transformers.utils, which transformers 4.57.1 -- DARE's OWN pin -- no longer provides. Finding some third transformers version that satisfies both would be a hand-resolved environment, not DARE's, so it was not done. This is the single gate on DARE: a dLLM backbone the project's own pin can load.",
-    "The backbone actually used, qwen3-14b-answerfact-step2000, is autoregressive, so DARE's masking and objectives were exercised as real tensor math and real gradients, not against a diffusion model's likelihood.",
-    "EBPO and SPG were not driven: EBPO wants one composite ELBO per sample with shape [B] and SPG takes a log_prob this probe did not build. Their signatures are recorded; they are untested here, not broken.",
-    "None of DARE's FSDP SFT/DPO trainers ran, there was no ray and no rollout, and the vendored OpenCompass evaluation side was not run at all.",
-    "No image is pushed and no rsiplat adapter exists."
-   ],
-   "source": {
-    "repo": "https://github.com/yjyddq/DARE.git",
-    "commit": "a464293a206bdd8d234a7222151f9e7e66ed49e3",
-    "identified_by": "The catalog carried the bare string 'dare' with no org/repo. The upstream is yjyddq/DARE, confirmed two ways that agree: the arXiv HTML of 'DARE: Diffusion Large Language Models Alignment and Reinforcement Executor' (arXiv:2604.04215) links it, and GitHub's own repository search returns it under the topics verl, diffusion-language-models and alignment. Its README then matches every term of this row's description -- LLaDA 48 mentions, Dream 21, SDAR 24, verl 4, OpenCompass 13, preference 5, PEFT 7, SFT 19. An earlier candidate (Gen-Verse/dLLM-RL) was rejected because it mentions verl and OpenCompass zero times.",
-    "how_it_is_run": "upstream's own instruction is a checkout on PYTHONPATH; DARE vendors its own forks of verl (311 py files, 56 of them dLLM-specific) and opencompass inside the repo, and only the vendored opencompass has a setup.py."
-   },
-   "locked_what": "Not DARE -- there is no DARE distribution to lock. What is locked is transformers==4.57.1 from DARE's own requirements.txt, because the base ships transformers 5.2.0. That resolved to a 2-wheel hash-pinned delta against the digest-pinned base."
-  },
-  {
-   "id": "lmms_eval",
-   "version": "0.7.4",
-   "distribution": "lmms-eval",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 48,
-   "requirements_sha256": "7f8fa83530884a181a6ccba147ed54cc5b89bf81948f6d3fc5ff1a3d836b6a37",
-   "offline_install": "48 locked wheels installed with --no-index --require-hashes in 12s",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": "job libgpu-lmms-eval-20261101-165901-42238869. lmms-eval 0.7.4 scored Qwen2.5-VL-3B-Instruct on AI2D and produced exact_match 0.825, stderr 0.0608, over 40 of that split's 3088 test questions (lmms-eval's own --limit), through its own qwen2_5_vl model class and its own flexible-extract path. The metric is lmms-eval's own rule-based exact_match with ignore_case and ignore_punctuation; no judge model and no API key were involved, so the number is not another LLM's opinion. The score was read out of lmms-eval's own results file, 20261101_165949_results.json, not computed here.",
-   "status": "adapter_unverified",
-   "not_yet": [
-    "40 of 3088 questions on ONE task. AI2D is one of the 58 task groups the wheel ships; nothing else in lmms-eval's benchmark set has been run, and this number says nothing about the rest.",
-    "The task config is a copy. The base image's datasets raises ConnectionError(OfflineModeIsEnabled) rather than falling back to its cache, so the hub id lmms-lab-encoder/ai2d cannot be resolved in a job with no network. The copied ai2d task, renamed ai2d_cached so the run says so, points at the very parquet shards that hub id resolves to (test-00000-of-00002.parquet and test-00001-of-00002.parquet, 62292686 and 77173738 bytes). Rows, images, prompt and metric are untouched, but a plain unmodified lmms-eval task will not run offline on this base.",
-    "The checkpoint had to be fetched over the mihomo relay rather than the platform's egress proxy, which does not reach huggingface.co at all.",
-    "A platform adapter now exists and a run configuration can select it by name, but it has not been run against the real library: that needs one GPU lease with the multimodal checkpoint. So the row is adapter_unverified, not smoke_verified."
-   ]
-  },
-  {
-   "id": "vlmevalkit",
-   "version": "0.1.0",
-   "distribution": "vlmeval",
-   "base_image": "{site:gpu_base}, image id @sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-   "python": "/usr/bin/python3",
-   "proxied_egress": true,
-   "locked_wheels": 73,
-   "requirements_sha256": "5b2eca93e45d805b8ed1bec9b31cb954d86c6ecb4941557218b1d12752a27429",
-   "offline_install": "73 locked wheels in 17s, plus the 1-wheel rouge-score correction; both exit 0",
-   "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
-   "gpu_result": "job libgpu-vlmevalkit-20261101-172322-3215483. VLMEvalKit ran real inference over 300 real MMBench dev EN rows with Qwen2.5-VL-3B-Instruct, through its own Qwen2VLChat class and its own dataset loader, in 91 seconds at about 3.3 rows/s, and wrote its predictions to its own xlsx. The rows are the first 300 of the genuine MMBench_dev_en TSV (4317 rows, answer spread A 80 / B 116 / C 54 / D 50 in the subset), carried under the name MMBench_dev_en_first300 so a number on it cannot be read as a number on the split.",
-   "status": "library_locked",
-   "not_yet": [
-    "NO VLMEvalKit accuracy number was obtained, and none is claimed. Forced to its own rule-based judge (--judge exact_matching) it completes and then writes an EMPTY accuracy table -- the acc.csv is 18 bytes, the header '\"split\",\"Overall\"' and no rows -- because only 3 of the 300 predictions are a bare letter; the rest are of the form 'B. The group of people is physically eng...', and the extractor drops them rather than scoring them.",
-    "Left to itself VLMEvalKit's MMBench path builds an LLM judge instead: it logs 'Using API Base: https://api.openai.com/v1/chat/completions; API Key:' with an empty key and, with no egress, sat there 43 minutes and wrote no score. So on this benchmark VLMEvalKit effectively requires a judge model, which is a dependency on another LLM that the platform has not decided to take.",
-    "As a cross-check only, and NOT as VLMEvalKit's metric: counting its saved predictions whose text begins with the gold letter gives 240 of 300, 0.80. That is arithmetic done here on its output file, it is not a VLMEvalKit score, and it is not comparable to a published MMBench number.",
-    "The checkpoint came over the mihomo relay because the platform's egress proxy does not reach huggingface.co; the MMBench TSV came from a Hugging Face mirror because VLMEvalKit's own host, opencompass.openxlab.space, is unreachable from here on both proxies.",
-    "No image is pushed and no rsiplat evaluator adapter exists."
-   ],
-   "source": {
-    "repo": "https://github.com/open-compass/VLMEvalKit.git",
-    "commit": "e6fcedaf159a88bc504c7a6d2da947282ba0896f",
-    "built_in": "the digest-pinned GPU base",
-    "source_wheel": "vlmeval-0.1.0-py3-none-any.whl",
-    "source_wheel_sha256": "93d0ea7502b85af327b46dbd7c7e5a626c9ee8bc0a1e0a4cbcf833f64146046d",
-    "why_from_source": "its setup.py declares version 0.1.0 for every commit, so the commit is the real identity."
-   },
-   "locked_what": "73 wheels from its own declared dependencies, plus one correction: VLMEvalKit's requirements.txt asks for 'rouge' (distribution rouge 1.0.1, module 'rouge') while its own code does 'from rouge_score import rouge_scorer' in vlmeval/dataset/utils/mmlongbench_metrics.py:15, which is the different distribution rouge-score. A faithful resolution of its declared dependencies therefore cannot satisfy its imports, and the first job died on ModuleNotFoundError: No module named 'rouge_score'. rouge-score 0.1.2 is locked separately as resolved/vlmevalkit-extra so the record shows it is a correction to upstream's dependency NAME, not a version chosen here."
-  }
- ]
+  ]
 }
