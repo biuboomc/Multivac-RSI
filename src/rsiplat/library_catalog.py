@@ -455,7 +455,13 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " and linked TensorRT 10.14.1.48 against a visible H200, which is further than that"
                        " status suggests. It is not library_locked because that rung requires a real"
                        " result out of the pinned base and no engine was ever built, so the status is"
-                       " right and the reason is worth stating rather than leaving a reader to wonder"),
+                       " right and the reason is worth stating rather than leaving a reader to wonder."
+                       " Deferred by decision on 2026-11-04, which is a different thing from blocked and"
+                       " the part of this row least likely to expire: the registry question above went to"
+                       " the platform owner, who decided not to adapt this library for now -- so no NGC"
+                       " account, no credential, and not built from source either. Nobody is working this"
+                       " row. What would reopen it is that decision changing, not new evidence; the"
+                       " evidence is already here"),
     LibraryEntry("infer", "lmdeploy", "InternLM/lmdeploy",
                  "quantization, batch inference and serving",
                  status="smoke_verified", entrypoint="rsiplat.inferencers.lmdeploy:LmdeployBatchAdapter",
@@ -681,7 +687,12 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " state -- the artifact exists and is published, it is just behind a login this"
                        " deployment has not been given. It is also one rung further back than every other"
                        " row here: the three prebuilt ones had produced a real result before their images"
-                       " were pushed, and this one cannot yet import"),
+                       " were pushed, and this one cannot yet import. Deferred by decision on 2026-11-04,"
+                       " which is a different thing from blocked and the part of this row least likely to"
+                       " expire: the registry question went to the platform owner, who decided not to"
+                       " adapt this library for now -- so no NGC account, no credential, and not built"
+                       " from source either. Nobody is working this row. What would reopen it is that"
+                       " decision changing, not new evidence"),
     LibraryEntry("infer", "ray_serve", "ray-project/ray",
                  "distributed serving: composition, scaling, inference pipelines",
                  status="library_locked",
