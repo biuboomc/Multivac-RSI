@@ -178,7 +178,12 @@ def test_claude_code_declares_its_licence_trace_export_and_proxy_routing(tmp_pat
     with pytest.raises(ValueError, match="not open source"):
         ClaudeCodeHarness().start(workdir=tmp_path, config={})
     assert routes_driver_proxy("claude-code") and routes_driver_proxy("dsh") and routes_driver_proxy("codex")
-    assert not routes_driver_proxy("opencode") and not routes_driver_proxy("unknown")
+    # ``opencode`` stood here as a routed=False example until 2026-11-05, when it
+    # and ``pi`` became routed: a leased worker cannot reach the configured
+    # gateway directly, so an unrouted engine could not reach a model at all.
+    # A name the registry does not have is the case this line is really about.
+    assert routes_driver_proxy("opencode") and routes_driver_proxy("pi")
+    assert not routes_driver_proxy("unknown")
 
 
 def test_claude_code_turn_ending_on_a_scoped_proxy_failure_is_retryable(tmp_path, monkeypatch):

@@ -63,6 +63,22 @@ class DriverStreamProxy:
                 # scope so their harness can still classify the failure.
                 self.reply(status,{'error':{'type':'platform_driver_error','code':code,
                     'message':f'{code} scope={owner.scope_id}','scope_id':owner.scope_id}})
+            def refused(self,failure,code,started):
+                """Record a refusal this proxy decided, where an operator can read it.
+
+                The client's half stays a bare code: research code learns that
+                its request was refused and nothing about why.  The run's own
+                journal is the other half, and it had no entry at all -- so a
+                refusal arrived as ``driver_request_or_usage_invalid`` with the
+                deciding condition discarded, and the only way to narrow it was
+                to re-run.  ``reason`` is this platform's own message about a
+                request the agent sent, never provider response text, which is
+                why the upstream branch below still passes none.
+                """
+                if owner.on_failure is None:return
+                try:owner.on_failure(error_type=type(failure).__name__,code=code,
+                    reason=str(failure)[:200] or None,response_started=started)
+                except Exception:pass
             def operation_path(self):
                 # Clients may add query flags (Claude Code sends ?beta=true);
                 # they are not forwarded, the Host driver owns the upstream URL.
@@ -113,15 +129,20 @@ class DriverStreamProxy:
                     self.send_header('Connection','close');self.end_headers();started=True
                     self.wfile.write(first);self.wfile.flush()
                     for chunk in stream:self.wfile.write(chunk);self.wfile.flush()
-                except TokenBudgetRejected:
+                except TokenBudgetRejected as failure:
+                    self.refused(failure,'budget_exhausted',started)
                     if not started:self.error(402,'budget_exhausted')
-                except TokenUsageUnresolved:
+                except TokenUsageUnresolved as failure:
+                    self.refused(failure,'usage_unresolved',started)
                     if not started:self.error(400,'usage_unresolved')
-                except DriverServiceUnavailable:
+                except DriverServiceUnavailable as failure:
+                    self.refused(failure,'driver_service_unavailable',started)
                     if not started:self.error(409,'driver_service_unavailable')
-                except DriverRequestAlreadySent:
+                except DriverRequestAlreadySent as failure:
+                    self.refused(failure,'request_already_sent',started)
                     if not started:self.error(409,'request_already_sent')
-                except (ValueError,DriverUsageUnavailable):
+                except (ValueError,DriverUsageUnavailable) as failure:
+                    self.refused(failure,'driver_request_or_usage_invalid',started)
                     if not started:self.error(400,'driver_request_or_usage_invalid')
                 except Exception as failure:
                     # Do not expose provider exception text or retry upstream.
