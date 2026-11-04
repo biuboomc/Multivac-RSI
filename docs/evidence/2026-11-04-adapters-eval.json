@@ -1,0 +1,223 @@
+{
+ "schema_version": 1,
+ "scope": "The eleven eval-role rows that had no platform adapter on 2026-11-04 -- every row whose status was library_locked, image_prepared or adapter_unverified -- and what each one's remaining gate actually is. A gate named here was measured, not guessed: where a block is claimed, the command and its output are recorded.",
+ "read_carefully": "Two kinds of block appear below and they are not the same kind of problem. A PLATFORM block is a contract of ours that cannot express something true about the library; fixing it is our work. An UPSTREAM or ENVIRONMENT block is outside our code. A DECISION block is neither: it is waiting on a choice only the operator can make. Reading a platform block as an adaptation failure would point the next effort at the wrong place.",
+ "the_lease_shape_that_generalises": {
+  "what": "CommandEvaluationAdapter.score runs the evaluator with subprocess.run in the calling process, so there is no worker to send anywhere: whatever host calls the adapter must be the host that has the library. For a library whose wheels do not fit the control host's interpreter, the adapter's OWN PROCESS has to be inside the library's image.",
+  "demonstrated_by": "deepeval, job adpsmoke-deepeval-20261104-115903-11aa49",
+  "cost": "one CPU lease, gpu=0, 4 CPU, 16 GiB; 23.7s of scoring after a ~60s image pull",
+  "applies_to": [
+   "evalscope",
+   "lighteval",
+   "opencompass",
+   "ragas",
+   "tau_bench"
+  ],
+  "why": "Each of those five produced its real result against an OpenAI-compatible endpoint rather than against local weights (docs/evidence/2026-10-31-library-locks.json and the measured_in_this_digest records in 2026-10-31-framework-images-pushed.json), so none of them needs a GPU to be driven for real. They need an adapter and this same lease.",
+  "does_not_apply_to": {
+   "lmms_eval": "scores local multimodal weights, so it needs a GPU lease",
+   "vlmevalkit": "same, and additionally a judge decision",
+   "swebench": "evaluates repository patches by building per-instance containers",
+   "browsergym": "is an environment, not a scorer -- see its row below",
+   "promptfoo": "is blocked before the lease, on our own receipt contract"
+  }
+ },
+ "rows": [
+  {
+   "id": "deepeval",
+   "status_before": "adapter_unverified",
+   "status_after": "smoke_verified",
+   "outcome": "LANDED",
+   "gate_was": "the adapter existed but had never produced a real result. The 66 wheels are cp312 and this control host is Python 3.10, so there is nowhere on it the library can be installed -- and because score() is a local subprocess, the adapter process itself had to go into the image.",
+   "what_was_done": "no adapter code changed. One CPU lease in the pushed deepeval 4.3.2 image, the adapter built the way a run configuration builds one (default_evaluation_registry then evaluation_adapter_from_config).",
+   "job": "adpsmoke-deepeval-20261104-115903-11aa49-44167827",
+   "probe_job": "adpsmoke-deepeval-20261104-115439-4d819a-80248469",
+   "result": {
+    "exit": 0,
+    "wall_s": 23.7,
+    "image_python": "3.12.14",
+    "judge": "deepseek-v4.1-flash over the configured endpoint, max_tokens 8192",
+    "scores": [
+     1.0,
+     0.0
+    ],
+    "metrics": {
+     "answer_relevancy_mean": 0.5,
+     "answer_relevancy_min": 0.0,
+     "answer_relevancy_pass_rate": 0.5,
+     "cases_scored": 2.0
+    }
+   },
+   "not_covered": [
+    "one metric, two cases: it shows the adapter drives the library and the judge, not that any benchmark was measured"
+   ],
+   "evidence": "artifacts/adapter-smoke/deepeval.json"
+  },
+  {
+   "id": "lmms_eval",
+   "status_before": "library_locked",
+   "status_after": "adapter_unverified",
+   "outcome": "ADAPTER WRITTEN, SMOKE OUTSTANDING",
+   "gate_was": "no adapter, so no run configuration could name it",
+   "what_was_done": "rsiplat.evaluators.lmms_eval:LmmsEvalAdapter, registered as both an evaluation and an evaluation_backend; 35 contract tests against a stub lmms_eval on the worker's PYTHONPATH",
+   "why_not_a_subclass_of_the_text_harness_bridge": [
+    "--model_args and --gen_kwargs are comma-separated key=value, not JSON",
+    "--apply_chat_template is store_true and takes no template name",
+    "there is no --samples; limit and offset select a window",
+    "the aggregated result is <output_path>/<model_name_sanitized>/<datetime>_results.json, so a results*.json glob matches nothing",
+    "the distribution is lmms-eval while the module is lmms_eval"
+   ],
+   "read_from": "the lmms_eval-0.7.4-py3-none-any.whl itself, not inferred from the sibling",
+   "remaining_gate": {
+    "layer": "ENVIRONMENT",
+    "what": "the assets the library lock measured on were collected after it, so a real run needs them refetched: Qwen2.5-VL-3B-Instruct (7,520,919,614 bytes) and the two AI2D test parquet shards. The platform's egress proxy does not reach huggingface.co; the mihomo relay does.",
+    "done_on_2026_11_04": "both refetched over the relay and staged on shared storage; the shard byte counts are 62292686 and 77173738, identical to the lock's record, so it is the same data. The offline ai2d_cached task directory was rebuilt from the wheel's own ai2d.yaml and utils.py, with only the hub id repointed at those shards and the task renamed.",
+    "still_needed": "one GPU lease; the GPU pool refuses gpu=0 so there is no cheap probe of it"
+   }
+  },
+  {
+   "id": "vlmevalkit",
+   "status_before": "library_locked",
+   "status_after": "library_locked",
+   "outcome": "BLOCKED ON A DECISION ONLY THE OPERATOR CAN TAKE",
+   "layer": "DECISION",
+   "the_decision": {
+    "question": "which model scores VLMEvalKit's MMBench predictions, and is a score produced that way one this project is willing to report?",
+    "why_it_cannot_be_deferred": "VLMEvalKit's MMBench path has exactly two scoring policies and neither works without this being settled. Forced to its own rule-based extractor (--judge exact_matching) it completes and writes an EMPTY accuracy table -- 18 bytes, the header and no rows -- because only 3 of 300 predictions are a bare letter; the rest look like 'B. The group of people is physically eng...' and the extractor drops them. That is by design, not a misconfiguration: vlmeval/dataset/utils/multiple_choice.py logs 'Failed in Prefetch, no GPT-based answer matching under `exact_matching` policy.' and has no fallback. Left to itself it builds an LLM judge instead, because image_base.get_default_judge_model returns 'gpt-4o-mini' for any MCQ dataset, and it then logs 'Using API Base: https://api.openai.com/v1/chat/completions; API Key:' with an empty key and sat for 43 minutes writing no score.",
+    "what_the_operator_must_choose": [
+     "(1) WHICH JUDGE MODEL. VLMEvalKit takes it as --judge <model> with --judge-base-url and --judge-key, or as --judge-args '{\"model\": ...}'. The configured endpoint already reachable from a lease serves deepseek-v4.1-flash, which is what deepeval's judge run used. The library's own default is gpt-4o-mini at api.openai.com, which is NOT reachable from here and would be a different dependency besides.",
+     "(2) WHETHER AN LLM-JUDGED MMBENCH NUMBER IS ACCEPTABLE AT ALL. A judged score is another model's opinion, and it is not comparable to a published MMBench number produced with a different judge. If the answer is no, the alternative is to pick a benchmark whose metric is rule-based end to end rather than to make VLMEvalKit's MMBench path work.",
+     "(3) IF A JUDGE IS ACCEPTED, WHETHER IT GOES IN THE PROTOCOL FINGERPRINT. deepeval's bridge puts the judge's model and base_url in its fingerprint on the ground that a score from one judge is not a score from another. The same question arises here and the answer should be the same one, but it is a commitment about what a receipt means."
+    ],
+    "not_a_blocker": "the adapter itself. The remaining work after the decision is the same shape as lmms_eval's, plus whichever judge flags the decision picks; it was deliberately not written, because the judge knobs are the part the decision changes and writing them first would bake in a guess.",
+    "cross_check_that_is_not_a_score": "counting predictions whose text begins with the gold letter gives 240 of 300, 0.80. That is arithmetic on an output file, not a VLMEvalKit metric, and it is recorded in the lock so that nobody mistakes it for one."
+   }
+  },
+  {
+   "id": "promptfoo",
+   "status_before": "library_locked",
+   "status_after": "library_locked",
+   "outcome": "BLOCKED, AND THE BLOCK IS OURS",
+   "layer": "PLATFORM",
+   "not_the_library": "promptfoo works. From a populated cache `npm ci --offline` placed 620 packages in 10s with no network, and it then graded a real eval over the configured endpoint: two cases, its own `contains` assertions, 2 passed, 0 failed, 0 errors, 75 tokens, 1.8s.",
+   "the_defect": "rsiplat identifies a library in an image by its pip distribution version, and promptfoo is an npm tool that has none. Both image specs require it, and the requirement is not cosmetic -- it is what `prepare` reads back to accept an image.",
+   "demonstrated": [
+    {
+     "attempt": "the honest descriptor: a prebuilt image with packages={}",
+     "code": "ExistingFrameworkImageSpec.from_config({...'packages': {}...})",
+     "output": "ValueError: prebuilt framework image identity or package pins are invalid",
+     "why": "framework_images.py requires `packages` to be a nonempty mapping"
+    },
+    {
+     "attempt": "naming promptfoo as its own pip package with npm's version",
+     "code": "ExistingFrameworkImageSpec.from_config({...'packages': {'promptfoo': '0.125.1'}...})",
+     "output": "accepted by from_config; version_package = promptfoo",
+     "then": "prepare() probes the image with `importlib.metadata.version('promptfoo')`, which raises PackageNotFoundError: No package metadata was found for promptfoo, so the probe exits nonzero and prepare refuses the image",
+     "why": "the probe is the acceptance check; there is no way to satisfy it for an npm tool"
+    }
+   ],
+   "also_in_the_way": "ExistingFrameworkImageSpec.from_config restricts `role` to {train, infer, heval}, and `_PACKAGE.fullmatch` is applied to the adapter name as well, so even the role vocabulary assumes a pip-shaped library.",
+   "shape_of_a_fix_not_applied_here": "the spec needs a way to say how a library is identified, not only what its pip version is -- e.g. an identity probe the descriptor names (a command plus the string it must print) with the pip-version probe as its default. That keeps prepare's guarantee (the image is read back before it is accepted) while letting a non-pip library state its own version. It was not implemented here because it changes a contract two sibling efforts are also touching, and it is a platform change rather than an adaptation.",
+   "upstream_facts_that_are_real_but_not_the_blocker": [
+    "Node >= 22.22.0, which this base's distribution does not package (Debian 13 ships 20.19.2); promptfoo 0.120.0 is the newest release that still accepts 20.x",
+    "a C++ toolchain for better-sqlite3, whose prebuilt binary the proxy would not deliver"
+   ]
+  },
+  {
+   "id": "evalscope",
+   "status": "image_prepared",
+   "outcome": "ASSESSED",
+   "gate": "no adapter. Endpoint-scored, so the deepeval lease shape applies unchanged.",
+   "real_result_it_already_has": "general_qa, evalscope's own custom-dataset benchmark over three local rows, eval_type=server: rouge_l_recall 0.3333, rouge_l_f1 0.0833, bleu_1 0.0",
+   "cost_to_land": "one CPU lease, no GPU",
+   "note": "1.14.1 refuses eval_type 'service' and names the right value in the error"
+  },
+  {
+   "id": "lighteval",
+   "status": "image_prepared",
+   "outcome": "ASSESSED",
+   "gate": "no adapter. Endpoint-scored, so the deepeval lease shape applies unchanged.",
+   "real_result_it_already_has": "`lighteval endpoint litellm 'model_name=openai/<model>,base_url=<endpoint>' 'gsm8k|0' --max-samples 4`, exit 0, extractive_match 1.0, stderr 0.0 over 4 samples",
+   "cost_to_land": "one CPU lease, no GPU",
+   "note": "task names in 0.13.0 are bare, not suite|task|fewshot|truncate"
+  },
+  {
+   "id": "opencompass",
+   "status": "image_prepared",
+   "outcome": "ASSESSED",
+   "gate": "no adapter. Endpoint-scored, so the deepeval lease shape applies unchanged.",
+   "real_result_it_already_has": "`opencompass <config> -w /out --debug`, exit 0, with opencompass.models.OpenAISDK over a five-item CustomDataset jsonl",
+   "cost_to_land": "one CPU lease, no GPU",
+   "note": "it needs the think_pred postprocessor with re_pattern '</think>\\s*(.*)' because the configured model is a reasoning model -- an adapter must carry that or the answers do not parse"
+  },
+  {
+   "id": "ragas",
+   "status": "image_prepared",
+   "outcome": "ASSESSED",
+   "gate": "no adapter. Endpoint-scored, so the deepeval lease shape applies unchanged.",
+   "real_result_it_already_has": "ragas.metrics.collections.Faithfulness with a judge built by ragas.llms.llm_factory over the configured endpoint: a grounded answer 1.0, an answer that invents a date and a city 0.0, 12.7s",
+   "cost_to_land": "one CPU lease, no GPU",
+   "note": "the closest sibling of deepeval in this whole set -- same judge-an-answer contract, so the same three refusals (no api_key in the target, threshold and judge identity in the fingerprint) should carry over"
+  },
+  {
+   "id": "tau_bench",
+   "status": "image_prepared",
+   "outcome": "ASSESSED",
+   "gate": "no adapter. Endpoint-scored, but the contract is not a scorer's.",
+   "real_result_it_already_has": "the retail environment with a tool-calling agent, five real actions taken (find_user_id_by_name_zip, get_order_details, get_product_details x2, exchange_delivered_order_items); both the agent and the simulated user were the configured endpoint, measured inside the pushed digest",
+   "cost_to_land": "one CPU lease, no GPU",
+   "caveat": "the environment owns the reward and both sides of the conversation are the endpoint, so what an adapter submits is a policy rather than an answer set. Closer to the inspect_ai bridge's shape than to deepeval's."
+  },
+  {
+   "id": "browsergym",
+   "status": "image_prepared",
+   "outcome": "ASSESSED -- WRONG CONTRACT",
+   "gate": "not an evaluation adapter at all. BrowserGym supplies browser environments with environment-owned scoring, which is rsiplat.adapters.EnvironmentAdapter (reset/observe/act/snapshot/restore/close), not EvaluationAdapter (prepare/score/receipt/project_feedback). Filing it under the eval role is what makes it look like one of these.",
+   "verified_about_the_pushed_base": "the earlier note that it needs a pushed base image rather than only a descriptor is correct and is now satisfied: it is built through the prebuilt (ExistingFrameworkImageSpec) path from examples/framework_images/pjlab_browsergym_existing.json, and the image carries two things no wheel lock can express -- the distribution's chromium package, kept deliberately because purging it takes libgobject-2.0.so.0 with it and playwright's own chrome then exits 127, and playwright's pinned chromium build under /opt/pw/chromium-1117.",
+   "real_result_it_already_has": "a real click measured inside the pushed digest: browsergym 0.14.3, gymnasium 1.4.0, button bid 7, says_clicked flipping false -> true, reward 0, no last_action_error, axtree returned as text",
+   "cost_to_land": "unknown until the role question is settled; it is the only one of the eleven whose gate is which contract it belongs to"
+  },
+  {
+   "id": "swebench",
+   "status": "image_prepared",
+   "outcome": "ASSESSED -- HEAVIEST GATE",
+   "gate": "no adapter, and unlike the other six image_prepared rows it has NO real result of any kind: its pushed-image record carries no measured_in_this_digest and its lock record carries no endpoint_result, so the image was probed for package versions and never exercised.",
+   "why_it_is_the_heaviest": "SWE-bench evaluates a repository patch by building and running a per-instance container per task, so driving it for real needs container-in-container on the lease, not just an endpoint. Nothing else in this set needs that.",
+   "cost_to_land": "not comparable to the others; a lease with a working docker daemon first"
+  }
+ ],
+ "corrections_to_what_was_believed": [
+  {
+   "claim": "the adapter mechanism is the rsiplat.adapters entry-point group in pyproject.toml",
+   "finding": "there is no such group. pyproject declares rsiplat.loop_operations, task_setups, task_evaluations, monitor_reviews, driver_bounds and driver_services. An evaluation library adapter is a class in src/rsiplat/evaluators/ registered in default_evaluation_registry(), and rsiplat.task_evaluations says in its own comment that it is NOT the library registration -- it holds the platform's own scorers. So landing an evaluation adapter needs no pyproject change and no egg-info regeneration."
+  },
+  {
+   "claim": "a worktree missing src/rsiplat.egg-info fails about 88 tests",
+   "finding": "the number is 107 and the first symptom has changed: the suite now aborts during collection with '2 skipped, 1 error' and zero tests executed. docs/KNOWN_ISSUES.md section 3 already records this, remeasured at c00377ea."
+  },
+  {
+   "claim": "jobs can be observed with rjob list and rjob get",
+   "finding": "only in the namespace the CLI defaults to. rjob list/get/logs/delete/stop have no namespace flag and resolve it from KUBEBRAIN_NAMESPACE, so a job submitted with --namespace is invisible to them and rjob delete answers 'non-existent'. A CPU-pool job needs KUBEBRAIN_NAMESPACE set for every observation. The rjob backend already documents this in _rjob_env."
+  },
+  {
+   "claim": "an rjob name is used as given",
+   "finding": "an underscore is rewritten. adpsmoke-lmms_eval-... was normalized to adpsmoke-lmms-eval-...-74-a7f9d, so a name recorded at submit time will not match the job unless the normalized form is captured from the submit output."
+  },
+  {
+   "claim": "scripts/adapter_smoke_platform.py is the smoke pattern to follow",
+   "finding": "its --kind accepts only inference and training. There is no evaluation kind, and there could not simply be one: CommandEvaluationAdapter.score shells out in the calling process, so an evaluation smoke is 'put the adapter in the image', not 'send a worker to a lease'. artifacts/adapter-smoke/ holds receipts for the three inference/training adapters only."
+  },
+  {
+   "claim": "docker can be used on the control host to run a library image locally",
+   "finding": "the binary is at /usr/bin/docker but the daemon socket is permission denied, so there is no local container path and every library-image smoke needs a lease."
+  },
+  {
+   "claim": "the GPU pool charged group is literally example-charged-group",
+   "finding": "the site profile's gpu_pool_charged_group begins with 'ai4g' but is not equal to that string. Read it from the profile rather than writing a literal."
+  },
+  {
+   "claim": "the site profile's credential_files are all usable",
+   "finding": "four of six have an unexpanded '~' in the path and do not resolve: RSI_DRIVER_KEY, RSI_SOLVER_KEY, RSI_CLAUDE_DRIVER_KEY and RSI_GPT_DRIVER_KEY are recorded as '~/.config/rsiplat/<name>' rather than an absolute path. Only RSI_TENSORIS_DRIVER_KEY and RSI_ASTRA_DRIVER_KEY resolve and exist. The judge endpoint behind the library locks is the tensoris one, so this did not block the deepeval run, but a configuration naming any of the other four would fail at file-open time rather than at validation."
+  }
+ ]
+}
