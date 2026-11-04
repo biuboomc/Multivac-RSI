@@ -600,7 +600,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  notes="runs the AIME26 weights task; the agent loop and its proxy run on the control host"),
     LibraryEntry("eval", "ragas", "explodinggradients/ragas",
                  "retrieval, answer and pipeline quality for RAG applications",
-                 status="image_prepared",
+                 status="smoke_verified", entrypoint="rsiplat.evaluators.ragas:RagasAdapter",
                  notes="0.4.3 locked to 93 hashed wheels against python@sha256:78387bc3, with"
                        " langchain-community held below 0.4 because 0.4.2 removed what"
                        " ragas/llms/base.py imports; Faithfulness over the configured endpoint"
@@ -609,8 +609,44 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        ". Image built and pushed by digest to the operator's own repository on"
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"),
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json). "
+                       "A platform evaluation adapter now exists (rsiplat.evaluators.ragas:RagasAdapter), registered"
+                       " in default_evaluation_registry as both an evaluation and an evaluation_backend, so a run"
+                       " configuration can select it by name. It is deliberately DeepEval's near-twin in shape -- the"
+                       " candidate is a frozen case file rather than a checkpoint, and the real model the result"
+                       " depends on is the judge endpoint -- and two of DeepEval's three refusals carry over"
+                       " unchanged: api_key in the target is refused outright, because the target is written into the"
+                       " run directory as evaluation_target.json and a key there would be a key on disk in the run"
+                       " tree; and the threshold plus the judge's model, base_url and provider are all in the"
+                       " protocol fingerprint, because moving the threshold moves which answers count as passing and"
+                       " a score from one judge is not a score from another. The third refusal INVERTS, and that is"
+                       " the one real contract difference between the two bridges: DeepEval refuses the metrics that"
+                       " also need retrieval context on the ground that they are a different input contract, but for"
+                       " Faithfulness that contract IS the metric, so retrieved_contexts is required rather than"
+                       " refused and a case without a nonempty one is refused -- a faithfulness score against nothing"
+                       " is not a score. A case here is {id, user_input, response, retrieved_contexts}. Two things"
+                       " were read out of the wheel rather than assumed from the sibling: Faithfulness.ascore is a"
+                       " coroutine with no sync entry point, so the worker drives it with asyncio.run and reads"
+                       " MetricResult.value; and the judge is built by ragas.llms.base.llm_factory(model,"
+                       " provider=..., client=AsyncOpenAI(...)) with the configured generation kwargs passed through."
+                       " One thing to know before blaming a number: the judge has to be able to produce structured"
+                       " output, because Faithfulness breaks the response into atomic statements and runs an NLI"
+                       " check over each, so a judge that cannot do that fails inside the library rather than scoring"
+                       " badly. On 2026-11-04 the adapter was driven against the real judge from inside the pushed"
+                       " image and reproduced the lock's own pair exactly: the grounded answer 1.0 and the answer"
+                       " that invents a date and a city 0.0, so faithfulness_mean 0.5, faithfulness_min 0.0,"
+                       " faithfulness_pass_rate 0.5 and cases_scored 2.0. One CPU lease (gpu=0, 4 CPU), Python"
+                       " 3.12.14, exit 0 in 16.8s, job adpsmoke-ragas-20261104-130455-5afef8 -- first attempt and no"
+                       " defects found, because the lease shape was already settled by deepeval. langchain-community"
+                       " read back as 0.3.31, which is the pin that matters: at 0.4.2 the install succeeds and"
+                       " `import ragas.evaluation` then raises ModuleNotFoundError on"
+                       " langchain_community.chat_models.vertexai, so the worker's own dependency check is what would"
+                       " catch an image off it. tests/test_ragas_evaluation.py covers the contract with stub ragas"
+                       " and openai packages on the worker's PYTHONPATH -- stubs that score from the case rather than"
+                       " returning a constant, so a response paired with the wrong context shows up as the wrong"
+                       " number (30 tests). What it does not show: one metric, two cases, and no embedding-based"
+                       " metric, because the configured endpoint has not been asked for an embedding model"
+                       " (artifacts/adapter-smoke/ragas.json)."),
     LibraryEntry("eval", "deepeval", "confident-ai/deepeval",
                  "metrics, test cases and regression tests for LLM applications and agents",
                  status="smoke_verified", entrypoint="rsiplat.evaluators.deepeval:DeepEvalAdapter",

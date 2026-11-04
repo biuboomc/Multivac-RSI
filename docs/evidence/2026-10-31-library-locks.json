@@ -103,11 +103,16 @@
         "separates_grounded_from_invented": true,
         "wall_s": 12.7
       },
-      "status": "image_prepared",
+      "status": "smoke_verified",
       "not_yet": [
-        "no platform evaluation adapter, so nothing a run config can select",
         "only an LLM-judged metric is exercised; the metrics that need embeddings were not, because the configured endpoint was not asked for an embedding model"
-      ]
+      ],
+      "settled_since": {
+        "date": "2026-11-04",
+        "what": "a platform adapter exists and was driven against this same judge endpoint from inside the pushed image, reproducing this record's own 1.0 / 0.0 pair, so the row is smoke_verified",
+        "job": "adpsmoke-ragas-20261104-130455-5afef8",
+        "evidence": "artifacts/adapter-smoke/ragas.json"
+      }
     },
     {
       "id": "guidellm",

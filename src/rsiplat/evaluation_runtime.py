@@ -61,6 +61,7 @@ def default_evaluation_registry() -> AdapterRegistry:
     from rsiplat.evaluators.inspect_ai import InspectAiAdapter
     from rsiplat.evaluators.deepeval import DeepEvalAdapter
     from rsiplat.evaluators.lmms_eval import LmmsEvalAdapter
+    from rsiplat.evaluators.ragas import RagasAdapter
     from rsiplat.evaluation_execution import configured_scoring_adapter
 
     registry = AdapterRegistry()
@@ -79,6 +80,9 @@ def default_evaluation_registry() -> AdapterRegistry:
     def lmms_eval_adapter(target,runtime_context=None):
         return configured_scoring_adapter(LmmsEvalAdapter.from_target,target,runtime_context)
     registry.register("evaluation", "lmms_eval", lmms_eval_adapter)
+    def ragas_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(RagasAdapter.from_target,target,runtime_context)
+    registry.register("evaluation", "ragas", ragas_adapter)
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     def command_backend(target,runtime_context=None):
         command_adapter(target,runtime_context)
@@ -113,6 +117,12 @@ def default_evaluation_registry() -> AdapterRegistry:
             EvaluationCapabilities(name="lmms_eval", modalities=frozenset({"vlm", "llm"}),
                 candidate_kinds=frozenset({"weights", "final_model"})))
     registry.register("evaluation_backend", "lmms_eval", lmms_eval_backend)
+    def ragas_backend(target,runtime_context=None):
+        ragas_adapter(target,runtime_context)
+        return ThreadedEvaluationBackend(lambda configured:ragas_adapter(configured,runtime_context),
+            EvaluationCapabilities(name="ragas", modalities=frozenset({"llm", "agent"}),
+                candidate_kinds=frozenset({"code"})))
+    registry.register("evaluation_backend", "ragas", ragas_backend)
     from rsiplat.evaluators.group import GroupEvaluationAdapter
     def group_adapter(target,runtime_context=None):
         return GroupEvaluationAdapter(target,registry,runtime_context)

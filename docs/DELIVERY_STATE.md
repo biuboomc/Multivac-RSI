@@ -15,13 +15,13 @@
 | --- | --- | --- |
 | 训练 | **2** | 13 |
 | 推理 | **3** | 10 |
-| 评测 | **12** | 22 |
-| 合计 | **17** | 45 |
+| 评测 | **13** | 22 |
+| 合计 | **18** | 45 |
 
 训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
 `posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
-加 4 个 `smoke_verified`（`deepeval`、`inspect_ai`、`lm_eval_harness`、`lmms_eval`）。
+加 5 个 `smoke_verified`（`deepeval`、`inspect_ai`、`lm_eval_harness`、`lmms_eval`、`ragas`）。
 
 `ms_swift`、`sglang`、`lmdeploy` 这三个是 2026-11-02 写的，当天都对真模型跑过了：
 同一份 Qwen3-4B-Instruct-2507（8,060,896,487 字节，sha256 `2c2a34fc`）、一块 H200、
@@ -77,6 +77,33 @@ checkpoint。最便宜的那个是一次 `gpu=0` 探针在动卡之前抓到的�
 
 它不说明的事：3088 题里的 40 题、wheel 带的 58 个任务组里的 1 个，而且库是走出口代理装的、
 不是从哈希锁定的 wheelhouse——离线哈希锁定那一步是库锁早就证过的。
+
+`ragas` 是第六个，也是 2026-11-04 当天跑成的，**第一次就过**——因为 lease 的形状在
+`deepeval` 那里已经定下来了，这个桥就是照着那个形状写的。一次 CPU lease（`gpu=0`、4 CPU）、
+Python 3.12.14，16.8 秒 exit 0，job `adpsmoke-ragas-20261104-130455-5afef8`，
+把库锁自己那一对数复现了：有依据的回答 1.0、编造了日期和城市的回答 0.0。
+
+**它和 `deepeval` 的关系值得写清楚**，因为这是"同一种形状能复用"的第一个证据。
+`deepeval` 三条拒绝里有两条原样搬过来了：target 里出现 `api_key` 直接拒（target 会被写进
+run 目录），以及 threshold 加判分模型的 `model`/`base_url`/`provider` 都进协议指纹
+（挪 threshold 就挪了哪些答案算通过，而且一个判分模型给的分不是另一个给的分）。
+**第三条反过来了**，这是两个桥唯一真正的契约差异：`deepeval` 把"还需要检索上下文"的指标
+当成另一种输入契约拒掉，而对 `Faithfulness` 来说那个契约**就是**这个指标——
+所以 `retrieved_contexts` 是必填而不是被拒，一条没有非空上下文的 case 会被拒，
+因为对着空气算出来的 faithfulness 不是分数。case 的形状是
+`{id, user_input, response, retrieved_contexts}`。
+
+两件从 wheel 里读出来、没有照着 sibling 猜的事：`Faithfulness.ascore` 是协程、没有同步入口，
+所以 worker 用 `asyncio.run` 驱动它、读 `MetricResult.value`；判分模型是
+`ragas.llms.base.llm_factory(model, provider=..., client=AsyncOpenAI(...))` 建的。
+还有一件在怪分数之前该知道的事：判分模型必须能产出结构化输出，因为 `Faithfulness`
+会把回答拆成原子陈述再对每条做 NLI——做不到的模型是在库里面挂掉，不是分数难看。
+`langchain-community` 读回来是 0.3.31，这个 pin 是要命的：到 0.4.2 装是能装上的，
+然后 `import ragas.evaluation` 就在 `langchain_community.chat_models.vertexai` 上
+`ModuleNotFoundError`——worker 自己那道依赖检查就是用来抓镜像漂移的。
+
+它不说明的事：一个指标、两条 case，而且没有跑任何需要 embedding 的指标，
+因为配置里那个端点还没有被要求提供 embedding 模型。
 
 **适配器的数量不再受"必须是已安装发行包"限制。** 2026-10-31 起一条选择项除了名字
 还可以说它的代码在哪，包括任务包自带的 `.py` 文件或目录（见[插件引用](PLUGIN_REFERENCES.md)）。

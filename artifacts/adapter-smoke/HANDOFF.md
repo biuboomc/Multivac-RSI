@@ -172,6 +172,7 @@ library under `{site:rsi_root}/adapter-smoke-runs/<library>/`.
 | `adpsmoke-lmms-eval-20261104-121254-e3edfc-74-a7f9d` | CPU | `{site:cpu_namespace}` | `gpu=0` wiring probe on the GPU base |
 | `adpsmoke-lmms-eval-20261104-122533-c62c42-34-b4bb2` | GPU | default | first scoring attempt; refused on the shard paths, one H200 |
 | `adpsmoke-lmms-eval-20261104-124140-ef93a9-98-5c613` | GPU | default | the scoring run; `smoke_verified`, one H200 |
+| `adpsmoke-ragas-20261104-130455-5afef8-1354538` | CPU | `{site:cpu_namespace}` | the scoring run; `smoke_verified`, first try |
 
 Two things about these names and how to see them again:
 
@@ -218,6 +219,7 @@ case: `Succeeded`, card released, `ok: false`.
 | --- | --- | --- |
 | `deepeval` | 2 CPU (one probe, one scoring) | first try; 1.0 / 0.0 over the configured judge, `smoke_verified` |
 | `lmms_eval` | 1 CPU probe + 2 H200 | third try; `exact_match` 0.825, stderr 0.0608, which is the library lock's own number exactly, `smoke_verified` |
+| `ragas` | 1 CPU | first try; 1.0 / 0.0 grounded vs invented, the library lock's own pair, `smoke_verified` |
 
 Both rows were `library_locked` or `adapter_unverified` before this and are
 `smoke_verified` now. The `gpu=0` probe on the GPU base image is the part worth

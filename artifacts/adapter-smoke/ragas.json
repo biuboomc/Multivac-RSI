@@ -1,0 +1,72 @@
+{
+ "started": "2026-11-04T05:05:43+0000",
+ "ok": true,
+ "image_python": "3.12.14",
+ "ragas_version": "0.4.3",
+ "langchain_community_version": "0.3.31",
+ "candidate_sha256": "08262108c89ddad3d729b277570f1724f7c50d7261cbcf02e30f76647e371968",
+ "evaluator_fingerprint": "ragas@sha256:6a259796fb033305b23a6bd072713c99442e15295d7ed0f8d1607439fe9107e3",
+ "registered_evaluations": [
+  "command",
+  "deepeval",
+  "evaluation_group",
+  "inspect_ai",
+  "lm_eval_harness",
+  "lmms_eval",
+  "ragas"
+ ],
+ "adapter_class": "RagasAdapter",
+ "wall_s": 16.76,
+ "metrics": {
+  "faithfulness_mean": 0.5,
+  "faithfulness_min": 0.0,
+  "faithfulness_pass_rate": 0.5,
+  "cases_scored": 2.0
+ },
+ "receipt_model_fingerprint": "08262108c89ddad3d729b277570f1724f7c50d7261cbcf02e30f76647e371968",
+ "feedback": {
+  "adapter": "ragas",
+  "metrics": {
+   "faithfulness_mean": 0.5
+  }
+ },
+ "per_case": [
+  {
+   "id": "grounded",
+   "score": 1.0,
+   "passed": true
+  },
+  {
+   "id": "invented",
+   "score": 0.0,
+   "passed": false
+  }
+ ],
+ "judge": {
+  "model": "deepseek-v4.1-flash",
+  "base_url": "https://api.example.com/v1",
+  "provider": "openai",
+  "threshold": 0.5
+ },
+ "dependency_versions": {
+  "ragas": "0.4.3"
+ },
+ "separates_grounded_from_invented": true,
+ "job": "adpsmoke-ragas-20261104-130455-5afef8-1354538",
+ "lease": {
+  "gpu": 0,
+  "cpu": 4,
+  "memory_mb": 16384,
+  "charged_group": "{site:cpu_charged_group}",
+  "namespace": "{site:cpu_namespace}",
+  "private_machine": "group"
+ },
+ "image": "{site:user_images}:rsiplat-ragas-043-20261031",
+ "what_this_is": "rsiplat's Ragas adapter driven against the real judge endpoint from inside the library's own pushed image, built by default_evaluation_registry()/evaluation_adapter_from_config -- the path a run configuration takes. First attempt, no defects found, which is worth recording: the lease shape was already proven by deepeval and this bridge was written to it on purpose.",
+ "reproduces": "the library lock's own pair exactly: the grounded answer 1.0, the answer that invents a date and a city 0.0. The lock called the library by hand; this went through the adapter.",
+ "the_constraint_held": "langchain-community reads back as 0.3.31. The lock recorded that at 0.4.2 the install succeeds and then `import ragas.evaluation` raises ModuleNotFoundError on langchain_community.chat_models.vertexai, so that pin is load-bearing and the worker's own dependency check is what would catch an image that drifted off it.",
+ "not_covered": [
+  "one metric and two cases: it shows the adapter drives the library and the judge, not that any RAG pipeline was measured",
+  "only an LLM-judged metric. The metrics that also need an embedding model were not exercised, because the configured endpoint has not been asked for one; the string-overlap metrics (rouge, bleu, chrf) need no judge and belong to a different contract than this bridge's."
+ ]
+}
