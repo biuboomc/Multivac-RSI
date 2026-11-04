@@ -7,5 +7,5 @@
     "numpy": "2.5.4"
   },
   "index_url": "https://pypi.org/simple/",
-  "output_dir": "resolved/trl-gpu"
+  "output_dir": "resolved/trl-gpu2"
 }

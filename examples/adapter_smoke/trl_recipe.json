@@ -8,7 +8,7 @@
     "v_proj",
     "o_proj"
   ],
-  "dtype": "float32",
+  "dtype": "bfloat16",
   "max_steps": 6,
   "save_strategy": "no",
   "logging_steps": 1,
@@ -19,7 +19,6 @@
   "dataset_num_proc": 1,
   "dataloader_num_workers": 0,
   "report_to": "none",
-  "use_cpu": true,
-  "bf16": false,
+  "bf16": true,
   "fp16": false
 }

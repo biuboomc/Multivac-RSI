@@ -38,8 +38,10 @@ def main(argv=None):
     assert 'env' not in recipe,"TrlParser would export the recipe's env keys"
     assert (pathlib.Path(recipe['model_name_or_path'])/'model.safetensors').read_bytes()==b'base'
     dataset=pathlib.Path(recipe['dataset_name'])
-    assert dataset.suffix=='.jsonl','datasets.load_dataset picks its builder from the extension'
-    assert json.loads(dataset.read_text().splitlines()[0])['messages']
+    assert dataset.is_dir(),'datasets.load_dataset refuses a path to a single data file'
+    rows=sorted(dataset.glob('*.jsonl'))
+    assert rows,'the data directory has to hold the data files'
+    assert json.loads(rows[0].read_text().splitlines()[0])['messages']
     output=pathlib.Path(recipe['output_dir']);output.mkdir(parents=True,exist_ok=True)
     if recipe.get('use_peft'):
         (output/'adapter_config.json').write_text(json.dumps({'peft_type':'LORA','r':recipe['lora_r']}))
@@ -69,8 +71,10 @@ def prepared(tmp_path):
     (model / 'config.json').write_text('{}')
     (model / 'model.safetensors').write_bytes(b'base')
     rows = [{'messages': [{'role': 'user', 'content': 'q'}, {'role': 'assistant', 'content': 'a'}]}]
-    dataset = tmp_path / 'train.jsonl'
-    dataset.write_text(''.join(json.dumps(row) + '\n' for row in rows * 4), encoding='utf-8')
+    dataset = tmp_path / 'data'
+    dataset.mkdir()
+    (dataset / 'train.jsonl').write_text(
+        ''.join(json.dumps(row) + '\n' for row in rows * 4), encoding='utf-8')
     fixture = tmp_path / 'fixture'
     (fixture / 'trl/cli').mkdir(parents=True)
     (fixture / 'trl/__init__.py').write_text('')
@@ -103,7 +107,7 @@ def test_frozen_plan_runs_the_trl_entry_point_and_collects_an_adapter(prepared):
     assert plan.command[1] == '-c' and plan.command[3:] == ('{config:recipe}',)
     assert 'from trl.cli import main' in plan.command[2]
     assert 'sys.exit(main(' in plan.command[2], 'main returns a status rather than raising'
-    assert plan.input_path('data').endswith('/dataset.jsonl')
+    assert plan.input_path('data') == '/job/training/inputs/data'
     assert plan.metadata['output_format'] == 'peft-adapter'
     assert dict(plan.env)['HF_HUB_OFFLINE'] == '1'
     result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
@@ -181,10 +185,27 @@ def test_a_train_split_the_one_file_cannot_carry_is_refused(prepared):
                         artifacts=host.artifacts)
 
 
-def test_a_dataset_directory_is_refused_before_allocation(prepared):
+def test_a_single_dataset_file_is_refused_before_allocation(prepared, tmp_path):
+    """datasets 5.1.0 refuses a path to one data file, measured in the image:
+    `FileNotFoundError: Couldn't find any data file at <path>`. The first
+    version of this adapter bound the file and the smoke died there, after
+    leasing an H200 and transferring a real 4B checkpoint."""
     host, adapter, refs, _ = prepared
-    with pytest.raises(TrainingInputError, match='not a directory'):
-        adapter.prepare(model=refs['model'], data=refs['model'], recipe=RECIPE,
+    path = tmp_path / 'alone.jsonl'
+    path.write_text(json.dumps({'messages': []}) + '\n', encoding='utf-8')
+    with pytest.raises(TrainingInputError, match='not a single file'):
+        adapter.prepare(model=refs['model'], data=host.artifacts.add_path(path), recipe=RECIPE,
+                        artifacts=host.artifacts)
+    assert not host.gateway._live
+
+
+def test_a_data_directory_with_no_data_file_is_refused(prepared, tmp_path):
+    host, adapter, refs, _ = prepared
+    empty = tmp_path / 'empty'
+    empty.mkdir()
+    (empty / 'README.md').write_text('no data here', encoding='utf-8')
+    with pytest.raises(TrainingInputError, match='at least one'):
+        adapter.prepare(model=refs['model'], data=host.artifacts.add_path(empty), recipe=RECIPE,
                         artifacts=host.artifacts)
     assert not host.gateway._live
 
@@ -192,10 +213,12 @@ def test_a_dataset_directory_is_refused_before_allocation(prepared):
 @pytest.mark.parametrize('rows', [[{'nothing': 1}], [{'prompt': 'a'}], [{'body': 'a'}]])
 def test_rows_trl_cannot_read_are_refused_before_allocation(prepared, tmp_path, rows):
     host, adapter, refs, _ = prepared
-    path = tmp_path / 'unusable.jsonl'
-    path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+    root = tmp_path / ('unusable-%s' % sorted(rows[0])[0])
+    root.mkdir()
+    (root / 'train.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows),
+                                      encoding='utf-8')
     with pytest.raises(TrainingInputError, match='none of the shapes'):
-        adapter.prepare(model=refs['model'], data=host.artifacts.add_path(path), recipe=RECIPE,
+        adapter.prepare(model=refs['model'], data=host.artifacts.add_path(root), recipe=RECIPE,
                         artifacts=host.artifacts)
     assert not host.gateway._live
 
@@ -205,18 +228,22 @@ def test_rows_trl_cannot_read_are_refused_before_allocation(prepared, tmp_path, 
                                   [{'text': 'a plain language-modelling row'}]])
 def test_every_shape_trl_accepts_is_accepted(prepared, tmp_path, rows):
     host, adapter, refs, _ = prepared
-    path = tmp_path / ('usable-%s.jsonl' % sorted(rows[0])[0])
-    path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
-    plan = adapter.prepare(model=refs['model'], data=host.artifacts.add_path(path), recipe=RECIPE,
+    root = tmp_path / ('usable-%s' % sorted(rows[0])[0])
+    root.mkdir()
+    (root / 'train.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows),
+                                      encoding='utf-8')
+    plan = adapter.prepare(model=refs['model'], data=host.artifacts.add_path(root), recipe=RECIPE,
                            artifacts=host.artifacts)
-    assert plan.inputs['data'].sha256 and not plan.inputs['data'].is_dir
+    assert plan.inputs['data'].sha256 and plan.inputs['data'].is_dir
 
 
 def test_dataset_text_field_moves_which_column_the_check_requires(prepared, tmp_path):
     host, adapter, refs, _ = prepared
-    path = tmp_path / 'renamed.jsonl'
-    path.write_text(json.dumps({'body': 'a row under a renamed column'}) + '\n', encoding='utf-8')
-    ref = host.artifacts.add_path(path)
+    root = tmp_path / 'renamed'
+    root.mkdir()
+    (root / 'train.jsonl').write_text(
+        json.dumps({'body': 'a row under a renamed column'}) + '\n', encoding='utf-8')
+    ref = host.artifacts.add_path(root)
     with pytest.raises(TrainingInputError, match='none of the shapes'):
         adapter.prepare(model=refs['model'], data=ref, recipe=RECIPE, artifacts=host.artifacts)
     plan = adapter.prepare(model=refs['model'], data=ref,
@@ -227,10 +254,11 @@ def test_dataset_text_field_moves_which_column_the_check_requires(prepared, tmp_
 
 def test_a_dataset_that_is_not_json_lines_is_refused(prepared, tmp_path):
     host, adapter, refs, _ = prepared
-    path = tmp_path / 'prose.jsonl'
-    path.write_text('this is not a json object\n', encoding='utf-8')
-    with pytest.raises(TrainingInputError, match='JSON Lines'):
-        adapter.prepare(model=refs['model'], data=host.artifacts.add_path(path), recipe=RECIPE,
+    root = tmp_path / 'prose'
+    root.mkdir()
+    (root / 'train.jsonl').write_text('this is not a json object\n', encoding='utf-8')
+    with pytest.raises(TrainingInputError, match='JSON or JSON Lines'):
+        adapter.prepare(model=refs['model'], data=host.artifacts.add_path(root), recipe=RECIPE,
                         artifacts=host.artifacts)
 
 

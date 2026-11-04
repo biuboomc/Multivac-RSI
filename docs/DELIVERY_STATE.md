@@ -32,16 +32,14 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 没能被调度」——那是 2026-11-02 当天早些时候的实情，调度问题后来查清了：
 那三次 job 是 `gpu=0` 提到了 GPU 池，而 GPU 池不收 `gpu=0`。）
 
-`trl` 是 2026-11-04 写的，`adapter_unverified`：契约测过了（24 个用例，真 CPU lease、
-库打桩），缺的是一次真跑，而缺口不在代码里。2026-10-31 推上去的那个 trl 镜像
-是从 `python:3.12-slim` 派生的，而那个基座里 openssh 一个包都没有，rjob 后端要 ssh 进
-replica 才能做受限传输，所以这个镜像**探得过版本、却 lease 不了**
-（job `adpsmoke-trl-20261104-124130-...`：provisioning 62 秒、worker 报了
-`RSI_RJOB_WORKER_OK`，然后后端在 `cannot resolve physical worker interpreter` 上拒掉）。
-这件事对 2026-10-31 那一批 CPU 镜像一样成立——它们没有一个被 lease 过，之前三次跑成的
-适配器 smoke 用的都是 GPU 基座加一个挂进来的离线 venv。改到 GPU 基座上重建也还差一步，
-而且是量出来的：trl 的依赖里 pyarrow 26.0.1 在 import 时要 numpy >= 2.0，这个基座带的是
-1.26.4，pip 的 resolver 看不出来，因为 pyarrow 的 metadata 只写 `numpy>=1.16.6`。
+`trl` 是 2026-11-04 写的。到这一跑之前它量了三次，而第三次才是原因，前两次的结论都更大：
+先是 2026-10-31 那个从 python:3.12-slim 派生的镜像被拒在
+`cannot resolve physical worker interpreter`，而那个基座里 openssh 一个包都没有，看起来就是
+这个；然后同一个 CPU 池上一个**有** openssh 的、GPU 基座派生的镜像被拒在同一段解析的前一步；
+最后量出来的是：rjob 后端里 `namespace` 和 `ssh_namespace` 是独立的，而这个站点档案的
+`rjob_ssh_namespace` 不是 CPU 池的 namespace，所以往 CPU 池提 job、按站点 namespace 寻址
+pod，那条 ssh 连不上。换到 GPU 池之后同一个镜像走通了。记下来是因为前两个结论各自都像是答案，
+而其中一个（「`prepare` 建出来的镜像没法 lease」）会把十二个 CPU 镜像一起判错。
 
 同一天另外五个训练库拿到了镜像（`megatron_lm`、`litgpt`、`verl`、`openrlhf`、`unsloth`，
 digest 和探到的版本见

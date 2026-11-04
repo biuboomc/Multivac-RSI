@@ -81,23 +81,35 @@ committed 的那份回执（[`evidence/2026-10-31-framework-images-pushed.json`]
 判分用的那把 key 则在站点档案的 `credential_files` 里，
 适配器只收环境变量名、不收 key 本身。
 
-2026-11-04 `trl` 挪了进来，它缺的那一跑卡在一个和库本身无关的地方，而且这个发现对
-另外十一个 CPU 镜像一样成立：**`prepare` 从 `python:3.12-slim` 建出来的镜像没法被 lease**。
-2026-10-31 推上去的那个 trl 镜像（transformers 5.22.1 + torch 2.9.1+cpu）版本探得干干净净，
-但 rjob 后端要 ssh 进 replica 才能做受限传输，而这个基座里 **openssh 一个包都没有**
-（`dpkg -l | grep -c openssh` 是 0，没有 `/etc/ssh`，没有 `sshd` 用户）；kubebrain 的
-worker-init 会把 `sshd` 这个二进制拷进去，但它起不来，于是后端在
-`cannot resolve physical worker interpreter` 上拒掉这次 lease
-（job `adpsmoke-trl-20261104-124130-...`，provisioning 62 秒、`RSI_RJOB_WORKER_OK` 之后拒掉）。
-之前三个跑成的适配器 smoke（sglang、lmdeploy、ms_swift）都没碰到这件事，因为它们 lease 的是
-**GPU 基座**、库装在挂进来的离线 venv 里——没有任何一个 `prepare` 建出来的镜像被 lease 过。
+2026-11-04 `trl` 挪了进来。它缺的那一跑最后是跑成了，但在跑成之前这件事量了三次，
+前两次的结论都比第三次大，记在这里是因为中间那两步各自都像是答案。
 
-换到 GPU 基座上重建也还差一步，而且这一步是量出来的：trl 1.17.1 的依赖里 `pyarrow` 26.0.1
-在 import 时要 `numpy >= 2.0`，而这个基座带的是 1.26.4，所以镜像探版本时就死在
-`ImportError: pyarrow requires NumPy 2.0 or newer`。pip 的 resolver 看不出来——pyarrow 的
-metadata 只写 `numpy>=1.16.6`，2.0 这个下限是它 import 时才检查的。把 numpy 一起锁进去是
-下一步，代价是这一层会把基座的 numpy 动掉，而基座里 vllm 和 transformer engine 的扩展是按
-1.26 编的。
+**第一次。** 2026-10-31 推上去的那个 trl 镜像是从 python:3.12-slim 派生的，那个基座里
+openssh 一个包都没有（`dpkg -l | grep -c openssh` 是 0，没有 `/etc/ssh`，没有 sshd 用户），
+而 GPU 基座有 openssh 自己的包。rjob 后端要 ssh 进 replica 才能做受限传输，而这次 lease 被拒在
+`cannot resolve physical worker interpreter`（job `adpsmoke-trl-20261104-124130-...`：
+provisioning 62 秒、worker 报了 `RSI_RJOB_WORKER_OK`，然后被拒）。这读起来就是缺 openssh。
+
+**第二次。** 同一个 CPU 池，换成一个从 GPU 基座派生的、**有** openssh 的 trl 镜像，被拒在
+同一段解析的前一步（`cannot resolve trusted worker interpreter`）。两次都是那条 ssh exec
+什么都没返回，所以 openssh 的差别是真的差别，但不是原因。
+
+**第三次，这次是原因。** rjob 后端里 `namespace`（往哪个 namespace 提 job）和
+`ssh_namespace`（按哪个 namespace 去寻址 pod）是两个独立的选项，而这个站点档案的
+`rjob_ssh_namespace` 不是 CPU 池那个 namespace。提到 CPU namespace、却按站点 namespace
+去找 pod，那条 ssh 当然连不上——前面两个报错只是最先需要用到这条 ssh 的两个连续步骤。
+换到 GPU 池（它的 namespace 就是站点档案里那个）之后，同一个镜像、同一个适配器，lease、
+受限传输、exec、释放全部走通了。所以**这不是镜像的性质，是调用方把两个 namespace 配错了**。
+
+仍然成立、而且和上面三步无关的一件事：在这之前没有任何一个 `prepare` 建出来的镜像被 lease 过。
+2026-11-02 跑成的那三次适配器 smoke 用的都是 GPU 基座加一个挂进来的离线 venv。所以一条
+`image_prepared` 的意思是「有一个按 digest 钉死的镜像带着这个库」，它不等于「一次运行能
+lease 到它」；这一次之后，对 GPU 基座派生的镜像来说，后者也量过了。
+
+换到 GPU 基座上重建还差一步，而且也是量出来的：trl 的依赖里 pyarrow 26.0.1 在 import 时要
+numpy >= 2.0，这个基座带的是 1.26.4，pip 的 resolver 看不出来，因为 pyarrow 的 metadata
+只写 `numpy>=1.16.6`，2.0 这个下限是它 import 时才查的。把 numpy 一起锁进去就建得出来了，
+代价是这一层把基座的 numpy 动掉，而基座里 vllm 和 transformer engine 的扩展是按 1.26 编的。
 
 适配器本身已经写好、注册好、测过了（`tests/test_trl_training.py`，24 个用例，真 CPU lease、
 库打桩），缺的就是这一跑。

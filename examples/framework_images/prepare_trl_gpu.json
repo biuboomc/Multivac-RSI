@@ -6,8 +6,8 @@
       "adapter": "trl",
       "base_image": "{site:gpu_base}",
       "tag": "{site:user_images}:rsiplat-trl-1171-peft-gpubase-20261104",
-      "requirements": "resolved/trl-gpu/requirements.lock",
-      "wheelhouse": "resolved/trl-gpu/wheels",
+      "requirements": "resolved/trl-gpu2/requirements.lock",
+      "wheelhouse": "resolved/trl-gpu2/wheels",
       "python": "/usr/bin/python3",
       "version_package": "trl",
       "smoke_command": [
