@@ -115,12 +115,28 @@ worktree 里是 4115。所以"N passed"这种写法只有连同机器和 checkou
 中断来自 `tests/test_model_service_contract.py`：它在模块导入时就断言
 `rsiplat.driver_services` 必须注册了东西，于是这一个断言把整次收集拦下来。
 
+**同一个缺口还卡住过启动，不只是测试。** 控制器跑的是 `git archive HEAD` 的快照，
+那里同样没有 `src/rsiplat.egg-info`，于是运行配置按名字选的插件一条都解析不出来，
+启动在第一道检查上就停在
+`plugin selection requires exactly one rsiplat.task_setups:configured; found 0`。
+本部署 snapshots 根下 130 个 `platform-snapshot-*` 目录里只有一个带着它（手工写进去
+的），最近每一次
+成功的运行都跑在那一棵树上。现在它由快照自己的 `pyproject.toml` 生成，并且被
+`verify_snapshot` 重算比对——机制、以及它和"手工写进去"之间的分界线，见
+[REGISTRATIONS.md](REGISTRATIONS.md#快照里的发行版元数据是生成的不是写进去的)。
+
 **现在应该怎么做。** 在新工作区里生成一次：
 
 ```bash
-TMPDIR=/some/large/tmp python3 -m pip wheel --no-deps . -w /tmp/rsiplat-wheel
+PYTHONPATH=src python3 -m rsiplat.snapshot_metadata          # 生成
+PYTHONPATH=src python3 -m rsiplat.snapshot_metadata --check   # 只报告差异，不写
 ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
 ```
+
+这件事**整条测试套件看不见**：在 4508 passed 的绿灯下，没有一个快照能启动运行。
+所以给它配的单元测试是必要而不充分的，端到端的那一步不能省——新建一个快照，确认
+`importlib.metadata` 在它里面解析得出 `rsiplat.task_setups`，再用
+`python -m rsiplat.run_config launch.json --check-plugins` 对着它跑一次。
 
 两件事别做错：
 
@@ -132,19 +148,29 @@ ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
   日期 2026-09-18。`python -m pytest` 不受影响，因为 `pyproject.toml` 的
   `pythonpath = ["src"]` 会把 checkout 的 `src/` 放在最前面；受影响的是
   `python3 -c "import rsiplat"` 和直接跑的脚本，所以那两种场合要 `PYTHONPATH=src`。
-- **不要加 `--no-build-isolation`**，除非这台机器上的 `setuptools` 已经 ≥68。
-  `pyproject.toml` 把元数据写在 `[project]` 段里，老版本 `setuptools` 读不到那一段，
-  于是会**静默**构建出一个 `UNKNOWN-0.0.0` 的 wheel、**不生成 egg-info**，而且退出码
-  是 0。写这一条时这台控制机上的系统 `setuptools` 是 59.6.0，正好踩中。
+- **不要再用 `pip wheel --no-deps .`**（这里原来写的就是它，`--no-build-isolation`
+  那条警告也是为它写的）。这台控制机上的系统 `setuptools` 是 59.6.0，读不到
+  `pyproject.toml` 的 `[project]` 段，于是会**静默**构建出一个 `UNKNOWN-0.0.0` 的
+  wheel、**不生成 egg-info**，而且退出码是 0。
+  **但"pip 在这台机器上构建不出来"不是换掉它的理由**：2026-11-05 实测，**开着**构建
+  隔离从一个干净的 `git archive` 展开目录里 `pip wheel --no-deps .` 是成功的，产出
+  `rsiplat-0.1.0`（`/etc/pip.conf` 指向的内网 index 能提供新版 setuptools）。真正的
+  理由是用途：`verify_snapshot` 要在**只读**的快照上、启动时、不联网、不跑构建地重算
+  一遍期望字节，而且每次都得到同一个答案。一次构建不满足其中任何一条。
+  `python -m rsiplat.snapshot_metadata` 不经过 setuptools，只读 TOML 写三个文件，
+  因此同一段代码既能生成也能校验。
 
 生成好之后不要提交它——它是 gitignore 的，而且受保护的运行时包按设计装不下它
 （见[三类注册](REGISTRATIONS.md#为什么-harness-引擎在代码里声明而那个组只能往上加)）。
 
-**为什么没有直接修。** 没法在仓库里修：把 egg-info 提交进来，就等于把一份构建产物
-钉在某个 `pyproject.toml` 的版本上，它会随着每次改动静默过期；而让测试自己去生成它，
-等于让测试在被测的工作区里跑一次构建。所以这是一条**写下来让人第一次就不踩**的
-问题，不是一条等着被代码解决的问题。README 的[快速开始](../README.md#-quick-start)
-里也写了同一件事。
+**原来这里的"为什么没有直接修"写错了，留着当记录。** 原话是"没法在仓库里修：把
+egg-info 提交进来，就等于把一份构建产物钉在某个 `pyproject.toml` 的版本上；而让测试
+自己去生成它，等于让测试在被测的工作区里跑一次构建"。那两个选项各自的理由都对，但
+它们不是全部——第三个选项是把**生成这件事本身**写成代码。
+`rsiplat.snapshot_metadata` 既没有提交构建产物（目录仍然是 gitignore 的，每次从当前
+`pyproject.toml` 重算），也没有跑构建（它不碰 setuptools）。所以这一条现在是**已经
+修掉的**，剩下要记住的只有"别用 pip 装 rsiplat"那一半。
+README 的[快速开始](../README.md#-quick-start)里也写了同一件事。
 
 ## 4. `experiment` 块上的那次评测没有执行者，它的步骤 id 还会撞号
 

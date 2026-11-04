@@ -50,21 +50,28 @@
 git clone <repo> && cd <repo>
 python -m venv .venv && . .venv/bin/activate
 pip install -e .[dev]
-TMPDIR=/some/large/tmp python3 -m pip wheel --no-deps . -w /tmp/rsiplat-wheel  # 生成 src/rsiplat.egg-info
+PYTHONPATH=src python3 -m rsiplat.snapshot_metadata   # 生成 src/rsiplat.egg-info
 python -m pytest
 rsiplat-run examples/run_configs/library_arc_cpu.json --check
 ```
 
-**那一行 `pip wheel` 不能省。** 一个刚 clone 出来的工作区没有 `src/rsiplat.egg-info`
-（它是构建 wheel 的副产物，而且在 `.gitignore` 里），缺了它平台一个 entry point 都解析
-不出来，整条测试套件在收集阶段就中断、一个测试都跑不了（跳过中断那一个文件继续跑是
-107 个失败），中断的样子像是代码坏了。两件事别做错：
+**那一行 `snapshot_metadata` 不能省。** 一个刚 clone 出来的工作区没有
+`src/rsiplat.egg-info`（它是构建产物，而且在 `.gitignore` 里），缺了它平台一个
+entry point 都解析不出来，整条测试套件在收集阶段就中断、一个测试都跑不了（跳过中断
+那一个文件继续跑是 107 个失败），中断的样子像是代码坏了。它只读 `pyproject.toml`，
+不跑 setuptools，所以这台机器上 59.6.0 的 `setuptools` 不构成问题。两件事别做错：
 
-- 不要改用 `pip install -e .` 生成它。它会把 rsiplat 装进 site-packages，装好的那一份
-  在 import 时会遮住 checkout 里的代码。
-- 不要加 `--no-build-isolation`，除非这台机器的 `setuptools` 已经 ≥68。老版本读不到
-  `pyproject.toml` 的 `[project]` 段，会静默构建出一个 `UNKNOWN-0.0.0` 的 wheel、
-  不生成 egg-info，退出码还是 0。
+- 不要改用 `pip install -e .` 生成它，也不要 `pip install .`——非 editable 的那一份
+  会把源码复制进 site-packages，之后在任何目录 `import rsiplat` 都先命中它。
+- 不要再用 `pip wheel --no-deps --no-build-isolation .`：这台机器的 `setuptools`
+  是 59.6.0，读不到 `pyproject.toml` 的 `[project]` 段，会**静默**构建出
+  `UNKNOWN-0.0.0`、不生成 egg-info、退出码 0。带着构建隔离的 `pip wheel` 本身是能
+  成功的（内网 index 提供新版 setuptools），只是它联网、要几分钟、还会落下
+  `build/`；生成元数据不需要这些。
+
+控制器跑的快照也需要这份元数据，那里是启动时自动生成的（见
+[三类注册](REGISTRATIONS.md#快照里的发行版元数据是生成的不是写进去的)），
+部署时不需要手工做什么。
 
 跑 `pytest` 时不要加 `-q`：配置里的 `addopts` 已经不带它，自己再加一个会变成 `-qq`，
 那样连最后那行 `N passed in Xs` 都不打印。详见[已知问题](KNOWN_ISSUES.md)第 3 条。

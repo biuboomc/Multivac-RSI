@@ -176,8 +176,13 @@ def test_this_checkout_carries_the_metadata_its_own_pyproject_generates():
     """A worktree with none of this fails roughly ninety tests on entry points.
 
     ``python -m rsiplat.snapshot_metadata`` is what makes a fresh checkout
-    runnable; the ``pip wheel`` line that used to be the remedy builds
-    ``UNKNOWN-0.0.0`` and writes no egg-info on this host, with exit status 0.
-    So if this assertion ever fails, the suite running at all is luck.
+    runnable. The ``pip wheel`` line that used to be the remedy still works
+    here with build isolation on -- what fails silently, building
+    ``UNKNOWN-0.0.0`` with no egg-info and exit status 0, is
+    ``--no-build-isolation`` against a setuptools older than ``[project]``. The
+    reason this is not a build is ``verify_snapshot``: it has to recompute
+    these bytes on a read-only snapshot, offline, at launch time.
+
+    If this assertion ever fails, the suite running at all is luck.
     """
     assert snapshot_metadata.differences(ROOT) == []

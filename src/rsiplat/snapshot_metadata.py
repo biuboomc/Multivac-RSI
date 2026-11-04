@@ -13,10 +13,22 @@ launches were spent on it and the cause was misread three times.
 
 A fresh ``git worktree add`` has the same hole for the same reason: without
 ``src/rsiplat.egg-info`` roughly ninety tests fail on entry-point resolution,
-and before this module the documented remedy was ``pip wheel``, which on this
-host silently builds ``UNKNOWN-0.0.0`` and writes no egg-info at all (the
-system setuptools, 59.6.0, is older than ``[project]``) while build isolation
-cannot reach an index for its build dependencies.
+and before this module the documented remedy was ``pip wheel``.
+
+That remedy is not simply broken, and the first version of this docstring said
+it was. Measured on this control host: with build isolation on, ``pip wheel
+--no-deps .`` from a clean ``git archive`` extract succeeds and produces
+``rsiplat-0.1.0``, because the configured index serves a modern setuptools. It
+is ``--no-build-isolation`` that fails silently -- the system setuptools is
+59.6.0, older than ``[project]``, and it then builds ``UNKNOWN-0.0.0``, writes
+no egg-info and exits 0.
+
+So "pip cannot build this" is not the reason for a generator. The reason is
+what the generator is *for*: ``verify_snapshot`` has to recompute the expected
+bytes for a snapshot it is about to reuse, on a read-only tree, at launch time,
+with no network, no index and no build step -- and get the same answer every
+time. A build is none of those things. Writing the bytes is the cheap half of
+this module; being able to recompute them is the half that matters.
 
 So this module writes that metadata itself, from the tree's own committed
 ``pyproject.toml`` and nothing else::
