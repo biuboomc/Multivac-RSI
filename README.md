@@ -345,14 +345,23 @@ flowchart LR
 ### 安装与本地检查
 
 ```bash
-pip install -e .[dev]
-python -m pytest
-rsiplat-run examples/run_configs/library_arc_cpu.json --check
+pip install 'pytest>=8'          # 只装测试依赖，不要把 rsiplat 装进 site-packages
+python -m pytest                 # pyproject 的 pythonpath = ["src"]，所以不用装也能 import
+python -m rsiplat.run_config examples/run_configs/library_arc_cpu.json --check
 ```
 
+**不要 `pip install -e .` 或 `pip install .`**，哪怕只是为了拿到 `rsiplat-run` 这些命令。
+原因见下一节：一份装进 `site-packages` 的 rsiplat 会在 `import` 时盖住 checkout。
+测试不需要它——`pyproject.toml` 的 `[tool.pytest.ini_options]` 里 `pythonpath = ["src"]`，
+pytest 会把 checkout 的 `src/` 放到 `sys.path` 最前面。checkout 里直接跑脚本时用
+`PYTHONPATH=src python3 scripts/...`，那条路径上没有 pytest 替你做这件事。
+`console_scripts` 的入口可以用 `python -m` 代替：`rsiplat-run` 是
+`python -m rsiplat.run_config`，`rsiplat-monitor` 是 `python -m rsiplat.monitoring.server`。
+
 `--check` 只检查配置、任务包与插件名称，不申请算力也不调用模型；`--check-plugins` 还会导入所选插件
-并检查参数。跑 `pytest` 时**不要加 `-q`**：配置里的 `addopts` 已经不带它，自己再加一个会变成
-`-qq`，那样 pytest 连最后那行 `N passed in Xs` 都不打印。
+并检查参数。跑 `pytest` 时**不要加 `-q`**：`addopts = ""`，所以自己加的那一个 `-q` 就是
+`-q`（不是 `-qq`），最后那行 `N passed in Xs` 还在，但进度和失败详情会被压掉；
+真正会把总结行整个吞掉的是 `-qq`，`pyproject.toml` 里那段注释写了这件事的来历。
 
 ### 新 checkout 先会遇到的失败：缺 `src/rsiplat.egg-info`
 
@@ -381,9 +390,15 @@ ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
 
 两件事别做错：
 
-- **不要用 `pip install -e .`** 去生成它：它会把 rsiplat 装进 site-packages，装好的
-  那一份在 import 时会遮住 checkout 里的代码。上面第一个代码块里的
-  `pip install -e .[dev]` 是为了装依赖和命令行入口，它不是生成 egg-info 的办法。
+- **不要用 `pip install -e .` 去生成它**，也不要 `pip install .`。确切的理由不是
+  "editable 装的那一份会盖住 checkout"——editable 装出来的是一个指回 `src/` 的转发器，
+  它指向的就是这个 checkout。真正会盖住的是**非 editable 的那一份**：一次
+  `pip install .`（或装一个 wheel）会把源码复制进 `site-packages`，而那份副本属于
+  当时那个 checkout，之后在**任何**目录里 `import rsiplat` 都会先命中它。写这一条时
+  这台控制机的 `~/.local/lib/python3.10/site-packages/rsiplat/` 里就有这样一份，
+  日期是 2026-09-18；`python -m pytest` 不受影响（`pythonpath = ["src"]`），而
+  `python3 -c "import rsiplat"` 命中的是那份九月的副本。所以：egg-info 用
+  `pip wheel --no-deps .` 生成，rsiplat 本身一份都别装。
 - **不要加 `--no-build-isolation`**，除非这台机器的 `setuptools` 已经 ≥68。
   `pyproject.toml` 把元数据写在 `[project]` 里，老版本 `setuptools` 读不到，于是会**静默**
   构建出一个 `UNKNOWN-0.0.0` 的 wheel 并且**不生成 egg-info**，退出码还是 0。

@@ -123,6 +123,13 @@ held-out（sealed，`test` 划分）分数：
 （其余三个根本没有运行配置，不计入），`codex` 46、`claude-code` 37、`dsh` 35，
 `opencode` 和 `pi` 各 0。
 
+那三个不带运行配置的目录是 `adapter-smoke-20261102`、`nsprobe-20261102` 和
+`algorithm_packages`。**第三个不是一次运行，是一个容器**：外部算法的运行目录都在
+它下面（`r14-hillclimb-20261103a`、`r14-opro-20261103a`、`r14-hyperagents-20261103a`、
+`r14-smoke-20261102a` 和四次 `looprunner-*`）。所以上面这张 harness 统计里**没有**
+这八次运行——它们的循环里本来就没有 Agent（见第 2 条），数它们会把"哪个 harness 被用过"
+算错。它们各自的数字见 `artifacts/r14-external-algorithms-20261103/HANDOFF.md`。
+
 所以这两个引擎的状态是"适配了、注册了、探针能起"，仅此而已。同一张表的逐项状态由
 `scripts/harness_availability_probe.py` 生成，见
 [harness 可用性矩阵](HARNESS_AVAILABILITY.md)。

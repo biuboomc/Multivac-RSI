@@ -108,8 +108,14 @@ ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
 
 两件事别做错：
 
-- **不要用 `pip install -e .`** 去生成它：它会把 rsiplat 装进 site-packages，装好的
-  那一份在 import 时会遮住 checkout 里的代码。
+- **不要用 `pip install -e .` 去生成它**，也不要 `pip install .`。理由要说准：
+  editable 装出来的是一个指回 `src/` 的转发器，它指向的就是这个 checkout，不会盖住它；
+  会盖住的是**非 editable 的那一份**——`pip install .` 或装一个 wheel 会把源码复制进
+  `site-packages`，那份副本属于当时那个 checkout，之后在任何目录里 `import rsiplat`
+  都先命中它。这台控制机现在就有一份，`~/.local/lib/python3.10/site-packages/rsiplat/`，
+  日期 2026-09-18。`python -m pytest` 不受影响，因为 `pyproject.toml` 的
+  `pythonpath = ["src"]` 会把 checkout 的 `src/` 放在最前面；受影响的是
+  `python3 -c "import rsiplat"` 和直接跑的脚本，所以那两种场合要 `PYTHONPATH=src`。
 - **不要加 `--no-build-isolation`**，除非这台机器上的 `setuptools` 已经 ≥68。
   `pyproject.toml` 把元数据写在 `[project]` 段里，老版本 `setuptools` 读不到那一段，
   于是会**静默**构建出一个 `UNKNOWN-0.0.0` 的 wheel、**不生成 egg-info**，而且退出码

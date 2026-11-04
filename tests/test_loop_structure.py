@@ -282,17 +282,33 @@ def test_a_partly_scheduled_loop_says_which_positions_the_agent_still_has():
         tuple(p for p in CYCLE_ORDER if p is not Position.EXPERIMENT_TO_OBSERVE)
 
 
-def test_process_placement_is_declarable_and_implemented_nowhere():
-    """Kept so configurations deserialise, and documented so it is not a capability."""
+def test_process_placement_is_declarable_and_refused_at_the_step():
+    """Kept so configurations deserialise, and refused so it is not a capability.
+
+    The name count below is weaker than it looks: ``loop_runner`` reads
+    ``operation.placement.value`` without naming the class, so "no other module
+    mentions Placement" was true while the runner was already reading it. The
+    refusal itself is the assertion that matters, so it is made first.
+    """
+    from rsiplat.loop_runner import LoopRunError, LoopRunner
+
+    structure = LoopStructure(operations={
+        Position.CHANGE: (op("mutate", placement=Placement.PROCESS),)})
+    step, = structure.steps(1)
+    operation, = structure.operations[Position.CHANGE]
+    with pytest.raises(LoopRunError, match="only inline is implemented"):
+        LoopRunner(structure=structure, operations={}).perform(step, operation, {})
+
     source = (Path(__file__).parents[1] / "src" / "rsiplat" / "loop_structure.py") \
         .read_text(encoding="utf-8")
     assert "implemented nowhere" in source
+    assert "refuses it" in source, (
+        "the docstring must say the runner refuses PROCESS, not that it runs inline")
     users = [path.name for path in
              (Path(__file__).parents[1] / "src" / "rsiplat").rglob("*.py")
              if "Placement" in path.read_text(encoding="utf-8")]
     assert users == ["loop_structure.py"], (
-        "if another module now reads Placement, PROCESS may have become real "
-        "and this docstring has to stop saying it is not")
+        "if another module now names Placement, check whether PROCESS became real")
 
 
 def test_a_stage_name_outside_the_nine_says_to_name_a_position():
