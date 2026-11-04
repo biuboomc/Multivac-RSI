@@ -106,7 +106,9 @@ def _check_access(overrides):
         if image.startswith(_FRAMEWORK) and image[len(_FRAMEWORK):].count("/") != 1:
             raise ValueError("framework image references are framework:<role>/<adapter>")
     if "evaluation" in overrides:
-        evaluation = _keys(dict(overrides["evaluation"]), ("metrics", "feedback"), "overrides.evaluation")
+        evaluation = _keys(dict(overrides["evaluation"]),
+                           ("metrics", "feedback", "evaluator_env"), "overrides.evaluation")
+        _check_evaluator_env(evaluation.get("evaluator_env"))
         from rsiplat.eval_config import FEEDBACKS
         if evaluation.get("feedback", "aggregate") not in FEEDBACKS:
             raise ValueError("overrides.evaluation.feedback must be one of "
@@ -114,6 +116,50 @@ def _check_access(overrides):
         goals = evaluation.get("metrics", [])
         if not isinstance(goals, (list, tuple)) or any(not isinstance(goal, dict) or not goal.get("id") for goal in goals):
             raise ValueError("overrides.evaluation.metrics must list metric goals with an id")
+
+
+#: Environment names a configuration may not set for an evaluator work unit.
+#: ``evaluator_env`` lives in a config fragment, which is a tracked file, and
+#: the one thing that must never be written into one is a credential. A
+#: credential that an evaluator needs has a declared field for it -- the
+#: evaluators that take one read ``api_key_env``, which names a variable rather
+#: than carrying a value -- so there is no legitimate use for one here.
+_CREDENTIAL_SUBSTRINGS = ("API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
+
+
+def _check_evaluator_env(env):
+    """Refuse an evaluator environment this run cannot mean, before it starts.
+
+    ``overrides.evaluation.evaluator_env`` is how a run configuration gives the
+    evaluator's work unit its environment, and the case it exists for is
+    outbound network access: a leased unit on a deployment like this one sets no
+    proxy variables of its own, so a library that has to reach an endpoint needs
+    the proxy *named in configuration* rather than compiled into an adapter. The
+    value is a site value -- ``examples/config_fragments/evaluation_web_access.json``
+    writes ``REPLACE_WITH_EGRESS_PROXY`` and ``scripts/launch_example.py``
+    substitutes the site profile's ``egress_proxy`` across the bound
+    configuration -- so no deployment's proxy address is in any tracked file,
+    and nothing here knows what software answers at it.
+
+    It is deliberately not restricted to proxy variables. An evaluator's
+    environment is the evaluator's business, and a list of permitted names here
+    would be this function guessing at libraries it has never seen. What it does
+    refuse is a credential, because a tracked file is the wrong place for one.
+    """
+    if env is None:
+        return
+    if not isinstance(env, dict):
+        raise ValueError("overrides.evaluation.evaluator_env must be an object")
+    for name, value in env.items():
+        if not isinstance(name, str) or not name or any(c.isspace() for c in name):
+            raise ValueError("overrides.evaluation.evaluator_env names must be nonempty strings"
+                             " without whitespace")
+        if not isinstance(value, str):
+            raise ValueError("overrides.evaluation.evaluator_env values must be strings")
+        if any(part in name.upper() for part in _CREDENTIAL_SUBSTRINGS):
+            raise ValueError("overrides.evaluation.evaluator_env must not carry a credential ("
+                             + name + "): a config fragment is a tracked file, and an evaluator"
+                             " that needs one names the variable it reads instead")
 
 
 def _check_limits(overrides):
@@ -444,6 +490,15 @@ class ConfiguredTaskSetup:
             evaluation["metrics"] = goals
             if "feedback" in self.overrides["evaluation"]:
                 evaluation["feedback"] = self.overrides["evaluation"]["feedback"]
+            extra_env = thaw_json(self.overrides["evaluation"].get("evaluator_env", {}))
+            if extra_env:
+                # Merged into, not over: the package's own environment is what
+                # makes the evaluator work at all (offline flags, interpreter
+                # paths), and a run adds to it. The run wins on a shared name,
+                # because the run is the later decision.
+                runtime = dict(evaluation.get("evaluator_runtime") or {})
+                runtime["env"] = {**dict(runtime.get("env") or {}), **extra_env}
+                evaluation["evaluator_runtime"] = runtime
             intent = from_mapping(raw)
             host = replace(host, run_intent=intent)
             agent = replace(agent, run_intent=intent.agent_projection())

@@ -393,6 +393,39 @@ def test_overrides_replace_package_budget_and_stop_for_this_run(tmp_path, plugin
             assert target.get("stop", stop) == stop
 
 
+def test_the_evaluator_environment_is_settable_per_run(tmp_path, plugin):
+    """`overrides.evaluation.evaluator_env` reaches the evaluator's runtime.
+
+    The case it exists for is outbound network access. A leased unit on a
+    deployment like this one sets no proxy variable of its own, so a library
+    whose work is to reach an endpoint needs the proxy *named in
+    configuration* -- and until this existed the only place to put it was the
+    task package, which every run on that package shares. The value itself is a
+    site value: a fragment writes `REPLACE_WITH_EGRESS_PROXY` and
+    `scripts/launch_example.py` substitutes it.
+
+    It merges with the package's own environment rather than replacing it,
+    because the package's entries are what make the evaluator work at all.
+    """
+    config, package = _package(tmp_path)
+    raw = package.host.run_intent.to_dict()
+    assert "evaluator_runtime" in raw["evaluation"], "the package's own runtime is the base"
+    overrides = {"evaluation": {"evaluator_env": {"HTTPS_PROXY": "http://a-proxy:1",
+                                                  "no_proxy": "localhost,127.0.0.1"}}}
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+    prepared = setup.prepare_package(package)
+    env = prepared.host.run_intent.evaluation["evaluator_runtime"]["env"]
+    assert env["HTTPS_PROXY"] == "http://a-proxy:1"
+    assert env["no_proxy"] == "localhost,127.0.0.1"
+
+
+def test_a_credential_cannot_be_set_as_an_evaluator_environment(tmp_path, plugin):
+    """`evaluator_env` is written in a config fragment, which is a tracked file."""
+    overrides = {"evaluation": {"evaluator_env": {"OPENAI_API_KEY": "sk-whatever"}}}
+    with pytest.raises(ValueError, match="must not carry a credential"):
+        ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+
+
 def test_the_two_waiting_limits_are_settable_per_run(tmp_path, plugin):
     """Both used to be package-only. The gateway already read
     `provisioning_timeout_s` off `TaskSpec.extra`, but `overrides` did not
