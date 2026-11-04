@@ -15,7 +15,7 @@
   ],
   "why": "Each of those five produced its real result against an OpenAI-compatible endpoint rather than against local weights (docs/evidence/2026-10-31-library-locks.json and the measured_in_this_digest records in 2026-10-31-framework-images-pushed.json), so none of them needs a GPU to be driven for real. They need an adapter and this same lease.",
   "does_not_apply_to": {
-   "lmms_eval": "scores local multimodal weights, so it needs a GPU lease",
+   "lmms_eval": "scores local multimodal weights, so it needed a GPU lease -- which it has now had",
    "vlmevalkit": "same, and additionally a judge decision",
    "swebench": "evaluates repository patches by building per-instance containers",
    "browsergym": "is an environment, not a scorer -- see its row below",
@@ -56,8 +56,8 @@
   {
    "id": "lmms_eval",
    "status_before": "library_locked",
-   "status_after": "adapter_unverified",
-   "outcome": "ADAPTER WRITTEN, SMOKE OUTSTANDING",
+   "status_after": "smoke_verified",
+   "outcome": "LANDED",
    "gate_was": "no adapter, so no run configuration could name it",
    "what_was_done": "rsiplat.evaluators.lmms_eval:LmmsEvalAdapter, registered as both an evaluation and an evaluation_backend; 35 contract tests against a stub lmms_eval on the worker's PYTHONPATH",
    "why_not_a_subclass_of_the_text_harness_bridge": [
@@ -68,12 +68,45 @@
     "the distribution is lmms-eval while the module is lmms_eval"
    ],
    "read_from": "the lmms_eval-0.7.4-py3-none-any.whl itself, not inferred from the sibling",
-   "remaining_gate": {
-    "layer": "ENVIRONMENT",
-    "what": "the assets the library lock measured on were collected after it, so a real run needs them refetched: Qwen2.5-VL-3B-Instruct (7,520,919,614 bytes) and the two AI2D test parquet shards. The platform's egress proxy does not reach huggingface.co; the mihomo relay does.",
-    "done_on_2026_11_04": "both refetched over the relay and staged on shared storage; the shard byte counts are 62292686 and 77173738, identical to the lock's record, so it is the same data. The offline ai2d_cached task directory was rebuilt from the wheel's own ai2d.yaml and utils.py, with only the hub id repointed at those shards and the task renamed.",
-    "still_needed": "one GPU lease; the GPU pool refuses gpu=0 so there is no cheap probe of it"
-   }
+   "job": "adpsmoke-lmms-eval-20261104-124140-ef93a9-98-5c613",
+   "probe_job": "adpsmoke-lmms-eval-20261104-121254-e3edfc-74-a7f9d (gpu=0, no card)",
+   "result": {
+    "exit": 0,
+    "wall_s": 41.16,
+    "device": "NVIDIA H200",
+    "metrics": {
+     "ai2d_cached.exact_match,flexible-extract": 0.825,
+     "ai2d_cached.exact_match_stderr,flexible-extract": 0.0608434308444476
+    },
+    "samples": {
+     "original": 3088,
+     "effective": 40
+    },
+    "split": "test",
+    "reproduces": "the library lock's own exact_match 0.825 / stderr 0.0608 exactly. The lock ran the CLI by hand; this went through the registry and the adapter, and the score was read out of lmms-eval's own aggregated results file."
+   },
+   "assets": "refetched over the mihomo relay because the platform's egress proxy does not reach huggingface.co: Qwen2.5-VL-3B-Instruct (7,520,919,614 bytes) and the two AI2D test parquet shards at 62,292,686 and 77,173,738 bytes, identical to the lock's record. The offline ai2d_cached task is rebuilt by scripts/lmms_eval_offline_task.py from the wheel's own ai2d.yaml and utils.py, so it is reproducible rather than hand-made and lost again.",
+   "defects_only_a_real_run_could_find": [
+    {
+     "where": "configuration",
+     "found_by": "the gpu=0 probe, before any card was taken",
+     "what": "qwen2_5_vl ends __init__ with assert kwargs == {}, so every model_args key must be one it declares. dtype is not one; max_pixels, min_pixels, attn_implementation, device_map, system_prompt and batch_size are."
+    },
+    {
+     "where": "asset staging",
+     "found_by": "the first H200 lease",
+     "what": "the copied task recorded the build host's shard paths rather than the lease's, and the library failed deep inside its own dataset download as tenacity.RetryError[... FileNotFoundError], which names no path and does not mention the task. scripts/lmms_eval_offline_task.py now takes --shards-as."
+    },
+    {
+     "where": "the adapter itself",
+     "found_by": "the first H200 lease",
+     "what": "the task-source digest was taken over everything under include_path, but lmms-eval imports the task's utils.py from there, so CPython wrote __pycache__ into the directory mid-run and the adapter refused the run it had itself started, reporting task-source drift that had not happened. task_source_digest() now hashes the files a human wrote and skips bytecode."
+    }
+   ],
+   "not_covered": [
+    "40 of 3088 questions on one of the 58 task groups the wheel ships",
+    "the library was installed over the egress proxy, not from the hash-locked wheelhouse; the offline hash-locked install is what the library lock already proved"
+   ]
   },
   {
    "id": "vlmevalkit",

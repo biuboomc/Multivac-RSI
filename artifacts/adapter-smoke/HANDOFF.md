@@ -170,7 +170,8 @@ library under `{site:rsi_root}/adapter-smoke-runs/<library>/`.
 | `adpsmoke-deepeval-20261104-115439-4d819a-80248469` | CPU | `{site:cpu_namespace}` | probe: image, GPFS mount, endpoint reachability |
 | `adpsmoke-deepeval-20261104-115903-11aa49-44167827` | CPU | `{site:cpu_namespace}` | the scoring run; `smoke_verified` |
 | `adpsmoke-lmms-eval-20261104-121254-e3edfc-74-a7f9d` | CPU | `{site:cpu_namespace}` | `gpu=0` wiring probe on the GPU base |
-| `adpsmoke-lmms-eval-20261104-122533-c62c42-34-b4bb2` | GPU | default | the scoring run, one H200 |
+| `adpsmoke-lmms-eval-20261104-122533-c62c42-34-b4bb2` | GPU | default | first scoring attempt; refused on the shard paths, one H200 |
+| `adpsmoke-lmms-eval-20261104-124140-ef93a9-98-5c613` | GPU | default | the scoring run; `smoke_verified`, one H200 |
 
 Two things about these names and how to see them again:
 
@@ -202,6 +203,26 @@ delete it, because an idle H200 breaks the 40 W rule.
 
 `adpsmoke-lmdeploy-20261102-134849-...` still listed as `Stopped` is the 11-02
 orphan the top of this file describes. It was not created by this work.
+
+Every job above is a one-shot `rjob submit -- <command>`: the command exits and
+the job goes `Succeeded`, so none of them needs stopping and none holds a
+device after it finishes. That includes the GPU jobs, and it is worth saying
+plainly, because a `Succeeded` job here does **not** mean the smoke passed --
+the driver writes its receipt in a `finally` and exits 0 either way. Read
+`ok` in the receipt, not the job state. The first GPU attempt is exactly this
+case: `Succeeded`, card released, `ok: false`.
+
+### Outcome
+
+| adapter | leases | result |
+| --- | --- | --- |
+| `deepeval` | 2 CPU (one probe, one scoring) | first try; 1.0 / 0.0 over the configured judge, `smoke_verified` |
+| `lmms_eval` | 1 CPU probe + 2 H200 | third try; `exact_match` 0.825, stderr 0.0608, which is the library lock's own number exactly, `smoke_verified` |
+
+Both rows were `library_locked` or `adapter_unverified` before this and are
+`smoke_verified` now. The `gpu=0` probe on the GPU base image is the part worth
+reusing: it costs no card and it caught a `model_args` key the library does not
+accept, which would otherwise have been a wasted H200.
 
 ### Receipts
 

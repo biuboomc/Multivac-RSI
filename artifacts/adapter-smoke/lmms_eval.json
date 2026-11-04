@@ -1,0 +1,95 @@
+{
+ "started": "2026-11-04T04:54:05+0000",
+ "ok": true,
+ "limit": 40,
+ "device": "cuda",
+ "dtype": "auto",
+ "python": "3.12.3",
+ "lmms_eval_version": "0.7.4",
+ "torch": "2.10.0+cu130",
+ "cuda_available": true,
+ "gpu": "NVIDIA H200",
+ "model_sha256": "292c916774e0dc993cefd4f72a64872a76d21b7f45e7ce3c93f9a64a837237e0",
+ "include_path_sha256": "573e9793d8eb256cbcc1b0eecbdfe953a88f9908d00238fcbdaa77aa9fcec7bb",
+ "adapter_class": "LmmsEvalAdapter",
+ "argv": [
+  "/usr/bin/python3",
+  "-m",
+  "lmms_eval",
+  "--model",
+  "qwen2_5_vl",
+  "--model_args",
+  "{model_args}",
+  "--tasks",
+  "{suite}",
+  "--output_path",
+  "{results_dir}",
+  "--limit",
+  "40",
+  "--batch_size",
+  "1",
+  "--process_with_media",
+  "--include_path",
+  "/workspace/shared/rsi/adapter-smoke-runs/lmms-eval-assets/tasks",
+  "--device",
+  "cuda"
+ ],
+ "wall_s": 41.16,
+ "metrics": {
+  "ai2d_cached.exact_match,flexible-extract": 0.825,
+  "ai2d_cached.exact_match_stderr,flexible-extract": 0.06084343084444761,
+  "ai2d_cached.exact_match_stderr_clt,flexible-extract": 0.06084343084444759
+ },
+ "receipt_model_fingerprint": "292c916774e0dc993cefd4f72a64872a76d21b7f45e7ce3c93f9a64a837237e0",
+ "metadata": {
+  "library": "lmms-eval",
+  "returncode": 0,
+  "samples": {
+   "ai2d_cached": {
+    "original": 3088,
+    "effective": 40
+   }
+  },
+  "actual_splits": {
+   "ai2d_cached": "test"
+  },
+  "model_name": "/workspace/shared/rsi/adapter-smoke-runs/lmms-eval-assets/Qwen2.5-VL-3B-Instruct",
+  "custom_task_source_sha256": "573e9793d8eb256cbcc1b0eecbdfe953a88f9908d00238fcbdaa77aa9fcec7bb",
+  "dependency_versions": {
+   "lmms-eval": "0.7.4"
+  }
+ },
+ "feedback": {
+  "metrics": {
+   "ai2d_cached.exact_match,flexible-extract": 0.825
+  }
+ },
+ "job": "adpsmoke-lmms-eval-20261104-124140-ef93a9-98-5c613",
+ "earlier_attempts": [
+  {
+   "job": "adpsmoke-lmms-eval-20261104-121254-e3edfc-74-a7f9d",
+   "lease": "gpu=0 CPU",
+   "outcome": "refused: qwen2_5_vl takes no dtype model_arg. Cost no GPU and proved the install, the adapter, the rendered argv, --include_path and the offline task."
+  },
+  {
+   "job": "adpsmoke-lmms-eval-20261104-122533-c62c42-34-b4bb2",
+   "lease": "one H200",
+   "outcome": "refused: the task yaml carried the build host's shard paths, not the lease's, so the library failed inside its own dataset download as tenacity.RetryError[... FileNotFoundError]"
+  }
+ ],
+ "lease": {
+  "gpu": 1,
+  "cpu": 4,
+  "memory_mb": 131072,
+  "charged_group": "{site:gpu_pool_charged_group}",
+  "device": "NVIDIA H200"
+ },
+ "image": "{site:gpu_base}, with lmms-eval 0.7.4 installed over the egress proxy",
+ "what_this_is": "rsiplat's lmms-eval adapter driven against the real library, a real multimodal checkpoint and the benchmark's real data, on one H200. The adapter was built by default_evaluation_registry()/evaluation_adapter_from_config -- the path a run configuration takes -- and its own refusals decided the outcome; the score was read out of lmms-eval's own aggregated results file, not computed here.",
+ "reproduces": "the library lock's own number exactly: exact_match 0.825, stderr 0.0608 over 40 of AI2D test's 3088 questions (docs/evidence/2026-10-31-library-locks.json). The lock ran the CLI by hand; this ran it through the adapter.",
+ "not_covered": [
+  "40 of 3088 questions on ONE task. AI2D is one of the 58 task groups the wheel ships.",
+  "the task is a copy that reads local parquet shards, because this base's datasets raises OfflineModeIsEnabled rather than falling back to a cache; rows, images, prompt, filter and metric are the library's own, untouched (scripts/lmms_eval_offline_task.py)",
+  "lmms-eval was installed over the egress proxy rather than from the hash-locked wheelhouse; the offline hash-locked install is what the library lock already proved"
+ ]
+}

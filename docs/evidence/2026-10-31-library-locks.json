@@ -1269,13 +1269,18 @@
       "offline_install": "48 locked wheels installed with --no-index --require-hashes in 12s",
       "gpu": "one NVIDIA H200, rjob --gpu=1 --cpu=4",
       "gpu_result": "job libgpu-lmms-eval-20261101-165901-42238869. lmms-eval 0.7.4 scored Qwen2.5-VL-3B-Instruct on AI2D and produced exact_match 0.825, stderr 0.0608, over 40 of that split's 3088 test questions (lmms-eval's own --limit), through its own qwen2_5_vl model class and its own flexible-extract path. The metric is lmms-eval's own rule-based exact_match with ignore_case and ignore_punctuation; no judge model and no API key were involved, so the number is not another LLM's opinion. The score was read out of lmms-eval's own results file, 20261101_165949_results.json, not computed here.",
-      "status": "adapter_unverified",
+      "status": "smoke_verified",
       "not_yet": [
         "40 of 3088 questions on ONE task. AI2D is one of the 58 task groups the wheel ships; nothing else in lmms-eval's benchmark set has been run, and this number says nothing about the rest.",
         "The task config is a copy. The base image's datasets raises ConnectionError(OfflineModeIsEnabled) rather than falling back to its cache, so the hub id lmms-lab-encoder/ai2d cannot be resolved in a job with no network. The copied ai2d task, renamed ai2d_cached so the run says so, points at the very parquet shards that hub id resolves to (test-00000-of-00002.parquet and test-00001-of-00002.parquet, 62292686 and 77173738 bytes). Rows, images, prompt and metric are untouched, but a plain unmodified lmms-eval task will not run offline on this base.",
-        "The checkpoint had to be fetched over the mihomo relay rather than the platform's egress proxy, which does not reach huggingface.co at all.",
-        "A platform adapter now exists and a run configuration can select it by name, but it has not been run against the real library: that needs one GPU lease with the multimodal checkpoint. So the row is adapter_unverified, not smoke_verified."
-      ]
+        "The checkpoint had to be fetched over the mihomo relay rather than the platform's egress proxy, which does not reach huggingface.co at all."
+      ],
+      "settled_since": {
+        "date": "2026-11-04",
+        "what": "the platform adapter was driven against the real library on one H200 and reproduced this record's own exact_match 0.825 / stderr 0.0608, so the row is smoke_verified. The assets this record measured on had been collected and were refetched; the two AI2D shards came back at the byte sizes recorded here.",
+        "job": "adpsmoke-lmms-eval-20261104-124140-ef93a9",
+        "evidence": "artifacts/adapter-smoke/lmms_eval.json"
+      }
     },
     {
       "id": "vlmevalkit",

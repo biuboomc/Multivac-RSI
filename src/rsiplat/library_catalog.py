@@ -540,7 +540,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "(docs/evidence/2026-10-31-library-locks.json)"),
     LibraryEntry("eval", "lmms_eval", "EvolvingLMMs-Lab/lmms-eval",
                  "text, image, video and audio task evaluation",
-                 status="adapter_unverified",
+                 status="smoke_verified",
                  entrypoint="rsiplat.evaluators.lmms_eval:LmmsEvalAdapter",
                  notes="0.7.4 locked to 48 hashed wheels that install offline in 12s. On one "
                        "H200 it scored Qwen2.5-VL-3B-Instruct on AI2D at exact_match 0.825 "
@@ -553,7 +553,47 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "OfflineModeIsEnabled instead of using its cache, so an unmodified "
                        "task will not run offline here "
                        "(docs/evidence/2026-10-31-library-locks.json). "
-                       "A platform evaluation adapter now exists (rsiplat.evaluators.lmms_eval:LmmsEvalAdapter), registered in default_evaluation_registry as both an evaluation and an evaluation_backend beside lm_eval_harness, inspect_ai and deepeval, so a run configuration can select it by name. It is a separate module and not a subclass of the lm-evaluation-harness bridge, because five differences in lmms-eval 0.7.4's command line are load-bearing and each was read out of the wheel rather than inherited: --model_args and --gen_kwargs are comma-separated key=value strings and not JSON, so a value holding a comma or an equals sign is refused outright because the parser splits on both and there is no escape; --apply_chat_template is store_true and takes no template name, which the text harness does accept, so a name there would be read as the next positional argument; there is no --samples at all, so a configuration naming document indices is refused with that said rather than having the option silently dropped (limit and offset are how a window is chosen); and the aggregated result lands at <output_path>/<model_name_sanitized>/<datetime>_results.json, both components chosen by the library, so the results*.json glob that finds the text harness's output matches nothing here. include_path plus include_path_sha256 is how a run names the copied offline task this base requires, and the digest is checked before the library starts and again after it finishes, so the task cannot drift mid-run. tests/test_lmms_eval_adapter.py covers the contract with a stub lmms_eval on the worker's PYTHONPATH -- a stub that writes the library's own nested clock-named output layout and scores from the checkpoint's real contents, so a mis-rendered --model_args shows up as the wrong number (35 tests). The adapter has NOT yet been run against the real library: that needs one GPU lease with the multimodal checkpoint, and the assets the lock used were collected afterwards, so they had to be refetched. "),
+                       "A platform evaluation adapter now exists (rsiplat.evaluators.lmms_eval:LmmsEvalAdapter), "
+                       "registered in default_evaluation_registry as both an evaluation and an evaluation_backend "
+                       "beside lm_eval_harness, inspect_ai and deepeval, so a run configuration can select it by name. "
+                       "It is a separate module and not a subclass of the lm-evaluation-harness bridge, because five "
+                       "differences in lmms-eval 0.7.4's command line are load-bearing and each was read out of the "
+                       "wheel rather than inherited: --model_args and --gen_kwargs are comma-separated key=value "
+                       "strings and not JSON, so a value holding a comma or an equals sign is refused outright because "
+                       "the parser splits on both and there is no escape; --apply_chat_template is store_true and "
+                       "takes no template name, which the text harness does accept, so a name there would be read as "
+                       "the next positional argument; there is no --samples at all, so a configuration naming document "
+                       "indices is refused with that said rather than having the option silently dropped (limit and "
+                       "offset are how a window is chosen); and the aggregated result lands at "
+                       "<output_path>/<model_name_sanitized>/<datetime>_results.json, both components chosen by the "
+                       "library, so the results*.json glob that finds the text harness's output matches nothing here. "
+                       "include_path plus include_path_sha256 is how a run names the copied offline task this base "
+                       "requires, and the digest is checked before the library starts and again after it finishes, so "
+                       "the task cannot drift mid-run. tests/test_lmms_eval_adapter.py covers the contract with a stub "
+                       "lmms_eval on the worker's PYTHONPATH -- a stub that writes the library's own nested "
+                       "clock-named output layout and scores from the checkpoint's real contents, so a mis-rendered "
+                       "--model_args shows up as the wrong number (37 tests). On 2026-11-04 it was driven against the "
+                       "real library on one H200 and reproduced the lock's own number exactly: exact_match 0.825, "
+                       "stderr 0.0608 over 40 of AI2D test's 3088 questions, exit 0 in 41.2s, job "
+                       "adpsmoke-lmms-eval-20261104-124140-ef93a9. The lock ran the CLI by hand; this went through "
+                       "default_evaluation_registry() and evaluation_adapter_from_config, and the score was read out "
+                       "of lmms-eval's own aggregated results file rather than computed here. The assets had to be "
+                       "refetched first, because the lock's copies were collected afterwards, and the two AI2D shards "
+                       "came back at 62,292,686 and 77,173,738 bytes -- identical to the lock's record, so it is the "
+                       "same data. Three things went wrong first and none could have been found by a contract test, "
+                       "because the stub never imports a task and never loads a checkpoint. A gpu=0 probe on the same "
+                       "image caught the cheapest one before any card was taken: qwen2_5_vl ends __init__ with assert "
+                       "kwargs == {}, so every model_args key has to be one it declares and dtype is not one. The "
+                       "first H200 lease was spent on a path: the copied task recorded the build host's shard paths "
+                       "rather than the lease's, and the library failed deep inside its own dataset download as "
+                       "tenacity.RetryError[... FileNotFoundError], which names no path. And the task-source digest "
+                       "was taken over everything under include_path, but lmms-eval imports the task's utils.py from "
+                       "there, so CPython wrote __pycache__ into the directory mid-run and the adapter refused the run "
+                       "it had itself started, reporting a drift that had not happened; task_source_digest() now "
+                       "hashes the files a human wrote and skips bytecode (artifacts/adapter-smoke/lmms_eval.json). "
+                       "What it does not show: 40 of 3088 questions on one of the 58 task groups the wheel ships, with "
+                       "the library installed over the egress proxy rather than from the hash-locked wheelhouse -- the "
+                       "offline hash-locked install is what the lock already proved."),
     LibraryEntry("eval", "harbor", "harbor",
                  "agent environment evaluation: task execution, trajectories, acceptance",
                  status="implemented", entrypoint="rsiplat.task_evaluations.harbor:HarborWeightsEvaluation",

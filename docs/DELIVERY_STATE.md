@@ -21,7 +21,7 @@
 训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang` 和 `lmdeploy`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
 `posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
-加 3 个 `smoke_verified`（`deepeval`、`inspect_ai`、`lm_eval_harness`）和 1 个 `adapter_unverified`（`lmms_eval`）。
+加 4 个 `smoke_verified`（`deepeval`、`inspect_ai`、`lm_eval_harness`、`lmms_eval`）。
 
 `ms_swift`、`sglang`、`lmdeploy` 这三个是 2026-11-02 写的，当天都对真模型跑过了：
 同一份 Qwen3-4B-Instruct-2507（8,060,896,487 字节，sha256 `2c2a34fc`）、一块 H200、
@@ -49,7 +49,7 @@ deepeval 4.3.2 镜像、Python 3.12.14，23.7 秒 exit 0，job
 的真实结果同样是对着一个 OpenAI 兼容端点量出来的，所以它们要的也是同一种便宜的 CPU lease，
 不是 GPU（见[库支持矩阵](LIBRARY_SUPPORT.md)）。
 
-`lmms_eval` 是 2026-11-04 写的第五个，状态是 `adapter_unverified`：
+`lmms_eval` 是 2026-11-04 写的第五个，当天就跑成了，是 `smoke_verified`：
 代码在 `rsiplat.evaluators.lmms_eval:LmmsEvalAdapter`，运行配置能按名字选它，
 35 个测试用一个放在 worker `PYTHONPATH` 上的 stub 覆盖了它的契约。
 它**不是**文本 harness 那个桥的子类，因为 lmms-eval 0.7.4 的命令行有五处不一样是要命的，
@@ -57,8 +57,26 @@ deepeval 4.3.2 镜像、Python 3.12.14，23.7 秒 exit 0，job
 `key=value` 而不是 JSON；`--apply_chat_template` 是 `store_true`、不收模板名；
 没有 `--samples`；聚合结果落在 `<output_path>/<model_name_sanitized>/<datetime>_results.json`，
 两段都是库自己取的名，所以文本 harness 用的 `results*.json` 在这里一个都匹配不到。
-还没有对真库跑过：那需要一块 GPU 加上多模态 checkpoint，而库锁当时用的资产后来被回收了，
-得重新取回来。
+在一块 H200 上对真库跑过，**把库锁自己那个数字一模一样地复现了**：
+AI2D test 3088 题里的 40 题，exact_match 0.825、stderr 0.0608，41.2 秒 exit 0，job
+`adpsmoke-lmms-eval-20261104-124140-ef93a9`。库锁那次是手敲 CLI，这次走的是
+`default_evaluation_registry()` 加 `evaluation_adapter_from_config`，分数是从 lmms-eval
+自己的聚合结果文件里读出来的，不是这边算的。资产得先取回来——库锁用的那份后来被回收了——
+两个 AI2D 分片回来是 62,292,686 和 77,173,738 字节，和库锁记下的一致，所以是同一份数据。
+
+**三个缺陷是这一跑才找出来的**，契约测试一个都找不到，因为 stub 既不 import 任务也不加载
+checkpoint。最便宜的那个是一次 `gpu=0` 探针在动卡之前抓到的：`qwen2_5_vl` 的 `__init__`
+最后一行是 `assert kwargs == {}`，所以 `model_args` 每个键都必须是它自己声明过的，
+而 `dtype` 不是。第一块 H200 花在一个路径上：拷出来的任务记的是构建机看到的分片路径、
+不是 lease 看到的，于是库在它自己的 dataset 下载里深处挂掉，报的是
+`tenacity.RetryError[... FileNotFoundError]`，一个路径都不提。第三个在适配器自己身上：
+任务源摘要本来是对 `include_path` 底下所有东西做的，但 lmms-eval 正是从那里 import 任务的
+`utils.py`，于是 CPython 在跑的过程中往那个目录里写了 `__pycache__`，适配器就把自己启动的这一跑
+当成任务源漂移给拒了——而它并没有漂移。现在 `task_source_digest()` 只对人写的文件做摘要、
+跳过字节码。
+
+它不说明的事：3088 题里的 40 题、wheel 带的 58 个任务组里的 1 个，而且库是走出口代理装的、
+不是从哈希锁定的 wheelhouse——离线哈希锁定那一步是库锁早就证过的。
 
 **适配器的数量不再受"必须是已安装发行包"限制。** 2026-10-31 起一条选择项除了名字
 还可以说它的代码在哪，包括任务包自带的 `.py` 文件或目录（见[插件引用](PLUGIN_REFERENCES.md)）。
