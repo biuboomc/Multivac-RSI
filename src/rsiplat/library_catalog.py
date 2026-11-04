@@ -59,14 +59,26 @@ STATUSES = ("descriptor_only", "library_locked", "image_prepared", "adapter_unve
 #: ``training`` and ``inference`` sections, ``eval`` out of
 #: ``rsiplat.task_evaluations`` by a task package, and ``algorithm`` out of
 #: ``rsiplat.loop_operations`` by a position in the loop.
-DRIVEN_ROLES = ("train", "infer", "eval", "algorithm")
+DRIVEN_ROLES = ("train", "infer", "eval", "perf", "algorithm")
+#: ``perf`` joined on 2026-11-04. It is still not a contract in
+#: ``adapters.ADAPTER_METHODS`` and it still has no run-configuration section of
+#: its own -- what changed is that one of its rows is now selectable, through the
+#: evaluation contract, so reading an empty entrypoint on the other one as a
+#: finished answer stopped being true.
 
 #: The phrase a row in an undriven role carries, so that "this one correctly
 #: has none" is greppable and cannot be confused with "nobody has got to it".
 NO_ADAPTER_MARK = "No adapter by role:"
 
-#: The other two roles, and why an empty ``entrypoint`` on one of their rows is
-#: a finished answer rather than a backlog item.
+#: The one remaining role whose rows correctly have no entry point, and why an
+#: empty ``entrypoint`` on one of them is a finished answer rather than a
+#: backlog item. It was two until 2026-11-04, when ``perf`` left: the mapping is
+#: keyed by role, so the moment one perf row became selectable the role was
+#: driven and the mark had to come off both of its rows. That is the mapping
+#: working rather than a hole in it -- a role is the right granularity for "this
+#: platform has nowhere to select one", and the wrong granularity for "this
+#: particular library has not been done yet", which is what genai_perf now says
+#: in its own words.
 #:
 #: This was a real question rather than a tidy-up. A release audit counted 31
 #: rows with an empty entrypoint and read all 31 as missing adapters, and the
@@ -117,21 +129,6 @@ UNDRIVEN_ROLES = {
         "a ``train`` row with a trainer adapter behind it -- but the contents of ``base`` are a "
         "closed table the platform owner chose, held by "
         "``test_the_user_selected_libraries_are_all_present``, so a row cannot leave it quietly."),
-    "perf": (
-        "A load generator with nothing here to drive, and the missing piece is this platform's "
-        "rather than the library's. Unlike a base row there really is something for guidellm and "
-        "genai-perf to do -- both measure a serving deployment, and this platform does serve one "
-        "(``driver_services.contract.ManagedModelService``, two registered implementations). What "
-        "does not exist is anywhere for their answer to go. ``adapters.ADAPTER_METHODS`` has no "
-        "``perf`` contract; no run-configuration section selects one, because ``run_config`` "
-        "offers ``training``, ``inference``, ``task_setup``, ``driver_service``, ``loop`` and "
-        "``framework_images`` and a throughput figure fits none of them; ``candidate.CandidateKind`` "
-        "has no serving-deployment kind, so there is no candidate a requests-per-second number "
-        "could be the score of; and ``FrameworkImageSpec`` has no ``perf`` role either, which is "
-        "why both images are filed under ``heval``. So an adapter here would have to invent the "
-        "contract and the position together, and the result would be driven by nothing. Two "
-        "decisions come before any code, and both are the platform owner's: whether a serving "
-        "deployment is an improvement object at all, and if it is, which contract measures it."),
 }
 
 #: Statuses that claim code, and must therefore name an entry point that resolves.
@@ -1086,13 +1083,60 @@ CATALOG: tuple[LibraryEntry, ...] = (
     # -- performance -------------------------------------------------------
     LibraryEntry("perf", "guidellm", "neuralmagic/guidellm",
                  "load-test a serving deployment for throughput, latency and saturation",
-                 status="image_prepared",
+                 status="smoke_verified",
+                 entrypoint="rsiplat.evaluators.guidellm:GuidellmPerfAdapter",
                  notes="0.8.1 locked to 86 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu from the PyTorch CPU index, so no CUDA wheel is fetched; three requests against the configured endpoint measured 0.292 req/s, 74.8 output tok/s, 961ms TTFT (docs/evidence/2026-10-31-library-locks.json)"
                        ". Image built and pushed by digest to the operator's own repository on"
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
                        " (docs/evidence/2026-10-31-framework-images-pushed.json)."
-                       " No adapter by role: this is a load generator for a serving deployment and this platform has no position for the number it produces -- no perf contract in adapters.ADAPTER_METHODS, no run-configuration section that selects one, and no CandidateKind a throughput figure could be the score of. The gap is this platform's rather than the library's (library_catalog.UNDRIVEN_ROLES)."),
+                       " Driven for real on 2026-11-04 through rsiplat.evaluators.guidellm:GuidellmPerfAdapter, and through the *evaluation* contract"
+                       " rather than a perf contract, because there is no perf contract: the owner's decision was"
+                       " that whether a perf number counts is a matter of configuration, and the evaluation"
+                       " contract already has the shape -- a candidate, a fingerprinted target and a receipt"
+                       " of float metrics. One thing here inverts every other evaluator: in deepeval the"
+                       " configured endpoint is the judge and the candidate is a frozen file of cases,"
+                       " while here the endpoint is the measured object, so the deployment under test is"
+                       " the candidate and the load profile is the target."
+                       " Measured: 8 requests at one concurrent stream, 2.115 req/s, 156.9ms mean TTFT,"
+                       " 10.09ms mean inter-token latency, 14.68ms mean time per output token, 67.7"
+                       " output tokens/s, 0.470s mean request latency, 0 errored, and prompt_token_count"
+                       " 40 counted by the served checkpoint's own tokenizer rather than the gpt2 stand-in"
+                       " the lock run had to use, which closes that lock's second not_yet instead of"
+                       " repeating it. The inherited torch==2.9.1+cpu claim holds, and it is now read by"
+                       " importlib.metadata inside the pinned digest rather than off the resolution that"
+                       " produced it; the smoke pins all six of guidellm 0.8.1, torch 2.9.1+cpu,"
+                       " transformers 5.22.1, tokenizers 0.23.3, numpy 2.5.4 and huggingface-hub 2.4.0,"
+                       " so the worker re-checks them every run."
+                       " Three things cost a probe each and are now stated rather than guessed. The CLI is"
+                       " `guidellm run` with kind=field options: `python -m guidellm` has no benchmark"
+                       " command and the console script is the entry point. The report leaves requests.total"
+                       " null while carrying successful, errored and incomplete as lists, so a requests_total"
+                       " metric would have been reported as 0.0 -- it is deliberately not offered, and the"
+                       " worker refuses a breakdown that is not a list rather than counting it. And the"
+                       " measured object is GuideLLM's own mock server, which it ships for exactly this,"
+                       " for a reason that is this deployment's rather than a shortcut: a leased unit here"
+                       " has no egress at all. Measured inside both perf images on 2026-11-04 (jobs"
+                       " adpsmoke-guidellmprobe-20261104-163205-26720689 and adpsmoke-genai-"
+                       " perfprobe-20261104-163217-38354018): no proxy variables are set, a direct request"
+                       " to the configured gateway raises URLError, and a bare TCP connect to it times"
+                       " out. So the static deployment kind exists and is tested, but the only endpoint"
+                       " this platform can measure today is one inside the same unit -- which is also the"
+                       " gap both perf rows already recorded, never having been pointed at a model we"
+                       " serve ourselves."
+                       " What the receipt does not claim: the evaluation contract executes Host-side, so"
+                       " unlike the mlx_lm and tgi smokes this did not go through the platform's own"
+                       " lease, confined transfer and exec path. The receipt records that in a driven_on"
+                       " block rather than leaving it to a sentence someone writes afterwards. The run was"
+                       " made inside the pinned digest with the checkpoint and the checkout mounted; a"
+                       " scheduler job doing the same, adpsmoke-guidellm-20261104-170336-17321253, was"
+                       " still queued on the CPU pool when this was written."
+                       " Deliberately not implemented: a keyed endpoint. guidellm takes the key as a"
+                       " backend field, so the only routes are a command line, which puts it in the"
+                       " process list, or a scenario file whose schema nothing here has verified -- and"
+                       " since a keyed endpoint is remote and a unit has no route to one, that writer"
+                       " could not have been driven, which is this project's own definition of written-"
+                       " but-never-driven."),
     LibraryEntry("perf", "genai_perf", "triton-inference-server/perf_analyzer",
                  "per-request and generation performance analysis",
                  status="image_prepared",
@@ -1107,7 +1151,22 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
                        " (docs/evidence/2026-10-31-framework-images-pushed.json)."
-                       " No adapter by role: this is a load generator for a serving deployment and this platform has no position for the number it produces -- no perf contract in adapters.ADAPTER_METHODS, no run-configuration section that selects one, and no CandidateKind a throughput figure could be the score of. The gap is this platform's rather than the library's (library_catalog.UNDRIVEN_ROLES)."),
+                       " No platform adapter yet, and as of 2026-11-04 that is an ordinary backlog item rather"
+                       " than a settled answer: `perf` left library_catalog.UNDRIVEN_ROLES when guidellm's"
+                       " row got one, so this row waits for the same treatment rather than for a"
+                       " decision. What it needs is known rather than open. The console script is the"
+                       " entry point -- `python -m genai_perf` fails with 'genai_perf is a package and"
+                       " cannot be directly executed' -- the evaluation contract is the shape, and the"
+                       " two claims above are what to re-test, because a stub endpoint reproduces both"
+                       " deterministically and offline: a final streamed chunk carrying usage with"
+                       " choices empty for the IndexError, and a response with a long reasoning_content"
+                       " beside a short content for the counting. Neither claim has been re-measured"
+                       " here, so both still rest on the lock run. What was measured, inside its own"
+                       " pinned digest on 2026-11-04 (adpsmoke-genai-perfprobe-20261104-163217-38354018):"
+                       " genai-perf 0.0.16, transformers 5.22.1, tokenizers 0.23.3, numpy 2.5.4,"
+                       " huggingface-hub 2.4.0 and no torch at all -- and the same thing guidellm's row"
+                       " now records, that a leased unit has no egress, so the endpoint this row has"
+                       " never been pointed at has to be one inside the unit."),
     # -- base components ---------------------------------------------------
     LibraryEntry("base", "pytorch", "pytorch/pytorch",
                  "tensors, autograd, and the floor every trainer and engine stands on",

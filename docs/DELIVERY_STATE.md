@@ -1,10 +1,10 @@
-# 交付状态：三个契约里有多少库，以及其余的卡在哪
+# 交付状态：各契约里有多少库，以及其余的卡在哪
 
 更新：2026-10-31。本文只写量过的数字，每个数字都指向它的证据。
 目标与验收标准见[平台总目标](PLATFORM_DELIVERY_GOAL.md)；
 逐库状态见[库支持矩阵](LIBRARY_SUPPORT.md)。
 
-## 一、三个契约里适配的库的数量
+## 一、各契约里适配的库的数量
 
 "适配"指**有平台适配器代码、运行配置可以按名字选它**——也就是状态落在
 `adapter_unverified` / `smoke_verified` / `implemented` 三者之一
@@ -16,7 +16,8 @@
 | 训练 | **2** | 13 |
 | 推理 | **5** | 10 |
 | 评测 | **11** | 22 |
-| 合计 | **18** | 45 |
+| 性能（走评测契约） | **1** | 2 |
+| 合计 | **19** | 47 |
 
 训练是 `llamafactory` 和 `ms_swift`，推理是 `vllm_batch`、`sglang`、`lmdeploy`、`mlx_lm` 和 `tgi`，评测是 8 个 `implemented`
 （`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
@@ -42,11 +43,11 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 `tests/test_packaged_adapters.py` 用三个契约各自的真实校验证明了这一点：
 任务包自带的 trainer 和 inferencer 能被按名字选中并通过契约校验，
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
-所以**三个契约接受的适配器数量没有上限**，上面的 15 是"已经写好的数量"——其中 12 个到了 implemented 或 smoke_verified，3 个还停在 adapter_unverified。
+所以**契约接受的适配器数量没有上限**，上面的 19 是"已经写好的数量"——其中 18 个到了 implemented 或 smoke_verified，1 个还停在 adapter_unverified。
 
-## 一之二、`perf` 和 `base` 的 7 条：空 entrypoint 就是答案
+## 一之二、`base` 的 6 条：空 entrypoint 就是答案（`perf` 曾在这里，已经搬走）
 
-这一节是 2026-11-04 加的，因为上面那张表只数三个契约，而"为什么另外两个角色不在表里"
+这一节是 2026-11-04 加的，当时上面那张表只数三个契约，而"为什么另外两个角色不在表里"
 以前只写在 `library_catalog.ROLES` 的一句注释里，于是一次发布审计把目录里 31 条空
 `entrypoint` 全部读成"缺适配器"——推送回执也是这么写的：
 `docs/evidence/2026-10-31-framework-images-pushed.json` 里每一条 `not_yet` 都带着同一句
@@ -63,22 +64,42 @@ completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步�
 再给它一个 entrypoint 不会多出任何东西：`adapters.ADAPTER_METHODS` 列了十个适配器契约，
 没有 `base`；没有任何注册表持有 `base` 记录；`FrameworkImageSpec` 根本不接受 `base`
 作为 role（所以 peft / accelerate / deepspeed 的回执是归在 `train` 下的）。
-这条线本来就已经画在两处了：本文只数三个契约，`scripts/sync_library_docs.py` 的注释
-直说 perf 和 base 不是契约。这个角色里的第六条 `fsdp` 更早就从另一个方向到了同一个结论。
+这条线本来就已经画在两处了：本文当时只数三个契约，`scripts/sync_library_docs.py` 的注释
+直说 perf 和 base 不是契约——后半句现在仍然对（`ADAPTER_METHODS` 里没有 perf），
+但前半句已经不是：见下面一段。这个角色里的第六条 `fsdp` 更早就从另一个方向到了同一个结论。
 会改变这件事的不是写一个适配器，而是**换角色**——deepspeed 自带 launcher、accelerate
 自带 CLI，两者都可以是一条 `train` 记录——而 `base` 的成员是平台拥有者选定的封闭表
 （`test_the_user_selected_libraries_are_all_present`），所以搬出去是拥有者的决定。
 
-**`perf` 的 2 条（`guidellm`、`genai_perf`）是有东西要驱动、但这里没有位置给它。**
-和 `base` 不同，它们真的有活干：都在压测一个 serving 部署，而这个平台确实会起一个
-（`driver_services.contract.ManagedModelService`，已注册两个实现）。缺的是**它们的答案
-能放到哪里**：`adapters.ADAPTER_METHODS` 没有 `perf` 契约；运行配置没有一个段能选它
-（`run_config` 给的是 `training`、`inference`、`task_setup`、`driver_service`、`loop`、
-`framework_images`）；`candidate.CandidateKind` 没有"serving 部署"这一类，所以没有哪个
-候选物的分数可以是每秒请求数；`FrameworkImageSpec` 也没有 `perf` role，这就是两个镜像
-都挂在 `heval` 下的原因。所以这两条缺的是**平台自己的契约**，不是打包——而且在写任何
-代码之前要先有两个决定，都在平台拥有者手上：serving 部署算不算一个改进对象，如果算，
-由哪个契约来量它。
+**`perf` 的 2 条（`guidellm`、`genai_perf`）曾经在这一节里，2026-11-04 搬走了。**
+原来的判断是"有东西要驱动、但这里没有位置给它"：`adapters.ADAPTER_METHODS` 没有 `perf`
+契约；`run_config` 没有一个段能选它；`candidate.CandidateKind` 没有"serving 部署"这一类，
+所以没有哪个候选物的分数可以是每秒请求数；`FrameworkImageSpec` 也没有 `perf` role，
+这就是两个镜像都挂在 `heval` 下的原因。**这些事实一条都没变**，变的是结论。
+平台拥有者的决定是：一个性能数字算不算，是**配置**的事，不是新机制的事。
+而评测契约本来就是这个形状——一个候选物、一个带协议指纹的 target、一份浮点指标回执——
+所以负载曲线是 target，被压的部署是候选物，req/s 和 TTFT 和别的指标一样。
+`guidellm` 因此走的是**评测契约**，不是新的 perf 契约：
+`rsiplat.evaluators.guidellm:GuidellmPerfAdapter`，上表里单列一行并注明"走评测契约"，
+否则合计会比真实的适配器数量少一个。
+
+这里有一处和其它评测器相反，值得写下来：`deepeval` 里被配置的那个 endpoint 是**裁判**，
+候选物是一份冻结的 case 文件；而压测里 endpoint 是**被测对象**，
+所以部署写在候选物里、负载写在 target 里——回执的候选物摘要必须覆盖"被量的是谁"，
+不然一份 req/s 回执过一周就读不出它量的是哪个部署。
+
+`genai_perf` 还没有适配器，但这已经是一条普通待办，不再是"空 entrypoint 就是答案"：
+`perf` 整个角色离开了 `UNDRIVEN_ROLES`，所以两条记录的 `NO_ADAPTER_MARK` 都摘掉了，
+`genai_perf` 现在用自己的话说它在等什么。
+
+还有一件在真机上量到的事，对这两条都成立，而且是**平台侧**的限制而不是库的：
+**一个 leased unit 在这个集群上完全没有出网**。2026-11-04 在两个 perf 镜像里各量了一次
+（`adpsmoke-guidellmprobe-20261104-163205-26720689`、
+`adpsmoke-genai-perfprobe-20261104-163217-38354018`）：没有任何代理变量，
+直连配置里的 gateway 抛 URLError，裸 TCP 连它超时。所以静态 endpoint 这一类是写了也测了，
+但今天这个平台唯一量得到的 endpoint 是**同一个 unit 里的**——
+这也正是两条记录早就记着的那个缺口：从来没有指向过我们自己起的模型。
+顺带一提，`deepeval` 停在 `adapter_unverified` 也撞在同一面墙上：它要的裁判 endpoint 是远端的。
 
 ## 二、另外 12 个库：有锁、有真结果、还没有适配器
 

@@ -60,6 +60,7 @@ def default_evaluation_registry() -> AdapterRegistry:
     from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter
     from rsiplat.evaluators.inspect_ai import InspectAiAdapter
     from rsiplat.evaluators.deepeval import DeepEvalAdapter
+    from rsiplat.evaluators.guidellm import GuidellmPerfAdapter
     from rsiplat.evaluation_execution import configured_scoring_adapter
 
     registry = AdapterRegistry()
@@ -75,6 +76,9 @@ def default_evaluation_registry() -> AdapterRegistry:
     def deepeval_adapter(target,runtime_context=None):
         return configured_scoring_adapter(DeepEvalAdapter.from_target,target,runtime_context)
     registry.register("evaluation", "deepeval", deepeval_adapter)
+    def guidellm_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(GuidellmPerfAdapter.from_target,target,runtime_context)
+    registry.register("evaluation", "guidellm", guidellm_adapter)
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     def command_backend(target,runtime_context=None):
         command_adapter(target,runtime_context)
@@ -101,6 +105,14 @@ def default_evaluation_registry() -> AdapterRegistry:
             EvaluationCapabilities(name="deepeval", modalities=frozenset({"llm", "agent"}),
                 candidate_kinds=frozenset({"code"})))
     registry.register("evaluation_backend", "deepeval", deepeval_backend)
+    def guidellm_backend(target,runtime_context=None):
+        guidellm_adapter(target,runtime_context)
+        # The candidate is the deployment under test, not a model on disk, so
+        # the candidate kind is code the same way the Inspect bridge's is.
+        return ThreadedEvaluationBackend(lambda configured:guidellm_adapter(configured,runtime_context),
+            EvaluationCapabilities(name="guidellm", modalities=frozenset({"llm"}),
+                candidate_kinds=frozenset({"code"})))
+    registry.register("evaluation_backend", "guidellm", guidellm_backend)
     from rsiplat.evaluators.group import GroupEvaluationAdapter
     def group_adapter(target,runtime_context=None):
         return GroupEvaluationAdapter(target,registry,runtime_context)

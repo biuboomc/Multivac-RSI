@@ -1,0 +1,102 @@
+{
+  "evaluation": {
+    "target": {
+      "adapter": "guidellm",
+      "suite": "concurrent-1-stream-synthetic-24-32",
+      "split": "all",
+      "metrics": [
+        {
+          "id": "requests_successful"
+        },
+        {
+          "id": "requests_errored"
+        },
+        {
+          "id": "requests_per_second.successful.mean"
+        },
+        {
+          "id": "request_latency.successful.mean"
+        },
+        {
+          "id": "request_latency.successful.median"
+        },
+        {
+          "id": "time_to_first_token_ms.successful.mean"
+        },
+        {
+          "id": "inter_token_latency_ms.successful.mean"
+        },
+        {
+          "id": "time_per_output_token_ms.successful.mean"
+        },
+        {
+          "id": "output_tokens_per_second.successful.mean"
+        },
+        {
+          "id": "prompt_token_count.successful.mean"
+        },
+        {
+          "id": "output_token_count.successful.mean"
+        },
+        {
+          "id": "total_token_count.successful.mean"
+        },
+        {
+          "id": "request_concurrency.successful.mean"
+        }
+      ],
+      "evaluator_runtime": {
+        "version": "0.8.1",
+        "dependencies": {
+          "guidellm": "0.8.1",
+          "torch": "2.9.1+cpu",
+          "transformers": "5.22.1",
+          "tokenizers": "0.23.3",
+          "numpy": "2.5.4",
+          "huggingface-hub": "2.4.0"
+        },
+        "python": "/usr/local/bin/python",
+        "guidellm": "/usr/local/bin/guidellm",
+        "profile": {
+          "kind": "concurrent",
+          "streams": 1
+        },
+        "requests": 8,
+        "data": {
+          "prompt_tokens": 24,
+          "output_tokens": 32
+        },
+        "tokenizer": "/models/models--Qwen--Qwen3-4B-Instruct-2507",
+        "seed": 42,
+        "stream": true,
+        "timeout_s": 1200,
+        "reach_timeout_s": 120,
+        "env": {
+          "HF_HUB_OFFLINE": "1",
+          "TRANSFORMERS_OFFLINE": "1",
+          "HF_HUB_DISABLE_TELEMETRY": "1",
+          "no_proxy": "127.0.0.1,localhost",
+          "NO_PROXY": "127.0.0.1,localhost"
+        }
+      },
+      "execution_context": {}
+    },
+    "candidate": {
+      "deployment": {
+        "kind": "guidellm_mock_server",
+        "model": "qwen3-4b-instruct-2507-mock",
+        "mock_server": {
+          "ttft_ms": 150.0,
+          "itl_ms": 10.0,
+          "output_tokens": 32
+        }
+      }
+    }
+  },
+  "lease": {
+    "image": "{site:user_images}@sha256:370f280f4fc62f9e412b6d2f9444766e6f8bc3d65bcc8abdcbe01209910f89cf",
+    "gpu": 0,
+    "cpu": 4,
+    "mem_gb": 32
+  }
+}

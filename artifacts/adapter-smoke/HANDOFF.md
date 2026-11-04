@@ -251,6 +251,50 @@ measured on the same checkpoint and the same items**, and the same answers,
 which is a cross-check between two unrelated engines rather than a coincidence
 worth ignoring.
 
+## Driving a perf row through the evaluation contract (added 2026-11-04 by `guidellm`)
+
+Four things worth knowing before the next one, which is `genai_perf`.
+
+1. **The evaluation contract runs Host-side.** `CommandEvaluationAdapter`
+   executes the evaluator command itself, and `evaluation_runtime`'s own
+   docstring says the caller is responsible for running it in a pinned image.
+   So the drive is the *whole* Host-side run inside the image -- registry
+   lookup, fingerprint check, candidate identity check, worker, library,
+   receipt -- not the platform's lease/transfer/exec path that
+   `adapter_smoke_platform.py` drives for an inference adapter. The receipt
+   says so in a `driven_on` block rather than leaving it to prose. `rsiplat`
+   imports cleanly inside the guidellm image with the checkout mounted and
+   `/work/src` on `sys.path`, so nothing has to be installed there.
+2. **A leased unit has no egress.** Measured in both perf images: no proxy
+   variables, a direct request to the configured gateway raises URLError, a
+   bare TCP connect times out. Any evaluator whose endpoint is remote -- the
+   perf rows, and `deepeval`'s judge -- can only be driven against something
+   inside the same unit until that changes. This is a platform-side gate, not a
+   library's.
+3. **Discover a structured CLI from the library's own registries, not its
+   `--help`.** guidellm 0.8.1 takes `--option kind=NAME,field=value`, and the
+   help text lists the kinds without their fields. Walking
+   `pkgutil.walk_packages` for classes with a `registry` dict and printing each
+   holder's `model_fields` gave every field name and default in one pass, with
+   no network and no server. Two guesses had already been wrong by then:
+   `guidellm benchmark` (the command is `run`, on the console script -- `python
+   -m guidellm` has no `benchmark`) and `--data kind=synthetic_text,samples=N`
+   (the request budget is the constraint, not the dataset).
+4. **Read the report before choosing metrics.** Its shape is
+   `benchmarks[0].metrics.<name>.<status>.<statistic>`, and the request
+   breakdown carries `successful`, `errored` and `incomplete` as lists while
+   leaving `total` **null** -- so a `requests_total` metric computed as
+   `len(rows or [])` reports 0.0, a wrong number that looks like a measurement.
+   The adapter refuses a breakdown that is not a list instead.
+
+The run: 8 requests at one concurrent stream against GuideLLM's own
+`mock-server`, 2.115 req/s, 156.9ms mean TTFT, 10.09ms mean inter-token
+latency, 67.7 output tokens/s, 0 errored, 17.8s wall, with the served
+checkpoint's own tokenizer and all six pinned versions read back out of the
+digest. A scheduler job doing the identical drive on a CPU lease,
+`adpsmoke-guidellm-20261104-170336-17321253`, was still queued 25 minutes after
+submission -- the pool was contended, and nothing about it had failed.
+
 ## Rows this work did not land, and what each is blocked on
 
 Measured on 2026-11-04 inside each row's own pinned digest, so that none of
