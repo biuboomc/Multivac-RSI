@@ -154,7 +154,47 @@
    "upstream_facts_that_are_real_but_not_the_blocker": [
     "Node >= 22.22.0, which this base's distribution does not package (Debian 13 ships 20.19.2); promptfoo 0.120.0 is the newest release that still accepts 20.x",
     "a C++ toolchain for better-sqlite3, whose prebuilt binary the proxy would not deliver"
-   ]
+   ],
+   "the_fix_specified_for_handover": {
+    "status": "NOT IMPLEMENTED, deliberately -- it changes a contract two sibling efforts are also touching. This is the specification to hand to one agent afterwards.",
+    "the_shape": "a descriptor may name how its library is identified, instead of the identity always being a pip distribution version. Add one optional field, e.g. `identity_probe`: {argv: [...], expect: \"<string the argv must print>\"}. When it is absent, the current pip-version probe is the default, so every existing descriptor keeps its exact behaviour and no committed configuration changes. When present, `packages` and `version_package` become optional for that image, because the probe is then what `prepare` reads the image back with.",
+    "why_this_shape": "prepare's guarantee is that the image is read back before it is accepted, and that guarantee is worth keeping. The defect is not that rsiplat verifies identity; it is that it hard-codes ONE way of asking. An npm tool can answer `npm ls --json promptfoo` or `promptfoo --version`; it just cannot answer importlib.metadata.",
+    "callers_this_touches": [
+     {
+      "where": "src/rsiplat/framework_images.py FrameworkImageSpec.from_config (~line 113-135)",
+      "what": "`required` set and the `version_package in packages` check; both become conditional on the probe being absent"
+     },
+     {
+      "where": "src/rsiplat/framework_images.py ExistingFrameworkImageSpec.from_config (~175-188)",
+      "what": "same, plus `role not in {train, infer, heval}` -- worth checking whether an eval-role prebuilt image is meant to be expressible at all"
+     },
+     {
+      "where": "src/rsiplat/framework_images.py DockerImageBuilder._probe (~273)",
+      "what": "the acceptance check itself. Called three times, from prepare at ~305, ~315 and ~327 (built-and-pushed, built-local, prebuilt), so all three paths get the new behaviour from one change"
+     },
+     {
+      "where": "src/rsiplat/framework_images.py prepare (~320, ~330)",
+      "what": "writes `version_package` into the receipt; must write the probe's identity instead when one was used"
+     },
+     {
+      "where": "src/rsiplat/framework_images.py verify_run_images (~445-503)",
+      "what": "THE ONE THAT MATTERS MOST. It re-reads the receipt at run admission and cross-checks item['packages'][item['version_package']] against adapter_config['version'] (~482, ~503). So the receipt's identity is consumed by run admission, not only by prepare, and a receipt written by the new path must still satisfy this or a run that selects the library is refused."
+     },
+     {
+      "where": "tests/test_framework_images.py (lines ~20, ~98, ~131)",
+      "what": "three fixtures hard-code version_package/packages; they should keep passing unchanged, which is the regression test for 'absent means the old default'"
+     },
+     {
+      "where": "tests/test_configured_task_setup.py (~455)",
+      "what": "one more fixture of the same shape"
+     },
+     {
+      "where": "examples/framework_images/*.json",
+      "what": "57 descriptors, 5 of them `kind: prebuilt`. None needs editing if absence keeps the current default, which is the point of making the field optional."
+     }
+    ],
+    "what_it_does_not_fix": "promptfoo's two upstream needs, which are real and separate: Node >= 22.22.0 that this base's distribution does not package, and a C++ toolchain for better-sqlite3. The receipt change is what makes the row expressible; those are what make it installable."
+   }
   },
   {
    "id": "evalscope",
@@ -186,11 +226,49 @@
   {
    "id": "ragas",
    "status": "image_prepared",
-   "outcome": "ASSESSED",
-   "gate": "no adapter. Endpoint-scored, so the deepeval lease shape applies unchanged.",
+   "outcome": "LANDED",
    "real_result_it_already_has": "ragas.metrics.collections.Faithfulness with a judge built by ragas.llms.llm_factory over the configured endpoint: a grounded answer 1.0, an answer that invents a date and a city 0.0, 12.7s",
    "cost_to_land": "one CPU lease, no GPU",
-   "note": "the closest sibling of deepeval in this whole set -- same judge-an-answer contract, so the same three refusals (no api_key in the target, threshold and judge identity in the fingerprint) should carry over"
+   "note": "the closest sibling of deepeval in this whole set -- same judge-an-answer contract, so the same three refusals (no api_key in the target, threshold and judge identity in the fingerprint) should carry over",
+   "status_before": "image_prepared",
+   "status_after": "smoke_verified",
+   "job": "adpsmoke-ragas-20261104-130455-5afef8-1354538",
+   "result": {
+    "exit": 0,
+    "wall_s": 16.76,
+    "lease": "one CPU lease, gpu=0, 4 CPU",
+    "image_python": "3.12.14",
+    "ragas": "0.4.3",
+    "langchain_community": "0.3.31",
+    "metrics": {
+     "faithfulness_mean": 0.5,
+     "faithfulness_min": 0.0,
+     "faithfulness_pass_rate": 0.5,
+     "cases_scored": 2.0
+    },
+    "per_case": {
+     "grounded": 1.0,
+     "invented": 0.0
+    },
+    "reproduces": "the library lock's own 1.0 / 0.0 pair",
+    "attempts": "one; no defects found, because the lease shape was already settled by deepeval"
+   },
+   "do_deepevals_three_refusals_carry_over": {
+    "api_key refused in the target": "CARRIES, unchanged",
+    "threshold in the protocol fingerprint": "CARRIES, unchanged",
+    "judge model/base_url in the fingerprint": "CARRIES, and provider is added to it",
+    "retrieval-context metrics refused": "INVERTS. DeepEval refuses them as 'a different input contract'; for Faithfulness that contract IS the metric, so retrieved_contexts is required and a case without a nonempty one is refused. This is the only real contract difference between the two bridges."
+   },
+   "read_from_the_wheel_not_the_sibling": [
+    "Faithfulness.ascore is a coroutine with no sync entry point; the worker uses asyncio.run and reads MetricResult.value",
+    "the judge is ragas.llms.base.llm_factory(model, provider=..., client=AsyncOpenAI(...))",
+    "the judge must produce structured output -- Faithfulness splits the response into atomic statements and runs an NLI check over each -- so a judge that cannot does not score badly, it fails inside the library",
+    "langchain-community must stay below 0.4: at 0.4.2 the install succeeds and `import ragas.evaluation` then raises ModuleNotFoundError on langchain_community.chat_models.vertexai"
+   ],
+   "not_covered": [
+    "one metric, two cases",
+    "no embedding-based metric: the configured endpoint has not been asked for an embedding model. The string-overlap metrics (rouge, bleu, chrf) need no judge and belong to a different contract than this bridge's."
+   ]
   },
   {
    "id": "tau_bench",
@@ -208,7 +286,15 @@
    "gate": "not an evaluation adapter at all. BrowserGym supplies browser environments with environment-owned scoring, which is rsiplat.adapters.EnvironmentAdapter (reset/observe/act/snapshot/restore/close), not EvaluationAdapter (prepare/score/receipt/project_feedback). Filing it under the eval role is what makes it look like one of these.",
    "verified_about_the_pushed_base": "the earlier note that it needs a pushed base image rather than only a descriptor is correct and is now satisfied: it is built through the prebuilt (ExistingFrameworkImageSpec) path from examples/framework_images/pjlab_browsergym_existing.json, and the image carries two things no wheel lock can express -- the distribution's chromium package, kept deliberately because purging it takes libgobject-2.0.so.0 with it and playwright's own chrome then exits 127, and playwright's pinned chromium build under /opt/pw/chromium-1117.",
    "real_result_it_already_has": "a real click measured inside the pushed digest: browsergym 0.14.3, gymnasium 1.4.0, button bid 7, says_clicked flipping false -> true, reward 0, no last_action_error, axtree returned as text",
-   "cost_to_land": "unknown until the role question is settled; it is the only one of the eleven whose gate is which contract it belongs to"
+   "cost_to_land": "unknown until the role question is settled; it is the only one of the eleven whose gate is which contract it belongs to",
+   "sizing_requested_by_the_coordinator": {
+    "the_contract_it_actually_needs": "rsiplat.adapters.EnvironmentAdapter: six methods, reset(seed, state), observe(), act(action), snapshot(), restore(snapshot), close(). rsiplat.adapters.EnvironmentAdapterBridge validates all six are callable and delegates to them. That is the whole contract -- there is no registry and no entry-point group for it.",
+    "what_browsergym_gives_natively": "a gymnasium environment: reset(seed=...), step(action), close(). So three of the six map almost directly -- act() is step(), close() is close(), and observe() is a re-shape of the observation the last reset/step already returned (its keys include axtree_object, dom_object, chat_messages, active_page_index, measured inside the pushed digest).",
+    "the_hard_two": "snapshot() and restore(). BrowserGym drives a live Playwright browser, and a live browser session plus page state is not serialisable. There are only two honest options and both are decisions rather than code: refuse them (which means this environment cannot be used by anything that rewinds), or reimplement them as replay -- store the task seed plus the action sequence and re-drive it from reset, which is correct only for deterministic tasks and is slow.",
+    "the_finding_that_decides_the_size": "NOTHING IN THE PLATFORM CONSUMES AN EnvironmentAdapter TODAY. The only producer is host.agent_context(evaluation_environment=...), which wraps it into EvaluationRuntimeContext.environment; no evaluation reads that field, and the only code that calls the six methods is EnvironmentAdapterBridge's own pass-through. The only test is tests/test_adapters.py on the bridge. So a browsergym adapter written today would be written-but-never-driven by construction -- the category that does not count -- and the missing piece is a consumer, not an adapter.",
+    "the_size": "the adapter alone: about an hour for the four easy methods against the pushed image, which already carries chromium and playwright's pinned build. A day or more if snapshot/restore have to work, and that part is a design decision first. But neither estimate is the real cost, because there is nothing to drive it: the honest size is 'an hour of adapter plus whatever it costs to give the platform an environment-driving evaluation', and the second term is unscoped.",
+    "recommendation": "do not file this as an eval-role adapter row at all. Either move it to a contract of its own with a consumer specified, or leave it image_prepared and say why -- the image is real and measured, and that is a true statement about it."
+   }
   },
   {
    "id": "swebench",
@@ -245,12 +331,12 @@
    "finding": "the binary is at /usr/bin/docker but the daemon socket is permission denied, so there is no local container path and every library-image smoke needs a lease."
   },
   {
-   "claim": "the site profile's credential_files are all usable",
-   "finding": "four of six have an unexpanded '~' in the path and do not resolve: RSI_DRIVER_KEY, RSI_SOLVER_KEY, RSI_CLAUDE_DRIVER_KEY and RSI_GPT_DRIVER_KEY are recorded as '~/.config/rsiplat/<name>' rather than an absolute path. Only RSI_TENSORIS_DRIVER_KEY and RSI_ASTRA_DRIVER_KEY resolve and exist. The judge endpoint behind the library locks is the tensoris one, so this did not block the deepeval run, but a configuration naming any of the other four would fail at file-open time rather than at validation."
-  },
-  {
    "claim": "a compute pool or group name can be written into a tracked file as a literal",
    "finding": "it cannot: pool and group names are site-profile values, and scripts/site_leak_check.py refused this very document for carrying one. Write {site:cpu_charged_group} / {site:gpu_pool_charged_group} and read the value from the profile at run time. This is also a caution about the opposite mistake: an equality test against a remembered literal reported a mismatch here, and the leak check then found that same literal in the profile -- so the test was what was wrong, not the remembered name. Do not report a pool name as changed on the strength of one comparison."
+  },
+  {
+   "claim": "four of six credential_files entries in the site profile are broken and do not resolve",
+   "finding": "RETRACTED -- this was my error and it is not a defect. Four of the six entries are written with a literal '~' prefix and two are absolute, so os.path.exists() on the raw string is False for those four, which is what I measured and over-read. The files are all present: os.path.exists(os.path.expanduser(...)) is True for all six. And every consumer in the platform already expands it -- score_backends/harbor_weights.py read_credentials does Path(path).expanduser().read_text(), task_evaluations/harbor.py validates with Path(str(v)).expanduser().is_absolute(), and scripts/launch_example.py does Path(path).expanduser().read_text(). Those are the only readers; site_profile.py does not validate these paths at all. So nothing is broken and the machine profile should NOT be edited. What remains is a cosmetic inconsistency (two path forms in one map) and a trap for new code that forgets expanduser -- which is exactly the trap I nearly fell into: the submitter used for these smokes happened to call expanduser, so it worked by luck rather than by design."
   }
  ]
 }
