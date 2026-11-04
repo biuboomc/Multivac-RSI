@@ -35,12 +35,23 @@ honestly and are reproducible. It exists here because it is the only measured
 object a leased unit on this cluster can actually reach -- see below.
 
 ``static`` measures an endpoint named by the candidate. A leased unit here has
-**no egress at all**: measured on 2026-11-04 inside both perf images, a unit has
-no proxy variables, a direct request to the configured gateway raises URLError
-and a bare TCP connect to it times out. So the honest use of this kind today is
-an endpoint inside the same unit or the same cluster -- a model we serve
-ourselves, which both perf rows record as the thing they have never been
-pointed at.
+no egress **of its own**: measured on 2026-11-04 inside both perf images, a unit
+has no proxy variables, a direct request to the configured gateway raises
+URLError and a bare TCP connect to it times out.
+
+That was first written here as "no egress at all", and on 2026-11-05 the
+``genai_perf`` row measured the rest of it, which makes the stronger claim
+wrong. The same kind of unit reaches the control host in 0.069s, and through the
+proxy the site profile names in ``egress_proxy`` it reached a public index (200)
+and the model gateway (401, unkeyed). So a remote endpoint *is* reachable from a
+unit when the run configuration names a proxy for it:
+``evaluator_runtime.env`` is where that arrives,
+``overrides.evaluation.evaluator_env`` is how a run sets it, and
+``examples/config_fragments/evaluation_web_access.json`` is the fragment. This
+kind is therefore not restricted to the same unit. What this row measures is
+still its own mock server, because that is reproducible and keyless, not because
+nothing else can be reached -- and a model we serve ourselves is still the thing
+both perf rows have never been pointed at.
 
 ``api_key`` is refused, and unlike ``deepeval`` this is not merely about keeping
 a key out of the run tree. GuideLLM takes the key as a backend field, so the

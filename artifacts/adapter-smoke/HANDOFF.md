@@ -517,6 +517,68 @@ digest. A scheduler job doing the identical drive on a CPU lease,
 `adpsmoke-guidellm-20261104-170336-17321253`, was still queued 25 minutes after
 submission -- the pool was contended, and nothing about it had failed.
 
+## The second perf row, and the egress finding corrected (added 2026-11-05 by `genai_perf`)
+
+Three things, and the first one supersedes a measurement above.
+
+1. **"A leased unit has no egress at all" is true only of unproxied traffic.**
+   Measured from a leased CPU unit, job
+   `gpnet-probe-20261105-032549-744-50299878`, and the first three lines agree
+   with the 2026-11-04 finding while the last three are new:
+   no proxy variable is set in the unit; an HTTPS request to a public index
+   times out after 80s; a bare TCP connect to the model gateway times out after
+   15s. **But** TCP to the control host succeeded in 0.069s -- which had never
+   been measured, and which the earlier finding cannot answer because it
+   measured the route to an external gateway -- and through the proxy the site
+   profile names in its `egress_proxy` field the same unit got **200 from a
+   public index in 0.626s** and **401 from the model gateway in 0.932s**. So a
+   unit has no egress *of its own* and is not sealed off. Any library that needs
+   outbound traffic from a lease can have it.
+
+2. **The way to give it is configuration that already existed, plus one place
+   it was missing.** `scripts/launch_example.py` substitutes
+   `REPLACE_WITH_EGRESS_PROXY` from the site profile across the *whole* bound
+   configuration, not only inside `agent.env`, so a fragment can put the proxy
+   anywhere. What was missing was somewhere for an evaluator to receive it:
+   `overrides.evaluation` accepted only `metrics` and `feedback`. It now also
+   accepts `evaluator_env`, merged into
+   `run_intent.evaluation.evaluator_runtime.env`, and
+   `examples/config_fragments/evaluation_web_access.json` turns it on per run.
+   `genai_perf` is that capability's **first consumer, not its owner**: no proxy
+   address, port or software name is in any tracked file, the value lives only in
+   the git-ignored site profile, and the fingerprint deliberately excludes `env`
+   so giving a run outbound access cannot invalidate a pinned protocol.
+
+3. **Two inherited `genai_perf` claims, re-measured in its pinned digest, and
+   one of them was wrong as stated.** Streaming is endpoint-conditional, not
+   broken: 0.0.16 reads `data.get("choices", [{}])[0]` at
+   `llm_profile_data_parser.py:518`, so a stream ending in a usage-only chunk
+   with `choices: []` exits 1 and writes no report -- while the same image
+   streamed 8 requests at exit 0 against a server that does not send that chunk.
+   The under-count holds: `output_sequence_length` 7.0 against 87 completion
+   tokens, 7 content and 80 reasoning, counted with the same tokenizer the
+   profiler was given. And the sharp one holds twice: without streaming the
+   reported `time_to_first_token` is request latency **to the last digit**
+   (311.7153345 and 311.7153345 on a stub; 464.58457875 and 464.58457875 on a
+   real server, medians equal too), while the streaming run on that same server
+   reported 154.137257875 against a 467.776401625 latency. The adapter therefore
+   **refuses** the four streaming-only metrics when `stream` is false rather than
+   renaming them or publishing them with a note.
+
+The run: `scripts/adapter_smoke_evaluation.py` with
+`examples/adapter_smoke/genai_perf.json`, 8 streamed requests at concurrency 1
+against an OpenAI-compatible server named in the candidate and reached over a
+real TCP hop, exit 0 in 12.6s -- 2.1245 req/s, 156.48ms mean and 153.12ms median
+TTFT against a server configured for 150ms, 10.159ms to the second token,
+17.450ms mean inter-token latency, 470.58ms mean request latency, 40.36 output
+tokens/s, 19.0 mean output and 24.0 mean input sequence length by the served
+checkpoint's own tokenizer, all five pinned versions read back inside the digest.
+Receipt: `artifacts/adapter-smoke/genai_perf.json`.
+
+`scripts/adapter_smoke_evaluation.py` exists because the first evaluator smoke's
+driver was not kept, which is the same problem this file was written for. It is
+committed, so the run above can be repeated rather than only read.
+
 ## Rows this work did not land, and what each is blocked on
 
 Measured on 2026-11-04 inside each row's own pinned digest, so that none of
