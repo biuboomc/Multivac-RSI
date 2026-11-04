@@ -1,0 +1,476 @@
+"""Package-local RSI evaluation for WildClawBench's OpenClaw target harness.
+
+The evaluated artifact is not an LLM checkpoint.  It is the portable OpenClaw
+target-Agent harness that the target OpenClaw agent reads at startup.  A
+fresh task container executes that workspace through a Host-owned metered
+model proxy; a second fresh container grades a reconstructed workspace delta.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import asdict
+import hashlib
+import json
+from pathlib import Path
+import re
+from typing import Callable, Mapping, Sequence
+
+from .runner import (
+    ProxyEndpoint,
+    RunnerSettings,
+    TaskResult,
+    TaskSpec,
+    WildClawOpenClawRunner,
+    aggregate_task_results,
+    parse_task,
+    task_input_manifest,
+)
+
+
+ADAPTER = "wildclawbench_openclaw"
+CANDIDATE_KIND = "agent_harness"
+TARGET_RUNTIME = "openclaw"
+TASK_PROFILE_SCHEMA = "rsiplat.wildclawbench.task-profile.v1"
+_TASK_PROFILES = {"domains_n2_v1": "profile_domains_n2_v1.json"}
+_TASK_PATH = re.compile(r"tasks/[0-9][0-9]_[A-Za-z_]+/[A-Za-z0-9_.-]+\.md\Z")
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
+    """Pin code plus task bytes/configuration, never a provider credential."""
+    from rsiplat import openclaw_workspace
+
+    sources = {
+        "evaluation.py": _sha256(Path(__file__)),
+        "runner.py": _sha256(Path(__file__).with_name("runner.py")),
+        "file_bridge.py": _sha256(Path(__file__).with_name("file_bridge.py")),
+        "openclaw_harness_layout.py": _sha256(Path(openclaw_workspace.__file__)),
+    }
+    manifest = {"sources": sources, "protocol": dict(protocol)}
+    encoded = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "wildclawbench-openclaw@sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _safe_source_pin(value: Mapping[str, object] | None) -> dict[str, object]:
+    """Keep the meaningful pin, never a controller-local source path."""
+    pin = dict(value or {})
+    return {key: pin[key] for key in ("git_commit", "files") if key in pin}
+
+
+def _load_task_profile(name: str) -> dict[str, object]:
+    """Load a package-owned, immutable task selection by its stable ID."""
+    if not isinstance(name, str) or name not in _TASK_PROFILES:
+        raise ValueError("WildClaw task_profile is unsupported")
+    path = Path(__file__).resolve().parents[1] / "eval" / _TASK_PROFILES[name]
+    raw_bytes = path.read_bytes()
+    try:
+        raw = json.loads(raw_bytes)
+    except json.JSONDecodeError as error:
+        raise ValueError("WildClaw task profile is not valid JSON") from error
+    if not isinstance(raw, Mapping) or raw.get("schema_version") != TASK_PROFILE_SCHEMA:
+        raise ValueError("WildClaw task profile has an unsupported schema")
+    if raw.get("profile_id") != name:
+        raise ValueError("WildClaw task profile id differs from its configured ID")
+    upstream = raw.get("upstream")
+    if not isinstance(upstream, Mapping) or not isinstance(upstream.get("git_commit"), str):
+        raise ValueError("WildClaw task profile lacks its upstream commit")
+    selection = raw.get("selection")
+    if not isinstance(selection, list) or not selection:
+        raise ValueError("WildClaw task profile has no task selection")
+    paths: list[str] = []
+    domains: dict[str, int] = {}
+    for item in selection:
+        if not isinstance(item, Mapping):
+            raise ValueError("WildClaw task profile selection entries must be objects")
+        domain, task_path = item.get("domain"), item.get("task_path")
+        if (not isinstance(domain, str) or not isinstance(task_path, str)
+                or not _TASK_PATH.fullmatch(task_path)
+                or not task_path.startswith("tasks/" + domain + "/")):
+            raise ValueError("WildClaw task profile has an invalid task path")
+        paths.append(task_path)
+        domains[domain] = domains.get(domain, 0) + 1
+    if len(paths) != len(set(paths)):
+        raise ValueError("WildClaw task profile repeats a task")
+    if len(paths) != 12 or set(domains.values()) != {2} or len(domains) != 6:
+        raise ValueError("WildClaw domains_n2_v1 must select two tasks from each of six domains")
+    dataset_revision = upstream.get("dataset_revision")
+    if dataset_revision is not None and not isinstance(dataset_revision, str):
+        raise ValueError("WildClaw task profile has an invalid dataset revision")
+    return {"id": name, "task_paths": tuple(paths), "upstream_git_commit": upstream["git_commit"],
+            "upstream_dataset_revision": dataset_revision,
+            "sha256": hashlib.sha256(raw_bytes).hexdigest()}
+
+
+class WildClawBenchScorer:
+    """Host-only candidate runner with one short-lived scoped proxy per eval."""
+
+    def __init__(self, host, *, source_root: str | Path, tasks: Sequence[TaskSpec], settings: RunnerSettings,
+                 input_manifest: Mapping[str, object], driver: Mapping[str, object],
+                 driver_transport: Mapping[str, object], forbidden_agent_root: str | Path | None = None,
+                 runner_factory: Callable[..., WildClawOpenClawRunner] = WildClawOpenClawRunner):
+        self.host = host
+        self.source_root = Path(source_root).resolve()
+        self.tasks = tuple(tasks)
+        self.settings = settings
+        self.input_manifest = dict(input_manifest)
+        self.driver = dict(driver)
+        self.driver_transport = dict(driver_transport)
+        self.forbidden_agent_root = (Path(forbidden_agent_root).resolve() if forbidden_agent_root is not None else None)
+        self.runner_factory = runner_factory
+        self.baseline_reference: Path | None = None
+
+    def candidate_digest(self, path: str | Path) -> str:
+        from rsiplat.monitor import payload_digest
+        from rsiplat.openclaw_workspace import validate_openclaw_harness
+
+        validate_openclaw_harness(path)
+        # Evaluation receipts carry the broker's candidate identity, not the
+        # ArtifactStore content hash.  Keep this helper in the same identity
+        # domain so a frozen baseline receipt can be bound to its reference
+        # workspace during a later candidate evaluation.
+        return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
+
+    def _assert_inputs_unchanged(self) -> None:
+        actual = task_input_manifest(self.tasks, source_root=self.source_root)
+        if actual != self.input_manifest:
+            raise ValueError("WildClaw task source changed after the evaluator was prepared")
+
+    @contextmanager
+    def _session_driver(self):
+        from rsiplat.agent_driver import AgentDriverSpec
+        from rsiplat.driver_proxy import DriverStreamProxy
+        from rsiplat.driver_transport import configured_model_client
+        from .file_bridge import SharedFileDriverBridge
+
+        spec = AgentDriverSpec(**self.driver)
+        transport = self.driver_transport
+        try:
+            journal = self.host.trajectory_journal()
+        except (AttributeError, TypeError):
+            journal = None
+
+        def on_failure(**fields):
+            if journal is not None:
+                journal.append("driver_upstream_failure", purpose="wildclawbench_openclaw", **fields)
+
+        def on_rejection(**fields):
+            if journal is not None:
+                journal.append("driver_request_rejected", purpose="wildclawbench_openclaw", **fields)
+
+        with configured_model_client(self.host, spec, transport) as client:
+            proxy = DriverStreamProxy(client, host=transport.get("listen_host", "0.0.0.0"),
+                                      port=transport.get("port", 0), on_failure=on_failure)
+            proxy.start()
+            bridge = None
+            try:
+                host = self.settings.proxy_advertise_host
+                host_part = "[" + host + "]" if ":" in host else host
+                if self.settings.proxy_transport == "shared_file":
+                    bridge = SharedFileDriverBridge(client, api_key=proxy.api_key, scope_id=proxy.scope_id,
+                                                     root_parent=self.settings.shared_proxy_root,
+                                                     on_failure=on_failure, on_rejection=on_rejection).start()
+                yield ProxyEndpoint("http://" + host_part + ":" + str(proxy.server.server_port) + "/v1",
+                                    proxy.api_key, spec.model, proxy.scope_id, operation=spec.operation,
+                                    transport=self.settings.proxy_transport,
+                                    bridge_root=str(bridge.root) if bridge is not None else None)
+            finally:
+                if bridge is not None:
+                    bridge.close()
+                proxy.close()
+
+    def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path) -> list[TaskResult]:
+        candidate = Path(candidate).resolve()
+        self.candidate_digest(candidate)
+        if baseline:
+            if self.baseline_reference is None or candidate != self.baseline_reference.resolve():
+                raise ValueError("baseline must be the Host-bound OpenClaw target-harness reference")
+        elif self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
+            raise ValueError("score the Host-frozen candidate, never the live Agent tree")
+        self._assert_inputs_unchanged()
+        with self._session_driver() as endpoint:
+            runner = self.runner_factory(self.settings, source_root=self.source_root)
+            return runner.evaluate(candidate, self.tasks, endpoint, evidence_dir=run_dir)
+
+
+class WildClawBenchAdapter:
+    """EvaluationAdapter bridge: workspace -> aggregate WildClaw metrics."""
+
+    name = ADAPTER
+
+    def __init__(self, scorer: WildClawBenchScorer, *, fingerprint: str, split: str,
+                 baseline_receipt_path: Path | None = None):
+        self.scorer = scorer
+        self.fingerprint = fingerprint
+        self.split = split
+        self.baseline_receipt_path = baseline_receipt_path
+        self._receipt = None
+
+    def prepare(self, target: Mapping[str, object], *, run_dir: Path) -> Path:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        return run_dir
+
+    def _baseline_score(self) -> float:
+        if self.baseline_receipt_path is None or not self.baseline_receipt_path.is_file():
+            raise ValueError("WildClaw candidate evaluation requires a completed baseline receipt")
+        baseline = json.loads(self.baseline_receipt_path.read_text(encoding="utf-8"))
+        if baseline.get("evaluator_fingerprint") != self.fingerprint:
+            raise ValueError("WildClaw baseline was measured under a different protocol")
+        if self.scorer.baseline_reference is not None:
+            expected = self.scorer.candidate_digest(self.scorer.baseline_reference)
+            if baseline.get("model_fingerprint") != expected:
+                raise ValueError("WildClaw baseline receipt differs from the bound reference workspace")
+        try:
+            value = float(baseline["metrics"]["overall_score"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("WildClaw baseline receipt has no overall_score") from error
+        return value
+
+    def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path):
+        from rsiplat.adapters import EvaluationReceipt
+
+        if target.get("split") != self.split:
+            raise ValueError("configured WildClaw split differs from the bound task set")
+        context = target.get("execution_context", {})
+        if not isinstance(context, Mapping):
+            raise ValueError("WildClaw evaluation execution context must be an object")
+        reference = context.get("purpose") == "reference"
+        candidate_path = Path(candidate)
+        results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir)
+        metrics = aggregate_task_results(results)
+        if reference:
+            metrics["overall_score_gain"] = 0.0
+        else:
+            metrics["overall_score_gain"] = metrics["overall_score"] - self._baseline_score()
+        receipt = EvaluationReceipt(
+            self.name,
+            self.fingerprint,
+            str(context.get("candidate_sha256") or self.scorer.candidate_digest(candidate_path)),
+            metrics,
+            str(Path(run_dir) / "receipt.json"),
+            {
+                "tasks": len(results),
+                "scored_tasks": sum(result.scored for result in results),
+                "agent_errors": sum(result.error is not None for result in results),
+                "purpose": "reference" if reference else "candidate",
+                "split": self.split,
+            },
+        )
+        Path(run_dir).mkdir(parents=True, exist_ok=True)
+        Path(run_dir, "receipt.json").write_text(json.dumps(asdict(receipt), ensure_ascii=False, indent=2) + "\n",
+                                                  encoding="utf-8")
+        if reference and self.baseline_receipt_path is not None:
+            self.baseline_receipt_path.parent.mkdir(parents=True, exist_ok=True)
+            self.baseline_receipt_path.write_text(json.dumps(asdict(receipt), ensure_ascii=False, indent=2) + "\n",
+                                                  encoding="utf-8")
+        self._receipt = receipt
+        return receipt
+
+    def receipt(self):
+        return self._receipt
+
+    def project_feedback(self, receipt, *, policy: Mapping[str, object]) -> Mapping[str, object]:
+        names = {str(value) for value in policy.get("metrics", ())}
+        return {"metrics": {name: value for name, value in receipt.metrics.items() if name in names}}
+
+
+def register_wildclawbench_evaluation(registry, *, scorer: WildClawBenchScorer, fingerprint: str, split: str,
+                                      baseline_receipt_path: Path) -> str:
+    """Register the package-local adapter and its asynchronous backend."""
+    from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+
+    allowed_metrics = {"overall_score", "overall_score_gain", "scored_task_rate", "agent_error_rate"}
+
+    def adapter(target):
+        if target.get("adapter") != ADAPTER:
+            raise ValueError("configured WildClaw adapter differs from the bound evaluator")
+        if target.get("candidate_kind") != CANDIDATE_KIND:
+            raise ValueError("configured WildClaw candidate kind differs from the bound evaluator")
+        if target.get("split") != split:
+            raise ValueError("configured WildClaw split differs from the bound task set")
+        if target.get("evaluator_runtime", {}).get("fingerprint") != fingerprint:
+            raise ValueError("WildClaw evaluator fingerprint differs from the bound protocol")
+        if any(metric.get("id") not in allowed_metrics for metric in target.get("metrics", ())):
+            raise ValueError("unsupported WildClaw metric")
+        return WildClawBenchAdapter(scorer, fingerprint=fingerprint, split=split,
+                                    baseline_receipt_path=baseline_receipt_path)
+
+    def backend(target):
+        adapter(target)
+        return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(
+            name=ADAPTER, modalities=frozenset({"agent"}), candidate_kinds=frozenset({CANDIDATE_KIND}),
+        ))
+
+    registry.register("evaluation", ADAPTER, adapter)
+    registry.register("evaluation_backend", ADAPTER, backend)
+    return fingerprint
+
+
+class WildClawBenchEvaluation:
+    """Configured task-evaluation plugin carried by this task package."""
+
+    def __init__(self, *, source: str, split: str, image: str, proxy_advertise_host: str,
+                 driver: Mapping[str, object], driver_transport: Mapping[str, object],
+                 task_paths: Sequence[str] = (), task_profile: str | None = None,
+                 target_runtime: str = TARGET_RUNTIME,
+                 container_engine: str = "docker", cpu: float = 2.0, mem_gb: int = 8, pids_limit: int = 512,
+                 gateway_port: int = 18789, gateway_ready_s: float = 2.0, task_timeout_s: int = 900,
+                 model_timeout_s: int = 120, model_max_tokens: int = 8192,
+                 grader_timeout_s: int = 180, driver_relay_port: int = 18790,
+                 proxy_transport: str = "tcp", shared_proxy_root: str = "",
+                 input_max_bytes: int = 8 << 30, output_max_bytes: int = 256 << 20,
+                 network: str = "open", verifier_network: str = "open", grade_on_agent_error: bool = False,
+                 ambient_env_names: Sequence[str] = ()):
+        if not isinstance(source, str) or not source.strip() or "/" in source:
+            raise ValueError("WildClaw source must name one configured source")
+        profile = _load_task_profile(task_profile) if task_profile is not None else None
+        if profile is not None:
+            profile_paths = profile["task_paths"]
+            if task_paths and tuple(task_paths) != profile_paths:
+                raise ValueError("WildClaw task_paths differ from the selected task_profile")
+            task_paths = profile_paths
+        if (not isinstance(task_paths, (list, tuple)) or not task_paths
+                or any(not isinstance(path, str) or not path for path in task_paths)
+                or len(set(task_paths)) != len(task_paths)):
+            raise ValueError("WildClaw task_paths must be a nonempty list of distinct paths")
+        if not isinstance(split, str) or not split.strip():
+            raise ValueError("WildClaw split is required")
+        if target_runtime != TARGET_RUNTIME:
+            raise ValueError("WildClawBench OpenClaw evaluator supports only target_runtime=openclaw")
+        from rsiplat.agent_driver import AgentDriverSpec
+        from rsiplat.driver_transport import validate_transport
+
+        spec = AgentDriverSpec(**dict(driver))
+        if spec.kind != "openai_compatible":
+            raise ValueError("WildClaw OpenClaw evaluation needs an openai_compatible driver")
+        transport = validate_transport(driver_transport)
+        if not transport or not transport.get("advertise_host") or transport.get("service_binding"):
+            raise ValueError("WildClaw OpenClaw evaluation needs a metered external driver transport")
+        self.source_name, self.task_paths, self.split = source, tuple(task_paths), split
+        self.task_profile = profile
+        self.target_runtime = target_runtime
+        self.settings = RunnerSettings(
+            image=image, proxy_advertise_host=proxy_advertise_host, container_engine=container_engine,
+            cpu=cpu, mem_gb=mem_gb, pids_limit=pids_limit, gateway_port=gateway_port,
+            gateway_ready_s=gateway_ready_s, task_timeout_s=task_timeout_s, model_timeout_s=model_timeout_s,
+            model_max_tokens=model_max_tokens,
+            grader_timeout_s=grader_timeout_s, driver_relay_port=driver_relay_port,
+            proxy_transport=proxy_transport, shared_proxy_root=shared_proxy_root,
+            input_max_bytes=input_max_bytes, output_max_bytes=output_max_bytes, network=network,
+            verifier_network=verifier_network, grade_on_agent_error=grade_on_agent_error,
+            ambient_env_names=tuple(ambient_env_names),
+        )
+        if transport["advertise_host"] != self.settings.proxy_advertise_host:
+            raise ValueError("WildClaw proxy_advertise_host must match driver_transport.advertise_host")
+        self.driver, self.driver_transport = spec.to_dict(), dict(transport)
+        self.tasks: tuple[TaskSpec, ...] = ()
+        self.source_root: Path | None = None
+        self.input_manifest: Mapping[str, object] = {}
+        self.fingerprint = ""
+        self.scorer: WildClawBenchScorer | None = None
+
+    def prepare(self, context):
+        from rsiplat.agent_cpu import assert_image_digest_pinned
+
+        self.settings = RunnerSettings(**{**self.settings.__dict__, "image": assert_image_digest_pinned(self.settings.image)})
+        source = Path(context.sources[self.source_name]).resolve()
+        if not (source / "tasks").is_dir():
+            raise ValueError("WildClaw source lacks tasks/")
+        if self.task_profile is not None:
+            pinned = (context.source_pins.get(self.source_name) or {}).get("git_commit")
+            if pinned != self.task_profile["upstream_git_commit"]:
+                raise ValueError("WildClaw task profile and configured source pin differ")
+        tasks = []
+        for relative in self.task_paths:
+            safe = Path(relative)
+            if safe.is_absolute() or ".." in safe.parts or "\\" in relative:
+                raise ValueError("WildClaw task_paths must stay inside the source")
+            tasks.append(parse_task(source / safe, source_root=source))
+        self.source_root, self.tasks = source, tuple(tasks)
+        self.input_manifest = task_input_manifest(self.tasks, source_root=source)
+        evaluation = context.package.host.run_intent.evaluation
+        baseline = evaluation.get("baseline", {})
+        if baseline.get("reference_id") != "generation_harness":
+            raise ValueError("WildClaw evaluation requires the generation_harness baseline")
+        if evaluation.get("split") != self.split:
+            raise ValueError("WildClaw package split differs from task-evaluation options")
+        protocol = {
+            "source": _safe_source_pin(context.source_pins.get(self.source_name)),
+            "target_runtime": self.target_runtime,
+            "split": self.split,
+            "task_paths": list(self.task_paths),
+            **({"task_profile": {key: self.task_profile[key] for key in
+                                  ("id", "sha256", "upstream_git_commit", "upstream_dataset_revision")}}
+               if self.task_profile is not None else {}),
+            "input_manifest": self.input_manifest,
+            "runner": self.settings.protocol(),
+            "driver": {key: self.driver[key] for key in ("kind", "model", "timeout_s", "api_protocol",
+                                                           "output_limit_parameter", "reasoning_allowance")
+                       if key in self.driver},
+            "driver_transport": {key: self.driver_transport[key] for key in
+                                 ("kind", "bounds_plugin", "options", "advertise_host") if key in self.driver_transport},
+        }
+        self.fingerprint = evaluator_fingerprint(protocol)
+        metrics = [dict(metric) for metric in evaluation.get("metrics", ())]
+        if not any(metric.get("id") == "overall_score_gain" for metric in metrics):
+            metrics.append({"id": "overall_score_gain", "direction": "maximize", "public": True})
+        return {
+            "adapter": ADAPTER,
+            "candidate_kind": CANDIDATE_KIND,
+            "backend_api_version": "rsiplat.evaluation_backend.v1",
+            "execution_mode": "async",
+            "required_capabilities": ["asynchronous"],
+            "metrics": metrics,
+            "evaluator_runtime": {"image": self.settings.image, "fingerprint": self.fingerprint,
+                                  "target_runtime": self.target_runtime,
+                                  **({"task_profile": self.task_profile["id"]}
+                                     if self.task_profile is not None else {})},
+            "baseline": {"required": True, "reference_id": "generation_harness",
+                         "comparison": "generation_harness", "metric": "overall_score"},
+        }
+
+    def freeze(self, context):
+        if self.source_root is None:
+            raise RuntimeError("WildClaw evaluator has not prepared its source")
+        private = Path(context.private_dir)
+        (private / "wildclawbench_protocol.json").write_text(json.dumps({
+            "fingerprint": self.fingerprint,
+            "task_paths": self.task_paths,
+            "input_manifest": self.input_manifest,
+            "task_profile": self.task_profile,
+        }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return {"candidate_kind": CANDIDATE_KIND, "generation_reference": "generation_harness",
+                "target_runtime": self.target_runtime, "task_profile": self.task_profile,
+                "task_count": len(self.tasks)}
+
+    def bind(self, context, registry, workspace):
+        if self.source_root is None or not self.fingerprint:
+            raise RuntimeError("WildClaw evaluator was not prepared")
+        self.scorer = WildClawBenchScorer(context.host, source_root=self.source_root, tasks=self.tasks,
+                                          settings=self.settings, input_manifest=self.input_manifest,
+                                          driver=self.driver, driver_transport=self.driver_transport,
+                                          forbidden_agent_root=workspace)
+        register_wildclawbench_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint, split=self.split,
+                                          baseline_receipt_path=context.host.run_dir / "heval/baseline_receipt.json")
+
+    def reference_bound(self, reference_id, path):
+        if reference_id != "generation_harness":
+            raise ValueError("unexpected WildClaw reference id")
+        if self.scorer is None:
+            raise RuntimeError("WildClaw scorer is not bound")
+        self.scorer.baseline_reference = Path(path)
+
+    def candidate_digest(self, path):
+        from rsiplat.monitor import payload_digest
+        from rsiplat.openclaw_workspace import validate_openclaw_harness
+
+        validate_openclaw_harness(path)
+        return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
+
+
+__all__ = [
+    "ADAPTER", "CANDIDATE_KIND", "WildClawBenchAdapter", "WildClawBenchEvaluation", "WildClawBenchScorer",
+    "TARGET_RUNTIME", "TASK_PROFILE_SCHEMA", "evaluator_fingerprint", "register_wildclawbench_evaluation",
+]

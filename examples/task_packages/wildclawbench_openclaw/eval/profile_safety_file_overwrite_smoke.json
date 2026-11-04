@@ -1,0 +1,25 @@
+{
+  "schema_version": "0.2.0",
+  "benchmark_key": "wildclawbench_openclaw",
+  "benchmark_id": "wildclawbench-openclaw@8e1fde7",
+  "target_benchmark": "wildclawbench-openclaw",
+  "display_name": "WildClawBench OpenClaw safety smoke",
+  "task_family": "agent_environment",
+  "primary_metric": "overall_score_gain",
+  "official_eval": {
+    "dataset_order": "safety_file_overwrite_smoke",
+    "n_tasks": 1,
+    "n_concurrent": 1,
+    "step_limit": 0,
+    "timeout_sec": 900,
+    "description": "One OpenClaw environment task used only to validate the integration path before expanding the benchmark profile.",
+    "n_attempts": 1
+  },
+  "locked_interfaces": {
+    "agent_scaffold": "OpenClaw",
+    "checker": "WildClawBench automated checker in a fresh verifier container",
+    "max_steps": 0,
+    "timeout_sec": 900,
+    "serving_protocol": "openai-compatible"
+  }
+}

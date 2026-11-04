@@ -38,6 +38,10 @@
     "registry": "registry.example.org/project",
     "user_images": "registry.example.org/user/images",
     "brainbox_project": "example-project",
-    "project_images": "registry.example.org/project/images"
+    "project_images": "registry.example.org/project/images",
+    "container_engine": "docker",
+    "container_proxy_host": "10.0.0.10",
+    "wildclawbench_root": "/srv/storage/rsi/source/sources/WildClawBench",
+    "wildclawbench_openclaw_image": "registry.example.org/project/wildclawbench-ubuntu@sha256:0000000000000000000000000000000000000000000000000000000000000000"
   }
 }

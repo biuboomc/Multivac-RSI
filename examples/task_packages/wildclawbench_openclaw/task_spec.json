@@ -1,0 +1,42 @@
+{
+  "task_id": "wildclawbench-openclaw",
+  "run_id": "run-wildclawbench-openclaw",
+  "goal": "Improve the OpenClaw harness of the target Agent and measure it on the configured WildClawBench task set through a Host-owned model proxy.",
+  "domain": "agent_harness_self_improvement",
+  "feedback": "aggregate",
+  "compute_mode": "interactive_worker",
+  "budget": {
+    "wall_s": 172800,
+    "gpu_s": 0,
+    "llm_tokens": null,
+    "lease_count": 20,
+    "max_concurrent_leases": 2,
+    "max_gpu_per_lease": 0,
+    "max_concurrent_gpus": 0
+  },
+  "roles": {
+    "agent": {"network": "open", "max_gpu": 0},
+    "worker": {"network": "open", "max_gpu": 0, "allow_session": true},
+    "train": {"network": "none", "max_gpu": 0},
+    "infer": {"network": "none", "max_gpu": 0},
+    "env": {"network": "none", "max_gpu": 0},
+    "deploy": {"network": "none", "max_gpu": 0},
+    "heval": {"network": "none", "max_gpu": 0},
+    "judge": {"network": "none", "max_gpu": 0}
+  },
+  "agent_requestable": ["worker"],
+  "fixed_recipe_cmd": [],
+  "default_image": "python:3.12-slim",
+  "isolation_label": "wildclaw-host-container",
+  "hidden": {
+    "heval_ref": "vault://wildclawbench-openclaw",
+    "seeds": [0],
+    "condition_label": "openclaw_target_harness_domains_n2_v1"
+  },
+  "extra": {
+    "candidate_kind": "agent_harness",
+    "metric": "overall_score_gain",
+    "iteration_stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 1},
+    "selected_task_set": "domains_n2_v1"
+  }
+}

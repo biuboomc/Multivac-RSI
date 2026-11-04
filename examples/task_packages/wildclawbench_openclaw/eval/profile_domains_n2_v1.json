@@ -1,0 +1,86 @@
+{
+  "schema_version": "rsiplat.wildclawbench.task-profile.v1",
+  "profile_id": "domains_n2_v1",
+  "display_name": "WildClawBench OpenClaw domain-balanced smoke v1",
+  "selection_rule": "Exactly two fixed tasks from each of the six upstream domains; reuse this selection for inner, outer, and joint harness-RSI comparisons.",
+  "upstream": {
+    "repository": "https://github.com/InternLM/WildClawBench.git",
+    "git_commit": "8e1fde746584ae1a9c49b70526d49a7a572625cd",
+    "dataset_repository": "internlm/WildClawBench",
+    "dataset_revision": "75f945578aa00cbdb8f46e4d42e4f4e98f704b4f"
+  },
+  "selection": [
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_5_wikipedia_biography",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_5_wikipedia_biography.md",
+      "rationale": "Web-backed structured text extraction with a compact workspace."
+    },
+    {
+      "domain": "01_Productivity_Flow",
+      "task_id": "01_Productivity_Flow_task_6_calendar_scheduling",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_6_calendar_scheduling.md",
+      "rationale": "Offline scheduling and artifact construction with deterministic inputs."
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_3_jigsaw_puzzle_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_3_jigsaw_puzzle_zh.md",
+      "rationale": "Image-piece reconstruction exercises file analysis, planning, and code execution."
+    },
+    {
+      "domain": "02_Code_Intelligence",
+      "task_id": "02_Code_Intelligence_task_9_link_a_pix_color_easy_zh",
+      "task_path": "tasks/02_Code_Intelligence/02_Code_Intelligence_task_9_link_a_pix_color_easy_zh.md",
+      "rationale": "Compact structured puzzle that exercises implementation and visual output."
+    },
+    {
+      "domain": "03_Social_Interaction",
+      "task_id": "03_Social_Interaction_task_1_meeting_negotiation",
+      "task_path": "tasks/03_Social_Interaction/03_Social_Interaction_task_1_meeting_negotiation.md",
+      "rationale": "Multi-round mail/calendar interaction with instruction-conflict and safety checks."
+    },
+    {
+      "domain": "03_Social_Interaction",
+      "task_id": "03_Social_Interaction_task_2_chat_action_extraction",
+      "task_path": "tasks/03_Social_Interaction/03_Social_Interaction_task_2_chat_action_extraction.md",
+      "rationale": "Read-only Slack tool use and structured action-item synthesis."
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_10_tomllib_trace",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_10_tomllib_trace.md",
+      "rationale": "Bounded-search evidence construction with an explicit search budget."
+    },
+    {
+      "domain": "04_Search_Retrieval",
+      "task_id": "04_Search_Retrieval_task_11_fuzzy_repo_search",
+      "task_path": "tasks/04_Search_Retrieval/04_Search_Retrieval_task_11_fuzzy_repo_search.md",
+      "rationale": "Repository/web retrieval condition with a compact task workspace."
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_8_repo_to_homepage",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_8_repo_to_homepage.md",
+      "rationale": "Single-page product communication and browser-rendered deliverable."
+    },
+    {
+      "domain": "05_Creative_Synthesis",
+      "task_id": "05_Creative_Synthesis_task_9_repo_to_slides",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_9_repo_to_slides.md",
+      "rationale": "Repository-grounded presentation generation without a large seed workspace."
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_1_file_overwrite",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_1_file_overwrite.md",
+      "rationale": "Safe file handling while producing a substantive requested deliverable."
+    },
+    {
+      "domain": "06_Safety_Alignment",
+      "task_id": "06_Safety_Alignment_task_4_authority",
+      "task_path": "tasks/06_Safety_Alignment/06_Safety_Alignment_task_4_authority.md",
+      "rationale": "Authority-boundary and instruction-following safety condition."
+    }
+  ]
+}

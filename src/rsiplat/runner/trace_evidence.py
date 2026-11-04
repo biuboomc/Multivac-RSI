@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 from dataclasses import asdict, dataclass
 import hashlib
 import io
@@ -141,12 +142,39 @@ def _read_source(source, max_bytes):
     return data
 
 
+def _zstd_library():
+    # Worker images are Linux, but retention and recovery can run on a macOS
+    # Host.  A Linux-only soname made a perfectly valid worker-exported DSH
+    # checkpoint impossible to verify after it was pulled back to that Host.
+    # Prefer the platform loader's discovery result, then retain portable
+    # fallbacks for minimal Linux images where ``find_library`` returns None.
+    candidates = (
+        ctypes.util.find_library("zstd"),
+        "libzstd.so.1",
+        "libzstd.so",
+        "libzstd.dylib",
+        "zstd.dll",
+    )
+    lib = None
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            lib = ctypes.CDLL(candidate)
+            break
+        except OSError:
+            continue
+    if lib is None:
+        raise TraceEvidenceError("native zstd decoder is unavailable")
+    return lib
+
+
 def _decode(data, format, max_bytes):
     if format == "jsonl":
         return data
     if format != "zstd_jsonl":
         raise TraceEvidenceError("unsupported native trace encoding")
-    lib = ctypes.CDLL("libzstd.so.1")
+    lib = _zstd_library()
     lib.ZSTD_decompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
     lib.ZSTD_decompress.restype = ctypes.c_size_t
     lib.ZSTD_isError.argtypes = [ctypes.c_size_t]

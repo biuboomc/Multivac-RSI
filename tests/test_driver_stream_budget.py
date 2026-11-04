@@ -247,6 +247,107 @@ def test_scoped_http_proxy_hides_upstream_key_and_blocks_unaffordable_request(tm
         server.shutdown();server.server_close();thread.join(timeout=5)
 
 
+def test_scoped_http_proxy_forwards_nonstreaming_chat_completion(tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from urllib.request import Request, urlopen
+    from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+    from rsiplat.driver_proxy import DriverStreamProxy
+
+    seen = []
+    response = {
+        "choices": [{"message": {"role": "assistant", "content": "graded"}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            seen.append((self.headers.get("Authorization"), self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    _, budget, _ = gateway(tmp_path, 60)
+    spec = AgentDriverSpec(kind="local_serve", model="scripted", base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                           api_protocol="chat_completions", output_limit_parameter="max_tokens")
+    driver = OpenAICompatibleDriver(spec, api_key="upstream-test-key", budget=budget,
+                                    request_token_bound=lambda path, raw: 40)
+    payload = json.dumps({"model": "scripted", "messages": [{"role": "user", "content": "grade"}],
+                          "max_tokens": 8}).encode()
+    try:
+        with DriverStreamProxy(driver) as proxy:
+            request = Request(proxy.base_url + "/chat/completions", data=payload,
+                              headers={"Authorization": "Bearer " + proxy.api_key, "Content-Type": "application/json"})
+            with urlopen(request) as result:
+                assert json.load(result) == response
+        assert seen == [("Bearer upstream-test-key", payload)]
+        assert budget.remaining().llm_tokens == 55
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_scoped_http_proxy_normalizes_a_nonstreaming_judge_output_limit_dialect(tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from urllib.request import Request, urlopen
+    from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+    from rsiplat.driver_proxy import DriverStreamProxy
+
+    seen = []
+    response = {
+        "choices": [{"message": {"role": "assistant", "content": "graded"}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    _, budget, _ = gateway(tmp_path, 60)
+    spec = AgentDriverSpec(kind="local_serve", model="scripted", base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                           api_protocol="chat_completions", output_limit_parameter="max_completion_tokens")
+    driver = OpenAICompatibleDriver(spec, api_key="upstream-test-key", budget=budget,
+                                    request_token_bound=lambda path, raw: 40)
+    payload = json.dumps({"model": "scripted", "messages": [{"role": "user", "content": "grade"}],
+                          "max_tokens": 8}).encode()
+    try:
+        with DriverStreamProxy(driver) as proxy:
+            request = Request(proxy.base_url + "/chat/completions", data=payload,
+                              headers={"Authorization": "Bearer " + proxy.api_key, "Content-Type": "application/json"})
+            with urlopen(request) as result:
+                assert json.load(result) == response
+        assert seen == [{"model": "scripted", "messages": [{"role": "user", "content": "grade"}],
+                         "max_completion_tokens": 8}]
+        assert budget.remaining().llm_tokens == 55
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def test_uncertain_stream_quarantines_retries_even_with_changed_body_after_restart(tmp_path):
     gate,budget,path=gateway(tmp_path);calls=[]
     options=dict(operation='responses',payload=b'original',token_bound=30,protocol='responses',
