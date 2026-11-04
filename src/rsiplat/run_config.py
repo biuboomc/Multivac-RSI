@@ -920,6 +920,47 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     json.dump(outcome,output,indent=2);output.write('\n')
 
 
+#: This package's directory, for naming a frame that ``__name__`` cannot name.
+PACKAGE_ROOT = Path(__file__).resolve().parent
+
+
+def _platform_module(frame):
+    """The rsiplat module a frame belongs to, or ``None`` if it is not one.
+
+    ``__name__`` alone is not enough, and the gap swallowed exactly the frames
+    worth having. The controller is started as ``python -m rsiplat.run_config``,
+    so every frame in this file -- ``main``, ``RunConfig.check``,
+    ``_selected_entries``, ``_run_from_config`` -- reports ``__main__``, and a
+    name-prefix test drops all of them. A measured launch failure came back
+    naming ``plugin_reference.resolve`` and the caller two levels below it
+    while the check that refused was invisible. So the file settles it, and the
+    module is reported under the name it would have if it had been imported.
+
+    A task package's own plugin modules count as platform frames: they are the
+    code a selection named, so a failure inside one is what an operator needs
+    told. Their prefix comes from :mod:`rsiplat.plugin_reference` rather than
+    being restated -- it had been restated, wrongly, as ``_rsiplat_plugin_``
+    against modules actually named ``rsiplat_task_package_``, so every frame
+    inside a package-carried plugin was dropped from every diagnostic ever
+    written.
+    """
+    module = frame.f_globals.get("__name__", "")
+    if isinstance(module, str) and (module == "rsiplat" or module.startswith("rsiplat.")
+                                    or module.startswith(PACKAGE_PLUGIN_PREFIX)):
+        return module
+    filename = frame.f_globals.get("__file__")
+    if not isinstance(filename, str):
+        return None
+    try:
+        relative = Path(filename).resolve().relative_to(PACKAGE_ROOT)
+    except (OSError, ValueError):
+        return None
+    parts = list(relative.with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(["rsiplat"] + parts)
+
+
 def _failure_frames(error, limit=8):
     """Where a failure came from, with nothing in it that could be a value.
 
@@ -929,21 +970,12 @@ def _failure_frames(error, limit=8):
     None of these three can, which is why they were already the content of
     ``control/runtime_failure.json`` -- this is that same report, extracted so
     the one place that had it is not the only place that can have it.
-
-    A task package's own plugin modules count as platform frames: they are the
-    code a selection named, so a failure inside one is exactly what an operator
-    needs told. The prefix comes from :mod:`rsiplat.plugin_reference` rather
-    than being restated, because it had been restated, wrongly -- the literal
-    here read ``_rsiplat_plugin_`` while the modules are named
-    ``rsiplat_task_package_``, so every frame in a package-carried plugin was
-    being dropped from every diagnostic that has ever been written.
     """
     frames = []
     cursor = error.__traceback__
     while cursor is not None:
-        module = cursor.tb_frame.f_globals.get("__name__", "")
-        if isinstance(module, str) and (module.startswith("rsiplat.")
-                                        or module.startswith(PACKAGE_PLUGIN_PREFIX)):
+        module = _platform_module(cursor.tb_frame)
+        if module is not None:
             frames.append({"module": module, "function": cursor.tb_frame.f_code.co_name,
                            "line": cursor.tb_lineno})
         cursor = cursor.tb_next

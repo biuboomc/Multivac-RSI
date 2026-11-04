@@ -609,9 +609,38 @@ def test_a_configuration_failure_reports_where_it_failed_without_the_message(tmp
     assert all(set(frame) == {'module', 'function', 'line'} for frame in report['failure_frames'])
     modules = [frame['module'] for frame in report['failure_frames']]
     assert 'rsiplat.run_config' in modules and modules[-1] == 'rsiplat.plugin_reference'
-    assert report['failure_frames'][-1]['function'] == 'resolve'
+    assert [frame['function'] for frame in report['failure_frames']][-2:] == ['_selected_entries', 'resolve']
     assert all(isinstance(frame['line'], int) for frame in report['failure_frames'])
     assert secret not in printed and 'task_setups' not in printed
+
+
+def test_frames_in_the_module_run_as_main_are_named_rather_than_dropped():
+    """The controller is ``python -m rsiplat.run_config``, so this file is __main__.
+
+    A name-prefix test dropped every frame in it, which is every frame that
+    says which check refused. Measured against a real snapshot with no
+    entry-point metadata, the report named ``plugin_reference.resolve`` and its
+    immediate caller and nothing else -- the module doing the selecting was
+    missing from its own diagnostic.
+    """
+    import rsiplat.run_config as module_under_test
+    from rsiplat.run_config import _failure_frames, _platform_module
+
+    class Frame:
+        def __init__(self, globals_):
+            self.f_globals = globals_
+
+    here = module_under_test.__file__
+    assert _platform_module(Frame({"__name__": "__main__", "__file__": here})) == "rsiplat.run_config"
+    package = str(Path(here).parent / "__init__.py")
+    assert _platform_module(Frame({"__name__": "__main__", "__file__": package})) == "rsiplat"
+    # Anything outside the package stays out, however it was run.
+    assert _platform_module(Frame({"__name__": "__main__", "__file__": __file__})) is None
+    assert _platform_module(Frame({"__name__": "json.decoder"})) is None
+    try:
+        raise ValueError("x")
+    except ValueError as error:
+        assert _failure_frames(error) == []
 
 
 def test_package_carried_plugin_frames_reach_the_diagnostic():
