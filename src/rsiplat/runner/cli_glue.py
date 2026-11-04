@@ -55,6 +55,28 @@ def scrub_cluster_pip_proxy(env: dict[str, str] | None = None) -> tuple[str, ...
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\r")
 
+#: How much of a failing engine's own output a turn error carries.  Enough for
+#: a traceback with its context, short enough to sit in a run's report.
+_ERROR_OUTPUT_CHARS = 4000
+
+
+def _why_it_stopped(spoke: str, returncode: int) -> str:
+    """The exit code, plus the engine's last words when it left any.
+
+    Under a PTY both of a process's streams arrive on the master, so ``stderr``
+    is empty for exactly the engines that require a terminal -- and those were
+    the ones whose failures reported nothing but ``exit N``.  A turn could run
+    for a quarter of an hour, write a candidate, and stop with no record of
+    what it was doing, which is not something a later reader can recover.
+    """
+    label = "exit " + str(returncode)
+    spoke = (spoke or "").strip()
+    if not spoke:
+        return label
+    if len(spoke) > _ERROR_OUTPUT_CHARS:
+        spoke = "...(earlier output dropped)...\n" + spoke[-_ERROR_OUTPUT_CHARS:]
+    return label + ": " + spoke
+
 
 class CliHarnessGlue:
     """Base adapter that binds an engine id to a command and a surface tree."""
@@ -460,7 +482,9 @@ class CliHarnessGlue:
         if not text:
             text = (proc.stderr or "").strip() or f"[{self.engine_id}] empty output"
         status = "ok" if proc.returncode == 0 else "error"
-        err = None if proc.returncode == 0 else (proc.stderr or f"exit {proc.returncode}")
+        err = None
+        if proc.returncode != 0:
+            err = _why_it_stopped(proc.stderr or proc.stdout, proc.returncode)
         return HarnessTurnResult(
             messages=(
                 HarnessMessage(role="user", content=prompt),
