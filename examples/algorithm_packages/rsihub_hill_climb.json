@@ -38,9 +38,9 @@
       "object_id": "epfl6.solver",
       "kind": "harness",
       "declared_by": "task",
-      "note": "epfl6's candidate_kind is solver_program. ObjectKind has no 'program' or 'target' kind, so 'harness' is the nearest fit and the solver's entrypoint is tagged 'tool'. See gap F1-4.",
+      "note": "epfl6's candidate_kind is solver_program. ObjectKind has no 'program' or 'target' kind, so 'harness' is the nearest fit; the part itself is PartRole.SOLVER, which flashrsi_role() reports to RSIHub as its 'tool'. See gap F1-4.",
       "parts": [
-        {"name": "solver", "role": "tool", "location": "solver", "mutable": true},
+        {"name": "solver", "role": "solver", "location": "solver", "mutable": true},
         {"name": "evaluator", "role": "config", "location": "evaluator.json", "mutable": false}
       ]
     }

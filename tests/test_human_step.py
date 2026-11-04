@@ -297,7 +297,7 @@ def test_a_reported_number_lands_on_the_version_marked_and_unbilled(tmp_path):
     (tmp_path / "solver" / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
     declaration = ObjectDeclaration(
         object_id="epfl6-solver-harness", kind=ObjectKind.HARNESS,
-        parts=(ObjectPart(name="solver", role=PartRole.TOOL, location="solver",
+        parts=(ObjectPart(name="solver", role=PartRole.SOLVER, location="solver",
                           mutable=True),))
     ledger = VersionLedger(tmp_path / "objects")
     version = ledger.commit_boundary(declaration, tmp_path,
@@ -322,7 +322,7 @@ def test_a_reported_number_cannot_be_averaged_with_the_sealed_measure(tmp_path):
     (tmp_path / "solver" / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
     declaration = ObjectDeclaration(
         object_id="epfl6-solver-harness", kind=ObjectKind.HARNESS,
-        parts=(ObjectPart(name="solver", role=PartRole.TOOL, location="solver"),))
+        parts=(ObjectPart(name="solver", role=PartRole.SOLVER, location="solver"),))
     ledger = VersionLedger(tmp_path / "objects")
     version = ledger.commit_boundary(declaration, tmp_path, produced_by="round/1/change/0")
 

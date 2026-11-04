@@ -8,7 +8,7 @@
       "parts": [
         {
           "name": "solver",
-          "role": "runtime",
+          "role": "solver",
           "location": "solver",
           "mutable": true
         }
@@ -21,25 +21,25 @@
       "parts": [
         {
           "name": "instances",
-          "role": "config",
+          "role": "data",
           "location": "instances",
           "mutable": false
         },
         {
           "name": "splits",
-          "role": "config",
+          "role": "data",
           "location": "splits.json",
           "mutable": false
         },
         {
           "name": "references",
-          "role": "config",
+          "role": "data",
           "location": "references.json",
           "mutable": false
         },
         {
           "name": "checksums",
-          "role": "config",
+          "role": "data",
           "location": "SHA256SUMS",
           "mutable": false
         }

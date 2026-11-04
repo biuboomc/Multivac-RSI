@@ -19,7 +19,7 @@ def evaluation_operations(submission_fields=None):
           'rationale': {'type': 'string', 'minLength': 1,
                         'description': 'Your own reason for this candidate, based on feedback when revising.'},
           'changed_surface': {'type': 'string', 'minLength': 1,
-                              'description': 'Research surface actually changed under task permissions and Monitor rules, e.g. prompt, train_script, skills, data, weights.'},
+                              'description': 'Research surface actually changed under task permissions and Monitor rules, e.g. weights, harness, train_script, data, solver, solution, prompt, skill, config.'},
           'path': {'type': 'string', 'description': 'Candidate path relative to submission workspace.'},
           'answers': {'type': 'object', 'additionalProperties': True},
           'async': {'type': 'boolean'}}, ['kind', 'rationale', 'changed_surface']),

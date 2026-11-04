@@ -32,11 +32,68 @@ mtime, no read at all). A part larger than :data:`LARGE_PART_BYTES` gets
 ``sampled`` unless it says otherwise, so scanning a 14 GB shard costs two
 reads, not 14 GB.
 
-**Roles are FlashRSI's five** (:class:`PartRole`): ``prompt``, ``skill``,
-``tool``, ``runtime``, ``config``. An algorithm declares its observe and edit
-scope by role, so a divergent role vocabulary makes other people's algorithms
-unregisterable. These are part roles and have nothing to do with
-``rsiplat.spec.Role``, which is an execution sandbox role.
+**Roles are ours, derived from what submissions actually say**
+(:class:`PartRole`). This platform's subject is self-improvement, so the one
+distinction it may never lose is *the model's own weights* versus *the harness
+around it* versus *the script that trains it*. An earlier version of this
+module adopted FlashRSI's five roles -- ``prompt``, ``skill``, ``tool``,
+``runtime``, ``config`` -- and folded our vocabulary into them, which put
+``weights``, ``harness`` and ``train_script`` into one bucket called
+``runtime``. "The weights changed" and "the harness changed" then became the
+same recorded fact, and the repository's own tests show the damage: a solver
+was declared ``PartRole.TOOL`` in one test and ``PartRole.RUNTIME`` in another,
+because neither name was for it.
+
+The nine values below come from the ``changed_surface`` strings real runs
+submitted -- 3283 of them across the 121 run directories under this
+deployment's run root, 201 distinct -- together with the vocabulary the
+platform already advertises to every agent in
+:meth:`rsiplat.monitor.Monitor.audit_evidence` and in
+``rsiplat.runner.native_gate_tools``, which is ``prompt | train_script |
+skills | data | weights``. Measured, with the count of occurrences and of
+distinct strings that name each:
+
+* ``SOLVER`` (2168 / 144) -- the program the candidate runs to do the task
+  itself, with no model in it: ``solver/search/p006.py``, ``solver/solve.py``,
+  ``solver/main.py``, ``labs.c``. The largest category by a factor of two and
+  the one the borrowed five could not name at all.
+* ``DATA`` (979 / 19) -- ``training_data`` alone is 903 occurrences in 17
+  runs, the single most frequent value ever submitted, and the borrowed map
+  had no entry for it, so :func:`role_of` returned ``None`` for it.
+* ``CONFIG`` (373 / 44) -- settings a part reads without its code changing:
+  ``solver/search/config.json``, ``policy.json``, a seed, a radius, a budget.
+* ``SOLUTION`` (366 / 45) -- a stored answer the candidate serves instead of
+  recomputing: ``solver/certificates/p008.json``, ``answers.json``. It is an
+  improvement of a different sort from a method change, and recording it as
+  ``config`` or ``data`` loses that.
+* ``TRAIN_SCRIPT`` (127 / 44) -- ``train.py``, ``run.sh``, a loss, a schedule,
+  a batch size.
+* ``WEIGHTS`` (121 / 37) -- merged weights, low-rank deltas, a checkpoint.
+* ``PROMPT`` (45 / 20) -- instruction text and templates handed to a model.
+* ``HARNESS`` (43 / 17) -- the scaffolding that runs the model rather than the
+  model: the bare token ``harness``, and the ``/opt/harness`` programs.
+* ``SKILL`` (0 in run records) -- kept on different evidence: ``skills`` is in
+  the vocabulary the Monitor advertises, and ``rsiplat/runner/skills_data``
+  ships real skill files into an agent harness, so it is a part that can be
+  changed even though no run has changed one yet. Recorded here so a reader
+  does not mistake it for a measured category.
+
+Two of FlashRSI's five are deliberately absent. ``runtime`` is the bucket this
+change exists to break up. ``tool`` had one occurrence in 3283
+(``solver/tools/reduce.py``) and there it was part of a solver, so it is
+:attr:`PartRole.SOLVER`; nothing in this deployment has ever changed an agent
+tool as such.
+
+Interoperating with FlashRSI's algorithm is a *mapping*, not a vocabulary:
+:func:`flashrsi_role` takes one of our roles to one of their five. It is
+many-to-one on purpose -- three of ours land on their ``runtime`` -- so the
+loss happens at the boundary where their scheme is coarser, and not inside our
+own records. There is no inverse, because reading their ``runtime`` back would
+have to guess which of weights, harness and train_script it meant, which is
+the mistake this module no longer makes.
+
+These are part roles and have nothing to do with ``rsiplat.spec.Role``, which
+is an execution sandbox role.
 
 **A candidate always executes whole.** :func:`execution_scope` returns every
 part of the declaration whatever changed, because a partial execution makes two
@@ -103,12 +160,24 @@ class ObjectKind(str, enum.Enum):
 
 
 class PartRole(str, enum.Enum):
-    """FlashRSI's five part roles. Not :class:`rsiplat.spec.Role`."""
+    """Our part roles. Derived in the module docstring, which says why these.
 
+    ``WEIGHTS``, ``HARNESS`` and ``TRAIN_SCRIPT`` are three values and not one,
+    because a platform whose subject is self-improvement cannot have "the
+    weights changed" and "the harness changed" be the same recorded fact.
+
+    Not :class:`rsiplat.spec.Role`, which is an execution sandbox role, and not
+    FlashRSI's five -- :func:`flashrsi_role` maps these onto those.
+    """
+
+    WEIGHTS = "weights"
+    HARNESS = "harness"
+    TRAIN_SCRIPT = "train_script"
+    DATA = "data"
+    SOLVER = "solver"
+    SOLUTION = "solution"
     PROMPT = "prompt"
     SKILL = "skill"
-    TOOL = "tool"
-    RUNTIME = "runtime"
     CONFIG = "config"
 
 
@@ -121,20 +190,31 @@ class DigestMode(str, enum.Enum):
 
 
 #: The loose ``changed_surface`` strings the Monitor has always accepted,
-#: mapped onto the five roles. Kept so an existing submission can be read as a
-#: role without asking every task package to migrate at once.
+#: mapped onto our roles. Every key is a token a submission in this deployment
+#: actually used, or one the Monitor advertises; nothing here is invented.
+#:
+#: This covers the *tokens*. It does not cover the other 93% of real
+#: submissions, which are paths (``solver/search/p006.py``) or whole sentences
+#: ("run.sh, train.py: preference-target construction ..."): :func:`role_of`
+#: returns ``None`` for those, as it always has. Guessing a role out of a path
+#: would be a classifier pretending to be a lookup, so this stays a lookup and
+#: the gap stays visible.
 CHANGED_SURFACE_ROLES: Mapping[str, PartRole] = {
+    "weights": PartRole.WEIGHTS,
+    "harness": PartRole.HARNESS,
+    "train_script": PartRole.TRAIN_SCRIPT,
+    "data": PartRole.DATA,
+    "training_data": PartRole.DATA,
+    "dataset": PartRole.DATA,
+    "solver": PartRole.SOLVER,
+    "certificate": PartRole.SOLUTION,
+    "certificates": PartRole.SOLUTION,
+    "answers": PartRole.SOLUTION,
+    "solution": PartRole.SOLUTION,
     "prompt": PartRole.PROMPT,
     "prompts": PartRole.PROMPT,
-    "skills": PartRole.SKILL,
     "skill": PartRole.SKILL,
-    "tool": PartRole.TOOL,
-    "tools": PartRole.TOOL,
-    "harness": PartRole.RUNTIME,
-    "train_script": PartRole.RUNTIME,
-    "weights": PartRole.RUNTIME,
-    "runtime": PartRole.RUNTIME,
-    "data": PartRole.CONFIG,
+    "skills": PartRole.SKILL,
     "config": PartRole.CONFIG,
 }
 
@@ -142,6 +222,70 @@ CHANGED_SURFACE_ROLES: Mapping[str, PartRole] = {
 def role_of(surface: str) -> PartRole | None:
     """The role a free-form ``changed_surface`` names, or None."""
     return CHANGED_SURFACE_ROLES.get(str(surface or "").strip().lower())
+
+
+#: FlashRSI's five part roles, in their order. Ours are not these; this is the
+#: far side of the boundary and the only place their names belong.
+FLASHRSI_PART_ROLES: tuple[str, ...] = ("prompt", "skill", "tool", "runtime", "config")
+
+#: Each of our roles taken to one of FlashRSI's five, for registering their
+#: algorithm's observe/edit scope. Many-to-one where their scheme is coarser:
+#: ``weights``, ``harness`` and ``train_script`` all become their ``runtime``,
+#: and that is the point -- the loss is here, at the boundary, and not in our
+#: own records. There is no inverse; see the module docstring.
+FLASHRSI_ROLES: Mapping[PartRole, str] = {
+    PartRole.WEIGHTS: "runtime",
+    PartRole.HARNESS: "runtime",
+    PartRole.TRAIN_SCRIPT: "runtime",
+    PartRole.DATA: "config",
+    PartRole.SOLVER: "tool",
+    PartRole.SOLUTION: "config",
+    PartRole.PROMPT: "prompt",
+    PartRole.SKILL: "skill",
+    PartRole.CONFIG: "config",
+}
+
+
+#: The role names this module used while it carried FlashRSI's five, and what
+#: each one turned out to mean in the records that used it. ``tool`` resolves:
+#: every use of it in this deployment -- ``examples/algorithm_packages/`` and
+#: the run records -- was a solver. ``runtime`` does not resolve, and that is
+#: the whole finding: ``shards`` in a weights object, ``runtime.json`` in a
+#: harness object and the epfl6 ``solver`` were all stored under it.
+RETIRED_PART_ROLES: Mapping[str, str] = {
+    "tool": "solver",
+    "runtime": "weights, harness, train_script, solver or config",
+}
+
+
+def _part_role(raw: Any) -> PartRole:
+    """A role off a stored record, refusing a retired name by name."""
+    text = str(raw)
+    if text in RETIRED_PART_ROLES:
+        raise ImprovementObjectError(
+            f"part role {text!r} was retired with FlashRSI's five: a record that "
+            f"uses it predates this taxonomy and meant one of "
+            f"{RETIRED_PART_ROLES[text]}. Say which in the record rather than "
+            "letting this module pick, which is the conflation the roles now avoid")
+    return PartRole(text)
+
+
+def flashrsi_role(role: PartRole | str) -> str:
+    """The FlashRSI role one of ours maps to, for talking to their algorithm.
+
+    Lossy by construction and only in this direction. Raises rather than
+    guessing if a role is added here without deciding where it lands over
+    there, because a silent default would put a new kind of change into their
+    ``config`` bucket unnoticed.
+    """
+    wanted = PartRole(role)
+    try:
+        return FLASHRSI_ROLES[wanted]
+    except KeyError:
+        raise ImprovementObjectError(
+            f"{wanted.value!r} has no FlashRSI role; decide which of "
+            f"{FLASHRSI_PART_ROLES} it maps to before registering an algorithm "
+            "that declares its scope by role") from None
 
 
 #: The reserved part name a closed root's scan carries, holding the *paths* --
@@ -230,7 +374,7 @@ class ObjectPart:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "ObjectPart":
-        return cls(name=str(raw["name"]), role=PartRole(str(raw["role"])),
+        return cls(name=str(raw["name"]), role=_part_role(raw["role"]),
                    location=str(raw["location"]), mutable=bool(raw.get("mutable", False)),
                    digest_mode=(DigestMode(str(raw["digest_mode"]))
                                 if raw.get("digest_mode") else None))
@@ -257,7 +401,7 @@ class PartDigest:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "PartDigest":
-        return cls(name=str(raw["name"]), role=PartRole(str(raw["role"])),
+        return cls(name=str(raw["name"]), role=_part_role(raw["role"]),
                    location=str(raw["location"]), digest=str(raw["digest"]),
                    digest_mode=DigestMode(str(raw["digest_mode"])),
                    size_bytes=int(raw["size_bytes"]), mutable=bool(raw["mutable"]),
@@ -964,6 +1108,9 @@ class VersionLedger:
 
 __all__ = [
     "CHANGED_SURFACE_ROLES",
+    "FLASHRSI_PART_ROLES",
+    "RETIRED_PART_ROLES",
+    "FLASHRSI_ROLES",
     "UNDECLARED_PART",
     "Decision",
     "DecisionOutcome",
@@ -983,6 +1130,7 @@ __all__ = [
     "VersionResult",
     "changed_parts",
     "execution_scope",
+    "flashrsi_role",
     "load_declarations",
     "role_of",
     "undeclared_changes",

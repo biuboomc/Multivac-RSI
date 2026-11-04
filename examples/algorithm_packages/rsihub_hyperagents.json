@@ -44,7 +44,7 @@
       "kind": "harness",
       "declared_by": "task",
       "parts": [
-        {"name": "solver", "role": "tool", "location": "solver", "mutable": true},
+        {"name": "solver", "role": "solver", "location": "solver", "mutable": true},
         {"name": "evaluator", "role": "config", "location": "evaluator.json", "mutable": false}
       ]
     },
