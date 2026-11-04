@@ -1,6 +1,6 @@
 # Harness availability matrix
 
-- Generated: `2026-11-03T20:50:42Z` (UTC) by `scripts/harness_availability_probe.py`. This file is that script's
+- Generated: `2026-11-04T18:29:44Z` (UTC) by `scripts/harness_availability_probe.py`. This file is that script's
   output; it is rewritten on every run, so an edit made here does not survive one.
   Correct the generator instead.
 - Registered engines: `claude-code, codex, dsh, opencode, pi` — read from `src/rsiplat/harness_engine.py`
@@ -20,10 +20,21 @@
   rjob. `exercised` is counted from configurations. `real rjob` is raised above
   `untested` only by a committed artifact directory that exists; the generator looks
   for one instead of asserting it, which is why none is claimed here.
+- **`binary/sdk` is the machine this probe ran on, not the machine a run uses.** It is
+  `shutil.which` in this process, and it is deliberately that: the probe measures what
+  it can reach, and it cannot reach a registry image. A run's Agent does not execute
+  here — it executes in the agent-runner container — so `not found on this host` is a
+  fact about a control host and answers no question about whether a run can select the
+  engine. The engine itself agrees: it reports a missing binary when a turn is taken,
+  not when it is started, which is why such an engine still shows `start: yes` above.
+  The question that column cannot answer — which *image* holds each binary — is
+  answered by `RUNNER_BUILDS` and `SOLVER_BUILDS` in `tests/test_portable_agent_runner_image.py`, which record what
+  each build held when somebody ran it. No digest is written here: the deployment's
+  runner is a site value and this document is tracked.
 
-| Engine | start | run_turn | gate inject | binary/sdk | exercised | real rjob | requires |
-|--------|-------|----------|-------------|------------|-----------|-----------|----------|
-| claude-code | refused | not reached | no | `/usr/local/bin/claude` | **exercised** — 37 runs, 15 example configs | untested | binaries `claude`; install prefix `RSI_CLAUDE_CODE_HOME`; credential `OPENAI_API_KEY`; config requires `base_url`, `model`; reads `agent.harness_profile`; native trace export; shipped by its own image build `docker/agent-runner/Dockerfile.claude-code` |
+| Engine | start | run_turn | gate inject | binary/sdk on the probe host | exercised | real rjob | requires |
+|--------|-------|----------|-------------|------------------------------|-----------|-----------|----------|
+| claude-code | refused | not reached | no | `/usr/local/bin/claude` | **exercised** — 37 runs, 15 example configs | untested | binaries `claude`; install prefix `RSI_CLAUDE_CODE_HOME`; credential `OPENAI_API_KEY`; config requires `base_url`, `model`; reads `agent.harness_profile`; native trace export; addable to a base that lacks it by `docker/agent-runner/Dockerfile.claude-code` |
 | codex | yes | not run | yes | `/usr/local/bin/codex` | **exercised** — 46 runs, 8 example configs | untested | binaries `codex`; install prefix `RSI_CODEX_HOME`; credential `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; native trace export |
 | dsh | yes | not run | yes | `not found on this host` | **exercised** — 35 runs, 47 example configs | untested | binaries `dsh`; install prefix `RSI_DSH_HOME`; credential `DSH_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; native trace export |
 | opencode | yes | not run | yes | `not found on this host` | **untested** — 0 runs, 0 example configs (adapted, registered, surface-probed, never exercised) | untested | binaries `opencode`, `opencode-ai`; install prefix `RSI_OPENCODE_HOME`; credential `OPENAI_API_KEY`; config requires `model`; needs a PTY |

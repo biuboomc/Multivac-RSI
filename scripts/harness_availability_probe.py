@@ -454,7 +454,7 @@ def _needs(requirements: dict, variant: str = "") -> str:
     if requirements["native_trace_export"]:
         parts.append("native trace export")
     if variant:
-        parts.append(f"shipped by its own image build `{variant}`")
+        parts.append(f"addable to a base that lacks it by `{variant}`")
     return "; ".join(parts)
 
 
@@ -507,9 +507,26 @@ def render(payload: dict, repo: Path = REPO) -> str:
         "  rjob. `exercised` is counted from configurations. `real rjob` is raised above",
         f"  `{UNTESTED}` only by a committed artifact directory that exists; the generator looks",
         "  for one instead of asserting it, which is why none is claimed here.",
+        "- **`binary/sdk` is the machine this probe ran on, not the machine a run uses.** It is",
+        "  `shutil.which` in this process, and it is deliberately that: the probe measures what",
+        "  it can reach, and it cannot reach a registry image. A run's Agent does not execute",
+        "  here — it executes in the agent-runner container — so `not found on this host` is a",
+        "  fact about a control host and answers no question about whether a run can select the",
+        "  engine. The engine itself agrees: it reports a missing binary when a turn is taken,",
+        "  not when it is started, which is why such an engine still shows `start: yes` above.",
+    ])
+    builds = "tests/test_portable_agent_runner_image.py"
+    if citable(repo, builds):
+        lines.extend([
+            "  The question that column cannot answer — which *image* holds each binary — is",
+            f"  answered by `RUNNER_BUILDS` and `SOLVER_BUILDS` in `{builds}`, which record what",
+            "  each build held when somebody ran it. No digest is written here: the deployment's",
+            "  runner is a site value and this document is tracked.",
+        ])
+    lines.extend([
         "",
-        "| Engine | start | run_turn | gate inject | binary/sdk | exercised | real rjob | requires |",
-        "|--------|-------|----------|-------------|------------|-----------|-----------|----------|",
+        "| Engine | start | run_turn | gate inject | binary/sdk on the probe host | exercised | real rjob | requires |",
+        "|--------|-------|----------|-------------|------------------------------|-----------|-----------|----------|",
     ])
     for row in payload["rows"]:
         rjob = row["real_rjob"]

@@ -121,7 +121,7 @@
   "agent_requestable": [
     "worker"
   ],
-  "default_image": "rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339",
+  "default_image": "rsiplat-agent-runner@sha256:f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592",
   "isolation_label": "host-mediated-offline-solver",
   "hidden": {
     "heval_ref": "vault://roadef2026-segment-routing",
@@ -133,7 +133,7 @@
   },
   "extra": {
     "lease_images": {
-      "worker": "rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
+      "worker": "rsiplat-agent-runner@sha256:f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592"
     },
     "iteration_stop": {
       "mode": "attempts",
