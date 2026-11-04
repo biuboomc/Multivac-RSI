@@ -1047,10 +1047,12 @@ class PiHarness(CliHarnessGlue):
                        "model": ("RSI_PI_MODEL", "OPENAI_MODEL"),
                        "provider": ("RSI_PI_PROVIDER",),
                        "api_key": ("OPENAI_API_KEY",),
-                       "api_protocol": ("RSI_AGENT_API_PROTOCOL",)}
+                       "api_protocol": ("RSI_AGENT_API_PROTOCOL",),
+                       "output_limit_parameter": ("RSI_AGENT_OUTPUT_LIMIT_PARAMETER",)}
     # Pi talks to the gateway as a plain OpenAI provider, where the others name
     # the gateway itself; declared rather than buried so the difference is visible.
-    driver_defaults = {"provider": "openai", "api_protocol": "chat_completions"}
+    driver_defaults = {"provider": "openai", "api_protocol": "chat_completions",
+                       "output_limit_parameter": "max_tokens"}
     driver_required = ("model",)
     # Pi needs a TTY too; see OpenCodeHarness.prompt_delivery.
     prompt_delivery = "argv"
@@ -1113,9 +1115,16 @@ class PiHarness(CliHarnessGlue):
                     "baseUrl": Setting("base_url"),
                     "api": "openai-responses" if responses else "openai-completions",
                     "apiKey": CredentialRef("dollar"),
+                    # Pi names the output-allowance field itself, and its default is
+                    # ``max_completion_tokens``.  A metered driver admits exactly the
+                    # field the run configured, so the default made every request a
+                    # refusal: "an explicit unique output allowance is required",
+                    # which the client saw only as driver_request_or_usage_invalid.
+                    # The DSH provider patch already derives this key the same way.
                     "compat": {"supportsDeveloperRole": False,
                                **({"supportsMaxOutputTokens": True} if responses else
-                                  {"supportsReasoningEffort": False})},
+                                  {"maxTokensField": Setting("output_limit_parameter"),
+                                   "supportsReasoningEffort": False})},
                     "models": [
                         {
                             "id": Setting("model"),

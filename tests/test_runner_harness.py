@@ -826,10 +826,13 @@ def test_every_harness_declares_the_whole_gateway_so_none_is_half_configured(nam
     engine = harness(name)
     declared = set(engine.driver_settings)
     # The three every gateway needs.  A provider is declared by the four CLIs
-    # that name one, an api_protocol by the three that read a wire dialect, and
-    # nothing else is a gateway setting.
+    # that name one, an api_protocol by the three that read a wire dialect, an
+    # output_limit_parameter by the one CLI that picks the allowance field name
+    # itself (Pi, whose own default is the field the metered driver refuses),
+    # and nothing else is a gateway setting.
     assert {"base_url", "model", "api_key"} <= declared
-    assert declared <= {"base_url", "model", "api_key", "provider", "api_protocol"}
+    assert declared <= {"base_url", "model", "api_key", "provider", "api_protocol",
+                        "output_limit_parameter"}
     # Each setting names at least one environment variable, most specific first.
     assert all(names for names in engine.driver_settings.values())
     # What a run must supply, and what it may leave out, both come from the
