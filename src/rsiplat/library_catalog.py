@@ -808,7 +808,32 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  "evaluate the layer below as this layer's candidate",
                  status="implemented", entrypoint="rsiplat.task_evaluations.layer:LayerEvaluation",
                  notes="a multi-layer run is a run config whose evaluation is this plugin"),
-    LibraryEntry("eval", "agentbench", "THUDM/AgentBench", "tool-use and agent task suites"),
+    LibraryEntry("eval", "agentbench", "THUDM/AgentBench", "tool-use and agent task suites",
+                 notes="Correctly has no adapter, and this is a verdict rather than a gap. Every"
+                       " other row here drives an installed distribution; AgentBench is not one."
+                       " Its repository carries no setup.py, no pyproject.toml and no setup.cfg,"
+                       " so there is no distribution to resolve, hash or pin, and the whole"
+                       " locking route the other rows use does not apply to it. Its unit of"
+                       " operation is a deployment, not a call: its README starts a task server"
+                       " with python -m src.start_task and then an assigner with"
+                       " python -m src.assigner, two co-operating long-lived processes, and the"
+                       " tasks behind them want Docker images (mysql:8 and a locally built"
+                       " local-os/default), a Redis 7+ server for container allocation, and for"
+                       " the knowledgegraph task a Virtuoso copy of Freebase. In this catalog's"
+                       " own terms it is a benchmark suite, and a bench belongs in a receipt"
+                       " rather than in a catalog row carrying an adapter. Two things make that"
+                       " verdict worth writing down instead of leaving the row blank. The first"
+                       " is a trap: a distribution named agentbench does exist on PyPI, and it"
+                       " is a different project -- geddydukes/agentbench, version 0.0.1, an"
+                       " 18KB wheel -- so pip install agentbench installs something unrelated"
+                       " to THUDM/AgentBench and would look like progress. The second is the"
+                       " honest counter-argument: tau_bench was also GitHub-only and was landed"
+                       " by cloning at a commit and building a wheel, and the vlmevalkit bridge"
+                       " shows a bare repository script can be driven. Neither route reaches"
+                       " this one. tau-bench has packaging metadata and AgentBench has none, and"
+                       " vlmevalkit is one script in one process rather than a server pair with"
+                       " database and container services beside it"
+                       " (docs/evidence/2026-11-04-adapters-eval.json)"),
     LibraryEntry("eval", "browsergym", "ServiceNow/BrowserGym",
                  "browser environments with environment-owned scoring",
                  status="image_prepared",
