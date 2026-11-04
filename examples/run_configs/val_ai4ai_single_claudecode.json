@@ -1,7 +1,7 @@
 {
   "schema_version": "rsiplat.run_config.v1",
   "package": "../task_packages/ai4ai_dpo_preference_alignment",
-  "run_dir": "{site:rsi_root}/runs/val-ai4ai-single-dsh-NEW_RUN_ID",
+  "run_dir": "{site:rsi_root}/runs/val-ai4ai-single-claudecode-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
   "compute": {
     "backend": "rjob",
@@ -17,18 +17,18 @@
         "{site:project_images}@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820": "/opt/conda/bin/python3"
       },
       "enforce_network_policy": true,
-      "job_prefix": "ai4ai-single-dsh-agent"
+      "job_prefix": "ai4ai-single-claudecode-agent"
     }
   },
   "agent": {
     "transport": "compute_worker",
-    "harness": "dsh",
+    "harness": "claude-code",
     "python": "python3",
     "timeout_s": 1983600,
-    "session_id": "ai4ai-single-dsh-agent",
+    "session_id": "ai4ai-single-claudecode-agent",
     "evidence": {
       "native_trace": "required",
-      "native_checkpoint": "required",
+      "native_checkpoint": "disabled",
       "max_bytes": 67108864
     },
     "driver": {
