@@ -571,7 +571,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " adapter, so no run configuration can select it by name"),
     LibraryEntry("eval", "deepeval", "confident-ai/deepeval",
                  "metrics, test cases and regression tests for LLM applications and agents",
-                 status="adapter_unverified", entrypoint="rsiplat.evaluators.deepeval:DeepEvalAdapter",
+                 status="smoke_verified", entrypoint="rsiplat.evaluators.deepeval:DeepEvalAdapter",
                  notes="4.3.2 locked to 66 hashed wheels against python@sha256:78387bc3 and installed "
                        "offline from them; AnswerRelevancyMetric scored 1.00/0.00 over the configured "
                        "endpoint in 14.3s (docs/evidence/2026-10-31-library-locks.json). Image built and "
@@ -593,16 +593,36 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "environment variable and the Host is checked for it before the library runs. "
                        "threshold is in the protocol fingerprint, because moving it moves which answers "
                        "count as passing. The judge's model and base_url are in it too, because a score "
-                       "from one judge is not a score from another. The adapter has NOT been run against "
-                       "a real model. What is exercised is its contract: the configuration refusals, the "
+                       "from one judge is not a score from another. On 2026-11-04 the adapter was driven "
+                       "against the real judge endpoint from inside its own pushed image, which is what "
+                       "it had been waiting for: job adpsmoke-deepeval-20261104-115903-11aa49, one CPU "
+                       "lease (gpu=0, 4 CPU) in the deepeval 4.3.2 image, Python 3.12.14, exit 0 in "
+                       "23.7s. The path is the one a run configuration takes and not a direct "
+                       "construction -- default_evaluation_registry() then evaluation_adapter_from_config, "
+                       "which returned a DeepEvalAdapter -- and the judge is deepseek-v4.1-flash over the "
+                       "configured endpoint with max_tokens 8192, because it is a reasoning model and a "
+                       "default budget is spent on reasoning tokens before an answer appears. Over two "
+                       "cases, one answer relevant to the question and one not, AnswerRelevancyMetric "
+                       "returned 1.0 and 0.0, each with its reason, so answer_relevancy_mean 0.5, "
+                       "answer_relevancy_min 0.0, answer_relevancy_pass_rate 0.5 and cases_scored 2.0. "
+                       "That reproduces the separation the library lock measured, now through the "
+                       "adapter rather than by hand. The receipt's model_fingerprint is the candidate "
+                       "digest the frozen-submission check compared against, and project_feedback "
+                       "narrowed the four metrics to the one the policy named "
+                       "(artifacts/adapter-smoke/deepeval.json). Two things the smoke did not cover: only "
+                       "AnswerRelevancyMetric, and two cases -- it shows the adapter drives the library "
+                       "and the judge, not that any benchmark was measured. What is also exercised, "
+                       "without a judge, is its contract: the configuration refusals, the "
                        "candidate identity check against the frozen submission, the worker's own "
                        "dependency check and one score end to end through CommandEvaluationAdapter with a "
                        "stub on the worker's PYTHONPATH -- a stub that scores from the answer rather than "
                        "returning a constant, so a row-pairing mistake shows up as the wrong score "
-                       "(tests/test_deepeval_evaluation.py, 29 tests). The judge endpoint run that would "
-                       "make this smoke_verified is the next step: it needs a lease in the prepared image, "
-                       "because the 66 wheels are cp312 and this control host has only Python 3.10, so "
-                       "there is nowhere on it the library can be installed"),
+                       "(tests/test_deepeval_evaluation.py, 29 tests). The judge endpoint run that made "
+                       "this smoke_verified needed a lease in the prepared image, because the 66 wheels are "
+                       "cp312 and this control host has only Python 3.10, so there is nowhere on it the "
+                       "library can be installed -- and because CommandEvaluationAdapter.score runs the "
+                       "evaluator as a local subprocess, the adapter process itself has to be the thing "
+                       "inside the image. That is the shape every endpoint-scored evaluation row shares"),
     LibraryEntry("eval", "promptfoo", "promptfoo/promptfoo",
                  "configured comparison, regression and red-teaming of prompts, RAG and agents",
                  status="library_locked",

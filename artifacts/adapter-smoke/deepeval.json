@@ -1,0 +1,68 @@
+{
+ "started": "2026-11-04T04:00:06+0000",
+ "ok": true,
+ "image_python": "3.12.14",
+ "worktree": "/workspace/shared/rsi/source/code/adpeval-wt",
+ "deepeval_version": "4.3.2",
+ "candidate_sha256": "1ae66445f5d25e0da8482c6979fd713e3023988fe9096e3a29c05896bfd601cf",
+ "evaluator_fingerprint": "deepeval@sha256:61baaeec4866b5c76c9385c7c1e0fecc9366170a3fb0cd4fb31cf5d2e87d66d8",
+ "registered_evaluations": [
+  "command",
+  "deepeval",
+  "evaluation_group",
+  "inspect_ai",
+  "lm_eval_harness"
+ ],
+ "adapter_class": "DeepEvalAdapter",
+ "wall_s": 23.7,
+ "metrics": {
+  "answer_relevancy_mean": 0.5,
+  "answer_relevancy_min": 0.0,
+  "answer_relevancy_pass_rate": 0.5,
+  "cases_scored": 2.0
+ },
+ "receipt_adapter": "deepeval",
+ "receipt_model_fingerprint": "1ae66445f5d25e0da8482c6979fd713e3023988fe9096e3a29c05896bfd601cf",
+ "receipt_evaluator_fingerprint": "deepeval@sha256:61baaeec4866b5c76c9385c7c1e0fecc9366170a3fb0cd4fb31cf5d2e87d66d8",
+ "feedback": {
+  "adapter": "deepeval",
+  "metrics": {
+   "answer_relevancy_mean": 0.5
+  }
+ },
+ "per_case": [
+  {
+   "id": "relevant",
+   "score": 1.0,
+   "passed": true
+  },
+  {
+   "id": "irrelevant",
+   "score": 0.0,
+   "passed": false
+  }
+ ],
+ "judge": {
+  "model": "deepseek-v4.1-flash",
+  "base_url": "https://api.example.com/v1",
+  "threshold": 0.5
+ },
+ "reasons_present": true,
+ "separates_relevant_from_irrelevant": true,
+ "job": "adpsmoke-deepeval-20261104-115903-11aa49-44167827",
+ "lease": {
+  "gpu": 0,
+  "cpu": 4,
+  "memory_mb": 16384,
+  "charged_group": "{site:cpu_charged_group}",
+  "namespace": "{site:cpu_namespace}",
+  "private_machine": "group"
+ },
+ "image": "{site:user_images}:rsiplat-deepeval-432-20261031",
+ "what_this_is": "rsiplat's DeepEval evaluation adapter driven against the real judge endpoint from inside the library's own pushed image. The adapter was built by default_evaluation_registry()/evaluation_adapter_from_config -- the path a run configuration takes -- and its own refusals decided the outcome. The candidate is a frozen two-case file; the judge is the configured endpoint, not anything on local disk.",
+ "not_covered": [
+  "only AnswerRelevancyMetric: the retrieval-context metrics are a different input contract",
+  "two cases, so this shows the adapter drives the library and the judge, not that a benchmark was measured",
+  "the probe job adpsmoke-deepeval-20261104-115439-4d819a confirmed the image, the GPFS mount and endpoint reachability before this run"
+ ]
+}
