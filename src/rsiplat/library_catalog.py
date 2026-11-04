@@ -725,7 +725,32 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " during: TGI is a server, so the contract it fits is the managed model service"
                        " rather than batch inference, and ManagedModelService.endpoint_serves is abstract"
                        " on purpose -- confirming the context bound is each library's own, so a TGI"
-                       " implementation has to supply a way of proving the bound it was given"),
+                       " implementation has to supply a way of proving the bound it was given."
+                       " Then, later the same day, an attempt to prepare it found that two sentences above"
+                       " are wrong, including the one added that morning. \"Reachable from here\" is true"
+                       " of the control host and false of the unit that matters: the manifest resolves"
+                       " from the control host because that host has the site egress proxy, while the pull"
+                       " is done by the cluster node, which has no route to ghcr at all. Measured, gpu=0"
+                       " so no card was involved, job adpsmoke-tgipull-20261104-133128-89054414: the node"
+                       " answered ErrImagePull and then ImagePullBackOff, with failed to resolve reference"
+                       " ... dial tcp 20.205.243.164:443: i/o timeout, and it sat in that back-off for"
+                       " about eleven minutes until it was stopped. So the prebuilt route does NOT apply"
+                       " unchanged, and the reason is specific rather than general:"
+                       " ExistingFrameworkImageSpec takes a digest and probes it -- it never pushes or"
+                       " pulls anything on the platform's behalf -- so the digest it is given has to be"
+                       " one the cluster can already pull, and deepspeed, browsergym and ollama satisfied"
+                       " that because their images were put in the operator's own registry, which the"
+                       " node can reach. TGI's is on ghcr, which it cannot. The missing step is therefore"
+                       " a mirror of this digest into the operator's registry, and it cannot be taken from"
+                       " this host: docker is installed but its daemon socket is permission denied, and"
+                       " skopeo, crane, buildah, podman, nerdctl and img are all absent. The sentence"
+                       " added that morning -- that the only thing between this row and image_prepared is"
+                       " a push -- is wrong twice over: there is no push in this lane, and the mirror that"
+                       " stands in for one is exactly the part that is blocked. The next step is not one"
+                       " lease and one request answered; it is a packaging decision for the operator,"
+                       " either registry push access on a machine with a working docker or node egress to"
+                       " ghcr. Only after that does the GPU lease this row still needs become the next"
+                       " thing"),
     # -- evaluation, upstream ---------------------------------------------
     LibraryEntry("eval", "lm_eval_harness", "EleutherAI/lm-evaluation-harness",
                  "standard reproducible LLM benchmarks",
