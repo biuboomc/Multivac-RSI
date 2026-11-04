@@ -1,0 +1,173 @@
+# 三类注册，其余都是配置
+
+使用者面对这套平台，只有**三件事叫注册**：
+
+1. **设备注册**——接入一种算力，一个后端就是一台设备；
+2. **库注册**——把一个外部库适配到平台的循环上；
+3. **算法注册**——`rsiplat.loop_operations`。
+
+除此之外，使用者写下的每一样东西都是**配置**：任务包、运行配置、本机的站点配置。
+挑一个已经注册好的插件的名字，不是注册它。本仓库早先的文档把不少配置也称作"注册"，
+这一页是更正。
+
+本页写三类注册各自的入口和它们今天的真实状态，最后给出两个数字：代码按组名真正
+读取的 entry point 组有多少个，`pyproject.toml` 声明的有多少个。两个数字不一样，
+差在哪里也写在那里。
+
+## 一、设备注册
+
+一个算力后端就是一台设备。要接入的东西要实现的是
+`src/rsiplat/compute/backend.py` 里那一个协议：`provision` / `lease` / `wait` /
+`exec` / `logs` / `put` / `get` / `release` / `usage`，外加一个如实的
+`capabilities()`。网关拿解析后的策略和这份能力声明比对，做不到就拒绝，不静默降级
+（`src/rsiplat/compute/gateway.py`）。它之上的东西——网关、租约、服务、循环——都不
+知道这台设备底下是 Docker 兄弟容器、Slurm 上的 Apptainer 作业、rjob/rlaunch pod、
+k8s Pod、某个沙箱服务，还是一次根本没有容器的训练 API 调用。
+
+接入方式有两条，两条都是设备注册：
+
+* 进程内注册：`rsiplat.compute.backends.register("name", factory)`；
+* entry point 组 `rsiplat.backends`，运行配置用 `compute_plugins` 选它
+  （`src/rsiplat/run_config.py`）。
+
+平台自己带的后端在 `src/rsiplat/compute/backends/__init__.py` 的注册表里，按名字是
+`local`、`docker`、`rjob`、`mock-rjob`、`mock-sandbox`。`pyproject.toml` 在
+`rsiplat.backends` 里什么也不声明——这个组纯粹是扩展点，给平台不带的后端用。
+
+### 今天只有一个设备类
+
+每个后端都被包成一台 SCP-Lab 设备：统一的设备描述、状态机、执行记录和错误码，
+执行记录落在 `<run_dir>/compute_device.jsonl`
+（`src/rsiplat/compute/scp_profile.py`、`device_runtime.py`，协议见
+[SCP-Lab 设备 profile](SCP_LAB_COMPUTE_PROFILE.md)）。
+
+设备类写在 `src/rsiplat/compute/scp_profile.py` 的 `DEVICE_CLASS`，值是
+`compute_backend`。**这是平台存在的唯一一个设备类。** 设备这一层在设计上也能描述别的
+东西——一台仪器、一个机械臂、一个仿真器——但那是设计允许，不是已经验证过的事实：
+第二种设备从来没有被接进来过，所以这条通用性没有被任何一次运行执行过。读这一层的
+人应该按"今天它承载一个算力后端"来用它。
+
+## 二、库注册
+
+库注册是把一个**外部库**适配到平台的循环上，让它的各个部件对得上平台的位置。
+适配发生在**库**这一级，不是算法这一级：一个库被适配好之后，这个库里的算法就都
+能用了，不需要为每个算法再做一次适配。
+
+一个库落在哪个契约上，由它干什么决定（`src/rsiplat/library_catalog.py` 的 `ROLES`）：
+`train`、`infer`、`eval`、`perf`、`base`、`algorithm`。平台自己不装任何库：
+一次运行选中某个适配器，Host 侧的一步把那个适配器的依赖装进它自己的定版镜像
+（[框架镜像准备](FRAMEWORK_IMAGE_PREPARATION.md)）。所以这份目录不是"哪里装了什么"
+的清单，而是"一份配置可以点名要什么"的清单，每条带一个诚实的状态。
+
+逐库状态见[库支持矩阵](LIBRARY_SUPPORT.md)，数量和各自卡在哪里见
+[交付状态](DELIVERY_STATE.md)。目录和文档由 `tests/test_library_catalog.py`
+对齐，凡是声明"有代码"的状态，它的 entry point 必须真的能解析。
+
+### 模型服务是同一类注册
+
+给一次运行的 Driver 起一个 OpenAI 兼容端点的"托管模型服务"，也是库注册。契约是
+`src/rsiplat/driver_services/contract.py` 的 `ManagedModelService`，它与任何
+serving 库无关：DEPLOY 租约、权重传输、平台运行时的落地、地址观测、就绪等待、
+进程身份绑定、请求边界探针、固定的一 token 结算、经审查的回执，全在契约里。
+留给实现的只有真正属于那个库自己的部分——启动它的服务器的 argv、它的模型列表
+怎么确认给定的上下文长度、证明它确实执行那个边界的探针。
+
+于是再加一个 serving 库，就是 `rsiplat.driver_services` 里多一行 entry point，
+指向 `ManagedModelService` 的一个子类，平台不用改。今天注册了两个：
+`managed-vllm` 和 `managed-sglang`。见[托管模型服务](MANAGED_DRIVER_SERVICES.md)。
+
+## 三、算法注册
+
+算法注册是 entry point 组 `rsiplat.loop_operations`
+（`src/rsiplat/loop_runner.py` 的 `OPERATION_GROUP`）。一个算法对象是放在
+[改进循环的某个位置](IMPROVEMENT_LOOP_STEPS.md)上的一个操作。
+
+这个组本来是**故意空着**的：平台提供流水线，不提供方法。在它上面跑过的算法——
+RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是从任务包里用
+`plugin_reference` 的 `package:` 形式选出来的，跟任务一起发，不跟平台一起发
+（见[插件引用](PLUGIN_REFERENCES.md)和 `examples/algorithm_packages/`）。
+
+现在它有**一条**条目，只因为有一样东西本来不是平台的能力却被写成了平台的能力：
+分层。`src/rsiplat/loop_operations/layer.py` 是那一条，注册名 `layer`。这条不是
+对上面那条规则的例外，而是那条规则本身：平台恰好带着的算法，照样登记在算法登记的
+地方，照样用任务包里自带的操作那一套方式被选中。会破坏这条规则的是为了平台自己
+省事而塞进来的**方法**——一个变异算子、一条选择规则、一个 gate 策略。目前没有。
+
+## 其余的都是配置
+
+一次运行的差别全在这三份东西里：
+
+| 这一份 | 说明什么 | 在哪 |
+| --- | --- | --- |
+| 任务包 | 任务是什么、怎么判分、Agent 能看到什么 | `examples/task_packages/<任务>/`，格式见[任务包](TASK_PACKAGE.md) |
+| 运行配置 | 这一次用哪些插件、多少预算、哪个 Agent、循环长什么样 | `examples/run_configs/`，片段在 `examples/config_fragments/` |
+| 站点配置 | 这台机房的目录、网关、镜像仓库、凭据文件在哪 | `$XDG_CONFIG_HOME/rsiplat/site.json`，每台机器一份，不进任何 checkout |
+
+下面这些都是**配置里的选择点**，不是第四类注册，文档里不要再把它们叫注册：
+
+* 任务用哪个评测插件（`rsiplat.task_evaluations`）；
+* 任务用哪个 task setup（`rsiplat.task_setups`）；
+* Agent 用哪个 harness 引擎（`agent.harness`）；
+* Driver 的边界检查用哪一条（`rsiplat.driver_bounds`）；
+* Monitor 用哪条复核规则（`rsiplat.monitor_reviews`）；
+* 层算法用哪个激活策略（`rsiplat.layer_activations`，这是**那个算法自己的**组，
+  不是平台的选择点）。
+
+## 代码读的组，和 `pyproject.toml` 声明的组
+
+两个数字不一样，这件事本身要写清楚，否则读 `pyproject.toml` 的人会以为那就是全部。
+
+**代码按组名读取的 entry point 组：10 个。** 怎么数的：在 `src/` 里找出每一个被
+当成 entry point 组名用的 `"rsiplat.*"` 字面量，逐处回看它的用法。
+
+| 组名 | 代码里读它的地方 | `pyproject.toml` 声明的条数 |
+| --- | --- | --- |
+| `rsiplat.backends` | `run_config.py` | 0 |
+| `rsiplat.adapters` | `adapters.py`、`run_config.py`、`evaluation_execution.py` | 0 |
+| `rsiplat.task_setups` | `run_config.py` | 2 |
+| `rsiplat.task_evaluations` | `task_evaluation.py` 的 `ENTRY_POINT_GROUP` | 9 |
+| `rsiplat.driver_services` | `run_config.py` | 2 |
+| `rsiplat.driver_bounds` | `driver_transport.py` | 2 |
+| `rsiplat.monitor_reviews` | `monitor.py` 的 `MONITOR_REVIEW_GROUP` | 1 |
+| `rsiplat.loop_operations` | `loop_runner.py` 的 `OPERATION_GROUP` | 1 |
+| `rsiplat.harness_engines` | `harness_engine.py` 的 `ENTRY_POINT_GROUP` | 0 |
+| `rsiplat.layer_activations` | `loop_operations/layer.py` 的 `ACTIVATION_GROUP` | 0 |
+
+**`pyproject.toml` 声明的 `rsiplat.*` 组：6 个**——`loop_operations`、
+`task_setups`、`task_evaluations`、`monitor_reviews`、`driver_bounds`、
+`driver_services`。装出来的 `src/rsiplat.egg-info/entry_points.txt` 里就是这 6 个
+段名（外加 `console_scripts`）。
+
+差的 4 个——`rsiplat.backends`、`rsiplat.adapters`、`rsiplat.harness_engines`、
+`rsiplat.layer_activations`——是**纯扩展点**：代码读它们，平台在里面什么都不发。
+前两个是别的发行版注册自己的后端和适配器的地方；后两个各有一个具体理由。
+
+### 为什么 harness 引擎在代码里声明，而那个组只能往上加
+
+平台自己带的 harness 引擎声明在代码里，在 `src/rsiplat/harness_engine.py` 的
+`BUILTIN_ENGINES`：`claude-code`、`codex`、`dsh`、`opencode`、`pi`。entry point 组
+`rsiplat.harness_engines` 是**纯粹叠加**的——别的发行版用它装一个平台不带的引擎；
+组里出现一个内置引擎已经占用的名字会被拒绝，所以把内置的也声明到
+`pyproject.toml` 里，只会让 rsiplat 拒绝自己的元数据。
+
+这条理由不是风格偏好，反过来做运行就起不来：**一个 entry point 组到不了 worker。**
+平台要在两个地方解析 `agent.harness`，这两个地方都没有发行版元数据。
+
+* 控制器跑的是 `git archive HEAD` 出来的快照，挂在 `PYTHONPATH` 上；
+  `src/rsiplat.egg-info` 是 gitignore 的，所以任何快照里都没有它。
+* worker 跑的是受保护的运行时包，它的成员必须全部落在 `src/rsiplat/` 之内
+  （`src/rsiplat/protected_runtime.py`、`src/rsiplat/compute/runtime_install.py`），
+  这个范围按设计就装不下 `src/rsiplat.egg-info/`。
+
+只写在元数据里的表，就是永远到不了需要它的代码的表。写在模块里的表跟着模块走。
+这件事错过一次，结果是**每一次运行都在第一行就停下**，报
+`ValueError: unknown harness`。
+
+`python -m rsiplat.harness_engine` 打印整个注册表，以及每个引擎需要什么。
+
+### `rsiplat.layer_activations` 是层算法自己的组
+
+它是 `rsiplat.loop_operations.layer` 这个算法对象在自己的两个内置策略之外再解析
+激活策略用的组，平台的 `pyproject.toml` 从来没有声明过它，现在也不声明。它和
+`rsiplat.harness_engines` 一样是叠加读取——给某个发行版提供的策略用。它不是平台的
+选择点，所以它也不构成第四类注册。

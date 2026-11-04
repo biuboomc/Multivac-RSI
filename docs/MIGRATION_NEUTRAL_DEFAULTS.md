@@ -111,7 +111,8 @@ KeepGoal / own_loop / TemplatePlan remain non-product (see §3).
 `RjobRlaunchBackend` no longer carries a charged group, image, SSH gateway,
 pod namespace, cluster user or GPFS location. They come only from backend
 options, which `scripts/launch_example.py` fills from the site profile
-(`examples/sites/<site>.json`, `rsiplat.site.v1`). Construction without them
+(`$XDG_CONFIG_HOME/rsiplat/site.json`, one per machine and outside every
+checkout, `rsiplat.site.v1`). Construction without them
 raises `ValueError` naming the option and its site field.
 
 | Removed constant / fallback | Backend option | Site profile field |
