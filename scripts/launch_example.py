@@ -53,6 +53,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from rsiplat.site_profile import bind_values, load_site, rjob_options  # noqa: E402
+from rsiplat.snapshot_metadata import differences as metadata_differences  # noqa: E402
+from rsiplat.snapshot_metadata import generated_files as metadata_files  # noqa: E402
+from rsiplat.snapshot_metadata import write as write_metadata  # noqa: E402
 
 # Placeholder -> site field it is bound to (None: the run id).
 PLACEHOLDERS = {"REPLACE_WITH_CONTROL_HOST": "control_host", "REPLACE_WITH_EGRESS_PROXY": "egress_proxy",
@@ -60,7 +63,26 @@ PLACEHOLDERS = {"REPLACE_WITH_CONTROL_HOST": "control_host", "REPLACE_WITH_EGRES
 
 
 def snapshot(site: dict) -> tuple[Path, str]:
-    """Archive committed HEAD once per commit, make it read-only, and prove a reuse."""
+    """Archive committed HEAD once per commit, make it read-only, and prove a reuse.
+
+    The archive alone is not a runnable tree. ``src/rsiplat.egg-info`` is build
+    output and is git-ignored, so ``git archive`` never writes one, so
+    ``importlib.metadata`` finds no ``rsiplat`` distribution in the tree the
+    controller is mounted on and every entry-point group a configuration
+    selects from resolves to nothing -- the launch stops at its first check
+    with ``plugin selection requires exactly one rsiplat.task_setups:configured;
+    found 0``, before there is a run directory to look in. Of the snapshots
+    under this site's snapshots root, exactly one carried that metadata, put
+    there by hand, and every run that succeeded recently ran off that one tree;
+    ``verify_snapshot`` was then taught to refuse it, correctly, and nothing
+    replaced it, so a freshly archived snapshot could launch nothing at all.
+
+    So the metadata is generated here instead, from the snapshot's own
+    committed ``pyproject.toml`` (:mod:`rsiplat.snapshot_metadata`), while the
+    tree is still writable. Generated is not the same thing as hand-written:
+    these bytes are a function of the commit, so ``verify_snapshot`` recomputes
+    and compares them, which the workaround could never allow.
+    """
     commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],
                             check=True, capture_output=True, text=True).stdout.strip()
     target = Path(site["snapshots_root"]) / f"platform-snapshot-{commit}"
@@ -70,10 +92,48 @@ def snapshot(site: dict) -> tuple[Path, str]:
         subprocess.run(["tar", "-x", "-C", str(target)], stdin=archive.stdout, check=True)
         if archive.wait() != 0:
             raise RuntimeError("git archive failed")
+        write_metadata(target)
         subprocess.run(["chmod", "-R", "a-w", str(target)], check=True)
     else:
         verify_snapshot(target, commit)
+        complete_metadata(target)
     return target, commit
+
+
+def complete_metadata(target: Path) -> list[str]:
+    """Add the generated distribution metadata a snapshot made earlier still lacks.
+
+    Every snapshot archived before this existed has none, and refusing to
+    launch at those commits would make this fix a different kind of blocker:
+    the five validation runs start from a snapshot that was already archived.
+    What is written is only what the snapshot's own ``pyproject.toml``
+    generates, and ``verify_snapshot`` has already run, so the rest of the tree
+    is proven byte-for-byte to be the commit it names before anything is added
+    to it. A generated file that is present but *differs* is never rewritten --
+    ``verify_snapshot`` refuses that snapshot instead, because silently
+    replacing it is how a hand-written file would get blessed.
+
+    The whole tree goes writable and read-only again rather than the three
+    paths involved: that is the state a fresh snapshot ends in anyway, and it
+    is the same pair of commands ``verify_snapshot``'s own refusal tells an
+    operator to run by hand.
+    """
+    if not metadata_differences(target):
+        return []
+    try:
+        subprocess.run(["chmod", "-R", "u+w", str(target)], check=True)
+        try:
+            written = write_metadata(target)
+        finally:
+            subprocess.run(["chmod", "-R", "a-w", str(target)], check=True)
+    except (subprocess.CalledProcessError, OSError) as reason:
+        raise SystemExit(
+            f"snapshot {target} carries no distribution metadata and it could not be generated there "
+            f"({type(reason).__name__}), so the controller would find no plugin entry points and this "
+            "launch would stop at its first check with nothing to act on. Generate it from a place "
+            "that can write the snapshot:\n"
+            f"  python3 -m rsiplat.snapshot_metadata {target}") from None
+    return written
 
 
 def _archived_blobs(commit: str) -> dict[str, tuple[str, str]]:
@@ -107,8 +167,27 @@ def verify_snapshot(target: Path, commit: str) -> None:
     which no launch would have mentioned -- the controller would simply have run
     a tree that is not the commit it reports. Added files matter as much as
     edited ones, so the comparison is both ways.
+
+    One directory is generated rather than archived, and is allowed here only
+    on the terms that make it checkable. ``src/<name>.egg-info`` is what
+    ``importlib.metadata`` needs to see a distribution in the tree at all, and
+    ``git archive`` cannot carry it. Its bytes are recomputed from the
+    snapshot's own ``pyproject.toml`` by :mod:`rsiplat.snapshot_metadata` and
+    compared, so a file under that directory which is not what the commit
+    generates -- the hand-written workaround, or metadata that has drifted from
+    the source beside it -- is reported like any other addition. A generated
+    file that is merely *absent* is not: a snapshot archived before this
+    existed is completed in place by ``complete_metadata`` rather than refused.
+
+    The expectation is computed by this launcher's generator, not by the copy
+    inside the snapshot, so one implementation answers for every commit
+    including those that predate the module. The cost is that changing the
+    generator's output changes what every existing snapshot is expected to
+    carry; such a snapshot is refused with its metadata named as no longer
+    generated, which is the loud failure rather than the silent one.
     """
     archived = _archived_blobs(commit)
+    generated = metadata_files(target)
     missing, changed = [], []
     for path, (mode, oid) in archived.items():
         here = target / path
@@ -124,8 +203,10 @@ def verify_snapshot(target: Path, commit: str) -> None:
                 folders.append(Path(entry.path))
             else:
                 present.add(str(Path(entry.path).relative_to(target)))
-    added = sorted(present - set(archived))
-    if not (added or changed or missing):
+    added = sorted(present - set(archived) - set(generated))
+    stale = sorted(path for path in sorted(set(generated) & present)
+                   if (target / path).read_bytes() != generated[path])
+    if not (added or changed or missing or stale):
         return
 
     def report(label: str, paths: list[str]) -> str:
@@ -135,7 +216,8 @@ def verify_snapshot(target: Path, commit: str) -> None:
         return f"{len(paths)} {label} ({shown})"
 
     differences = "; ".join(part for part in (report("added", added), report("edited", changed),
-                                              report("missing", missing)) if part)
+                                              report("missing", missing),
+                                              report("no longer what pyproject.toml generates", stale)) if part)
     raise SystemExit(
         f"snapshot {target} is not a git archive of {commit}: {differences}. It is the source of "
         "record for the runs launched from it, so this launch is refused rather than started "

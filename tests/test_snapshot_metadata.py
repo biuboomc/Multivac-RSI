@@ -1,0 +1,183 @@
+"""The distribution metadata a source tree generates from its own pyproject.toml.
+
+A ``git archive`` snapshot and a fresh ``git worktree`` both lack
+``src/rsiplat.egg-info``, which is build output and git-ignored. Without it
+``importlib.metadata`` sees no ``rsiplat`` distribution in the tree, every
+entry-point group a run configuration selects from resolves to nothing, and the
+launch stops at its first check. Everything here is about that one file set
+being a function of the commit, because that is the only thing that tells it
+apart from the ``src/rsiplat.egg-info`` that was once written into a snapshot by
+hand -- which ``scripts/launch_example.py`` refuses, and must keep refusing.
+
+The whole test suite was green while no snapshot could launch anything, so a
+unit test is necessary and not sufficient: ``docs/KNOWN_ISSUES.md`` records the
+end-to-end check that a unit test cannot stand in for.
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from rsiplat import snapshot_metadata
+
+ROOT = Path(__file__).resolve().parents[1]
+PYPROJECT = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+
+
+def toml_parser():
+    try:
+        import tomllib
+        return tomllib
+    except ModuleNotFoundError:
+        return pytest.importorskip("tomli", reason="no TOML reader on this interpreter")
+
+
+def test_the_reader_agrees_with_a_real_toml_parser_on_what_it_is_read_for():
+    """One reader everywhere, pinned to a real parser where one is importable.
+
+    ``tomllib`` arrived in 3.11 and this platform runs on 3.10, and ``tomli`` is
+    present on the control host but is not a declared dependency. Choosing per
+    machine would mean a snapshot generated on one host and verified on another
+    could disagree about its own bytes, so there is one reader and this is what
+    keeps it honest. The comparison is restricted to what the generator reads:
+    inline tables and arrays of anything but strings are deliberately kept as
+    raw text, and nothing asks them for a value.
+    """
+    parsed = toml_parser().loads(PYPROJECT)
+    tables = snapshot_metadata.parse_tables(PYPROJECT)
+    project = parsed["project"]
+    assert tables[("project",)]["name"] == project["name"]
+    assert tables[("project",)]["version"] == project["version"]
+    assert tables[("project", "scripts")] == project["scripts"]
+    groups = project["entry-points"]
+    read = {path[2]: entries for path, entries in tables.items()
+            if len(path) == 3 and path[:2] == ("project", "entry-points")}
+    assert read == groups
+    assert (tables[("tool", "setuptools", "packages", "find")]["where"]
+            == parsed["tool"]["setuptools"]["packages"]["find"]["where"])
+
+
+def test_the_generated_entry_points_carry_every_declared_group_and_no_other():
+    """Seven section headers for six declared groups, and why that is right.
+
+    ``[project.scripts]`` is written as ``[console_scripts]``, so an installed
+    ``entry_points.txt`` has one section more than the
+    ``[project.entry-points."..."]`` count. That difference has been read as
+    staleness; it is not, and this is where it is pinned.
+
+    The groups the platform reads but never declares -- ``rsiplat.adapters``,
+    ``rsiplat.backends``, ``rsiplat.harness_engines``,
+    ``rsiplat.layer_activations`` -- get no section. They are pure extension
+    points for other distributions, and a generator that invented empty
+    sections for them would become a second declaration of what this
+    distribution ships.
+    """
+    tables = snapshot_metadata.parse_tables(PYPROJECT)
+    text = snapshot_metadata.entry_points_text(tables)
+    headers = [line[1:-1] for line in text.splitlines() if line.startswith("[")]
+    declared = sorted(path[2] for path in tables
+                      if len(path) == 3 and path[:2] == ("project", "entry-points"))
+    assert len(declared) == 6
+    assert headers == sorted(declared + [snapshot_metadata.SCRIPTS_GROUP])
+    for undeclared in ("rsiplat.adapters", "rsiplat.backends", "rsiplat.harness_engines",
+                       "rsiplat.layer_activations"):
+        assert undeclared not in headers
+    # The role extras travel with the registration, brackets and all.
+    assert "layer = rsiplat.task_evaluations.layer:LayerEvaluation [selection]" in text
+
+
+def test_a_declared_group_with_no_entries_is_written_as_an_empty_section():
+    """Declared-and-empty says something; undeclared says nothing. Both on purpose."""
+    tables = snapshot_metadata.parse_tables(
+        '[project]\nname = "d"\nversion = "1"\n'
+        '[project.entry-points."d.open"]\n'
+        '[project.entry-points."d.used"]\nx = "d.m:X"\n')
+    assert snapshot_metadata.entry_points_text(tables) == "[d.open]\n\n[d.used]\nx = d.m:X\n"
+
+
+def fixture_tree(tmp_path, name="fixturedist", groups=('[project.entry-points."fx.setups"]\n'
+                                                       'configured = "fxpkg.setups:Configured"\n')):
+    """A minimal distribution whose name collides with nothing installed."""
+    tree = tmp_path / "tree"
+    (tree / "src/fxpkg").mkdir(parents=True)
+    (tree / "src/fxpkg/__init__.py").write_text("", encoding="utf-8")
+    (tree / "src/fxpkg/setups.py").write_text("class Configured:\n    pass\n", encoding="utf-8")
+    (tree / "pyproject.toml").write_text(
+        f'[project]\nname = "{name}"\nversion = "0.2.0"\n'
+        '[project.scripts]\nfx = "fxpkg:main"\n'
+        + groups
+        + '[tool.setuptools.packages.find]\nwhere = ["src"]\n', encoding="utf-8")
+    return tree
+
+
+def test_generated_metadata_lets_importlib_discover_the_group_in_a_bare_tree(tmp_path):
+    """The failure this exists for, reproduced and then not reproduced.
+
+    A tree with source and no metadata resolves no entry point; the same tree
+    with the generated metadata resolves the selection by name. Measured in a
+    child interpreter with the tree on ``PYTHONPATH``, which is exactly how the
+    controller is given its snapshot -- a check inside this process would be
+    answered by whatever is installed here instead.
+    """
+    tree = fixture_tree(tmp_path)
+    probe = ("import json;from importlib import metadata;"
+             "eps=metadata.entry_points();"
+             "sel=eps.select(group='fx.setups') if hasattr(eps,'select') else eps.get('fx.setups',());"
+             "print(json.dumps(sorted(e.name for e in sel)))")
+
+    def ask():
+        env = {**os.environ, "PYTHONPATH": str(tree / "src")}
+        done = subprocess.run([sys.executable, "-c", probe], check=True, capture_output=True,
+                              text=True, env=env)
+        return json.loads(done.stdout)
+
+    assert ask() == []
+    written = snapshot_metadata.write(tree)
+    assert sorted(written) == ["src/fixturedist.egg-info/PKG-INFO",
+                               "src/fixturedist.egg-info/entry_points.txt",
+                               "src/fixturedist.egg-info/top_level.txt"]
+    assert ask() == ["configured"]
+    assert (tree / "src/fixturedist.egg-info/top_level.txt").read_text(encoding="utf-8") == "fxpkg\n"
+
+
+def test_writing_is_idempotent_and_a_hand_edited_file_is_reported_as_differing(tmp_path):
+    tree = fixture_tree(tmp_path)
+    assert snapshot_metadata.write(tree)
+    before = {path: (tree / path).stat().st_mtime_ns for path in snapshot_metadata.generated_files(tree)}
+    assert snapshot_metadata.write(tree) == []
+    assert snapshot_metadata.differences(tree) == []
+    assert {path: (tree / path).stat().st_mtime_ns for path in before} == before
+    entries = tree / "src/fixturedist.egg-info/entry_points.txt"
+    entries.write_text(entries.read_text(encoding="utf-8") + "sneaked = fxpkg.setups:Configured\n",
+                       encoding="utf-8")
+    assert snapshot_metadata.differences(tree) == [("src/fixturedist.egg-info/entry_points.txt", "differs")]
+    (tree / "src/fixturedist.egg-info/PKG-INFO").unlink()
+    assert ("src/fixturedist.egg-info/PKG-INFO", "absent") in snapshot_metadata.differences(tree)
+
+
+def test_a_tree_that_declares_no_distribution_generates_nothing(tmp_path):
+    """No ``pyproject.toml``, no expectation -- so an egg-info there is an addition.
+
+    ``verify_snapshot`` subtracts the generated set from what it finds. If this
+    returned a guess for a tree it cannot read, a hand-written egg-info in such
+    a tree would stop being reported.
+    """
+    bare = tmp_path / "bare"
+    (bare / "src").mkdir(parents=True)
+    assert snapshot_metadata.generated_files(bare) == {}
+    (bare / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
+    assert snapshot_metadata.generated_files(bare) == {}  # declared without a version
+
+
+def test_this_checkout_carries_the_metadata_its_own_pyproject_generates():
+    """A worktree with none of this fails roughly ninety tests on entry points.
+
+    ``python -m rsiplat.snapshot_metadata`` is what makes a fresh checkout
+    runnable; the ``pip wheel`` line that used to be the remedy builds
+    ``UNKNOWN-0.0.0`` and writes no egg-info on this host, with exit status 0.
+    So if this assertion ever fails, the suite running at all is luck.
+    """
+    assert snapshot_metadata.differences(ROOT) == []

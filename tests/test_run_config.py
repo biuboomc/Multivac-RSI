@@ -576,3 +576,61 @@ def test_check_resolves_the_loops_operations_with_the_other_selections(tmp_path,
     assert sorted(resolve_operations(config.loop_structure(),
                                      package_root=config.package)) == ['mutate']
     assert OPERATION_GROUP == 'rsiplat.loop_operations'
+
+
+def test_a_configuration_failure_reports_where_it_failed_without_the_message(tmp_path, monkeypatch, capsys):
+    """The swallowed exception left an operator a sentence that named nothing.
+
+    ``main`` withholds the exception message on purpose -- it can carry a
+    provider credential or a configuration value -- but a configuration check
+    fails before a run directory exists, so ``control/runtime_failure.json``
+    and its ``failure_frames`` are never written either, and the launcher's
+    ``controller.log`` held a type and one generic sentence. Four launches went
+    into one such failure and it was misdiagnosed three times. The frames carry
+    a module, a function and a line and nothing else, which is why they are
+    safe to print and why they are the diagnosis.
+    """
+    path, raw = setup_config(tmp_path)
+    # The selected name stands in for a configuration value here: it is what
+    # the withheld exception message would have reproduced verbatim.
+    secret = 'credential-value-that-must-never-be-exported'
+    raw['task_setup'] = {'plugin': secret, 'options': {}}
+    path.write_text(json.dumps(raw))
+    # No distribution metadata at all: exactly what a git-archive snapshot
+    # without src/rsiplat.egg-info gives the controller.
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
+    assert main([str(path)]) == 2
+    printed = capsys.readouterr().out
+    report = json.loads(printed)
+    assert report == {'ok': False, 'error_type': 'ValueError',
+                      'failure_frames': report['failure_frames'],
+                      'message': 'configuration or run startup failed; inspect the selected '
+                                 'configuration and retained run evidence'}
+    assert all(set(frame) == {'module', 'function', 'line'} for frame in report['failure_frames'])
+    modules = [frame['module'] for frame in report['failure_frames']]
+    assert 'rsiplat.run_config' in modules and modules[-1] == 'rsiplat.plugin_reference'
+    assert report['failure_frames'][-1]['function'] == 'resolve'
+    assert all(isinstance(frame['line'], int) for frame in report['failure_frames'])
+    assert secret not in printed and 'task_setups' not in printed
+
+
+def test_package_carried_plugin_frames_reach_the_diagnostic():
+    """The prefix was restated and restated wrongly, so these frames were dropped.
+
+    ``run_config`` filtered platform frames on ``_rsiplat_plugin_`` while
+    ``plugin_reference`` names those modules ``rsiplat_task_package_``, so a
+    failure inside a plugin the task package carries contributed no frame to
+    any diagnostic ever written. The prefix now comes from the one module that
+    defines it.
+    """
+    from rsiplat.plugin_reference import MODULE_PREFIX
+    from rsiplat.run_config import _failure_frames
+    source = compile('def boom():\n    raise ValueError("x")\n', '<pkgplugin>', 'exec')
+    namespace = {'__name__': MODULE_PREFIX + 'fixture_0123456789ab'}
+    exec(source, namespace)
+    try:
+        namespace['boom']()
+    except ValueError as error:
+        frames = _failure_frames(error)
+    assert frames == [{'module': MODULE_PREFIX + 'fixture_0123456789ab',
+                       'function': 'boom', 'line': 2}]
