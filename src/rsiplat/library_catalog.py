@@ -79,6 +79,23 @@ NO_ADAPTER_MARK = "No adapter by role:"
 #:
 #: Neither entry is a judgement about how useful the library is. Both are about
 #: whether this platform has a position for it to be selected into.
+#:
+#: This mapping is keyed by *role*, deliberately, and it is the wrong tool for a
+#: row in a driven role that correctly has no adapter. That shape has not come up
+#: yet. It was looked for: ``tensorrt_llm``, ``tgi`` and ``triton_server`` are
+#: ``infer`` rows at ``descriptor_only`` and all three were tested against the
+#: question fsdp answers. None of them matches. fsdp's finished state rests on it
+#: not being an obtainable artifact at all -- ``importlib.metadata.version`` on it
+#: raises, because it is a module inside torch -- while all three of these are
+#: published artifacts, one of them digest-pinnable from this host today and the
+#: other two behind a registry login. So they wait for something, which is what
+#: their notes and ``docs/LIBRARY_SUPPORT.md``'s groups say, and marking them
+#: would be a false claim.
+#:
+#: If such a row ever does appear, it needs a per-row field rather than this
+#: mapping, and fsdp shows why: it carries ``NO_ADAPTER_MARK`` for two
+#: independent reasons at once -- its role is undriven, and it is not a
+#: distribution -- and one mark cannot distinguish them.
 UNDRIVEN_ROLES = {
     "base": (
         "A dependency other libraries import, not a backend anybody drives. A base row IS named by "
@@ -420,7 +437,25 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "is that its executor pins CPU 0 while the job's cpuset grants only "
                        "[14, 15]. So two gates remain: a base image built around its own "
                        "torch, which is the image-push lane, and either a cpuset that "
-                       "includes CPU 0 or an executor setting that does not pin"),
+                       "includes CPU 0 or an executor setting that does not pin. Both gates were"
+                       " looked at again on 2026-11-04 and both narrowed. The first one is not solvable by"
+                       " the prebuilt route that carried deepspeed, browsergym, ollama and tgi: NVIDIA's"
+                       " own containers would supply a base built around its torch, but nvcr.io refuses"
+                       " anonymous manifest reads from this host -- 401 Unauthorized on six of seven"
+                       " attempts across six tags, including nvidia/tensorrt-llm/release -- so there is no"
+                       " digest to pin without a registry credential the site profile does not hold. That"
+                       " makes gate one a choice between building the layer here and obtaining NGC access,"
+                       " rather than work someone has simply not done. The second gate held up: three CPU"
+                       " jobs on three different hosts were granted cpusets [14, 15], [92, 95, 188, 191]"
+                       " and [46, 47, 142, 143], none of which contains CPU 0. That is three observations"
+                       " and not a proof about every allocation, which is the reason to prefer the other"
+                       " half of the gate -- an executor setting that does not pin -- since it does not"
+                       " depend on what the scheduler happens to hand out. One thing this row understates:"
+                       " it is descriptor_only, yet it installed offline from a two-index lock, imported,"
+                       " and linked TensorRT 10.14.1.48 against a visible H200, which is further than that"
+                       " status suggests. It is not library_locked because that rung requires a real"
+                       " result out of the pinned base and no engine was ever built, so the status is"
+                       " right and the reason is worth stating rather than leaving a reader to wonder"),
     LibraryEntry("infer", "lmdeploy", "InternLM/lmdeploy",
                  "quantization, batch inference and serving",
                  status="smoke_verified", entrypoint="rsiplat.inferencers.lmdeploy:LmdeployBatchAdapter",
@@ -611,10 +646,42 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " knowing before either is done: ollama is a model manager plus an API server, so"
                        " the contract it fits is the managed model service"
                        " (driver_services.contract.ManagedModelService) rather than the batch inference"
-                       " one, and that contract's readiness check reads max_model_len off the OpenAI model"
-                       " card, which ollama's /v1/models does not carry"),
+                       " one. What that would take is an open question rather than the blocker an earlier"
+                       " version of this note claimed: it said the contract reads max_model_len off the"
+                       " OpenAI model card and ollama does not carry one, which misreads the contract."
+                       " ManagedModelService.endpoint_serves is abstract, and its docstring says that"
+                       " OpenAI's /v1/models has no context field so confirming the bound is the"
+                       " library's own -- the vLLM and SGLang implementations happen to agree on"
+                       " max_model_len and the SGLang note already says that agreement is a fact about"
+                       " those two libraries rather than a guarantee. So the real item is that an ollama"
+                       " implementation would have to find its own way to prove the context bound it was"
+                       " given, which is a design question for whoever writes it"),
     LibraryEntry("infer", "triton_server", "triton-inference-server/server",
-                 "general serving layer hosting several execution backends"),
+                 "general serving layer hosting several execution backends",
+                 notes="this row carried no note at all until 2026-11-04, so the only statement of what it"
+                       " waits for lived in docs/LIBRARY_SUPPORT.md's prose and the generated table showed"
+                       " it blank. What it waits for is a server that is not on any Python index. The"
+                       " distribution called tritonserver is the in-process Python API's bindings and"
+                       " nothing else: checked from the control host on 2026-11-04 without installing"
+                       " anything, the current release is 2.74.0, its own summary is \"Triton Inference"
+                       " Server In-Process Python API\", it depends only on numpy with cupy as an extra,"
+                       " and its two wheels are 275,970 bytes for x86_64 and 245,288 for aarch64 -- which"
+                       " is a binding layer, not a server, and corroborates the recorded"
+                       " ImportError: libtritonserver.so from the 2.73.0 attempt without repeating it. The"
+                       " server itself is a C++ library inside NVIDIA's container, so the route that"
+                       " carried deepspeed, browsergym, ollama and tgi applies in principle --"
+                       " ExistingFrameworkImageSpec takes a digest someone else built. It does not apply"
+                       " in practice yet, and that was measured too: nvcr.io refuses anonymous manifest"
+                       " reads from here, 401 Unauthorized on six of seven attempts across six tags with"
+                       " one SSL EOF, and the single 200 the first attempt returned for"
+                       " nvidia/tritonserver:24.12-py3 did not reproduce in five further tries, so it is"
+                       " not evidence of anything. This row therefore needs a registry credential before"
+                       " it needs any code, and that is a decision rather than work: the site profile"
+                       " holds credential files and has no NGC entry. descriptor_only is not its finished"
+                       " state -- the artifact exists and is published, it is just behind a login this"
+                       " deployment has not been given. It is also one rung further back than every other"
+                       " row here: the three prebuilt ones had produced a real result before their images"
+                       " were pushed, and this one cannot yet import"),
     LibraryEntry("infer", "ray_serve", "ray-project/ray",
                  "distributed serving: composition, scaling, inference pipelines",
                  status="library_locked",
@@ -647,7 +714,18 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " image someone else built. What is missing is a real serving result. TGI"
                        " exists to serve on a GPU, no GPU unit was in this session's scope, and"
                        " its CPU path is unverified here, so the next step is one lease and one"
-                       " request answered rather than any packaging decision"),
+                       " request answered rather than any packaging decision. Re-verified on 2026-11-04"
+                       " from the control host through the site egress proxy, because a digest is a claim"
+                       " that expires: the OCI index for 3.3.4 still answers 200 and its one linux/amd64"
+                       " manifest is byte-identical to the digest above. So descriptor_only is not this"
+                       " row's finished state -- unlike fsdp it is a published artifact this machine can"
+                       " reach, and the only thing between it and image_prepared is a push. What comes"
+                       " after that is a GPU lease: TGI is written to serve on a GPU and nothing here has"
+                       " measured its CPU path. One design item to settle before an adapter rather than"
+                       " during: TGI is a server, so the contract it fits is the managed model service"
+                       " rather than batch inference, and ManagedModelService.endpoint_serves is abstract"
+                       " on purpose -- confirming the context bound is each library's own, so a TGI"
+                       " implementation has to supply a way of proving the bound it was given"),
     # -- evaluation, upstream ---------------------------------------------
     LibraryEntry("eval", "lm_eval_harness", "EleutherAI/lm-evaluation-harness",
                  "standard reproducible LLM benchmarks",

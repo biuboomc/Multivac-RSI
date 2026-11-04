@@ -138,6 +138,23 @@ def test_an_entry_point_only_ever_appears_in_a_driven_role():
         <= set(library_catalog.DRIVEN_ROLES)
 
 
+def test_the_mark_is_not_stretched_over_a_row_in_a_driven_role():
+    """UNDRIVEN_ROLES is keyed by role, so the mark can only mean "this role is
+    not driven". A row in a driven role that correctly had no adapter would be a
+    different shape and would need a per-row field; marking one with this would
+    claim something the mapping cannot support.
+
+    The shape was looked for rather than assumed absent. `tensorrt_llm`, `tgi`
+    and `triton_server` are `infer` rows at `descriptor_only`, and each was
+    tested against the question `fsdp` answers -- is this an obtainable artifact
+    at all. All three are published artifacts, so all three wait for something
+    and none of them is marked."""
+    for item in library_catalog.CATALOG:
+        if item.role in library_catalog.DRIVEN_ROLES:
+            assert library_catalog.NO_ADAPTER_MARK not in item.notes, \
+                item.id + " is in the driven role " + item.role + " and carries the undriven mark"
+
+
 def test_every_undriven_row_says_so_in_its_own_note():
     """The reason lives once, in UNDRIVEN_ROLES. But a reader meets a row
     before it meets the role, and the row is what the document prints, so each
