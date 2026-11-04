@@ -52,6 +52,13 @@ ROOT = Path(__file__).parents[1]
 #: rather than read off the registry, because a test that derives the answer
 #: from the thing it is checking cannot notice the answer changing.  An engine
 #: added or a requirement changed updates this table in the same commit.
+#: ``opencode`` and ``pi`` became ``driver_proxy_routed`` on 2026-11-05.  A
+#: leased worker reaches the control host and nothing else -- a direct request
+#: to the configured gateway timed out there after 25 s, where the same
+#: request through the control host answered in 0.88 s -- so an unrouted
+#: engine could not reach a model from a worker at all.  Their rows had
+#: recorded the state that made them unusable, not a property worth keeping.
+#: See tests/test_every_engine_can_reach_a_model.py.
 SHIPPED = {
     "dsh": {
         "entry_point": "rsiplat.runner.engines:DshHarness",
@@ -91,7 +98,7 @@ SHIPPED = {
         "needs_pty": True,
         "platform_skills": True,
         "harness_profile": False,
-        "driver_proxy_routed": False,
+        "driver_proxy_routed": True,
         "native_trace_export": False,
         "open_source": True,
     },
@@ -105,7 +112,7 @@ SHIPPED = {
         "needs_pty": True,
         "platform_skills": True,
         "harness_profile": False,
-        "driver_proxy_routed": False,
+        "driver_proxy_routed": True,
         "native_trace_export": False,
         "open_source": True,
     },

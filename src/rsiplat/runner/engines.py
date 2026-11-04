@@ -934,6 +934,14 @@ class OpenCodeHarness(CliHarnessGlue):
     prompt_delivery = "argv"
     # OpenCode hangs on non-TTY pipes (capture_output); needs a PTY.
     needs_pty = True
+    # A leased worker reaches the control host and nothing else: a direct
+    # connection to the configured gateway times out there, measured at 25 s,
+    # while the same request through the control host answers in under a
+    # second.  So an engine that is handed the gateway address verbatim
+    # cannot reach a model from a worker at all -- which is what this engine
+    # did, reporting only that it could not connect.  Routed, it is handed
+    # the proxy's own endpoint on the control host instead.
+    driver_proxy_routed = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1048,6 +1056,14 @@ class PiHarness(CliHarnessGlue):
     prompt_delivery = "argv"
     # Pi (Node) hangs on non-TTY pipes without a PTY — same class as OpenCode.
     needs_pty = True
+    # A leased worker reaches the control host and nothing else: a direct
+    # connection to the configured gateway times out there, measured at 25 s,
+    # while the same request through the control host answers in under a
+    # second.  So an engine that is handed the gateway address verbatim
+    # cannot reach a model from a worker at all -- which is what this engine
+    # did, reporting only that its request timed out.  Routed, it is handed
+    # the proxy's own endpoint on the control host instead.
+    driver_proxy_routed = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)

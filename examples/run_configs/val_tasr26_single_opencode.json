@@ -67,6 +67,16 @@
         "listen": "tcp://0.0.0.0:0",
         "advertise_host": "REPLACE_WITH_CONTROL_HOST"
       }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
     }
   },
   "task_setup": {
