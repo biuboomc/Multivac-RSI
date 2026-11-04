@@ -33,14 +33,14 @@ rejection rather than a silent downgrade.
 | 基础镜像 `python:3.12-slim` | Docker Hub 官方库 | 只在 Dockerfile 里引用 | **可得**（公开） |
 | `rsiplat` wheel | `docker/agent-runner/wheels/rsiplat-0.1.0-py3-none-any.whl` | **提供**（已跟踪） | **可得**（在仓库里，也可 `pip wheel --no-deps .` 重建） |
 | `rsiplat` 的运行时依赖 | 没有（只有 Windows 上的 `tzdata`） | — | **可得**；lean 构建因此能完全离线（`pip --no-index`） |
-| DSH：`deepseek-harness-sdk==0.1.5rc1`、`deepseek-harness-runtime-bin==0.1.5rc1` | 公开 PyPI | 否（`vendor/wheels/`，gitignore） | **可得**（公开 PyPI 上有这两个版本） |
+| DSH：`deepseek-harness-sdk==0.1.5rc1`、`deepseek-harness-runtime-bin==0.1.5rc1` | 公开 PyPI | 否（`vendor/wheels/`，gitignore） | **部分**。2026-11-05 实测 `pip download --index-url https://pypi.org/simple`：`deepseek-harness-sdk==0.1.5rc1` 取得到；`deepseek-harness-runtime-bin` 公开只有 `0.0.0.dev0`，`==0.1.5rc1` 取不到。镜像里装的就是 `0.1.5rc1`，所以 `:full` 的 DSH 这一项外部目前**复不出来**，不是像本表以前写的那样两个版本都公开可得 |
 | Codex CLI `0.154.0`（linux-x64 原生） | 公开 npm `@openai/codex` | 否（`vendor/bin/codex`） | **可得** |
 | Codex 自带的 `bwrap`（musl，529,776 字节） | 同一 npm tarball 的 `package/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap` | **钉死 sha256**：`docker/agent-runner/bwrap.codex-digest` | **可得**，且公开 tarball 里的那个文件正好等于仓库钉的摘要 |
 | OpenCode `1.18.31`（linux-x64 原生） | 公开 npm `opencode-ai` | 否（`vendor/bin/opencode`） | **可得** |
 | Node `v26.8.2`（linux-x64） | `nodejs.org/dist` | 否（`vendor/bin/node`） | **可得** |
 | Pi `0.85.1`：`@earendil-works/pi-coding-agent` + `{chord,pi-agent-core,pi-ai,pi-tui}` | 公开 npm | 否（`vendor/pi/`） | **可得** |
 | `libatomic.so.1`（Pi/Node 在 debian slim 上需要） | Debian `libatomic1` | 否（`vendor/lib/`） | **可得** |
-| Claude Code CLI（仅 `Dockerfile.claude-code`） | 公开 npm `@anthropic-ai/claude-code`（本部署用过 `2.1.306`） | 否 | **可得** |
+| Claude Code CLI（`:full`，也可用 `Dockerfile.claude-code` 加到别的 base 上） | 公开 npm `@anthropic-ai/claude-code`（本部署用 `2.1.306`） | 否（`vendor/bin/claude`） | **可得** |
 | `openssh-client`、`rsync`（仅 `Dockerfile.tools`） | Debian 镜像源，构建时 apt | 否 | **可得**，但这是唯一一个构建时要联网的变体 |
 | `docker/agent-runner/vendor/` 这个目录本身 | 由上面几行拼出来 | **不提供**（`.gitignore`，几百 MB 第三方二进制） | 需自己准备；输入都公开 |
 | 一个可写的、算力后端能拉到的 registry | 你自己的部署 | 不提供 | **不可得**，必须自备 |
@@ -75,6 +75,7 @@ lean 只够 `--health`、CLI 接线检查，以及跑你自己写的 harness。
 
 ```text
 docker/agent-runner/vendor/
+├── bin/claude      @anthropic-ai/claude-code@2.1.306 的 linux-x64 原生构建
 ├── bin/codex       @openai/codex@0.154.0-linux-x64 里的原生二进制
 ├── bin/bwrap       同一 tarball 的 package/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap
 ├── bin/opencode    opencode-ai@1.18.31 的 linux-x64 原生二进制
@@ -112,15 +113,23 @@ pip download --only-binary=:all: --platform manylinux2014_x86_64 --python-versio
 ```bash
 docker build -f docker/agent-runner/Dockerfile --target full \
   --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD) \
+  --build-arg CLAUDE_CODE_VERSION=2.1.306 \
   -t YOUR_REGISTRY/rsiplat-agent-runner:YOUR_TAG .
 ```
+
+`CLAUDE_CODE_VERSION` 没有默认值，必须写：那道断言是
+`claude --version | grep -F "${CLAUDE_CODE_VERSION}"`，空值能匹配任何输出，断言就白做了。
+它要等于 `vendor/bin/claude` 实际的版本，不是你希望的版本。
 
 两个派生变体同理，`--build-arg BASE=` 填你自己刚构建并推送的镜像（带 `@sha256:`）：
 
 - `Dockerfile.tools`：加 `ssh`、`ssh-keygen`、`rsync`，`rsiplat ssh` / `rsiplat layer ssh` 需要。
   **要能访问 Debian 镜像源**，是唯一一个构建时联网的变体。
-- `Dockerfile.claude-code`：加 `claude-code` harness。把 npm 原生 linux-x64 构建解包成
-  `<context>/package/claude`，构建本身不需要网络。
+- `Dockerfile.claude-code`：把 Claude Code 加到**一个还没有它的 base** 上。`:full` 自己已经
+  装了 `claude`，所以 agent-runner 不再需要这个变体；需要它的是**任务自己的 solver 镜像**
+  （`{site:user_images}@sha256:…`，由任务工具链构建而非由本 Dockerfile 构建，
+  `tests/test_portable_agent_runner_image.py` 的 `SOLVER_BUILDS` 里有五个不含 `claude`）。
+  把 npm 原生 linux-x64 构建解包成 `<context>/package/claude`，构建本身不需要网络。
 
 ### 把自己的摘要写回配置
 
@@ -170,10 +179,14 @@ shell 里留下的旧变量悄悄换掉。
 - **`vendor/` 的 lock 文件。** 上表的版本是从本部署当前镜像里实测出来的（`rsi.tip_sha`
   标签只记平台 tip，不记 harness 版本），仓库里没有一份可被校验的 vendor 清单；除 `bwrap`
   以外的 vendor 二进制也没有钉死的哈希。
-- **一个以上的 agent-runner 构建。** 这里只剩一个（`claude-code-2.1.306`，`@sha256:5e94acc8`，
-  在旧的 `ssh-tools-20261020` 上只多三层：`COPY claude` + `chmod` + `LABEL`，`docker history`
-  可核）。运行配置、配置片段和任务包现在都只认这一个；外部用户同样只需要一个构建，但它必须
-  装齐五个引擎的二进制，否则选 harness 又会落到一个起不来的镜像上。
+- **一个以上的 agent-runner 构建。** 这里只剩一个（`all-five-f9832f87`，`@sha256:f94bbcf9`）：
+  本 Dockerfile 的 `--target full`（五个引擎的二进制都来自这一个文件）再加 `Dockerfile.tools`
+  一层 apt。运行配置、配置片段和任务包都只认这一个；外部用户同样只需要一个构建，但它必须装齐
+  五个引擎的二进制，否则选 harness 又会落到一个起不来的镜像上。
+  它上一版（`@sha256:5e94acc8`）的 `claude` 是构建**之后**叠的一层
+  （`Dockerfile.claude-code` 叠在 `Dockerfile.tools` 叠在 `:full` 上），仓库里没有任何一个
+  Dockerfile 能产出它，`--target full` 重建出来的镜像仍然起不了 claude-code。现在 `:full`
+  自己就装 `claude`，只有 ssh/rsync 那层还是派生的——因为只有它需要联网 apt。
 - **模型凭据。** 五个引擎都要你自己的 API key，只经站点配置的 `credential_files` 进控制
   器环境，不进镜像层、不进 argv、不进日志。
 
@@ -287,9 +300,10 @@ docker run --rm rsiplat-agent-runner:full --health
 docker run --rm -e RSI_HARNESS=dsh rsiplat-agent-runner:full --prompt "hello"
 ```
 
-镜像 ENV 预设 `RSI_HARNESS=dsh`（平台代码无默认，见下面「配置」一节）。`:full` 里可切
-`codex`/`opencode`/`pi`；`claude-code` 只在 `Dockerfile.claude-code` 变体里，且须由
-`RSI_ACCEPTED_PROPRIETARY_HARNESSES` 点名才允许。`run_turn` 会调各引擎非交互 CLI（无 API key
+镜像 ENV 预设 `RSI_HARNESS=dsh`（平台代码无默认，见下面「配置」一节）。`:full` 里五个引擎
+的二进制都在，可切 `codex`/`opencode`/`pi`/`claude-code`；但 `claude-code` **装得上不等于用得
+上**，仍须由 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 按精确 id 点名才允许——镜像归镜像，许可归
+许可，这两件事是分开的。`run_turn` 会调各引擎非交互 CLI（无 API key
 时真实模型调用会失败，但 argv/进程接线已通）。
 
 ```bash

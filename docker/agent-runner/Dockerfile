@@ -7,6 +7,13 @@
 # :full additionally COPY docker/agent-runner/vendor/{bin,pi,wheels}/ which
 # must be prepared on a networked machine (see docs/AGENT_RUNNER_IMAGE.md).
 # No apt/npm at build time — control-host typically cannot reach Debian/npm.
+#
+# :full holds a binary for every engine in BUILTIN_ENGINES, claude-code
+# included, so selecting a harness no longer also selects an image. Carrying
+# claude does not permit it: it is not open source, and require_open_source
+# (src/rsiplat/runner/harness.py) refuses the engine unless the operator's
+# RSI_ACCEPTED_PROPRIETARY_HARNESSES names it. Image and permission stay
+# separate — this build makes the engine startable, not allowed.
 
 FROM python:3.12-slim AS base
 
@@ -49,7 +56,13 @@ CMD ["--health"]
 # ---------- full: vendored native CLIs + DSH SDK (offline) ----------
 FROM base AS full
 
+# The Claude Code CLI build vendored at vendor/bin/claude, asserted below.
+# No default on purpose: the assertion is `grep -F`, which an empty value
+# satisfies against any output, so the build requires the version be stated.
+ARG CLAUDE_CODE_VERSION
+
 USER root
+COPY docker/agent-runner/vendor/bin/claude    /opt/harness/bin/claude
 COPY docker/agent-runner/vendor/bin/codex     /opt/harness/bin/codex
 COPY docker/agent-runner/vendor/bin/opencode  /opt/harness/bin/opencode
 COPY docker/agent-runner/vendor/bin/node      /opt/harness/bin/node
@@ -68,8 +81,10 @@ COPY docker/agent-runner/vendor/wheels/       /opt/wheels-dsh/
 # Optional: vendor libatomic.so.1 for Pi/Node (see docs/AGENT_RUNNER_IMAGE.md).
 # Place file at docker/agent-runner/vendor/lib/libatomic.so.1 before build.
 COPY docker/agent-runner/vendor/lib/ /opt/harness/lib/
-RUN chmod +x /opt/harness/bin/codex /opt/harness/bin/opencode \
+RUN chmod +x /opt/harness/bin/claude /opt/harness/bin/codex /opt/harness/bin/opencode \
              /opt/harness/bin/node /opt/harness/bin/pi /opt/harness/bin/bwrap \
+ && test -n "${CLAUDE_CODE_VERSION}" \
+ && DISABLE_AUTOUPDATER=1 /opt/harness/bin/claude --version | grep -F "${CLAUDE_CODE_VERSION}" \
  && expected="$(sed 's/^sha256://' /opt/harness/bin/bwrap.codex-digest | tr -d '[:space:]')" \
  && got="$(sha256sum /opt/harness/bin/bwrap | awk '{print $1}')" \
  && test -n "$expected" && test "$got" = "$expected" \
@@ -87,6 +102,7 @@ RUN chmod +x /opt/harness/bin/codex /opt/harness/bin/opencode \
  && rm -rf /opt/wheels-dsh \
  && chown -R rsi:rsi /opt/harness
 ENV LD_LIBRARY_PATH="/opt/harness/lib:${LD_LIBRARY_PATH}"
+LABEL org.rsiplat.claude-code.version="${CLAUDE_CODE_VERSION}"
 
 USER root
 WORKDIR /workspace

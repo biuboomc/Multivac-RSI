@@ -176,14 +176,25 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 
 #: What each agent-runner build holds on PATH, from running it:
 #: ``docker run --rm --entrypoint sh <build> -c 'command -v claude codex dsh
-#: opencode pi'`` (2026-11-03). ``THE_RUNNER`` is the one build a deployment now
-#: names. The retired build stays recorded because the single thing that
-#: separated them -- a ``claude`` binary -- is what epfl6-layered-20261102b turned
-#: on, and a record holding only the survivor could no longer say so.
-THE_RUNNER = "5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
+#: opencode pi'`` (``THE_RUNNER`` measured 2026-11-05 against the digest pulled
+#: back from the registry, the others 2026-11-03). ``THE_RUNNER`` is the one
+#: build a deployment now names.
+#:
+#: The two earlier builds stay recorded because each says something the survivor
+#: cannot. ``RETIRED_RUNNER`` is the one with no ``claude``, which is what
+#: epfl6-layered-20261102b turned on. ``DERIVED_RUNNER`` had claude but only as a
+#: layer applied *after* the image was built -- ``Dockerfile.claude-code`` on top
+#: of ``Dockerfile.tools`` on top of ``:full`` -- so no single Dockerfile in this
+#: repository produced it and ``docker build --target full`` could not reproduce
+#: it. ``THE_RUNNER`` is the first build whose claude comes from the main
+#: Dockerfile; the tools layer (ssh, ssh-keygen, rsync) is still derived, because
+#: that one needs apt and the main build takes no network.
+THE_RUNNER = "f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592"
+DERIVED_RUNNER = "5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
 RETIRED_RUNNER = "e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
 RUNNER_BUILDS = {
     THE_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    DERIVED_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     RETIRED_RUNNER: frozenset({"codex", "dsh", "opencode", "pi"}),
 }
 #: A task's own solver image, measured the same way. A configuration may select a
@@ -290,6 +301,29 @@ def test_the_retired_runner_is_why_the_site_value_had_to_move():
     assert "claude" not in RUNNER_BUILDS[RETIRED_RUNNER]
     assert engine_binaries("claude-code") & RUNNER_BUILDS[THE_RUNNER]
     assert RUNNER_BUILDS[RETIRED_RUNNER] < RUNNER_BUILDS[THE_RUNNER], "the kept build is a superset"
+
+
+def test_the_main_runner_build_vendors_claude_beside_the_other_engines():
+    """The one runner's claude comes from the main Dockerfile, not a derived image.
+
+    Collapsing onto a build that had claude only as a later layer left the gap
+    half closed: one image answered every harness, but no Dockerfile here
+    produced that image, so ``--target full`` still made a runner that could not
+    start claude-code and the next rebuild would have reopened the incident.
+    What makes the collapse reproducible is that :full vendors ``claude`` in the
+    same lane as the other four, which is a fact about the file -- checked here,
+    rather than left to whoever next rebuilds the image.
+    """
+    text = (ROOT / "docker/agent-runner/Dockerfile").read_text(encoding="utf-8")
+    assert "FROM base AS full" in text, "the multi-harness target was renamed"
+    full = text.split("FROM base AS full", 1)[1]
+    for binary in ("claude", "codex", "opencode", "node", "pi"):
+        assert f"vendor/bin/{binary}" in full, f":full no longer vendors {binary!r}"
+    assert 'test -n "${CLAUDE_CODE_VERSION}"' in full, (
+        "the version assertion is `grep -F \"${CLAUDE_CODE_VERSION}\"`, which an unset build "
+        "arg satisfies against any output; the build must require the version be stated")
+    assert "/opt/harness/bin/claude --version" in full, (
+        ":full copies claude without checking which build it got")
 
 
 def test_a_configuration_that_selects_claude_code_lands_on_an_image_holding_claude():

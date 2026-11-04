@@ -1,16 +1,35 @@
-# Agent runner plus the Claude Code CLI as a selectable harness. Derived from a
-# pinned runner image; the native linux-x64 build is vendored (npm tarball
-# verified against its registry integrity) so the build needs no network:
+# Adds the Claude Code CLI to a base image that does not already carry it.
+#
+# This is no longer how the *runner* gets claude: the agent-runner's own :full
+# target vendors vendor/bin/claude in the same lane as codex, opencode, node and
+# pi, so a run that selects claude-code on {site:agent_runner_image} needs
+# nothing from this file. What still needs it is a *task solver* image -- those
+# are built from a task's own toolchain rather than from
+# docker/agent-runner/Dockerfile, and SOLVER_BUILDS in
+# tests/test_portable_agent_runner_image.py records five of them holding no
+# claude. A fragment that pins {site:user_images}@sha256:<digest> and selects
+# claude-code must name a base derived through here first; examples/run_configs/
+# README.md documents that case for an L0 worker on a task image.
+#
+# Carrying claude does not permit it: require_open_source
+# (src/rsiplat/runner/harness.py) still refuses the engine unless the operator's
+# RSI_ACCEPTED_PROPRIETARY_HARNESSES names it.
+#
+# The native linux-x64 build is vendored (npm tarball verified against its
+# registry integrity) so the build needs no network:
 #
 #   tar xzf claude-code-linux-x64-<version>.tgz -C <context>   # gives <context>/package/claude
 #   sudo docker build -f docker/agent-runner/Dockerfile.claude-code \
-#     --build-arg BASE=<registry>/rsiplat-agent-runner@sha256:<digest> \
-#     --build-arg CLAUDE_CODE_VERSION=<version> -t <registry>/rsiplat-agent-runner:<tag> <context>
+#     --build-arg BASE=<registry>/<repository>@sha256:<digest> \
+#     --build-arg CLAUDE_CODE_VERSION=<version> -t <registry>/<repository>:<tag> <context>
 ARG BASE
 FROM ${BASE}
+# No default: the assertion below is `grep -F`, which an empty value satisfies
+# against any output, so the build requires the version be stated.
 ARG CLAUDE_CODE_VERSION
 USER root
 COPY package/claude /opt/harness/bin/claude
 RUN chmod 0755 /opt/harness/bin/claude \
+ && test -n "${CLAUDE_CODE_VERSION}" \
  && DISABLE_AUTOUPDATER=1 /opt/harness/bin/claude --version | grep -F "${CLAUDE_CODE_VERSION}"
 LABEL org.rsiplat.claude-code.version="${CLAUDE_CODE_VERSION}"

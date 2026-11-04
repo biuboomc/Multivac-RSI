@@ -17,7 +17,7 @@
     "judge": {"network": "none", "max_gpu": 0}
   },
   "agent_requestable": [],
-  "default_image": "rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339",
+  "default_image": "rsiplat-agent-runner@sha256:f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592",
   "isolation_label": "aar-reviewed-offline",
   "hidden": {"heval_ref": "vault://aar-sycophancy", "seeds": [1234], "condition_label": "reviewed_method_full_weights"},
   "extra": {

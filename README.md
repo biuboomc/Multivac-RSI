@@ -535,7 +535,9 @@ docker build -f docker/agent-runner/Dockerfile --target full -t REGISTRY/rsiplat
 **一个 agent-runner 镜像，由站点配置点名一次。** 示例配置一律写
 `{site:agent_runner_image}`，没有任何示例配置里带自己的摘要；外部部署自己构建一个镜像，
 在 `values.agent_runner_image` 里写一次它的 digest，所有配置就都指向它。运行配置用 digest
-引用镜像，不使用可变 tag。`Dockerfile.claude-code` 在任务镜像之上加入 Claude Code。
+引用镜像，不使用可变 tag。那一个镜像装齐五个引擎的二进制（Claude Code 在内），所以选 harness
+不再同时是选镜像；`Dockerfile.claude-code` 留给**任务自己的**镜像——那些 base 不由本
+Dockerfile 构建，有的不含 Claude Code。
 见 [Agent Runner 镜像](docs/AGENT_RUNNER_IMAGE.md)。
 
 本仓库**不发布预构建镜像**，示例配置里的摘要指向本部署的私有 registry。构建输入全部公开，
