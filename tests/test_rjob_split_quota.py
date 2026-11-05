@@ -113,9 +113,33 @@ def test_a_gpu_group_that_the_cli_would_mangle_is_refused(
         _backend(identity, tmp_path, monkeypatch, gpu_charged_group=bad)
 
 
+def test_the_ssh_principal_follows_the_namespace_the_lease_runs_in(
+        identity, tmp_path, monkeypatch):
+    """A pod's principal carries its namespace, so it must follow the split.
+
+    ac001-val-inferlibs-20261105b got its worker lease, submitted the carded
+    one, and died in _channel_for copying into it: the principal still named
+    the 0-card namespace.
+    """
+    b, _ = _backend(identity, tmp_path, monkeypatch,
+                    gpu_charged_group=GPU_GROUP,
+                    gpu_ssh_namespace="carded-ssh-ns")
+    assert ".carded-ssh-ns.pod" in b._ssh_user_for("replica-1", 1)
+    assert f".{RJOB_SITE['ssh_namespace']}.pod" in b._ssh_user_for("replica-1", 0)
+
+
+def test_the_gpu_ssh_namespace_defaults_to_the_only_one(
+        identity, tmp_path, monkeypatch):
+    """Declaring nothing must leave every existing deployment untouched."""
+    b, _ = _backend(identity, tmp_path, monkeypatch)
+    one = b._ssh_user_for("replica-1", 0)
+    assert b._ssh_user_for("replica-1", 1) == one
+    assert f".{RJOB_SITE['ssh_namespace']}.pod" in one
+
+
 def test_the_three_fields_are_optional_site_profile_fields():
     """Absent means the feature is off, which is what every site had."""
     for name in ("rjob_gpu_charged_group", "rjob_gpu_namespace",
-                 "rjob_gpu_private_machine"):
+                 "rjob_gpu_private_machine", "rjob_gpu_ssh_namespace"):
         assert name in OPTIONAL_RJOB_FIELDS
     assert OPTIONAL_RJOB_FIELDS["rjob_gpu_charged_group"] == "gpu_charged_group"

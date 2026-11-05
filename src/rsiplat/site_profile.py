@@ -53,6 +53,7 @@ OPTIONAL_RJOB_FIELDS = {
     "rjob_gpu_charged_group": "gpu_charged_group",
     "rjob_gpu_namespace": "gpu_namespace",
     "rjob_gpu_private_machine": "gpu_private_machine",
+    "rjob_gpu_ssh_namespace": "gpu_ssh_namespace",
 }
 REQUIRED_FIELDS = ("control_host", "snapshots_root", "runs_root", "records_root", "python", "tmp_root")
 SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_profile", "no_proxy", "egress_proxy",

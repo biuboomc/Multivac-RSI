@@ -294,6 +294,7 @@ class RjobRlaunchBackend:
         gpu_charged_group: str = "",
         gpu_namespace: str | None = None,
         gpu_private_machine: str | None = None,
+        gpu_ssh_namespace: str | None = None,
         image: str | None = None,
         max_gpu_per_lease: int = 1,
         enable_sshd: bool = True,
@@ -425,6 +426,16 @@ class RjobRlaunchBackend:
         self._default_memory_mb = int(default_memory_mb)
         self._ssh_gateway = _required_option("ssh_gateway", ssh_gateway)
         self._ssh_namespace = _required_option("ssh_namespace", ssh_namespace)
+        # A pod's ssh principal carries the namespace it runs in. Where the
+        # carded lease bills a different quota group it also lands in a
+        # different namespace, and the principal has to follow it or the
+        # channel cannot open -- which is what ended
+        # ac001-val-inferlibs-20261105b: the worker lease came up, the carded
+        # lease was submitted, and copy_in to it failed in _channel_for.
+        # Defaulting to the 0-card namespace keeps every existing deployment
+        # byte-identical.
+        self._gpu_ssh_namespace = (self._ssh_namespace if gpu_ssh_namespace is None
+                                   else str(gpu_ssh_namespace).strip())
         self._ssh_cluster_user = _required_option("ssh_cluster_user", ssh_cluster_user)
         self._ssh_container_user = ssh_container_user
         if direct_ssh_port is not None and (type(direct_ssh_port) is not int or not 0 < direct_ssh_port < 65536):
@@ -757,10 +768,12 @@ class RjobRlaunchBackend:
             return BackendState.PREEMPTED
         return BackendState.PENDING
 
-    def _ssh_user_for(self, replica: str) -> str:
+    def _ssh_user_for(self, replica: str, gpu: int = 0) -> str:
+        """The pod's ssh principal, in the namespace this lease runs in."""
+        namespace = self._gpu_ssh_namespace if gpu > 0 else self._ssh_namespace
         return (
             f"{replica}.{self._ssh_cluster_user}+"
-            f"{self._ssh_container_user}.{self._ssh_namespace}.pod"
+            f"{self._ssh_container_user}.{namespace}.pod"
         )
 
     def _refresh(self, job: _Job) -> BackendState:
@@ -771,7 +784,7 @@ class RjobRlaunchBackend:
         with job.lock:
             if replica:
                 job.replica = replica
-                job.ssh_user = self._ssh_user_for(replica)
+                job.ssh_user = self._ssh_user_for(replica, job.gpu)
             job.state = st
             self._log(job, f"[rjob get] job={job_state} replica={replica}:{replica_state}")
         return st
