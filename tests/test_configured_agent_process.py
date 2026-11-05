@@ -196,3 +196,87 @@ def test_an_evidence_failure_keeps_the_session_own_stop_reason():
     assert report["stop"] == "evidence_capture_error"
     assert report["agent_stop"] == "driver_unavailable"
     assert report["agent_report"]["error"] == "claude-code engine is not installed"
+
+
+def test_the_session_end_row_names_the_stop_the_evidence_failure_displaced(tmp_path, monkeypatch):
+    """The trajectory alone has to say what ended the session.
+
+    The two tests above assert that the *report* keeps the displaced stop. The
+    row did not: ac001-val-ai4ai-single-20261105a and -20261105b both read
+    stop_reason "evidence_capture_error" and nothing else, and the causes --
+    "harness not open source" for one, a malformed RSI_HARNESS_SETTINGS for the
+    other -- were in agent_process/stderr.log, which a trajectory reader has no
+    reason to open.
+    """
+    from dataclasses import replace
+    import rsiplat.trace_retention as trace_retention
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, TraceEvidenceError
+
+    target = {"adapter": "command", "backend_api_version": "rsiplat.evaluation_backend.v1",
+              "modality": "llm", "suite": "test", "candidate_kind": "code", "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"fingerprint": "test@sha256:x", "command": ["never-run", "{receipt}"]}}
+    package = _external_package(target)
+    package = replace(package, host=replace(package.host, run_intent=replace(package.host.run_intent, ownership="agent_owned")))
+    host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"), tmp_path / "run")
+    monkeypatch.setattr(host, "start_agent_gate", lambda path=None, **kwargs: tmp_path / "gate.sock")
+    monkeypatch.setenv("CONTROLLER_KEY", "selected-secret")
+
+    def run(argv, **kwargs):
+        kwargs["stdout"].write(json.dumps(
+            {"ok": False, "stop": "driver_unavailable", "error": "claude-code engine is not installed"}) + "\n")
+        return SimpleNamespace(returncode=1)
+
+    def refuse(workspace, *, destination, **kwargs):
+        # The real retention writes its receipt and then raises.
+        destination.mkdir(parents=True, exist_ok=True)
+        (destination / "retention_receipt.json").write_text(
+            json.dumps({"ok": False, "retained": False}), encoding="utf-8")
+        raise TraceEvidenceError("native trace retrieval or verification failed")
+
+    monkeypatch.setattr("rsiplat.agent_process.subprocess.run", run)
+    monkeypatch.setattr(trace_retention, "retain_local_native_trace", refuse)
+    spec = AgentProcessSpec("dsh", AgentDriverSpec(kind="openai_compatible", base_url="http://selected/v1",
+                                                  model="driver", api_key_env="CONTROLLER_KEY", timeout_s=7200))
+    spec = replace(spec, evidence=AgentEvidenceSpec(native_trace="required", native_checkpoint="disabled"))
+    try:
+        report = run_agent_process(host, spec)
+        assert report["stop"] == "evidence_capture_error"
+        assert report["agent_stop"] == "driver_unavailable"
+        rows = [json.loads(line) for line in
+                host.trajectory_journal().path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        ends = [row for row in rows if row.get("event") == "agent_session_end"]
+        assert len(ends) == 1
+        assert ends[0]["stop_reason"] == "evidence_capture_error"
+        assert ends[0]["agent_stop"] == "driver_unavailable"
+    finally:
+        host.close()
+
+
+def test_the_session_end_row_carries_no_displaced_stop_when_nothing_was_displaced(tmp_path, monkeypatch):
+    """A healthy session must not grow an empty "agent_stop" field."""
+    from dataclasses import replace
+    target = {"adapter": "command", "backend_api_version": "rsiplat.evaluation_backend.v1",
+              "modality": "llm", "suite": "test", "candidate_kind": "code", "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"fingerprint": "test@sha256:x", "command": ["never-run", "{receipt}"]}}
+    package = _external_package(target)
+    package = replace(package, host=replace(package.host, run_intent=replace(package.host.run_intent, ownership="agent_owned")))
+    host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"), tmp_path / "run")
+    monkeypatch.setattr(host, "start_agent_gate", lambda path=None, **kwargs: tmp_path / "gate.sock")
+    monkeypatch.setenv("CONTROLLER_KEY", "selected-secret")
+
+    def run(argv, **kwargs):
+        kwargs["stdout"].write(json.dumps({"ok": True, "stop": "agent", "turns": 2}) + "\n")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("rsiplat.agent_process.subprocess.run", run)
+    spec = AgentProcessSpec("dsh", AgentDriverSpec(kind="openai_compatible", base_url="http://selected/v1",
+                                                  model="driver", api_key_env="CONTROLLER_KEY", timeout_s=7200))
+    try:
+        run_agent_process(host, spec)
+        rows = [json.loads(line) for line in
+                host.trajectory_journal().path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        ends = [row for row in rows if row.get("event") == "agent_session_end"]
+        assert len(ends) == 1 and ends[0]["stop_reason"] == "agent"
+        assert "agent_stop" not in ends[0]
+    finally:
+        host.close()

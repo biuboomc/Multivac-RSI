@@ -215,6 +215,10 @@ def _run_agent_process(host: object, spec: AgentProcessSpec, *, credential_overr
         report['native_checkpoint']={key:checkpoint[key] for key in ('ok','retained','archive_sha256','session_sha256','minimum_seq') if key in checkpoint}
         journal.append('native_checkpoint_retained',session_id=spec.session_id,engine=spec.harness,
             ok=checkpoint.get('retained') is True,archive_sha256=checkpoint.get('archive_sha256'),minimum_seq=checkpoint.get('minimum_seq'))
-    journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"], stop_reason=report["stop"])
+    # The cause an evidence failure displaced is in "agent_stop" (see above);
+    # carry it onto the row so the trajectory names it without report.json.
+    displaced = report.get("agent_stop")
+    journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"],
+        stop_reason=report["stop"], **({"agent_stop": displaced} if displaced else {}))
     (evidence / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report

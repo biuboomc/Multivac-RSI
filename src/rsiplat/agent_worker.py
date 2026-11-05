@@ -111,6 +111,12 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
         report['native_checkpoint']={key:checkpoint[key] for key in ('ok','retained','archive_sha256','session_sha256','minimum_seq') if key in checkpoint}
         journal.append('native_checkpoint_retained',session_id=spec.session_id,engine=spec.harness,
             ok=checkpoint.get('retained') is True,archive_sha256=checkpoint.get('archive_sha256'),minimum_seq=checkpoint.get('minimum_seq'))
-    journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"], stop_reason=report["stop"])
+    # An evidence failure replaces the session's own stop in "stop", and the
+    # cause it displaced is kept in "agent_stop" just above. Carry that onto
+    # the row too: a reader of the trajectory alone saw only
+    # "evidence_capture_error" and had to find the cause in report.json.
+    displaced = report.get("agent_stop")
+    journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"],
+        stop_reason=report["stop"], **({"agent_stop": displaced} if displaced else {}))
     (evidence / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report

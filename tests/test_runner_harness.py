@@ -1168,3 +1168,26 @@ def test_claude_code_refuses_a_driver_that_does_not_speak_its_protocol(tmp_path:
         engine._engine_env()
     assert harness("claude-code").driver_defaults["api_protocol"] == "messages"
     assert harness("pi").driver_defaults["api_protocol"] == "chat_completions"
+
+
+def test_a_malformed_harness_settings_value_is_reported_as_a_configuration_error():
+    """A quoteless settings value must not read as an engine defect.
+
+    ac001-val-ai4ai-single-20261105b died seconds after start with a bare
+    json.decoder.JSONDecodeError whose traceback named json/decoder.py. The
+    value had lost its quotes in transit, so the fault was in the run's own
+    configuration; nothing in the failure said which setting to look at.
+    """
+    import os
+    import pytest
+    from rsiplat.runner.engines import ClaudeCodeHarness
+    previous = os.environ.get("RSI_HARNESS_SETTINGS")
+    os.environ["RSI_HARNESS_SETTINGS"] = "{skipWebFetchPreflight:true}"
+    try:
+        with pytest.raises(ValueError, match="RSI_HARNESS_SETTINGS is not valid JSON"):
+            ClaudeCodeHarness()._write_settings()
+    finally:
+        if previous is None:
+            os.environ.pop("RSI_HARNESS_SETTINGS", None)
+        else:
+            os.environ["RSI_HARNESS_SETTINGS"] = previous

@@ -1361,7 +1361,14 @@ class ClaudeCodeHarness(CliHarnessGlue):
         raw = os.environ.get("RSI_HARNESS_SETTINGS")
         if not raw:
             return
-        settings = json.loads(raw)
+        try:
+            settings = json.loads(raw)
+        except ValueError as error:
+            # A malformed value is a configuration mistake, and a bare
+            # JSONDecodeError from here reads as an engine defect:
+            # ac001-val-ai4ai-single-20261105b died this way and the
+            # traceback named json/decoder.py, not the setting.
+            raise ValueError("RSI_HARNESS_SETTINGS is not valid JSON: %s" % error) from error
         if not isinstance(settings, dict):
             raise ValueError("RSI_HARNESS_SETTINGS must be a JSON object")
         self._config_dir().mkdir(parents=True, exist_ok=True)
