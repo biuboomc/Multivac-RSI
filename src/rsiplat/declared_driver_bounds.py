@@ -5,16 +5,22 @@ not trust any claimed context window. Prompt tokens are bounded by the exact
 request bytes: a byte-level tokenizer emits at most one token per byte, and a
 fixed per-request plus per-message allowance covers chat-template tokens.
 Completion tokens are bounded by the request's own output field, which must be
-present and must not exceed the declared ``max_output_tokens``. Features that
-multiply or add generation outside the request text (``n``, server-side tools,
-non-text input, stored state) are refused rather than estimated.
+present and must not exceed the declared ``max_output_tokens``. Chat requests
+may additionally carry a bounded inline PNG/JPEG screenshot: its exact encoded
+bytes are already included in the conservative request-byte input bound. Other
+features that multiply or add generation outside the request text (``n``,
+server-side tools, remote URLs, stored state) are refused rather than
+estimated.
 
 A Responses client may omit the output field (Codex does); ``prepare_request``
 then adds the declared cap, so the provider enforces the allowance counted here.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import re
 
 #: Fields an OpenAI-compatible chat-completions client may send. Anything else
 #: is refused, so a new feature is reviewed before it is metered.
@@ -45,6 +51,12 @@ _RESPONSES_FIELDS = frozenset({
 _RESPONSES_ITEMS = frozenset({"message", "function_call", "function_call_output", "custom_tool_call",
                               "custom_tool_call_output", "reasoning", "additional_tools"})
 _RESPONSES_PARTS = frozenset({"input_text", "output_text", "refusal", "summary_text", "reasoning_text"})
+_INLINE_IMAGE_URL = re.compile(r"data:image/(?:png|jpeg);base64,([A-Za-z0-9+/]+={0,2})\Z")
+# Base64 expands bytes by roughly 4/3. Keep one image sufficiently below the
+# proxy's 16 MiB request-frame limit for its JSON envelope and visual prompt.
+# The encoded request bytes remain the conservative input-token bound, so this
+# is a transport/safety bound rather than a token estimate.
+_MAX_INLINE_IMAGE_BYTES = 10 << 20
 
 
 def _unique_object(pairs):
@@ -56,12 +68,53 @@ def _unique_object(pairs):
     return value
 
 
-def _text_content(content):
+def _inline_image_part(part):
+    """Accept only a bounded, self-contained screenshot input.
+
+    A remote URL would make the provider fetch an unreviewed resource and is
+    not covered by the request-byte bound. OSWorld supplies PNG screenshots,
+    but JPEG is permitted for compatible visual evaluators with the same
+    closed-world contract.
+    """
+    if set(part) != {"type", "image_url"} or part.get("type") != "image_url":
+        return False
+    image = part.get("image_url")
+    if not isinstance(image, dict) or set(image) - {"url", "detail"}:
+        return False
+    detail = image.get("detail")
+    if detail is not None and detail not in {"auto", "low", "high"}:
+        return False
+    url = image.get("url")
+    if not isinstance(url, str):
+        return False
+    match = _INLINE_IMAGE_URL.fullmatch(url)
+    if match is None:
+        return False
+    encoded = match.group(1)
+    if len(encoded) % 4:
+        return False
+    try:
+        decoded = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return 0 < len(decoded) <= _MAX_INLINE_IMAGE_BYTES
+
+
+def _chat_content(content):
     if content is None or isinstance(content, str):
         return True
-    return isinstance(content, list) and all(
-        isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
-        for part in content)
+    if not isinstance(content, list):
+        return False
+    for part in content:
+        if not isinstance(part, dict):
+            return False
+        if part.get("type") == "text":
+            if set(part) != {"type", "text"} or not isinstance(part.get("text"), str):
+                return False
+            continue
+        if not _inline_image_part(part):
+            return False
+    return True
 
 
 class DeclaredApiBound:
@@ -103,8 +156,8 @@ class DeclaredApiBound:
         for message in messages:
             if not isinstance(message, dict) or set(message) - _MESSAGE_FIELDS:
                 raise ValueError("unsupported chat message feature")
-            if not _text_content(message.get("content")):
-                raise ValueError("only text input is covered")
+            if not _chat_content(message.get("content")):
+                raise ValueError("only text or bounded inline image input is covered")
         tools = request.get("tools", [])
         if not isinstance(tools, list) or any(not isinstance(t, dict) or t.get("type") != "function" for t in tools):
             raise ValueError("server-side tools are not covered")

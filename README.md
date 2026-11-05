@@ -126,6 +126,8 @@ checker 放在另一个租约里，两者从不同处一个单元；Agent 只看
 |---|---|---|---|
 | 自我迭代：Driver 权重 | Agent 自己的 MiniCPM Driver（托管 vLLM 部署，按代晋升） | `self_weights_gpqa`、`self_weights_gpqa_chain` | 🟡 |
 | 自我迭代：harness | Agent 自己的 harness（由同一 Driver 驱动的真实 DSH 会话评分） | `self_harness_gpqa` | 🟡 |
+| OSWorld 内层 harness RSI | `target_agent/osworld` 视觉策略，在固定 30-task profile 上评分 | `self_osworld_harness_smoke` | ⚪ |
+| OSWorld 外层 harness RSI | `outer_rsi_agent/dsh` 指导新鲜 builder 生成 OSWorld target harness | `self_outer_osworld_harness_smoke` | ⚪ |
 | 多层栈（GPQA） | L1–L3 依次改进下一层的 harness | `layered_gpqa` | 🟡 |
 | 多层栈（AIME 2026） | 四层 | `layered_aime26` | ✅ |
 | 多层栈（CPU 求解器） | 每个求解器任务一个三层栈 | `layered_<任务>` | ✅ |

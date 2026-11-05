@@ -1,0 +1,58 @@
+{
+  "schema_version": "rsiplat.osworld.task-profile.v1",
+  "profile_id": "domains_n3_v1",
+  "display_name": "OSWorld Ubuntu category-balanced 30-task smoke v1",
+  "selection_scope": "fixed",
+  "selection_rule": "Exactly three pinned Ubuntu tasks from each of ten upstream categories. Every selected task has proxy=false, fixed_ip=false, and no googledrive/login setup action. Within each category, deterministic low-setup-risk ordering selected the three task IDs.",
+  "upstream": {
+    "repository": "https://github.com/xlang-ai/OSWorld.git",
+    "git_commit": "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"
+  },
+  "coverage": {
+    "task_count": 30,
+    "category_counts": {
+      "chrome": 3,
+      "gimp": 3,
+      "libreoffice_calc": 3,
+      "libreoffice_impress": 3,
+      "libreoffice_writer": 3,
+      "multi_apps": 3,
+      "os": 3,
+      "thunderbird": 3,
+      "vlc": 3,
+      "vs_code": 3
+    }
+  },
+  "selection": [
+    {"category": "chrome", "task_id": "030eeff7-b492-4218-b312-701ec99ee0cc", "task_path": "evaluation_examples/examples/chrome/030eeff7-b492-4218-b312-701ec99ee0cc.json", "sha256": "87760f82205787708a1a3a9cf5e0dfb6bab405919a7733d761786054346c41c6"},
+    {"category": "chrome", "task_id": "12086550-11c0-466b-b367-1d9e75b3910e", "task_path": "evaluation_examples/examples/chrome/12086550-11c0-466b-b367-1d9e75b3910e.json", "sha256": "d49a951cda03a0d286f7c26a07938ce328ff9940ca18c18a1214d14dfa75d3b0"},
+    {"category": "chrome", "task_id": "2ad9387a-65d8-4e33-ad5b-7580065a27ca", "task_path": "evaluation_examples/examples/chrome/2ad9387a-65d8-4e33-ad5b-7580065a27ca.json", "sha256": "4ddb526e5f3b9efa72a01e3ccae86ee4d698f480e4a526f9dfde85fd9499559c"},
+    {"category": "gimp", "task_id": "5ca86c6f-f317-49d8-b6a7-b527541caae8", "task_path": "evaluation_examples/examples/gimp/5ca86c6f-f317-49d8-b6a7-b527541caae8.json", "sha256": "adb3b34dc4572180fb4079568666ab0d613f8a43b1a1a8a1e417b1f71adbbc0c"},
+    {"category": "gimp", "task_id": "7767eef2-56a3-4cea-8c9f-48c070c7d65b", "task_path": "evaluation_examples/examples/gimp/7767eef2-56a3-4cea-8c9f-48c070c7d65b.json", "sha256": "1d65eb2a0db902c4843a530b6bc52ee210c2040f48815ef5237541dd0c0b0b8b"},
+    {"category": "gimp", "task_id": "7b7617bd-57cc-468e-9c91-40c4ec2bcb3d", "task_path": "evaluation_examples/examples/gimp/7b7617bd-57cc-468e-9c91-40c4ec2bcb3d.json", "sha256": "873a5f795b810c689d2903f28cf1a10f93b7add03aefead1d4fc6a77571d7778"},
+    {"category": "libreoffice_calc", "task_id": "01b269ae-2111-4a07-81fd-3fcd711993b0", "task_path": "evaluation_examples/examples/libreoffice_calc/01b269ae-2111-4a07-81fd-3fcd711993b0.json", "sha256": "e2e6b2ff285afa8c5bb10703a34b046eb92fd0159b3ee03e02a24bceaf87b074"},
+    {"category": "libreoffice_calc", "task_id": "0326d92d-d218-48a8-9ca1-981cd6d064c7", "task_path": "evaluation_examples/examples/libreoffice_calc/0326d92d-d218-48a8-9ca1-981cd6d064c7.json", "sha256": "e5d6ba86094773b8a295916fe8b815928207b8df5f3269e0c33690ebd4223fa6"},
+    {"category": "libreoffice_calc", "task_id": "035f41ba-6653-43ab-aa63-c86d449d62e5", "task_path": "evaluation_examples/examples/libreoffice_calc/035f41ba-6653-43ab-aa63-c86d449d62e5.json", "sha256": "dfbe8aa7a548e5b7101e098599e8beb43f0ffb115ae65aebe40c270b2f360417"},
+    {"category": "libreoffice_impress", "task_id": "2cd43775-7085-45d8-89fa-9e35c0a915cf", "task_path": "evaluation_examples/examples/libreoffice_impress/2cd43775-7085-45d8-89fa-9e35c0a915cf.json", "sha256": "4f3699c92303b83da81e1ad44753fb333d7934f5e2f881f574db4d976254ac51"},
+    {"category": "libreoffice_impress", "task_id": "ef9d12bd-bcee-4ba0-a40e-918400f43ddf", "task_path": "evaluation_examples/examples/libreoffice_impress/ef9d12bd-bcee-4ba0-a40e-918400f43ddf.json", "sha256": "95af4700a7ab92b518749467d727557f72d398ad28852857372978e86be2d3df"},
+    {"category": "libreoffice_impress", "task_id": "04578141-1d42-4146-b9cf-6fab4ce5fd74", "task_path": "evaluation_examples/examples/libreoffice_impress/04578141-1d42-4146-b9cf-6fab4ce5fd74.json", "sha256": "36f63b205a16e2889c287738c6c0e5dfefcf1ddf00e17e750c5bc903d86c1b71"},
+    {"category": "libreoffice_writer", "task_id": "0810415c-bde4-4443-9047-d5f70165a697", "task_path": "evaluation_examples/examples/libreoffice_writer/0810415c-bde4-4443-9047-d5f70165a697.json", "sha256": "25b48b75bbe896e3b50f5304c831ff8c768ddf6057c4cca2f1901ba1ad6a4e3d"},
+    {"category": "libreoffice_writer", "task_id": "0a0faba3-5580-44df-965d-f562a99b291c", "task_path": "evaluation_examples/examples/libreoffice_writer/0a0faba3-5580-44df-965d-f562a99b291c.json", "sha256": "8a6dba40b4279df2bcad960c9d2918ff13996185572ee2b6c985a3d9f643bfe8"},
+    {"category": "libreoffice_writer", "task_id": "0b17a146-2934-46c7-8727-73ff6b6483e8", "task_path": "evaluation_examples/examples/libreoffice_writer/0b17a146-2934-46c7-8727-73ff6b6483e8.json", "sha256": "4f3be5a89f23c2b1eaf258b0a963bbd28095cd7830db9c3bcce2b0ef95f2f199"},
+    {"category": "multi_apps", "task_id": "69acbb55-d945-4927-a87b-8480e1a5bb7e", "task_path": "evaluation_examples/examples/multi_apps/69acbb55-d945-4927-a87b-8480e1a5bb7e.json", "sha256": "48a34bed15ad94557262412093f924c57d7ba656057625ccfa5bf3ec06b15cc6"},
+    {"category": "multi_apps", "task_id": "6d72aad6-187a-4392-a4c4-ed87269c51cf", "task_path": "evaluation_examples/examples/multi_apps/6d72aad6-187a-4392-a4c4-ed87269c51cf.json", "sha256": "ee5e35a3ab544ac585663d04a06bbca3123af14f8ce84fa8f0d80c9f98f0552a"},
+    {"category": "multi_apps", "task_id": "937087b6-f668-4ba6-9110-60682ee33441", "task_path": "evaluation_examples/examples/multi_apps/937087b6-f668-4ba6-9110-60682ee33441.json", "sha256": "4a1eea882532f82653754ec8205b1d237d49fa4a416234a9fd185982566e5974"},
+    {"category": "os", "task_id": "b3d4a89c-53f2-4d6b-8b6a-541fb5d205fa", "task_path": "evaluation_examples/examples/os/b3d4a89c-53f2-4d6b-8b6a-541fb5d205fa.json", "sha256": "9a60e66086c72fc95dcca211d0afdfc1ad04e89024d5b433602b6dc93845a1b5"},
+    {"category": "os", "task_id": "c288e301-e626-4b98-a1ab-159dcb162af5", "task_path": "evaluation_examples/examples/os/c288e301-e626-4b98-a1ab-159dcb162af5.json", "sha256": "c50565f3a59462abb56546ebce66e83b0a5abe05dd11282ab8969a951714a071"},
+    {"category": "os", "task_id": "fe41f596-a71b-4c2f-9b2f-9dcd40b568c3", "task_path": "evaluation_examples/examples/os/fe41f596-a71b-4c2f-9b2f-9dcd40b568c3.json", "sha256": "2defe362e7e50f0de1ea7d1b076df263165b3958a023740ba075dd3a776533b1"},
+    {"category": "thunderbird", "task_id": "08c73485-7c6d-4681-999d-919f5c32dcfa", "task_path": "evaluation_examples/examples/thunderbird/08c73485-7c6d-4681-999d-919f5c32dcfa.json", "sha256": "6049b3f321368f8639afe664e7f791edfe0e0f37c8bbcabe59322cf341c136a0"},
+    {"category": "thunderbird", "task_id": "10a730d5-d414-4b40-b479-684bed1ae522", "task_path": "evaluation_examples/examples/thunderbird/10a730d5-d414-4b40-b479-684bed1ae522.json", "sha256": "387d9ff8ce59edb595d8928843943c29d3b4a2a1cd69d31f9b968056a6ddde6c"},
+    {"category": "thunderbird", "task_id": "15c3b339-88f7-4a86-ab16-e71c58dcb01e", "task_path": "evaluation_examples/examples/thunderbird/15c3b339-88f7-4a86-ab16-e71c58dcb01e.json", "sha256": "603665b5e60be4d6dd89ca00d4856703372ca16912a582351e5cb48f11d6e699"},
+    {"category": "vlc", "task_id": "7882ed6e-bece-4bf0-bada-c32dc1ddae72", "task_path": "evaluation_examples/examples/vlc/7882ed6e-bece-4bf0-bada-c32dc1ddae72.json", "sha256": "ae1df098258677095ee26ffaa12cca8572c8198c3faf8a2b352eecf9a4e1aaea"},
+    {"category": "vlc", "task_id": "cb130f0d-d36f-4302-9838-b3baf46139b6", "task_path": "evaluation_examples/examples/vlc/cb130f0d-d36f-4302-9838-b3baf46139b6.json", "sha256": "81813fbcb4fabd0463bf6ab470b2f93f839dfa5d3bb59bf70e0e0206690666cc"},
+    {"category": "vlc", "task_id": "215dfd39-f493-4bc3-a027-8a97d72c61bf", "task_path": "evaluation_examples/examples/vlc/215dfd39-f493-4bc3-a027-8a97d72c61bf.json", "sha256": "c6c65aef0c54fa36eef8b5dd3e93bb32fcb31c35e9b1c7bcef63a808018e8bde"},
+    {"category": "vs_code", "task_id": "276cc624-87ea-4f08-ab93-f770e3790175", "task_path": "evaluation_examples/examples/vs_code/276cc624-87ea-4f08-ab93-f770e3790175.json", "sha256": "ed65692b91ca94dbdc60cc44d2d06407772ccf48de352286bc037c58e85053e9"},
+    {"category": "vs_code", "task_id": "57242fad-77ca-454f-b71b-f187181a9f23", "task_path": "evaluation_examples/examples/vs_code/57242fad-77ca-454f-b71b-f187181a9f23.json", "sha256": "71332c545e997c9f27afbfbde4a239b4b8e45c54fbe53268af5cd096519ac154"},
+    {"category": "vs_code", "task_id": "7c4cc09e-7a92-40dd-8338-b2286535c4ed", "task_path": "evaluation_examples/examples/vs_code/7c4cc09e-7a92-40dd-8338-b2286535c4ed.json", "sha256": "b50d975fc4bff6371a213752beade5be2226dfb68c3869efaa4d8721062708a3"}
+  ]
+}

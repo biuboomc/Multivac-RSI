@@ -1,0 +1,144 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/osworld_harness",
+  "run_dir": "{site:rsi_root}/runs/self-osworld-harness-domains-n3-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "job_prefix": "self-osworld-harness-domains-n3"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 86400,
+    "session_id": "self-osworld-harness-domains-n3-agent",
+    "evidence": {"native_trace": "required", "native_checkpoint": "required", "max_bytes": 67108864},
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{self_driver_base_url}",
+      "model": "{self_driver_model}",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1,{site:container_proxy_host}",
+      "no_proxy": "localhost,127.0.0.1,{site:container_proxy_host}",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "32768",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "131072"
+    },
+    "worker": {
+      "image": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+      "resources": {"cpu": 2, "mem_gb": 8, "disk_gb": 20},
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {"listen": "tcp://0.0.0.0:0", "advertise_host": "{site:container_proxy_host}"}
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {"max_output_tokens": 32768},
+      "listen_host": "0.0.0.0",
+      "advertise_host": "{site:container_proxy_host}",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "baseline_before_agent": true,
+      "evaluation": {
+        "plugin": "osworld_harness=package:adapters:OsWorldHarnessEvaluation",
+        "options": {
+          "source": "osworld",
+          "task_profile": "domains_n3_v1",
+          "split": "domains_n3_v1",
+          "target_runtime": "{self_harness_runtime}",
+          "provider_name": "{site:osworld_provider}",
+          "path_to_vm": "{site:osworld_vm_path}",
+          "headless": true,
+          "max_steps": 15,
+          "task_timeout_s": 900,
+          "model_timeout_s": 120,
+          "model_max_tokens": 4096,
+          "action_pause_s": 1.0,
+          "allow_software_emulation": false,
+          "driver": {
+            "kind": "openai_compatible",
+            "base_url": "{self_driver_base_url}",
+            "model": "{self_driver_model}",
+            "api_key_env": "RSI_DRIVER_KEY",
+            "timeout_s": 7200,
+            "api_protocol": "chat_completions",
+            "output_limit_parameter": "max_tokens"
+          },
+          "driver_transport": {
+            "kind": "budgeted_proxy",
+            "bounds_plugin": "declared-api-limits",
+            "options": {"max_output_tokens": 4096},
+            "listen_host": "0.0.0.0",
+            "advertise_host": "{site:container_proxy_host}",
+            "port": 0
+          }
+        }
+      },
+      "sources": {
+        "osworld": {"path": "{site:osworld_root}", "git_commit": "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"},
+        "generation_harness": {"path": "{self_harness}"}
+      },
+      "agent": {
+        "brief": ["package:agent_protocol.md"],
+        "inventory": {
+          "goal": "Improve the OSWorld visual target-Agent harness across the fixed 30-task profile.",
+          "candidate_kind": "agent_harness",
+          "candidate": "/workspace/mount_space/self/harness",
+          "generation_harness": "reference id generation_harness",
+          "submission": "rsiplat eval submit-attempt --kind agent_harness --path self/harness --async",
+          "eval_profile": "osworld_harness_domains_n3_v1"
+        }
+      },
+      "workspace": {
+        "seed": [{"from": "source:generation_harness", "to": "self/harness", "file_mode": "666"}],
+        "writable": [
+          {"path": "self", "mode": "777"},
+          {"path": "self/harness", "mode": "777"},
+          {"path": "self/harness/skills", "mode": "777"}
+        ]
+      },
+      "references": {"generation_harness": {"from": "source:generation_harness", "as": "harness"}},
+      "final": {"candidates": ["selected", "generation_harness"]},
+      "overrides": {
+        "budget": {"wall_s": 172800, "gpu_s": 0, "lease_count": 24, "max_concurrent_leases": 2, "max_gpu_per_lease": 0, "max_concurrent_gpus": 0},
+        "stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 1}
+      }
+    }
+  },
+  "self_iteration": {
+    "subject": "harness",
+    "initial": {
+      "driver": {"base_url": "{site:llm_gateway}", "model": "deepseek-v4.1-flash"},
+      "harness": {"path": "../self_iteration/osworld_target_gen0", "scope": "target_agent", "runtime": "osworld"}
+    },
+    "promotion": {"mode": "after_final", "reference": "generation_harness", "metric": "overall_score", "min_delta": 0.0},
+    "generations": 1
+  }
+}
