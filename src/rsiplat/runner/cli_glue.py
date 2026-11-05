@@ -502,6 +502,33 @@ class CliHarnessGlue:
             error=err,
         )
 
+    def classified_proxy_failure(self, turn: HarnessTurnResult, *spoke: object) -> HarnessTurnResult:
+        """Type a failed turn that carries the driver proxy's own refusal as text.
+
+        A budgeted proxy answers a refusal it owns with ``<code> scope=<id>``,
+        where the scope is the one the Host selected for this worker and
+        exported as ``RSI_DRIVER_PROXY_SCOPE_ID``.  An engine that knows
+        nothing of the proxy forwards that line as ordinary output, so without
+        this the loop sees an untyped error and cannot tell a budget stop from
+        an upstream failure it is allowed to retry.
+
+        Shared rather than written per engine.  Codex and Claude Code each
+        carried their own copy of it, and OpenCode and Pi -- which route every
+        model request through the proxy -- carried none at all, so for those
+        two a typed refusal arrived as plain text.  ``turn.status == "ok"``
+        is left alone: the scope line only appears on a failure.
+        """
+        if turn.status == "ok":
+            return turn
+        from dataclasses import replace
+
+        from rsiplat.runner.driver_errors import proxy_error_kind_from_text
+
+        kind = proxy_error_kind_from_text(
+            " ".join(str(part or "") for part in spoke),
+            self._engine_env().get("RSI_DRIVER_PROXY_SCOPE_ID"))
+        return turn if kind is None else replace(turn, error_kind=kind)
+
     def _run_engine(
         self,
         binary: str,

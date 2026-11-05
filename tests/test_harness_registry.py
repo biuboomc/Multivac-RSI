@@ -46,6 +46,8 @@ from rsiplat.harness_engine import (
 from rsiplat.plugin_reference import installed
 from rsiplat.runner import list_harnesses, load_harness
 
+from harness_double import DoubleHarness
+
 ROOT = Path(__file__).parents[1]
 
 #: The engines the platform ships, and what each one requires.  Written out
@@ -568,13 +570,27 @@ def test_a_configuration_selecting_a_terminal_driven_harness_grants_the_devices(
     against the top-level ``compute``.  A layer's own agent would need the
     grant on the layer's own compute block, and no example selects a
     terminal-driven Harness there, so that case is unasserted rather than
-    covered.  ``double`` is read as needing no terminal because it declares no
-    requirement of its own, which is a real gap and not a finding: it composes
-    two engines, so a double over a terminal-driven one would be missed here.
+    covered.
+
+    ``double`` is now read like every other engine rather than through
+    ``getattr(cls, 'needs_pty', False)``.  That reach-through was here because
+    the double declared nothing, and it reads the same ``False`` for a class
+    that declares nothing as for one that declares ``False``, so a double over
+    ``opencode`` or ``pi`` -- both of which require a terminal -- was
+    indistinguishable from one that needs none.  The double now declares what
+    it doubles, and the two cases below are the difference.
     """
-    needs_terminal = {name for name, cls in harness_engine_classes().items()
-                      if getattr(cls, 'needs_pty', False)}
+    engines = harness_engines()
+    needs_terminal = {name for name, engine in engines.items() if engine.needs_pty}
     assert needs_terminal, "no engine declares needs_pty; this test would assert nothing"
+    # The plain double stands in for no engine and starts no subprocess.
+    assert engines[DOUBLE].needs_pty is False
+    for engine_id in sorted(needs_terminal):
+        doubled = type("DoubleOver" + engine_id, (DoubleHarness,), {"doubles": engine_id})
+        # Read off the class, and through the registry's own reader, because
+        # that reader is what a run configuration check consults.
+        assert doubled.needs_pty is True, engine_id
+        assert HarnessEngine.describe(DOUBLE, doubled).needs_pty is True, engine_id
     checked = []
     for path in sorted((ROOT / "examples/run_configs").glob("*.json")):
         document = json.loads(path.read_text(encoding="utf-8"))

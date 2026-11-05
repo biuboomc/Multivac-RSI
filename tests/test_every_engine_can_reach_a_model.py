@@ -14,10 +14,13 @@ control host, and refuses outright to configure the proxy for an engine that
 does not declare it.  So an undeclared engine cannot be given a reachable
 address even by a run that asks for one.
 
-This was not a case of the mechanism being absent.  Pi already classified the
-proxy's typed failures through ``RSI_DRIVER_PROXY_SCOPE_ID`` while declaring
-``driver_proxy_routed = False`` -- the support was written and the declaration
-was never flipped, so no run could reach it.
+Declaring it is not the whole of being able to use it.  Pi was recorded here
+as already classifying the proxy's typed failures through
+``RSI_DRIVER_PROXY_SCOPE_ID`` while declaring ``driver_proxy_routed = False``;
+reading the engines back on 2026-11-05 showed it did not -- only DSH, Codex
+and Claude Code did, and both PTY engines forwarded a typed refusal as plain
+text.  Both now classify it through one shared
+``CliHarnessGlue.classified_proxy_failure``.
 """
 
 import json
@@ -42,7 +45,12 @@ def test_every_engine_routes_its_model_traffic_through_the_control_host():
 
 
 def test_the_double_harness_is_the_only_undeclared_one_and_runs_no_model_itself():
-    """It composes engines rather than talking to a gateway, so it declares nothing.
+    """It answers in-process rather than talking to a gateway, so it declares nothing.
+
+    It stands in for an engine; it does not compose or run one, which an
+    earlier wording here claimed.  What it stands in for is declared as
+    ``doubles`` and is what its ``needs_pty`` reads -- see
+    tests/test_harness_registry.py.
 
     Stated rather than skipped: if it ever grows its own driver, this is the
     check that has to be revisited.

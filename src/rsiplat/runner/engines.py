@@ -918,6 +918,27 @@ class CodexHarness(CliHarnessGlue):
         )
 
 
+#: The one name OpenCode can ask for an output allowance by.
+#:
+#: Measured, not assumed.  Its ``@ai-sdk/openai-compatible`` provider
+#: serializes the AI SDK's ``maxOutputTokens`` as ``max_tokens`` -- the
+#: published package contains ``max_tokens: maxOutputTokens`` in both its chat
+#: and completion models and the string ``max_completion_tokens`` nowhere at
+#: all -- and the vendored ``opencode-ai@1.18.31`` has no setting that names
+#: the field: its provider configuration schema (``packages/core/src/v1/
+#: config/provider.ts`` at v1.18.31) gives a model ``limit``, ``options``,
+#: ``headers``, ``cost`` and capability flags, and nothing that selects a wire
+#: field name.  The only ``max_tokens`` -> ``max_completion_tokens`` rewrite in
+#: that build is hard-coded inside the built-in ``snowflake-cortex`` provider's
+#: own ``fetch`` and is unreachable from configuration.  A
+#: ``compatibility.maxTokensField`` key does exist -- in a *later* schema
+#: (``https://opencode.ai/config.json`` today declares it with the enum
+#: ``max_completion_tokens`` / ``max_tokens``) -- but not in this build, which
+#: would ignore it where it stands.  So the other field is refused below
+#: rather than written into a file that would look configured and not be.
+OUTPUT_LIMIT_FIELD = "max_tokens"
+
+
 class OpenCodeHarness(CliHarnessGlue):
     engine_id = "opencode"
     license_note = "OpenCode — MIT (opencode-ai / anomalyco/opencode)"
@@ -926,8 +947,9 @@ class OpenCodeHarness(CliHarnessGlue):
     driver_settings = {"base_url": ("RSI_OPENCODE_BASE_URL", "OPENAI_BASE_URL"),
                        "model": ("RSI_OPENCODE_MODEL", "OPENAI_MODEL"),
                        "provider": ("RSI_OPENCODE_PROVIDER",),
-                       "api_key": ("OPENAI_API_KEY",)}
-    driver_defaults = {"provider": "newapi"}
+                       "api_key": ("OPENAI_API_KEY",),
+                       "output_limit_parameter": ("RSI_AGENT_OUTPUT_LIMIT_PARAMETER",)}
+    driver_defaults = {"provider": "newapi", "output_limit_parameter": OUTPUT_LIMIT_FIELD}
     driver_required = ("model",)
     # OpenCode hangs on a non-TTY pipe, and invoke() cannot both allocate a PTY
     # and feed stdin, so this one prompt stays on the command line.
@@ -961,6 +983,30 @@ class OpenCodeHarness(CliHarnessGlue):
         # Same-session multi-turn: track completed turns for ``--continue``.
         self._opencode_turn_count = 0
 
+    def _engine_env(self) -> dict[str, str]:
+        env = super()._engine_env()
+        # The run's output allowance, through the one lever OpenCode gives for
+        # it.  Measured off ``opencode-ai@1.18.31``:
+        # ``ProviderTransform.maxOutputTokens`` is ``Math.min(model.limit
+        # .output, outputTokenMax) || outputTokenMax`` and its result goes to
+        # ``streamText`` as ``maxOutputTokens``, which
+        # ``@ai-sdk/openai-compatible`` serializes as ``max_tokens``.
+        # ``outputTokenMax`` is the built-in ``OUTPUT_TOKEN_MAX`` of 32000
+        # unless ``OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX`` names another
+        # (``packages/opencode/src/effect/runtime-flags.ts``, which takes a
+        # positive integer and ignores anything else).  So the engine was not
+        # sending no allowance -- it was sending 32000, a number no run chose,
+        # which a bound declared below it refuses outright and a bound above it
+        # meters as if the Agent had asked for 32000.  Naming the ceiling makes
+        # the request carry the configured allowance: for a provider the
+        # catalogue does not know, which is every gateway this writes a
+        # provider for, ``limit.output`` merges to 0 and ``0 || ceiling`` is
+        # the ceiling exactly; for one it does know, the smaller of the two
+        # wins, which is still never above what the run configured.
+        env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = str(
+            resolve_max_tokens(model=self.driver_setting("model") or None))
+        return env
+
     def gateway_config_path(self) -> Path:
         cfg_home = Path(
             os.environ.get("XDG_CONFIG_HOME")
@@ -976,6 +1022,19 @@ class OpenCodeHarness(CliHarnessGlue):
             # No gateway configured: OpenCode keeps its own configuration.
             return None
         settings = self.gateway()
+        parameter = settings["output_limit_parameter"]
+        if parameter != OUTPUT_LIMIT_FIELD:
+            # Refused rather than written: see OUTPUT_LIMIT_FIELD for why this
+            # build can only ask by that one name.  A metered driver admits
+            # exactly the field the run configured, so a run that configures
+            # the other one has selected a harness that cannot satisfy it, and
+            # saying so here beats every request coming back as
+            # driver_request_or_usage_invalid with no field named.
+            raise ValueError(
+                f"opencode asks for its output allowance as {OUTPUT_LIMIT_FIELD} and cannot name "
+                f"{parameter!r}: the vendored opencode-ai@1.18.31 provider configuration has no "
+                f"output-allowance field selector, so configure the agent driver's "
+                f"output_limit_parameter as {OUTPUT_LIMIT_FIELD} or select another harness")
         body = {
             "$schema": "https://opencode.ai/config.json",
             "provider": {
@@ -986,6 +1045,12 @@ class OpenCodeHarness(CliHarnessGlue):
                     # not be persisted in the worker workspace or artifacts.
                     "options": {"baseURL": Setting("base_url"),
                                 "apiKey": CredentialRef("braced")},
+                    # The allowance is not configured here; see
+                    # ``_engine_env``.  OpenCode's per-model ``limit.output``
+                    # is the same slot its models.dev catalogue fills, and its
+                    # schema requires ``limit.context`` beside it, so writing
+                    # one would replace a real context window with a number
+                    # this run has nothing to say about.
                     "models": {Setting("model", via=_bare_model):
                                {"name": Setting("model", via=_bare_model)}},
                 }
@@ -1031,9 +1096,13 @@ class OpenCodeHarness(CliHarnessGlue):
         try:
             proc = self.invoke(argv)
             self._opencode_turn_count = int(getattr(self, "_opencode_turn_count", 0) or 0) + 1
-            return self._result_from_process(
+            turn = self._result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files,
             )
+            # The proxy's typed refusal reaches OpenCode only as output text,
+            # and under a PTY both streams arrive on stdout, so both are read.
+            return self.classified_proxy_failure(
+                turn, getattr(proc, "stdout", ""), getattr(proc, "stderr", ""), turn.error)
         except Exception as e:  # noqa: BLE001
             return HarnessTurnResult(messages=(), status="error", error=str(e))
 
@@ -1172,9 +1241,14 @@ class PiHarness(CliHarnessGlue):
         argv.extend(["--", prompt])
         try:
             proc = self.invoke(argv)
-            return self._result_from_process(
+            turn = self._result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files,
             )
+            # Pi was recorded as already classifying these; it did not.  Same
+            # class as OpenCode: a PTY engine that sees the proxy's typed
+            # refusal as output text and nothing else.
+            return self.classified_proxy_failure(
+                turn, getattr(proc, "stdout", ""), getattr(proc, "stderr", ""), turn.error)
         except Exception as e:  # noqa: BLE001
             return HarnessTurnResult(messages=(), status="error", error=str(e))
 
