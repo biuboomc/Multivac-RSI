@@ -291,6 +291,9 @@ class RjobRlaunchBackend:
         pseudo_terminal_devices: bool = False,
         charged_group: str | None = None,
         namespace: str = "",
+        gpu_charged_group: str = "",
+        gpu_namespace: str | None = None,
+        gpu_private_machine: str | None = None,
         image: str | None = None,
         max_gpu_per_lease: int = 1,
         enable_sshd: bool = True,
@@ -404,6 +407,18 @@ class RjobRlaunchBackend:
         self._max_gpu = max(0, int(max_gpu_per_lease))
         self._enable_sshd = bool(enable_sshd)
         self._private_machine = private_machine
+        # The carded side of a split quota, if this deployment has one. The
+        # namespace and private-machine fall back to the 0-card ones when the
+        # profile names only the group: one cluster, two quota groups.
+        self._gpu_charged_group = str(gpu_charged_group or "").strip()
+        if self._gpu_charged_group != str(gpu_charged_group or ""):
+            raise ValueError("gpu_charged_group must not be padded with whitespace")
+        if any(ch.isspace() for ch in self._gpu_charged_group):
+            raise ValueError("gpu_charged_group must not contain whitespace")
+        self._gpu_namespace = (self._namespace if gpu_namespace is None
+                               else str(gpu_namespace).strip())
+        self._gpu_private_machine = (private_machine if gpu_private_machine is None
+                                     else gpu_private_machine)
         self._preemptible = preemptible
         self._auto_restart = auto_restart
         self._default_cpu = float(default_cpu)
@@ -939,6 +954,28 @@ class RjobRlaunchBackend:
                 channel.close()
             return result
 
+    def _quota_target(self, gpu: int) -> tuple[str, str, object]:
+        """The quota group, namespace and private-machine for one lease.
+
+        A deployment whose quota groups are split by card count cannot serve a
+        whole run from one group. A run's first lease is the agent worker,
+        which is always 0-card -- ``agent_cpu_lease_spec`` accepts no gpu
+        field at all -- while a training or inference lease carries a card.
+        Where the group that takes the carded job refuses a 0-card one
+        outright, the run cannot even start: at the deployment this was written
+        for, every run that ever reached ``agent_lease_ready`` had used the
+        0-card group and held no carded lease at all, and no GPU run had ever
+        started.
+
+        The split belongs to the deployment, so the profile names both sides
+        and nothing here is hard-coded. With no gpu group declared this
+        returns exactly what it always returned.
+        """
+        if gpu > 0 and self._gpu_charged_group:
+            return (self._gpu_charged_group, self._gpu_namespace,
+                    self._gpu_private_machine)
+        return self._charged_group, self._namespace, self._private_machine
+
     def provision(self, req: ResolvedLease) -> Handle:
         self._reject_mounts(tuple(req.policy.mounts))
         if req.spec.gpu > self._max_gpu:
@@ -969,30 +1006,36 @@ class RjobRlaunchBackend:
         if req.spec.mem_gb is None:
             mem = max(mem, self._default_memory_mb)
 
+        # Which quota group this lease bills to. A deployment may split them by
+        # card count; one that does not declares no gpu group and every lease
+        # bills where it always did.
+        group, namespace, private_machine = self._quota_target(int(req.spec.gpu))
+
         args: list[str] = [
             "submit",
             f"--name={job_name}",
             f"--gpu={int(req.spec.gpu)}",
             f"--cpu={cpu}",
             f"--memory={mem}",
-            f"--charged-group={self._charged_group}",
+            f"--charged-group={group}",
             f"--image={image}",
             f"--preemptible={self._preemptible}",
             f"--auto-restart={self._auto_restart}",
         ]
-        if self._namespace:
-            args.append(f"--namespace={self._namespace}")
-        if self._private_machine:
-            args.append(f"--private-machine={self._private_machine}")
+        if namespace:
+            args.append(f"--namespace={namespace}")
+        if private_machine:
+            args.append(f"--private-machine={private_machine}")
         if self._enable_sshd:
             args.append("--enable-sshd")
         if req.policy.gpu_pool:
             pool = str(req.policy.gpu_pool)
-            if pool not in (self._charged_group, "default", ""):
-                if pool.replace("-", "_") != self._charged_group.replace("-", "_"):
+            if pool not in (group, "default", ""):
+                if pool.replace("-", "_") != group.replace("-", "_"):
                     raise BackendError(
-                        f"gpu_pool={pool!r} != charged_group={self._charged_group!r}; "
-                        "refuse (no silent pool remap)"
+                        f"gpu_pool={pool!r} != charged_group={group!r} for a "
+                        f"{int(req.spec.gpu)}-card lease; refuse (no silent "
+                        "pool remap)"
                     )
         args.extend(self._extra_submit_args)
         # Platform RSI directory. Not from the lease command, not from the agent.

@@ -44,6 +44,15 @@ RJOB_FIELDS = {
 # Optional site field -> option; absent means the feature is off.
 OPTIONAL_RJOB_FIELDS = {
     "rjob_direct_ssh_port": "direct_ssh_port",  # the unit sshd port that direct ssh relays to
+    # A deployment whose quota groups are split by card count declares the
+    # GPU side here. Absent, every lease goes to rjob_charged_group, which is
+    # what every site did before this existed. A run needs both a 0-card
+    # worker lease and a carded training or inference lease, and a quota group
+    # that refuses 0-card jobs cannot serve the first -- which is why no GPU
+    # run had ever started at the deployment this was written for.
+    "rjob_gpu_charged_group": "gpu_charged_group",
+    "rjob_gpu_namespace": "gpu_namespace",
+    "rjob_gpu_private_machine": "gpu_private_machine",
 }
 REQUIRED_FIELDS = ("control_host", "snapshots_root", "runs_root", "records_root", "python", "tmp_root")
 SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_profile", "no_proxy", "egress_proxy",
