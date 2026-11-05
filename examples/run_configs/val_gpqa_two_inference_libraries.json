@@ -14,7 +14,10 @@
       "transfer_temp_root": "{run_dir}/transfer_temp",
       "ready_timeout_s": 172800,
       "job_prefix": "val-inferlibs",
-      "charged_group": "{site:gpu_pool_charged_group}"
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "gpu_charged_group": "{site:gpu_pool_charged_group}",
+      "gpu_namespace": "{site:gpu_namespace}"
     }
   },
   "agent": {
