@@ -13,7 +13,8 @@
       "rsi_host_root": "{run_dir}",
       "transfer_temp_root": "{run_dir}/transfer_temp",
       "ready_timeout_s": 172800,
-      "job_prefix": "val-trainlibs"
+      "job_prefix": "val-trainlibs",
+      "charged_group": "{site:gpu_pool_charged_group}"
     }
   },
   "agent": {
