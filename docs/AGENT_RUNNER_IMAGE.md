@@ -270,7 +270,7 @@ Codex CLI（如 `@openai/codex@0.154.0`）把期望的 bubblewrap sha256 **编�
 ```bash
 # lean / :dev（仅 rsiplat，不含引擎）
 docker build -f docker/agent-runner/Dockerfile --target lean -t rsiplat-agent-runner:dev .
-# full（+ Node CLIs: codex/opencode/pi + deepseek-harness-sdk）
+# full（+ 五个引擎的二进制：claude / codex / opencode / pi 的 CLI 与 node，+ deepseek-harness-sdk 的 wheel）
 docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
 ```
 

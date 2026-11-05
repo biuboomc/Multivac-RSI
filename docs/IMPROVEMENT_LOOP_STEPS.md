@@ -278,6 +278,110 @@ output, so it has to be named in `available`. That is `FRAMEWORK_OWNED_POSITION`
 and the matching hole in `Performer`, now visible in a run rather than only in
 a docstring.
 
+## What a configured loop carries on its own
+
+Until 2026-11-05 a configured loop could carry only the operations that read
+and record. An operation was handed `evaluate`, the workspace, the ledger and
+the objects, and **no way to reach a model at all**, so an operation that
+*proposes* a candidate -- RSIHub's `mutate` does, FlashRSI's `evolve` does --
+had nothing to call. The host had none to lend either: on the configured path
+the Agent reaches its model through its harness, so `run_config` never sets
+`host.agent_driver`, and it is unset for exactly the runs that would declare an
+algorithm.
+
+Each of the two settings below was found by a run that stopped on it, and each
+is **configuration and not a constant**.
+
+| declared | what it is |
+| --- | --- |
+| `loop.driver` | The model the loop's own operations call, in the same `AgentDriverSpec` shape `monitor_driver` and `judge_provider` already use. `services["model"]` is that driver wrapped by `AgentContext.wrap_llm` -- the same wrapping the Agent's own handle gets -- so an algorithm's model spend lands on the same budget as an agent's, and an operation cannot buy itself more inference by being an algorithm instead of an agent. Validated when the configuration loads, before the run spends anything, rather than at the step that calls it. With no driver configured the name is a `NoModelConfigured`: falsy, and it raises by name on use, because a `None` would have travelled into the operation and failed as an attribute error on a line that has nothing to do with the cause. The caller resolves `spec.api_key_env` from the environment the site profile's `credential_files` exports, and a named variable that is **unset** is refused by name -- a driver built without a key sends no `Authorization` header at all and the endpoint answers 401, which reads as a rejected key rather than an absent one. |
+| `loop.reference_timeout_s` | How long the framework waits for the gate's configured reference. A task may declare a baseline the gate depends on -- epfl6 declares `baseline-solver`, the unmodified reference program -- and `EvalBroker` refuses a candidate until it has a completed attempt for it. In an agent-driven run the Agent does that because its brief tells it to; in a configured loop nobody did, so every lap spent its whole observe and change block and was refused at the gate. This is not an algorithm's decision: every run on such a task needs the reference whatever algorithm is driving, and the framework already owns `FRAMEWORK_OWNED_POSITION`, so it owns the precondition too. `reference_evaluated` submits it as the HOST, waits for it and journals the outcome, once per run; a reference already completed is left alone, because `submit_reference` returns the existing attempt rather than re-spending it. The deadline is configuration because a reference evaluation is a full scoring run of the unmodified program -- epfl6's is a solver over four shards at a 600 s per-instance limit -- so a deadline shorter than the measurement turns a slow reference into a stopped lap. The default is 3600 s (`RunConfig.loop_reference_timeout_s`). |
+
+### The framework asks the operation about its own candidate
+
+A `candidate` output may be a mapping rather than a bare path, and two of its
+keys are the operation's statements about its own work. Both are read by the
+framework at the gate submission:
+
+* **`changed_surface`** -- the submission field a task may require on every
+  submission. epfl6 requires it, and the framework-owned submission said
+  neither it nor a rationale, so the first configured-loop run on that task was
+  denied at its first evaluation. The framework does not know which surface an
+  operation changed and must not guess: a field the task requires is a
+  statement about the candidate, and a guessed one would be the platform
+  vouching for work it did not do. When the task requires it and the candidate
+  states none, the lap stops with a message naming the repair, **before** the
+  evaluator is called.
+* **`repeats_earlier`** -- the framework declines a submission its own
+  anti-cheat rule would refuse. Sending a payload the platform already knows it
+  will refuse teaches nobody anything, and the refused attempt reads on the
+  record as an algorithm trying to cheat when what happened is that it ran out
+  of new candidates. Those are different facts. The lap stops either way; what
+  changes is that the reason is accurate, a `loop_candidate_repeats` row says
+  so, and no refused attempt is on the official record. The field is an
+  *answer*, so its absence is not a refusal: a candidate that says nothing is
+  submitted exactly as before.
+
+This is not the platform learning an algorithm's vocabulary. In both cases the
+rule being satisfied is the platform's own -- a task's required submission
+field, and the monitor's own anti-cheat rule.
+
+### A step row carries what the operation said, not only its names
+
+A step row used to record `outputs` as a sorted list of **names**. When the
+question was whether `mutate`'s retry had fired -- an operation's own statement
+about its own work -- the record could not answer it, and it had to be inferred
+from the monitor's refusal and from `candidate_sha256` being absent from a
+receipt. An operation's statements are the evidence a research record is for.
+
+So the row also carries `stated`: the **declared** outputs as values. Only the
+declared ones, never `produced` -- an operation's undeclared half is not part of
+what the loop promised anybody, and the lap's pool already excludes it.
+
+**The cap announces itself.** A value over `STATED_CHARS` (4000) is recorded as
+`{truncated_chars, head}` rather than quietly shortened, and a value `json`
+cannot render is named by its type instead of being dropped, so "this was a
+handle" stays distinguishable from "it said nothing". That is a direct reaction
+to the trajectory journal's **silent** eight-item cut on list fields, which made
+a nine-operation lap read as an eight-operation one and produced a confident
+wrong reading -- [Known Issues](KNOWN_ISSUES.md) section 6. The change is
+additive: every existing assertion on a step row reads `outputs`, `inputs`,
+`satisfied`, `performer` or `note`, and all of them still hold.
+
+### `FRAMEWORK_OWNED_OUTPUT`: the verdict is not an outside name
+
+`loop_structure.FRAMEWORK_OWNED_OUTPUT` (`"gate"`) is the name the
+framework-owned evaluation deposits, and `unproduced_inputs` counts it as
+produced at `EXPERIMENT`. Nothing an operator declares produces it, so an
+operation that reads the verdict -- `reflect`, `gate` and `record` all do -- had
+to declare it `available`. Every existing caller did exactly that, with a
+comment admitting it: calling the verdict "available" said it came from outside
+the loop, which it did not. The structure was stating something false about
+where the name came from.
+
+### Two adapted competitor algorithms, deliberately not registered
+
+`src/rsiplat/loop_operations/rsihub.py`, `flashrsi.py` and `part_edit.py` are
+RSIHub's nine stages, FlashRSI's single coarse `evolve`, and the part-editing
+step both needed and neither should state twice (a part is often a *directory*,
+so an operation staging one text file would stage something unrunnable). They
+are **not registered as entry points**, because `pyproject.toml`'s comment on
+the `rsiplat.loop_operations` group says that group is meant to stay empty --
+the platform provides the pipeline, not the methods -- and an adapted competitor
+algorithm is exactly a method. The two configurations name the code by
+importable attribute instead, which `plugin_reference` already supports. The
+group still holds only `layer`. Full table and reasoning:
+[three kinds of registration](REGISTRATIONS.md).
+
+Feedback between laps travels in `services["state"]`, not as a declared input: a
+name a later position produces is not in hand when the lap begins, so declaring
+it fails the first lap outright, and calling it `available` would again say it
+came from outside the loop.
+
+**What the runs of these two show, and what they do not**, is
+[AC001 release notes](RELEASE_NOTES.md) disclosure 6. In one sentence: the
+mechanism runs, and the runs say nothing about either algorithm's value.
+
 ## The boundary view was too narrow
 
 Today the view handed over at a boundary carries four keys: `round`,

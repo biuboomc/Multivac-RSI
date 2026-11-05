@@ -6,7 +6,10 @@
 下面第 1、2 条留在这里而不是直接改掉，是因为它们**需要先定一个策略数值**——超时
 多久算卡死、多久没有进展算没有进展。这个数值一改就改变所有运行的行为，该由使用这
 套平台的人来定，不该由改代码的人替他定。第 3 条是一个新工作区的环境陷阱，它在仓库
-里修不了；第 4、5 条是已经记下来、本版不动的缺口。
+里修不了；第 4 到 8 条是已经记下来、本版不动的缺口。其中第 7、8 条是两处**被审查过
+并且故意留着**的洞，留它们的理由写在各自那一条里——第 7 条是因为先拒类型会让真正
+的那道防线变得不可达，第 8 条是因为换掉它要先给一个 entry point 文法的便车找到代码
+里的等价写法。
 
 ## 1. 上层 Agent 只是"答得慢"时，activation 没有无进展超时
 
@@ -211,3 +214,68 @@ visible" 一节，取自 hill-climb、layered 和 OPRO 三次运行自己的 `st
 **为什么没有直接修。** 这个值留着是为了已有配置还能照原样反序列化；把检查提前到
 配置加载，等于把一个今天只在运行时出现的拒绝变成启动期拒绝，会改变已有配置的
 启动行为。
+
+## 6. 轨迹日志把列表字段截到 8 项，而且**不留标记**
+
+**影响。** `src/rsiplat/monitor.py` 的脱敏路径对任何列表字段取 `list(val)[:8]`
+（写这一条时在第 622 行），截完之后**没有任何标记说它截过**。于是一条九个操作的
+`loop_started` 在轨迹日志里读起来就是八个操作。同一个文件里还有第二处同样的上限
+（`list(raw_checks)[:8]`，用于观测的 checks 列表）。
+
+**证据。** 2026-11-05 的 RSIHub 配置循环运行：`loop_started` 记下了那次运行九个
+已解析操作里的八个，而**读到八条的人把它当成了解析失败**——`resolve_operations`
+从 worktree 和从冻结快照都返回九条。这一条是那次误读留下的，不是读代码推出来的。
+
+**现在应该怎么做。** 任何列表字段的**条数**都不要从轨迹日志里读。`loop/steps.jsonl`
+每个步骤一行，要数就数那里。
+
+**为什么没有直接修。** 加宽这个上限要动脱敏路径，而要动它的时候有运行在跑。值得
+对照的是同一天加进去的另一个上限：`loop_runner.STATED_CHARS`（4000）超限时记成
+`{truncated_chars, head}`，**宣告自己截过**——那个形状正是因为这一条产生过一个
+自信的错误读数才那样写的。见[改进循环的位置](IMPROVEMENT_LOOP_STEPS.md)。
+
+## 7. 没有任何东西要求 `rsiplat.driver_services` 里注册的条目真的是一个 `ManagedModelService`
+
+**影响。** `_load_configured_factory` 加载 entry point 指向的任何东西，
+`prepare_managed_driver` 对 `prepare` / `close` 做 duck-type。所以往这个组里注册一个
+根本不是 `ManagedModelService` 子类的对象，运行时没有东西会拒绝它。`close(host)`
+可以被实现覆盖，这一条是按设计。
+
+**这是被审查过、并且故意留着的。** 在那里拒绝一个非契约的 `prepare`，会让**结果
+形状检查变得不可达**，而那个检查才是对一个不可信插件的防线。先拒类型，等于把唯一
+真正看见插件返回了什么的那道检查关掉。
+
+**契约这一侧被守住的是什么**（这样"故意留着"不会读成"那边什么都没有"）：三个
+hook（`server_argv`、`endpoint_serves`、`bound_probe_source`）的参数集被逐个钉住；
+"没有任何已注册的实现替换掉 `prepare` 或 `served_model`"这条断言按整个组参数化，
+所以第三个实现出现的那天就被覆盖；另有一遍是把契约的整个 body 跑在一个对十二个
+训练 / 评测 / 候选挑选句柄全部抛异常的 Host 包装上。这个守卫是被**证明会响**的：
+往 `contract.py` 里注入一个 `host.bind_training_action(None)` 之后它点名那个句柄
+失败，然后 `contract.py` 被还原并逐字节比对过。
+
+见[托管模型服务](MANAGED_DRIVER_SERVICES.md)与
+`docs/development_records/2026-11-04-r8-managed-service-audit.md`。
+
+## 8. 评测的角色检查归结为类上的一个 `selection_free` 声明
+
+**影响。** `src/rsiplat/task_evaluation.py` 的 `check_entry_role` 读
+`getattr(plugin, "selection_free", False) is True`，再要求"角色是 `selection`"与
+"它什么都不打分"这两件事一致。于是一个注册成 `[scorer]`、而 `bind()` 其实什么都
+没注册的插件，没有 `selection_free` 这个属性，`scores_nothing` 为假，角色相符，
+**现有的每一个测试都会放它过**。
+
+**这个洞今天是空的，但那是审出来的，不是由一条常设测试守住的。**
+`pyproject.toml` 的 `rsiplat.task_evaluations` 有九条：八条 `[scorer]` 都真的注册了
+各自 benchmark 的评测适配器与评分后端，一条 `[selection]`（`layer`）确实什么都不
+打分，也确实在类上声明了 `selection_free = True`。这九条是逐条读过的；没有任何测试
+在每次运行时重新证明"一个 `[scorer]` 真的注册了东西"。
+
+**现在应该怎么做。** 往这个组里加一条 `[scorer]` 的时候，自己确认它的 `bind()`
+真的注册了评测适配器和评分后端。角色检查不会替你确认这件事，它只会在一个插件
+**声明了** `selection_free` 而角色写成 `scorer` 时报错。
+
+**为什么没有直接修。** 角色现在搭的是 entry point 文法的 `EntryPoint.extras` 便车，
+换成一张代码表要先给角色找一个代码里的等价写法——[三类注册](REGISTRATIONS.md#那么这些表到底该在元数据里还是该像-harness-引擎那样写进代码)
+把这件事连同那六个组一起记成了一个需要**代码表等价写法**的决定，并从那一边指回
+这一条。在那之前这里能加的只有一条"注册的东西真的打分"的测试，而那条测试
+要能看见 `bind()` 注册了什么，等于把 Host 的绑定过程搬进单元测试。

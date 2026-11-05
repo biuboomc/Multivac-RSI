@@ -93,6 +93,32 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 地方，照样用任务包里自带的操作那一套方式被选中。会破坏这条规则的是为了平台自己
 省事而塞进来的**方法**——一个变异算子、一条选择规则、一个 gate 策略。目前没有。
 
+### 两个适配过来的竞品算法在 `loop_operations/` 里，而且**故意没有注册**
+
+`src/rsiplat/loop_operations/` 下另有三个模块，它们**不在任何 entry point 组里**：
+
+| 模块 | 是什么 |
+| --- | --- |
+| `rsihub.py` | RSIHub 的九个 stage。位置不由 stage 名字决定，由 `loop_structure.RSIHUB_STAGE_POSITIONS` 给定：select / rollout / analyze 在 observe 的填充，mutate 在 change 的填充，novelty / validate 在 change→experiment，reflect / gate / record 在 experiment→observe |
+| `flashrsi.py` | FlashRSI 的一个粗粒度 `evolve`。它**一次执行**覆盖 observe / change / experiment 三个位置（`covers`），而不是被调用三次 |
+| `part_edit.py` | 两者都需要、而两者都不该各写一遍的那件事：一个 part 常常是一个**目录**。EPFL 的 solver part 就是 `solver/`，checker 跑的是 `sh {solver}/run.sh`，所以只放一个文本文件进去等于交一个跑不起来的候选。这个模块改写 part 里由配置点名的那一个文件，交的是整个 part 的副本 |
+
+**为什么没有注册。** `pyproject.toml` 在 `rsiplat.loop_operations` 上的注释说这个组
+应当保持空着——平台提供流水线，不提供方法。一个适配过来的竞品算法恰恰就是"方法"，
+注册它就会让上一节那条规则第一次失效。所以两份配置用
+[插件引用](PLUGIN_REFERENCES.md)的**可导入属性**形式直接点名它们的代码，例如
+
+```json
+{"name": "select", "plugin": "select = rsiplat.loop_operations.rsihub:select"}
+```
+
+（`examples/run_configs/val_epfl6_rsihub.json`、`val_epfl6_flashrsi.json`）。
+这个组到今天仍然**只有 `layer` 一条**——`pyproject.toml` 里数得出来。
+
+**这两个算法的运行说明了什么、没说明什么**，见
+[AC001 发布说明](RELEASE_NOTES.md)第 6 条。那一条的要点是：机制跑了，两个算法的
+价值没有被这些运行说明，而且把收据条数当候选条数会高估搜索量。
+
 ## 其余的都是配置
 
 一次运行的差别全在这三份东西里：
@@ -243,6 +269,12 @@ ValueError: plugin selection requires exactly one rsiplat.task_setups:configured
 `EntryPoint.extras` 便车的，换成代码表就得先给角色找一个代码里的等价写法。这些都
 不是在一个发布阻塞上该顺手做的事——那样做出来的是第二个阻塞。要做它的时候，这一节
 就是它的理由。
+
+这个便车还留着一个洞，它要和这件事一起被收掉，所以写在那一边：角色检查最终归结为
+类上的一个 `selection_free` 声明，于是一个注册成 `[scorer]`、而 `bind()` 其实什么
+都没注册的插件会通过检查。今天这个洞是空的（九条里八条 `[scorer]` 都真的注册了
+东西），但那是**审出来的，不是由一条常设测试守住的**——见
+[已知问题](KNOWN_ISSUES.md)第 8 条。
 
 ### `rsiplat.layer_activations` 是层算法自己的组
 

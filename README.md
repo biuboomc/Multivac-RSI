@@ -43,6 +43,15 @@ Host 只提供资源执行、固定评测、权限、预算、审计和观测。
 
 ## 📢 News
 
+- **[2026/11/05]** **被配置的循环自己能跑完一圈**：一个 `loop` 现在可以声明自己的模型
+  （`loop.driver`，和 `monitor_driver` / `judge_provider` 同一种形状，句柄按运行的预算包装），
+  框架会在 gating 之前自己把任务声明的参考评测跑完（`loop.reference_timeout_s`，默认一小时），
+  候选自己说明它改了哪个面（`changed_surface`）以及它是不是在重复（`repeats_earlier`），
+  步骤行开始记录操作**自己说的话**而不只是名字（`stated`，超限时记成
+  `{truncated_chars, head}`）。所有被配置的模型调用收敛到**一个**凭据设置
+  `RSI_DRIVER_KEY`。另外两个适配过来的竞品算法（RSIHub 的九个 stage、FlashRSI 的一个
+  `evolve`）进了 `src/rsiplat/loop_operations/`，**故意不注册**成 entry point。
+  这些运行说明了什么、没说明什么，见 [AC001 发布说明](docs/RELEASE_NOTES.md)第 6 条。
 - **[2026/11/03]** **AC001 发布线**：文档按"三类注册 + 其余都是配置"重写；分层从平台
   组件变成 `rsiplat.loop_operations` 里的一个**注册算法对象**，`layers.py` 退役；
   评测变成完全可配置（零个、一个或多个 profile，一次运行里可以混用权限）；
@@ -76,7 +85,7 @@ Host 只提供资源执行、固定评测、权限、预算、审计和观测。
 | --- | --- | --- | --- |
 | **设备注册** | 接入一种算力。**一个后端就是一台设备** | `rsiplat.compute.backend` 的协议；`rsiplat.backends` entry point，或进程内 `register()` | 平台自带 `local`、`docker`、`rjob`、`mock-rjob`、`mock-sandbox`。**设备类只有一个**（`compute_backend`）；设备这层在设计上也能描述仪器、机械臂、仿真器，但第二种设备从未接入过，这条通用性没有被任何运行验证 |
 | **库注册** | 把一个**外部库**适配到平台的循环上。适配发生在库这一级——一个库适配好之后，库里的算法就都能用 | `rsiplat.library_catalog` 的六个契约（train / infer / eval / perf / base / algorithm）；托管模型服务是 `rsiplat.driver_services` | 逐库状态见[库支持矩阵](docs/LIBRARY_SUPPORT.md)，数量与卡点见[交付状态](docs/DELIVERY_STATE.md) |
-| **算法注册** | 注册一个放在循环某个位置上的算法对象 | `rsiplat.loop_operations` | 这个组本来故意空着（平台提供流水线，不提供方法）。现在有**一条**：分层 |
+| **算法注册** | 注册一个放在循环某个位置上的算法对象 | `rsiplat.loop_operations` | 这个组本来故意空着（平台提供流水线，不提供方法）。现在有**一条**：分层。`loop_operations/` 目录里另外还有两个适配过来的竞品算法（RSIHub、FlashRSI），它们**故意没有注册**，由配置按可导入属性点名——见[三类注册](docs/REGISTRATIONS.md) |
 
 剩下的都是配置里的**选择点**，不是第四类注册：任务选哪个评测插件、选哪个 task
 setup、Agent 选哪个 harness 引擎、Driver 选哪条边界检查、Monitor 选哪条复核规则。
@@ -104,6 +113,8 @@ setup、Agent 选哪个 harness 引擎、Driver 选哪条边界检查、Monitor 
 
 **`newloop` 就是递归**：一个 `newloop` 操作是又一整圈三块循环，它的观察对象是下一层
 循环的轨迹和结果。所以分层不是另一套机制，而是同一个结构作用在另一种对象上。
+
+**一个被配置的循环现在自己就能跑完一圈。** 它可以声明自己要调的模型（`loop.driver`，句柄和 Agent 那个句柄同一种包装，所以算法的 token 花在同一本预算上）；框架在 gating 之前自己把任务声明的参考评测跑完（等多久由 `loop.reference_timeout_s` 说，默认一小时）；候选自己说明它改了哪个面（`changed_surface`）和它是不是在重复（`repeats_earlier`），框架照这两句话决定提交还是停；步骤行记录操作**自己说的话**（`stated`），超限时记成 `{truncated_chars, head}`——宣告自己截过。
 见[改进循环的位置](docs/IMPROVEMENT_LOOP_STEPS.md)。
 
 ### 分层是一个注册的算法对象，不是平台组件
@@ -276,6 +287,7 @@ checker 放在另一个租约里，两者从不同处一个单元；Agent 只看
 | 示例 | 内容 | 状态 |
 |---|---|---|
 | `examples/algorithm_packages/` | RSIHub `hill_climb` / `hyperagents`、FlashRSI OPRO 接到循环的位置上，各有一次真实结果 | ✅，但**每个算法 n=1**，行与行之间的差不是效果的证据 |
+| `src/rsiplat/loop_operations/{rsihub,flashrsi}.py` | 同样两个算法适配成**配置里的操作**（九个 stage / 一个覆盖三位置的 `evolve`），由 `val_epfl6_rsihub` 与 `val_epfl6_flashrsi` 在 EPFL LUT-6 上驱动 | ⚪ 机制跑了；两个算法的价值**没有**被这些运行说明，数字见 [AC001 发布说明](docs/RELEASE_NOTES.md)第 6 条 |
 | `library_arc_cpu` | lm-evaluation-harness ARC Easy，`sshleifer/tiny-gpt2`，本地 CPU | ⚪ |
 | `examples/plugins/user_process` | 用户自有进程算力插件 + `json_accuracy` 评测插件 | ⚪ |
 
@@ -471,7 +483,7 @@ src/rsiplat/
 ├── driver_services/                                 托管模型服务：contract.py 是库中立的契约
 ├── task_setups/, task_evaluations/, score_backends/ 通用任务准备、注册的评测插件与评分实现
 ├── loop_structure.py, loop_runner.py, loop_host.py  改进循环的六个位置、执行与接线
-├── loop_operations/                                 本发行版注册的算法对象（只有层算法）
+├── loop_operations/                                 注册的算法对象（只有层算法），外加两个故意未注册的适配算法
 ├── layer_link.py, child_runs.py, self_iteration.py  层栈的跨进程链路与自我迭代
 ├── human_step.py, write_back.py                     由人执行的位置，以及产物写回
 ├── library_catalog.py, site_profile.py              可被点名的库目录；本机站点配置的唯一解析处
@@ -573,6 +585,7 @@ Dockerfile 构建，有的不含 Claude Code。
   配置和片段用 `{site:NAME}` 引用；`test_committed_examples_carry_no_site_values` 会检查，
   提交前可以跑 `python scripts/site_leak_check.py`。
 - **凭据不进仓库、不进 argv、不进日志。** 只通过站点配置的 `credential_files` 读入控制器环境。
+- **被配置的模型调用只认一个凭据设置：`RSI_DRIVER_KEY`。** 它解析到哪个端点、哪个文件，是站点配置的事。`tests/test_one_credential_setting.py` 拒绝任何别的 `RSI_*{DRIVER,SOLVER,LLM,API}*KEY` 形状的设置出现在随发行版提供的配置里，并且先断言自己确实找到了配置可检查（一次通过不能来自什么都没找到）。管的是**模型调用**，不是仓库里每一个 `RSI_*KEY`——算力侧的凭据（例如 `RSI_BRAINBOX_KEY`）不在这条规则里。
 - **后端如实声明能力。** 做不到就拒绝，不静默降级。
 - **研究归 Agent。** Host 不选候选、不编排下一轮。
 - **没有被重复过的结果就说它没有被重复过。** 一次运行是 n=1，两次运行之间的差不是效果的证据。

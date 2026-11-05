@@ -166,6 +166,65 @@ held-out（sealed，`test` 划分）分数：
 **怎么数的。** 在 `src/` 里搜设备类的声明，只有这一处；它也是设备描述里唯一会
 出现的 `device_class` 取值。见[三类注册](REGISTRATIONS.md#一设备注册)。
 
+### 6. 两个适配过来的竞品算法：机制跑了，两个算法的价值没有被这些运行说明
+
+RSIHub 的九个 stage 和 FlashRSI 的一个 `evolve` 适配成了配置里的操作
+（`src/rsiplat/loop_operations/{rsihub,flashrsi,part_edit}.py`；**故意不注册**成
+entry point，理由见[三类注册](REGISTRATIONS.md)）。驱动它们的两份配置是
+`examples/run_configs/val_epfl6_rsihub.json` 与 `val_epfl6_flashrsi.json`，任务是
+EPFL LUT-6 工艺映射，指标 `mean_lut_ratio`，方向 **minimize**。
+
+**读数的时间点要先说清楚。** 下面的数取自十一个运行目录
+（`ac001-val-rsihub-20261105a`–`h`、`ac001-val-flashrsi-20261105a`–`c`）自己的
+36 份 `receipt.json`，读于 2026-11-05 14:55（+0800）。读的时候
+`…rsihub-20261105g` 和 `…rsihub-20261105h` 的 `monitor_trajectory.jsonl` 还在被写
+（最后写入 14:52 与 14:54），也都没有 `loop_finished` 行——**这两个运行当时还没有
+结束**，它们的数之后可能变。
+
+**基线。** 未改动的参考 solver（`baseline-solver`，程序指纹 `71b6f47af888…`）在
+`validation` 划分、5 个实例上：`mean_lut_ratio` = **1.5773059818086757**，
+`feasible_rate` = **1.0**。这个值在 16 份收据里逐位相同（5 份是 gate 的参考
+attempt，11 份是算法对父代做的无计费探针），所以这是这个任务自己的数，不是一次
+重新实现。
+
+**被打过分的候选程序一共只有三个**（20 份候选收据）：
+
+| 程序指纹 | `mean_lut_ratio` | `feasible_rate` | 出现在 |
+| --- | --- | --- | --- |
+| `093ba29faaea…` | **1.456496695092475** | 1.0 | 1 份：`…rsihub-20261105d` 的计费 gate attempt `att-508598cd18` |
+| `fc25cb2bf51f…` | 1.8401834728736521 | 1.0 | 1 份：`…rsihub-20261105e` 的第三次无计费探针 |
+| `6627e2c77128…` | **3.0** | **0.0** | **18 份**：4 次计费 gate attempt（`…e`、`…f`、`…g`、`…flashrsi-a`）＋ 14 个无计费探针单元 |
+
+3.0 / 0.0 就是这两份配置自己写的 `infeasible_score`（两份都是 `3.0`）。
+
+**所以这些运行是什么、不是什么。**
+
+* **是**机制跑了的证据：参考评测由框架自己跑完并记进日志，候选被冻结，gate 评测
+  出收据，九个 stage 按 `RSIHUB_STAGE_POSITIONS` 依次交接，FlashRSI 的 `evolve`
+  一次执行被记在三个位置上。
+* **不是**任何一个算法有价值的证据。十一次运行里只有五次走到计费的 gate attempt，
+  而被打过分的不同程序只有三个。
+* **尤其不要把收据条数当候选条数。** 那 18 份 3.0 / 0.0 是**同一个程序**被量了
+  18 次，不是 18 个候选。FlashRSI 的两次探针调用各评了 7 个单元（1 个父代 ＋
+  声明的 `population: 6`），而那 6 个"种群成员"的程序指纹全是 `6627e2c77128…`——
+  同一个程序的六份拷贝。三次运行（`…e`、`…f`、`…flashrsi-a`）就是以
+  `framework evaluation refused: monitor anti-cheat: identical payload resubmitted`
+  结束的。
+* **那个可行且优于基线的候选是 n=1。** `att-508598cd18` 在 gate（`validation`，
+  5 个实例）上是 1.456496695092475，基线同一划分上是 1.5773059818086757；逐实例
+  是 i2c 253/173、max 645/511、priority 160/86、sin 1252/994、square 4161/2894
+  （测得值/记录值），五个里有三个的耗时贴着配置的 600 秒单实例上限
+  （509.98s、590.25s、590.26s）。它**没有**在 held-out 上被评过。一次是一次，
+  不是效果。
+
+**"不可行"为什么不是在提交之前就能被挡住的。** RSIHub 的 `validate` 对一个 `.sh`
+目标跑的是 `sh -n`（`src/rsiplat/loop_operations/rsihub.py`），也就是只检查它能不能
+被解析。一个语法合法、语义是错的 `run.sh` 照样通过 `validate`，所以"不可行"这件事
+只能从评测里得到。
+
+**这一条给的全是任务自己的数，没有相对分数。** 相对分数暗示一个上限，而这个项目
+已经交付过一个正是这个形状的缺陷。
+
 ## 这一版有什么
 
 ### 三类注册，其余都是配置
@@ -188,6 +247,60 @@ held-out（sealed，`test` 划分）分数：
 三个块（observe / change / experiment）、三处填充、三处连接，共六个位置。
 **自由就是没有操作**：结构为空就是 Agent 自己驱动，这是今天的默认行为，不是一个
 要打开的模式。`newloop` 就是递归。见[改进循环的位置](IMPROVEMENT_LOOP_STEPS.md)。
+
+### 被配置的循环自己能跑完一圈
+
+在这之前，一个被配置的循环只能承载"读和记"的操作：操作拿到 `evaluate`、工作区、
+账本和对象，**完全没有办法去调一个模型**，所以一个会**提候选**的操作（RSIHub 的
+`mutate`、FlashRSI 的 `evolve`）根本没有东西可调。现在：
+
+- **`loop.driver`**——一个循环声明它自己那些操作要调的模型，形状和 `monitor_driver`
+  / `judge_provider` 用的 `AgentDriverSpec` 一样；句柄由 `AgentContext.wrap_llm`
+  包装，和 Agent 自己那个句柄是同一种包装，所以算法的 token 花在**同一本预算**上。
+  配置加载时校验，不是到调它那一步才报。
+- **`loop.reference_timeout_s`**——框架在 gating 之前自己把任务声明的参考评测跑完，
+  这个值说它愿意等多久（默认 3600 秒）。它是配置而不是常量，因为一次参考评测就是
+  一整次对未改动程序的打分，比测量本身短的截止时间会把一个慢参考变成一个停住的
+  lap。
+- **`changed_surface`**——候选自己说明它改了哪个面。任务要求这个字段而候选没说时，
+  lap 在**调评测器之前**就停下并给出修法：框架不知道操作改了什么，也不该猜，因为
+  一个任务要求的字段是关于候选的陈述，猜出来的那个等于平台替自己没做的工作背书。
+- **`repeats_earlier`**——框架替操作拒掉一个"平台自己的反作弊规则本来就会拒"的提交，
+  并记一条 `loop_candidate_repeats`。lap 两种情况下都停，区别是记录里的理由是准的，
+  而且官方记录上不留一次被拒的 attempt——"想作弊"和"没有新候选了"是两件不同的事。
+- **`stated`**——步骤行开始记录操作**自己说的话**（只记声明过的输出），不再只记名字。
+  超过 `STATED_CHARS`（4000）时记成 `{truncated_chars, head}`，**宣告自己截过**，
+  因为轨迹日志那个不宣告的八项上限已经产生过一个自信的错误读数（见
+  [已知问题](KNOWN_ISSUES.md)第 6 条）。
+
+见[改进循环的位置](IMPROVEMENT_LOOP_STEPS.md)。
+
+### 被配置的模型调用只认一个凭据设置
+
+随发行版提供的配置里现在只有 `RSI_DRIVER_KEY` 一个凭据设置，共 **28 处**，分布在
+**27 份运行配置与片段**加上随发行版提供的站点模板。退役的五个名字是
+`RSI_ASTRA_DRIVER_KEY`、`RSI_CLAUDE_DRIVER_KEY`、`RSI_GPT_DRIVER_KEY`、
+`RSI_SOLVER_KEY`、`RSI_TENSORIS_DRIVER_KEY`。
+
+退役的理由不是整洁：其中几个名字读的是**同一个文件**，四个名字被依次探测时报的是
+**同一个余额**——一个账户戴五个标签，于是一次运行的配置说不出它花的是哪个余额。
+`RSI_TENSORIS_DRIVER_KEY` 是另一回事，它属于另一个端点：发给网关它返回
+*401 Invalid token*，读起来像一把坏钥匙而不是一个错地址，当时也正是这样被读错的。
+它解析到哪个端点、哪个文件，仍然是站点配置的事。
+
+`tests/test_one_credential_setting.py` 拒绝任何别的
+`RSI_*{DRIVER,SOLVER,LLM,API}*KEY` 形状的设置出现在随发行版提供的配置里，并且先
+断言自己确实找到了配置可检查——一次通过不能来自"什么都没找到"。**范围要说准**：
+这条规则管的是**被配置的模型调用**，不是仓库里每一个 `RSI_*KEY`；算力侧的凭据
+（例如 `RSI_BRAINBOX_KEY`）不在这条规则里，照旧。
+
+### 两个适配过来的竞品算法，故意不注册
+
+RSIHub 的九个 stage 与 FlashRSI 的一个覆盖三位置的 `evolve` 在
+`src/rsiplat/loop_operations/` 里，**没有**注册成 entry point——`pyproject.toml` 在
+那个组上的注释说它应当保持空着（平台提供流水线，不提供方法），而一个适配过来的
+竞品算法恰恰就是"方法"。两份配置用可导入属性直接点名它们的代码。那个组到今天仍然
+只有 `layer` 一条。**这些运行说明了什么、没说明什么，见上面第 6 条。**
 
 ### 评测是完全可配置的
 
