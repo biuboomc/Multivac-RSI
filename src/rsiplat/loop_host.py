@@ -442,6 +442,10 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     laps_log = loop_dir / "laps.jsonl"
     triggers = evaluation_triggers(structure)
     current: dict[str, Any] = {"round": 0, "candidate": None, "evaluated": False,
+                               # What an operation of this lap said about the
+                               # staged candidate's validity, if one said
+                               # anything. Reset with the candidate.
+                               "invalid": None,
                                # Once per run, not once per lap.
                                "reference": False}
 
@@ -457,6 +461,11 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         if not outcome.nested and produced.get("candidate") is not None:
             current["candidate"] = produced["candidate"]
             current["evaluated"] = False
+            current["invalid"] = None
+        validation = produced.get("validation")
+        if (not outcome.nested and isinstance(validation, Mapping)
+                and validation.get("ok") is False):
+            current["invalid"] = dict(validation)
         if (outcome.position, outcome.operation) not in triggers:
             return None
         candidate = current["candidate"]
@@ -493,6 +502,29 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 "the staged candidate repeats a payload this run already "
                 "submitted, which this task's monitor refuses, so it was not "
                 "submitted; the operation said so itself")
+        invalid = current.get("invalid")
+        if invalid is not None:
+            # An operation of this lap measured or parsed the candidate and
+            # said it was not fit to submit. Spending the gate anyway is what
+            # the probe arm of epfl6 did: validate returned ok false three
+            # times, naming 2.700578034682081, 1.6266044147712286 and
+            # 1.5773059818086757 against a parent of 1.5773059818086757, and
+            # all three were billed at the gate regardless -- the whole point
+            # of measuring first, paid for and then thrown away. Only the
+            # algorithm's own ``gate`` stage read ``validation``, and that runs
+            # after this position, which is to say after the bill.
+            #
+            # Billing is the framework's act, so declining is too. This is the
+            # framework reading what an operation said about its own
+            # candidate, the same way it reads ``changed_surface`` and
+            # ``repeats_earlier``.
+            journal.append("loop_candidate_invalid", step=step_id, ok=False,
+                           path=rel, checks=invalid.get("checks"),
+                           probe=invalid.get("probe"))
+            raise StopLap(
+                "an operation of this lap reported the staged candidate unfit "
+                "to submit ('validation' with ok false), so the gate was not "
+                "spent on it; the operation said so itself")
         if not current["reference"]:
             reference_evaluated(broker, journal,
                                 timeout_s=config.loop_reference_timeout_s())

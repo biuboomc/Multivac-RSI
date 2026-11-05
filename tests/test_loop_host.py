@@ -412,6 +412,91 @@ def mutate_repeating(call):
     assert declined and declined[0]['ok'] is False
 
 
+def test_a_candidate_an_operation_called_unfit_is_not_submitted(tmp_path, monkeypatch):
+    """Measuring before the gate is pointless if the gate is billed anyway.
+
+    The epfl6 probe arm did exactly that: ``validate`` measured the candidate
+    unbilled and returned ``ok: False`` in all three rounds -- naming
+    2.700578034682081, 1.6266044147712286 and 1.5773059818086757 against a
+    parent of 1.5773059818086757 -- and all three were billed at the gate
+    regardless, because the only reader of ``validation`` was the algorithm's
+    own ``gate`` stage, which runs after this position.
+
+    Billing is the framework's act, so declining is too.
+    """
+    ops = OPS + '''
+
+def mutate_then_judged(call):
+    (call["workspace"] / "cand.txt").write_text("staged", encoding="utf-8")
+    return {"candidate": {"path": "cand.txt"}}
+
+
+def validate_refusing(call):
+    return {"validation": {"ok": False, "checks": {"non_empty": True},
+                           "probe": {"score": 2.700578034682081,
+                                     "parent_score": 1.5773059818086757,
+                                     "better": False}}}
+'''
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'positions': {
+            'change': [{'name': 'mutate',
+                        'plugin': 'mutate = package:ops.py:mutate_then_judged',
+                        'outputs': ['candidate']}],
+            'change->experiment': [
+                {'name': 'validate',
+                 'plugin': 'validate = package:ops.py:validate_refusing',
+                 'inputs': ['candidate'], 'outputs': ['validation']}]}}})
+    (tmp_path / 'package' / 'ops.py').write_text(ops, encoding='utf-8')
+
+    report = run_from_config(RunConfig.load(config.source_path))
+    loop = report['loop']
+    assert 'unfit to submit' in loop['stopped']
+    assert 'the operation said so itself' in loop['stopped']
+    runs = Path(config.run_dir) / 'heval/evaluation_runs'
+    assert not runs.exists() or list(runs.iterdir()) == [], 'the gate was billed'
+    journal = [json.loads(line) for line in
+               (Path(config.run_dir) / 'monitor_trajectory.jsonl').read_text(
+                   encoding='utf-8').splitlines() if line.strip()]
+    declined = [row for row in journal if row.get('event') == 'loop_candidate_invalid']
+    assert declined and declined[0]['ok'] is False
+    # The number that decided it is on the record, not just the verdict.
+    assert declined[0]['probe']['score'] == 2.700578034682081
+
+
+def test_a_validation_that_passed_does_not_become_a_refusal(tmp_path, monkeypatch):
+    """``ok: True`` is an answer, and so is a validation nobody declared."""
+    ops = OPS + '''
+
+def mutate_then_ok(call):
+    (call["workspace"] / "cand.txt").write_text("staged", encoding="utf-8")
+    return {"candidate": {"path": "cand.txt"}}
+
+
+def validate_passing(call):
+    return {"validation": {"ok": True, "checks": {"non_empty": True}}}
+'''
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'positions': {
+            'change': [{'name': 'mutate',
+                        'plugin': 'mutate = package:ops.py:mutate_then_ok',
+                        'outputs': ['candidate']}],
+            'change->experiment': [
+                {'name': 'validate',
+                 'plugin': 'validate = package:ops.py:validate_passing',
+                 'inputs': ['candidate'], 'outputs': ['validation']}]}}})
+    (tmp_path / 'package' / 'ops.py').write_text(ops, encoding='utf-8')
+
+    report = run_from_config(RunConfig.load(config.source_path))
+    assert 'unfit to submit' not in (report['loop']['stopped'] or '')
+    journal = [json.loads(line) for line in
+               (Path(config.run_dir) / 'monitor_trajectory.jsonl').read_text(
+                   encoding='utf-8').splitlines() if line.strip()]
+    assert not [row for row in journal
+                if row.get('event') == 'loop_candidate_invalid']
+
+
 def test_a_candidate_that_does_not_say_so_is_submitted_as_before(tmp_path, monkeypatch):
     """The field is an answer, and its absence must not become a refusal."""
     config = launch_config(tmp_path, monkeypatch, {'loop': {
