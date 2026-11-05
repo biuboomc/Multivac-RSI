@@ -100,6 +100,7 @@ from rsiplat.loop_runner import (
     RESERVED_CALL_KEYS,
     StopLap,
 )
+from rsiplat.evaluation_backend import TERMINAL_STATES
 from rsiplat.loop_structure import (
     CYCLE_ORDER,
     FRAMEWORK_OWNED_OUTPUT,
@@ -212,7 +213,7 @@ def reference_evaluated(broker: Any, journal: Any, *, timeout_s: float) -> Mappi
                                      requester=Requester.HOST)
     attempt = str(status.get("attempt_id") or "")
     deadline = time.monotonic() + max(0.0, float(timeout_s))
-    while str(status.get("status")) not in {"completed", "failed", "cancelled"}:
+    while str(status.get("status")) not in TERMINAL_STATES:
         if not attempt:
             raise StopLap(
                 "the configured reference evaluation returned no attempt to wait "
@@ -232,6 +233,69 @@ def reference_evaluated(broker: Any, journal: Any, *, timeout_s: float) -> Mappi
             "the configured reference evaluation ended " + str(status.get("status"))
             + "; it must complete before a candidate is evaluated")
     return status
+
+
+def candidate_evaluated(broker: Any, journal: Any, submission: Mapping[str, Any],
+                        *, step_id: str, timeout_s: float) -> dict[str, Any]:
+    """Wait for the framework's own submission, then attach its result.
+
+    ``evaluate`` returns as soon as the attempt is **accepted**, so the score
+    does not exist yet -- and ``broker.last_result`` says so itself, answering
+    ``{"status": "pending", "next_operation": "eval.wait"}`` rather than
+    raising. Nobody waited, so every operation downstream of
+    :data:`FRAMEWORK_OWNED_POSITION` read that dict as the lap's result. On
+    epfl6 ``reflect`` was shown it in place of a number, the algorithm's own
+    ``gate`` stage saw only ``accepted``, and ``record`` bound nothing: the
+    run's ledger held **no value at all** for two laps the gate had scored
+    1.807714097870419 and 2.063583926554019.
+
+    The framework owns this position, so it owns the wait, exactly as it owns
+    the reference's in :func:`reference_evaluated` -- and the two now read the
+    same because they are the same thing.
+
+    A submission that names no attempt is left as it was, so a backend that
+    answers synchronously keeps working.
+    """
+    gate = dict(submission)
+    attempt = str(gate.get("attempt_id") or "")
+    if attempt:
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        status: Mapping[str, Any] = gate
+        while str(status.get("status")) not in TERMINAL_STATES:
+            if time.monotonic() >= deadline:
+                journal.append("loop_framework_evaluation", step=step_id,
+                               ok=False, attempt_id=attempt,
+                               error="the attempt did not reach a terminal "
+                                     "status within the deadline")
+                raise StopLap(
+                    "the framework-owned evaluation did not finish within "
+                    + str(int(timeout_s)) + "s, so this lap has no score to "
+                    "hand its own stages. loop.reference_timeout_s is what "
+                    "sets this deadline")
+            status = broker.wait_attempt({"attempt_id": attempt,
+                                          "timeout_s": 30})
+        gate["status"] = status.get("status")
+    if gate.get("status") not in (None, "completed"):
+        return gate
+    # Imported here, as the lap's own evaluate does: importing eval_broker at
+    # module scope would make loop_host depend on it to be imported at all.
+    from rsiplat.eval_broker import EvalBrokerError
+
+    try:
+        result = broker.last_result()
+    except EvalBrokerError as error:
+        # Swallowed before, which left no trace of why a lap had no number.
+        journal.append("loop_framework_result", step=step_id, ok=False,
+                       attempt_id=attempt, error=str(error))
+        return gate
+    if str(result.get("status")) == "pending":
+        journal.append("loop_framework_result", step=step_id, ok=False,
+                       attempt_id=attempt,
+                       error="the broker reports the result still pending "
+                             "after the attempt reached a terminal status")
+        return gate
+    gate["result"] = result
+    return gate
 
 
 def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
@@ -454,12 +518,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                            ok=False, error=str(error))
             raise StopLap("framework evaluation refused: " + str(error)) from error
         current["evaluated"] = True
-        gate = dict(submission)
-        if gate.get("status") in (None, "completed"):
-            try:
-                gate["result"] = broker.last_result()
-            except EvalBrokerError:
-                pass
+        gate = candidate_evaluated(broker, journal, submission, step_id=step_id,
+                                   timeout_s=config.loop_reference_timeout_s())
         _append(steps_log, {
             "schema_version": SCHEMA_VERSION, "step": step_id,
             "operation": "evaluate",
