@@ -174,6 +174,7 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
     # population, which is what makes this one unit of work and not N.
     paths = [baseline] + [row["path"] for row in variants]
     probed = call["evaluate"](candidates=paths, level=level,
+                              changed_surface=part.role.value,
                               rationale="FlashRSI evolve: baseline and population")
     by_path = {str(row.get("path")): row for row in (probed.get("candidates") or ())}
 
@@ -209,7 +210,10 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
                        "measured": len(ranked), "proposed": len(variants),
                        "scores": [{"path": row["path"], "score": row["score"]}
                                   for row in ranked]},
-            "candidate": best["path"],
+            # A mapping, so the surface this candidate changed travels with it
+            # to a framework submission that a task requires it on.
+            "candidate": {"path": best["path"],
+                          "changed_surface": part.role.value},
             "selection": {"path": best["path"], "score": best["score"],
                           "metric": metric, "objective": objective,
                           "baseline_score": baseline_score,

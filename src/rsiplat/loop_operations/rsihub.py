@@ -70,6 +70,18 @@ PARENT_NAME = "rsihub-parent"
 StageRefused = PartEditRefused
 
 
+def _candidate_path(candidate) -> str:
+    """The workspace-relative path of a candidate, stated either way.
+
+    A candidate is a path, or a mapping whose ``path`` is one -- the mapping
+    form is what lets the operation that staged it also name the surface it
+    changed, which a task may require of every submission.
+    """
+    if isinstance(candidate, Mapping):
+        return str(candidate.get("path") or "")
+    return str(candidate)
+
+
 def _part(call: Mapping[str, Any]):
     declaration = declaration_of(call)
     part = mutable_part(declaration)
@@ -158,6 +170,7 @@ def rollout(call: Mapping[str, Any]) -> dict[str, Any]:
     text, _ = read_target(call, source, target)
     staged = stage_candidate(call, source, target, text, PARENT_NAME)
     out = call["evaluate"](path=staged, level=level,
+                           changed_surface=part.role.value,
                            rationale="RSIHub rollout: the parent's own score")
     rows = list(out.get("candidates") or ())
     return {"evidence": {"stage": "rollout", "performed": True, "level": level,
@@ -192,7 +205,9 @@ def mutate(call: Mapping[str, Any]) -> dict[str, Any]:
                    str(evidence.get("metrics"))]
     proposed = call["model"].complete("\n".join(prompt), max_tokens=8000)
     staged = stage_candidate(call, source, target, proposed, CANDIDATE_NAME)
-    return {"candidate": staged,
+    # A mapping, not a bare path: a task may require the submission to name the
+    # surface that changed, and the operation that changed it is what knows.
+    return {"candidate": {"path": staged, "changed_surface": part.role.value},
             "mutation": {"stage": "mutate", "part": part.name, "file": target,
                          "bytes": len(proposed.encode("utf-8")),
                          "digest": digest(proposed),
@@ -212,7 +227,7 @@ def novelty(call: Mapping[str, Any]) -> dict[str, Any]:
     than implying a similarity judgement this does not make.
     """
     declaration, part, source, target = _part(call)
-    staged = Path(call["workspace"]) / str(call["inputs"]["candidate"])
+    staged = Path(call["workspace"]) / _candidate_path(call["inputs"]["candidate"])
     path = staged / target if target else staged
     current = digest(path.read_text(encoding="utf-8", errors="replace"))
 
@@ -241,7 +256,7 @@ def validate(call: Mapping[str, Any]) -> dict[str, Any]:
     billed evaluation to learn that.
     """
     _, _, source, target = _part(call)
-    staged = Path(call["workspace"]) / str(call["inputs"]["candidate"])
+    staged = Path(call["workspace"]) / _candidate_path(call["inputs"]["candidate"])
     path = staged / target if target else staged
     text = path.read_text(encoding="utf-8", errors="replace")
 

@@ -68,10 +68,11 @@ class Evaluator:
         self.calls = []
 
     def __call__(self, path=None, *, candidates=None, level=None, kind=None,
-                 rationale="", attempt_id=None):
+                 rationale="", attempt_id=None, changed_surface=None):
         names = [path] if path is not None else list(candidates or ())
         self.calls.append({"level": level, "candidates": list(names),
-                           "rationale": rationale})
+                           "rationale": rationale,
+                           "changed_surface": changed_surface})
         return {"accepted": True, "billed": False, "level": level,
                 "candidates": [{"path": name,
                                 "metrics": {self.metric: self.scores(name)}}
@@ -163,7 +164,9 @@ def test_mutate_stages_the_whole_part_with_one_file_rewritten(world, tmp_path):
             "run_dir": tmp_path, **services(world)}
     out = rsihub.mutate(call)
 
-    staged = Path(world["workspace"]) / out["candidate"]
+    assert out["candidate"]["changed_surface"] == "solver", \
+        "the operation that changed a surface is what names it"
+    staged = Path(world["workspace"]) / out["candidate"]["path"]
     assert staged.is_dir(), "a directory part must stage as a directory"
     assert (staged / "run.sh").read_text(encoding="utf-8").endswith("# improved\n")
     assert (staged / "helper.txt").read_text(encoding="utf-8") == HELPER, \
@@ -194,6 +197,7 @@ def test_rollout_measures_the_parent_at_the_unbilled_level(world, tmp_path):
     assert out["evidence"]["level"] == "probe"
     assert out["evidence"]["metrics"] == {"mean_lut_ratio": 1.25}
     assert len(evaluator.calls) == 1
+    assert evaluator.calls[0]["changed_surface"] == "solver"
 
 
 def test_gate_reads_the_platforms_verdict_and_adds_its_own_refusals(world, tmp_path):
@@ -327,6 +331,7 @@ def test_evolve_runs_once_and_is_credited_at_three_positions(world, tmp_path):
     # One unbilled call over the baseline and the whole population.
     assert len(evaluator.calls) == 1
     assert len(evaluator.calls[0]["candidates"]) == 5
+    assert evaluator.calls[0]["changed_surface"] == "solver"
     assert len(model.prompts) == 4
 
 
@@ -340,7 +345,8 @@ def test_evolve_re_ranks_by_the_declared_direction(world, tmp_path):
     low = flashrsi.evolve({**call_base, "options": dict(OPTIONS),
                            **services(world, model=Model(lambda n: RUN_SH + "#%d\n" % n),
                                       evaluate=Evaluator(lambda n: scores[n]))})
-    assert low["candidate"] == "flashrsi-variant-01"
+    assert low["candidate"]["path"] == "flashrsi-variant-01"
+    assert low["candidate"]["changed_surface"] == "solver"
     assert low["selection"]["score"] == 0.6
     assert low["selection"]["beats_baseline"] is True
 
@@ -348,7 +354,7 @@ def test_evolve_re_ranks_by_the_declared_direction(world, tmp_path):
                             "options": {**OPTIONS, "objective": "maximize"},
                             **services(world, model=Model(lambda n: RUN_SH + "#%d\n" % n),
                                        evaluate=Evaluator(lambda n: scores[n]))})
-    assert high["candidate"] == "flashrsi-variant-00"
+    assert high["candidate"]["path"] == "flashrsi-variant-00"
     assert high["selection"]["score"] == 1.3
 
 
@@ -387,7 +393,7 @@ def test_evolve_stages_each_variant_as_the_whole_part(world, tmp_path):
             **services(world, model=Model(lambda n: RUN_SH + "#%d\n" % n),
                        evaluate=Evaluator(lambda n: scores[n]))}
     out = flashrsi.evolve(call)
-    staged = Path(world["workspace"]) / out["candidate"]
+    staged = Path(world["workspace"]) / out["candidate"]["path"]
     assert staged.is_dir()
     assert (staged / "helper.txt").read_text(encoding="utf-8") == HELPER
     assert out["probes"]["measured"] == 4

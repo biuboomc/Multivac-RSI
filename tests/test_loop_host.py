@@ -309,3 +309,61 @@ def test_a_worker_bound_evaluator_takes_its_levels_in_the_setup_not_the_run(
     with pytest.raises(ValueError,
                        match='declare invocation levels in its task_setup options'):
         run_from_config(config)
+
+
+def test_the_framework_will_not_invent_a_required_submission_field(tmp_path, monkeypatch):
+    """A field the task requires of every submission is the operation's to state.
+
+    epfl6 requires ``changed_surface``, and the framework-owned submission
+    carried none -- so the first configured-loop run on that task was denied at
+    its first evaluation with "missing or invalid required submission field:
+    changed_surface". The framework does not know which surface an operation
+    changed and must not guess one; it stops and names the repair. A candidate
+    may be a mapping, which is where the operation says it.
+    """
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'positions': {'change': [{'name': 'mutate',
+                                  'plugin': 'mutate = package:ops.py:mutate',
+                                  'outputs': ['candidate']}]}}})
+    rules = json.dumps({'required_submission_fields': ['changed_surface']})
+    (tmp_path / 'package' / 'monitor_rules.json').write_text(rules, encoding='utf-8')
+    manifest_path = tmp_path / 'package' / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    manifest['monitor_rules'] = 'monitor_rules.json'
+    manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+
+    report = run_from_config(RunConfig.load(config.source_path))
+    loop = report['loop']
+    assert loop['rounds_run'] == 1
+    assert 'changed_surface' in loop['stopped']
+    assert "return the candidate as a mapping" in loop['stopped']
+    # Nothing was submitted: the refusal is before the evaluator, not after it.
+    assert not (Path(config.run_dir) / 'heval/evaluation_runs').exists() or \
+        list((Path(config.run_dir) / 'heval/evaluation_runs').iterdir()) == []
+
+
+def test_a_candidate_mapping_carries_the_surface_to_the_submission(tmp_path, monkeypatch):
+    """With the surface stated, the same lap submits and completes."""
+    ops = OPS + '''
+
+def mutate_stating_surface(call):
+    (call["workspace"] / "cand.txt").write_text("improved", encoding="utf-8")
+    return {"candidate": {"path": "cand.txt", "changed_surface": "solver"}}
+'''
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'positions': {'change': [{'name': 'mutate',
+                                  'plugin': 'mutate = package:ops.py:mutate_stating_surface',
+                                  'outputs': ['candidate']}]}}})
+    (tmp_path / 'package' / 'ops.py').write_text(ops, encoding='utf-8')
+    rules = json.dumps({'required_submission_fields': ['changed_surface']})
+    (tmp_path / 'package' / 'monitor_rules.json').write_text(rules, encoding='utf-8')
+    manifest_path = tmp_path / 'package' / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    manifest['monitor_rules'] = 'monitor_rules.json'
+    manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+
+    report = run_from_config(RunConfig.load(config.source_path))
+    assert report['loop']['stopped'] == ''
+    assert len(list((Path(config.run_dir) / 'heval/evaluation_runs').iterdir())) == 1

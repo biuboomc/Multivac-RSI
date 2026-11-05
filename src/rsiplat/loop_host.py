@@ -202,7 +202,8 @@ def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
 
     def evaluate(path: str | None = None, *, candidates: Any = None,
                  level: str | None = None, kind: str | None = None,
-                 rationale: str = "", attempt_id: str | None = None) -> dict[str, Any]:
+                 rationale: str = "", attempt_id: str | None = None,
+                 changed_surface: str | None = None) -> dict[str, Any]:
         """Submit through the run's broker, at a level the session performs.
 
         No level names the billed gate score; an unbilled level must be one
@@ -212,6 +213,13 @@ def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
         """
         req: dict[str, Any] = {"kind": str(kind) if kind else default_kind,
                                "rationale": str(rationale or "")}
+        # A task may require fields of every submission (epfl6 requires
+        # rationale and changed_surface), and the monitor refuses a submission
+        # that omits one. An operation knows which surface it staged; this
+        # helper had no way to say it, so every algorithm submission was denied
+        # before it reached the evaluator.
+        if changed_surface is not None:
+            req["changed_surface"] = str(changed_surface)
         if path is not None:
             req["path"] = str(path)
         if candidates is not None:
@@ -335,6 +343,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         if candidate is None or current["evaluated"]:
             return None
         rel = candidate.get("path") if isinstance(candidate, Mapping) else candidate
+        surface = (candidate.get("changed_surface")
+                   if isinstance(candidate, Mapping) else None)
         if not isinstance(rel, str) or not rel.strip():
             raise StopLap(
                 "the staged candidate names no workspace-relative path the "
@@ -346,8 +356,20 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         # also be a covered position's credit (HANDOFF.md).
         step_id = f"round/{current['round']}/{FRAMEWORK_OWNED_POSITION.value}/0"
         started = time.monotonic()
+        required = tuple(getattr(getattr(broker, "monitor", None), "rules", None)
+                         and broker.monitor.rules.required_submission_fields or ())
+        if "changed_surface" in required and not (surface or "").strip():
+            # The framework does not know which surface an operation changed,
+            # and must not invent one: a submission field the task requires is
+            # the operation's statement about its own candidate. A candidate
+            # output may be a mapping, so it can carry it.
+            raise StopLap(
+                "this task requires 'changed_surface' on every submission and "
+                "the staged candidate does not state one; return the candidate "
+                "as a mapping whose 'changed_surface' names the part role that "
+                "changed, beside its 'path'")
         try:
-            submission = evaluate(path=rel, rationale=(
+            submission = evaluate(path=rel, changed_surface=surface, rationale=(
                 "framework-owned evaluation of the staged candidate at the "
                 "experiment position"))
         except EvalBrokerError as error:
