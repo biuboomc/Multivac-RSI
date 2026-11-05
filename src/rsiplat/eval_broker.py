@@ -2279,10 +2279,20 @@ class EvalBroker:
         goals = self._public_goals()
         minimize = bool(goals) and goals[0].get("direction") == "minimize"
         attempt_id, score = (min if minimize else max)(scored, key=lambda pair: pair[1])
+        # The split this session is bound to, named in the record. These scores
+        # come from the gate target, which for every configured task so far is
+        # a feedback split and not the split a finished run is scored on (for
+        # epfl-lut6-synthesis: validation, while the final protocol measures
+        # test). The same frozen baseline solver scores 1.5773059818086757 on
+        # validation and 1.9255725086499347 on test, so a reader who cannot see
+        # which split a number came from can mistake one for the other.
         return {"attempt_id": attempt_id, "score": score, "scored_attempts": len(scored),
                 "completed_attempts": len(self._history),
                 "direction": "minimize" if minimize else "maximize",
-                "metric": str(goals[0].get("id")) if goals else None}
+                "metric": str(goals[0].get("id")) if goals else None,
+                "split": (str(self.evaluation_target.get("split"))
+                          if self.evaluation_target.get("split") is not None else None),
+                "measured_on": "final_protocol" if self.final_protocol else "gate_session"}
 
     def iteration_status(self) -> dict[str, object]:
         """Read Host progress without marking feedback as consumed by Agent."""

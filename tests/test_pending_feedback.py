@@ -101,7 +101,8 @@ def test_a_submit_naming_an_unperformable_level_changes_nothing(monkeypatch):
 def _scored(item, direction='minimize'):
     """Three completed, scored attempts on a broker, newest last."""
     from rsiplat.monitor import SubmitRecord
-    item.evaluation_target = {'metrics': [{'id': 'mean_lut_ratio', 'direction': direction, 'public': True}]}
+    item.evaluation_target = {'split': 'validation',
+                              'metrics': [{'id': 'mean_lut_ratio', 'direction': direction, 'public': True}]}
     for aid, score in (('att-29bbee1373', 1.19062692868011), ('att-381f6d551a', 1.1975767875321064),
                        ('att-bae8f35fe1', 1.202214507655779)):
         item._history.append(SubmitRecord(attempt_id=aid, kind='candidate', payload_sha256='0' * 64,
@@ -122,7 +123,28 @@ def test_best_scored_attempt_reads_what_a_stopped_run_already_measured():
     """
     best = _scored(broker()).best_scored_attempt()
     assert best == {'attempt_id': 'att-29bbee1373', 'score': 1.19062692868011, 'scored_attempts': 3,
-                    'completed_attempts': 3, 'direction': 'minimize', 'metric': 'mean_lut_ratio'}
+                    'completed_attempts': 3, 'direction': 'minimize', 'metric': 'mean_lut_ratio',
+                    'split': 'validation', 'measured_on': 'gate_session'}
+
+
+def test_best_scored_attempt_names_the_split_it_was_measured_on():
+    """A gate score is not a final score, and the record must say which it is.
+
+    epfl6-single-20261103h recorded mean_lut_ratio 1.1656666328980632 for
+    att-89e8f9a1b5 and ended ok false. That number is on the gate's validation
+    split; the split a finished epfl6 run is scored on is test, where the same
+    frozen baseline-solver measures 1.9255725086499347 against 1.5773059818086757
+    on validation. Without the split in the record the two are indistinguishable.
+    """
+    best = _scored(broker()).best_scored_attempt()
+    assert best['split'] == 'validation' and best['measured_on'] == 'gate_session'
+
+
+def test_best_scored_attempt_reports_no_split_when_the_target_names_none():
+    """It reports what the target says and never invents a split."""
+    item = _scored(broker())
+    item.evaluation_target = {'metrics': [{'id': 'mean_lut_ratio', 'direction': 'minimize', 'public': True}]}
+    assert item.best_scored_attempt()['split'] is None
 
 
 def test_best_scored_attempt_follows_the_configured_direction():
