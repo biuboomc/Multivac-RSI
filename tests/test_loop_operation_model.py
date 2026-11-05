@@ -83,8 +83,9 @@ def test_the_call_is_charged_to_the_runs_own_ledger(tmp_path):
     assert charged[0].tokens > 0
 
 
-def test_a_declared_driver_is_built_and_used_over_the_hosts(tmp_path):
+def test_a_declared_driver_is_built_and_used_over_the_hosts(tmp_path, monkeypatch):
     """The loop's own declaration is what its operations call."""
+    monkeypatch.setenv("RSI_DRIVER_KEY", "a-test-key")
     declared = {"kind": "openai_compatible", "base_url": "http://127.0.0.1:9/v1",
                 "model": "a-model", "api_key_env": "RSI_DRIVER_KEY"}
     services = loop_services(_host(CountingDriver("host driver"),
@@ -94,6 +95,27 @@ def test_a_declared_driver_is_built_and_used_over_the_hosts(tmp_path):
     # Built from the declaration, not borrowed from the host.
     assert handle._inner.spec.base_url == "http://127.0.0.1:9/v1"
     assert handle._inner.spec.model == "a-model"
+    # And it carries the credential: a driver built without one sends no
+    # Authorization header at all, which an endpoint answers 401.
+    assert handle._inner.describe()["api_key_configured"] is True
+
+
+def test_a_declared_driver_whose_variable_is_unset_is_refused_by_name(tmp_path, monkeypatch):
+    """401 reads as a rejected key; an absent one should not look like that.
+
+    This is what the first real configured-loop run hit. The declaration named
+    RSI_DRIVER_KEY, nothing resolved it, ``_auth_headers`` returned {} and the
+    endpoint answered 401 -- so the record said the key was refused when the
+    request had carried none. The same key, passed explicitly, answered 200.
+    """
+    monkeypatch.delenv("RSI_DRIVER_KEY", raising=False)
+    services = loop_services(_host(None, budget=_budget(tmp_path)), driver={
+        "kind": "openai_compatible", "base_url": "http://127.0.0.1:9/v1",
+        "model": "a-model", "api_key_env": "RSI_DRIVER_KEY"})
+    handle = services["model"]
+    assert isinstance(handle, NoModelConfigured)
+    with pytest.raises(LoopRunError, match="RSI_DRIVER_KEY and that variable is unset"):
+        handle.complete("anything")
 
 
 def test_without_a_driver_the_handle_refuses_by_name(tmp_path):
@@ -148,6 +170,7 @@ def mutate(call):
 
 def test_a_declared_operation_reaches_the_model_on_the_main_path(tmp_path, monkeypatch):
     """End to end: a configured lap whose operation calls the loop's model."""
+    monkeypatch.setenv("RSI_DRIVER_KEY", "a-test-key")
     config = launch_config(tmp_path, monkeypatch, {
         "loop": {"schema_version": "rsiplat.loop_structure.v1",
                  "driver": {"kind": "openai_compatible",

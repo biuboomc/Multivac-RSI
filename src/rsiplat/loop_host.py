@@ -151,9 +151,21 @@ def _model_handle(host: Any, declared: Mapping[str, Any] | None = None):
 
     inner = None
     if declared:
+        import os
         from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
         spec = AgentDriverSpec(**{str(k): v for k, v in dict(declared).items()})
-        inner = OpenAICompatibleDriver(spec)
+        # The key is the caller's to resolve: a driver built without one sends
+        # no Authorization header at all (``_auth_headers`` returns {}), and the
+        # endpoint answers 401 -- which reads as a rejected key rather than as
+        # an absent one. So an unset variable is refused here, by name.
+        key = os.environ.get(spec.api_key_env) if spec.api_key_env else None
+        if spec.api_key_env and not key:
+            return NoModelConfigured(
+                "this loop's driver names " + spec.api_key_env + " and that "
+                "variable is unset here, so its requests would carry no "
+                "credential and the endpoint would refuse them as if the key "
+                "were wrong; the site profile's credential_files is what exports it")
+        inner = OpenAICompatibleDriver(spec, api_key=key)
     if inner is None:
         inner = getattr(host, "agent_driver", None) or getattr(host, "llm", None)
     if inner is None:
