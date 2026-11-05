@@ -666,6 +666,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     report = None
     failure_type = None
     failure_frames = []
+    failure_status = None
     try:
         validate_backend=getattr(setup,'validate_backend',None)
         if validate_backend is not None:validate_backend(backend)
@@ -867,6 +868,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     except BaseException as error:
         failed=True;failure_type=type(error).__name__
         failure_frames=_failure_frames(error)
+        failure_status=_failure_status(error)
         if isinstance(error, ControllerStop):
             from rsiplat.compute.gateway import abort_active_leases
             request_stop()
@@ -908,6 +910,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     'error_type': failure_type,
                     'worker_ready': (config.run_dir/'control/agent_lease_ready.json').is_file(),
                     'failure_frames': failure_frames,
+                    'http_status': failure_status,
                 }
                 try:
                     with (config.run_dir/'control/runtime_failure.json').open('x', encoding='utf-8') as output:
@@ -939,7 +942,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 ready=(episode/'agent_lease_ready.json').is_file()
                 outcome={'terminal':True,'phase':'failed_before_worker_ready' if failed and not ready else 'runtime_entered' if ready else 'finished',
                     'controller_pid':os.getpid(),'error_type':failure_type,'worker_ready':ready,
-                    'failure_frames':failure_frames}
+                    'failure_frames':failure_frames,'http_status':failure_status}
                 with (episode/'outcome.json').open('x',encoding='utf-8') as output:
                     json.dump(outcome,output,indent=2);output.write('\n')
 
@@ -983,6 +986,25 @@ def _platform_module(frame):
     if parts and parts[-1] == "__init__":
         parts.pop()
     return ".".join(["rsiplat"] + parts)
+
+
+def _failure_status(error):
+    """The HTTP status a failed request carried, when it carried one.
+
+    The class name and the platform's own frames localise a failure to a line,
+    and for a request that is not enough: ``HTTPError`` at
+    ``agent_driver._send_request`` says a request failed and nothing about
+    whether the endpoint refused the key, refused the model, ran out of quota or
+    rejected the body. Those are four different repairs.
+
+    A status is an integer the platform read off its own response. Unlike an
+    exception message -- which is withheld everywhere for the reason
+    :func:`_failure_frames` gives, that a configuration value or a credential
+    can end up in one -- it cannot carry either, which is why this one fact can
+    be recorded where the message cannot.
+    """
+    code = getattr(error, "code", None)
+    return int(code) if isinstance(code, int) and not isinstance(code, bool) else None
 
 
 def _failure_frames(error, limit=8):
@@ -1059,8 +1081,13 @@ def main(argv=None):
         # and it was misdiagnosed three times; its frames name
         # RunConfig.check, _selected_entries and plugin_reference.resolve, and
         # that line is the diagnosis.
+        # HTTPError is an OSError, so a failed model request arrives here too,
+        # and for a request the frames alone do not separate a refused key from
+        # a refused model from exhausted quota. _failure_status adds the one
+        # fact that does and cannot carry a value: the status integer.
         print(json.dumps({"ok": False, "error_type": type(error).__name__,
                           "failure_frames": _failure_frames(error),
+                          "http_status": _failure_status(error),
                           "message": "configuration or run startup failed; inspect the selected configuration and retained run evidence"}))
         return 2
 

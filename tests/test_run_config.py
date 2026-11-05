@@ -604,6 +604,10 @@ def test_a_configuration_failure_reports_where_it_failed_without_the_message(tmp
     report = json.loads(printed)
     assert report == {'ok': False, 'error_type': 'ValueError',
                       'failure_frames': report['failure_frames'],
+                      # A ValueError carried no status; the key is present and
+                      # null so a reader never has to tell "no status" from
+                      # "this report predates the field".
+                      'http_status': None,
                       'message': 'configuration or run startup failed; inspect the selected '
                                  'configuration and retained run evidence'}
     assert all(set(frame) == {'module', 'function', 'line'} for frame in report['failure_frames'])
