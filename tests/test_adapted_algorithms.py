@@ -552,3 +552,66 @@ def test_evolve_says_so_when_every_variant_repeats(world, tmp_path):
     assert two["candidate"] is None
     assert two["selection"] is None
     assert "every variant repeats" in two["probes"]["reason"]
+
+
+# ------------------------------------------------- an empty answer is no answer
+
+def test_mutate_refuses_an_empty_answer_and_names_the_setting(world, tmp_path):
+    """A model that answered nothing must not be staged as a candidate.
+
+    ``complete`` returns the response's text and an empty string is a string,
+    so a model that answered nothing arrives as ``""``. On a reasoning model
+    that is an exhausted output allowance: ``complete`` sends
+    ``max_tokens + reasoning_allowance`` and a driver declaring none spends the
+    whole ask on hidden reasoning.
+
+    This is not hypothetical. The first RSIHub run with ``stated`` on its step
+    rows recorded ``analysis.text: ""`` and ``mutation.bytes: 0`` with the
+    digest of the empty string, and the earlier conclusion -- that the model
+    wrote ABC scripts which did not work -- was wrong: it wrote no script at
+    all. An empty file scores ``infeasible_score`` on any task, so the failure
+    reads as a bad program when there was no program.
+    """
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {"file": "run.sh"},
+            "inputs": {"parent": {}, "analysis": {}, "evidence": {}},
+            "run_dir": tmp_path, **services(world, model=Model(""))}
+    with pytest.raises(PartEditRefused, match="reasoning_allowance"):
+        rsihub.mutate(call)
+    # Nothing was staged, so no empty candidate is left behind to be scored.
+    assert not (Path(world["workspace"]) / rsihub.CANDIDATE_NAME).exists()
+
+
+def test_evolve_refuses_an_empty_variant(world, tmp_path):
+    evaluator = Evaluator(lambda name: 1.0)
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": dict(OPTIONS), "inputs": {}, "run_dir": tmp_path,
+            **services(world, model=Model("   \n  "), evaluate=evaluator)}
+    with pytest.raises(PartEditRefused, match="returned no text"):
+        flashrsi.evolve(call)
+    assert evaluator.calls == [], "a population of empty variants was probed"
+
+
+def test_whitespace_only_counts_as_empty(world, tmp_path):
+    from rsiplat.loop_operations.part_edit import require_text
+
+    assert require_text("x", "a thing") == "x"
+    with pytest.raises(PartEditRefused, match="no text for a thing"):
+        require_text("\n\t  ", "a thing")
+
+
+def test_both_configs_declare_a_reasoning_allowance():
+    """The driver these algorithms call is a reasoning model.
+
+    Stated in configuration, not defaulted in code: whether a model reasons is
+    a property of the model a run chose, and ``monitor_driver`` and
+    ``judge_provider`` already declare their own.
+    """
+    import json
+    from pathlib import Path as _Path
+
+    root = _Path(__file__).resolve().parents[1]
+    for name in ("val_epfl6_rsihub.json", "val_epfl6_flashrsi.json"):
+        doc = json.loads((root / "examples/run_configs" / name).read_text(encoding="utf-8"))
+        allowance = doc["loop"]["driver"].get("reasoning_allowance")
+        assert isinstance(allowance, int) and allowance > 0, name

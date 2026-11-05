@@ -58,6 +58,7 @@ from rsiplat.loop_operations.part_edit import (
     part_path,
     read_target,
     remember_staged,
+    require_text,
     stage_candidate,
     target_inside,
 )
@@ -223,7 +224,12 @@ def mutate(call: Mapping[str, Any]) -> dict[str, Any]:
         proposed = call["model"].complete("\n".join(again), max_tokens=8000)
         attempts.append(digest(proposed))
 
-    mark = attempts[-1]
+    # An empty answer is never a proposal: staging it writes an empty file
+    # that scores infeasible on any task, which reads as a bad program rather
+    # than as no program.
+    proposed = require_text(proposed, "the replacement of " + (target or part.name))
+    mark = digest(proposed)
+    attempts[-1] = mark
     fresh = remember_staged(call, mark)
     staged = stage_candidate(call, source, target, proposed, CANDIDATE_NAME)
     # A mapping, not a bare path: a task may require the submission to name the

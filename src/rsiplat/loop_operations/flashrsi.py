@@ -63,6 +63,7 @@ from rsiplat.loop_operations.part_edit import (
     part_path,
     read_target,
     remember_staged,
+    require_text,
     stage_candidate,
     target_inside,
 )
@@ -161,7 +162,8 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
             prompt += ["", "--- already proposed, so differ from these ---"]
             prompt += ["proposal %d:\n%s" % (row["index"], row["head"])
                        for row in variants[-2:]]
-        text = call["model"].complete("\n".join(prompt), max_tokens=8000)
+        text = require_text(call["model"].complete("\n".join(prompt), max_tokens=8000),
+                            "variant %d of %s" % (index, target or part.name))
         name = "%s-%02d" % (VARIANT_PREFIX, index)
         stage_candidate(call, source, target, text, name)
         mark = digest(text)

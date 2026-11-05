@@ -252,7 +252,8 @@
       "api_key_env": "RSI_DRIVER_KEY",
       "timeout_s": 1800,
       "api_protocol": "chat_completions",
-      "output_limit_parameter": "max_tokens"
+      "output_limit_parameter": "max_tokens",
+      "reasoning_allowance": 16384
     },
     "note": "RSIHub's nine stages, placed by loop_structure.RSIHUB_STAGE_POSITIONS. They fill four of the six positions: experiment is framework-owned (the harness evaluates the candidate) and observe->change is named by none of the nine, so it stays the Agent's.",
     "stages": {

@@ -77,6 +77,33 @@ def remember_staged(call: Mapping[str, Any], mark: str) -> bool:
     return fresh
 
 
+def require_text(answer: str, what: str) -> str:
+    """An answer with nothing in it, named for what it most likely is.
+
+    ``OpenAICompatibleDriver.complete`` returns the response's text and an
+    empty string is a string, so a model that answered **nothing** reaches the
+    caller as ``""`` and is indistinguishable from one that answered the empty
+    string. On a reasoning model that is the signature of an exhausted
+    allowance: ``complete`` sends ``max_tokens + reasoning_allowance``, and a
+    driver declaring no allowance spends the whole ask on hidden reasoning.
+    Measured on this platform's own endpoint: one request came back
+    ``reasoning_tokens: 32, text_tokens: 0`` with an empty reply.
+
+    Staging that answer produces an empty file, which scores
+    ``infeasible_score`` on any task -- a result that reads as "the model wrote
+    a bad program" when the model wrote no program. So it is refused here, by
+    name, with the setting that governs it.
+    """
+    if (answer or "").strip():
+        return answer
+    raise PartEditRefused(
+        "the model returned no text for " + what + ", so there is nothing to "
+        "stage; on a reasoning model this is an exhausted output allowance -- "
+        "the driver sends max_tokens plus reasoning_allowance, and a driver "
+        "that declares no reasoning_allowance spends the whole ask on hidden "
+        "reasoning. Declare loop.driver.reasoning_allowance")
+
+
 def declaration_of(call: Mapping[str, Any]):
     found = call.get("declaration")
     if found is None:
@@ -176,4 +203,5 @@ def stage_candidate(call: Mapping[str, Any], source: Path, target: str,
 
 __all__ = ["PartEditRefused", "STAGED_DIGESTS", "TEXT_WINDOW", "already_staged",
            "declaration_of", "digest", "mutable_part", "part_path",
-           "read_target", "remember_staged", "stage_candidate", "target_inside"]
+           "read_target", "remember_staged", "require_text", "stage_candidate",
+           "target_inside"]
