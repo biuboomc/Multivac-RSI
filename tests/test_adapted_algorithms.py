@@ -1,0 +1,424 @@
+"""The two adapted algorithms, executed through the platform's own runner.
+
+RSIHub's nine stages and FlashRSI's one coarse ``evolve`` are run here on a
+real :class:`~rsiplat.loop_runner.LoopRunner`, with the run's handles stood in
+for: a model that answers, an ``evaluate`` that scores, a real
+:class:`~rsiplat.improvement_object.VersionLedger`, and a part that is a
+**directory** -- which is what the EPFL solver part actually is, and what an
+operation writing one text file as its candidate would get wrong.
+
+What is asserted is the behaviour each adaptation claims:
+
+* the nine stages hand over to each other in cycle order, and the three
+  corrected placements are what makes that possible -- ``rollout`` produces the
+  evidence ``mutate`` consumes, and ``reflect`` reads the verdict;
+* a candidate is staged as the whole part with one file rewritten;
+* ``evolve`` runs **once** and is credited at three positions;
+* both refuse rather than guess: no unbilled level, no objective, no
+  ``part_role``, no mutable part.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from rsiplat.improvement_object import (
+    ObjectDeclaration,
+    ObjectKind,
+    ObjectPart,
+    PartRole,
+    VersionLedger,
+)
+from rsiplat.loop_operations import flashrsi, rsihub
+from rsiplat.loop_operations.part_edit import PartEditRefused
+from rsiplat.loop_runner import LoopRunner, LoopRunError
+from rsiplat.loop_structure import (
+    FRAMEWORK_OWNED_OUTPUT,
+    FRAMEWORK_OWNED_POSITION,
+    LoopStructure,
+    Position,
+    parse_declared_loop,
+)
+
+RUN_SH = "#!/bin/sh\nexec yosys-abc -c \"read $1; if -K 6; write_blif $2\"\n"
+HELPER = "# a second file in the part, which a candidate must keep\n"
+
+
+class Model:
+    """Answers with a fixed replacement, and records every prompt."""
+
+    def __init__(self, answer=RUN_SH + "# improved\n"):
+        self.answer = answer
+        self.prompts = []
+
+    def complete(self, prompt, *, system=None, max_tokens=256):
+        self.prompts.append(prompt)
+        return self.answer(len(self.prompts)) if callable(self.answer) else self.answer
+
+
+class Evaluator:
+    """Scores each candidate by a per-path table, and records every call."""
+
+    def __init__(self, scores, metric="mean_lut_ratio"):
+        self.scores = scores
+        self.metric = metric
+        self.calls = []
+
+    def __call__(self, path=None, *, candidates=None, level=None, kind=None,
+                 rationale="", attempt_id=None):
+        names = [path] if path is not None else list(candidates or ())
+        self.calls.append({"level": level, "candidates": list(names),
+                           "rationale": rationale})
+        return {"accepted": True, "billed": False, "level": level,
+                "candidates": [{"path": name,
+                                "metrics": {self.metric: self.scores(name)}}
+                               for name in names]}
+
+
+@pytest.fixture
+def world(tmp_path):
+    """A declared object whose mutable part is a directory of two files."""
+    root = tmp_path / "workspace"
+    (root / "solver").mkdir(parents=True)
+    (root / "solver" / "run.sh").write_text(RUN_SH, encoding="utf-8")
+    (root / "solver" / "helper.txt").write_text(HELPER, encoding="utf-8")
+    declaration = ObjectDeclaration(
+        object_id="epfl6-solver-harness", kind=ObjectKind.HARNESS,
+        parts=(ObjectPart(name="solver", role=PartRole.SOLVER,
+                          location="solver", mutable=True),))
+    broker_workroot = tmp_path / "workroot"
+    broker_workroot.mkdir()
+    return {"root": root, "declaration": declaration,
+            "workspace": broker_workroot,
+            "ledger": VersionLedger(tmp_path / "versions")}
+
+
+def services(world, *, model=None, evaluate=None, levels=("gate", "probe")):
+    ledger = world["ledger"]
+    return {"evaluate": evaluate if evaluate is not None else Evaluator(lambda n: 1.0),
+            "model": model if model is not None else Model(),
+            "levels": tuple(levels),
+            "workspace": world["workspace"],
+            "ledger": ledger,
+            "objects": {world["declaration"].object_id: world["declaration"]},
+            "object_roots": {world["declaration"].object_id: world["root"]},
+            "declaration": world["declaration"],
+            "record_result": ledger.record_result,
+            "state": {}}
+
+
+# ------------------------------------------------------------------- RSIHub
+
+def _rsihub_structure() -> LoopStructure:
+    def op(name, **kw):
+        return {"name": name,
+                "plugin": "%s = rsiplat.loop_operations.rsihub:%s" % (name, name),
+                "options": {"file": "run.sh"}, **kw}
+    return parse_declared_loop({"stages": {
+        "select": [op("select", outputs=["parent"])],
+        "analyze": [op("analyze", inputs=["parent"], outputs=["analysis"])],
+        "rollout": [op("rollout", inputs=["parent"], outputs=["evidence"])],
+        "mutate": [op("mutate", inputs=["parent", "analysis", "evidence"],
+                      outputs=["candidate", "mutation"])],
+        "novelty": [op("novelty", inputs=["candidate"], outputs=["novelty"])],
+        "validate": [op("validate", inputs=["candidate"], outputs=["validation"])],
+        "reflect": [op("reflect", inputs=["gate", "mutation"], outputs=["feedback"])],
+        "gate": [op("gate", inputs=["gate", "novelty", "validation"],
+                    outputs=["decision"])],
+        "record": [op("record", inputs=["gate", "decision"], outputs=["verdict"])],
+    }})
+
+
+def test_the_nine_stages_land_in_four_positions_and_hand_over_in_order(world, tmp_path):
+    """The whole lap runs, and nothing declares an input nobody produced."""
+    structure = _rsihub_structure()
+    assert structure.unproduced_inputs() == ()
+    assert [p.value for p in structure.free_positions()] == [
+        "observe->change", "experiment"]
+
+    verdict = {"accepted": True, "result": {"metric": "mean_lut_ratio", "value": 0.8}}
+    runner = LoopRunner(structure, run_dir=tmp_path, services=services(world),
+                        after_step=lambda outcome: (
+                            {FRAMEWORK_OWNED_OUTPUT: verdict}
+                            if outcome.position is Position.CHANGE_TO_EXPERIMENT
+                            and outcome.operation == "validate" else None))
+    lap = runner.lap(1)
+    assert [row.operation for row in lap.steps] == [
+        "select", "analyze", "rollout", "mutate", "novelty", "validate",
+        "reflect", "gate", "record"]
+    assert set(lap.carried) >= {"parent", "analysis", "evidence", "candidate",
+                                "novelty", "validation", "feedback", "decision",
+                                "verdict"}
+
+
+def test_mutate_stages_the_whole_part_with_one_file_rewritten(world, tmp_path):
+    """The evaluator runs the part, so the candidate is the part -- not one file."""
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {"file": "run.sh"},
+            "inputs": {"parent": {}, "analysis": {"text": "it is slow"},
+                       "evidence": {"performed": True, "metrics": {"m": 1.0}}},
+            "run_dir": tmp_path, **services(world)}
+    out = rsihub.mutate(call)
+
+    staged = Path(world["workspace"]) / out["candidate"]
+    assert staged.is_dir(), "a directory part must stage as a directory"
+    assert (staged / "run.sh").read_text(encoding="utf-8").endswith("# improved\n")
+    assert (staged / "helper.txt").read_text(encoding="utf-8") == HELPER, \
+        "the rest of the part was dropped"
+    assert out["mutation"]["used_analysis"] and out["mutation"]["used_evidence"]
+
+
+def test_rollout_refuses_rather_than_billing_the_gate_for_its_own_evidence(world, tmp_path):
+    """No unbilled level declared: say so, do not submit."""
+    evaluator = Evaluator(lambda n: 1.0)
+    call = {"step": "round/1/observe/2", "position": "observe", "round": 1,
+            "options": {"file": "run.sh"}, "inputs": {"parent": {}},
+            "run_dir": tmp_path,
+            **services(world, evaluate=evaluator, levels=("gate",))}
+    out = rsihub.rollout(call)
+    assert out["evidence"]["performed"] is False
+    assert "without billing the gate" in out["evidence"]["reason"]
+    assert evaluator.calls == [], "rollout submitted anyway"
+
+
+def test_rollout_measures_the_parent_at_the_unbilled_level(world, tmp_path):
+    evaluator = Evaluator(lambda n: 1.25)
+    call = {"step": "round/1/observe/2", "position": "observe", "round": 1,
+            "options": {"file": "run.sh"}, "inputs": {"parent": {}},
+            "run_dir": tmp_path, **services(world, evaluate=evaluator)}
+    out = rsihub.rollout(call)
+    assert out["evidence"]["performed"] is True
+    assert out["evidence"]["level"] == "probe"
+    assert out["evidence"]["metrics"] == {"mean_lut_ratio": 1.25}
+    assert len(evaluator.calls) == 1
+
+
+def test_gate_reads_the_platforms_verdict_and_adds_its_own_refusals(world, tmp_path):
+    """It does not re-decide the score; it refuses a repeat or an invalid one."""
+    base = {"step": "round/1/experiment->observe/1",
+            "position": "experiment->observe", "round": 1, "options": {},
+            "run_dir": tmp_path, **services(world)}
+    accepted = {"accepted": True}
+
+    kept = rsihub.gate({**base, "inputs": {"gate": accepted,
+                                           "novelty": {"novel": True},
+                                           "validation": {"ok": True}}})
+    assert kept["decision"]["keep"] is True and kept["decision"]["refusals"] == []
+
+    repeat = rsihub.gate({**base, "inputs": {"gate": accepted,
+                                             "novelty": {"novel": False},
+                                             "validation": {"ok": True}}})
+    assert repeat["decision"]["keep"] is False
+    assert repeat["decision"]["accepted_by_platform"] is True
+    assert "repeats a version" in repeat["decision"]["refusals"][0]
+
+    refused = rsihub.gate({**base, "inputs": {"gate": {"accepted": False},
+                                              "novelty": {"novel": True},
+                                              "validation": {"ok": True}}})
+    assert refused["decision"]["keep"] is False
+    assert refused["decision"]["refusals"] == []
+
+
+def test_record_versions_the_lap_and_binds_the_number_it_found(world, tmp_path):
+    call = {"step": "round/1/experiment->observe/2",
+            "position": "experiment->observe", "round": 1, "options": {},
+            "inputs": {"gate": {"accepted": True,
+                                "result": {"metric": "mean_lut_ratio", "value": 0.77}},
+                       "decision": {"keep": True}},
+            "run_dir": tmp_path, **services(world)}
+    out = rsihub.record(call)
+    assert out["verdict"]["value_found"] is True
+    assert out["verdict"]["recorded_value"] == 0.77
+    assert out["verdict"]["recorded_metric"] == "mean_lut_ratio"
+    rows = world["ledger"].results(out["verdict"]["version_id"])
+    assert [row.value for row in rows] == [0.77]
+    assert rows[0].detail["accepted"] is True
+    # produced_by is the step, so the version is traceable to this lap.
+    assert world["ledger"].get(out["verdict"]["version_id"]).produced_by == str(call["step"])
+
+
+def test_record_says_so_when_the_verdict_carried_no_number(world, tmp_path):
+    """A version with no bound result is an outcome, not a failure to look."""
+    call = {"step": "round/1/experiment->observe/2",
+            "position": "experiment->observe", "round": 1, "options": {},
+            "inputs": {"gate": {"accepted": False, "result": {"status": "refused"}},
+                       "decision": {"keep": False}},
+            "run_dir": tmp_path, **services(world)}
+    out = rsihub.record(call)
+    assert out["verdict"]["value_found"] is False
+    assert out["verdict"]["recorded_value"] is None
+    assert world["ledger"].results(out["verdict"]["version_id"]) == []
+
+
+def test_feedback_travels_through_the_run_state_not_a_declared_input(world, tmp_path):
+    """A name a later position produces is not in hand when the lap begins."""
+    shared = services(world)
+    reflect_call = {"step": "round/1/experiment->observe/0",
+                    "position": "experiment->observe", "round": 1, "options": {},
+                    "inputs": {"gate": {"accepted": True, "result": {}},
+                               "mutation": {"file": "run.sh"}},
+                    "run_dir": tmp_path, **shared}
+    out = rsihub.reflect(reflect_call)
+    assert out["feedback"]["carried_in_state"] is True
+    assert shared["state"]["feedback"] == out["feedback"]["text"]
+
+    model = Model()
+    analyze_call = {"step": "round/2/observe/1", "position": "observe", "round": 2,
+                    "options": {"file": "run.sh"}, "inputs": {"parent": {}},
+                    "run_dir": tmp_path, **{**shared, "model": model}}
+    analysis = rsihub.analyze(analyze_call)
+    assert analysis["analysis"]["had_feedback"] is True
+    assert out["feedback"]["text"] in model.prompts[0]
+
+
+def test_a_part_with_several_files_must_be_told_which_one_to_rewrite(world, tmp_path):
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {}, "inputs": {"parent": {}}, "run_dir": tmp_path,
+            **services(world)}
+    with pytest.raises(PartEditRefused, match="which file inside it"):
+        rsihub.analyze(call)
+
+
+def test_options_file_may_not_leave_the_part(world, tmp_path):
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {"file": "../escape"}, "inputs": {"parent": {}},
+            "run_dir": tmp_path, **services(world)}
+    with pytest.raises(PartEditRefused, match="stays inside the part"):
+        rsihub.analyze(call)
+
+
+# ----------------------------------------------------------------- FlashRSI
+
+def _flashrsi_structure(options) -> LoopStructure:
+    names = ["population", "candidate", "probes", "selection"]
+    return LoopStructure.from_dict({"positions": {"change": [{
+        "name": "evolve",
+        "plugin": "evolve = rsiplat.loop_operations.flashrsi:evolve",
+        "outputs": names,
+        "covers": {"observe": ["population"],
+                   "change": ["candidate", "selection"],
+                   "experiment": ["probes"]},
+        "options": dict(options)}]}})
+
+
+OPTIONS = {"part_role": "tool", "file": "run.sh", "metric": "mean_lut_ratio",
+           "objective": "minimize", "population": 4}
+
+
+def test_evolve_runs_once_and_is_credited_at_three_positions(world, tmp_path):
+    """One unit of work, three positions accounted for -- not three executions."""
+    model = Model(lambda n: RUN_SH + "# variant %d\n" % n)
+    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 1.3,
+              "flashrsi-variant-01": 0.6, "flashrsi-variant-02": 0.9,
+              "flashrsi-variant-03": 1.1}
+    evaluator = Evaluator(lambda name: scores[name])
+    runner = LoopRunner(_flashrsi_structure(OPTIONS), run_dir=tmp_path,
+                        services=services(world, model=model, evaluate=evaluator))
+    lap = runner.lap(1)
+
+    assert [row.operation for row in lap.steps] == ["evolve"], "it ran more than once"
+    credited = {credit.position.value for credit in lap.satisfied()}
+    assert credited == {"observe", "change", "experiment"}
+    assert any(credit.coarse for credit in lap.satisfied()), \
+        "a covered position should record that the operation sits elsewhere"
+    # One unbilled call over the baseline and the whole population.
+    assert len(evaluator.calls) == 1
+    assert len(evaluator.calls[0]["candidates"]) == 5
+    assert len(model.prompts) == 4
+
+
+def test_evolve_re_ranks_by_the_declared_direction(world, tmp_path):
+    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 1.3,
+              "flashrsi-variant-01": 0.6, "flashrsi-variant-02": 0.9,
+              "flashrsi-variant-03": 1.1}
+    call_base = {"step": "round/1/change/0", "position": "change", "round": 1,
+                 "inputs": {}, "run_dir": tmp_path}
+
+    low = flashrsi.evolve({**call_base, "options": dict(OPTIONS),
+                           **services(world, model=Model(lambda n: RUN_SH + "#%d\n" % n),
+                                      evaluate=Evaluator(lambda n: scores[n]))})
+    assert low["candidate"] == "flashrsi-variant-01"
+    assert low["selection"]["score"] == 0.6
+    assert low["selection"]["beats_baseline"] is True
+
+    high = flashrsi.evolve({**call_base,
+                            "options": {**OPTIONS, "objective": "maximize"},
+                            **services(world, model=Model(lambda n: RUN_SH + "#%d\n" % n),
+                                       evaluate=Evaluator(lambda n: scores[n]))})
+    assert high["candidate"] == "flashrsi-variant-00"
+    assert high["selection"]["score"] == 1.3
+
+
+@pytest.mark.parametrize("missing,message", [
+    ({"objective": ""}, "will not guess whether lower is better"),
+    ({"metric": ""}, "needs the metric to rank on"),
+    ({"part_role": ""}, "did not say which"),
+    ({"part_role": "prompt"}, "maps onto"),
+    ({"population": 1}, "nothing to re-rank"),
+])
+def test_evolve_refuses_rather_than_guessing(world, tmp_path, missing, message):
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {**OPTIONS, **missing}, "inputs": {}, "run_dir": tmp_path,
+            **services(world)}
+    with pytest.raises(PartEditRefused, match=message):
+        flashrsi.evolve(call)
+
+
+def test_evolve_proposes_nothing_without_an_unbilled_level(world, tmp_path):
+    evaluator = Evaluator(lambda n: 1.0)
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": dict(OPTIONS), "inputs": {}, "run_dir": tmp_path,
+            **services(world, evaluate=evaluator, levels=("gate",))}
+    out = flashrsi.evolve(call)
+    assert out["candidate"] is None
+    assert out["population"]["performed"] is False
+    assert evaluator.calls == [], "evolve probed anyway"
+
+
+def test_evolve_stages_each_variant_as_the_whole_part(world, tmp_path):
+    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 0.5,
+              "flashrsi-variant-01": 0.7, "flashrsi-variant-02": 0.8,
+              "flashrsi-variant-03": 0.9}
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": dict(OPTIONS), "inputs": {}, "run_dir": tmp_path,
+            **services(world, model=Model(lambda n: RUN_SH + "#%d\n" % n),
+                       evaluate=Evaluator(lambda n: scores[n]))}
+    out = flashrsi.evolve(call)
+    staged = Path(world["workspace"]) / out["candidate"]
+    assert staged.is_dir()
+    assert (staged / "helper.txt").read_text(encoding="utf-8") == HELPER
+    assert out["probes"]["measured"] == 4
+    assert out["population"]["baseline_score"] == 1.0
+
+
+def test_evolve_says_so_when_no_probe_returned_its_metric(world, tmp_path):
+    """Nothing to re-rank is a stated outcome, not a silent empty selection."""
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": dict(OPTIONS), "inputs": {}, "run_dir": tmp_path,
+            **services(world, model=Model(lambda n: RUN_SH + "#%d\n" % n),
+                       evaluate=Evaluator(lambda n: 1.0, metric="something_else"))}
+    out = flashrsi.evolve(call)
+    assert out["candidate"] is None
+    assert out["probes"]["measured"] == 0
+    assert "nothing to re-rank" in out["probes"]["reason"]
+
+
+def test_neither_algorithm_works_without_a_mutable_part(tmp_path):
+    declaration = ObjectDeclaration(
+        object_id="fixed", kind=ObjectKind.DATA,
+        parts=(ObjectPart(name="instances", role=PartRole.DATA,
+                          location="instances", mutable=False),))
+    root = tmp_path / "data"
+    (root / "instances").mkdir(parents=True)
+    world = {"root": root, "declaration": declaration,
+             "workspace": tmp_path, "ledger": VersionLedger(tmp_path / "versions")}
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": dict(OPTIONS), "inputs": {"parent": {}},
+            "run_dir": tmp_path, **services(world)}
+    with pytest.raises(PartEditRefused, match="no mutable part"):
+        rsihub.mutate(call)
+    with pytest.raises(PartEditRefused, match="no mutable part"):
+        flashrsi.evolve(call)

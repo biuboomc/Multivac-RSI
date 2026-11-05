@@ -10,6 +10,7 @@ from rsiplat.loop_structure import (
     CONNECTIONS,
     CYCLE_ORDER,
     FILLS,
+    FRAMEWORK_OWNED_OUTPUT,
     FRAMEWORK_OWNED_POSITION,
     LEGACY_VIEW_KEYS,
     RSIHUB_STAGE_POSITIONS,
@@ -719,3 +720,31 @@ def test_a_layer_declares_what_it_is_answerable_for_like_any_operation():
     assert rows[Position.EXPERIMENT]["outputs"] == ("policy",)
     assert structure.agent_drives(Position.OBSERVE)
     assert LoopStructure.from_dict(structure.to_dict()).depth == 2
+
+
+def test_the_framework_output_counts_as_produced_inside_the_lap():
+    """An operation that reads the verdict need not call it ``available``.
+
+    The framework-owned evaluation at EXPERIMENT deposits
+    ``FRAMEWORK_OWNED_OUTPUT``, and nothing an operator declares produces it,
+    so the static check used to report it missing. The only way to express a
+    legitimate read was ``available``, whose meaning is "in hand when the lap
+    begins" -- and it is not; it arrives mid-lap. The structure said something
+    false about where the name came from.
+    """
+    structure = LoopStructure.from_dict({"positions": {
+        "change": [{"name": "mutate", "plugin": "m = p:o.py:m",
+                    "outputs": ["candidate"]}],
+        "experiment->observe": [{"name": "record", "plugin": "r = p:o.py:r",
+                                 "inputs": [FRAMEWORK_OWNED_OUTPUT],
+                                 "outputs": ["verdict"]}]}})
+    assert structure.unproduced_inputs() == ()
+
+
+def test_the_framework_output_is_not_in_hand_before_the_experiment():
+    """Produced at EXPERIMENT means produced there, not at the lap's start."""
+    with pytest.raises(LoopStructureError):
+        LoopStructure.from_dict({"positions": {
+            "observe": [{"name": "analyze", "plugin": "a = p:o.py:a",
+                         "inputs": [FRAMEWORK_OWNED_OUTPUT],
+                         "outputs": ["analysis"]}]}})

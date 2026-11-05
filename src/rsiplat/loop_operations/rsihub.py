@@ -1,0 +1,375 @@
+"""RSIHub's nine stages, adapted onto the six positions.
+
+This is not a re-implementation of RSIHub's shape.  What is adapted is **what
+each of its stages controls**, remapped onto operations the platform already
+orders: :data:`~rsiplat.loop_structure.RSIHUB_STAGE_POSITIONS` places the nine
+names, and these nine callables are what happens at those places.  A
+configuration names them by stage, so the stage vocabulary stays theirs and the
+positions stay ours.
+
+The nine land in four of the six, and the two that take none are not
+untidiness:
+
+* ``EXPERIMENT`` is :data:`~rsiplat.loop_structure.FRAMEWORK_OWNED_POSITION`.
+  Evaluating the candidate is framework-owned in RSIHub too, and is a stage
+  name in neither framework.  The harness runs it, and it deposits
+  :data:`~rsiplat.loop_structure.FRAMEWORK_OWNED_OUTPUT` for ``reflect``,
+  ``gate`` and ``record`` to read.
+* ``observe->change`` is unnamed by any of the nine.  Freedom is the absence of
+  operations, so that hand-off stays the Agent's.
+
+Three placements are the corrected ones
+---------------------------------------
+
+``rollout`` is at OBSERVE, not EXPERIMENT: it runs the parent and produces the
+evidence ``analyze`` and ``mutate`` consume, so at EXPERIMENT it would run
+after the mutation it informs.  ``validate`` is on change->experiment with
+``novelty``, one phase on the uncommitted candidate before any evaluation.
+``reflect`` is on experiment->observe, after the certified score, so it is
+attributed to the round it reflects on.  Those three were wrong when the table
+was first written from the stage names alone, and a run with the wrong table
+exited zero with empty feedback in every round.
+
+What these operations do **not** decide
+---------------------------------------
+
+The direction of the objective.  Nothing here compares two scores and calls one
+better: ``select`` prefers the most recent version the platform's own gate
+**accepted**, and ``gate`` reads that same verdict.  An algorithm ranking raw
+numbers would have to know whether the metric is minimised and would be wrong
+on half the tasks -- ``mean_lut_ratio`` is minimised, accuracy is not.
+
+Every evaluation goes through ``evaluate``, the run's broker.  There is no
+second path to the evaluator from here, so a probe lands unbilled in the
+level's own receipt tree and a gate submission lands in the official history.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Mapping
+
+from rsiplat.loop_operations.part_edit import (
+    PartEditRefused,
+    declaration_of,
+    digest,
+    mutable_part,
+    part_path,
+    read_target,
+    stage_candidate,
+    target_inside,
+)
+
+#: What ``mutate`` stages its proposal as, relative to the broker's workroot.
+CANDIDATE_NAME = "rsihub-candidate"
+
+#: What ``rollout`` stages the unchanged parent as, so the parent and the
+#: candidate are measured the same way.
+PARENT_NAME = "rsihub-parent"
+
+StageRefused = PartEditRefused
+
+
+def _part(call: Mapping[str, Any]):
+    declaration = declaration_of(call)
+    part = mutable_part(declaration)
+    source = part_path(call, declaration, part)
+    return declaration, part, source, target_inside(call, source)
+
+
+def _unbilled_level(call: Mapping[str, Any]) -> str | None:
+    """An unbilled level this run declared, or None -- never a silent bill."""
+    for name in call.get("levels") or ():
+        if str(name) != "gate":
+            return str(name)
+    return None
+
+
+# ------------------------------------------------------------------- observe
+
+def select(call: Mapping[str, Any]) -> dict[str, Any]:
+    """Choose the parent this lap derives from.
+
+    The most recent version the platform's gate accepted, else the object as it
+    currently stands.  Preferring *accepted* over the best raw number is what
+    keeps this stage out of the business of knowing the objective's direction.
+    """
+    declaration = declaration_of(call)
+    ledger = call["ledger"]
+    chosen = None
+    for version in ledger.versions(declaration.object_id):
+        if any(bool((row.detail or {}).get("accepted"))
+               for row in ledger.results(version.version_id)):
+            chosen = version
+    if chosen is None:
+        return {"parent": {"object_id": declaration.object_id, "version_id": None,
+                           "reason": "no accepted version yet; the object as it stands"}}
+    return {"parent": {"object_id": declaration.object_id,
+                       "version_id": chosen.version_id,
+                       "produced_by": chosen.produced_by}}
+
+
+def analyze(call: Mapping[str, Any]) -> dict[str, Any]:
+    """Diagnose the parent: what is weak, in the model's words.
+
+    Reads the part as it stands and the feedback the last lap left behind, and
+    asks for a diagnosis -- the output ``mutate`` consumes, which is why it
+    sits at OBSERVE.
+    """
+    _, part, source, target = _part(call)
+    text, truncated = read_target(call, source, target)
+    parent = dict(call["inputs"].get("parent") or {})
+    # The previous lap's feedback. It lives in ``state``, the run's own handle
+    # that every call of every lap shares, and not in a declared input: a name
+    # a later position produces is not in hand when the lap begins, so
+    # declaring it would fail the first lap outright, and declaring it
+    # ``available`` would say it was handed over from outside -- which it was
+    # not. This is a cycle remembering its own last round.
+    feedback = str((call.get("state") or {}).get("feedback") or "").strip()
+
+    prompt = ["The text below is the part of a system that may be changed.",
+              "Say, in at most six sentences, what is most likely holding its",
+              "score back. Name specifics from the text; propose no fix yet.",
+              "", "--- " + (target or part.name) + " ---", text]
+    if feedback:
+        prompt += ["", "--- what the last round's result said ---", feedback]
+    diagnosis = call["model"].complete("\n".join(prompt), max_tokens=800)
+    return {"analysis": {"stage": "analyze", "part": part.name, "file": target,
+                         "parent_version": parent.get("version_id"),
+                         "saw_truncated_text": truncated,
+                         "had_feedback": bool(feedback),
+                         "text": diagnosis.strip()}}
+
+
+def rollout(call: Mapping[str, Any]) -> dict[str, Any]:
+    """Produce this lap's evidence by evaluating the parent, unbilled.
+
+    When the run declared no unbilled level this reports the refusal rather
+    than submitting: a stage that quietly spent the gate to get its own
+    evidence would bill the run for a measurement nobody asked for.
+    """
+    level = _unbilled_level(call)
+    if level is None:
+        return {"evidence": {"stage": "rollout", "performed": False,
+                             "reason": "this run declared no unbilled invocation "
+                                       "level, so rollout has no way to measure "
+                                       "the parent without billing the gate"}}
+    _, part, source, target = _part(call)
+    text, _ = read_target(call, source, target)
+    staged = stage_candidate(call, source, target, text, PARENT_NAME)
+    out = call["evaluate"](path=staged, level=level,
+                           rationale="RSIHub rollout: the parent's own score")
+    rows = list(out.get("candidates") or ())
+    return {"evidence": {"stage": "rollout", "performed": True, "level": level,
+                         "part": part.name, "billed": out.get("billed"),
+                         "metrics": (rows[0].get("metrics") if rows else None),
+                         "status": out.get("status")}}
+
+
+# -------------------------------------------------------------------- change
+
+def mutate(call: Mapping[str, Any]) -> dict[str, Any]:
+    """Propose the candidate: one replacement of the part's target file.
+
+    The whole part is staged, because that is what the evaluator runs; what the
+    model rewrites is the one file configuration named.  This is the stage that
+    has to call a model, and the one a configured loop could not perform at all
+    before ``services["model"]`` existed.
+    """
+    _, part, source, target = _part(call)
+    text, truncated = read_target(call, source, target)
+    analysis = str((call["inputs"].get("analysis") or {}).get("text") or "").strip()
+    evidence = call["inputs"].get("evidence") or {}
+
+    prompt = ["Rewrite the file below so that it scores better.",
+              "Return the complete replacement text and nothing else:",
+              "no commentary, no code fence, no explanation.",
+              "", "--- " + (target or part.name) + " ---", text]
+    if analysis:
+        prompt += ["", "--- the diagnosis to address ---", analysis]
+    if evidence.get("performed"):
+        prompt += ["", "--- the parent's own measured result ---",
+                   str(evidence.get("metrics"))]
+    proposed = call["model"].complete("\n".join(prompt), max_tokens=8000)
+    staged = stage_candidate(call, source, target, proposed, CANDIDATE_NAME)
+    return {"candidate": staged,
+            "mutation": {"stage": "mutate", "part": part.name, "file": target,
+                         "bytes": len(proposed.encode("utf-8")),
+                         "digest": digest(proposed),
+                         "saw_truncated_text": truncated,
+                         "used_analysis": bool(analysis),
+                         "used_evidence": bool(evidence.get("performed"))}}
+
+
+# ----------------------------------------------------- change -> experiment
+
+def novelty(call: Mapping[str, Any]) -> dict[str, Any]:
+    """Report whether the candidate repeats a version already recorded.
+
+    What this compares is the candidate's own digest against the digests the
+    ledger holds for that part.  It is **exact-match novelty**: a candidate
+    differing by one character is novel here.  Saying that plainly is better
+    than implying a similarity judgement this does not make.
+    """
+    declaration, part, source, target = _part(call)
+    staged = Path(call["workspace"]) / str(call["inputs"]["candidate"])
+    path = staged / target if target else staged
+    current = digest(path.read_text(encoding="utf-8", errors="replace"))
+
+    seen = []
+    for version in call["ledger"].versions(declaration.object_id):
+        for row in getattr(version.manifest, "parts", ()) or ():
+            if getattr(row, "name", None) == part.name:
+                found = getattr(row, "digest", None)
+                if found:
+                    seen.append(found)
+    return {"novelty": {"stage": "novelty", "comparison": "exact digest match",
+                        "novel": current not in seen,
+                        "versions_compared": len(seen),
+                        "note": "the part's recorded digest covers the whole part; "
+                                "this digest is of the rewritten file, so a match "
+                                "is reported only when the two were computed the "
+                                "same way",
+                        "digest": current}}
+
+
+def validate(call: Mapping[str, Any]) -> dict[str, Any]:
+    """Check the candidate is well-formed before anything is spent on it.
+
+    Non-empty, and -- for a Python or shell target -- that it parses.  A
+    candidate that cannot be parsed would otherwise reach the gate and spend a
+    billed evaluation to learn that.
+    """
+    _, _, source, target = _part(call)
+    staged = Path(call["workspace"]) / str(call["inputs"]["candidate"])
+    path = staged / target if target else staged
+    text = path.read_text(encoding="utf-8", errors="replace")
+
+    checks: dict[str, Any] = {"non_empty": bool(text.strip())}
+    name = target or source.name
+    if name.endswith(".py"):
+        try:
+            compile(text, name, "exec")
+            checks["parses"] = True
+        except SyntaxError as error:
+            checks["parses"] = False
+            checks["error"] = f"line {error.lineno}: {error.msg}"
+    elif name.endswith(".sh"):
+        import shutil as _shutil
+        import subprocess
+        shell = _shutil.which("sh")
+        if shell is None:
+            checks["parses"] = None
+            checks["error"] = "no shell on the control host to parse with"
+        else:
+            done = subprocess.run([shell, "-n", str(path)], capture_output=True,
+                                  text=True, timeout=30)
+            checks["parses"] = done.returncode == 0
+            if done.returncode != 0:
+                checks["error"] = (done.stderr or done.stdout).strip()[:400]
+    ok = bool(checks["non_empty"]) and checks.get("parses") is not False
+    return {"validation": {"stage": "validate", "ok": ok, "file": name,
+                           "checks": checks}}
+
+
+# ----------------------------------------------- experiment -> observe
+
+def reflect(call: Mapping[str, Any]) -> dict[str, Any]:
+    """Turn the certified result into the next lap's feedback."""
+    gate = dict(call["inputs"]["gate"])
+    mutation = call["inputs"].get("mutation") or {}
+    prompt = ["A change was made and then scored. Say in at most four sentences",
+              "what the next attempt should do differently. Be concrete.",
+              "", "--- what was changed ---",
+              str(mutation.get("file") or mutation.get("part") or "the mutable part"),
+              "", "--- what the evaluation returned ---", str(gate.get("result")),
+              "", "--- the platform's verdict ---",
+              "accepted" if gate.get("accepted") else "not accepted"]
+    text = call["model"].complete("\n".join(prompt), max_tokens=600)
+    # Left where the next lap's ``analyze`` reads it (see the note there).
+    state = call.get("state")
+    if isinstance(state, dict):
+        state["feedback"] = text.strip()
+    return {"feedback": {"stage": "reflect", "text": text.strip(),
+                         "accepted": bool(gate.get("accepted")),
+                         "carried_in_state": isinstance(state, dict)}}
+
+
+def gate(call: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep or discard, by the verdict the platform's own gate returned.
+
+    RSIHub's stage is named ``gate`` and this reads the framework's gate: the
+    two are not the same thing, and this one does not re-decide the score.  An
+    algorithm comparing raw numbers here would have to know the objective's
+    direction, and the platform has already applied it.  What this stage adds
+    is the refusals the framework does not make: a repeat, or a candidate that
+    failed validation, is not kept even when the number came back acceptable.
+    """
+    verdict = dict(call["inputs"]["gate"])
+    novel = call["inputs"].get("novelty") or {}
+    checks = call["inputs"].get("validation") or {}
+    accepted = bool(verdict.get("accepted"))
+    refusals = []
+    if novel and not novel.get("novel", True):
+        refusals.append("the candidate repeats a version already recorded")
+    if checks and not checks.get("ok", True):
+        refusals.append("the candidate failed validation")
+    return {"decision": {"stage": "gate", "keep": accepted and not refusals,
+                         "accepted_by_platform": accepted,
+                         "refusals": refusals}}
+
+
+def record(call: Mapping[str, Any]) -> dict[str, Any]:
+    """Version what this lap produced, and bind the result to that version.
+
+    ``produced_by`` is this step's own id, so "this version came from this step
+    of this lap" survives into the ledger instead of being an inference someone
+    has to make from the configuration.
+    """
+    declaration = declaration_of(call)
+    roots = call.get("object_roots") or {}
+    root = roots.get(declaration.object_id)
+    if root is None:
+        raise StageRefused(
+            f"the run bound no root for {declaration.object_id!r}, so there is "
+            "nothing to scan into a version")
+    verdict = dict(call["inputs"]["gate"])
+    decision = call["inputs"].get("decision") or {}
+
+    version = call["ledger"].commit_boundary(
+        declaration, root, produced_by=str(call["step"]),
+        note="RSIHub record: " + ("keep" if decision.get("keep") else "discard"),
+        missing_ok=True)
+
+    result = verdict.get("result")
+    value, metric = None, "gate"
+    if isinstance(result, Mapping):
+        metric = str(result.get("metric") or result.get("id") or "gate")
+        for key in ("value", "score", "metric_value"):
+            if isinstance(result.get(key), (int, float)):
+                value = float(result[key])
+                break
+        if value is None:
+            metrics = result.get("metrics")
+            if isinstance(metrics, Mapping):
+                for name, found in metrics.items():
+                    if isinstance(found, (int, float)):
+                        value, metric = float(found), str(name)
+                        break
+    if value is not None:
+        call["record_result"](version.version_id, metric=metric, value=value,
+                              step=str(call["step"]), billed=True,
+                              detail={"accepted": bool(verdict.get("accepted")),
+                                      "stage": "record"})
+    return {"verdict": {"stage": "record", "version_id": version.version_id,
+                        "keep": bool(decision.get("keep")),
+                        "recorded_metric": metric if value is not None else None,
+                        "recorded_value": value,
+                        # Stated, because a version with no bound result is a
+                        # real outcome and not a failure to look.
+                        "value_found": value is not None}}
+
+
+__all__ = ["CANDIDATE_NAME", "PARENT_NAME", "StageRefused", "analyze", "gate",
+           "mutate", "novelty", "record", "reflect", "rollout", "select",
+           "validate"]

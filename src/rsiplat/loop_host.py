@@ -102,6 +102,7 @@ from rsiplat.loop_runner import (
 )
 from rsiplat.loop_structure import (
     CYCLE_ORDER,
+    FRAMEWORK_OWNED_OUTPUT,
     FRAMEWORK_OWNED_POSITION,
     LoopStructure,
     Position,
@@ -358,7 +359,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             "note": "framework-owned; no stage name and no Performer value for it"})
         journal.append("loop_framework_evaluation", step=step_id, ok=True,
                        attempt_id=str(gate.get("attempt_id") or ""))
-        return {"gate": gate}
+        return {FRAMEWORK_OWNED_OUTPUT: gate}
 
     runner = LoopRunner(structure, package_root=config.package,
                         run_dir=host.run_dir, services=services,

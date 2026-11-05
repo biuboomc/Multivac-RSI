@@ -246,6 +246,17 @@ RSIHUB_STAGE_POSITIONS: Mapping[str, Position] = {
 #: positions" is a fact in the code and not a thing someone has to re-notice.
 FRAMEWORK_OWNED_POSITION: Position = Position.EXPERIMENT
 
+#: The name the framework-owned evaluation leaves behind at
+#: :data:`FRAMEWORK_OWNED_POSITION`.  It is produced *inside* the lap, by the
+#: step no operator declares, which is why
+#: :meth:`LoopStructure.unproduced_inputs` has to know it: an operation that
+#: reads the verdict -- RSIHub's ``reflect``, ``gate`` and ``record`` all do --
+#: would otherwise have to declare it in :attr:`LoopStructure.available`, whose
+#: meaning is "in hand when the lap begins".  It is not; it arrives mid-lap.
+#: Saying so was the only way to express this before, and it made the structure
+#: state something false about where the name came from.
+FRAMEWORK_OWNED_OUTPUT: str = "gate"
+
 
 class Performer(str, enum.Enum):
     """Who carries an operation out. Three values, and not extensible.
@@ -702,7 +713,8 @@ class LoopStructure:
         somewhere, which separates the two mistakes: a name nothing produces,
         and a name produced too late to be read.
         """
-        producer: dict[str, str] = {}
+        producer: dict[str, str] = {
+            FRAMEWORK_OWNED_OUTPUT: f"{FRAMEWORK_OWNED_POSITION.value}/framework"}
         for position in CYCLE_ORDER:
             for index, op in enumerate(self.at(position)):
                 for name in op.outputs:
@@ -717,6 +729,13 @@ class LoopStructure:
                                     "operation": op.name, "input": name,
                                     "produced_at": producer.get(name)})
                 in_hand.update(op.outputs)
+            if position is FRAMEWORK_OWNED_POSITION:
+                # The step no operator declares still produces a name, and it
+                # is in hand for everything after this position -- which is
+                # what the lap actually does. Before this, an operation that
+                # read the verdict had to call it "available", meaning in hand
+                # when the lap began.
+                in_hand.add(FRAMEWORK_OWNED_OUTPUT)
         return tuple(out)
 
     def with_operations(self, position: Position | str,
@@ -938,6 +957,7 @@ __all__ = [
     "CONNECTIONS",
     "CYCLE_ORDER",
     "FILLS",
+    "FRAMEWORK_OWNED_OUTPUT",
     "FRAMEWORK_OWNED_POSITION",
     "LEGACY_VIEW_KEYS",
     "LoopStructure",
