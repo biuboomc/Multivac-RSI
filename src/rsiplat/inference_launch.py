@@ -13,10 +13,13 @@ from dataclasses import asdict
 
 
 def parse_inference_launch(value,config_dir):
-    allowed={'adapter_config','models','training_outputs','input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes','max_terminal_bytes','failure_feedback'}
+    allowed={'adapter_config','alternative_adapters','models','training_outputs','input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes','max_terminal_bytes','failure_feedback'}
     if not isinstance(value,Mapping) or set(value)-allowed or not isinstance(value.get('adapter_config'),Mapping):
         raise ValueError('inference configuration fields are invalid')
+    if not isinstance(value['adapter_config'].get('adapter'),str):
+        raise ValueError('inference adapter_config must select an adapter')
     result=thaw_json(freeze_json(value));models=value.get('models',{})
+    result['alternative_adapters']=_alternative_adapters(value)
     if not isinstance(models,Mapping):raise ValueError('inference models must be declared names')
     result['models']={}
     for name,model in models.items():
@@ -39,13 +42,51 @@ def parse_inference_launch(value,config_dir):
     return result
 
 
+def _alternative_adapters(value):
+    """The further inference libraries this run permits, beyond adapter_config.
+
+    Each entry is a complete adapter configuration -- its own lease image,
+    interpreter and dependency pins -- so a run offers a choice only among
+    libraries whose runtime was configured and (with framework_images) probed.
+    """
+    raw=value.get('alternative_adapters',[])
+    if not isinstance(raw,(list,tuple)):
+        raise ValueError('inference alternative_adapters must be a list of adapter selections')
+    names=[value['adapter_config']['adapter']]
+    result=[]
+    for item in raw:
+        if not isinstance(item,Mapping) or set(item)-{'adapter_config'}:
+            raise ValueError('an inference alternative selects only an adapter_config')
+        config=item.get('adapter_config')
+        if not isinstance(config,Mapping) or not isinstance(config.get('adapter'),str) or not config['adapter'].strip():
+            raise ValueError('each inference alternative adapter_config must select an adapter')
+        if config['adapter'] in names:
+            raise ValueError('inference library is permitted twice: '+config['adapter'])
+        names.append(config['adapter'])
+        result.append(thaw_json(freeze_json(item)))
+    return result
+
+
 def selected_inference_adapter(config,registry):
     selected=registry if config['adapter'] in registry.names('inference') else default_inference_registry()
     return inference_adapter_from_config(config,registry=selected)
 
 
+def configured_inference_adapters(configuration,registry):
+    """Every inference library this run permits, by adapter name."""
+    adapters={}
+    for config in [configuration['adapter_config'],
+                   *(item['adapter_config'] for item in configuration.get('alternative_adapters',[]))]:
+        adapter=selected_inference_adapter(config,registry)
+        name=adapter.capabilities().name
+        if name in adapters:raise ValueError('inference library is permitted twice: '+name)
+        adapters[name]=adapter
+    return adapters
+
+
 def bind_configured_inference(host,configuration,registry,*,restore_running=False):
-    adapter=selected_inference_adapter(configuration['adapter_config'],registry)
+    adapters=configured_inference_adapters(configuration,registry)
+    adapter=adapters[configuration['adapter_config']['adapter']]
     authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint}
     models={};startup_sha=None
     if configuration['models']:
@@ -68,11 +109,13 @@ def bind_configured_inference(host,configuration,registry,*,restore_running=Fals
         source_descriptions['training']='source_id is a completed owned training job_id returned by train.status or train.wait, not a candidate ID.'
     broker=host.evaluation_session()
     if broker is None:raise ValueError('inference requires the submission workspace')
-    action=InferenceAction(adapter=adapter,service=host.agent_context().infer,artifacts=host.artifacts,
+    action=InferenceAction(adapter=adapter,adapters=adapters,service=host.agent_context().infer,artifacts=host.artifacts,
         catalog=CandidateCatalog(models,resolvers,source_descriptions),workroot=broker.workroot,run_dir=host.run_dir/'control/inference',
         startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
         restore_running=restore_running,recovery_host=host if restore_running else None,
         journal=host.trajectory_journal(),failure_feedback=configuration.get('failure_feedback','code'),**{name:configuration[name] for name in ('input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes','max_terminal_bytes')})
     host.bind_inference_action(action)
-    host.trajectory_journal().append('inference_configured',adapter=adapter.capabilities().name,startup_manifest_sha256=startup_sha)
+    host.trajectory_journal().append('inference_configured',adapter=adapter.capabilities().name,startup_manifest_sha256=startup_sha,
+        permitted_adapters=sorted(adapters),
+        adapter_images={name:item.lease.image for name,item in sorted(adapters.items())})
     return action

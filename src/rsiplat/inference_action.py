@@ -12,7 +12,7 @@ from rsiplat.workspace_inputs import workspace_relative,snapshot_workspace_input
 
 
 class InferenceAction:
-    def __init__(self,*,adapter,service,artifacts,catalog,workroot,run_dir,journal,startup_authority,input_roots=('queries',),
+    def __init__(self,*,adapter,adapters=None,service,artifacts,catalog,workroot,run_dir,journal,startup_authority,input_roots=('queries',),
                  max_items_bytes=1048576,max_request_bytes=65536,max_result_bytes=4194304,max_parallel=1,max_manifest_bytes=4194304,
                  max_terminal_bytes=8388608,restore_terminal=False,ledger=None,restore_running=False,recovery_host=None,
                  failure_feedback='code'):
@@ -25,7 +25,9 @@ class InferenceAction:
         if restore_running and not recovery_host.resumed:raise ValueError('running restoration requires a resumed Host')
         if any(type(value) is not int or value<1 for value in (max_items_bytes,max_request_bytes,max_result_bytes)):
             raise ValueError('inference input/result limits must be positive')
+        from rsiplat.adapters import permitted_adapters
         self.adapter,self.service,self.artifacts,self.catalog=adapter,service,artifacts,catalog
+        self.adapters=permitted_adapters(adapter,adapters,kind='inference')
         self.workroot=Path(workroot).resolve(strict=True);self.input_roots=tuple(workspace_relative(value) for value in input_roots)
         if not self.input_roots:raise ValueError('inference input roots are required')
         self.limits=(max_items_bytes,max_request_bytes,max_result_bytes)
@@ -38,13 +40,34 @@ class InferenceAction:
         elif restore_terminal:
             if ledger is None:raise ValueError('restored inference requires the original ledger')
             self.jobs.restore_terminal(artifacts=artifacts,ledger=ledger,validate_result=lambda snapshot:
-                self.validate_retained_snapshot(snapshot,catalog=self.catalog,adapter=self.adapter,artifacts=self.artifacts))
+                self.validate_retained_snapshot(snapshot,catalog=self.catalog,adapter=self.adapter,
+                                                adapters=self.adapters,artifacts=self.artifacts))
+
+    def _adapter_for(self,name):
+        """The permitted inference library by name.
+
+        An unpermitted library is refused by name: a run must never report a
+        result under a library it did not offer, so there is no fallback to the
+        configured default here.
+        """
+        # The configured default is read from self.adapter, live, so that
+        # binding stays the single place the default is held; the alternatives
+        # come from the permitted set frozen at startup.
+        if name==self.adapter.capabilities().name:return self.adapter
+        adapter=self.adapters.get(name)
+        if adapter is None:
+            raise TaskActionError('inference library is outside the configured permitted set: '+str(name)
+                                  +'; permitted libraries are '+', '.join(sorted(self.adapters)))
+        return adapter
 
     @staticmethod
-    def prepare_running_restore(*,evidence,adapter,catalog,artifacts,input_roots,ledger,retention_journal):
+    def prepare_running_restore(*,evidence,adapter,adapters=None,catalog,artifacts,input_roots,ledger,retention_journal):
         """Validate retained work without attaching resources or dispatching commands."""
         from rsiplat.operation_execution_recovery import OperationExecutionRecovery
-        if any(not callable(getattr(adapter,name,None)) for name in ('collect','validate_inputs','validate_retained_resource')):
+        from rsiplat.adapters import permitted_adapters
+        adapters=permitted_adapters(adapter,adapters,kind='inference')
+        if any(not callable(getattr(item,name,None)) for item in adapters.values()
+               for name in ('collect','validate_inputs','validate_retained_resource')):
             raise ValueError('inference adapter does not implement original collection validation')
         inventory=evidence.state_inventory();terminal=[];active=[]
         for identifier,state in inventory.items():
@@ -55,49 +78,63 @@ class InferenceAction:
             relative=workspace_relative(body['items_path'])
             if not any(relative==root or root in relative.parents for root in input_roots):raise ValueError('running inference inputs are outside configured roots')
             items=ArtifactRef(**manifest['inputs']['items'])
-            adapter.validate_inputs(candidate,items,artifacts=artifacts)
+            running=adapters.get(body.get('adapter',adapter.capabilities().name))
+            if running is None:
+                raise ValueError('running inference library is not permitted by this run: '+str(body.get('adapter')))
+            running.validate_inputs(candidate,items,artifacts=artifacts)
             expected=hashlib.sha256(json.dumps({'request':body,'candidate':candidate.content_hash(),'items':items.sha256,
-                'adapter':adapter.capabilities().name},sort_keys=True).encode()).hexdigest()
+                'adapter':running.capabilities().name},sort_keys=True).encode()).hexdigest()
             if manifest['binding_sha256']!=expected:raise ValueError('running inference semantic binding differs')
             recovered=OperationExecutionRecovery(evidence=evidence,identifier=identifier,manifest_sha256=state['manifest_sha256'],
                 artifacts=artifacts,ledger=ledger,retention_journal=retention_journal)
             if len(recovered.snapshots)!=1:raise ValueError('batch inference collection requires one original resource')
             lid=next(iter(recovered.snapshots));request_id=recovered.command(lid)
             from rsiplat.config_snapshot import thaw_json
-            adapter.validate_retained_resource(thaw_json(recovered.snapshots[lid]['lease']['spec']),candidate)
+            running.validate_retained_resource(thaw_json(recovered.snapshots[lid]['lease']['spec']),candidate)
             active.append((snapshot,candidate,items,recovered,lid,request_id))
         for snapshot in evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger,identifiers=terminal):
-            InferenceAction.validate_retained_snapshot(snapshot,catalog=catalog,adapter=adapter,artifacts=artifacts)
+            InferenceAction.validate_retained_snapshot(snapshot,catalog=catalog,adapter=adapter,adapters=adapters,artifacts=artifacts)
         return terminal,active
 
     def _restore_running(self,host,ledger):
-        terminal,active=self.prepare_running_restore(evidence=self.jobs.evidence,adapter=self.adapter,catalog=self.catalog,
+        terminal,active=self.prepare_running_restore(evidence=self.jobs.evidence,adapter=self.adapter,adapters=self.adapters,catalog=self.catalog,
             artifacts=self.artifacts,input_roots=self.input_roots,ledger=ledger,retention_journal=host.gateway.retention_journal)
         self.jobs.restore_terminal(artifacts=self.artifacts,ledger=ledger,identifiers=terminal,validate_result=lambda snapshot:
-            self.validate_retained_snapshot(snapshot,catalog=self.catalog,adapter=self.adapter,artifacts=self.artifacts))
+            self.validate_retained_snapshot(snapshot,catalog=self.catalog,adapter=self.adapter,
+                                            adapters=self.adapters,artifacts=self.artifacts))
         for snapshot,candidate,items,recovered,lid,request_id in active:
             compute=recovered.attach(host)[lid]
             service,capture=self.service.for_restored_compute(compute).with_receipt_capture()
             capture.restore_operation(self.jobs.evidence,snapshot['state']['job_id'],snapshot['state']['manifest_sha256'],ledger)
             outputs=[];body=snapshot['manifest']['payload']['request']
-            def collect(candidate=candidate,items=items,service=service,capture=capture,outputs=outputs,body=body,lid=lid,request_id=request_id,identifier=recovered.identifier):
+            running=self._adapter_for(body.get('adapter',self.adapter.capabilities().name))
+            def collect(candidate=candidate,items=items,service=service,capture=capture,outputs=outputs,body=body,lid=lid,request_id=request_id,identifier=recovered.identifier,running=running):
                 try:
-                    result=self.adapter.collect(candidate,items,service=service,artifacts=self.artifacts,lease=lid,request_id=request_id)
+                    result=running.collect(candidate,items,service=service,artifacts=self.artifacts,lease=lid,request_id=request_id)
                     if not result.ok:raise TaskActionError('restored inference did not produce accepted outputs')
-                    public=self.adapter.project_outputs(result,artifacts=self.artifacts)
+                    public=running.project_outputs(result,artifacts=self.artifacts)
                     if len(json.dumps(public,ensure_ascii=False,allow_nan=False).encode())>self.limits[2]:raise TaskActionError('restored inference output exceeds configured limit')
                     outputs.append(result.outputs)
-                    return {'outputs':asdict(result.outputs),'predictions':public,**capture.project(),'model_id':body['model_id']}
+                    return {'outputs':asdict(result.outputs),'predictions':public,**capture.project(),'model_id':body['model_id'],
+                            'adapter':running.capabilities().name,'adapter_image':running.lease.image}
                 finally:
                     capture.compute.release(lid)
                     capture.note(self.jobs.journal,'inference',identifier)
             self.jobs.resume_running(snapshot,collect,
-                failure_projection=lambda capture=capture,body=body:{**capture.project(),'model_id':body['model_id']},
+                failure_projection=lambda capture=capture,body=body,running=running:{**capture.project(),'model_id':body['model_id'],
+                'adapter':running.capabilities().name,'adapter_image':running.lease.image},
                 output_refs=lambda outputs=outputs:outputs)
 
     @staticmethod
-    def validate_retained_snapshot(snapshot,*,catalog,adapter,artifacts):
+    def validate_retained_snapshot(snapshot,*,catalog,adapter,adapters=None,artifacts):
+        from rsiplat.adapters import permitted_adapters
+        adapters=permitted_adapters(adapter,adapters,kind='inference')
         state=snapshot['state'];manifest=snapshot['manifest'];body=manifest['payload']['request']
+        retained=adapters.get(body.get('adapter',adapter.capabilities().name))
+        if retained is None:
+            raise ValueError('retained inference library is not permitted by this run: '+str(body.get('adapter')))
+        if state.get('adapter') is not None and state['adapter']!=retained.capabilities().name:
+            raise ValueError('retained inference library differs from its request')
         candidate=Candidate.from_dict(manifest['payload']['candidate'])
         if catalog.resolve(body['model_id']).content_hash()!=candidate.content_hash():
             raise ValueError('retained inference model source differs')
@@ -105,7 +142,7 @@ class InferenceAction:
         if state['state']=='completed':
             ref=ArtifactRef(**state['outputs'])
             if snapshot['terminal']['outputs']!=[asdict(ref)]:raise ValueError('retained inference outputs differ')
-            if adapter.project_artifact(ref,artifacts=artifacts)!=state['predictions']:
+            if retained.project_artifact(ref,artifacts=artifacts)!=state['predictions']:
                 raise ValueError('retained inference projection differs')
         elif 'outputs' in state or 'predictions' in state:raise ValueError('failed inference has accepted outputs')
 
@@ -114,9 +151,14 @@ class InferenceAction:
         return {'adapter':self.adapter.capabilities().name,'input_types':sorted(self.adapter.capabilities().input_types),
             'submit_schema':operation_submit_schema(),
             'input_contract':thaw_json(self.adapter.capabilities().input_contract),
+            'permitted_libraries':{name:{'input_types':sorted(item.capabilities().input_types),
+                                         'input_contract':thaw_json(item.capabilities().input_contract)}
+                                   for name,item in sorted(self.adapters.items())},
             'request_schema':{'type':'object','required':['model_id','items_path'],'additionalProperties':False,
                 'properties':{'model_id':{'type':'string','minLength':1,
                     'description':'Use a named model or instantiate a model_sources selector_template with its declared source ID.'},
+                    'adapter':{'type':'string','enum':sorted(self.adapters),
+                        'description':'The inference library to run this job. Omitted means the configured default; a library outside permitted_libraries is refused.'},
                     'items_path':{'type':'string','minLength':1}}},
             'model_sources':self.catalog.describe(),'input_roots':[str(root) for root in self.input_roots],
             'operations':['submit','status','wait'],'resume_running':self._running_restore_selected,'resume_terminal':True}
@@ -132,35 +174,44 @@ class InferenceAction:
         request=snapshot_workspace_input(self.artifacts,self.workroot,payload['path'],self.limits[1])
         if request.is_dir:raise TaskActionError('inference request must be a JSON file')
         body=json.loads(self.artifacts.read_text(request))
-        if not isinstance(body,dict) or set(body)!={'model_id','items_path'}:raise TaskActionError('inference request only selects a declared model and input path')
+        if (not isinstance(body,dict) or not {'model_id','items_path'}<=set(body)
+                or set(body)-{'model_id','items_path','adapter'}):
+            raise TaskActionError('inference request only selects a declared model, input path and a permitted inference library')
+        if 'adapter' in body and not isinstance(body['adapter'],str):
+            raise TaskActionError('inference library must be named by one of infer.describe permitted_libraries')
+        adapter=self._adapter_for(body.get('adapter',self.adapter.capabilities().name))
         relative=workspace_relative(body['items_path'])
         if not any(relative==root or root in relative.parents for root in self.input_roots):raise TaskActionError('inference inputs are outside configured roots')
         candidate=self.catalog.resolve(body['model_id'])
         items=snapshot_workspace_input(self.artifacts,self.workroot,str(relative),self.limits[0])
         # Bind semantics, not newly generated ArtifactRef IDs.
         binding=hashlib.sha256(json.dumps({'request':body,'candidate':candidate.content_hash(),'items':items.sha256,
-            'adapter':self.adapter.capabilities().name},sort_keys=True).encode()).hexdigest()
+            'adapter':adapter.capabilities().name},sort_keys=True).encode()).hexdigest()
         scoped_service,capture=self.service.with_receipt_capture()
         accepted_outputs=[];detail={}
         def execute():
             try:
                 capture.bind_operation(self.jobs.evidence,payload['request_id'],self.jobs.manifest_identity(payload['request_id']),self.jobs.journal)
-                result=self.adapter.run(candidate,items,service=scoped_service,artifacts=self.artifacts)
+                result=adapter.run(candidate,items,service=scoped_service,artifacts=self.artifacts)
                 if not result.ok:
                     feedback=self._retain_failure(payload['request_id'],result)
                     if feedback:detail['failure_detail']=feedback
                     raise TaskActionError('inference did not produce accepted outputs')
-                public=self.adapter.project_outputs(result,artifacts=self.artifacts)
+                public=adapter.project_outputs(result,artifacts=self.artifacts)
                 if len(json.dumps(public,ensure_ascii=False,allow_nan=False).encode())>self.limits[2]:raise TaskActionError('public inference output exceeds configured limit')
                 accepted_outputs.append(result.outputs)
-                return {'outputs':asdict(result.outputs),'predictions':public,**capture.project(),'model_id':body['model_id']}
+                # The library that produced these predictions, and the image it
+                # ran in, so the run's own files name it.
+                return {'outputs':asdict(result.outputs),'predictions':public,**capture.project(),'model_id':body['model_id'],
+                        'adapter':adapter.capabilities().name,'adapter_image':adapter.lease.image}
             except Exception as error:
                 refusal=lease_refusal(error)
                 if refusal:detail['failure_detail']=refusal
                 raise
             finally:capture.note(self.jobs.journal,'inference',payload['request_id'])
         return self.jobs.submit(payload['request_id'],binding,execute,
-            failure_projection=lambda:{'compute_bindings':[],**capture.project(),'model_id':body['model_id'],**detail},
+            failure_projection=lambda:{'compute_bindings':[],**capture.project(),'model_id':body['model_id'],
+                'adapter':adapter.capabilities().name,'adapter_image':adapter.lease.image,**detail},
             evidence_payload={'request':body,'candidate':candidate.to_dict()},
             input_refs={'request':request,'items':items,**{'candidate.'+str(index):ref for index,ref in enumerate(candidate.artifacts)}},
             output_refs=lambda:accepted_outputs)

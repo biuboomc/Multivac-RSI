@@ -12,7 +12,7 @@ from rsiplat.operation_startup import startup_sources
 
 
 def parse_training_launch(value,config_dir):
-    allowed={'adapter_config','model','recipe','mutable_fields','data_roots','assets','max_parallel',
+    allowed={'adapter_config','alternative_adapters','model','recipe','mutable_fields','data_roots','assets','max_parallel',
              'max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes','max_terminal_bytes',
              'failure_feedback'}
     if not isinstance(value,Mapping) or set(value)-allowed:raise ValueError('unknown training launch fields')
@@ -20,6 +20,7 @@ def parse_training_launch(value,config_dir):
         raise ValueError('training adapter_config must select an adapter')
     TrainingRecipePolicy(value.get('recipe'),value.get('mutable_fields',[]))
     result=thaw_json(freeze_json(value))
+    result['alternative_adapters']=_alternative_adapters(value)
     def source(raw):
         if (not isinstance(raw,Mapping) or set(raw)!={'path','sha256'} or not isinstance(raw['path'],str)
                 or not raw['path'].strip() or not isinstance(raw['sha256'],str) or not re.fullmatch(r'[a-f0-9]{64}',raw['sha256'])):
@@ -50,14 +51,83 @@ def parse_training_launch(value,config_dir):
     return result
 
 
+def _alternative_adapters(value):
+    """The further training libraries this run permits, beyond adapter_config.
+
+    Each entry carries a complete adapter configuration -- its own lease image,
+    interpreter and dependency pins -- so a run offers a choice only among
+    libraries whose runtime was configured and (with framework_images) probed.
+
+    An entry may also carry its own ``recipe`` and ``mutable_fields``, because
+    two training libraries do not share a parameter vocabulary: LlamaFactory's
+    ``stage`` and ``finetuning_type`` mean nothing to TRL's SFTConfig, so one
+    base recipe cannot be the startup authority for both. An entry that omits
+    them inherits the run's top-level recipe policy.
+    """
+    raw=value.get('alternative_adapters',[])
+    if not isinstance(raw,(list,tuple)):
+        raise ValueError('training alternative_adapters must be a list of adapter selections')
+    names=[value['adapter_config']['adapter']]
+    result=[]
+    for item in raw:
+        if not isinstance(item,Mapping) or set(item)-{'adapter_config','recipe','mutable_fields'}:
+            raise ValueError('a training alternative selects an adapter_config and may set recipe and mutable_fields')
+        config=item.get('adapter_config')
+        if not isinstance(config,Mapping) or not isinstance(config.get('adapter'),str) or not config['adapter'].strip():
+            raise ValueError('each training alternative adapter_config must select an adapter')
+        if config['adapter'] in names:
+            raise ValueError('training library is permitted twice: '+config['adapter'])
+        names.append(config['adapter'])
+        # Checked here, at startup, exactly like the top-level recipe policy.
+        TrainingRecipePolicy(item.get('recipe',value.get('recipe')),
+                             item.get('mutable_fields',value.get('mutable_fields',[])))
+        result.append(thaw_json(freeze_json(item)))
+    return result
+
+
+def _permitted_selections(configuration):
+    """The run's adapter configurations, the configured default first."""
+    return [configuration['adapter_config'],
+            *(item['adapter_config'] for item in configuration.get('alternative_adapters',[]))]
+
+
+def configured_training_policies(configuration):
+    """Each permitted library's recipe policy, by adapter name.
+
+    The startup authority over the recipe is per library, because the parameter
+    vocabulary is the library's and not the platform's.
+    """
+    policies={configuration['adapter_config']['adapter']:
+              TrainingRecipePolicy(configuration['recipe'],configuration['mutable_fields'])}
+    for item in configuration.get('alternative_adapters',[]):
+        policies[item['adapter_config']['adapter']]=TrainingRecipePolicy(
+            item.get('recipe',configuration['recipe']),
+            item.get('mutable_fields',configuration['mutable_fields']))
+    return policies
+
+
 def selected_training_adapter(configuration,registry):
     if configuration['adapter'] in registry.names('training'):
         return training_adapter_from_config(configuration,registry=registry)
     return training_adapter_from_config(configuration,registry=default_training_registry())
 
 
+def configured_training_adapters(configuration,registry):
+    """Every training library this run permits, by adapter name."""
+    adapters={}
+    for config in _permitted_selections(configuration):
+        adapter=selected_training_adapter(config,registry)
+        name=adapter.capabilities().name
+        if name in adapters:raise ValueError('training library is permitted twice: '+name)
+        adapters[name]=adapter
+    return adapters
+
+
 def bind_configured_training(host,configuration,registry,*,restore_running=False):
-    adapter=selected_training_adapter(configuration['adapter_config'],registry)
+    adapters=configured_training_adapters(configuration,registry)
+    policies=configured_training_policies(configuration)
+    default=configuration['adapter_config']['adapter']
+    adapter=adapters[default]
     authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint}
     refs,_,startup_sha=startup_sources(run_dir=host.run_dir,kind='training',authority=authority,
         sources={'model':configuration['model'],**{'asset.'+name:raw for name,raw in configuration['assets'].items()}},
@@ -65,8 +135,8 @@ def bind_configured_training(host,configuration,registry,*,restore_running=False
     model=refs['model'];fixed={name:refs['asset.'+name] for name in configuration['assets']}
     broker=host.evaluation_session()
     if broker is None:raise ValueError('training requires a configured submission workspace')
-    action=TrainingAction(adapter=adapter,service=host.agent_context().train,artifacts=host.artifacts,
-        model=model,policy=TrainingRecipePolicy(configuration['recipe'],configuration['mutable_fields']),
+    action=TrainingAction(adapter=adapter,adapters=adapters,service=host.agent_context().train,artifacts=host.artifacts,
+        model=model,policy=policies[default],policies=policies,
         workroot=broker.workroot,run_dir=host.run_dir/'control/training',journal=host.trajectory_journal(),
         startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
         restore_running=restore_running,recovery_host=host if restore_running else None,
@@ -76,5 +146,8 @@ def bind_configured_training(host,configuration,registry,*,restore_running=False
     action.bind_evaluator(broker)
     host.trajectory_journal().append('training_configured',recipe_policy_sha256=action.policy.sha256,
                                     startup_manifest_sha256=startup_sha,
-                                    model_sha256=model.sha256,adapter=adapter.capabilities().name)
+                                    model_sha256=model.sha256,adapter=adapter.capabilities().name,
+                                    permitted_adapters=sorted(adapters),
+                                    recipe_policy_sha256_by_adapter={name:item.sha256 for name,item in sorted(policies.items())},
+                                    adapter_images={name:item.lease.image for name,item in sorted(adapters.items())})
     return action
