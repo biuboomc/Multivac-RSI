@@ -180,6 +180,60 @@ def _model_handle(host: Any, declared: Mapping[str, Any] | None = None):
     return AgentContext.wrap_llm(inner, budget)
 
 
+def reference_evaluated(broker: Any, journal: Any, *, timeout_s: float) -> Mapping[str, Any] | None:
+    """Complete the run's configured reference, if the task requires one first.
+
+    A task may declare a baseline the gate depends on: epfl6's ``baseline-solver``
+    is the unmodified reference program, and ``EvalBroker`` refuses a candidate
+    with *request and complete the configured reference evaluation first* until
+    it has a completed attempt for it. In an agent-driven run the Agent does
+    that, because its brief tells it to; in a configured loop **nobody did**, so
+    every lap ran its whole observe and change block -- a real model call, a real
+    unbilled probe, a staged candidate -- and then lost all of it at the gate.
+
+    This is not an algorithm's decision. Every run on such a task needs the
+    reference whatever algorithm is driving, and the framework already owns the
+    evaluation at :data:`FRAMEWORK_OWNED_POSITION`, so it owns this too. It
+    happens once per run: a reference already completed is left alone.
+
+    Returns the reference's status when one was required, else None.
+    """
+    target = getattr(broker, "evaluation_target", None) or {}
+    baseline = target.get("baseline") or {}
+    if not isinstance(baseline, Mapping):
+        return None
+    reference_id = str(baseline.get("reference_id") or "")
+    if not baseline.get("required") or not reference_id:
+        return None
+
+    from rsiplat.compute.lease import Requester
+
+    status = broker.submit_reference({"reference_id": reference_id},
+                                     requester=Requester.HOST)
+    attempt = str(status.get("attempt_id") or "")
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    while str(status.get("status")) not in {"completed", "failed", "cancelled"}:
+        if not attempt:
+            raise StopLap(
+                "the configured reference evaluation returned no attempt to wait "
+                "on, so the gate's precondition cannot be established")
+        if time.monotonic() >= deadline:
+            raise StopLap(
+                "the configured reference evaluation did not finish within "
+                + str(int(timeout_s)) + "s; it is the gate's precondition, so "
+                "the lap cannot evaluate a candidate. loop.reference_timeout_s "
+                "is what sets this deadline")
+        status = broker.wait_attempt({"attempt_id": attempt, "timeout_s": 30})
+    journal.append("loop_reference_evaluation", reference_id=reference_id,
+                   attempt_id=attempt or None, status=str(status.get("status")),
+                   ok=str(status.get("status")) == "completed")
+    if str(status.get("status")) != "completed":
+        raise StopLap(
+            "the configured reference evaluation ended " + str(status.get("status"))
+            + "; it must complete before a candidate is evaluated")
+    return status
+
+
 def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
                   driver: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The run's handles, from its registered resources and nowhere else.
@@ -323,7 +377,9 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     steps_log = loop_dir / "steps.jsonl"
     laps_log = loop_dir / "laps.jsonl"
     triggers = evaluation_triggers(structure)
-    current: dict[str, Any] = {"round": 0, "candidate": None, "evaluated": False}
+    current: dict[str, Any] = {"round": 0, "candidate": None, "evaluated": False,
+                               # Once per run, not once per lap.
+                               "reference": False}
 
     def before_step(step, operation):
         current["round"] = step.round
@@ -356,6 +412,10 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         # also be a covered position's credit (HANDOFF.md).
         step_id = f"round/{current['round']}/{FRAMEWORK_OWNED_POSITION.value}/0"
         started = time.monotonic()
+        if not current["reference"]:
+            reference_evaluated(broker, journal,
+                                timeout_s=config.loop_reference_timeout_s())
+            current["reference"] = True
         required = tuple(getattr(getattr(broker, "monitor", None), "rules", None)
                          and broker.monitor.rules.required_submission_fields or ())
         if "changed_surface" in required and not (surface or "").strip():
@@ -450,6 +510,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "evaluation_triggers",
     "NoModelConfigured",
+    "reference_evaluated",
     "loop_services",
     "run_configured_loop",
 ]

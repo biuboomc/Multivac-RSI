@@ -309,6 +309,15 @@ class RunConfig:
             # reaches its model through the harness, so there is no host-side
             # driver to inherit -- the loop declares its own, in the same
             # AgentDriverSpec shape monitor_driver and judge_provider use.
+            # How long the loop waits for the gate's configured reference. A
+            # reference evaluation is a full scoring run of the unmodified
+            # program, so the deadline is a task's property and not a constant.
+            loop_reference_timeout = declared_loop.pop("reference_timeout_s", None)
+            if loop_reference_timeout is not None:
+                if (isinstance(loop_reference_timeout, bool)
+                        or not isinstance(loop_reference_timeout, (int, float))
+                        or loop_reference_timeout <= 0):
+                    raise ValueError("loop.reference_timeout_s must be a positive number")
             loop_driver = declared_loop.pop("driver", None)
             if loop_driver is not None:
                 loop_driver = _object(loop_driver, "loop.driver")
@@ -319,6 +328,8 @@ class RunConfig:
                 loop["rounds"] = loop_rounds
             if loop_driver is not None:
                 loop["driver"] = loop_driver
+            if loop_reference_timeout is not None:
+                loop["reference_timeout_s"] = float(loop_reference_timeout)
         invocation_levels = ()
         if "invocation_levels" in raw:
             from rsiplat.eval_levels import load_invocation_level
@@ -443,6 +454,7 @@ class RunConfig:
         declared = dict(thaw_json(self.loop))
         declared.pop("rounds", None)
         declared.pop("driver", None)
+        declared.pop("reference_timeout_s", None)
         return LoopStructure.from_dict(declared)
 
     def loop_rounds(self) -> int:
@@ -450,6 +462,18 @@ class RunConfig:
         if not self.loop:
             return 1
         return int(self.loop.get("rounds", 1) or 1)
+
+    def loop_reference_timeout_s(self) -> float:
+        """How long the loop waits for the gate's configured reference.
+
+        The default is an hour, because a reference evaluation is a full scoring
+        run of the unmodified program -- epfl6's is a solver over four shards at
+        a 600s per-instance limit -- and a deadline shorter than the measurement
+        turns a slow reference into a stopped lap.
+        """
+        if not self.loop:
+            return 3600.0
+        return float(self.loop.get("reference_timeout_s", 3600.0) or 3600.0)
 
     def loop_driver(self) -> dict:
         """The driver the loop's own operations call, as the loop declared it.
