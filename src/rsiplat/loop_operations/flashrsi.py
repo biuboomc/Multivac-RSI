@@ -63,6 +63,7 @@ from rsiplat.loop_operations.part_edit import (
     part_path,
     read_target,
     remember_staged,
+    ask_for_text,
     require_text,
     stage_candidate,
     target_inside,
@@ -153,6 +154,8 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
     # payload resubmitted and compares against every earlier submission of the
     # run, so a within-lap dedupe cannot see what it refuses.
     seen = {digest(current), *already_staged(call)}
+    blank = 0
+    calls = 0
     for index in range(size):
         prompt = ["Rewrite the file below so that it scores better.",
                   "Return the complete replacement text and nothing else:",
@@ -162,8 +165,16 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
             prompt += ["", "--- already proposed, so differ from these ---"]
             prompt += ["proposal %d:\n%s" % (row["index"], row["head"])
                        for row in variants[-2:]]
-        text = require_text(call["model"].complete("\n".join(prompt), max_tokens=8000),
-                            "variant %d of %s" % (index, target or part.name))
+        text, asked = ask_for_text(
+            call["model"], prompt, max_tokens=8000,
+            what="variant %d of %s" % (index, target or part.name))
+        calls += asked
+        if not (text or "").strip():
+            # One empty reply costs one variant, not the other five. The lap
+            # still refuses below if every reply came back empty, so an
+            # exhausted allowance is never mistaken for a population.
+            blank += 1
+            continue
         name = "%s-%02d" % (VARIANT_PREFIX, index)
         stage_candidate(call, source, target, text, name)
         mark = digest(text)
@@ -171,6 +182,11 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
                          "repeat": mark in seen, "head": text[:400],
                          "bytes": len(text.encode("utf-8"))})
         seen.add(mark)
+
+    if not variants:
+        # Named by require_text, which is also what says which setting
+        # governs it -- there is one message for this cause, not two.
+        require_text("", "any variant of " + (target or part.name))
 
     # ---- observe. The part as it stands, staged the same way the variants
     # are, so the comparison is between like and like.
@@ -194,6 +210,8 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
 
     population = {"performed": True, "part": part.name, "part_role": wanted,
                   "file": target, "size": len(variants), "level": level,
+                  "asked": size, "blank_replies": blank,
+                  "model_calls": calls,
                   "repeats": sum(1 for row in variants if row["repeat"]),
                   "saw_truncated_text": truncated,
                   "baseline_score": baseline_score}

@@ -104,6 +104,34 @@ def require_text(answer: str, what: str) -> str:
         "reasoning. Declare loop.driver.reasoning_allowance")
 
 
+def ask_for_text(model, lines, *, max_tokens: int, what: str):
+    """Ask a model for file text, and ask once more if it answers nothing.
+
+    An empty answer is not a refusal and not an opinion.  On a reasoning model
+    it is an exhausted output allowance: the whole ask went to hidden
+    reasoning and the visible reply is the empty string.  The same request
+    often answers on a second ask, so one empty reply should not end a run --
+    which is what it did on epfl6, where round 1 produced 3262 bytes and round
+    2 killed the run outright.
+
+    The retry does not add information; it removes it, down to the one
+    instruction that matters, because the previous ask is what the model spent
+    its allowance thinking about.
+
+    Returns the answer, which may still be empty, and how many calls it took.
+    The refusal stays with :func:`require_text` at the call site, so each
+    caller decides whether an empty answer loses one variant or the lap.
+    """
+    answer = model.complete("\n".join(lines), max_tokens=max_tokens)
+    if (answer or "").strip():
+        return answer, 1
+    retry = list(lines) + [
+        "", "--- your previous reply was empty ---",
+        "Do not reason about this any further. Return only the complete text "
+        "of " + what + ", beginning with its very first character."]
+    return model.complete("\n".join(retry), max_tokens=max_tokens), 2
+
+
 def declaration_of(call: Mapping[str, Any]):
     found = call.get("declaration")
     if found is None:

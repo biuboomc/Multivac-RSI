@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from rsiplat.loop_operations.part_edit import (
+    ask_for_text,
     PartEditRefused,
     already_staged,
     declaration_of,
@@ -225,18 +226,22 @@ def mutate(call: Mapping[str, Any]) -> dict[str, Any]:
     # population.
     seen = set(already_staged(call))
     attempts = []
-    proposed = call["model"].complete("\n".join(prompt), max_tokens=8000)
+    what = "the replacement of " + (target or part.name)
+    proposed, calls = ask_for_text(call["model"], prompt, max_tokens=8000,
+                                   what=what)
     attempts.append(digest(proposed))
     if attempts[-1] in seen:
         again = prompt + ["", "--- already submitted in an earlier round, so do "
                           "not return it again ---", proposed[:2000]]
-        proposed = call["model"].complete("\n".join(again), max_tokens=8000)
+        proposed, more = ask_for_text(call["model"], again, max_tokens=8000,
+                                      what=what)
+        calls += more
         attempts.append(digest(proposed))
 
     # An empty answer is never a proposal: staging it writes an empty file
     # that scores infeasible on any task, which reads as a bad program rather
     # than as no program.
-    proposed = require_text(proposed, "the replacement of " + (target or part.name))
+    proposed = require_text(proposed, what)
     mark = digest(proposed)
     attempts[-1] = mark
     fresh = remember_staged(call, mark)
@@ -252,7 +257,7 @@ def mutate(call: Mapping[str, Any]) -> dict[str, Any]:
                           "repeats_earlier": not fresh},
             "mutation": {"stage": "mutate", "part": part.name, "file": target,
                          "bytes": len(proposed.encode("utf-8")),
-                         "digest": mark, "model_calls": len(attempts),
+                         "digest": mark, "model_calls": calls,
                          "asked_again_to_differ": len(attempts) > 1,
                          # Stated, because a repeat that survives the retry is
                          # what the monitor will refuse, and the record should

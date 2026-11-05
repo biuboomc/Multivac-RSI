@@ -257,6 +257,70 @@ def test_record_says_so_when_the_verdict_carried_no_number(world, tmp_path):
     assert world["ledger"].results(out["verdict"]["version_id"]) == []
 
 
+class BlankThenText:
+    """Answers nothing the first ``blanks`` times, then answers normally."""
+
+    def __init__(self, blanks, text="#!/bin/sh\necho ok\n"):
+        self.blanks = blanks
+        self.text = text
+        self.prompts = []
+
+    def complete(self, prompt, max_tokens=None, **kw):
+        self.prompts.append(prompt)
+        if len(self.prompts) <= self.blanks:
+            return ""
+        return self.text
+
+
+def test_an_empty_reply_is_asked_again_before_it_ends_the_run(world, tmp_path):
+    """One empty answer killed a whole epfl6 run in round 2; it should not."""
+    model = BlankThenText(1)
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {"file": "run.sh"},
+            "inputs": {"parent": {}, "analysis": {"text": "x"}},
+            "run_dir": tmp_path, **services(world, model=model)}
+    out = rsihub.mutate(call)
+    assert out["mutation"]["bytes"] > 0
+    assert out["mutation"]["model_calls"] == 2
+    assert "your previous reply was empty" in model.prompts[1]
+
+
+def test_a_reply_empty_twice_is_still_refused_by_name(world, tmp_path):
+    model = BlankThenText(99)
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {"file": "run.sh"}, "inputs": {"parent": {}},
+            "run_dir": tmp_path, **services(world, model=model)}
+    with pytest.raises(PartEditRefused, match="reasoning_allowance"):
+        rsihub.mutate(call)
+    assert len(model.prompts) == 2, "it asked more than once more"
+
+
+def test_one_blank_variant_does_not_cost_flashrsi_the_rest(world, tmp_path):
+    """The lap keeps the variants that answered, and says how many did not."""
+    model = BlankThenText(2)
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {"part_role": "tool", "file": "run.sh", "population": 3,
+                        "metric": "mean_lut_ratio", "objective": "minimize"},
+            "inputs": {}, "run_dir": tmp_path,
+            **services(world, model=model, evaluate=Evaluator(lambda n: 1.0))}
+    out = flashrsi.evolve(call)
+    pop = out["population"]
+    assert pop["asked"] == 3
+    assert pop["blank_replies"] == 1
+    assert pop["size"] == 2, "a blank reply cost more than its own variant"
+
+
+def test_flashrsi_refuses_when_every_variant_came_back_empty(world, tmp_path):
+    model = BlankThenText(99)
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {"part_role": "tool", "file": "run.sh", "population": 2,
+                        "metric": "mean_lut_ratio", "objective": "minimize"},
+            "inputs": {}, "run_dir": tmp_path,
+            **services(world, model=model, evaluate=Evaluator(lambda n: 1.0))}
+    with pytest.raises(PartEditRefused, match="reasoning_allowance"):
+        flashrsi.evolve(call)
+
+
 def test_rollout_leaves_the_parent_score_where_reflect_can_read_it(world, tmp_path):
     """The parent's number is measured once a lap and needed after the gate."""
     shared = services(world, evaluate=Evaluator(lambda n: 1.25))
