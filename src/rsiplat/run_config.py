@@ -304,9 +304,21 @@ class RunConfig:
             loop_rounds = declared_loop.pop("rounds", 1)
             if isinstance(loop_rounds, bool) or not isinstance(loop_rounds, int) or loop_rounds < 1:
                 raise ValueError("loop.rounds must be a positive integer")
+            # The model the loop's own operations call. An algorithm that
+            # proposes a candidate has to call one, and on this path the Agent
+            # reaches its model through the harness, so there is no host-side
+            # driver to inherit -- the loop declares its own, in the same
+            # AgentDriverSpec shape monitor_driver and judge_provider use.
+            loop_driver = declared_loop.pop("driver", None)
+            if loop_driver is not None:
+                loop_driver = _object(loop_driver, "loop.driver")
+                from rsiplat.agent_driver import AgentDriverSpec
+                AgentDriverSpec(**{str(k): v for k, v in loop_driver.items()})
             loop = parse_declared_loop(declared_loop).to_dict()
             if loop_rounds != 1:
                 loop["rounds"] = loop_rounds
+            if loop_driver is not None:
+                loop["driver"] = loop_driver
         invocation_levels = ()
         if "invocation_levels" in raw:
             from rsiplat.eval_levels import load_invocation_level
@@ -430,6 +442,7 @@ class RunConfig:
             return LoopStructure.empty()
         declared = dict(thaw_json(self.loop))
         declared.pop("rounds", None)
+        declared.pop("driver", None)
         return LoopStructure.from_dict(declared)
 
     def loop_rounds(self) -> int:
@@ -437,6 +450,17 @@ class RunConfig:
         if not self.loop:
             return 1
         return int(self.loop.get("rounds", 1) or 1)
+
+    def loop_driver(self) -> dict:
+        """The driver the loop's own operations call, as the loop declared it.
+
+        Empty when the loop declared none, which is every run before this: the
+        Agent's model arrives through its harness, so a configured loop had no
+        model at all and could carry only operations that read and record.
+        """
+        if not self.loop:
+            return {}
+        return dict(thaw_json(self.loop.get("driver", {})) or {})
 
     def _launch_factories(self):
         factories = {}

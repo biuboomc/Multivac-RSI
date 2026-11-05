@@ -39,6 +39,19 @@ are the run's **registered resources**, not anything invented here:
   broker bound them.
 * ``workspace`` is the broker's workroot: candidate paths an operation hands
   to ``evaluate`` are relative to it.
+* ``model`` is the run's own driver, wrapped by
+  :meth:`rsiplat.agent.AgentContext.wrap_llm` -- the same wrapping the Agent's
+  model handle gets, so an algorithm's model spend lands on the **same budget**
+  as an agent's and an operation cannot buy itself more inference by being an
+  algorithm instead of an agent. An algorithm that proposes a candidate has to
+  call a model: RSIHub's ``mutate`` and FlashRSI's ``evolve`` both do, and
+  before this handle existed a configured loop was handed the workspace, the
+  ledger, the objects and ``evaluate`` and **no way to reach a model at all**,
+  so the only operations it could carry were the ones that read and record.
+  When the run configured no driver the name is a :class:`NoModelConfigured`,
+  which is falsy and raises by name on use -- handing out ``None`` would travel
+  into the operation and fail as an attribute error on a line that has nothing
+  to do with the cause.
 
 None of these may take a name in
 :data:`~rsiplat.loop_runner.RESERVED_CALL_KEYS`, and a task setup that
@@ -81,6 +94,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from rsiplat.loop_runner import (
+    LoopRunError,
     LoopRunner,
     OperationOutcome,
     RESERVED_CALL_KEYS,
@@ -99,7 +113,62 @@ SCHEMA_VERSION = "rsiplat.loop_host.v1"
 LOOP_DIR = "loop"
 
 
-def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+class NoModelConfigured:
+    """Stands in for ``model`` when the run configured no driver.
+
+    An algorithm that proposes a candidate has to call a model; RSIHub's
+    ``mutate`` and FlashRSI's ``evolve`` both do.  Before this handle existed a
+    configured loop was handed ``evaluate``, the workspace, the ledger and the
+    objects and **no way to reach a model at all**, so the only operations it
+    could carry were the ones that read and record.  Raising here, by name,
+    beats handing out ``None``: a ``None`` would travel into the operation and
+    fail as an attribute error on a line that has nothing to do with the cause.
+    """
+
+    def __init__(self, reason: str) -> None:
+        self._reason = reason
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __call__(self, *args: Any, **kwargs: Any):
+        raise LoopRunError(self._reason)
+
+    def __getattr__(self, name: str):
+        raise LoopRunError(self._reason)
+
+
+def _model_handle(host: Any, declared: Mapping[str, Any] | None = None):
+    """The run's own driver, metered on the run's own budget.
+
+    This is :meth:`rsiplat.agent.AgentContext.wrap_llm` -- the same wrapping
+    the Agent's model handle gets -- so an algorithm's model spend lands on the
+    same budget as an agent's rather than beside it.  An operation therefore
+    cannot buy itself more inference by being an algorithm instead of an agent.
+    """
+    from rsiplat.agent import AgentContext
+
+    inner = None
+    if declared:
+        from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+        spec = AgentDriverSpec(**{str(k): v for k, v in dict(declared).items()})
+        inner = OpenAICompatibleDriver(spec)
+    if inner is None:
+        inner = getattr(host, "agent_driver", None) or getattr(host, "llm", None)
+    if inner is None:
+        return NoModelConfigured(
+            "this run configured no driver, so a loop operation has no model to "
+            "call; declare one in the run's agent driver configuration")
+    budget = getattr(host, "budget", None)
+    if budget is None:
+        return NoModelConfigured(
+            "this run has no budget, so a loop operation's model calls could not "
+            "be metered; the platform does not hand out an unmetered model")
+    return AgentContext.wrap_llm(inner, budget)
+
+
+def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
+                  driver: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The run's handles, from its registered resources and nowhere else.
 
     ``extra`` is what a selected task setup contributes beside them. It may
@@ -147,6 +216,7 @@ def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None) -> dict[
                for declaration, _root in broker.improvement_objects}
     services: dict[str, Any] = {
         "evaluate": evaluate,
+        "model": _model_handle(host, driver),
         "levels": broker.performed_levels(),
         "workspace": Path(broker.workroot),
         "ledger": ledger,
@@ -225,7 +295,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     hook = getattr(setup, "loop_services", None) if setup is not None else None
     if callable(hook):
         extra = hook(host)
-    services = loop_services(host, extra=extra)
+    services = loop_services(host, extra=extra, driver=config.loop_driver())
     evaluate = services["evaluate"]
     journal = host.trajectory_journal()
     loop_dir = Path(host.run_dir) / LOOP_DIR
@@ -344,6 +414,7 @@ __all__ = [
     "LOOP_DIR",
     "SCHEMA_VERSION",
     "evaluation_triggers",
+    "NoModelConfigured",
     "loop_services",
     "run_configured_loop",
 ]
