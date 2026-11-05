@@ -38,6 +38,10 @@
     "registry": "registry.example.org/project",
     "user_images": "registry.example.org/user/images",
     "brainbox_project": "example-project",
-    "project_images": "registry.example.org/project/images"
+    "project_images": "registry.example.org/project/images",
+    "container_proxy_host": "10.0.0.10",
+    "osworld_root": "/srv/storage/rsi/source/sources/OSWorld",
+    "osworld_vm_path": "/srv/storage/rsi/osworld/Ubuntu.qcow2",
+    "osworld_provider": "docker"
   }
 }

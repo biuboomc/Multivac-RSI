@@ -208,6 +208,43 @@ def test_duplicate_request_model_is_rejected_before_admission(tmp_path):
     assert not budget.ledger.of_kind(LedgerKind.LLM_REQUEST)
 
 
+def test_scoped_proxy_forwards_a_nonstreaming_visual_chat_request(tmp_path):
+    from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+    from threading import Thread
+    from urllib.request import Request,urlopen
+    from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+    from rsiplat.driver_proxy import DriverStreamProxy
+
+    seen=[]
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def do_POST(self):
+            seen.append((self.headers.get('Authorization'),self.rfile.read(int(self.headers['Content-Length']))))
+            body=json.dumps({'choices':[{'message':{'content':'accepted'}}],
+                             'usage':{'prompt_tokens':4,'completion_tokens':2,'total_tokens':6}}).encode()
+            self.send_response(200);self.send_header('Content-Type','application/json')
+            self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+    server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+    thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+    _,budget,_=gateway(tmp_path,100)
+    spec=AgentDriverSpec(kind='local_serve',model='visual-model',base_url=f'http://127.0.0.1:{server.server_port}/v1',
+        api_protocol='chat_completions',output_limit_parameter='max_tokens')
+    driver=OpenAICompatibleDriver(spec,api_key='upstream-test-key',budget=budget,request_token_bound=lambda path,raw:30)
+    image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLkYQAAAABJRU5ErkJggg=='
+    payload=json.dumps({'model':'visual-model','max_tokens':8,'messages':[{'role':'user','content':[
+        {'type':'text','text':'visual test'},{'type':'image_url','image_url':{'url':image,'detail':'low'}}]}]}).encode()
+    try:
+        with DriverStreamProxy(driver) as proxy:
+            request=Request(proxy.base_url+'/chat/completions',data=payload,
+                headers={'Authorization':'Bearer '+proxy.api_key,'Content-Type':'application/json'})
+            with urlopen(request) as response:
+                assert json.loads(response.read())['choices'][0]['message']['content']=='accepted'
+        assert budget.remaining().llm_tokens==94
+        assert seen==[('Bearer upstream-test-key',payload)]
+    finally:
+        server.shutdown();server.server_close();thread.join(timeout=5)
+
+
 @pytest.mark.parametrize('protocol,wire,path',[
     ('responses',response_stream(),'/responses'),('chat_completions',chat_stream(),'/chat/completions')])
 def test_scoped_http_proxy_hides_upstream_key_and_blocks_unaffordable_request(tmp_path,protocol,wire,path):

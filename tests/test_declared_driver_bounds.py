@@ -29,6 +29,19 @@ def test_bound_is_request_bytes_plus_template_allowance_plus_requested_output():
     assert bound.bound_request("/chat/completions", payload) == len(payload) + 1024 + 2 * 32 + 4096
 
 
+def test_bound_accepts_a_bounded_inline_png_and_counts_its_exact_request_bytes():
+    bound = create(driver=driver(), max_output_tokens=65536)
+    screenshot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLkYQAAAABJRU5ErkJggg=="
+    payload = request(messages=[
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": [
+            {"type": "text", "text": "visual task"},
+            {"type": "image_url", "image_url": {"url": screenshot, "detail": "high"}},
+        ]},
+    ], max_tokens=128)
+    assert bound.bound_request("/chat/completions", payload) == len(payload) + 1024 + 2 * 32 + 128
+
+
 @pytest.mark.parametrize("changes", [{"max_tokens": 65537}, {"max_tokens": 0}, {"n": 2}, {"store": True},
     {"model": "other"}, {"logit_bias": {}}, {"tools": [{"type": "web_search"}]},
     {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]},

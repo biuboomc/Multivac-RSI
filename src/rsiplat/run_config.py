@@ -317,13 +317,18 @@ class RunConfig:
                 raise ValueError("self-iteration requires a Compute worker")
             from rsiplat import self_iteration as iteration
             iteration.check_driver(self.self_iteration["state"], managed=bool(self.driver_service), driver=spec.driver)
-            if self.self_iteration["state"]["generation"].get("harness") and spec.harness != "dsh":
-                raise ValueError("a generation harness requires the DSH harness")
+            generation_harness = self.self_iteration["state"]["generation"].get("harness")
+            if (generation_harness is not None
+                    and generation_harness.get("scope") == "outer_rsi_agent"
+                    and generation_harness.get("runtime") != spec.harness):
+                raise ValueError("the outer RSI Agent generation harness must match agent.harness")
         if self.harness_profile is not None:
             from rsiplat.self_iteration import PROFILE_ENGINES, validate_harness
             if self.transport != "compute_worker" or spec.harness not in PROFILE_ENGINES:
                 raise ValueError("agent.harness_profile requires the DSH, Claude Code or Codex harness on a Compute worker")
-            if self.self_iteration and self.self_iteration["state"]["generation"].get("harness"):
+            generation_harness = (self.self_iteration["state"]["generation"].get("harness")
+                                  if self.self_iteration else None)
+            if generation_harness is not None and generation_harness.get("scope") == "outer_rsi_agent":
                 raise ValueError("agent.harness_profile and a self-iteration harness both select the Agent harness")
             validate_harness(self.harness_profile)
         if self.child_control and self.transport != "compute_worker":
@@ -553,6 +558,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     failure_type = None
     failure_frames = []
     try:
+        # A package-local task-evaluation plugin must be imported before its
+        # setup's backend hook can inspect it. The package root is already
+        # resolved and trusted at this point; no backend resource has been
+        # allocated yet.
+        bind_package_root = getattr(setup, "bind_package_root", None)
+        if bind_package_root is not None:
+            bind_package_root(config.package)
         validate_backend=getattr(setup,'validate_backend',None)
         if validate_backend is not None:validate_backend(backend)
         if resume is not None and resume.research_recovery=='tracked':
@@ -561,9 +573,6 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 or any(not callable(getattr(backend,name,None)) for name in
                     ('begin_execution','lookup_execution','observe_execution','cancel_execution','attach_resource'))):
                 raise ValueError('tracked research recovery requires original executions and retained resources')
-        bind_package_root = getattr(setup, "bind_package_root", None)
-        if bind_package_root is not None:
-            bind_package_root(config.package)
         configure_compute = getattr(setup, "configure_compute", None)
         if configure_compute is not None:
             configure_compute(resolver)

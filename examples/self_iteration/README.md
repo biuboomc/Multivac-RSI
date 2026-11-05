@@ -18,3 +18,14 @@ it, and a promoted checkpoint is what the next generation's Driver serves.
 `examples/run_configs/self_weights_gpqa_chain.json` checks the weights chain
 end to end with the prepared round in `gpqa_weights_chain/` and `always`
 promotion, so the trained checkpoint drives generation 1 whatever its score.
+
+`osworld_target_gen0/` is the generation-0 target-Agent harness for
+`examples/run_configs/self_osworld_harness_smoke.json`. It uses the same
+`subject: harness` mechanism, but declares `scope: target_agent` and
+`runtime: osworld`: the outer RSI Agent keeps its own DSH profile while it
+edits `self/harness`; the OSWorld evaluator consumes the promoted target
+harness in a fresh desktop runtime. `osworld_outer_dsh_gen0/` is instead an
+`outer_rsi_agent/dsh` profile used by `self_outer_osworld_harness_smoke.json`.
+It teaches a fresh downstream DSH builder how to edit a fixed OSWorld target
+harness seed. The distinction is owner/runtime, not a separate workspace RSI
+subject.

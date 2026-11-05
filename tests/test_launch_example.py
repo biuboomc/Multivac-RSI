@@ -13,7 +13,8 @@ FIVE_TASKS = ("rsibench_gpqa", "godel_gpqa_drop", "posttrain_aime2025", "ai4ai_d
 CPU_SOLVER_TASKS = ("roadef2020_rte_maintenance", "epfl_lut6_synthesis", "roadef2026_segment_routing",
                     "miplib2017_primal", "iea37_wind_layout") + tuple(
     sorted(p.name for p in (ROOT / "examples/task_packages").glob("fewshots_p0*")))
-EXAMPLES = ([f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_weights_gpqa_chain", "self_harness_gpqa"]
+EXAMPLES = ([f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_weights_gpqa_chain", "self_harness_gpqa",
+             "self_osworld_harness_smoke", "self_outer_osworld_harness_smoke"]
             + [f"{task}_configured" for task in CPU_SOLVER_TASKS])
 
 
@@ -174,6 +175,8 @@ def test_credentials_reach_the_controller_environment_only(tmp_path):
 
 def test_self_iteration_launch_resolves_generation_inputs_and_parent(tmp_path):
     module = launcher()
+    from rsiplat.run_config import RunConfig
+
     config = module.derive_launch(site(tmp_path), ROOT, "self_harness_gpqa", "gen0")
     iteration = config["self_iteration"]
     assert iteration["initial"]["harness"] == str(ROOT / "examples/self_iteration/gpqa_harness_gen0")
@@ -182,6 +185,28 @@ def test_self_iteration_launch_resolves_generation_inputs_and_parent(tmp_path):
     assert "driver_service" not in config
     assert config["task_setup"]["options"]["evaluation"]["options"]["driver_transport"]["advertise_host"] == \
         site(tmp_path)["control_host"]
+    inner = module.derive_launch(site(tmp_path), ROOT, "self_osworld_harness_smoke", "osworld-inner")
+    assert inner["self_iteration"]["initial"]["harness"] == {
+        "path": str(ROOT / "examples/self_iteration/osworld_target_gen0"),
+        "scope": "target_agent", "runtime": "osworld",
+    }
+    inner_path = tmp_path / "osworld-inner-launch.json"
+    inner_path.write_text(json.dumps(inner), encoding="utf-8")
+    parsed_inner = RunConfig.load(inner_path)
+    assert parsed_inner.self_iteration["state"]["generation"]["harness"]["scope"] == "target_agent"
+    assert parsed_inner.self_iteration["state"]["generation"]["harness"]["runtime"] == "osworld"
+    parsed_inner.check()
+    outer = module.derive_launch(site(tmp_path), ROOT, "self_outer_osworld_harness_smoke", "osworld-outer")
+    assert outer["self_iteration"]["initial"]["harness"] == {
+        "path": str(ROOT / "examples/self_iteration/osworld_outer_dsh_gen0"),
+        "scope": "outer_rsi_agent", "runtime": "dsh",
+    }
+    outer_path = tmp_path / "osworld-outer-launch.json"
+    outer_path.write_text(json.dumps(outer), encoding="utf-8")
+    parsed_outer = RunConfig.load(outer_path)
+    assert parsed_outer.self_iteration["state"]["generation"]["harness"]["scope"] == "outer_rsi_agent"
+    assert parsed_outer.task_setup_options["evaluation"]["options"]["inner_seed_source"] == "inner_seed_harness"
+    parsed_outer.check()
     weights = module.derive_launch(site(tmp_path), ROOT, "self_weights_gpqa_chain", "w0")
     assert weights["driver_service"]["options"]["runtime_source_root"] == str(ROOT / "examples/run_configs/../..")
     assert weights["self_iteration"]["promotion"]["mode"] == "always"

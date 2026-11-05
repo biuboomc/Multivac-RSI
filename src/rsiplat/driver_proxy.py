@@ -101,9 +101,11 @@ class DriverStreamProxy:
                         self.error(400,'invalid_request_identity');return
                     kwargs={'reject_unresolved':True}
                     if identity is not None:kwargs['request_id']=identity
-                    if owner.driver.spec.api_protocol=='messages' and json.loads(payload).get('stream') is not True:
-                        # Messages clients also send short unstreamed requests;
-                        # they are metered the same way and answered as JSON.
+                    if json.loads(payload).get('stream') is not True:
+                        # Evaluators such as OSWorld use ordinary OpenAI chat
+                        # completions, while Agent harnesses usually stream.
+                        # Both paths use the same Host-owned metered transport;
+                        # only the response framing differs.
                         kwargs.pop('reject_unresolved')
                         result=owner.driver.forward_request(payload,**kwargs)
                         started=True;self.reply(200,dict(result));return
