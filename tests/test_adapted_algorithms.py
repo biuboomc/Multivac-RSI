@@ -257,6 +257,113 @@ def test_record_says_so_when_the_verdict_carried_no_number(world, tmp_path):
     assert world["ledger"].results(out["verdict"]["version_id"]) == []
 
 
+def _staged(world, call_services, text="#!/bin/sh\necho hi\n"):
+    """Stage a candidate the way mutate does, and return its relative path."""
+    staged = world["workspace"] / "rsihub-candidate"
+    (staged / "").mkdir(parents=True, exist_ok=True)
+    (staged / "run.sh").write_text(text, encoding="utf-8")
+    (staged / "helper.txt").write_text(HELPER, encoding="utf-8")
+    return "rsihub-candidate"
+
+
+def _validate_call(world, tmp_path, shared, options):
+    return {"step": "round/1/change->experiment/1",
+            "position": "change->experiment", "round": 1,
+            "options": {"file": "run.sh", **options},
+            "inputs": {"candidate": {"path": _staged(world, shared),
+                                     "changed_surface": "solver"}},
+            "run_dir": tmp_path, **shared}
+
+
+def test_without_the_option_validate_still_only_reads_the_text(world, tmp_path):
+    """The arm without the probe is the control the other is measured against."""
+    evaluator = Evaluator(lambda n: 9.0)
+    shared = services(world, evaluate=evaluator)
+    out = rsihub.validate(_validate_call(world, tmp_path, shared, {}))
+    assert out["validation"]["ok"] is True
+    assert "probe" not in out["validation"]
+    assert evaluator.calls == [], "it measured without being asked to"
+
+
+def test_a_candidate_worse_than_the_parent_is_refused_before_the_gate(world, tmp_path):
+    """On epfl6 three such candidates each cost a billed gate attempt."""
+    shared = services(world, evaluate=Evaluator(lambda n: 1.807714097870419))
+    shared["state"]["parent_metrics"] = {"mean_lut_ratio": 1.5773059818086757}
+    out = rsihub.validate(_validate_call(
+        world, tmp_path, shared,
+        {"probe_before_gate": True, "metric": "mean_lut_ratio",
+         "objective": "minimize"}))
+    probe = out["validation"]["probe"]
+    assert probe["score"] == 1.807714097870419
+    assert probe["parent_score"] == 1.5773059818086757
+    assert probe["better"] is False
+    assert probe["billed"] is False
+    assert out["validation"]["ok"] is False
+
+
+def test_a_candidate_better_than_the_parent_passes(world, tmp_path):
+    shared = services(world, evaluate=Evaluator(lambda n: 1.427794194296696))
+    shared["state"]["parent_metrics"] = {"mean_lut_ratio": 1.5773059818086757}
+    out = rsihub.validate(_validate_call(
+        world, tmp_path, shared,
+        {"probe_before_gate": True, "metric": "mean_lut_ratio",
+         "objective": "minimize"}))
+    assert out["validation"]["probe"]["better"] is True
+    assert out["validation"]["ok"] is True
+
+
+def test_the_declared_direction_is_what_decides(world, tmp_path):
+    """A higher number is better under maximize; the operation never assumes."""
+    shared = services(world,
+                      evaluate=Evaluator(lambda n: 2.0, metric="accuracy"))
+    shared["state"]["parent_metrics"] = {"accuracy": 1.0}
+    out = rsihub.validate(_validate_call(
+        world, tmp_path, shared,
+        {"probe_before_gate": True, "metric": "accuracy",
+         "objective": "maximize"}))
+    assert out["validation"]["probe"]["better"] is True
+
+
+def test_the_probe_refuses_to_guess_a_direction(world, tmp_path):
+    evaluator = Evaluator(lambda n: 9.0)
+    shared = services(world, evaluate=evaluator)
+    out = rsihub.validate(_validate_call(
+        world, tmp_path, shared, {"probe_before_gate": True}))
+    probe = out["validation"]["probe"]
+    assert probe["performed"] is False
+    assert "does not assume it" in probe["reason"]
+    assert out["validation"]["ok"] is True, "it refused on a check it never made"
+    assert evaluator.calls == []
+
+
+def test_without_an_unbilled_level_the_probe_says_so_and_refuses_nothing(world, tmp_path):
+    evaluator = Evaluator(lambda n: 9.0)
+    shared = services(world, evaluate=evaluator, levels=("gate",))
+    shared["state"]["parent_metrics"] = {"mean_lut_ratio": 1.0}
+    out = rsihub.validate(_validate_call(
+        world, tmp_path, shared,
+        {"probe_before_gate": True, "metric": "mean_lut_ratio",
+         "objective": "minimize"}))
+    probe = out["validation"]["probe"]
+    assert probe["performed"] is False
+    assert "without billing the gate" in probe["reason"]
+    assert out["validation"]["ok"] is True
+    assert evaluator.calls == [], "it billed the gate to avoid billing the gate"
+
+
+def test_no_parent_score_this_lap_means_nothing_to_compare(world, tmp_path):
+    shared = services(world, evaluate=Evaluator(lambda n: 1.0))
+    out = rsihub.validate(_validate_call(
+        world, tmp_path, shared,
+        {"probe_before_gate": True, "metric": "mean_lut_ratio",
+         "objective": "minimize"}))
+    probe = out["validation"]["probe"]
+    assert probe["performed"] is True
+    assert probe["better"] is None
+    assert "no parent score" in probe["reason"]
+    assert out["validation"]["ok"] is True
+
+
 class BlankThenText:
     """Answers nothing the first ``blanks`` times, then answers normally."""
 

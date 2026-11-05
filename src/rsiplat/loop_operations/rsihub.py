@@ -322,6 +322,25 @@ def validate(call: Mapping[str, Any]) -> dict[str, Any]:
     Non-empty, and -- for a Python or shell target -- that it parses.  A
     candidate that cannot be parsed would otherwise reach the gate and spend a
     billed evaluation to learn that.
+
+    Parsing is a weak check and known to be one: on epfl6 every candidate
+    RSIHub submitted parsed, and they measured 1.807714097870419,
+    2.063583926554019 and 3.0 against a baseline of 1.5773059818086757, each
+    one costing a billed gate attempt to find out.  ``sh -n`` cannot see that.
+
+    With ``options.probe_before_gate`` the check does not stop at the text: the
+    candidate is measured once at the run's **unbilled** level and compared
+    with the parent's own score from this lap, and one the declared objective
+    says is not better is refused before the gate is spent on it.  It is
+    configuration and not the default, because refusing on a number is a
+    decision about the search and the plain stage does not make it -- and
+    because the arm without it is the control the arm with it is measured
+    against.
+
+    Declaring it requires ``metric`` and ``objective`` beside it, as
+    ``flashrsi.evolve``'s options already do.  Which direction is better is the
+    configuration's to state; an operation that assumed it would be wrong on
+    half the tasks, and :func:`gate` says the same thing about itself.
     """
     _, _, source, target = _part(call)
     staged = Path(call["workspace"]) / _candidate_path(call["inputs"]["candidate"])
@@ -351,8 +370,67 @@ def validate(call: Mapping[str, Any]) -> dict[str, Any]:
             if done.returncode != 0:
                 checks["error"] = (done.stderr or done.stdout).strip()[:400]
     ok = bool(checks["non_empty"]) and checks.get("parses") is not False
-    return {"validation": {"stage": "validate", "ok": ok, "file": name,
-                           "checks": checks}}
+    validation: dict[str, Any] = {"stage": "validate", "ok": ok, "file": name,
+                                  "checks": checks}
+    options = call.get("options") or {}
+    if ok and options.get("probe_before_gate"):
+        probe = _probe_against_parent(
+            call, _candidate_path(call["inputs"]["candidate"]), options)
+        validation["probe"] = probe
+        if probe.get("better") is False:
+            validation["ok"] = ok = False
+    return {"validation": validation}
+
+
+def _probe_against_parent(call: Mapping[str, Any], rel: str,
+                          options: Mapping[str, Any]) -> dict[str, Any]:
+    """Measure the staged candidate unbilled and compare it with the parent.
+
+    The parent's number comes from ``state["parent_metrics"]``, which
+    :func:`rollout` leaves there earlier in the same lap.  A lap with no parent
+    score, no unbilled level, or no declared direction does not refuse: it says
+    which of those it was.  Refusing for a reason it cannot state would be the
+    same mistake as staging an empty answer.
+    """
+    metric = str(options.get("metric") or "")
+    objective = str(options.get("objective") or "")
+    if not metric or objective not in ("minimize", "maximize"):
+        return {"performed": False, "reason":
+                "probe_before_gate needs 'metric' and 'objective' (minimize or "
+                "maximize) declared beside it: refusing a candidate on a number "
+                "means knowing which direction is better, and this operation "
+                "does not assume it"}
+    level = _unbilled_level(call)
+    if level is None:
+        return {"performed": False, "reason":
+                "this run declared no unbilled invocation level, so the "
+                "candidate cannot be measured without billing the gate -- "
+                "which is the cost this check exists to avoid"}
+    state = call.get("state")
+    parent = (state.get("parent_metrics") if isinstance(state, dict) else None) or {}
+    reference = parent.get(metric)
+    _, part, _, _ = _part(call)
+    out = call["evaluate"](path=rel, level=level,
+                           changed_surface=part.role.value,
+                           rationale="RSIHub validate: unbilled probe before the gate")
+    rows = list(out.get("candidates") or ())
+    score = ((rows[0].get("metrics") if rows else None) or {}).get(metric)
+    row: dict[str, Any] = {"performed": True, "level": level, "metric": metric,
+                           "objective": objective, "billed": out.get("billed"),
+                           "score": score, "parent_score": reference}
+    if not isinstance(score, (int, float)):
+        row["better"] = None
+        row["reason"] = ("the probe returned no " + metric + ", so there is "
+                         "nothing to compare and this check does not refuse")
+        return row
+    if not isinstance(reference, (int, float)):
+        row["better"] = None
+        row["reason"] = ("this lap measured no parent score under " + metric +
+                         ", so there is nothing to compare it with")
+        return row
+    row["better"] = (float(score) < float(reference) if objective == "minimize"
+                     else float(score) > float(reference))
+    return row
 
 
 # ----------------------------------------------- experiment -> observe
