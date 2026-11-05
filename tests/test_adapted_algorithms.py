@@ -257,6 +257,50 @@ def test_record_says_so_when_the_verdict_carried_no_number(world, tmp_path):
     assert world["ledger"].results(out["verdict"]["version_id"]) == []
 
 
+def test_rollout_leaves_the_parent_score_where_reflect_can_read_it(world, tmp_path):
+    """The parent's number is measured once a lap and needed after the gate."""
+    shared = services(world, evaluate=Evaluator(lambda n: 1.25))
+    call = {"step": "round/1/observe/2", "position": "observe", "round": 1,
+            "options": {"file": "run.sh"}, "inputs": {"parent": {}},
+            "run_dir": tmp_path, **shared}
+    rsihub.rollout(call)
+    assert shared["state"]["parent_metrics"] == {"mean_lut_ratio": 1.25}
+
+
+def test_reflect_is_told_that_accepted_does_not_mean_improved(world, tmp_path):
+    """Observed on epfl6: an unchanged score came back accepted, and the
+    feedback told the next lap to change nothing."""
+    model = Model()
+    shared = services(world, model=model)
+    shared["state"]["parent_metrics"] = {"mean_lut_ratio": 1.5773059818086757}
+    call = {"step": "round/1/experiment->observe/0",
+            "position": "experiment->observe", "round": 1, "options": {},
+            "inputs": {"gate": {"accepted": True,
+                                "result": {"mean_lut_ratio": 1.5773059818086757}},
+                       "mutation": {"file": "run.sh"}},
+            "run_dir": tmp_path, **shared}
+    out = rsihub.reflect(call)
+    assert out["feedback"]["saw_parent_score"] is True
+    prompt = model.prompts[0]
+    assert "1.5773059818086757" in prompt
+    assert "does not mean the score improved" in prompt
+
+
+def test_reflect_says_so_when_no_parent_score_was_measured(world, tmp_path):
+    """A run that declared no unbilled level has no parent number to show."""
+    model = Model()
+    shared = services(world, model=model)
+    call = {"step": "round/1/experiment->observe/0",
+            "position": "experiment->observe", "round": 1, "options": {},
+            "inputs": {"gate": {"accepted": True, "result": {}},
+                       "mutation": {"file": "run.sh"}},
+            "run_dir": tmp_path, **shared}
+    out = rsihub.reflect(call)
+    assert out["feedback"]["saw_parent_score"] is False
+    assert "the unchanged part's own score" not in model.prompts[0]
+    assert "does not mean the score improved" in model.prompts[0]
+
+
 def test_feedback_travels_through_the_run_state_not_a_declared_input(world, tmp_path):
     """A name a later position produces is not in hand when the lap begins."""
     shared = services(world)

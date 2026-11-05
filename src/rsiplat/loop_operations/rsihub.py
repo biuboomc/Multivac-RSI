@@ -46,6 +46,8 @@ level's own receipt tree and a gate submission lands in the official history.
 
 from __future__ import annotations
 
+import json
+
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -176,10 +178,17 @@ def rollout(call: Mapping[str, Any]) -> dict[str, Any]:
                            changed_surface=part.role.value,
                            rationale="RSIHub rollout: the parent's own score")
     rows = list(out.get("candidates") or ())
+    metrics = rows[0].get("metrics") if rows else None
+    # ``reflect`` runs after the gate and has to be able to say whether the
+    # score moved at all.  The unchanged part's own number is measured here
+    # and nowhere else in the lap, so it travels forward the same way
+    # feedback does -- through the run state, not a declared input.
+    state = call.get("state")
+    if isinstance(state, dict) and metrics:
+        state["parent_metrics"] = dict(metrics)
     return {"evidence": {"stage": "rollout", "performed": True, "level": level,
                          "part": part.name, "billed": out.get("billed"),
-                         "metrics": (rows[0].get("metrics") if rows else None),
-                         "status": out.get("status")}}
+                         "metrics": metrics, "status": out.get("status")}}
 
 
 # -------------------------------------------------------------------- change
@@ -347,20 +356,32 @@ def reflect(call: Mapping[str, Any]) -> dict[str, Any]:
     """Turn the certified result into the next lap's feedback."""
     gate = dict(call["inputs"]["gate"])
     mutation = call["inputs"].get("mutation") or {}
+    state = call.get("state")
+    parent = state.get("parent_metrics") if isinstance(state, dict) else None
     prompt = ["A change was made and then scored. Say in at most four sentences",
               "what the next attempt should do differently. Be concrete.",
               "", "--- what was changed ---",
               str(mutation.get("file") or mutation.get("part") or "the mutable part"),
-              "", "--- what the evaluation returned ---", str(gate.get("result")),
-              "", "--- the platform's verdict ---",
-              "accepted" if gate.get("accepted") else "not accepted"]
+              "", "--- what the evaluation returned ---", str(gate.get("result"))]
+    if parent:
+        prompt += ["", "--- the unchanged part's own score, measured this lap ---",
+                   json.dumps(dict(parent), sort_keys=True, ensure_ascii=False)]
+    prompt += ["", "--- the platform's verdict ---",
+               "accepted" if gate.get("accepted") else "not accepted",
+               # Without this sentence the model reads "accepted" as success.
+               # It was observed doing exactly that on epfl6: a candidate that
+               # scored digit-identical to the parent came back accepted, and
+               # the feedback told the next lap to change nothing at all.
+               "accepted means the candidate was valid and was scored. It does "
+               "not mean the score improved. Compare the numbers above "
+               "yourself, and say plainly if they did not move."]
     text = call["model"].complete("\n".join(prompt), max_tokens=600)
     # Left where the next lap's ``analyze`` reads it (see the note there).
-    state = call.get("state")
     if isinstance(state, dict):
         state["feedback"] = text.strip()
     return {"feedback": {"stage": "reflect", "text": text.strip(),
                          "accepted": bool(gate.get("accepted")),
+                         "saw_parent_score": bool(parent),
                          "carried_in_state": isinstance(state, dict)}}
 
 
