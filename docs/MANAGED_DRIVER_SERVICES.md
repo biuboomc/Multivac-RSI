@@ -53,6 +53,65 @@ contract's own source and signature for library names, drives the contract's
 whole body with an implementation that is neither shipped one, and requires
 that no platform module imports or names `managed-sglang`.
 
+## The four prohibitions
+
+The contract says it does not train, does not evaluate, does not select
+candidates, and cannot hand research policy back. Three of those are enforced
+by withholding the handle, one is enforced on the result, and one residual is
+not enforced at all. Which is which matters, because `host_compute()` is
+documented as the *ungated* client: there is no check further down the device
+layer that would stop a managed service from asking for a TRAIN lease, so the
+guarantee has to be where the handle is given out.
+
+**No training, no evaluation, no candidate selection** — enforced by the
+contract's shape. The only code an implementation contributes is
+`server_argv`, `endpoint_serves` and `bound_probe_source`, and none of the
+three is handed a Host, a Compute client or the budget: they take a driver
+spec, two paths, an environment and a model listing, and they return a list of
+strings, a boolean and a file path. `prepare` is the one method the Host
+reaches, and it belongs to the contract.
+`tests/test_model_service_contract.py` pins those three signatures exactly,
+requires that no registered implementation replaces `prepare` or
+`served_model`, and drives the contract's whole body once against a Host whose
+training, evaluation and candidate-selection handles raise on being touched at
+all. That last test was shown to fail, with the handle named, when one line
+reaching for `bind_training_action` was injected into the contract — a guard
+that cannot fail proves nothing.
+
+**No research policy** — enforced on the result.
+`rsiplat.managed_driver.prepare_managed_driver` requires `prepare` to return
+exactly `base_url`, `service_binding` and `bounds_options`, and applies only
+the endpoint: the selected model, the generation allowance, the timeouts, the
+harness and the task policy are carried over from the spec that existed before
+the service ran. `tests/test_managed_driver.py` holds that, including a service
+that tries to return a prompt.
+
+Which generation the endpoint serves is **reported, not chosen**.
+`served_model()` says which weights are behind the endpoint, and
+`self_iteration.attach_driver` — platform code, not the service — refuses the
+binding unless that path is the generation the run had already declared.
+
+Two residuals, stated rather than claimed shut:
+
+* **`close(host)` may be overridden**, because the interface documents it as
+  where an implementation releases its own non-Compute resources. An override
+  is handed the Host, so an implementation could reach research surface there.
+  Neither shipped implementation overrides it; nothing checks that a third
+  would not.
+* **Nothing at runtime requires a registered `driver_service` to be a
+  `ManagedModelService` at all.** `run_config._load_configured_factory` loads
+  whatever the entry point names and `prepare_managed_driver` duck-types
+  `prepare` and `close`, so a plugin reference could put arbitrary code in this
+  group and the three prohibitions above would not apply to it. That the two
+  registered names are contract subclasses is held by a test, not by the launch
+  path. Tightening the launch path would mean refusing a non-contract `prepare`
+  there, which would also remove the result-shape check above — defence in
+  depth against an untrusted plugin — so it was left alone and written down.
+
+Which of the four is enforced by which mechanism, and what was measured to
+establish it, is in
+`docs/development_records/2026-11-04-r8-managed-service-audit.md`.
+
 ## Configuration
 
 ```json
@@ -187,6 +246,47 @@ no configuration can name one for `image`; and the HTTP server, its readiness
 listing and its over-context refusal have not been observed here. See
 `docs/LIBRARY_SUPPORT.md` and
 `docs/development_records/2026-11-04-model-service-contract.md`.
+
+Both gates were re-measured on 2026-11-04 rather than carried over. The first
+holds: six image descriptors in `examples/framework_images/` are `prebuilt`
+with a digest — browsergym, deepspeed, ollama, tgi, three_frameworks and vllm —
+`examples/framework_images/resolve_sglang.json` is a resolve descriptor that
+produces a lock and a wheelhouse rather than a pushed image, and the three
+`infer` images in `docs/evidence/2026-10-31-framework-images-pushed.json` are
+llama_cpp, mlx_lm and ollama. None of them carries SGLang, so `image` still has
+no honest value and `managed-sglang` cannot start. That gate is an image build
+and push, not a code change here.
+
+What was re-verified is everything the registration itself rests on, read out
+of the locked 0.5.6 in `adapter-venvs/sglang` rather than out of the record:
+`launch_server.py` is there; all eight flags the implementation names
+(`--model-path`, `--context-length`, `--served-model-name`, `--port`, `--host`,
+`--allow-auto-truncate`, `--api-key`, `--tokenizer-path`) each appear in
+`srt/server_args.py`; `allow_auto_truncate` is still `bool = False`;
+`TokenizeRequest` still carries `prompt: Union[str, List[str]]` and no
+`messages`; the over-context branch is still gated on `allow_auto_truncate` in
+`srt/managers/tokenizer_manager.py` and `srt/entrypoints/openai/serving_base.py`
+still answers `status_code=400`. `managed-sglang` resolves to
+`rsiplat.driver_services.sglang:ManagedSglangService`, constructs, and builds
+its argv — measured, not read.
+
+One thing the earlier record did not mention, found while re-reading
+`srt/entrypoints/http_server.py`: `/v1/models` can emit a model card with
+`max_model_len=None`. It does so only for loaded LoRA adapters, whose card
+carries the adapter's own name as `id`, and `endpoint_serves` matches on
+`id == driver.model`, so the base model's card — which carries
+`model_config.context_len` — is the one the readiness check reads. No defect,
+but the reason it is safe is the `id` match and not the field.
+
+The attempt to close the second gate cheaply failed again, differently.
+Importing SGLang on the control host with the venv's own interpreter
+(`adapter-venvs/sglang/bin/python`) reports `No module named 'sglang'`, although
+`lib/python3.12/site-packages/sglang` and its `0.5.6.dist-info` are both there:
+that interpreter does not find its own site-packages on this host. The earlier
+record's failure was `ModuleNotFoundError: No module named 'pybase64'` from a
+different entry. Either way SGLang's own `prepare_server_args` could not be
+handed the argv, so the flags are still verified by reading the pinned source
+and not by its parser.
 
 `examples/config_fragments/driver_service_managed_sglang.json` is the shipped
 configuration that selects it. Its options are real: the context, the

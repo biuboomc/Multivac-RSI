@@ -456,3 +456,95 @@ def test_the_vllm_implementation_keeps_the_argv_and_receipt_it_had(tmp_path):
     with pytest.raises(ValueError, match='unknown platform tool parser'):
         ManagedVllmService(image=IMAGE, model_source=weights, runtime_source_root=tmp_path,
                            context=16, output_allowance=8, ttl_s=60, tool_parser='invented')
+
+
+# -- the prohibitions ----------------------------------------------------
+
+#: The Host surface for training, for evaluation and for choosing which
+#: candidate becomes the next generation. The contract reaches none of it.
+#:
+#: Three of the four prohibitions are enforced here, by withholding the handle:
+#: ``server_argv``, ``endpoint_serves`` and ``bound_probe_source`` are the only
+#: code an implementation contributes and none of them is handed a Host, a
+#: Compute client or the budget, so an implementation has nothing to train,
+#: evaluate or select with. ``host_compute()`` is documented as ungated, so the
+#: guarantee really is this and not a check further down. The fourth -- that a
+#: service cannot return research instructions or move the selected model, the
+#: generation allowance or the timeouts -- is enforced on ``prepare``'s result
+#: in ``rsiplat.managed_driver`` and tested in ``tests/test_managed_driver.py``.
+FORBIDDEN_HOST_SURFACE = ('bind_training_action', 'training_action', 'bind_inference_action',
+                          'evaluation_session', 'bind_eval_session', 'bind_task_actions',
+                          'generations', 'register_generation', 'mark_generation_served',
+                          'allocate_weight_dir', 'copy_base_model_into', 'compile_cycle_plan')
+
+
+def test_an_implementation_is_handed_no_host_compute_or_budget():
+    """What an implementation may touch is the whole of why it cannot train,
+    evaluate or select: a driver spec, two paths, an environment and a model
+    listing. Widening one of these signatures to carry a Host would make all
+    three prohibitions prose again, so pin them exactly."""
+    for method in ('server_argv', 'endpoint_serves', 'bound_probe_source'):
+        parameters = set(inspect.signature(getattr(ManagedModelService, method)).parameters)
+        assert not parameters & {'host', 'compute', 'budget', 'lease', 'gateway',
+                                 'generations', 'evaluation', 'training'}, method
+    assert set(inspect.signature(ManagedModelService.server_argv).parameters) == \
+        {'self', 'driver', 'weights', 'environment', 'runtime'}
+    assert set(inspect.signature(ManagedModelService.endpoint_serves).parameters) == \
+        {'self', 'models', 'driver'}
+    assert set(inspect.signature(ManagedModelService.bound_probe_source).parameters) == {'self'}
+
+
+@pytest.mark.parametrize('name,cls', registered(), ids=lambda value: getattr(value, '__name__', value))
+def test_no_registered_service_brings_its_own_prepare(name, cls):
+    """``prepare`` is the one method that is handed the Host, so an
+    implementation that replaced it would be outside every prohibition above.
+    ``close`` is deliberately not checked: the interface documents it as where
+    an implementation releases its own non-Compute resources, so overriding it
+    is allowed -- and an override that reached for research surface there would
+    not be caught by anything, which is written down rather than claimed shut.
+    """
+    for method in ('prepare', 'served_model'):
+        assert getattr(cls, method) is getattr(ManagedModelService, method), \
+            name + ' replaces the contract\'s ' + method
+
+
+class HostWithoutResearchSurface:
+    """The Host doubles, with every training, evaluation and candidate-selection
+    handle armed: reaching for one at all fails, rather than quietly returning
+    a double that works."""
+
+    def __init__(self, host):
+        self._host = host
+
+    def __getattr__(self, name):
+        if name in FORBIDDEN_HOST_SURFACE:
+            raise AssertionError('the managed model service reached host.' + name)
+        return getattr(self._host, name)
+
+
+def test_the_contract_trains_nothing_evaluates_nothing_and_selects_no_candidate(tmp_path, monkeypatch):
+    """One pass of the contract's own body against a Host that refuses to be
+    used for research: it takes one DEPLOY lease, reclaimed by the ttl it was
+    given, generates one token per fixed request, and returns three keys."""
+    weights = tmp_path/'weights'; weights.mkdir()
+    service = Example(image=IMAGE, model_source=weights, runtime_source_root=tmp_path,
+                      context=4096, output_allowance=256, ttl_s=900, gpu=0, cpu=2, mem_gb=8,
+                      ready_timeout_s=30, port=8112)
+    driver = AgentDriverSpec(kind='local_serve', base_url='http://pending/v1', model='served')
+    host, calls = _doubles(monkeypatch, tmp_path, service, driver)
+    (tmp_path/'control').mkdir()
+
+    result = service.prepare(HostWithoutResearchSurface(host), driver)
+
+    # The one lease it took is the device layer's, for deployment, and the ttl
+    # is what reclaims it -- not anything the service decides later.
+    assert calls['lease_spec'].role.value == 'deploy'
+    assert calls['lease_spec'].timeout_s == 900
+    # Its own inference is infrastructure: one token each, no candidate text.
+    assert [payload['max_tokens'] for _path, payload in calls['requests']] == [1, 1, 1]
+    assert set(result) == {'base_url', 'service_binding', 'bounds_options'}
+    # The generation it serves is reported, not chosen: ``served_model`` says
+    # which weights are behind the endpoint and the platform
+    # (``self_iteration.attach_driver``) is what compares that against the
+    # generation the run already declared.
+    assert service.served_model()['weight_dir'] == str(weights)
