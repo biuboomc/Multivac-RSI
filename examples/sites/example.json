@@ -1,6 +1,6 @@
 {
   "schema_version": "rsiplat.site.v1",
-  "description": "Template only. Copy to examples/sites/<name>.json (git-ignored) and fill in this deployment's values.",
+  "description": "Template only. Copy to examples/sites/<name>.json (git-ignored) and fill in this deployment's values. Optional rjob_* fields are omitted on purpose: absent means the feature is off, and a template value for one would switch it on with a placeholder. A deployment that must bill carded and 0-card jobs to different quota groups adds rjob_gpu_charged_group (and optionally rjob_gpu_namespace, rjob_gpu_private_machine, rjob_gpu_ssh_namespace); a run configuration can set the same names under compute.options instead.",
   "control_host": "10.0.0.10",
   "snapshots_root": "/srv/storage/rsi/source/code",
   "runs_root": "/srv/storage/rsi/runs",
@@ -41,8 +41,7 @@
     "cpu_namespace": "example-cpu-namespace",
     "cpu_charged_group": "example_cpu",
     "gpu_pool_charged_group": "example_gpu_pool",
-    "gpu_namespace": "REPLACE_WITH_THE_NAMESPACE_CARDED_LEASES_RUN_IN",
-    "gpu_ssh_namespace": "REPLACE_WITH_THE_SSH_NAMESPACE_FOR_CARDED_LEASES"
-  },
-  "rjob_gpu_charged_group": "REPLACE_WITH_THE_QUOTA_GROUP_THAT_TAKES_CARDED_JOBS"
+    "gpu_namespace": "example-gpu-namespace",
+    "gpu_ssh_namespace": "example-gpu-ssh-namespace"
+  }
 }

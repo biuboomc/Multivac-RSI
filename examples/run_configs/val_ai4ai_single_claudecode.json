@@ -54,7 +54,7 @@
       "RSI_GATE_STATUS_RETRIES": "20",
       "RSI_DRIVER_RETRIES": "10",
       "RSI_ACCEPTED_PROPRIETARY_HARNESSES": "claude-code",
-      "RSI_CLAUDE_CODE_SETTINGS": "{skipWebFetchPreflight:true,permissions:{deny:[WebSearch]}}"
+      "RSI_HARNESS_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
     },
     "worker": {
       "image": "{site:agent_runner_image}",

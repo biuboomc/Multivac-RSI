@@ -1348,13 +1348,22 @@ class ClaudeCodeHarness(CliHarnessGlue):
         return self._workdir / ".home" / ".claude"
 
     def _write_settings(self) -> None:
-        """The CLI's settings.json from ``RSI_CLAUDE_CODE_SETTINGS`` (a JSON object), when configured."""
-        raw = os.environ.get("RSI_CLAUDE_CODE_SETTINGS")
+        """This CLI's settings file, from ``RSI_HARNESS_SETTINGS``, when configured.
+
+        The name is harness-generic on purpose. A run configuration should not
+        have to name an engine in an environment key: it declares
+        ``agent.harness`` once and the adapter for that engine is what knows
+        where its settings live and in what format. An engine-specific key
+        would be a second place the configuration has to agree with the engine,
+        and the only thing it would buy is the ability to set settings for an
+        engine the run is not using.
+        """
+        raw = os.environ.get("RSI_HARNESS_SETTINGS")
         if not raw:
             return
         settings = json.loads(raw)
         if not isinstance(settings, dict):
-            raise ValueError("RSI_CLAUDE_CODE_SETTINGS must be a JSON object")
+            raise ValueError("RSI_HARNESS_SETTINGS must be a JSON object")
         self._config_dir().mkdir(parents=True, exist_ok=True)
         (self._config_dir() / "settings.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 

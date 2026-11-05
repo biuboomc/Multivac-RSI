@@ -34,7 +34,7 @@
                   "RSI_DSH_FILE_TOOLS": null,
                   "RSI_DSH_ESCALATION_FIELDS": null,
                   "RSI_DSH_CONTEXT_WINDOW": null,
-                  "RSI_CLAUDE_CODE_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
+                  "RSI_HARNESS_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
                 },
                 "worker": {
                   "image": "{site:user_images}@sha256:67594caf9cbc24ea25dc7ada3023e83962543b12c29c0ceb1e7b0b087ce61af9"

@@ -70,7 +70,7 @@ python scripts/launch_example.py rsibench_aime26_configured <run_id> \
     --patch agent_claude_code --patch agent_web_access
 ```
 
-Claude Code 的 `settings.json` 来自环境变量 `RSI_CLAUDE_CODE_SETTINGS`（JSON 对象）。`agent_claude_code` 片段用它跳过
+Claude Code 的 `settings.json` 来自环境变量 `RSI_HARNESS_SETTINGS`（JSON 对象）。`agent_claude_code` 片段用它跳过
 WebFetch 的域名预检，并禁用 WebSearch（Anthropic 服务端工具，经其他模型的 Messages 接口不可用）。
 
 **评测沙箱（Harbor + Brainbox）**：环境 kwargs 的 `network` 取 `task`（默认，按任务的 Harbor 网络策略）或 `none`

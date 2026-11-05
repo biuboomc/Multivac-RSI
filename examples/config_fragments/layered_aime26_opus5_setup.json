@@ -50,7 +50,7 @@
                   "RSI_DSH_FILE_TOOLS": null,
                   "RSI_DSH_ESCALATION_FIELDS": null,
                   "RSI_DSH_CONTEXT_WINDOW": null,
-                  "RSI_CLAUDE_CODE_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
+                  "RSI_HARNESS_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
                 },
                 "worker": {
                   "image": "{site:agent_runner_image}"

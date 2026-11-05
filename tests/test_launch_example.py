@@ -381,7 +381,7 @@ def test_fragments_bind_site_values_and_need_the_fields_they_name(tmp_path):
     assert env["HTTPS_PROXY"] == env["http_proxy"] == profile["egress_proxy"]
     # The driver proxy and the agent gate on the control host stay direct.
     assert env["NO_PROXY"].split(",") == env["no_proxy"].split(",") == ["localhost", "127.0.0.1", profile["control_host"]]
-    assert json.loads(env["RSI_CLAUDE_CODE_SETTINGS"])["permissions"]["deny"] == ["WebSearch"]
+    assert json.loads(env["RSI_HARNESS_SETTINGS"])["permissions"]["deny"] == ["WebSearch"]
     assert "REPLACE_WITH" not in json.dumps(config)
     profile.pop("egress_proxy")
     with pytest.raises(ValueError, match="needs the site profile's egress_proxy"):
