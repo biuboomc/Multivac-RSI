@@ -3,7 +3,7 @@
     "driver": {
       "base_url": "{site:llm_gateway}",
       "model": "gpt-6-astra",
-      "api_key_env": "RSI_ASTRA_DRIVER_KEY"
+      "api_key_env": "RSI_DRIVER_KEY"
     }
   }
 }

@@ -99,7 +99,7 @@
           "policy_model": {
             "base_url": "{site:llm_gateway}",
             "model": "gemini-3.8-flash",
-            "api_key_env": "RSI_SOLVER_KEY",
+            "api_key_env": "RSI_DRIVER_KEY",
             "temperature": 0.0,
             "max_tokens": 65536,
             "output_limit_parameter": "max_tokens",

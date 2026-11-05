@@ -23,7 +23,7 @@
   "--model",
   "deepseek-v4.1-flash",
   "--api-url",
-  "https://api.example.com/v1/chat/completions",
+  "[redacted: site llm_gateway]/chat/completions",
   "--api-key",
   "",
   "--eval-type",
@@ -69,7 +69,7 @@
   "returncode": 0,
   "served_model": {
    "model": "deepseek-v4.1-flash",
-   "api_url": "https://api.example.com/v1/chat/completions",
+   "api_url": "[redacted: site llm_gateway]/chat/completions",
    "model_id": null
   },
   "benchmarks_requested": [

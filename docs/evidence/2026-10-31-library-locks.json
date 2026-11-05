@@ -2,7 +2,7 @@
  "schema_version": 1,
  "scope": "How far each library in docs/LIBRARY_SUPPORT.md has actually been taken, with the evidence behind its status. A lock here means `rsiplat-images resolve` produced a hash-complete offline wheel set against the pinned base and the library installs from it with --require-hashes --no-index. An endpoint result means the library produced a real score against a configured model, not that it imported.",
  "endpoint": {
-  "base_url": "https://api.example.com/v1",
+  "base_url": "[redacted: site llm_gateway]",
   "model": "deepseek-v4.1-flash",
   "note": "a reasoning model: 13 of 16 completion tokens were reasoning tokens in the first probe, so a judge prompt needs a generous max_tokens"
  },

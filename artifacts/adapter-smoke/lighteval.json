@@ -42,7 +42,7 @@
   "returncode": 0,
   "served_model": {
    "model_name": "openai/deepseek-v4.1-flash",
-   "base_url": "https://api.example.com/v1",
+   "base_url": "[redacted: site llm_gateway]",
    "provider": "openai"
   },
   "tasks_executed": [

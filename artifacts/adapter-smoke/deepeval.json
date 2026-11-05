@@ -44,7 +44,7 @@
  ],
  "judge": {
   "model": "deepseek-v4.1-flash",
-  "base_url": "https://api.example.com/v1",
+  "base_url": "[redacted: site llm_gateway]",
   "threshold": 0.5
  },
  "reasons_present": true,

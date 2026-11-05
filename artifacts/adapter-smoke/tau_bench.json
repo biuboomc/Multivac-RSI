@@ -54,7 +54,7 @@
    "provider": "openai",
    "strategy": "llm"
   },
-  "api_base": "https://api.example.com/v1",
+  "api_base": "[redacted: site llm_gateway]",
   "run_config": {
    "model": "deepseek-v4.1-flash",
    "model_provider": "openai",

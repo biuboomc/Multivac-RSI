@@ -8,7 +8,7 @@
     "driver": {
       "base_url": "{site:llm_gateway}",
       "model": "claude-opus-5-5",
-      "api_key_env": "RSI_CLAUDE_DRIVER_KEY",
+      "api_key_env": "RSI_DRIVER_KEY",
       "api_protocol": "messages",
       "output_limit_parameter": "max_tokens"
     },
