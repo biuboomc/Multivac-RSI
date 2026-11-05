@@ -799,6 +799,66 @@ def test_finalize_without_a_selection_still_reports_the_best_scored_attempt():
     assert setup.scored_so_far() == {"best_scored_attempt": best}
 
 
+def test_a_failed_final_label_keeps_the_labels_already_measured(tmp_path, monkeypatch):
+    """A later label's failure discarded an earlier label's completed metrics.
+
+    self-harness-gpqa-gen0-20261017e selected att round-3, its final evaluation
+    of ``selected`` completed (accuracy 0.84, invalid_answer_rate 0.12), and the
+    configured reference label ``generation_harness`` then failed with "artifact
+    stream failed". finalize returned {"ok": false, "reason": "fixed final
+    evaluation failed", "phase": "generation_harness"} and the completed
+    measurement went with it, so the run reported no number at all. The protocol
+    is still incomplete -- ok stays false and nothing is selected -- but what was
+    measured is named as measured.
+    """
+    from rsiplat.eval_broker import EvalBrokerError
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+
+    class _Final:
+        def __init__(self):
+            self.seen = []
+
+        def submit_attempt(self, request, designated=None):
+            self.seen.append(designated.label)
+            if designated.label == "selected":
+                return {"metrics": {"accuracy": 0.84, "invalid_answer_rate": 0.12}}
+            raise EvalBrokerError("artifact stream failed; control-plane diagnostics required", "backend")
+
+        def close(self):
+            self.closed = True
+
+    session = _Final()
+    import rsiplat.eval_broker as broker_module
+    import rsiplat.evaluation_runtime as runtime_module
+    monkeypatch.setattr(broker_module.EvalBroker, "open_final", classmethod(lambda cls, *a, **k: session))
+    monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)
+
+    identity = {"path": str(tmp_path), "attempt_id": "round-3", "kind": "agent_harness",
+                "recorded_sha256": "0" * 64, "provenance": {}}
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False, final=None, candidate_digest=lambda path: "1" * 64)
+    setup.context = None
+    setup.registry = None
+    setup.final_config = {"candidates": ["selected", "generation_harness"]}
+    setup.broker = SimpleNamespace(
+        selected_attempt_id="round-3", selected_reference_id=None,
+        selected_payload_path=lambda: tmp_path,
+        selected_identity=lambda: identity,
+        reference_identity=lambda label: identity,
+        monitor=SimpleNamespace(rules=None))
+    host = SimpleNamespace(run_dir=tmp_path, resumed=False,
+                           trajectory_journal=lambda: SimpleNamespace(append=lambda *a, **k: None))
+    package = SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation={"split": "validation"})))
+
+    report = setup.finalize(host, package, {"ok": True})
+    assert session.seen == ["selected", "generation_harness"]
+    assert report["ok"] is False and report["phase"] == "generation_harness"
+    assert report["reason"] == "fixed final evaluation failed"
+    assert report["measured"] == {"selected": {"accuracy": 0.84, "invalid_answer_rate": 0.12}}
+    # An incomplete protocol still reports no metrics as the run's result.
+    assert "metrics" not in report
+
+
 def test_finalize_without_a_broker_reports_no_scores_rather_than_failing():
     from rsiplat.task_setups.configured import ConfiguredTaskSetup
     setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)

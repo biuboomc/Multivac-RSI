@@ -827,8 +827,20 @@ class ConfiguredTaskSetup:
                         {"kind": designated.kind, "resume": bool(host.resumed)},
                         designated=designated)
                 except EvalBrokerError as error:
-                    return {"ok": False, "reason": "fixed final evaluation failed",
-                            "phase": label, "error": str(error)}
+                    # The labels already measured are kept. In
+                    # self-harness-gpqa-gen0-20261017e the selected candidate's
+                    # own final evaluation completed (accuracy 0.84,
+                    # invalid_answer_rate 0.12) and the *reference* label
+                    # generation_harness failed afterwards; returning here
+                    # discarded the completed measurement with it, so the run
+                    # reported no number at all. This still reports ok False
+                    # and selects nothing: an incomplete protocol is not a
+                    # result.
+                    failure = {"ok": False, "reason": "fixed final evaluation failed",
+                               "phase": label, "error": str(error)}
+                    if metrics:
+                        failure["measured"] = {key: dict(value) for key, value in metrics.items()}
+                    return failure
                 metrics[label] = dict(answer["metrics"])
         finally:
             final.close()
