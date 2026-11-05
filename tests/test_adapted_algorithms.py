@@ -364,6 +364,91 @@ def test_no_parent_score_this_lap_means_nothing_to_compare(world, tmp_path):
     assert out["validation"]["ok"] is True
 
 
+class PerTaskEvaluator:
+    """Scores like Evaluator, and also returns the rows per_task feedback adds."""
+
+    def __init__(self, score, rows, metric="mean_lut_ratio"):
+        self.score = score
+        self.rows = rows
+        self.metric = metric
+        self.calls = []
+
+    def __call__(self, path=None, *, candidates=None, level=None, kind=None,
+                 rationale="", attempt_id=None, changed_surface=None):
+        names = [path] if path is not None else list(candidates or ())
+        self.calls.append({"level": level, "candidates": list(names)})
+        return {"accepted": True, "billed": False, "level": level,
+                "candidates": [{"path": n, "metrics": {self.metric: self.score},
+                                "per_task": dict(self.rows)} for n in names]}
+
+
+ROWS = {
+    "sin": {"measured_value": 5421.0, "record_value": 5039.0, "feasible": True},
+    "div": {"measured_value": 3102.0, "record_value": 2213.0, "feasible": True},
+    "hyp": {"measured_value": 0.0, "record_value": 44635.0, "feasible": False,
+            "note": "timed out"},
+}
+
+
+def test_rollout_keeps_the_instance_rows_the_task_made_available(world, tmp_path):
+    """feedback: per_task puts them on the candidate; they were being dropped."""
+    shared = services(world, evaluate=PerTaskEvaluator(1.25, ROWS))
+    call = {"step": "round/1/observe/2", "position": "observe", "round": 1,
+            "options": {"file": "run.sh"}, "inputs": {"parent": {}},
+            "run_dir": tmp_path, **shared}
+    out = rsihub.rollout(call)
+    ev = out["evidence"]
+    assert ev["instances_measured"] == 3
+    assert ev["per_task"]["div"]["measured_value"] == 3102.0
+    # and carried forward, the way the parent's aggregate already is
+    assert shared["state"]["parent_per_task"]["hyp"]["feasible"] is False
+
+
+def test_mutate_is_shown_each_instances_own_figure(world, tmp_path):
+    """Aggregate alone cannot say which instance is weak."""
+    model = Model()
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {"file": "run.sh"},
+            "inputs": {"parent": {}, "analysis": {"text": "x"},
+                       "evidence": {"performed": True,
+                                    "metrics": {"mean_lut_ratio": 1.25},
+                                    "per_task": ROWS}},
+            "run_dir": tmp_path, **services(world, model=model)}
+    out = rsihub.mutate(call)
+    assert out["mutation"]["saw_instances"] == 3
+    prompt = model.prompts[0]
+    assert "each instance's own figure" in prompt
+    # absolute figures, not a ratio or a gap
+    assert "measured 3102.0" in prompt and "record 2213.0" in prompt
+    assert "INFEASIBLE" in prompt and "timed out" in prompt
+
+
+def test_the_renderer_says_what_it_left_out(world, tmp_path):
+    """A silent cut is what the trajectory journal already does wrong."""
+    from rsiplat.loop_operations.part_edit import PER_TASK_SHOWN, per_task_lines
+    many = {"i%03d" % i: {"measured_value": float(i)} for i in range(PER_TASK_SHOWN + 5)}
+    lines = per_task_lines(many, metric="mean_lut_ratio")
+    assert "mean_lut_ratio" in lines[1]
+    assert any("and 5 more instances not shown" in l for l in lines)
+    assert len([l for l in lines if l.startswith("i")]) == PER_TASK_SHOWN
+
+
+def test_no_instance_rows_renders_nothing_at_all(world, tmp_path):
+    """A task that declares no per_task feedback must read exactly as before."""
+    from rsiplat.loop_operations.part_edit import per_task_lines
+    assert per_task_lines(None) == []
+    assert per_task_lines({}) == []
+    model = Model()
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {"file": "run.sh"},
+            "inputs": {"parent": {}, "evidence": {"performed": True,
+                                                  "metrics": {"mean_lut_ratio": 1.25}}},
+            "run_dir": tmp_path, **services(world, model=model)}
+    out = rsihub.mutate(call)
+    assert out["mutation"]["saw_instances"] == 0
+    assert "own figure" not in model.prompts[0]
+
+
 class BlankThenText:
     """Answers nothing the first ``blanks`` times, then answers normally."""
 

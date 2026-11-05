@@ -53,6 +53,7 @@ from typing import Any, Mapping
 
 from rsiplat.loop_operations.part_edit import (
     ask_for_text,
+    per_task_lines,
     PartEditRefused,
     already_staged,
     declaration_of,
@@ -180,6 +181,10 @@ def rollout(call: Mapping[str, Any]) -> dict[str, Any]:
                            rationale="RSIHub rollout: the parent's own score")
     rows = list(out.get("candidates") or ())
     metrics = rows[0].get("metrics") if rows else None
+    # The rows the task's ``feedback: per_task`` declaration makes available.
+    # The broker attaches them to the candidate when the level's granularity
+    # allows it -- PROBE_LEVEL's does -- and they were being dropped here.
+    instances = (rows[0].get("per_task") if rows else None) or {}
     # ``reflect`` runs after the gate and has to be able to say whether the
     # score moved at all.  The unchanged part's own number is measured here
     # and nowhere else in the lap, so it travels forward the same way
@@ -187,9 +192,13 @@ def rollout(call: Mapping[str, Any]) -> dict[str, Any]:
     state = call.get("state")
     if isinstance(state, dict) and metrics:
         state["parent_metrics"] = dict(metrics)
+    if isinstance(state, dict) and instances:
+        state["parent_per_task"] = dict(instances)
     return {"evidence": {"stage": "rollout", "performed": True, "level": level,
                          "part": part.name, "billed": out.get("billed"),
-                         "metrics": metrics, "status": out.get("status")}}
+                         "metrics": metrics, "status": out.get("status"),
+                         "per_task": dict(instances) or None,
+                         "instances_measured": len(instances)}}
 
 
 # -------------------------------------------------------------------- change
@@ -216,6 +225,10 @@ def mutate(call: Mapping[str, Any]) -> dict[str, Any]:
     if evidence.get("performed"):
         prompt += ["", "--- the parent's own measured result ---",
                    str(evidence.get("metrics"))]
+        # Aggregate alone cannot say which instances are weak, so a rewrite
+        # aimed at one of them has nothing to aim with. This is the evidence
+        # channel ``feedback: per_task`` opens.
+        prompt += per_task_lines(evidence.get("per_task"))
 
     # The monitor refuses an identical payload resubmitted, and a model asked a
     # second time from nearly the same prompt answers nearly the same thing: on
@@ -265,7 +278,8 @@ def mutate(call: Mapping[str, Any]) -> dict[str, Any]:
                          "repeats_an_earlier_candidate": not fresh,
                          "saw_truncated_text": truncated,
                          "used_analysis": bool(analysis),
-                         "used_evidence": bool(evidence.get("performed"))}}
+                         "used_evidence": bool(evidence.get("performed")),
+                         "saw_instances": len(evidence.get("per_task") or {})}}
 
 
 # ----------------------------------------------------- change -> experiment

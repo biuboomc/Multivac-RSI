@@ -104,6 +104,50 @@ def require_text(answer: str, what: str) -> str:
         "reasoning. Declare loop.driver.reasoning_allowance")
 
 
+#: How many instance rows an operation puts in front of a model. A suite can
+#: have more instances than a prompt should carry, and a silent cut is what the
+#: trajectory journal already does wrong, so the renderer says what it left out.
+PER_TASK_SHOWN = 24
+
+
+def per_task_lines(rows, *, metric: str = "") -> list[str]:
+    """Instance rows as absolute figures, or [] when there are none.
+
+    Each row is the instance's **own** measured value beside the record it is
+    measured against -- ``measured_value`` and ``record_value``, the two names
+    ``eval_broker.PER_TASK_ROW_FIELDS`` carries. Deliberately not a ratio or a
+    gap: a relative score reads as a ceiling once it reaches zero, which is
+    where several open-problem runs stopped, and an operation trading one
+    instance off against another needs the figures, not the ratios.
+
+    This is what ``feedback: per_task`` was for. The broker has been attaching
+    the rows to each candidate since the level's granularity made them
+    available, and every operation was dropping them.
+    """
+    if not isinstance(rows, Mapping) or not rows:
+        return []
+    out = ["", "--- each instance's own figure"
+           + (" (%s)" % metric if metric else "") + " ---"]
+    for name in sorted(rows)[:PER_TASK_SHOWN]:
+        row = rows[name]
+        if not isinstance(row, Mapping):
+            continue
+        parts = []
+        if row.get("measured_value") is not None:
+            parts.append("measured %s" % row["measured_value"])
+        if row.get("record_value") is not None:
+            parts.append("record %s" % row["record_value"])
+        if row.get("feasible") is not None:
+            parts.append("feasible" if row["feasible"] else "INFEASIBLE")
+        if row.get("note"):
+            parts.append(str(row["note"])[:60])
+        out.append("%s: %s" % (name, ", ".join(parts) if parts else "no figure"))
+    if len(rows) > PER_TASK_SHOWN:
+        out.append("... and %d more instances not shown"
+                   % (len(rows) - PER_TASK_SHOWN))
+    return out
+
+
 def ask_for_text(model, lines, *, max_tokens: int, what: str):
     """Ask a model for file text, and ask once more if it answers nothing.
 
