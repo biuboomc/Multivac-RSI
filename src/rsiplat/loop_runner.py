@@ -94,6 +94,8 @@ What this runner still does not do
 
 from __future__ import annotations
 
+import json
+
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -266,6 +268,46 @@ class PositionCredit:
                 "coarse": self.coarse}
 
 
+#: How much of one operation's stated outputs a step row carries. A lap record
+#: is read long after the run, by someone who has only it -- so it holds what
+#: the operation *said*, not only which names it said it under. The cap exists
+#: because an output may be a whole candidate's text; it is announced when it
+#: bites, unlike the trajectory journal's silent eight-item cut on list fields,
+#: which made a nine-operation lap read as an eight-operation one.
+STATED_CHARS = 4000
+
+
+def stated_outputs(outputs: Mapping[str, Any]) -> dict[str, Any]:
+    """The declared outputs as values, JSON-able and capped.
+
+    Only the **declared** ones, never ``produced``: an operation's undeclared
+    half is not part of what the loop promised anybody, and the pool already
+    excludes it. Anything that will not serialise is reported by its type
+    rather than dropped, so a reader can tell "this was a handle" from "this
+    operation said nothing".
+
+    Why this exists: a step row used to record ``outputs`` as a sorted list of
+    names. When the question was whether ``mutate``'s retry had fired -- an
+    operation's own statement about its own work -- the record could not answer
+    it, and it had to be inferred from the monitor's refusal and from a digest
+    being absent from a receipt. An operation's statements are the evidence a
+    research record is for.
+    """
+    out: dict[str, Any] = {}
+    for name, value in dict(outputs).items():
+        try:
+            rendered = json.dumps(value, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            out[str(name)] = {"unserialisable": type(value).__name__}
+            continue
+        if len(rendered) > STATED_CHARS:
+            out[str(name)] = {"truncated_chars": len(rendered),
+                              "head": rendered[:STATED_CHARS]}
+        else:
+            out[str(name)] = json.loads(rendered)
+    return out
+
+
 @dataclass(frozen=True)
 class OperationOutcome:
     """One step, and what came back from it.
@@ -297,6 +339,7 @@ class OperationOutcome:
                 "operation": self.operation, "position": self.position.value,
                 "performer": self.performer.value,
                 "outputs": sorted(self.outputs), "inputs": list(self.inputs),
+                "stated": stated_outputs(self.outputs),
                 "satisfied": [row.to_dict() for row in self.satisfied],
                 "seconds": round(float(self.seconds), 3),
                 "performed": bool(self.performed), "note": self.note,
@@ -610,5 +653,7 @@ __all__ = [
     "StopLap",
     "declared_selections",
     "resolve_operations",
+    "STATED_CHARS",
+    "stated_outputs",
     "selection_name",
 ]
