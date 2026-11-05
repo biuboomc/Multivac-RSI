@@ -408,9 +408,10 @@ class RjobRlaunchBackend:
         self._max_gpu = max(0, int(max_gpu_per_lease))
         self._enable_sshd = bool(enable_sshd)
         self._private_machine = private_machine
-        # The carded side of a split quota, if this deployment has one. The
-        # namespace and private-machine fall back to the 0-card ones when the
-        # profile names only the group: one cluster, two quota groups.
+        # The carded side of a split quota, if this deployment has one -- and
+        # most do not need one; see _quota_target. The namespace and
+        # private-machine fall back to the 0-card ones when the profile names
+        # only the group: one cluster, two quota groups.
         self._gpu_charged_group = str(gpu_charged_group or "").strip()
         if self._gpu_charged_group != str(gpu_charged_group or ""):
             raise ValueError("gpu_charged_group must not be padded with whitespace")
@@ -426,14 +427,13 @@ class RjobRlaunchBackend:
         self._default_memory_mb = int(default_memory_mb)
         self._ssh_gateway = _required_option("ssh_gateway", ssh_gateway)
         self._ssh_namespace = _required_option("ssh_namespace", ssh_namespace)
-        # A pod's ssh principal carries the namespace it runs in. Where the
-        # carded lease bills a different quota group it also lands in a
-        # different namespace, and the principal has to follow it or the
-        # channel cannot open -- which is what ended
-        # ac001-val-inferlibs-20261105b: the worker lease came up, the carded
-        # lease was submitted, and copy_in to it failed in _channel_for.
-        # Defaulting to the 0-card namespace keeps every existing deployment
-        # byte-identical.
+        # A pod's ssh principal carries the namespace it runs in. Where a
+        # split quota puts the carded lease in a different namespace, the
+        # principal has to follow it or the channel cannot open -- which is
+        # what ended ac001-val-inferlibs-20261105b, a run I had moved onto a
+        # split it did not need. Defaulting to the 0-card namespace keeps
+        # every existing deployment byte-identical, and a deployment billing
+        # both sides to one group never reaches the other branch.
         self._gpu_ssh_namespace = (self._ssh_namespace if gpu_ssh_namespace is None
                                    else str(gpu_ssh_namespace).strip())
         self._ssh_cluster_user = _required_option("ssh_cluster_user", ssh_cluster_user)
@@ -970,15 +970,20 @@ class RjobRlaunchBackend:
     def _quota_target(self, gpu: int) -> tuple[str, str, object]:
         """The quota group, namespace and private-machine for one lease.
 
-        A deployment whose quota groups are split by card count cannot serve a
-        whole run from one group. A run's first lease is the agent worker,
-        which is always 0-card -- ``agent_cpu_lease_spec`` accepts no gpu
-        field at all -- while a training or inference lease carries a card.
-        Where the group that takes the carded job refuses a 0-card one
-        outright, the run cannot even start: at the deployment this was written
-        for, every run that ever reached ``agent_lease_ready`` had used the
-        0-card group and held no carded lease at all, and no GPU run had ever
-        started.
+        This exists for a deployment that *requires* its carded and 0-card
+        jobs to bill different quota groups. A run's first lease is the agent
+        worker and is always 0-card -- ``agent_cpu_lease_spec`` accepts no gpu
+        field at all -- while a training or inference lease carries a card. So
+        where the group that takes the carded job refuses a 0-card one, one
+        group cannot serve a whole run and both sides have to be named.
+
+        **It is not true that carded leases never worked.** I wrote that here
+        and it was wrong: 15 runs on record obtained training and inference
+        compute leases -- ``rsibench-aime26-20261021e`` alone requested 15
+        training and 25 inference leases -- all of them under a single quota
+        group that served the 0-card worker and the carded leases together.
+        Where one group is permitted for both, no split is needed and
+        declaring none is the right configuration.
 
         The split belongs to the deployment, so the profile names both sides
         and nothing here is hard-coded. With no gpu group declared this
