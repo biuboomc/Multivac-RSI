@@ -52,7 +52,6 @@
     "worker": {
       "image": "{site:agent_runner_image}",
       "resources": {
-        "gpu": 1,
         "cpu": 2,
         "mem_gb": 8,
         "disk_gb": 20
@@ -180,7 +179,7 @@
           "lease": {
             "image": "{site:user_images}@sha256:9fc08af867fa5a36b546ca49dbaa68554c920aceb5d5a19ba6694d17a05ee054",
             "timeout_s": 7200,
-            "gpu": 1,
+            "gpu": 0,
             "cpu": 4,
             "mem_gb": 64,
             "disk_gb": 40
