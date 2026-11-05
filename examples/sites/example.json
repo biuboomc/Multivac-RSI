@@ -40,6 +40,9 @@
     "gpu_base": "registry.example.org/project/gpu-base:tag",
     "cpu_namespace": "example-cpu-namespace",
     "cpu_charged_group": "example_cpu",
-    "gpu_pool_charged_group": "example_gpu_pool"
-  }
+    "gpu_pool_charged_group": "example_gpu_pool",
+    "gpu_namespace": "REPLACE_WITH_THE_NAMESPACE_CARDED_LEASES_RUN_IN",
+    "gpu_ssh_namespace": "REPLACE_WITH_THE_SSH_NAMESPACE_FOR_CARDED_LEASES"
+  },
+  "rjob_gpu_charged_group": "REPLACE_WITH_THE_QUOTA_GROUP_THAT_TAKES_CARDED_JOBS"
 }
