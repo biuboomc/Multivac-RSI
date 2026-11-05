@@ -232,7 +232,12 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
             # A mapping, so the surface this candidate changed travels with it
             # to a framework submission that a task requires it on.
             "candidate": {"path": best["path"],
-                          "changed_surface": part.role.value},
+                          "changed_surface": part.role.value,
+                          # evolve never selects a repeat, so this is always
+                          # false here; it is stated because the framework
+                          # reads the field and an absent one would be a
+                          # silence rather than an answer.
+                          "repeats_earlier": False},
             "selection": {"path": best["path"], "score": best["score"],
                           "metric": metric, "objective": objective,
                           "baseline_score": baseline_score,

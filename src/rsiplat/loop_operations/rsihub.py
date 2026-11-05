@@ -228,7 +228,13 @@ def mutate(call: Mapping[str, Any]) -> dict[str, Any]:
     staged = stage_candidate(call, source, target, proposed, CANDIDATE_NAME)
     # A mapping, not a bare path: a task may require the submission to name the
     # surface that changed, and the operation that changed it is what knows.
-    return {"candidate": {"path": staged, "changed_surface": part.role.value},
+    return {"candidate": {"path": staged, "changed_surface": part.role.value,
+                          # The platform's own monitor refuses an identical
+                          # payload resubmitted, so saying it here lets the
+                          # framework decline a submission it would refuse --
+                          # and keeps "ran out of new ideas" off the record as
+                          # an anti-cheat trip, which is a different fact.
+                          "repeats_earlier": not fresh},
             "mutation": {"stage": "mutate", "part": part.name, "file": target,
                          "bytes": len(proposed.encode("utf-8")),
                          "digest": mark, "model_calls": len(attempts),

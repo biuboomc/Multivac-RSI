@@ -401,6 +401,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         rel = candidate.get("path") if isinstance(candidate, Mapping) else candidate
         surface = (candidate.get("changed_surface")
                    if isinstance(candidate, Mapping) else None)
+        repeats = bool(candidate.get("repeats_earlier")) if isinstance(candidate, Mapping) else False
         if not isinstance(rel, str) or not rel.strip():
             raise StopLap(
                 "the staged candidate names no workspace-relative path the "
@@ -412,6 +413,22 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         # also be a covered position's credit (HANDOFF.md).
         step_id = f"round/{current['round']}/{FRAMEWORK_OWNED_POSITION.value}/0"
         started = time.monotonic()
+        if repeats:
+            # The platform's own monitor refuses an identical payload
+            # resubmitted, so there is nothing to learn from sending one: the
+            # submission is refused, the lap ends, and the record carries an
+            # anti-cheat trip for an operation that had simply run out of new
+            # candidates. Those are different facts and the record should not
+            # conflate them. This is the framework reading what the operation
+            # said about its own candidate, the same way it reads
+            # ``changed_surface`` -- not the platform learning an algorithm's
+            # vocabulary.
+            journal.append("loop_candidate_repeats", step=step_id, ok=False,
+                           path=rel)
+            raise StopLap(
+                "the staged candidate repeats a payload this run already "
+                "submitted, which this task's monitor refuses, so it was not "
+                "submitted; the operation said so itself")
         if not current["reference"]:
             reference_evaluated(broker, journal,
                                 timeout_s=config.loop_reference_timeout_s())

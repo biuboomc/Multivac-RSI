@@ -367,3 +367,58 @@ def mutate_stating_surface(call):
     report = run_from_config(RunConfig.load(config.source_path))
     assert report['loop']['stopped'] == ''
     assert len(list((Path(config.run_dir) / 'heval/evaluation_runs').iterdir())) == 1
+
+
+def test_a_candidate_that_says_it_repeats_is_not_submitted(tmp_path, monkeypatch):
+    """The platform does not spend a submission its own monitor refuses.
+
+    The anti-cheat rule refuses an identical payload resubmitted. A real
+    RSIHub run hit it twice: the model returned round 1's bytes in round 2 even
+    after being asked again not to, so the lap ended with
+    ``monitor anti-cheat: identical payload resubmitted`` on the record -- which
+    reads as an algorithm trying to cheat when what happened is that it ran out
+    of new candidates. Those are different facts.
+
+    So the framework reads what the operation said about its own candidate, the
+    same way it reads ``changed_surface``, and declines. That is not the
+    platform learning an algorithm's vocabulary: the rule being avoided is the
+    platform's own.
+    """
+    ops = OPS + '''
+
+def mutate_repeating(call):
+    (call["workspace"] / "cand.txt").write_text("same", encoding="utf-8")
+    return {"candidate": {"path": "cand.txt", "repeats_earlier": True}}
+'''
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'positions': {'change': [{'name': 'mutate',
+                                  'plugin': 'mutate = package:ops.py:mutate_repeating',
+                                  'outputs': ['candidate']}]}}})
+    (tmp_path / 'package' / 'ops.py').write_text(ops, encoding='utf-8')
+
+    report = run_from_config(RunConfig.load(config.source_path))
+    loop = report['loop']
+    assert 'repeats a payload this run already submitted' in loop['stopped']
+    assert 'the operation said so itself' in loop['stopped']
+    # Nothing was submitted, so no attempt is on the official record.
+    runs = Path(config.run_dir) / 'heval/evaluation_runs'
+    assert not runs.exists() or list(runs.iterdir()) == []
+    # And the run's journal says which step declined and why.
+    journal = [json.loads(line) for line in
+               (Path(config.run_dir) / 'monitor_trajectory.jsonl').read_text(
+                   encoding='utf-8').splitlines() if line.strip()]
+    declined = [row for row in journal if row.get('event') == 'loop_candidate_repeats']
+    assert declined and declined[0]['ok'] is False
+
+
+def test_a_candidate_that_does_not_say_so_is_submitted_as_before(tmp_path, monkeypatch):
+    """The field is an answer, and its absence must not become a refusal."""
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'positions': {'change': [{'name': 'mutate',
+                                  'plugin': 'mutate = package:ops.py:mutate',
+                                  'outputs': ['candidate']}]}}})
+    report = run_from_config(RunConfig.load(config.source_path))
+    assert report['loop']['stopped'] == ''
+    assert len(list((Path(config.run_dir) / 'heval/evaluation_runs').iterdir())) == 1
