@@ -56,11 +56,13 @@ from typing import Any, Mapping
 
 from rsiplat.loop_operations.part_edit import (
     PartEditRefused,
+    already_staged,
     declaration_of,
     digest,
     mutable_part,
     part_path,
     read_target,
+    remember_staged,
     stage_candidate,
     target_inside,
 )
@@ -146,7 +148,10 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
     # ---- change. One model call per variant, so each can be told to differ
     # from the last rather than all being drawn blind from the same prompt.
     variants: list[dict[str, Any]] = []
-    seen = {digest(current)}
+    # Across laps, not only within one: the monitor refuses an identical
+    # payload resubmitted and compares against every earlier submission of the
+    # run, so a within-lap dedupe cannot see what it refuses.
+    seen = {digest(current), *already_staged(call)}
     for index in range(size):
         prompt = ["Rewrite the file below so that it scores better.",
                   "Return the complete replacement text and nothing else:",
@@ -200,7 +205,21 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
                 "candidate": None}
 
     ranked.sort(key=lambda row: row["score"], reverse=(objective == "maximize"))
-    best = ranked[0]
+    fresh = [row for row in ranked if not row["repeat"]]
+    # A repeat cannot be submitted, so it cannot be the selection however well
+    # it scored; the best new one is, and if every variant repeats there is
+    # nothing to hand forward.
+    best = fresh[0] if fresh else None
+    if best is None:
+        return {"population": population,
+                "probes": {"performed": True, "level": level, "metric": metric,
+                           "objective": objective, "billed": probed.get("billed"),
+                           "measured": len(ranked), "proposed": len(variants),
+                           "reason": "every variant repeats a payload this run "
+                                     "already submitted, which the monitor "
+                                     "refuses, so there is nothing to select"},
+                "candidate": None, "selection": None}
+    remember_staged(call, best["digest"])
     beats = (None if baseline_score is None else
              best["score"] < baseline_score if objective == "minimize" else
              best["score"] > baseline_score)

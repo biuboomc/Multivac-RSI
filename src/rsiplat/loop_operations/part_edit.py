@@ -34,6 +34,49 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+#: Where an operation remembers what it has already staged, inside the run's
+#: own ``state`` handle. Laps share it, which is the point: the monitor's
+#: anti-cheat rule compares a submission against **every earlier submission of
+#: the run**, so a within-lap check cannot see what it refuses.
+STAGED_DIGESTS = "staged_digests"
+
+
+def already_staged(call: Mapping[str, Any]) -> tuple[str, ...]:
+    """The digests this run has already staged, in staging order.
+
+    Comparable by construction: every entry was computed by :func:`digest` over
+    the same replacement text, so a match here means the bytes are the same
+    bytes. A part's recorded digest in the version ledger is computed over the
+    **whole part** by ``declaration.scan``, so comparing a file's digest with
+    it can never match -- which is how a ``novelty`` operation came to report a
+    candidate novel while the monitor refused it as *identical payload
+    resubmitted*.
+    """
+    state = call.get("state")
+    if not isinstance(state, dict):
+        return ()
+    return tuple(state.get(STAGED_DIGESTS) or ())
+
+
+def remember_staged(call: Mapping[str, Any], mark: str) -> bool:
+    """Record a staged digest. True when this run had not staged it before.
+
+    It appends **always**, repeats included, because the list is "what this run
+    staged, in order" -- which is what the monitor sees when it refuses an
+    identical payload resubmitted. Skipping the append would make a repeat
+    indistinguishable from a first staging to anything reading the list later,
+    which is exactly how ``novelty`` missed one.
+    """
+    state = call.get("state")
+    if not isinstance(state, dict):
+        return True
+    seen = list(state.get(STAGED_DIGESTS) or ())
+    fresh = mark not in seen
+    seen.append(mark)
+    state[STAGED_DIGESTS] = seen
+    return fresh
+
+
 def declaration_of(call: Mapping[str, Any]):
     found = call.get("declaration")
     if found is None:
@@ -131,6 +174,6 @@ def stage_candidate(call: Mapping[str, Any], source: Path, target: str,
     return name
 
 
-__all__ = ["PartEditRefused", "TEXT_WINDOW", "declaration_of", "digest",
-           "mutable_part", "part_path", "read_target", "stage_candidate",
-           "target_inside"]
+__all__ = ["PartEditRefused", "STAGED_DIGESTS", "TEXT_WINDOW", "already_staged",
+           "declaration_of", "digest", "mutable_part", "part_path",
+           "read_target", "remember_staged", "stage_candidate", "target_inside"]

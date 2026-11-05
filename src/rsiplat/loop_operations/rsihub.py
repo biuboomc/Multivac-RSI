@@ -51,11 +51,13 @@ from typing import Any, Mapping
 
 from rsiplat.loop_operations.part_edit import (
     PartEditRefused,
+    already_staged,
     declaration_of,
     digest,
     mutable_part,
     part_path,
     read_target,
+    remember_staged,
     stage_candidate,
     target_inside,
 )
@@ -203,14 +205,38 @@ def mutate(call: Mapping[str, Any]) -> dict[str, Any]:
     if evidence.get("performed"):
         prompt += ["", "--- the parent's own measured result ---",
                    str(evidence.get("metrics"))]
+
+    # The monitor refuses an identical payload resubmitted, and a model asked a
+    # second time from nearly the same prompt answers nearly the same thing: on
+    # epfl6 round 2 returned round 1's bytes exactly, and the lap spent its
+    # whole observe and change block to be told so at the gate. So the repeat
+    # is checked here and the model is asked again, once, told what not to
+    # repeat -- the mechanism ``flashrsi.evolve`` already uses for its own
+    # population.
+    seen = set(already_staged(call))
+    attempts = []
     proposed = call["model"].complete("\n".join(prompt), max_tokens=8000)
+    attempts.append(digest(proposed))
+    if attempts[-1] in seen:
+        again = prompt + ["", "--- already submitted in an earlier round, so do "
+                          "not return it again ---", proposed[:2000]]
+        proposed = call["model"].complete("\n".join(again), max_tokens=8000)
+        attempts.append(digest(proposed))
+
+    mark = attempts[-1]
+    fresh = remember_staged(call, mark)
     staged = stage_candidate(call, source, target, proposed, CANDIDATE_NAME)
     # A mapping, not a bare path: a task may require the submission to name the
     # surface that changed, and the operation that changed it is what knows.
     return {"candidate": {"path": staged, "changed_surface": part.role.value},
             "mutation": {"stage": "mutate", "part": part.name, "file": target,
                          "bytes": len(proposed.encode("utf-8")),
-                         "digest": digest(proposed),
+                         "digest": mark, "model_calls": len(attempts),
+                         "asked_again_to_differ": len(attempts) > 1,
+                         # Stated, because a repeat that survives the retry is
+                         # what the monitor will refuse, and the record should
+                         # say the operation knew.
+                         "repeats_an_earlier_candidate": not fresh,
                          "saw_truncated_text": truncated,
                          "used_analysis": bool(analysis),
                          "used_evidence": bool(evidence.get("performed"))}}
@@ -231,20 +257,36 @@ def novelty(call: Mapping[str, Any]) -> dict[str, Any]:
     path = staged / target if target else staged
     current = digest(path.read_text(encoding="utf-8", errors="replace"))
 
-    seen = []
+    # What the monitor compares: this run's own earlier payloads. Comparable by
+    # construction, because every entry was computed the same way over the same
+    # kind of text.
+    staged = already_staged(call)
+    # More than once in a list that holds every staging in order: the first
+    # entry is this candidate's own, so a second means an earlier round staged
+    # the same bytes.
+    repeated = staged.count(current) > 1
+
+    # The ledger's part digests are a second, separate comparison, and they are
+    # NOT comparable with the above: declaration.scan digests the whole part,
+    # this digests the one rewritten file. Reporting them as one comparison is
+    # how this operation came to call a candidate novel that the monitor then
+    # refused as an identical payload resubmitted.
+    ledger_digests = []
     for version in call["ledger"].versions(declaration.object_id):
         for row in getattr(version.manifest, "parts", ()) or ():
             if getattr(row, "name", None) == part.name:
                 found = getattr(row, "digest", None)
                 if found:
-                    seen.append(found)
-    return {"novelty": {"stage": "novelty", "comparison": "exact digest match",
-                        "novel": current not in seen,
-                        "versions_compared": len(seen),
-                        "note": "the part's recorded digest covers the whole part; "
-                                "this digest is of the rewritten file, so a match "
-                                "is reported only when the two were computed the "
-                                "same way",
+                    ledger_digests.append(found)
+    return {"novelty": {"stage": "novelty", "novel": not repeated,
+                        "comparison": "exact match against this run's earlier "
+                                      "staged candidates",
+                        "candidates_compared": max(0, len(staged) - 1),
+                        "ledger_part_versions": len(ledger_digests),
+                        "ledger_comparable": False,
+                        "note": "the ledger's part digests cover the whole part "
+                                "and this digest is of the rewritten file, so "
+                                "they are counted and not compared",
                         "digest": current}}
 
 

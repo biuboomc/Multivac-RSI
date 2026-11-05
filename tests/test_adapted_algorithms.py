@@ -428,3 +428,127 @@ def test_neither_algorithm_works_without_a_mutable_part(tmp_path):
         rsihub.mutate(call)
     with pytest.raises(PartEditRefused, match="no mutable part"):
         flashrsi.evolve(call)
+
+
+# --------------------------------------------- not resubmitting the same bytes
+
+def test_mutate_asks_again_when_its_proposal_repeats_an_earlier_round(world, tmp_path):
+    """The monitor refuses an identical payload resubmitted.
+
+    A model asked a second time from nearly the same prompt answers nearly the
+    same thing: on epfl6 round 2 returned round 1's bytes exactly, and the lap
+    spent its whole observe and change block -- a model call, an unbilled probe
+    and a staged candidate -- to be told so at the gate. So the repeat is
+    checked before staging and the model is asked again, once, told what not to
+    repeat.
+    """
+    first = RUN_SH + "# one\n"
+    second = RUN_SH + "# two\n"
+    answers = [first, first, second]
+    model = Model(lambda n: answers[min(n, len(answers)) - 1])
+    shared = services(world, model=model)
+
+    base = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": {"file": "run.sh"},
+            "inputs": {"parent": {}, "analysis": {}, "evidence": {}},
+            "run_dir": tmp_path}
+    one = rsihub.mutate({**base, **shared})
+    assert one["mutation"]["model_calls"] == 1
+    assert one["mutation"]["asked_again_to_differ"] is False
+    assert one["mutation"]["repeats_an_earlier_candidate"] is False
+
+    # Round 2: the model's first answer is round 1's bytes, so it is asked again.
+    two = rsihub.mutate({**base, "step": "round/2/change/0", "round": 2, **shared})
+    assert two["mutation"]["model_calls"] == 2
+    assert two["mutation"]["asked_again_to_differ"] is True
+    assert two["mutation"]["repeats_an_earlier_candidate"] is False
+    assert two["mutation"]["digest"] != one["mutation"]["digest"]
+    # The retry prompt says what not to return.
+    assert "do not return it again" in model.prompts[-1]
+
+
+def test_mutate_states_a_repeat_that_survives_the_retry(world, tmp_path):
+    """Knowing and saying beats being told by the gate."""
+    same = RUN_SH + "# identical\n"
+    shared = services(world, model=Model(same))
+    base = {"position": "change", "round": 1, "options": {"file": "run.sh"},
+            "inputs": {"parent": {}, "analysis": {}, "evidence": {}},
+            "run_dir": tmp_path}
+    rsihub.mutate({**base, "step": "round/1/change/0", **shared})
+    again = rsihub.mutate({**base, "step": "round/2/change/0", "round": 2, **shared})
+    assert again["mutation"]["model_calls"] == 2
+    assert again["mutation"]["repeats_an_earlier_candidate"] is True
+
+
+def test_novelty_compares_what_the_monitor_compares(world, tmp_path):
+    """This run's own earlier payloads, which are comparable by construction.
+
+    It used to compare the rewritten file's digest against the version ledger's
+    part digests. ``declaration.scan`` digests the **whole part**, so the two
+    could never match -- which is how novelty reported a candidate novel that
+    the monitor then refused as an identical payload resubmitted.
+    """
+    same = RUN_SH + "# identical\n"
+    shared = services(world, model=Model(same))
+    mutate_base = {"position": "change", "round": 1, "options": {"file": "run.sh"},
+                   "inputs": {"parent": {}, "analysis": {}, "evidence": {}},
+                   "run_dir": tmp_path}
+    one = rsihub.mutate({**mutate_base, "step": "round/1/change/0", **shared})
+    novel = rsihub.novelty({"step": "round/1/change->experiment/0",
+                            "position": "change->experiment", "round": 1,
+                            "options": {"file": "run.sh"},
+                            "inputs": {"candidate": one["candidate"]},
+                            "run_dir": tmp_path, **shared})
+    assert novel["novelty"]["novel"] is True
+    assert novel["novelty"]["candidates_compared"] == 0
+
+    two = rsihub.mutate({**mutate_base, "step": "round/2/change/0", "round": 2, **shared})
+    repeat = rsihub.novelty({"step": "round/2/change->experiment/0",
+                             "position": "change->experiment", "round": 2,
+                             "options": {"file": "run.sh"},
+                             "inputs": {"candidate": two["candidate"]},
+                             "run_dir": tmp_path, **shared})
+    assert repeat["novelty"]["novel"] is False, "novelty could not see the repeat"
+    assert repeat["novelty"]["candidates_compared"] == 1
+    # The ledger is counted, not compared, and says so.
+    assert repeat["novelty"]["ledger_comparable"] is False
+
+
+def test_evolve_will_not_select_a_repeat_however_well_it_scores(world, tmp_path):
+    """A repeat cannot be submitted, so it cannot be the selection."""
+    # Lap 1 stages variant 00; lap 2's model offers it again as the best score.
+    # Four variants per lap, and the same four texts offered again in lap 2.
+    texts = [RUN_SH + "#a\n", RUN_SH + "#b\n", RUN_SH + "#c\n", RUN_SH + "#d\n"]
+    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 0.2,
+              "flashrsi-variant-01": 0.5, "flashrsi-variant-02": 0.8,
+              "flashrsi-variant-03": 0.9}
+    shared = services(world, model=Model(lambda n: texts[(n - 1) % len(texts)]),
+                      evaluate=Evaluator(lambda name: scores[name]))
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": dict(OPTIONS), "inputs": {}, "run_dir": tmp_path, **shared}
+    one = flashrsi.evolve(call)
+    assert one["candidate"]["path"] == "flashrsi-variant-00"
+
+    two = flashrsi.evolve({**call, "step": "round/2/change/0", "round": 2})
+    # 00 repeats what lap 1 staged, so the best *new* one is taken instead.
+    assert two["candidate"]["path"] == "flashrsi-variant-01"
+    assert two["selection"]["score"] == 0.5
+    assert two["population"]["repeats"] == 1
+
+
+def test_evolve_says_so_when_every_variant_repeats(world, tmp_path):
+    same = RUN_SH + "# identical\n"
+    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 0.2,
+              "flashrsi-variant-01": 0.2, "flashrsi-variant-02": 0.2,
+              "flashrsi-variant-03": 0.2}
+    shared = services(world, model=Model(same),
+                      evaluate=Evaluator(lambda name: scores[name]))
+    call = {"step": "round/1/change/0", "position": "change", "round": 1,
+            "options": dict(OPTIONS), "inputs": {}, "run_dir": tmp_path, **shared}
+    one = flashrsi.evolve(call)
+    assert one["candidate"] is not None
+
+    two = flashrsi.evolve({**call, "step": "round/2/change/0", "round": 2})
+    assert two["candidate"] is None
+    assert two["selection"] is None
+    assert "every variant repeats" in two["probes"]["reason"]
