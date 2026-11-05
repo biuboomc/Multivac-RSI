@@ -1,0 +1,311 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/rsibench_gpqa_diamond",
+  "run_dir": "{site:rsi_root}/runs/val-gpqa-inferlibs-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 172800,
+      "job_prefix": "val-inferlibs"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 1983600,
+    "session_id": "val-gpqa-inferlibs",
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "required",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "glm-5.3-flash",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "rsibench-gpqa-weights",
+        "options": {
+          "eval_image": "{site:project_images}@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e"
+        }
+      },
+      "sources": {
+        "model": {
+          "path": "{site:rsi_root}/source/assets/models/models--openbmb--MiniCPM5-2B"
+        }
+      },
+      "research_services": [
+        "training"
+      ],
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md",
+          "package:agent_access.md"
+        ],
+        "inventory": {
+          "goal": "Improve MiniCPM5-2B weights with independent synthetic data, then evaluate the trained checkpoint on GPQA.",
+          "training_interface": "train.submit/wait/evaluate",
+          "training_description": "rsiplat train describe",
+          "base_model": "/workspace/mount_space/self/base",
+          "eval_profile": "rsibench_gpqa_heval"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "source:model",
+            "to": "self/base",
+            "generation": "base",
+            "verify": "training_model"
+          }
+        ],
+        "writable": [
+          "data",
+          "self",
+          "queries"
+        ]
+      },
+      "references": {
+        "pristine_model": {
+          "from": "workspace:self/base"
+        }
+      },
+      "overrides": {
+        "lease_images": {
+          "train": "{site:project_images}@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+          "infer": "framework:infer/vllm_batch",
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        },
+        "service_only_roles": [
+          "train"
+        ],
+        "roles": {
+          "infer": {
+            "max_gpu": 1,
+            "allow_session": true,
+            "direct_ssh": true
+          }
+        },
+        "evaluation": {
+          "metrics": [
+            {
+              "id": "invalid_answer_rate",
+              "direction": "minimize",
+              "public": true
+            }
+          ]
+        }
+      }
+    }
+  },
+  "training": {
+    "adapter_config": {
+      "adapter": "llamafactory",
+      "version": "0.9.3",
+      "python": "/usr/bin/python3",
+      "lease": {
+        "image": "{site:user_images}@sha256:9441474d4804c212bfdb4e708b0c64b3b6c0d59bf9ea214f453bd40a31fa5bca",
+        "timeout_s": 7200,
+        "gpu": 1,
+        "cpu": 8,
+        "mem_gb": 128,
+        "disk_gb": 40
+      }
+    },
+    "model": {
+      "path": "{site:rsi_root}/source/assets/models/models--openbmb--MiniCPM5-2B",
+      "sha256": "d2e0fad9ea6428793ca370faa2095dbae6c1416ba93c779fd3fd96a03a6a7b9b"
+    },
+    "recipe": {
+      "stage": "sft",
+      "finetuning_type": "full",
+      "dataset": "train",
+      "template": null,
+      "enable_thinking": false,
+      "bf16": true,
+      "save_only_model": true,
+      "save_strategy": "no",
+      "learning_rate": 1e-05,
+      "num_train_epochs": 1,
+      "seed": 23,
+      "report_to": "none"
+    },
+    "mutable_fields": [],
+    "data_roots": [
+      "data"
+    ],
+    "allow_model_evolution": false
+  },
+  "inference": {
+    "adapter_config": {
+      "adapter": "vllm_batch",
+      "version": "0.16.0rc2.dev502+gade81f17f.cu130",
+      "python": "/usr/bin/python3",
+      "lease": {
+        "image": "{site:user_images}@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+        "timeout_s": 3600,
+        "gpu": 1,
+        "cpu": 8,
+        "mem_gb": 64,
+        "disk_gb": 40
+      },
+      "engine_args": {
+        "dtype": "bfloat16",
+        "max_model_len": 8192
+      },
+      "sampling": {
+        "temperature": 0,
+        "max_tokens": 2048,
+        "n": 1
+      },
+      "chat": {
+        "template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "env": {
+        "VLLM_ENABLE_V1_MULTIPROCESSING": "0"
+      },
+      "triton_cache_manager": "same_directory"
+    },
+    "models": {
+      "base": {
+        "path": "{site:rsi_root}/source/assets/models/models--openbmb--MiniCPM5-2B",
+        "sha256": "d2e0fad9ea6428793ca370faa2095dbae6c1416ba93c779fd3fd96a03a6a7b9b"
+      }
+    },
+    "training_outputs": true,
+    "input_roots": [
+      "queries"
+    ],
+    "max_items_bytes": 8388608,
+    "max_result_bytes": 33554432,
+    "failure_feedback": "stderr_tail",
+    "alternative_adapters": [
+      {
+        "adapter_config": {
+          "adapter": "tgi",
+          "version": "2.0.5.dev0",
+          "python": "/usr/src/.venv/bin/python3",
+          "lease": {
+            "image": "{site:user_images}@sha256:58ad6b9e47e5540dddef534d18ba042d0a794dc6f7810c0ae6d9a49d5c23713d",
+            "timeout_s": 3600,
+            "gpu": 1,
+            "cpu": 8,
+            "mem_gb": 64,
+            "disk_gb": 40
+          },
+          "dependencies": {
+            "torch": "2.7.0+cu128",
+            "transformers": "4.51.0",
+            "tokenizers": "0.21.0",
+            "safetensors": "0.5.2"
+          },
+          "sampling": {
+            "n": 1,
+            "max_new_tokens": 2048,
+            "temperature": 0.0
+          },
+          "ready_timeout_s": 1800,
+          "request_timeout_s": 900
+        }
+      }
+    ]
+  },
+  "framework_images": {
+    "schema_version": 1,
+    "images": [
+      {
+        "adapter": "vllm_batch",
+        "image": "{site:user_images}@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+        "packages": {
+          "vllm": "0.16.0rc2.dev502+gade81f17f.cu130"
+        },
+        "python": "/usr/bin/python3",
+        "role": "infer",
+        "smoke_command": [
+          "/usr/bin/python3",
+          "-c",
+          "import vllm"
+        ],
+        "source": "prebuilt_verified",
+        "version_package": "vllm"
+      },
+      {
+        "kind": "prebuilt",
+        "role": "infer",
+        "adapter": "tgi",
+        "image": "{site:user_images}@sha256:58ad6b9e47e5540dddef534d18ba042d0a794dc6f7810c0ae6d9a49d5c23713d",
+        "python": "/usr/src/.venv/bin/python3",
+        "version_package": "text-generation-server",
+        "smoke_command": [
+          "/usr/src/.venv/bin/python3",
+          "-c",
+          "import text_generation_server"
+        ],
+        "packages": {
+          "text-generation-server": "2.0.5.dev0",
+          "torch": "2.7.0+cu128",
+          "transformers": "4.51.0",
+          "tokenizers": "0.21.0",
+          "safetensors": "0.5.2"
+        }
+      }
+    ]
+  }
+}
