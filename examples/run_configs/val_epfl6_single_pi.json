@@ -25,7 +25,7 @@
     "transport": "compute_worker",
     "harness": "pi",
     "python": "python3",
-    "timeout_s": 3600,
+    "timeout_s": 1983600,
     "session_id": "epfl6-single-pi-agent",
     "evidence": {
       "native_trace": "optional",
