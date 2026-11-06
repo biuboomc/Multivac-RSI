@@ -20,6 +20,12 @@ fills, because the lower loop is what does the changing and the experimenting
 one level up. ``depth`` is 2, the lower steps are named
 ``round/N/change/0/round/N/<position>/K``, and the runner needs no branch that
 knows the word layer.
+
+Both cycles declare all six positions, because a configured loop is a total
+declaration at every depth. The lower cycle's declaration is hill_climb's,
+carried over character for character -- its three non-list declarations
+included -- and the upper cycle's three connections are written here, since
+they are statements about the *upper* lap and nothing below can supply them.
 """
 import json
 from pathlib import Path
@@ -54,7 +60,9 @@ lower = {
 
 config["loop"] = {
     "schema_version": "rsiplat.loop_structure.v1",
-    "note": "an upper cycle of one lap per round. Its change fill holds one "
+    "note": "an upper cycle of one lap per round. Both cycles declare all six "
+            "positions; the lower one is hill_climb's declaration unchanged. "
+            "Its change fill holds one "
             "operation whose newloop is the entire hill_climb cycle, and that "
             "operation covers the upper change and experiment fills because the "
             "lower loop is what changes and what experiments one level up. The "
@@ -67,6 +75,11 @@ config["loop"] = {
              "outputs": ["reflect"],
              "options": {}}
         ],
+        "observe->change": {
+            "nobody": "the upper cycle reads what the lower loop left in the "
+                      "archive and then runs the lower loop; nothing stands "
+                      "between those two, because the deciding happens inside "
+                      "the nested lap."},
         "change": [
             {"name": "lower_loop",
              "newloop": lower,
@@ -74,6 +87,18 @@ config["loop"] = {
              "covers": {"change": ["candidate"], "experiment": ["gate"]},
              "options": {}}
         ],
+        # experiment needs no declaration: lower_loop covers it, which is the
+        # whole claim this config makes about what a layer is.
+        "change->experiment": {
+            "nobody": "the lower loop is both the change and the experiment "
+                      "one level up -- one operation covering both -- so there "
+                      "is no hand-off between them for this connection to "
+                      "hold."},
+        "experiment->observe": {
+            "nobody": "the nested lap's own gate and record absorb the verdict "
+                      "inside it, and the next upper lap's upper_observe reads "
+                      "what they left. The upper cycle adds nothing after the "
+                      "lower loop returns."},
     },
 }
 

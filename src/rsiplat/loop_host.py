@@ -572,7 +572,10 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     journal.append("loop_started", rounds=rounds,
                    depth=structure.depth,
                    operations=sorted(runner.operations),
-                   free_positions=[p.value for p in structure.free_positions()])
+                   free_positions=[p.value for p in structure.free_positions()],
+                   agent_positions=[p.value for p in structure.agent_positions],
+                   unoccupied={p.value: row.reason
+                               for p, row in structure.unoccupied.items()})
     laps = []
     ended = ""
     carried: dict[str, Any] = {}
@@ -608,6 +611,10 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                                              "coarse": row["coarse"]}
                             for position, row in structure.coverage().items()},
                "free_positions": [p.value for p in structure.free_positions()],
+               "agent_positions": [p.value for p in structure.agent_positions],
+               "unoccupied": {p.value: {"vacancy": row.vacancy.value,
+                                        "reason": row.reason}
+                              for p, row in structure.unoccupied.items()},
                "stopped": stopped,
                "laps": [lap.to_dict() for lap in laps]}
     (loop_dir / "summary.json").write_text(
@@ -618,6 +625,9 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             "rounds_configured": rounds, "rounds_run": len(laps),
             "resolved_operations": sorted(runner.operations),
             "free_positions": [p.value for p in structure.free_positions()],
+            "agent_positions": [p.value for p in structure.agent_positions],
+            "unoccupied": {p.value: row.reason
+                           for p, row in structure.unoccupied.items()},
             "stopped": stopped,
             "laps": [{"round": lap.round,
                       "steps": [row.step.id for row in lap.steps],

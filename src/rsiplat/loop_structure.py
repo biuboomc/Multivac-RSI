@@ -21,13 +21,39 @@ Six positions in total, and :data:`CYCLE_ORDER` is one lap through them.
 Two properties matter more than the division
 --------------------------------------------
 
-**Freedom is the absence of operations.** A block with no fill runs the agent.
-All three blocks empty and all three connections empty is exactly today's
-behaviour -- :meth:`LoopStructure.empty`, whose :attr:`is_agent_driven` is
-true and whose :meth:`steps` is empty, so nothing is scheduled and the agent
-still decides when to call ``eval.submit_attempt``. This is why the platform
-needs no "the agent decides the order" operation, and why agent-driven staying
-first-class is something to *verify* rather than special-case.
+**A configured loop declares all six positions.** ``positions`` is a *total*
+declaration: :func:`parse_declared_loop` refuses a configuration that leaves
+any of the six unaccounted for, and names the ones it left out. Each position
+takes one of three forms --
+
+* a **list of operations**, which is the original form and unchanged;
+* ``{"performer": "agent"}``, which says the Agent performs this position;
+* ``{"nobody": "<reason>"}``, which says deliberately no one, and records why.
+
+``experiment`` is :data:`FRAMEWORK_OWNED_POSITION`, so its spellings are
+``{"framework": "<reason>"}``, a list, or coverage by a coarse operation
+anchored elsewhere -- see :meth:`LoopStructure.from_dict` for which spellings
+each position accepts and why.
+
+This replaces "freedom is the absence of operations", which was one name for
+three different intents: *the algorithm genuinely names nothing here*, *this
+position is the Agent's*, and *the configuration forgot it*. A position with
+no operations could be any of the three, and nothing could tell them apart --
+so :meth:`LoopStructure.free_positions` claimed the agent acted at every
+unfilled position while :meth:`rsiplat.loop_runner.LoopRunner.perform_outside`
+had no desk to act through, and the Agent in fact acted *after* the loop
+finished, outside the structure entirely. Now freedom is **declared**:
+``free_positions`` is the positions declared ``nobody`` and nothing else, and
+:meth:`LoopStructure.agent_drives` answers from the declaration rather than
+from an absence.
+
+An **undeclared** structure is still today's behaviour, and that is not the
+same thing as a partial declaration: :meth:`LoopStructure.empty`, which
+declares nothing at all, has :attr:`is_agent_driven` true and an empty
+:meth:`steps`, so nothing is scheduled and the agent still decides when to
+call ``eval.submit_attempt``. That is why the platform needs no "the agent
+decides the order" operation. What is now refused is a *configuration* that
+declares some positions and says nothing about the rest.
 
 **The structure is recursive.** A ``newloop`` is another whole three-block
 cycle whose observation object is the lower loop's trajectory and results. So
@@ -90,11 +116,15 @@ things in one representation: *nobody is here, so the agent acts freely*, and
 *an algorithm is already doing this work from somewhere else, so nobody else
 should*. Those demand opposite behaviour from a runner.
 
-``covers`` fixes the cause rather than labelling the symptom, so no third state
-is needed: a position is accounted for by some operation -- possibly one
-anchored elsewhere -- or it is free, and :meth:`LoopStructure.coverage` derives
-which from what the operations declare. :meth:`LoopStructure.free_positions`
-and :meth:`LoopStructure.agent_drives` are then the per-position answer that
+``covers`` fixes the cause rather than labelling the symptom: a position is
+accounted for by some operation -- possibly one anchored elsewhere -- and
+:meth:`LoopStructure.coverage` derives which from what the operations declare,
+so a coarse-grained operation's positions need no declaration of their own.
+What ``covers`` could not say is the other half: that a position **no**
+operation accounts for is the Agent's, or is deliberately empty, or was
+overlooked. That is what the three declaration forms above say, and
+:meth:`LoopStructure.free_positions` and :meth:`LoopStructure.agent_drives`
+read them -- the per-position answer that
 :attr:`LoopStructure.is_agent_driven`, one boolean for the whole loop, cannot
 give.
 
@@ -141,11 +171,14 @@ two different reasons, and the difference matters:
   untidiness: three blocks hold the whole operator vocabulary, and the middle
   block is not an operator position. :class:`Performer` has the matching hole.
 * **observe->change** is simply unnamed. No stage in the nine is the hand-off
-  from having observed to deciding what to change, and an unfilled position is
-  not a hole in the structure -- freedom is the absence of operations, so a
-  vocabulary that does not name that connection leaves it to the agent. This
-  one was already unfilled before the three corrections, and the claim that
-  the nine landed "without remainder" was wrong about it from the start.
+  from having observed to deciding what to change: RSIHub's ``analyze``
+  produces the analysis and ``mutate`` consumes it directly, with no step
+  between them. That is not a hole in the structure, but it is no longer
+  allowed to pass in silence either -- a configuration using the stage
+  vocabulary says what happens there in the position vocabulary, because the
+  nine stage names have no word for it. This one was already unfilled before
+  the three corrections, and the claim that the nine landed "without
+  remainder" was wrong about it from the start.
 
 The cost is re-anchoring
 ------------------------
@@ -317,6 +350,135 @@ class Placement(str, enum.Enum):
     PROCESS = "process"
 
 
+class Vacancy(str, enum.Enum):
+    """Why a position holds no operation. Both values carry a reason.
+
+    ``NOBODY`` is the declaration that the algorithm genuinely does nothing at
+    this position -- not that the Agent will, and not that the configuration
+    forgot. ``FRAMEWORK`` is the one position where the work is real and no
+    operator declares it: :data:`FRAMEWORK_OWNED_POSITION`, where the harness
+    evaluates the candidate and deposits :data:`FRAMEWORK_OWNED_OUTPUT`.
+
+    This is not a fourth :class:`Performer`. ``NOBODY`` names no performer at
+    all, and ``FRAMEWORK`` names the hole :class:`Performer` already records
+    having: a harness running the evaluation from the driver is neither the
+    agent, nor a registered plugin, nor a person. Closing that hole is not this
+    enum's job -- it exists so a configuration can *state* which of the two
+    silences it means, which is the thing an empty position could not say.
+    """
+
+    NOBODY = "nobody"
+    FRAMEWORK = "framework"
+
+
+@dataclass(frozen=True)
+class Unoccupied:
+    """A position declared to hold no operation, and the reason recorded.
+
+    The reason is required and is not decoration: the whole point of making
+    ``positions`` total is that "nothing here" stops being one word for three
+    intents, and a ``nobody`` with no reason is back to being one word. It is
+    read by a human looking at why an algorithm arm measured what it measured,
+    so it says what the algorithm does instead -- not that the position is
+    empty, which the declaration already says.
+    """
+
+    vacancy: Vacancy
+    reason: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "vacancy", Vacancy(self.vacancy))
+        object.__setattr__(self, "reason", str(self.reason))
+        if not self.reason.strip():
+            raise LoopStructureError(
+                f"a position declared {self.vacancy.value!r} records why; an "
+                "unexplained empty position is the omission this declaration "
+                "replaces, spelled with more characters")
+
+    def to_dict(self) -> dict[str, str]:
+        return {self.vacancy.value: self.reason}
+
+
+#: The one key the ``{"performer": ...}`` declaration form accepts, and the
+#: only performer it accepts there. A position is handed to the Agent without
+#: naming an operation because what the Agent does there is the Agent's to
+#: decide; a position performed by a **person** is not sayable this way,
+#: because a person has to be asked for something in particular -- that is the
+#: list form with ``performer: "human"``, which carries a name and outputs
+#: for :func:`rsiplat.human_step.execute_outside_step` to open a request with.
+AGENT_DECLARATION: Mapping[str, str] = {"performer": Performer.AGENT.value}
+
+#: The name of the operation an agent-declared position runs. One name, so a
+#: ``produced_by`` recorded at such a step reads the same in every run, and the
+#: step id already says which position and which lap it was.
+AGENT_POSITION_OPERATION: str = "agent"
+
+
+#: The non-list declaration forms, spelled as a configuration writes them, so
+#: that every refusal can name all of them rather than only the one it rejected.
+_DECLARATION_FORMS: tuple[str, ...] = (
+    '{"performer": "agent"}',
+    '{"nobody": "<reason>"}',
+    '{"framework": "<reason>"}')
+
+
+def read_position(name: Any) -> Position:
+    """One of the six, by name, with the six listed when it is not."""
+    try:
+        return Position(str(name))
+    except ValueError as exc:
+        raise LoopStructureError(
+            f"unknown loop position {name!r}; the six are "
+            + ", ".join(p.value for p in CYCLE_ORDER)) from exc
+
+
+def read_agent_declaration(position: Position, raw: Mapping[str, Any]) -> Position:
+    """Read ``{"performer": "agent"}``, and refuse the near misses.
+
+    ``plugin`` and ``human`` are both real performers and neither is sayable
+    this way: a plugin is named by its selection and a person has to be asked
+    for something in particular, so both carry a name, inputs and outputs and
+    are therefore the list form. The Agent is the one performer that needs no
+    operation, because what it does at the position is what it decides to do.
+    """
+    unknown = set(raw) - {"performer"}
+    if unknown:
+        raise LoopStructureError(
+            f"position {position.value} declares a performer and also "
+            + ", ".join(sorted(repr(key) for key in unknown))
+            + f"; the form is {AGENT_DECLARATION!r} exactly, and a position with "
+              "work to name is a list of operations")
+    performer = str(raw.get("performer"))
+    if performer != Performer.AGENT.value:
+        raise LoopStructureError(
+            f"position {position.value} is declared performed by {performer!r}; "
+            f"only {Performer.AGENT.value!r} is a performer a position names "
+            "without naming an operation. A plugin is named by its selection "
+            "and a person has to be asked for something in particular, so both "
+            "are a list of operations carrying a name, inputs and outputs")
+    return position
+
+
+def read_vacancy(position: Position, raw: Mapping[str, Any]) -> Unoccupied:
+    """Read ``{"nobody": reason}`` or ``{"framework": reason}``."""
+    keys = set(raw)
+    if len(keys) != 1 or not keys <= {v.value for v in Vacancy}:
+        raise LoopStructureError(
+            f"position {position.value} is declared "
+            + (", ".join(sorted(repr(key) for key in keys)) or "with nothing")
+            + "; a position is a list of operations or exactly one of "
+            + ", ".join(_DECLARATION_FORMS))
+    key, = keys
+    reason = raw[key]
+    if not isinstance(reason, str):
+        raise LoopStructureError(
+            f"position {position.value} declares {key!r} as a "
+            f"{type(reason).__name__}; the value is the reason, as a string -- "
+            "what the algorithm does instead, which is the thing an empty "
+            "position could not say")
+    return Unoccupied(vacancy=Vacancy(key), reason=reason)
+
+
 def _covers(raw: Any, name: Any) -> dict[str, tuple[str, ...]]:
     """Read a ``covers`` table off a configuration."""
     if not isinstance(raw, Mapping):
@@ -471,9 +633,21 @@ class Operation:
                    options=dict(raw.get("options") or {}))
 
 
-def agent_operation(name: str = "agent", **kwargs: Any) -> Operation:
-    """An operation the agent performs. Rarely needed: leaving a position empty
-    already runs the agent, and an empty position is the default."""
+def agent_operation(name: str = AGENT_POSITION_OPERATION, **kwargs: Any) -> Operation:
+    """An operation the Agent performs.
+
+    Two things reach for this. A position declared ``{"performer": "agent"}``
+    is this with no arguments -- :meth:`LoopStructure.at` synthesises it, and
+    it names nothing and produces nothing because what the Agent does there is
+    the Agent's to decide. A configuration that wants the Agent to do something
+    **named** -- a measure it takes for itself, with declared outputs a later
+    step consumes -- writes the list form with ``performer: "agent"``, which is
+    this with arguments.
+
+    What it is no longer for is "the agent acts here anyway": leaving a
+    position out of a configuration is refused, and an empty position says
+    nothing rather than saying the Agent.
+    """
     return Operation(name=name, performer=Performer.AGENT, **kwargs)
 
 
@@ -545,15 +719,35 @@ class Step:
 
 @dataclass(frozen=True)
 class LoopStructure:
-    """Which operations sit at which of the six positions.
+    """What each of the six positions is declared to be.
 
-    An empty structure is today's behaviour: the agent runs, unprompted, and
-    decides for itself when to evaluate.
+    Three of the forms are held in three fields, because they are three
+    different kinds of thing and not three spellings of one: :attr:`operations`
+    is who does the work, :attr:`agent_positions` is where the Agent does it,
+    and :attr:`unoccupied` is where nobody does and why. A position accounted
+    for by a coarse-grained operation anchored elsewhere appears in none of
+    them -- :meth:`coverage` already says it is somebody's, so declaring it
+    again would be the second claim :meth:`__post_init__` refuses.
+
+    A structure that declares **nothing** is today's behaviour: the agent runs,
+    unprompted, and decides for itself when to evaluate. A *configuration*,
+    however, declares all six -- :func:`parse_declared_loop` is where that is
+    required, not here, because :meth:`with_operations` and
+    :meth:`LoopStructure.empty` build partial structures on purpose and a
+    dataclass that refused them could not express the undivided loop.
     """
 
     operations: Mapping[Position, tuple[Operation, ...]] = field(default_factory=dict)
     available: tuple[str, ...] = ()
     note: str = ""
+    #: The positions declared ``{"performer": "agent"}``. They carry no
+    #: operation: what the Agent does there is the Agent's to decide, and
+    #: naming an operation for it would be the "the agent decides the order"
+    #: operation the structure exists not to need. They still produce a
+    #: :class:`Step`, so a runner reaches them and records what happened.
+    agent_positions: tuple[Position, ...] = ()
+    #: The positions declared ``nobody`` or ``framework``, each with its reason.
+    unoccupied: Mapping[Position, Unoccupied] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "available", tuple(str(x) for x in self.available))
@@ -569,6 +763,50 @@ class LoopStructure:
                 cleaned[position] = rows
         object.__setattr__(self, "operations",
                            {p: cleaned[p] for p in CYCLE_ORDER if p in cleaned})
+        agents = {Position(p) for p in self.agent_positions}
+        object.__setattr__(self, "agent_positions",
+                           tuple(p for p in CYCLE_ORDER if p in agents))
+        vacant = {Position(p): row if isinstance(row, Unoccupied)
+                  else Unoccupied(*row)
+                  for p, row in dict(self.unoccupied).items()}
+        object.__setattr__(self, "unoccupied",
+                           {p: vacant[p] for p in CYCLE_ORDER if p in vacant})
+        for position in CYCLE_ORDER:
+            held = [label for label, where in (("a list of operations", self.operations),
+                                               ("the Agent's", agents),
+                                               ("unoccupied", vacant))
+                    if position in where]
+            if len(held) > 1:
+                raise LoopStructureError(
+                    f"{position.value} is declared both " + " and ".join(held)
+                    + "; one position is declared once, and two declarations of "
+                      "it cannot both be what the loop does there")
+        for position, row in self.unoccupied.items():
+            if row.vacancy is Vacancy.FRAMEWORK and position is not FRAMEWORK_OWNED_POSITION:
+                raise LoopStructureError(
+                    f"{position.value} is declared {Vacancy.FRAMEWORK.value!r}, "
+                    f"which is {FRAMEWORK_OWNED_POSITION.value}'s declaration "
+                    "alone: that is the one position whose work the framework "
+                    f"owns, where it evaluates the candidate and leaves "
+                    f"{FRAMEWORK_OWNED_OUTPUT!r} behind. Nothing framework-owned "
+                    f"happens at {position.value}, so say "
+                    f"{Vacancy.NOBODY.value!r} there and give the reason")
+            if row.vacancy is Vacancy.NOBODY and position is FRAMEWORK_OWNED_POSITION:
+                raise LoopStructureError(
+                    f"{FRAMEWORK_OWNED_POSITION.value} is declared "
+                    f"{Vacancy.NOBODY.value!r}, which is not true of it: the "
+                    "harness evaluates the candidate there in every lap and "
+                    f"deposits {FRAMEWORK_OWNED_OUTPUT!r} for the steps after "
+                    f"it. Declare it {Vacancy.FRAMEWORK.value!r} with the reason, "
+                    "or let a coarse operation cover it")
+        if FRAMEWORK_OWNED_POSITION in agents:
+            raise LoopStructureError(
+                f"{FRAMEWORK_OWNED_POSITION.value} is declared the Agent's, but "
+                "the framework runs the billed evaluation there and the verdict "
+                f"is its own; declare it {Vacancy.FRAMEWORK.value!r}, or -- for a "
+                "measure the Agent takes for itself -- name an operation with "
+                f"performer {Performer.AGENT.value!r}, which is a declared step "
+                "and not a free hand")
         claimed: dict[Position, tuple[Position, Operation]] = {}
         for position, ops in self.operations.items():
             for op in ops:
@@ -598,6 +836,21 @@ class LoopStructure:
                             f"{covered.value}; it would be satisfied twice and "
                             "credited to whichever was read last")
                     claimed[covered] = (position, op)
+        for position, (anchor, op) in claimed.items():
+            if position in agents:
+                raise LoopStructureError(
+                    f"{position.value} is declared the Agent's, but "
+                    f"{op.name!r} at {anchor.value} covers it; the work there is "
+                    "already being done, and running the Agent as well would do "
+                    "it twice")
+            if position in vacant:
+                raise LoopStructureError(
+                    f"{position.value} is declared "
+                    f"{vacant[position].vacancy.value!r} -- "
+                    f"{vacant[position].reason!r} -- but {op.name!r} at "
+                    f"{anchor.value} covers it; a position somebody is "
+                    "accountable for is not empty, and only one of the two "
+                    "statements can be true")
         unproduced = self.unproduced_inputs()
         if unproduced:
             raise LoopStructureError(
@@ -614,29 +867,116 @@ class LoopStructure:
                   "`available`; a loop that consumes evidence it has not gathered "
                   "yet runs clean and observes nothing")
 
-    # ---- the empty case, which is today
+    # ---- the two things "empty" used to mean
     @classmethod
     def empty(cls) -> "LoopStructure":
+        """The structural zero: nothing declared, and **nothing inferred**.
+
+        Every position is :meth:`missing_positions`, :meth:`agent_drives` is
+        false everywhere and :meth:`free_positions` is empty, because this
+        object says nothing about who acts anywhere. It is not "the agent
+        drives the loop" -- that is :meth:`all_free`, and conflating the two is
+        the same confusion, one level up, that making ``positions`` total
+        exists to remove.
+
+        What it is for is a cycle whose content is **deliberately elided**.
+        ``rsiplat.loop_operations.layer.own_level`` is the live case: a layer
+        run executes its own level only, because the lap of the layer below is
+        walked by that layer's own Agent in its own process, so the nested
+        cycle is replaced by this. Saying "the Agent drives all six positions"
+        of a cycle this process is not walking would be false, not merely
+        uninformative.
+        """
         return cls()
+
+    @classmethod
+    def all_free(cls) -> "LoopStructure":
+        """Every operator position declared the Agent's: the undivided loop.
+
+        This is what "the agent still drives" used to be *inferred* from an
+        absence. Now it is an object that says so: the five operator positions
+        are declared ``{"performer": "agent"}``, so :meth:`agent_drives` is
+        true at each of them because the declaration says it and not because
+        nothing else was written. A configuration with no ``loop`` block
+        resolves to this -- 54 of the 58 committed run configurations have
+        none, and a missing ``loop`` key is not an omission inside a
+        declaration, so it is not refused; it *is* the declaration that the
+        Agent drives.
+
+        **Five, not six.** :data:`FRAMEWORK_OWNED_POSITION` is declared
+        ``framework``, because it is framework-owned in an agent-driven run
+        too: the Agent decides *when* to call ``eval.submit_attempt``, and the
+        framework then runs the billed evaluation and reaches the verdict.
+        Declaring that position the Agent's would say something false, and is
+        refused by :meth:`__post_init__` for that reason. "Free at every
+        position" was prose written before the framework's own position had a
+        name; this is the same claim with that one position told apart.
+
+        :attr:`is_agent_driven` is true here, because nothing holds a list of
+        operations -- so a host still skips the loop runner exactly as it did
+        for :meth:`empty`.
+        """
+        return cls(
+            agent_positions=tuple(p for p in CYCLE_ORDER
+                                  if p is not FRAMEWORK_OWNED_POSITION),
+            unoccupied={FRAMEWORK_OWNED_POSITION: Unoccupied(
+                vacancy=Vacancy.FRAMEWORK,
+                reason="the framework runs the billed evaluation and reaches "
+                       "the verdict in every run; an agent-driven Agent "
+                       "decides when to submit, not what the score is")})
 
     @property
     def is_agent_driven(self) -> bool:
-        """True when no position has an operation, at any depth.
+        """True when no position holds a list of operations.
 
-        Freedom is the absence of operations, so this is the whole statement of
-        "the agent still drives": nothing is scheduled in its place.
+        Deliberately still one question about :attr:`operations` alone, and not
+        widened to the new declaration forms. What reads it -- ``loop_host``,
+        which decides whether to run the loop at all, and ``run_config``, which
+        decides whether to resolve operators -- is asking "is there scheduled
+        work here", and a loop that declares positions ``nobody`` or the
+        Agent's has none. Whether a host should *do* something with an
+        agent-declared position is the desk, and the desk is not wired yet.
+
+        So this is not the per-position answer: :meth:`agent_drives` is, and
+        :meth:`missing_positions` is the one this cannot give at all -- a
+        structure with no operations is agent-driven whether it declared that
+        or merely failed to mention it.
         """
         return not self.operations
 
     def agent_drives(self, position: Position | str) -> bool:
-        """True when this one position is the agent's.
+        """True when the declaration gives this one position to the Agent.
 
-        The per-position form of :attr:`is_agent_driven`, which is one boolean
-        for the whole loop and true only when nothing at all is scheduled. A
-        position is the agent's when no operation is accountable for it --
-        neither one anchored there nor a coarse-grained one anchored elsewhere.
+        It used to be ``position not in coverage()`` -- the absence of an
+        operation -- which made it a second spelling of
+        :meth:`free_positions` and said the Agent acted at every position an
+        algorithm did not fill, including the ones it deliberately left empty
+        and the ones a configuration had simply not mentioned. It now answers
+        from what is declared, in two forms:
+
+        * the position is declared ``{"performer": "agent"}``, which hands it
+          to the Agent without naming an operation; or
+        * every operation at it is performed by :attr:`Performer.AGENT`, which
+          is the same statement with named work attached. A position holding
+          both a plugin operation and an agent one is **not** wholly the
+          Agent's, so this is false there, and :meth:`coverage` says who else
+          is accountable.
+
+        **Nothing is inferred from an absence, including by this method.** An
+        earlier version of it answered true for a structure that declared
+        nothing at all, on the grounds that the undivided loop is the Agent's.
+        That was the same conflation this stage removes, moved one level up:
+        "nothing is written here" cannot distinguish *the Agent drives* from
+        *nobody has said*. The undivided loop is :meth:`all_free`, which
+        declares those positions, and :meth:`empty` -- which declares nothing
+        -- answers false everywhere and reports all six as
+        :meth:`missing_positions`.
         """
-        return Position(position) not in self.coverage()
+        where = Position(position)
+        if where in self.agent_positions:
+            return True
+        rows = self.operations.get(where, ())
+        return bool(rows) and all(op.performer is Performer.AGENT for op in rows)
 
     def coverage(self) -> dict[Position, dict[str, Any]]:
         """Which positions are accounted for, by what, and through which names.
@@ -681,27 +1021,116 @@ class LoopStructure:
                      for op in ops if len(op.covers) > 1)
 
     def at(self, position: Position | str) -> tuple[Operation, ...]:
-        return self.operations.get(Position(position), ())
+        """The operations at this position, in the order they run.
+
+        A position declared ``{"performer": "agent"}`` answers with the one
+        operation that declaration means -- performed by
+        :attr:`Performer.AGENT`, naming no plugin, declaring no inputs and no
+        outputs, because what the Agent does there is the Agent's to decide.
+        It is synthesised here rather than stored in :attr:`operations` for two
+        reasons: :attr:`is_agent_driven` and :meth:`coverage` both read
+        ``operations`` and would then report an agent-declared position as
+        scheduled work somebody is accountable for, and the declaration would
+        round-trip through :meth:`to_dict` as a list rather than as itself.
+
+        The consequence that matters is that :meth:`steps` yields a step for
+        it, so a runner reaches the position and records what happened there
+        instead of the Agent acting after the loop has finished, outside the
+        structure.
+        """
+        where = Position(position)
+        if where in self.agent_positions:
+            return (agent_operation(AGENT_POSITION_OPERATION),)
+        return self.operations.get(where, ())
 
     def filled(self) -> tuple[Position, ...]:
+        """The positions holding a list of operations.
+
+        Not the positions that are *accounted for*: that is
+        :meth:`declared_positions`, which also counts the Agent's, the
+        deliberately empty ones and the ones a coarse operation covers.
+        """
         return tuple(self.operations)
 
     def free_positions(self) -> tuple[Position, ...]:
-        """The positions no operation is accountable for: where the agent acts.
+        """The positions declared ``nobody``: deliberately empty, with a reason.
 
-        :attr:`is_agent_driven` is one boolean for the whole loop and is true
-        only when nothing at all is scheduled, so it cannot answer the question
-        a partly scheduled loop raises -- an algorithm that fills two of the six
-        leaves four, and which four is the whole of what the agent is still free
-        to decide.
+        This does **not** say the agent acts there, and it used to. It was
+        ``every position no operation is accountable for``, which is how one
+        name came to cover three intents at once -- the algorithm names nothing
+        here, the position is the Agent's, the configuration forgot it -- and
+        the first of those is the only one it now reports. Where the Agent acts
+        is :meth:`agent_drives`; what was never declared is
+        :meth:`missing_positions`; the reason a position is free is
+        :meth:`reason_for`.
 
         A position a coarse-grained operation covers is **not** free, even
         though no operation sits in it: the work there is already being done,
         and running the agent as well would do it twice. That distinction is
-        what :meth:`coverage` exists to make, and it is why "empty" needed no
-        new name.
+        what :meth:`coverage` exists to make, and it is why ``covers`` needed no
+        third state -- a covered position cannot also be declared ``nobody``,
+        which :meth:`__post_init__` refuses.
+
+        :data:`FRAMEWORK_OWNED_POSITION` is never free however it is declared:
+        the harness evaluates the candidate there, and ``framework`` names a
+        performer rather than an absence.
+
+        **A structure built through the constructor is not a configuration.**
+        :meth:`empty` and the structures
+        ``rsiplat.loop_operations.layer.level`` builds declare two positions or
+        none, and the rest are neither ``nobody`` nor the Agent's -- they are
+        simply undeclared, so they appear in :meth:`missing_positions` and in
+        neither this nor :meth:`agent_drives`. The totality requirement does
+        **not** apply to them: it lives in :func:`parse_declared_loop`, the
+        entry a *configuration* comes through, so the in-code builders stay
+        able to express a partial or elided cycle. What changes for a layered
+        run is only what its records say -- four positions that used to be
+        reported free are now reported undeclared, and nothing reads either in
+        control flow.
         """
-        return tuple(p for p in CYCLE_ORDER if p not in self.coverage())
+        return tuple(p for p in CYCLE_ORDER
+                     if p in self.unoccupied
+                     and self.unoccupied[p].vacancy is Vacancy.NOBODY)
+
+    def reason_for(self, position: Position | str) -> str:
+        """Why this position holds no operation, as the declaration recorded it.
+
+        Empty for a position that holds operations, is the Agent's, is covered
+        from elsewhere, or was never declared -- so a caller that wants to tell
+        "no reason given" from "no reason needed" asks
+        :meth:`missing_positions` as well.
+        """
+        row = self.unoccupied.get(Position(position))
+        return row.reason if row is not None else ""
+
+    def declared_positions(self) -> tuple[Position, ...]:
+        """The positions this structure accounts for, in cycle order.
+
+        Four things account for a position, and they are deliberately not four
+        declaration forms: operations at it, the Agent declared at it, a
+        recorded vacancy at it, and -- the one that is derived rather than
+        written -- an operation anchored elsewhere whose ``covers`` includes it.
+        The last is why FlashRSI's ``evolve`` configuration is total while
+        naming one position: it is answerable for three.
+        """
+        accounted = (set(self.coverage()) | set(self.agent_positions)
+                     | set(self.unoccupied))
+        return tuple(p for p in CYCLE_ORDER if p in accounted)
+
+    def missing_positions(self) -> tuple[Position, ...]:
+        """The positions a total declaration has left unaccounted for.
+
+        Empty is what :func:`parse_declared_loop` requires of a configuration.
+        Non-empty is the state this stage exists to make visible rather than
+        to let a runner guess at: the configuration says nothing about these,
+        so nobody can say whether they are the Agent's or deliberately empty.
+        """
+        return tuple(p for p in CYCLE_ORDER if p not in self.declared_positions())
+
+    @property
+    def is_total(self) -> bool:
+        """True when all six positions are accounted for."""
+        return not self.missing_positions()
 
     # ---- what a step consumes
     def unproduced_inputs(self) -> tuple[dict[str, Any], ...]:
@@ -740,14 +1169,29 @@ class LoopStructure:
 
     def with_operations(self, position: Position | str,
                         operations: Iterable[Operation]) -> "LoopStructure":
+        """This structure with one position's operations replaced.
+
+        Putting operations at a position replaces whatever was declared about
+        it, including a vacancy or the Agent: two declarations of one position
+        cannot both hold, and this is the in-code builder rather than a
+        configuration, so it resolves the collision instead of refusing it.
+        Passing no operations leaves the position **undeclared**, not declared
+        ``nobody`` -- a reason is something a caller states, not something this
+        can invent.
+        """
+        where = Position(position)
         merged = dict(self.operations)
         rows = tuple(operations)
         if rows:
-            merged[Position(position)] = rows
+            merged[where] = rows
         else:
-            merged.pop(Position(position), None)
-        return LoopStructure(operations=merged, available=self.available,
-                             note=self.note)
+            merged.pop(where, None)
+        return LoopStructure(
+            operations=merged, available=self.available, note=self.note,
+            agent_positions=tuple(p for p in self.agent_positions
+                                  if p is not where or not rows),
+            unoccupied={p: row for p, row in self.unoccupied.items()
+                        if p is not where or not rows})
 
     # ---- recursion
     def newloops(self) -> tuple[tuple[Position, Operation], ...]:
@@ -788,10 +1232,18 @@ class LoopStructure:
     def steps(self, round_: int, *, path: str = "") -> tuple[Step, ...]:
         """The steps of one lap, in cycle order.
 
-        An empty position contributes no step: there is nothing to name, and
-        the agent is doing it. So an empty structure yields no steps at all,
+        A position declared ``nobody``, a position a coarse operation covers,
+        and a position nothing declares all contribute **no step**: there is
+        nothing to perform at the first two and nothing anyone has said about
+        the third. So a structure that declares nothing yields no steps at all,
         which is the verification that dividing the loop did not replace the
         agent with a fixed sequence.
+
+        A position declared the **Agent's** does contribute one, through
+        :meth:`at`. That is the difference the declaration buys: the runner
+        reaches the position and records what happened there, rather than the
+        Agent's work happening after the loop finished and outside the
+        structure that was supposed to account for it.
         """
         out: list[Step] = []
         for position in CYCLE_ORDER:
@@ -812,9 +1264,30 @@ class LoopStructure:
 
     # ---- serialisation
     def to_dict(self) -> dict[str, Any]:
+        """The declaration as a configuration writes it.
+
+        Each declared position renders in the form it was declared in, so a
+        total declaration survives ``from_dict -> to_dict -> from_dict`` as the
+        same statement rather than decaying into "these positions hold
+        operations and the rest are unspoken" -- which is what it did when
+        ``positions`` held only lists, and is why ``run_config``'s stored copy
+        could not carry a reason.
+
+        A position a coarse operation covers renders nothing, exactly as
+        before: :meth:`coverage` derives it from the operation that covers it,
+        and writing it out would be a second claim on it.
+        """
+        positions: dict[str, Any] = {}
+        for position in CYCLE_ORDER:
+            if position in self.operations:
+                positions[position.value] = [op.to_dict()
+                                             for op in self.operations[position]]
+            elif position in self.agent_positions:
+                positions[position.value] = dict(AGENT_DECLARATION)
+            elif position in self.unoccupied:
+                positions[position.value] = self.unoccupied[position].to_dict()
         out: dict[str, Any] = {"schema_version": SCHEMA_VERSION,
-                               "positions": {p.value: [op.to_dict() for op in ops]
-                                             for p, ops in self.operations.items()}}
+                               "positions": positions}
         if self.available:
             out["available"] = list(self.available)
         if self.note:
@@ -823,6 +1296,36 @@ class LoopStructure:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "LoopStructure":
+        """Read a declaration. Three forms per position, and which go where.
+
+        * **a list of operations** -- the original form, unchanged. An *empty*
+          list is refused: it is the omission this declaration replaces,
+          written out. (:meth:`with_operations` still takes an empty list,
+          because removing an operation in code leaves the position undeclared
+          rather than declaring it empty.)
+        * ``{"performer": "agent"}`` -- the Agent performs this position. Only
+          ``agent`` is accepted here; a position performed by a **person**
+          carries a name and outputs, so it is the list form with
+          ``performer: "human"``, and ``plugin`` is the list form too.
+        * ``{"nobody": "<reason>"}`` -- deliberately no one, and why.
+        * ``{"framework": "<reason>"}`` -- accepted at
+          :data:`FRAMEWORK_OWNED_POSITION` and nowhere else, because that is
+          the one position whose work the framework owns: it evaluates the
+          candidate and deposits :data:`FRAMEWORK_OWNED_OUTPUT`. The same fact
+          is why ``nobody`` is refused *there* -- the harness runs in every
+          lap, so "nobody" would be false -- and why the Agent cannot be
+          declared there: the verdict is the framework's. A coarse operation
+          whose ``covers`` includes ``experiment`` accounts for it instead, and
+          then it is declared by that and not here.
+
+        Totality is **not** checked here. This method reads nested ``newloop``
+        structures as well as configured ones, and
+        :func:`parse_declared_loop` -- the entry a configuration comes through
+        -- is where all six are required, so that
+        :meth:`rsiplat.run_config.RunConfig.loop_structure` can re-read a
+        stored declaration without the check being a second gate that can
+        disagree with the first.
+        """
         if not isinstance(raw, Mapping):
             raise LoopStructureError("a loop structure is a JSON object")
         unknown = set(raw) - {"schema_version", "positions", "available", "note"}
@@ -836,18 +1339,32 @@ class LoopStructure:
         if not isinstance(positions, Mapping):
             raise LoopStructureError("loop structure positions must be an object")
         built: dict[Position, tuple[Operation, ...]] = {}
-        for name, ops in positions.items():
-            try:
-                position = Position(str(name))
-            except ValueError as exc:
+        agents: list[Position] = []
+        vacant: dict[Position, Unoccupied] = {}
+        for name, declared in positions.items():
+            position = read_position(name)
+            if isinstance(declared, Mapping):
+                if declared.get("performer") is not None:
+                    agents.append(read_agent_declaration(position, declared))
+                else:
+                    vacant[position] = read_vacancy(position, declared)
+                continue
+            if not isinstance(declared, (list, tuple)):
                 raise LoopStructureError(
-                    f"unknown loop position {name!r}; the six are "
-                    + ", ".join(p.value for p in CYCLE_ORDER)) from exc
-            if not isinstance(ops, (list, tuple)):
-                raise LoopStructureError(f"position {position.value} holds a list")
-            built[position] = tuple(Operation.from_dict(op) for op in ops)
+                    f"position {position.value} holds a list of operations, "
+                    + ", ".join(sorted(_DECLARATION_FORMS))
+                    + f"; it holds a {type(declared).__name__}")
+            if not declared:
+                raise LoopStructureError(
+                    f"position {position.value} holds an empty list, which says "
+                    "nothing about it; the three forms are a list of operations, "
+                    + ", ".join(sorted(_DECLARATION_FORMS))
+                    + " -- an unexplained empty position is exactly the omission "
+                      "a total declaration replaces")
+            built[position] = tuple(Operation.from_dict(op) for op in declared)
         return cls(operations=built, available=tuple(raw.get("available") or ()),
-                   note=str(raw.get("note") or ""))
+                   note=str(raw.get("note") or ""),
+                   agent_positions=tuple(agents), unoccupied=vacant)
 
 
 def stage_position(stage: str) -> Position:
@@ -872,6 +1389,12 @@ def from_stages(stages: Mapping[str, Operation | Sequence[Operation]], *,
     recipe that names ``rollout`` and ``analyze`` in the same fill is saying
     which comes first, and :meth:`LoopStructure.unproduced_inputs` reads that
     order.
+
+    What comes out is **not** total, and cannot be: the nine stage names reach
+    four of the six positions. A configuration using the stage vocabulary
+    declares the rest in the position vocabulary beside it -- see
+    :func:`parse_declared_loop`, which is the entry that requires it. This
+    function is the translation and stays one.
     """
     built: dict[Position, list[Operation]] = {}
     for stage, ops in stages.items():
@@ -882,23 +1405,62 @@ def from_stages(stages: Mapping[str, Operation | Sequence[Operation]], *,
                          available=tuple(available))
 
 
+def require_total(structure: LoopStructure, *, where: str = "loop") -> LoopStructure:
+    """Refuse a declaration that leaves any of the six positions unspoken.
+
+    Recursive, because a ``newloop`` is another whole cycle and the same three
+    intents collide in it: a nested lap whose connections are unspoken is as
+    unreadable as an outer one, and the layered configurations are the place
+    where "the lower loop does that" was being assumed rather than written.
+    """
+    missing = structure.missing_positions()
+    if missing:
+        raise LoopStructureError(
+            f"{where} does not declare " + ", ".join(p.value for p in missing)
+            + f" ({len(missing)} of the six). Every position is declared: a list "
+              "of operations, " + ", ".join(_DECLARATION_FORMS)
+            + ", or covered by a coarse operation's `covers`. Leaving a position "
+              "out used to mean three different things at once -- the algorithm "
+              "does nothing here, the position is the Agent's, nobody noticed -- "
+              "and a runner cannot tell them apart")
+    for position, op in structure.newloops():
+        if op.newloop is not None:
+            require_total(op.newloop,
+                          where=f"{where}: the newloop of {op.name} "
+                                f"at {position.value}")
+    return structure
+
+
 def parse_declared_loop(raw: Mapping[str, Any]) -> LoopStructure:
-    """A loop as a configuration writes it: by position, or by stage name.
+    """A loop as a configuration writes it, and all six positions declared.
 
     ``positions`` is the structure's own serialisation. ``stages`` is the
     translation :func:`from_stages` performs, kept here so that the only way to
-    use the stage vocabulary is still that one function. Naming both is
-    refused: they would place the same operation twice, and which placement won
-    would depend on the order this function read them in.
+    use the stage vocabulary is still that one function.
+
+    **Both forms are total**, and the ``stages`` form needs ``positions``
+    beside it to be so. That is not an exemption and not a third vocabulary:
+    the nine stage names land in four of the six positions, and two of the
+    remaining names *do not exist* in that vocabulary -- no stage is the
+    hand-off from having observed to deciding what to change, and evaluating
+    the candidate is a stage name in neither RSIHub nor FlashRSI. Inventing
+    stage names for "the Agent" and "deliberately nobody" would add words to
+    somebody else's convention in order to say something about ours. So a
+    stage-named loop says what happens at the positions no stage fills in the
+    one vocabulary that has names for all six.
+
+    Naming both keys was refused before, and the reason was that they *would
+    place the same operation twice*, with the winner depending on the order
+    this function read them in. That reason is kept exactly: beside ``stages``,
+    ``positions`` may hold only the non-list forms -- ``{"performer":
+    "agent"}``, ``{"nobody": ...}``, ``{"framework": ...}`` -- none of which
+    places an operation. A list there is still refused, with the same message.
     """
     if not isinstance(raw, Mapping):
         raise LoopStructureError("a loop structure is a JSON object")
     if "stages" not in raw:
-        return LoopStructure.from_dict(raw)
-    if "positions" in raw:
-        raise LoopStructureError(
-            "a loop names its operations by position or by stage, not both")
-    unknown = set(raw) - {"schema_version", "stages", "available", "note"}
+        return require_total(LoopStructure.from_dict(raw))
+    unknown = set(raw) - {"schema_version", "stages", "positions", "available", "note"}
     if unknown:
         raise LoopStructureError("loop structure declares what nothing reads: "
                                  + ", ".join(sorted(unknown)))
@@ -908,15 +1470,27 @@ def parse_declared_loop(raw: Mapping[str, Any]) -> LoopStructure:
     stages = raw.get("stages") or {}
     if not isinstance(stages, Mapping):
         raise LoopStructureError("loop structure stages must be an object")
+    beside = raw.get("positions") or {}
+    if not isinstance(beside, Mapping):
+        raise LoopStructureError("loop structure positions must be an object")
+    for name, declared in beside.items():
+        if isinstance(declared, (list, tuple)):
+            raise LoopStructureError(
+                "a loop names its operations by position or by stage, not both; "
+                f"beside `stages`, `positions` says what happens at the "
+                f"positions no stage name fills, so {str(name)!r} holds one of "
+                + ", ".join(_DECLARATION_FORMS) + " and not a list of operations")
+    unspoken = LoopStructure.from_dict({"positions": dict(beside)})
     built: dict[str, tuple[Operation, ...]] = {}
     for name, ops in stages.items():
         if not isinstance(ops, (list, tuple)):
             raise LoopStructureError(f"stage {name!r} holds a list")
         built[str(name)] = tuple(Operation.from_dict(op) for op in ops)
     translated = from_stages(built, available=tuple(raw.get("available") or ()))
-    return LoopStructure(operations=translated.operations,
-                         available=translated.available,
-                         note=str(raw.get("note") or ""))
+    return require_total(LoopStructure(
+        operations=translated.operations, available=translated.available,
+        note=str(raw.get("note") or ""),
+        agent_positions=unspoken.agent_positions, unoccupied=unspoken.unoccupied))
 
 
 # --------------------------------------------------------- the boundary view
@@ -953,6 +1527,8 @@ def widen_boundary_view(view: Mapping[str, Any], *, cost: Mapping[str, Any] | No
 
 
 __all__ = [
+    "AGENT_DECLARATION",
+    "AGENT_POSITION_OPERATION",
     "Block",
     "CONNECTIONS",
     "CYCLE_ORDER",
@@ -969,12 +1545,18 @@ __all__ = [
     "RSIHUB_STAGE_POSITIONS",
     "SCHEMA_VERSION",
     "Step",
+    "Unoccupied",
+    "Vacancy",
     "agent_operation",
     "from_stages",
     "human_operation",
     "layer_operation",
     "newloop_operation",
     "parse_declared_loop",
+    "read_agent_declaration",
+    "read_position",
+    "read_vacancy",
+    "require_total",
     "stage_position",
     "widen_boundary_view",
 ]

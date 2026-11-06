@@ -215,8 +215,11 @@ def check_settings(settings: Mapping[str, Any], label: str) -> dict:
 def level(index: int, settings: Mapping[str, Any], below: LoopStructure) -> LoopStructure:
     """One layer's own cycle: the cycle below it, plus the boundary it acts at.
 
-    ``below`` is L(index - 1)'s structure -- :meth:`LoopStructure.empty` for the
-    base task run, whose Agent is free at every position.
+    ``below`` is L(index - 1)'s structure -- :meth:`LoopStructure.all_free` for
+    the base task run, whose Agent drives every operator position. That is
+    ``all_free`` and not ``empty``: the base run's Agent really does act at
+    those positions, and ``empty`` now means only "nothing is declared here",
+    which is what :func:`own_level` wants and this does not.
     """
     nested = newloop_operation(
         f"L{index - 1}", below, inputs=CARRIED, outputs=CARRIED,
@@ -246,7 +249,7 @@ def declare(layers: Sequence[Mapping[str, Any]]) -> LoopStructure:
     if not isinstance(layers, (list, tuple)) or not layers or not all(
             isinstance(item, Mapping) for item in layers):
         raise ValueError("layers lists the upper layers from L1 up, one object each")
-    structure = LoopStructure.empty()
+    structure = LoopStructure.all_free()
     for index, settings in enumerate(layers, 1):
         structure = level(index, settings, structure)
     return structure
@@ -267,6 +270,13 @@ def own_level(structure: LoopStructure) -> LoopStructure:
     somebody else's lap in the wrong process. It is therefore replaced by
     :meth:`LoopStructure.empty`, and what the lower run produced arrives
     through ``available`` -- which is the whole reason ``available`` exists.
+
+    :meth:`LoopStructure.empty` and **not** :meth:`LoopStructure.all_free`, and
+    the difference is the point: the elided cycle is not one whose Agent is
+    free here, it is one this process says nothing about because somebody else
+    is walking it. Declaring it the Agent's would be false rather than merely
+    uninformative. :func:`declare` reaches for ``all_free`` for the base run's
+    cycle for exactly the opposite reason -- that Agent does act there.
 
     Both come out of :func:`level`, so the declaration and what is executed
     cannot drift from each other.

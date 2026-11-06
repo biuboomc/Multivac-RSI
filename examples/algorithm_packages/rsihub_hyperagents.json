@@ -126,7 +126,7 @@
   ],
   "loop": {
     "schema_version": "rsiplat.loop_structure.v1",
-    "note": "all six positions filled. The platform's own table is followed for every stage except rollout and validate; see gaps F2-1 and F2-6.",
+    "note": "the recipe that fills five of the six. It was described here as filling all six, which was never true: nothing an operator declares fills experiment, and the five lists below leave it to the framework -- now said out loud rather than left as an absence. The platform's own table is followed for every stage except rollout and validate; see gaps F2-1 and F2-6.",
     "positions": {
       "observe": [
         {"name": "select",
@@ -163,6 +163,7 @@
          "inputs": ["candidate"], "outputs": ["novelty"],
          "options": {"threshold": 0.995}}
       ],
+      "experiment": {"framework": "Evaluating the candidate is framework-owned in RSIHub too and is a stage name in neither framework. The harness runs it and deposits gate for the absorb operations to read."},
       "experiment->observe": [
         {"name": "gate",
          "plugin": "gate_hillclimb = package:library:absorb.hillclimb",

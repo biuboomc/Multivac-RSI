@@ -355,9 +355,15 @@ def test_the_analyze_channel_carries_the_platforms_rows(harness, tmp_path):
     solver = solver_tree(harness.workroot, "parent", keep=3)
     parent = {"version_id": "v1", "solver_dir": solver, "pipeline": ["strash"]}
     recorded = []
+    only_observe = {
+        "observe->change": {"nobody": "this test runs the observe fill alone"},
+        "change": {"nobody": "this test runs the observe fill alone"},
+        "change->experiment": {"nobody": "this test runs the observe fill alone"},
+        "experiment": {"framework": "the harness evaluates the candidate"},
+        "experiment->observe": {"nobody": "this test runs the observe fill alone"}}
     structure = parse_declared_loop({
         "schema_version": "rsiplat.loop_structure.v1",
-        "positions": {"observe": [
+        "positions": {**only_observe, "observe": [
             {"name": "rollout",
              "plugin": "rollout_parent = package:library:rollout.parent_evaluation",
              "outputs": ["rollout"], "options": {"level": "probe"}},
@@ -365,6 +371,7 @@ def test_the_analyze_channel_carries_the_platforms_rows(harness, tmp_path):
              "plugin": "analyze_failure_patterns = package:library:analyze.failure_patterns",
              "inputs": ["rollout"], "outputs": ["observation"],
              "options": {"max_chars": 30000, "top_k": 5, "slow_s": 60}}]}})
+    assert structure.is_total
     runner = LoopRunner(
         structure, package_root=HARNESS, run_dir=tmp_path / "loop",
         services={"state": {"rows": {"v1": parent}, "parents": ["v1"]},

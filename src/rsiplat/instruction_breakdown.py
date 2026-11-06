@@ -272,11 +272,14 @@ class Breakdown:
     def loop_structure(self) -> LoopStructure:
         """The structure this breakdown asks for.
 
-        Empty when the measure is sealed: that is today's behaviour and the
-        breakdown does not add operations in order to look busy.
+        All-free when the measure is sealed: that is today's behaviour -- the
+        Agent drives every operator position, and the breakdown does not add
+        operations in order to look busy. ``all_free`` rather than ``empty``
+        because this is a statement about who acts, and ``empty`` now means
+        only "nothing is declared here".
         """
         if self.outside_step is None:
-            return LoopStructure.empty()
+            return LoopStructure.all_free()
         performer = self.performer
         assert performer is not None  # guaranteed by __post_init__
         operation = self.outside_step.operation(

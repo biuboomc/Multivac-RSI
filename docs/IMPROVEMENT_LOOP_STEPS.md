@@ -30,18 +30,108 @@ Six positions. `CYCLE_ORDER` is one lap through them, and
 
 ## The two properties that matter more than the division
 
-### Freedom is the absence of operations
+### Freedom is declared, not inferred
 
-A block with no fill runs the agent. `LoopStructure.empty()` — all three blocks
-and all three connections empty — is exactly today's behaviour:
-`is_agent_driven` is true and `steps()` returns **nothing**, so no step is
-scheduled and the agent still decides when to call `eval.submit_attempt`.
+`loop.positions` is a **total** declaration: all six positions are declared, or
+`parse_declared_loop` refuses the configuration and names the ones it left out.
+Each position takes one of three forms.
 
-That is why the platform needs no "the agent decides the order" operation, and
-why "agent-driven stays first-class" is something the tests *verify* rather
-than something the code special-cases. Removing an operation returns the
-freedom; it is not a mode you switch. `LoopRunner.lap()` on an empty structure
-executes nothing at all, which is the same statement from the runner's side.
+| form | meaning |
+|---|---|
+| a list of operations | the original form, unchanged |
+| `{"performer": "agent"}` | the Agent performs this position, through a desk |
+| `{"nobody": "<reason>"}` | deliberately no one, and the reason is recorded |
+
+`experiment` is `FRAMEWORK_OWNED_POSITION`, so its spellings are
+`{"framework": "<reason>"}`, a list, or coverage by a coarse operation anchored
+elsewhere. `{"nobody": ...}` is refused *there* because the harness evaluates
+the candidate in every lap and deposits `FRAMEWORK_OWNED_OUTPUT`, so "nobody"
+would be false; `{"performer": "agent"}` is refused there because the verdict
+is the framework's. `{"framework": ...}` is refused at the other five, where
+nothing framework-owned happens. A list may hold no operations: an empty list
+is the omission this declaration replaces, written out.
+
+**This replaces "freedom is the absence of operations",** which was one name
+for three different intents — *the algorithm genuinely names nothing here*,
+*this position is the Agent's*, and *the configuration forgot it*. Nothing
+could tell them apart, and three things that should have agreed did not:
+`free_positions()` said the agent acted at every unfilled position;
+`LoopRunner.perform_outside` had no desk to act through, because `outside_desk`
+is passed by nothing on the host path; and the Agent in fact acted **after**
+`loop_finished`, outside the structure. The measured cost is on record —
+`ac001-val-gepa-20261106a` ended `ok: true / stop: selected` and the selected
+attempt was the free Agent's `solver/map.py` work at gate 1.2793, while GEPA's
+own four candidates (1.4729, 2.1155, 1.4142, 1.4050) were not selected, so no
+algorithm arm on record is a clean measurement of the algorithm.
+
+So the queries now answer from the declaration:
+
+* `free_positions()` is **the positions declared `nobody`** and nothing else.
+  It no longer claims the agent acts there.
+* `agent_drives(position)` is true when the declaration gives the position to
+  the Agent — the `{"performer": "agent"}` form, or a list every one of whose
+  operations is performed by `Performer.AGENT`.
+* `missing_positions()` is what neither of those can say: the positions nothing
+  has declared. `is_total` is the same answer as a boolean.
+* `reason_for(position)` is the recorded reason.
+
+**Nothing is inferred from an absence anywhere**, including by
+`agent_drives()`. An earlier version of it answered true for a structure that
+declared nothing at all, on the grounds that the undivided loop is the Agent's
+— the same conflation, moved one level up, because "nothing is written here"
+still cannot tell *the Agent drives* from *nobody has said*. So
+`LoopStructure.empty()`'s two meanings are now two constructors:
+
+* **`empty()`** is the structural zero: nothing declared, nothing inferred.
+  `agent_drives()` is false everywhere, `missing_positions()` is all six,
+  `steps()` is empty. It is for a cycle **deliberately elided** —
+  `loop_operations.layer.own_level` replaces the cycle below with it, because
+  that lap is walked by that layer's own Agent in its own process, and saying
+  "the Agent drives all six positions" of a cycle this process is not walking
+  would be false rather than merely uninformative.
+* **`all_free()`** is the undivided loop, stated: the five operator positions
+  are declared `{"performer": "agent"}`. **Five, not six** —
+  `FRAMEWORK_OWNED_POSITION` is declared `framework`, because it is
+  framework-owned in an agent-driven run too: the Agent decides *when* to call
+  `eval.submit_attempt`, and the framework then runs the billed evaluation and
+  reaches the verdict. `is_agent_driven` is true either way, because nothing
+  holds a list of operations, so a host skips the loop runner exactly as
+  before — which is why the platform still needs no "the agent decides the
+  order" operation and why "agent-driven stays first-class" is something the
+  tests *verify*. `RunConfig.loop_structure()`,
+  `InstructionBreakdown.loop_structure()` and the base cycle of a layer stack
+  (`loop_operations.layer.declare`) all resolve to this.
+
+A configuration with **no `loop` block** is not an omission inside a
+declaration, so it is not refused: 54 of the 58 committed run configurations
+have none, and they resolve to `all_free()`. What is refused is a `loop` block
+that declares some positions and says nothing about the rest — and only there,
+because `with_operations()` and `empty()` build partial structures on purpose
+and `from_dict` reads nested and stored ones. A structure built through the
+constructor is not a configuration: the ones
+`loop_operations.layer.level` builds declare two positions, and the other four
+are neither `nobody` nor the Agent's but simply undeclared, so they appear in
+`missing_positions()` and in neither `free_positions()` nor `agent_drives()`.
+For a layered run that changes only what the records say — four positions that
+used to be reported free are now reported undeclared, and nothing reads either
+in control flow.
+
+**An agent-declared position is a step.** `LoopStructure.at()` synthesises the
+one operation that declaration means — performed by `Performer.AGENT`, naming
+no plugin, declaring nothing — so `steps()` yields it and the runner reaches
+it. No desk exists yet (that is a later stage), so it records
+`performed=False` with the note *this position is the Agent's and the desk is
+not wired yet*. What changed is that the row says one thing instead of being
+unreadable. A position declared `nobody`, one a coarse operation covers, and
+one nothing declares all still contribute no step.
+
+**The `stages` form is total too, and needs `positions` beside it to be.** The
+nine stage names reach four of the six, and the vocabulary has no word for the
+other two, so a stage-named loop declares those in the position vocabulary
+alongside. Naming both keys is still refused for the reason it always was —
+they would place the same operation twice — and that reason is now exactly what
+is checked: beside `stages`, `positions` may hold only the forms that place no
+operation. A list there is refused with the same message.
 
 **Absent is not the same as covered.** The positions exist for an algorithm
 that wants to control each phase separately, and that is one legitimate shape
@@ -124,10 +214,13 @@ Two positions no stage fills, for two different reasons:
   stage name in neither; the harness runs it. The middle block is not an
   operator position, and `Performer` has the matching hole.
 * `observe→change` — simply unnamed. No stage is the hand-off from having
-  observed to deciding what to change, and an unfilled position is not a hole:
-  freedom is the absence of operations. This one was already unfilled, so the
-  old claim that the nine landed "without remainder" was wrong about it from
-  the start.
+  observed to deciding what to change: RSIHub's `analyze` produces the analysis
+  and `mutate` consumes it directly, with nothing between them. That is not a
+  hole in the structure, but it is no longer allowed to pass in silence either
+  — a stage-named configuration says what happens there in the position
+  vocabulary, because the nine have no word for it. This one was already
+  unfilled, so the old claim that the nine landed "without remainder" was wrong
+  about it from the start.
 
 `from_stages()` is a *translation*, not a second mechanism, and
 `stage_position()` refuses a tenth name by telling you to name the position.
@@ -184,10 +277,16 @@ the code named after either — is a test:
 account for it**. The operation is executed **once** — covering is not "the
 same operator at three positions", which would be three calls — and
 `LoopStructure.coverage()` derives the rest: a position is accounted for by
-some operation, possibly one anchored elsewhere, or it is free.
-`free_positions()` and `agent_drives(position)` are then the per-position
-answer `is_agent_driven` cannot give, and no third state had to be invented,
-because the ambiguity was a missing declaration rather than a missing name.
+some operation, possibly one anchored elsewhere. That is also why a coarse
+operation makes a declaration total without naming the positions it covers —
+`declared_positions()` counts them, and declaring such a position `nobody` as
+well is refused, because only one of the two statements can be true.
+
+What `covers` could never say is the other half: whether a position **no**
+operation accounts for is the Agent's, deliberately empty, or overlooked. The
+three declaration forms say that, and `free_positions()`, `agent_drives()` and
+`missing_positions()` read them — the per-position answers `is_agent_driven`
+cannot give.
 
 What `covers` must not become is one `run()` per algorithm, which would be
 indistinguishable from not adapting the algorithm at all. So:
@@ -480,10 +579,19 @@ naming the class, so the name count was satisfied while the runner was already
 reading the enum. The test now asserts the refusal itself, by running a
 `process` step and expecting `LoopRunError`.
 
-`is_agent_driven` is still one boolean for the whole loop, true only when
-nothing at all is scheduled, and that is deliberate: freedom is the absence of
-operations. What a partly scheduled loop needs is `free_positions()` and
-`agent_drives(position)`, which are coverage-aware — a position a
-coarse-grained operation covers is not free, even though no operation sits in
-it, because the work there is already being done and running the agent as well
-would do it twice.
+`is_agent_driven` is still one boolean for the whole loop, true only when no
+position holds a list of operations, and it was deliberately **not** widened to
+the new declaration forms. What reads it is asking "is there scheduled work
+here": `loop_host` decides whether to run the loop at all, and `run_config`
+whether to resolve operators. A loop that declares positions `nobody` or the
+Agent's has no scheduled work, so true is the right answer — and what a host
+should *do* with an agent-declared position is the desk, which is not wired
+yet. The consequence to know is in `KNOWN_ISSUES.md`: a loop whose only
+declarations are `nobody` and the Agent's is agent-driven, so the host skips
+the loop and those positions record nothing.
+
+What a partly declared loop needs instead is `free_positions()`,
+`agent_drives(position)` and `missing_positions()`. The first two are
+coverage-aware — a position a coarse-grained operation covers is neither free
+nor the Agent's, even though no operation sits in it, because the work there is
+already being done and running the agent as well would do it twice.

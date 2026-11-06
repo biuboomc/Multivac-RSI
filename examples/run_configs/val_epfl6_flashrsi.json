@@ -255,8 +255,11 @@
       "output_limit_parameter": "max_tokens",
       "reasoning_allowance": 16384
     },
-    "note": "FlashRSI's integral group of operations as one coarse operation. OPRO does its baseline evaluation, its re-ranking selection and its probe evaluations inside one evolve(), so this one operation is anchored at the change fill and covers observe, change and experiment -- it runs once, and names the outputs that account for each. The candidate's own official evaluation is still the framework's.",
+    "note": "FlashRSI's integral group of operations as one coarse operation. OPRO does its baseline evaluation, its re-ranking selection and its probe evaluations inside one evolve(), so this one operation is anchored at the change fill and covers observe, change and experiment -- it runs once, and names the outputs that account for each. The candidate's own official evaluation is still the framework's. All six positions are declared: evolve's covers accounts for observe, change and experiment, and the three connections are declared nobody with the reason each -- the Agent is declared nowhere here, because this arm exists to measure OPRO.",
     "positions": {
+      "observe->change": {
+        "nobody": "OPRO does its baseline evaluation, its re-ranking selection and its proposal inside one evolve(), so the hand-off from having observed to deciding what to change happens inside that call. There is no step between two positions evolve already covers."
+      },
       "change": [
         {
           "name": "evolve",
@@ -287,7 +290,13 @@
             "population": 6
           }
         }
-      ]
+      ],
+      "change->experiment": {
+        "nobody": "FlashRSI has no pre-promotion guard. evolve states whether its winner beats the baseline (selection.beats_baseline) and does not act on it -- what it covers is the search, not the verdict -- so nothing filters the candidate before the framework's billed gate."
+      },
+      "experiment->observe": {
+        "nobody": "evolve baselines the part as it stands at the start of every lap rather than carrying a pool forward, so there is no archive for this connection to write: whatever the framework's gate accepted is the part the next lap observes."
+      }
     }
   }
 }

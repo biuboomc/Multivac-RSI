@@ -255,7 +255,15 @@
       "output_limit_parameter": "max_tokens",
       "reasoning_allowance": 16384
     },
-    "note": "RSIHub's nine stages, placed by loop_structure.RSIHUB_STAGE_POSITIONS. They fill four of the six positions: experiment is framework-owned (the harness evaluates the candidate) and observe->change is named by none of the nine, so it stays the Agent's.",
+    "note": "RSIHub's nine stages, placed by loop_structure.RSIHUB_STAGE_POSITIONS. They fill four of the six positions, and the two the nine have no name for are declared beside them in the position vocabulary: experiment is the framework's, and observe->change is nobody's with the reason. All six are therefore declared, and the Agent is declared nowhere here, because this arm exists to measure RSIHub.",
+    "positions": {
+      "observe->change": {
+        "nobody": "No stage in the nine is the hand-off from having observed to deciding what to change: analyze produces the analysis and mutate consumes it directly, with no stage between them. The stage vocabulary has no name for this position, which is why it is declared in the position vocabulary beside the stages."
+      },
+      "experiment": {
+        "framework": "Evaluating the candidate is framework-owned in RSIHub too and is a stage name in neither framework. The harness runs it and deposits gate for reflect, gate and record to read."
+      }
+    },
     "stages": {
       "select": [
         {

@@ -255,7 +255,7 @@
       "output_limit_parameter": "max_tokens",
       "reasoning_allowance": 16384
     },
-    "note": "GEPA's genetic-Pareto reflective evolution. Pareto parent selection over per-instance figures and the parent rollout that measures them sit at observe; the reflective rewrite at change; GEPA's pre-promotion filter on the change->experiment guard, in front of the framework's billed gate; the archive write at experiment->observe. They fill four of the six: experiment is framework-owned (GEPA's full-set evaluation is this platform's gate), and observe->change is named by nothing GEPA does here -- its minibatch sampling has no counterpart because evaluate measures a declared split whole -- so that hand-off stays the Agent's. The probe level declares granularity per_task, which is what makes the instance rows reach the operations at all; the published rsihub and flashrsi configs declare aggregate there and get none. refuse_dominated is off: an ok-false validation ends the run on this platform, where GEPA's own answer to a dominated child is to try another parent, so the verdict is stated and the gate decides.",
+    "note": "GEPA's genetic-Pareto reflective evolution. Pareto parent selection over per-instance figures and the parent rollout that measures them sit at observe; the reflective rewrite at change; GEPA's pre-promotion filter on the change->experiment guard, in front of the framework's billed gate; the archive write at experiment->observe. They fill four of the six: experiment is framework-owned (GEPA's full-set evaluation is this platform's gate), and observe->change is declared nobody with the reason, because GEPA's minibatch sampling has no counterpart on a platform whose evaluate measures a declared split whole. All six positions are declared: four hold operations, experiment is the framework's and observe->change is deliberately empty -- and the Agent is declared nowhere here, because this arm exists to measure GEPA. The probe level declares granularity per_task, which is what makes the instance rows reach the operations at all; the published rsihub and flashrsi configs declare aggregate there and get none. refuse_dominated is off: an ok-false validation ends the run on this platform, where GEPA's own answer to a dominated child is to try another parent, so the verdict is stated and the gate decides.",
     "positions": {
       "observe": [
         {
@@ -289,6 +289,9 @@
           }
         }
       ],
+      "observe->change": {
+        "nobody": "GEPA puts minibatch sampling between selection and mutation, and this platform's evaluate measures a declared split whole -- there is no instance subset to ask for, so the step GEPA would place here has no counterpart. rollout therefore measures the whole probe split, which makes GEPA's 'minibatch then full set' one set measured twice at two prices."
+      },
       "change": [
         {
           "name": "reflect_mutate",
@@ -330,6 +333,9 @@
           }
         }
       ],
+      "experiment": {
+        "framework": "GEPA's 'evaluate on the full validation set' is the one evaluation that decides, and on this platform that is the framework's billed gate. It is a step name in GEPA and an operation in neither framework."
+      },
       "experiment->observe": [
         {
           "name": "pool_update",

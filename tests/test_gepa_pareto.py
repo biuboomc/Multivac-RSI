@@ -150,8 +150,13 @@ def call(world, *, options=None, inputs=None, state=None, model=None,
 
 # --------------------------------------------------------- the declared loop
 
-def test_the_published_config_fills_four_positions_and_frees_two():
-    """GEPA names four of the six; two are not untidiness but statements."""
+def test_the_published_config_fills_four_positions_and_declares_the_other_two():
+    """GEPA names four of the six, and says what the other two are.
+
+    They were "not untidiness but statements" while being spelled as absences,
+    which is what Stage A ends: experiment is the framework's and
+    observe->change is nobody's, each with its reason in the configuration.
+    """
     loop = dict(json.loads(CONFIG.read_text(encoding="utf-8"))["loop"])
     for key in ("rounds", "driver"):
         loop.pop(key, None)
@@ -160,11 +165,15 @@ def test_the_published_config_fills_four_positions_and_frees_two():
     assert set(structure.filled()) == {Position.OBSERVE, Position.CHANGE,
                                        Position.CHANGE_TO_EXPERIMENT,
                                        Position.EXPERIMENT_TO_OBSERVE}
-    # EXPERIMENT is the framework's; observe->change is free because GEPA's
-    # minibatch sampling has no counterpart in an evaluate that measures a
-    # declared split whole.
-    assert set(structure.free_positions()) == {Position.OBSERVE_TO_CHANGE,
-                                               Position.EXPERIMENT}
+    assert structure.is_total, "a published configuration declares all six"
+    # Only observe->change is *free*: GEPA's minibatch sampling has no
+    # counterpart in an evaluate that measures a declared split whole. The
+    # framework works at EXPERIMENT, so that one is declared and not free.
+    assert set(structure.free_positions()) == {Position.OBSERVE_TO_CHANGE}
+    assert "minibatch" in structure.reason_for(Position.OBSERVE_TO_CHANGE)
+    assert "billed gate" in structure.reason_for(Position.EXPERIMENT)
+    assert structure.agent_positions == (), (
+        "this arm exists to measure GEPA, so the Agent is declared nowhere")
     names = [op.name for op in structure.at(Position.OBSERVE)]
     assert names == ["pareto_select", "rollout"], (
         "the selection observes the pool before the rollout measures what it "

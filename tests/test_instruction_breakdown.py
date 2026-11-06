@@ -50,9 +50,16 @@ def deployed(**kwargs) -> Breakdown:
 
 # ------------------------------------------------- what the configuration gets
 def test_a_sealed_breakdown_renders_the_structure_the_platform_already_had():
-    """Freedom is the absence of operations, so a sealed run adds none."""
+    """A sealed run adds no operations, and now says whose the positions are.
+
+    It used to render `empty()` and rely on "freedom is the absence of
+    operations" to mean the Agent drove it. `all_free()` is that statement
+    made: every operator position is declared the Agent's, and
+    `is_agent_driven` -- which asks whether work is scheduled -- is unchanged.
+    """
     structure = sealed().loop_structure()
-    assert structure == LoopStructure.empty()
+    assert structure == LoopStructure.all_free()
+    assert structure.is_total and structure.agent_drives('change')
     assert structure.is_agent_driven
     assert not structure.waits_on_a_person
     assert sealed().performer is None

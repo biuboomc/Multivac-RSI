@@ -479,10 +479,25 @@ def test_missing_or_ambiguous_plugin_fails_before_import(tmp_path,monkeypatch):
 
 
 # ------------------------------------------------- the loop a run config carries
+def _rest(declared):
+    """The positions `declared` does not name, declared deliberately empty.
+
+    ``loop.positions`` is total, so this is what a configuration that only
+    cares about one position still has to say about the other five.
+    """
+    from rsiplat.loop_structure import CYCLE_ORDER, FRAMEWORK_OWNED_POSITION
+
+    return {position.value: (
+                {'framework': 'the harness evaluates the candidate'}
+                if position is FRAMEWORK_OWNED_POSITION
+                else {'nobody': 'this configuration schedules nothing here'})
+            for position in CYCLE_ORDER if position.value not in declared}
+
+
 def _loop(positions=None, **extra):
     raw = {'schema_version': 'rsiplat.loop_structure.v1'}
     if positions is not None:
-        raw['positions'] = positions
+        raw['positions'] = {**positions, **_rest(positions)}
     raw.update(extra)
     return raw
 
@@ -511,12 +526,26 @@ def test_a_configured_run_can_declare_loop_positions(tmp_path):
 
 
 def test_a_run_config_without_a_loop_is_still_agent_driven(tmp_path):
+    """A missing `loop` block is a declaration, not an omission inside one.
+
+    `loop.positions` is total, but a configuration with no `loop` at all is not
+    refused -- 54 of the 58 committed run configurations have none. It resolves
+    to `all_free()`, which *states* that the Agent drives every operator
+    position instead of leaving it to be inferred from the absence of a block.
+    `is_agent_driven` is unchanged, which is what the host reads.
+    """
+    from rsiplat.loop_structure import FRAMEWORK_OWNED_POSITION, LoopStructure
+
     path, raw = setup_config(tmp_path)
     config = RunConfig.load(path)
     assert config.loop == {}
     assert 'loop' not in config.to_dict()
-    assert config.loop_structure().is_agent_driven
-    assert config.loop_structure().steps(1) == ()
+    structure = config.loop_structure()
+    assert structure == LoopStructure.all_free()
+    assert structure.is_agent_driven
+    assert structure.is_total
+    assert structure.agent_drives('observe')
+    assert not structure.agent_drives(FRAMEWORK_OWNED_POSITION)
 
 
 def test_a_configured_loop_may_name_stages_instead_of_positions(tmp_path):
@@ -527,10 +556,18 @@ def test_a_configured_loop_may_name_stages_instead_of_positions(tmp_path):
                    'stages': {'select': [{'name': 'select',
                                           'plugin': 'select = package:ops:select.greedy',
                                           'outputs': ['parents']}],
-                              'mutate': [_mutate(inputs=['parents'], outputs=['candidate'])]}}
+                              'mutate': [_mutate(inputs=['parents'], outputs=['candidate'])]},
+                   'positions': _rest({'observe', 'change'})}
     path.write_text(json.dumps(raw), encoding='utf-8')
+    from rsiplat.loop_structure import CYCLE_ORDER
+
     config = RunConfig.load(path)
-    assert config.to_dict()['loop']['positions'].keys() == {'observe', 'change'}
+    stored = config.to_dict()['loop']['positions']
+    # All six, because the declaration is total and the two vocabularies merge
+    # into the one that has a name for every position.
+    assert list(stored) == [p.value for p in CYCLE_ORDER]
+    assert [name for name, row in stored.items() if isinstance(row, list)] == [
+        'observe', 'change']
     assert 'stages' not in config.to_dict()['loop']
 
 
@@ -564,7 +601,8 @@ def test_check_resolves_the_loops_operations_with_the_other_selections(tmp_path,
     raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
                    'positions': {'change': [{'name': 'mutate',
                                              'plugin': 'mutate = package:ops.py:run',
-                                             'outputs': ['candidate']}]}}
+                                             'outputs': ['candidate']}],
+                                 **_rest({'change'})}}
     path.write_text(json.dumps(raw), encoding='utf-8')
     config = RunConfig.load(path)
     with pytest.raises(ValueError, match='mutate'):

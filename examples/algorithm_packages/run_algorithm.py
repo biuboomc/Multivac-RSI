@@ -389,6 +389,10 @@ def main(argv=None):
                             for position, row in structure.coverage().items()},
                "covered_positions": [p.value for p in structure.covered_positions()],
                "free_positions": [p.value for p in structure.free_positions()],
+               "agent_positions": [p.value for p in structure.agent_positions],
+               "unoccupied": {p.value: {"vacancy": row.vacancy.value,
+                                        "reason": row.reason}
+                              for p, row in structure.unoccupied.items()},
                "coarse_operations": [{"position": position.value, "operation": op.name,
                                       "covers": {p.value: list(names)
                                                  for p, names in op.covers.items()}}

@@ -392,7 +392,16 @@ class LapOutcome:
         return tuple(sorted(rows, key=lambda credit: CYCLE_ORDER.index(credit.position)))
 
     def free_positions(self) -> tuple[Position, ...]:
-        """The positions this lap settled nothing at: the agent's, if anyone's."""
+        """The positions this lap settled nothing at.
+
+        An observation about one lap, not a reading of the declaration: a
+        position the structure declared somebody's lands here too when the step
+        stopped, refused or was not performed. It used to add "the agent's, if
+        anyone's", which it cannot know -- who a position belongs to is
+        :meth:`rsiplat.loop_structure.LoopStructure.agent_drives` and
+        :meth:`rsiplat.loop_structure.LoopStructure.free_positions`, and the
+        two answers differ exactly when a lap did not do what was declared.
+        """
         settled = {credit.position for credit in self.satisfied()}
         return tuple(p for p in CYCLE_ORDER if p not in settled)
 
@@ -629,21 +638,33 @@ class LoopRunner:
     # ------------------------------------------- the performers that are not us
     def perform_outside(self, step: Step, operation: Operation,
                         inputs: Mapping[str, Any], started: float) -> OperationOutcome:
-        """A position the platform does not drive: a person, or the agent itself.
+        """A position the platform does not drive: a person, or the Agent itself.
 
         With no desk this is recorded as not performed, which is honest: the
         runner reached the step and did nothing. With one, the step is opened
         where whoever performs it can reach it and waited for, through
         :mod:`rsiplat.human_step` -- the module that already executes this case
         and had no caller that found the step by walking the loop.
+
+        ``outside_desk`` is passed by nothing on the host path today, so an
+        Agent-declared position records ``performed=False`` in every real run.
+        What changed is what that row **means**. It used to be unreadable:
+        every unfilled position was "the agent's" by inference, so a
+        not-performed row said neither that the Agent had been asked and no
+        desk existed nor that nobody had ever declared the position at all. Now
+        a step exists here only because a configuration declared the position
+        the Agent's, so the row says one thing -- the position is the Agent's
+        and the desk is not wired yet -- and the note says it.
         """
         if self.outside_desk is None:
+            whose = ("this position is the Agent's and the desk is not wired yet"
+                     if operation.performer is Performer.AGENT else
+                     f"no desk for a {operation.performer.value} performer")
             return OperationOutcome(
                 step=step, operation=operation.name, position=step.position,
                 performer=operation.performer, inputs=tuple(operation.inputs),
                 seconds=time.monotonic() - started, performed=False,
-                note=f"no desk for a {operation.performer.value} performer; "
-                     "pass outside_desk= to execute it")
+                note=f"{whose}; pass outside_desk= to execute it")
         from rsiplat.human_step import execute_outside_step
 
         result = execute_outside_step(operation, step, desk=self.outside_desk,

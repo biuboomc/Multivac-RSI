@@ -188,7 +188,7 @@
   ],
   "loop": {
     "schema_version": "rsiplat.loop_structure.v1",
-    "note": "an upper cycle of one lap per round. Its change fill holds one operation whose newloop is the entire hill_climb cycle, and that operation covers the upper change and experiment fills because the lower loop is what changes and what experiments one level up. The upper observe fill reads what the lower loop left in the archive. depth is 2; two nestings would be three layers.",
+    "note": "an upper cycle of one lap per round. Both cycles declare all six positions; the lower one is hill_climb's declaration unchanged. Its change fill holds one operation whose newloop is the entire hill_climb cycle, and that operation covers the upper change and experiment fills because the lower loop is what changes and what experiments one level up. The upper observe fill reads what the lower loop left in the archive. depth is 2; two nestings would be three layers.",
     "positions": {
       "observe": [
         {
@@ -200,6 +200,7 @@
           "options": {}
         }
       ],
+      "observe->change": {"nobody": "the upper cycle reads what the lower loop left in the archive and then runs the lower loop; nothing stands between those two, because the deciding happens inside the nested lap."},
       "change": [
         {
           "name": "lower_loop",
@@ -247,6 +248,7 @@
                   }
                 }
               ],
+              "observe->change": {"nobody": "hill_climb has no stage between analyze and mutate: analyze produces the observation and mutate consumes it directly. RSIHub's nine name no hand-off from having observed to deciding what to change."},
               "change": [
                 {
                   "name": "mutate",
@@ -271,6 +273,8 @@
                   }
                 }
               ],
+              "change->experiment": {"nobody": "hill_climb is the control condition and declares only the required stages. The guardrail phase -- novelty and validate -- is not among them (it is what rsihub.hyperagents adds here), so nothing filters the candidate between the mutation and the framework's billed gate."},
+              "experiment": {"framework": "Evaluating the candidate is framework-owned in RSIHub too and is a stage name in neither framework. The harness runs it and deposits gate for the absorb operations to read."},
               "experiment->observe": [
                 {
                   "name": "gate",
@@ -310,7 +314,9 @@
           },
           "options": {}
         }
-      ]
+      ],
+      "change->experiment": {"nobody": "the lower loop is both the change and the experiment one level up -- one operation covering both -- so there is no hand-off between them for this connection to hold."},
+      "experiment->observe": {"nobody": "the nested lap's own gate and record absorb the verdict inside it, and the next upper lap's upper_observe reads what they left. The upper cycle adds nothing after the lower loop returns."}
     }
   }
 }

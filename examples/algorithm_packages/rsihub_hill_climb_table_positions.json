@@ -47,7 +47,7 @@
       "object_id": "epfl6.solver",
       "kind": "harness",
       "declared_by": "task",
-      "note": "epfl6's candidate_kind is solver_program. ObjectKind has no 'program' or 'target' kind, so 'harness' is the nearest fit and the solver's entrypoint is tagged 'tool'. See gap F1-4.",
+      "note": "epfl6's candidate_kind is solver_program. ObjectKind has no 'program' or 'target' kind, so 'harness' is the nearest fit; the part itself is PartRole.SOLVER, which flashrsi_role() reports to RSIHub as its 'tool'. See gap F1-4.",
       "parts": [
         {
           "name": "solver",
@@ -188,7 +188,7 @@
   ],
   "loop": {
     "schema_version": "rsiplat.loop_structure.v1",
-    "note": "stage-named, so rsiplat.loop_structure.from_stages decides every position through RSIHUB_STAGE_POSITIONS. Nothing is hand-placed.",
+    "note": "stage-named, so rsiplat.loop_structure.from_stages decides every position the nine stages reach, through RSIHUB_STAGE_POSITIONS. Nothing is hand-placed. The two positions no stage name reaches are declared in the position vocabulary beside the stages, with the reasons rsihub_hill_climb.json gives, because the stage vocabulary has no word for either.",
     "stages": {
       "select": [
         {
@@ -283,6 +283,17 @@
           "options": {}
         }
       ]
+    },
+    "positions": {
+      "observe->change": {
+        "nobody": "hill_climb has no stage between analyze and mutate: analyze produces the observation and mutate consumes it directly. RSIHub's nine name no hand-off from having observed to deciding what to change."
+      },
+      "change->experiment": {
+        "nobody": "hill_climb is the control condition and declares only the required stages. The guardrail phase -- novelty and validate -- is not among them (it is what rsihub.hyperagents adds here), so nothing filters the candidate between the mutation and the framework's billed gate."
+      },
+      "experiment": {
+        "framework": "Evaluating the candidate is framework-owned in RSIHub too and is a stage name in neither framework. The harness runs it and deposits gate for the absorb operations to read."
+      }
     }
   }
 }

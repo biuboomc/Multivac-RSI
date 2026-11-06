@@ -442,15 +442,21 @@ class RunConfig:
         return package
 
     def loop_structure(self):
-        """The configured loop, or the empty one, which is agent-driven.
+        """The configured loop, or the all-free one, which is agent-driven.
 
-        The empty structure is not a fallback: it is the statement that no
-        position is scheduled, so :meth:`LoopStructure.steps` yields nothing
-        and the Agent decides the order for itself.
+        A configuration with no ``loop`` block gets
+        :meth:`LoopStructure.all_free`, not :meth:`LoopStructure.empty`: the
+        five operator positions are declared the Agent's, so the object
+        *states* that the Agent drives rather than leaving it to be inferred
+        from an absence. 54 of the 58 committed run configurations have no
+        ``loop`` block, and a missing block is not a position left out of a
+        declaration, so it is not refused -- it is the declaration that nothing
+        is scheduled. :attr:`LoopStructure.is_agent_driven` is true either way,
+        which is what the host reads before it runs a loop at all.
         """
         from rsiplat.loop_structure import LoopStructure
         if not self.loop:
-            return LoopStructure.empty()
+            return LoopStructure.all_free()
         declared = dict(thaw_json(self.loop))
         declared.pop("rounds", None)
         declared.pop("driver", None)

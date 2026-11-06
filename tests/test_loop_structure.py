@@ -7,6 +7,7 @@ import pytest
 
 from rsiplat.loop_operations.layer import ScheduleActivation, StalledActivation
 from rsiplat.loop_structure import (
+    AGENT_DECLARATION,
     CONNECTIONS,
     CYCLE_ORDER,
     FILLS,
@@ -23,15 +24,36 @@ from rsiplat.loop_structure import (
     Placement,
     Position,
     Step,
+    Unoccupied,
+    Vacancy,
     agent_operation,
     from_stages,
     human_operation,
     layer_operation,
     newloop_operation,
     parse_declared_loop,
+    require_total,
     stage_position,
     widen_boundary_view,
 )
+
+
+def total(**positions):
+    """A declaration of all six positions, the unnamed ones deliberately empty.
+
+    Every test that goes through ``parse_declared_loop`` needs one, because a
+    configuration that leaves a position out is refused. The reasons here are
+    the test's own -- a real configuration's are about what its algorithm does.
+    """
+    rows = dict(positions)
+    for position in CYCLE_ORDER:
+        if position.value in rows:
+            continue
+        rows[position.value] = (
+            {"framework": "the harness evaluates the candidate"}
+            if position is FRAMEWORK_OWNED_POSITION
+            else {"nobody": "nothing in this test acts here"})
+    return rows
 
 
 def op(name: str, **kwargs) -> Operation:
@@ -69,7 +91,7 @@ def test_the_last_connection_closes_the_cycle():
                            Position.EXPERIMENT, Position.EXPERIMENT_TO_OBSERVE)
 
 
-# ---------------------------------------- freedom is the absence of operations
+# --------------------------------------- freedom is declared, not inferred
 def test_an_empty_structure_is_todays_behaviour():
     empty = LoopStructure.empty()
     assert empty.is_agent_driven
@@ -270,16 +292,26 @@ def test_an_empty_structure_declares_nothing_available_and_is_still_todays_behav
     assert "available" not in LoopStructure.empty().to_dict()
 
 
-def test_a_partly_scheduled_loop_says_which_positions_the_agent_still_has():
-    """``is_agent_driven`` is one boolean for the whole loop and cannot say this."""
+def test_a_partly_scheduled_loop_says_which_positions_nobody_has_spoken_for():
+    """What a partial declaration can and cannot be asked.
+
+    ``free_positions`` used to answer this and was wrong to: it reported every
+    unfilled position as free, which conflated "the algorithm does nothing
+    here" with "nobody said". Free is now declared, so a structure that
+    declares nothing about four positions has no free positions at all -- it
+    has four it has not accounted for.
+    """
     structure = LoopStructure(operations={Position.CHANGE: (op("mutate"),),
                                           Position.EXPERIMENT_TO_OBSERVE: (op("gate"),)})
     assert not structure.is_agent_driven
-    assert structure.free_positions() == (
+    assert structure.free_positions() == ()
+    assert structure.missing_positions() == (
         Position.OBSERVE, Position.OBSERVE_TO_CHANGE, Position.CHANGE_TO_EXPERIMENT,
         Position.EXPERIMENT)
-    assert LoopStructure.empty().free_positions() == CYCLE_ORDER
-    assert structure.with_operations(Position.CHANGE, ()).free_positions() == \
+    assert not structure.is_total
+    assert LoopStructure.empty().free_positions() == ()
+    assert LoopStructure.empty().missing_positions() == CYCLE_ORDER
+    assert structure.with_operations(Position.CHANGE, ()).missing_positions() == \
         tuple(p for p in CYCLE_ORDER if p is not Position.EXPERIMENT_TO_OBSERVE)
 
 
@@ -497,25 +529,45 @@ def test_the_performer_set_is_closed_so_outside_execution_cannot_be_a_fourth_kin
 
 # ------------------------------------------- the loop as a configuration writes it
 def test_a_configured_loop_is_named_by_position_or_by_stage():
+    """The same loop in both vocabularies is the same declaration.
+
+    The stage form needs ``positions`` beside it to be total, because the nine
+    stage names reach four of the six and have no word for the other two. What
+    comes out is identical, which is the whole claim: a stage is a naming
+    convention for a position and not a second mechanism.
+    """
+    rest = total()
+    rest.pop("change")
     positions = parse_declared_loop(
         {"schema_version": SCHEMA_VERSION,
-         "positions": {"change": [{"name": "mutate", "plugin": "p"}]}})
+         "positions": total(change=[{"name": "mutate", "plugin": "p"}])})
     stages = parse_declared_loop(
         {"schema_version": SCHEMA_VERSION,
-         "stages": {"mutate": [{"name": "mutate", "plugin": "p"}]}})
+         "stages": {"mutate": [{"name": "mutate", "plugin": "p"}]},
+         "positions": rest})
     assert positions.to_dict() == stages.to_dict()
     assert stages.at(Position.CHANGE)[0].name == "mutate"
+    assert positions.is_total and stages.is_total
 
 
 def test_naming_both_vocabularies_is_refused_rather_than_one_winning():
+    """Still refused, and for the reason it always was: the same operation
+    placed twice, with the winner depending on the read order. Beside
+    ``stages``, ``positions`` holds only the forms that place nothing."""
     with pytest.raises(LoopStructureError, match="by position or by stage"):
         parse_declared_loop({"positions": {"change": []}, "stages": {"mutate": []}})
+    with pytest.raises(LoopStructureError, match="by position or by stage"):
+        parse_declared_loop({"positions": {"change": [{"name": "m", "plugin": "p"}]},
+                             "stages": {"mutate": [{"name": "m", "plugin": "p"}]}})
 
 
 def test_a_stage_named_loop_keeps_its_note_and_available_names():
+    rest = total()
+    rest.pop("observe")
     structure = parse_declared_loop(
         {"stages": {"analyze": [{"name": "analyze", "plugin": "p",
                                  "inputs": ["rollout"], "outputs": ["observation"]}]},
+         "positions": rest,
          "available": ["rollout"], "note": "left by the previous lap"})
     assert structure.available == ("rollout",)
     assert structure.note == "left by the previous lap"
@@ -535,13 +587,210 @@ def test_a_configured_loop_refuses_what_it_cannot_place(raw, message):
 
 def test_a_stage_named_loop_is_checked_for_what_it_consumes_like_any_other():
     """The order the stages are given in is the order within the position, so a
-    recipe that analyses before it rolls out is refused here too."""
+    recipe that analyses before it rolls out is refused here too.
+
+    Refused before totality is even looked at: a loop that consumes evidence it
+    has not gathered is wrong whether or not it declared all six positions, and
+    a message about a missing position would hide that.
+    """
     with pytest.raises(LoopStructureError, match="later in the same lap"):
         parse_declared_loop(
             {"stages": {"analyze": [{"name": "analyze", "plugin": "a",
                                      "inputs": ["rollout"], "outputs": ["observation"]}],
                         "rollout": [{"name": "rollout", "plugin": "r",
                                      "outputs": ["rollout"]}]}})
+
+
+# ------------------------------------------ positions is a total declaration
+def test_a_configuration_that_omits_a_position_is_refused_by_name():
+    """The whole of Stage A: an omission is not a statement, so it is refused,
+    and the refusal names what was left out rather than a count."""
+    with pytest.raises(LoopStructureError) as raised:
+        parse_declared_loop({"positions": {"change": [{"name": "m", "plugin": "p"}]}})
+    message = str(raised.value)
+    for position in CYCLE_ORDER:
+        if position is not Position.CHANGE:
+            assert position.value in message, position
+    assert "5 of the six" in message
+    # And the thing it replaces is spelled out, so a reader of the refusal
+    # learns why an omission is not allowed to mean anything.
+    assert "three different things" in message
+
+
+def test_the_three_forms_a_position_takes():
+    structure = parse_declared_loop({"positions": {
+        "observe": [{"name": "rollout", "plugin": "p", "outputs": ["rollout"]}],
+        "observe->change": {"nobody": "this algorithm has no hand-off step"},
+        "change": [{"name": "mutate", "plugin": "p", "inputs": ["rollout"],
+                    "outputs": ["candidate"]}],
+        "change->experiment": AGENT_DECLARATION,
+        "experiment": {"framework": "the harness evaluates the candidate"},
+        "experiment->observe": {"nobody": "nothing is absorbed here"}}})
+    assert structure.is_total and structure.missing_positions() == ()
+    # free is now exactly what was declared nobody -- not experiment, whose
+    # work is real, and not the position handed to the Agent.
+    assert structure.free_positions() == (Position.OBSERVE_TO_CHANGE,
+                                          Position.EXPERIMENT_TO_OBSERVE)
+    assert structure.reason_for(Position.OBSERVE_TO_CHANGE) == (
+        "this algorithm has no hand-off step")
+    assert structure.agent_positions == (Position.CHANGE_TO_EXPERIMENT,)
+    assert structure.unoccupied[Position.EXPERIMENT] == Unoccupied(
+        vacancy=Vacancy.FRAMEWORK, reason="the harness evaluates the candidate")
+    assert [p.value for p in structure.declared_positions()] == [
+        p.value for p in CYCLE_ORDER]
+
+
+def test_agent_drives_answers_from_the_declaration_and_not_from_an_absence():
+    structure = parse_declared_loop({"positions": total(
+        change=[{"name": "mutate", "plugin": "p"}],
+        **{"observe->change": AGENT_DECLARATION})})
+    assert structure.agent_drives(Position.OBSERVE_TO_CHANGE)
+    assert not structure.agent_drives(Position.CHANGE)
+    # Declared nobody is not the Agent, which is the distinction that did not
+    # exist: both used to answer true here.
+    assert not structure.agent_drives(Position.OBSERVE)
+    assert not structure.agent_drives(Position.EXPERIMENT)
+    assert Position.OBSERVE in structure.free_positions()
+    # A named operation the Agent performs is the same statement with work
+    # attached, so it answers the same way.
+    named = LoopStructure(operations={Position.CHANGE: (agent_operation("measure"),)})
+    assert named.agent_drives(Position.CHANGE)
+    mixed = LoopStructure(operations={
+        Position.CHANGE: (agent_operation("measure"), op("mutate"))})
+    assert not mixed.agent_drives(Position.CHANGE), (
+        "a position the Agent shares with a plugin is not wholly the Agent's")
+
+
+def test_an_agent_declared_position_is_a_step_the_runner_reaches():
+    """The point of declaring it: the Agent's work is inside the structure.
+
+    No desk exists yet, so the step records ``performed=False`` -- but it
+    records *something*, and says whose the position is. Before this the Agent
+    acted after the loop finished and the structure accounted for none of it.
+    """
+    from rsiplat.loop_runner import LoopRunner
+
+    structure = parse_declared_loop({"positions": total(
+        change=[{"name": "mutate", "plugin": "mutate = tests:m"}],
+        **{"observe->change": AGENT_DECLARATION})})
+    step, = [s for s in structure.steps(1)
+             if s.position is Position.OBSERVE_TO_CHANGE]
+    assert step.performer is Performer.AGENT and step.operation == "agent"
+    assert step.id == "round/1/observe->change/0"
+    operation = structure.operation_at(Position.OBSERVE_TO_CHANGE, 0)
+    assert operation.performer is Performer.AGENT
+    assert operation.plugin == "" and operation.outputs == ()
+    outcome = LoopRunner(structure, operations={}).perform(step, operation, {})
+    assert outcome.performed is False
+    assert outcome.note == ("this position is the Agent's and the desk is not "
+                            "wired yet; pass outside_desk= to execute it")
+    # Nothing to resolve: the Agent is not a selection in the group.
+    from rsiplat.loop_runner import declared_selections
+    assert declared_selections(structure) == ("mutate = tests:m",)
+
+
+def test_a_total_declaration_round_trips_through_configuration():
+    raw = {"positions": total(
+        change=[{"name": "mutate", "plugin": "p", "outputs": ["candidate"]}],
+        **{"change->experiment": AGENT_DECLARATION})}
+    structure = parse_declared_loop(raw)
+    again = LoopStructure.from_dict(structure.to_dict())
+    assert again == structure and again.to_dict() == structure.to_dict()
+    assert parse_declared_loop(structure.to_dict()).is_total, (
+        "run_config stores to_dict() and reads it back, so a reason that did "
+        "not survive the round trip would be a reason nothing could read")
+    rendered = structure.to_dict()["positions"]
+    assert rendered["change->experiment"] == {"performer": "agent"}
+    assert rendered["experiment"] == {
+        "framework": "the harness evaluates the candidate"}
+    assert list(rendered) == [p.value for p in CYCLE_ORDER], (
+        "cycle order, so a reader sees a lap and not a dictionary")
+
+
+@pytest.mark.parametrize("declared,message", [
+    ([], "holds an empty list"),
+    ({"nobody": "   "}, "records why"),
+    ({"nobody": 3}, "the reason, as a string"),
+    ({"framework": "x"}, "experiment's declaration alone"),
+    ({"performer": "human"}, "only 'agent' is a performer"),
+    ({"performer": "plugin"}, "only 'agent' is a performer"),
+    ({"performer": "agent", "plugin": "p"}, "declares a performer and also"),
+    ({"nobody": "a", "framework": "b"}, "exactly one of"),
+    ({}, "exactly one of"),
+    ("agent", "holds a list of operations"),
+])
+def test_a_declared_position_refuses_what_it_cannot_read(declared, message):
+    with pytest.raises(LoopStructureError, match=message):
+        LoopStructure.from_dict({"positions": {"change": declared}})
+
+
+def test_the_framework_is_the_declaration_of_one_position_and_nobody_is_not():
+    """Two refusals from one fact: the harness evaluates the candidate at
+    EXPERIMENT in every lap, and nowhere else."""
+    with pytest.raises(LoopStructureError, match="is not true of it"):
+        LoopStructure.from_dict({"positions": {"experiment": {"nobody": "x"}}})
+    with pytest.raises(LoopStructureError, match="the verdict is its own"):
+        LoopStructure.from_dict({"positions": {"experiment": AGENT_DECLARATION}})
+    ok = LoopStructure.from_dict({"positions": {
+        "experiment": {"framework": "the harness evaluates and bills it"}}})
+    assert ok.free_positions() == (), "the framework is somebody, so not free"
+    assert not ok.agent_drives(Position.EXPERIMENT)
+
+
+def test_a_position_is_declared_once():
+    with pytest.raises(LoopStructureError, match="declared both"):
+        LoopStructure(operations={Position.CHANGE: (op("mutate"),)},
+                      unoccupied={Position.CHANGE: Unoccupied(Vacancy.NOBODY, "x")})
+    with pytest.raises(LoopStructureError, match="covers it"):
+        LoopStructure.from_dict({"positions": {
+            "change": [{"name": "opro", "plugin": "p", "outputs": ["a", "b"],
+                        "covers": {"change": ["a"], "observe": ["b"]}}],
+            "observe": {"nobody": "x"}}})
+
+
+def test_a_coarse_operation_makes_a_declaration_total_without_naming_positions():
+    """FlashRSI's live case: one operation, three positions accounted for."""
+    structure = parse_declared_loop({"positions": {
+        "change": [{"name": "evolve", "plugin": "p",
+                    "outputs": ["population", "candidate", "probes"],
+                    "covers": {"observe": ["population"],
+                               "change": ["candidate"],
+                               "experiment": ["probes"]}}],
+        "observe->change": {"nobody": "the hand-off is inside evolve()"},
+        "change->experiment": {"nobody": "no pre-promotion guard"},
+        "experiment->observe": {"nobody": "no archive to write"}}})
+    assert structure.is_total
+    assert len(structure.steps(1)) == 1
+    assert structure.free_positions() == tuple(CONNECTIONS)
+
+
+def test_a_nested_cycle_is_total_too():
+    """A newloop is another whole cycle, so the same three intents collide in
+    it and the same declaration settles them."""
+    lower = {"positions": total(
+        change=[{"name": "retune", "plugin": "p", "outputs": ["policy"]}])}
+    upper = {"positions": total(
+        change=[{"name": "layer", "newloop": lower, "outputs": ["policy"],
+                 "covers": {"change": ["policy"], "experiment": ["policy"]}}])}
+    upper["positions"].pop("experiment")
+    structure = parse_declared_loop(upper)
+    assert structure.depth == 2 and structure.is_total
+    del lower["positions"]["change->experiment"]
+    with pytest.raises(LoopStructureError, match="the newloop of layer at change"):
+        parse_declared_loop(upper)
+
+
+def test_require_total_is_the_configuration_boundary_and_not_the_dataclass():
+    """``empty()`` and ``with_operations`` build partial structures on purpose:
+    the undivided loop is a real thing to express, and it is not a
+    configuration that forgot five positions."""
+    partial = LoopStructure.empty().with_operations(Position.CHANGE, [op("mutate")])
+    assert not partial.is_total
+    with pytest.raises(LoopStructureError, match="does not declare"):
+        require_total(partial)
+    assert LoopStructure.from_dict(partial.to_dict()) == partial, (
+        "from_dict reads nested and stored structures, so it does not gate"
+    )
 
 
 # ------------------------------- one operation covering more than one position
@@ -566,18 +815,29 @@ def test_one_operation_can_declare_the_positions_it_covers():
     assert structure.coarse_operations() == ((Position.CHANGE, opro),)
 
 
-def test_a_covered_position_is_not_free_and_an_unfilled_one_still_is():
-    """The two meanings 'empty' used to carry, told apart by what is declared."""
+def test_a_covered_position_is_not_free_and_a_declared_empty_one_is():
+    """The two meanings 'empty' used to carry, told apart by what is declared.
+
+    ``covers`` told the first pair apart -- *an algorithm is already doing this
+    from elsewhere* against *nobody is here*. The declaration tells the second
+    pair apart: *nobody is here* against *the Agent is*.
+    """
     opro = covered("opro", outputs=["probes", "candidate"],
                    covers={Position.OBSERVE: ["probes"],
                            Position.CHANGE: ["candidate"]})
-    structure = LoopStructure(operations={Position.CHANGE: (opro,)})
-    assert structure.free_positions() == (
-        Position.OBSERVE_TO_CHANGE, Position.CHANGE_TO_EXPERIMENT,
-        Position.EXPERIMENT, Position.EXPERIMENT_TO_OBSERVE)
+    structure = LoopStructure(
+        operations={Position.CHANGE: (opro,)},
+        agent_positions=(Position.CHANGE_TO_EXPERIMENT,),
+        unoccupied={Position.OBSERVE_TO_CHANGE: Unoccupied(Vacancy.NOBODY, "none"),
+                    Position.EXPERIMENT: Unoccupied(Vacancy.FRAMEWORK, "harness"),
+                    Position.EXPERIMENT_TO_OBSERVE: Unoccupied(Vacancy.NOBODY, "none")})
+    assert structure.is_total
+    assert structure.free_positions() == (Position.OBSERVE_TO_CHANGE,
+                                          Position.EXPERIMENT_TO_OBSERVE)
     assert not structure.agent_drives(Position.OBSERVE)
     assert not structure.agent_drives(Position.CHANGE)
-    assert structure.agent_drives(Position.EXPERIMENT)
+    assert not structure.agent_drives(Position.EXPERIMENT)
+    assert structure.agent_drives(Position.CHANGE_TO_EXPERIMENT)
     # The whole-loop boolean cannot say any of that.
     assert not structure.is_agent_driven
 
@@ -595,11 +855,47 @@ def test_the_fine_grained_case_needs_no_coverage_declaration():
     assert structure.coarse_operations() == ()
 
 
-def test_an_empty_structure_covers_nothing_so_every_position_is_the_agents():
+def test_an_empty_structure_declares_nothing_and_infers_nothing():
+    """``empty()`` is the structural zero, and that is all it is.
+
+    It used to carry two meanings at once -- *nothing is declared here* and
+    *the agent drives the whole loop* -- and ``agent_drives`` inferred the
+    second from the first, which is the conflation this stage removes one level
+    up. The undivided loop is :meth:`LoopStructure.all_free`, which says so.
+    ``empty()`` is for a cycle deliberately elided, as
+    ``loop_operations.layer.own_level`` does for a lap another process walks.
+    """
     structure = LoopStructure.empty()
     assert structure.coverage() == {}
-    assert structure.free_positions() == CYCLE_ORDER
-    assert all(structure.agent_drives(p) for p in CYCLE_ORDER)
+    assert structure.free_positions() == ()
+    assert structure.missing_positions() == CYCLE_ORDER
+    assert not any(structure.agent_drives(p) for p in CYCLE_ORDER), (
+        "nothing is declared, so nothing is anybody's -- not even by default")
+    assert structure.steps(1) == ()
+    # Still agent-driven, because that asks whether work is scheduled.
+    assert structure.is_agent_driven
+
+
+def test_all_free_is_the_undivided_loop_and_says_so():
+    """What "the agent still drives" used to be inferred from an absence."""
+    structure = LoopStructure.all_free()
+    assert structure.is_total and structure.missing_positions() == ()
+    assert structure.is_agent_driven, (
+        "no position holds a list of operations, so a host still skips the "
+        "loop runner exactly as it did for empty()")
+    operator_positions = tuple(p for p in CYCLE_ORDER
+                               if p is not FRAMEWORK_OWNED_POSITION)
+    assert structure.agent_positions == operator_positions
+    assert all(structure.agent_drives(p) for p in operator_positions)
+    # Five, not six: the framework reaches the verdict in an agent-driven run
+    # too -- the Agent decides when to submit, not what the score is.
+    assert not structure.agent_drives(FRAMEWORK_OWNED_POSITION)
+    assert structure.unoccupied[FRAMEWORK_OWNED_POSITION].vacancy is Vacancy.FRAMEWORK
+    assert structure.free_positions() == (), "declared the Agent's is not free"
+    assert [step.position for step in structure.steps(1)] == list(operator_positions)
+    # It is a declaration, so it survives being stored and read back.
+    assert LoopStructure.from_dict(structure.to_dict()) == structure
+    assert parse_declared_loop(structure.to_dict()) == structure
 
 
 def test_coverage_says_which_position_each_name_accounts_for():
@@ -689,8 +985,8 @@ def test_the_opro_recipe_can_now_say_what_its_configuration_could_not():
         Position.EXPERIMENT_TO_OBSERVE: (op("gate", outputs=["gate"]),
                                          op("record", inputs=["gate"],
                                             outputs=["record"]))})
-    assert structure.free_positions() == (Position.OBSERVE_TO_CHANGE,
-                                          Position.CHANGE_TO_EXPERIMENT)
+    assert structure.missing_positions() == (Position.OBSERVE_TO_CHANGE,
+                                             Position.CHANGE_TO_EXPERIMENT)
     assert len(structure.steps(1)) == 3
 
 
@@ -707,7 +1003,9 @@ def test_a_layer_is_an_operation_that_covers_a_cycle_and_holds_another():
     assert tuple(layer.covers) == FILLS
     assert structure.covered_positions() == (Position.OBSERVE, Position.EXPERIMENT)
     assert structure.depth == 2
-    assert structure.free_positions() == tuple(p for p in CONNECTIONS)
+    assert structure.missing_positions() == tuple(p for p in CONNECTIONS), (
+        "built in code and not through a configuration, so the connections are "
+        "unspoken rather than declared free")
     assert len(structure.steps(1)) == 1
 
 
@@ -718,7 +1016,10 @@ def test_a_layer_declares_what_it_is_answerable_for_like_any_operation():
     structure = LoopStructure(operations={Position.CHANGE: (layer,)})
     rows = structure.coverage()
     assert rows[Position.EXPERIMENT]["outputs"] == ("policy",)
-    assert structure.agent_drives(Position.OBSERVE)
+    assert not structure.agent_drives(Position.OBSERVE), (
+        "nothing declared observe, and an undeclared position is nobody's "
+        "business to assign -- it used to answer true here")
+    assert Position.OBSERVE in structure.missing_positions()
     assert LoopStructure.from_dict(structure.to_dict()).depth == 2
 
 

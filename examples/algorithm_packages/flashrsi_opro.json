@@ -90,8 +90,9 @@
   ],
   "loop": {
     "schema_version": "rsiplat.loop_structure.v1",
-    "note": "one operation at the change fill, covering three positions. OPRO's own baseline evaluation, its re-ranking selection and its probe evaluations all happen inside it, so it does observe and does experiment -- as one unit of work, which is what covers says. It is allowed to say so only because it is answerable for each covered position through a declared output: selection is the re-ranked history it chose from, probe_scores is the unbilled measurement it took, candidate is what it promoted. So the positions it covers are not free, the agent is not also run for them, and the ledger can still say which position was satisfied by what. Before covers existed the only thing this configuration could do was leave observe and experiment empty, which read as 'nobody does this'.",
+    "note": "one operation at the change fill, covering three positions. OPRO's own baseline evaluation, its re-ranking selection and its probe evaluations all happen inside it, so it does observe and does experiment -- as one unit of work, which is what covers says. It is allowed to say so only because it is answerable for each covered position through a declared output: selection is the re-ranked history it chose from, probe_scores is the unbilled measurement it took, candidate is what it promoted. So the positions it covers are not free, the agent is not also run for them, and the ledger can still say which position was satisfied by what. Before covers existed the only thing this configuration could do was leave observe and experiment empty, which read as 'nobody does this'. All six positions are now declared: opro's covers accounts for three, two hold the absorb operations, and the two connections OPRO does nothing at say nobody and why.",
     "positions": {
+      "observe->change": {"nobody": "selection, proposal and memory are all inside one evolve(), so the hand-off from having observed to deciding what to change happens inside that call rather than between two positions it already covers."},
       "change": [
         {"name": "opro",
          "plugin": "opro_evolve = package:library:opro.evolve",
@@ -103,6 +104,7 @@
                      "history_size": 20, "few_shot_size": 3, "seed": 42,
                      "max_edits": 2, "max_probes": 120}}
       ],
+      "change->experiment": {"nobody": "OPRO never moves the incumbent during its search and promotes once at the end, so it has no pre-promotion guard to place here: the candidate it promoted goes straight to the framework's billed gate."},
       "experiment->observe": [
         {"name": "gate",
          "plugin": "gate_hillclimb = package:library:absorb.hillclimb",

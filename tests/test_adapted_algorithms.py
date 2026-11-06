@@ -130,6 +130,11 @@ def _rsihub_structure() -> LoopStructure:
         "gate": [op("gate", inputs=["gate", "novelty", "validation"],
                     outputs=["decision"])],
         "record": [op("record", inputs=["gate", "decision"], outputs=["verdict"])],
+    }, "positions": {
+        "observe->change": {"nobody": "no stage in the nine is the hand-off "
+                                      "from having observed to deciding what "
+                                      "to change"},
+        "experiment": {"framework": "the harness evaluates the candidate"},
     }})
 
 
@@ -137,8 +142,11 @@ def test_the_nine_stages_land_in_four_positions_and_hand_over_in_order(world, tm
     """The whole lap runs, and nothing declares an input nobody produced."""
     structure = _rsihub_structure()
     assert structure.unproduced_inputs() == ()
-    assert [p.value for p in structure.free_positions()] == [
-        "observe->change", "experiment"]
+    # Four hold operations; the two the nine have no name for are declared
+    # beside them. Only the first is *free* -- the framework works at the other.
+    assert [p.value for p in structure.free_positions()] == ["observe->change"]
+    assert structure.reason_for(Position.EXPERIMENT).startswith("the harness")
+    assert structure.is_total
 
     verdict = {"accepted": True, "result": {"metric": "mean_lut_ratio", "value": 0.8}}
     runner = LoopRunner(structure, run_dir=tmp_path, services=services(world),

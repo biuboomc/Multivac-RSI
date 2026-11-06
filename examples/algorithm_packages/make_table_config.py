@@ -5,6 +5,13 @@ difference is the loop: instead of naming positions, it names RSIHub's stages
 and lets the platform's own ``loop_structure.from_stages`` place them through
 ``RSIHUB_STAGE_POSITIONS``. So nothing here hand-places anything -- whatever
 happens is the table's placement, not a configuration choice.
+
+The nine stage names reach four of the six positions, and the stage vocabulary
+has no word for the other two, so a stage-named loop declares those beside the
+stages in the position vocabulary. They are carried over from
+``rsihub_hill_climb.json`` rather than rewritten, which keeps the two arms
+saying the same thing about the same recipe -- and keeps this config free of a
+placement decision, which is the whole point of it.
 """
 import json
 from pathlib import Path
@@ -33,6 +40,11 @@ config["final_split"] = None
 # The operations are character for character the ones rsihub_hill_climb.json
 # uses, re-keyed from position names to RSIHub stage names.
 by_position = config["loop"]["positions"]
+# The non-list declarations -- observe->change, change->experiment and
+# experiment -- are statements about the recipe, not about a position naming
+# convention, so they come over unchanged.
+unspoken = {name: row for name, row in by_position.items()
+            if not isinstance(row, list)}
 observe = {op["name"]: op for op in by_position["observe"]}
 absorb = {op["name"]: op for op in by_position["experiment->observe"]}
 stages = {
@@ -46,11 +58,17 @@ stages = {
 config["loop"] = {
     "schema_version": "rsiplat.loop_structure.v1",
     "note": "stage-named, so rsiplat.loop_structure.from_stages decides every "
-            "position through RSIHUB_STAGE_POSITIONS. Nothing is hand-placed.",
+            "position the nine stages reach, through RSIHUB_STAGE_POSITIONS. "
+            "Nothing is hand-placed. The two positions no stage name reaches "
+            "are declared in the position vocabulary beside the stages, with "
+            "the reasons rsihub_hill_climb.json gives, because the stage "
+            "vocabulary has no word for either.",
     "stages": stages,
+    "positions": unspoken,
 }
 
 TARGET.write_text(json.dumps(config, indent=2, sort_keys=False) + "\n",
                   encoding="utf-8")
 print("wrote", TARGET.name, TARGET.stat().st_size, "bytes")
 print("stages:", list(stages))
+print("declared beside them:", list(unspoken))

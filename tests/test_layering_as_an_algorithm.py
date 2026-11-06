@@ -65,22 +65,31 @@ def test_a_layer_is_a_newloop_operation_and_the_boundary_it_acts_at():
     boundary = boundary_operation(structure)
     assert boundary.name == "L1" and boundary.plugin == LAYER_OPERATION
     assert boundary.inputs == ("lower_rounds",) and boundary.outputs == ("lower_harness",)
-    # Freedom is the absence of operations: the layer Agent observes the run
-    # below it however it likes, and nothing is scheduled in its place.
-    assert structure.free_positions() == (Position.OBSERVE, Position.OBSERVE_TO_CHANGE,
-                                          Position.CHANGE_TO_EXPERIMENT)
+    # Nothing is scheduled at these three, and `declare` builds the structure
+    # in code rather than reading a configuration, so they are unspoken rather
+    # than declared free -- freedom is now something a declaration states.
+    assert structure.free_positions() == ()
+    assert structure.missing_positions() == (Position.OBSERVE,
+                                             Position.OBSERVE_TO_CHANGE,
+                                             Position.CHANGE_TO_EXPERIMENT)
 
 
 def test_n_layers_are_n_minus_one_nestings():
     for count in (1, 2, 3, 4):
         structure = declare([{"activation": {"plugin": "schedule"}}] * count)
         assert structure.depth == count + 1, count
-        # The innermost cycle is the base task run's, and it is empty: its
-        # Agent is free at every position.
+        # The innermost cycle is the base task run's, and it declares every
+        # operator position the Agent's -- `all_free`, not `empty`. That Agent
+        # really does act there, so the declaration says it rather than leaving
+        # it to be read off an absence.
         cycle = structure
         for _ in range(count):
             cycle = nested_cycle(cycle)
-        assert cycle.is_agent_driven and cycle.steps(1) == ()
+        assert cycle == LoopStructure.all_free()
+        assert cycle.is_agent_driven, (
+            "nothing holds a list of operations, so the layer host still "
+            "treats the base cycle as unscheduled")
+        assert cycle.agent_drives(Position.OBSERVE) and cycle.is_total
 
 
 def test_the_declaration_is_resolvable_in_the_operation_group():
@@ -155,7 +164,7 @@ def test_a_configuration_that_ran_before_resolves_to_the_same_experiment():
             # Byte for byte the settings the configuration carries for that layer.
             assert boundary.options == layers[index - 1], (path.name, index)
             cycle = nested_cycle(cycle)
-        assert cycle == LoopStructure.empty(), path.name
+        assert cycle == LoopStructure.all_free(), path.name
         # And every one of them is still a loop the platform would accept.
         assert resolve_operations(structure)
 

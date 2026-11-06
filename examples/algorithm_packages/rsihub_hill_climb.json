@@ -97,7 +97,7 @@
   ],
   "loop": {
     "schema_version": "rsiplat.loop_structure.v1",
-    "note": "RSIHub's hill_climb. rollout is placed in the OBSERVE fill, not where RSIHUB_STAGE_POSITIONS puts it; see gap F2-1 for why the table's placement cannot run.",
+    "note": "RSIHub's hill_climb. rollout is placed in the OBSERVE fill, not where RSIHUB_STAGE_POSITIONS puts it; see gap F2-1 for why the table's placement cannot run. All six positions are declared: three hold operations, experiment is the framework's, and the two connections hill_climb does nothing at are nobody's with the reason. The Agent is declared nowhere, which is what makes this the control condition.",
     "positions": {
       "observe": [
         {"name": "select", "plugin": "select_greedy = package:library:select.greedy",
@@ -111,6 +111,7 @@
          "inputs": ["rollout"], "outputs": ["observation"],
          "options": {"max_chars": 30000, "top_k": 5, "slow_s": 60}}
       ],
+      "observe->change": {"nobody": "hill_climb has no stage between analyze and mutate: analyze produces the observation and mutate consumes it directly. RSIHub's nine name no hand-off from having observed to deciding what to change."},
       "change": [
         {"name": "mutate",
          "plugin": "mutate_abc = package:library:mutate.abc_pipeline",
@@ -119,6 +120,8 @@
                                                  "replace": 3, "delete": 2,
                                                  "swap_map": 2, "extend_dch_if": 2}}}
       ],
+      "change->experiment": {"nobody": "hill_climb is the control condition and declares only the required stages. The guardrail phase -- novelty and validate -- is not among them (it is what rsihub.hyperagents adds here), so nothing filters the candidate between the mutation and the framework's billed gate."},
+      "experiment": {"framework": "Evaluating the candidate is framework-owned in RSIHub too and is a stage name in neither framework. The harness runs it and deposits gate for the absorb operations to read."},
       "experiment->observe": [
         {"name": "gate", "plugin": "gate_hillclimb = package:library:absorb.hillclimb",
          "outputs": ["gate"], "options": {"tolerance": 0.0}},

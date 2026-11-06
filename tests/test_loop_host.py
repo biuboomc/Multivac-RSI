@@ -55,9 +55,34 @@ PROBE_LEVEL = {'name': 'probe', 'openness': {'purpose': 'train'},
                'receipt_root': 'probe_evaluation'}
 
 
+def total(positions):
+    """A declaration of all six, from the ones a test cares about.
+
+    ``loop.positions`` is total, so a configuration that names only the
+    positions it is testing is refused. The reasons here say that this is a
+    test rather than pretending to be about an algorithm; a published
+    configuration's reasons are about what its algorithm does.
+    """
+    from rsiplat.loop_structure import CYCLE_ORDER, FRAMEWORK_OWNED_POSITION
+
+    rows = dict(positions)
+    for position in CYCLE_ORDER:
+        if position.value in rows:
+            continue
+        rows[position.value] = (
+            {'framework': 'the harness evaluates the candidate'}
+            if position is FRAMEWORK_OWNED_POSITION
+            else {'nobody': 'this test schedules nothing here'})
+    return rows
+
+
 def launch_config(tmp_path, monkeypatch, raw_extra):
     path, raw = setup_config(tmp_path)
     (tmp_path / 'package' / 'ops.py').write_text(OPS, encoding='utf-8')
+    raw_extra = dict(raw_extra)
+    if 'positions' in (raw_extra.get('loop') or {}):
+        raw_extra['loop'] = dict(raw_extra['loop'])
+        raw_extra['loop']['positions'] = total(raw_extra['loop']['positions'])
     raw.update(raw_extra)
     path.write_text(json.dumps(raw), encoding='utf-8')
     monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
@@ -100,10 +125,14 @@ def test_a_declared_structure_executes_through_the_platform_runner(tmp_path, mon
     assert loop['resolved_operations'] == ['mutate', 'record']
     assert loop['laps'][0]['steps'] == ['round/1/change/0', 'round/1/experiment->observe/0']
     assert set(loop['laps'][0]['carried']) >= {'candidate', 'gate', 'verdict'}
-    # The positions nothing accounts for are the Agent's; EXPERIMENT is free
-    # even though the platform evaluated there (the recorded credit gap).
+    # Free is what the declaration said was deliberately empty. EXPERIMENT is
+    # not among them any more: the platform does evaluate there, which is what
+    # the framework row below is, and calling it free was the overstatement.
     assert loop['free_positions'] == ['observe', 'observe->change',
-                                      'change->experiment', 'experiment']
+                                      'change->experiment']
+    assert loop['unoccupied']['experiment'] == (
+        'the harness evaluates the candidate')
+    assert loop['agent_positions'] == [], 'this test declares no agent position'
     rows = [json.loads(line) for line in
             (config.run_dir / 'loop/steps.jsonl').read_text(encoding='utf-8').splitlines()]
     framework = [row for row in rows if row.get('performer') == 'framework']
@@ -118,8 +147,9 @@ def test_loop_rounds_are_declared_with_the_loop_and_survive_the_round_trip(tmp_p
     path, raw = setup_config(tmp_path)
     raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
                    'rounds': 3,
-                   'positions': {'change': [{'name': 'noop',
-                                             'plugin': 'noop = package:ops.py:noop'}]}}
+                   'positions': total({'change': [
+                       {'name': 'noop',
+                        'plugin': 'noop = package:ops.py:noop'}]})}
     path.write_text(json.dumps(raw), encoding='utf-8')
     config = RunConfig.load(path)
     assert config.loop_rounds() == 3
@@ -236,9 +266,10 @@ def test_the_worker_transport_runs_the_laps_once_the_lease_is_ready(tmp_path, mo
     (tmp_path / 'package' / 'ops.py').write_text(OPS, encoding='utf-8')
     raw['agent'].update(transport='compute_worker', worker=worker_settings())
     raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
-                   'positions': {'change': [{'name': 'mutate',
-                                             'plugin': 'mutate = package:ops.py:mutate',
-                                             'outputs': ['candidate']}]}}
+                   'positions': total({'change': [
+                       {'name': 'mutate',
+                        'plugin': 'mutate = package:ops.py:mutate',
+                        'outputs': ['candidate']}]})}
     path.write_text(json.dumps(raw), encoding='utf-8')
     monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
     config = RunConfig.load(path)
@@ -281,8 +312,8 @@ def test_a_configured_loop_refuses_to_resume_rather_than_replay_billed_laps(
     (tmp_path / 'package' / 'ops.py').write_text(OPS, encoding='utf-8')
     structure = parse_declared_loop(
         {'schema_version': 'rsiplat.loop_structure.v1',
-         'positions': {'change': [{'name': 'noop',
-                                   'plugin': 'noop = package:ops.py:noop'}]}})
+         'positions': total({'change': [
+             {'name': 'noop', 'plugin': 'noop = package:ops.py:noop'}]})})
     config = replace(config, loop=structure.to_dict())
     (config.run_dir / 'control/run_config.json').write_text(
         json.dumps(config.to_dict()), encoding='utf-8')
