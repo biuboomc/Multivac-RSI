@@ -25,7 +25,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 3600,
+    "timeout_s": 21600,
     "session_id": "epfl6-gepa-agent",
     "evidence": {
       "native_trace": "optional",
