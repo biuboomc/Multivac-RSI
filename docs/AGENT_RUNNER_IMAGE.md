@@ -246,6 +246,8 @@ cp "$export"/docker/agent-runner/wheels/rsiplat-*.whl docker/agent-runner/wheels
 # OSError(19, 'No such device')。
 # 本地契约：pytest tests/test_agent_runner_wheel_contract.py
 # 两条都要过：第一条验打包的模块是当前源码，第二条验打包集合与已跟踪集合一致。
+# 因此：**任何改动 src/rsiplat 的提交都要在同一轮里重建 wheel**，否则这两条立刻
+# 变红。不是可选的收尾动作——wheel 是跟踪文件，它和源码的落差就是这么攒出来的。
 # 2) 在有 Docker 的机器（control-host）build/push；建议 stamp tip sha
 sudo docker build --no-cache -f docker/agent-runner/Dockerfile --target full \
   --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD) \
