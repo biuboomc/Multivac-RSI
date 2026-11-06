@@ -316,20 +316,39 @@ GPU 秒。真正的缺口是 **`HUMAN` 没有执行路径**：`human_operation()
   别指到 basetemp 里面，指到它的**兄弟目录**；这件事让另一个 agent 白跑了两次整套。
 - `pgrep -f '<pattern>'` 会匹配到自己那条命令，所以用它做等待循环永远不会结束，
   而且在套件已经退出之后仍然报告「还在跑」。
-- **现在拿不到一次全绿的整套。**
+- **"拿不到一次全绿的整套"只对共用的开发 worktree 成立，对发布检出不成立。**
   `tests/test_configured_compute_evaluation.py::test_changed_fixed_asset_refused_before_lease`
-  会失败，因为 `runtime_source_identity()` 哈希 `src/rsiplat/` 下的每一个文件，而
-  同时有好几个 agent 在那里有未提交的改动。能提交就尽快提交——那段窗口里别人的套件
-  是因为你而红的。
-- 控制机 `/` 已经 100% 满（约 800M 可用、约 1.5M inode 可用）。**只开一个 basetemp，
-  用完删掉**，前后都 `df -i /`。
-- 改过 `src/` 就要重建 wheel：
-  `pip wheel . -w docker/agent-runner/wheels --no-deps`，`TMPDIR` 指到 **tmpfs**
-  （例如 `/tmp` 下自己的目录）。不要指到共享卷上的 basetemp：pip 的隔离构建环境在
-  fuse/virtiofs 上建不起来，报 `OSError(19, 'No such device')`。
-  `tests/test_agent_runner_wheel_contract.py` 是逐字节比对。
-  这个 worktree 是多个 agent 共用的，wheel 里会同时包含别人未提交的 `src/` 改动；
-  比对的是 wheel 与**工作区** `src/`，所以这样仍然通过。
+  会失败，是因为 `runtime_source_identity()` 哈希 `src/rsiplat/` 下的每一个文件，而
+  共用 worktree 里同时有好几个 agent 有未提交的改动。能提交就尽快提交——那段窗口里
+  别人的套件是因为你而红的。发布检出
+  (`code/platform-release-r1-20261103`) 只有一个人在改，2026-11-06 在那里跑到
+  **5001 passed / 22 skipped / 0 failed**，所以在那里一次红就是一件真事，不要当成
+  这条注意事项。
+- 控制机的根分区会满，而且 `/tmp` 先耗尽的是 **inode 而不是字节**。上面那两个数字
+  （约 800M 可用、约 1.5M inode 可用）是 2026-11-02 在 `/` 上的一次测量，不是常态；
+  2026-11-07 在 `/tmp` 上是 6.2G 可用、254962 个 inode 里用掉 148309。所以**每次自己
+  测**（`df -i` 和 `df -h`，而且要写清测的是哪个挂载点），不要引用这里的数。
+  **只开一个 basetemp，用完删掉。**
+- 改过 `src/` 就要重建 wheel，**但不要在仓库里直接 `pip wheel .`**。那样做会复用
+  setuptools 的 `build/lib`，而那个目录保留着**已经删除**的模块，于是 wheel 里会多出
+  源码里早没有的文件（实测：2026-11-04 的 `779c167a` 删掉了 `src/rsiplat/layers.py`，
+  而 `build/lib/rsiplat/layers.py` 仍在，被打进了 wheel）。正确做法是从一份只含已跟踪
+  文件的导出里构建：
+
+  ```bash
+  export=$(mktemp -d) && git archive HEAD | tar -x -C "$export"
+  (cd "$export" && pip wheel . --no-deps -w docker/agent-runner/wheels)
+  cp "$export"/docker/agent-runner/wheels/rsiplat-*.whl docker/agent-runner/wheels/
+  ```
+
+  `TMPDIR` 要在 **tmpfs** 上（例如 `/tmp` 下自己的目录）。不要指到共享卷：pip 的隔离
+  构建环境在 fuse/virtiofs 上建不起来，报 `OSError(19, 'No such device')`。
+  完整步骤与镜像那一半见 [AGENT_RUNNER_IMAGE.md](AGENT_RUNNER_IMAGE.md)，那里是唯一
+  的来源，这里只是指过去。
+- `tests/test_agent_runner_wheel_contract.py` 有**两条**，比的都是 wheel 与**已跟踪**
+  的源码，不是与工作区：一条验打包的模块逐字节等于当前源码，一条验打包集合与已跟踪
+  集合一致。所以"工作区里有未提交改动也仍然通过"这件事**不成立**——未提交的 `src/`
+  改动会让这两条变红。因此**任何改动 `src/rsiplat` 的提交都要在同一轮里重建 wheel**。
 - `src/rsiplat.egg-info/` 被 gitignore，但测试靠它解析 entry point。新增
   entry-point group 之后必须重新生成它（`pip wheel` 顺带就生成了），否则
   `plugin_reference.resolve` 找不到。**harness engine 是例外**：平台自带的 engine
