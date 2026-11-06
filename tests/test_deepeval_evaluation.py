@@ -78,11 +78,19 @@ CASES = {"cases": [
 
 @pytest.fixture
 def stub(tmp_path, monkeypatch):
-    """A deepeval the worker's interpreter can import, and the key it needs."""
+    """A deepeval the worker's interpreter can import, and the key it needs.
+
+    A package on ``PYTHONPATH``, not a ``usercustomize`` hook. ``usercustomize``
+    is imported only while user site is enabled, and a virtualenv disables it --
+    ``site.ENABLE_USER_SITE`` is False in this project's venv -- so the hook
+    never ran, nothing registered ``sys.modules["deepeval"]``, and the worker
+    reported the library missing. The stub body is unchanged: importing the
+    package still registers its own submodules, which is what lets
+    ``from deepeval.metrics import ...`` resolve without files for them.
+    """
     site = tmp_path / "site"
-    site.mkdir()
-    (site / "deepeval_stub.py").write_text(textwrap.dedent(STUB), encoding="utf-8")
-    (site / "usercustomize.py").write_text("import deepeval_stub\n", encoding="utf-8")
+    (site / "deepeval").mkdir(parents=True)
+    (site / "deepeval" / "__init__.py").write_text(textwrap.dedent(STUB), encoding="utf-8")
     monkeypatch.setenv("RSI_TEST_JUDGE_KEY", "a-test-key")
     return site
 
