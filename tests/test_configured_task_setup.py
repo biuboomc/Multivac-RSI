@@ -573,3 +573,22 @@ def test_configured_brief_can_replace_the_package_brief(tmp_path, plugin):
     finally:
         host.close()
         setup.close(host)
+
+
+def test_the_unselected_fallback_is_a_run_configuration_choice(tmp_path, plugin):
+    """What finalization does without a selection belongs to the run, not the package."""
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path),
+                                   "overrides": {"unselected_fallback": "best_scored"}})
+    assert setup.overrides["unselected_fallback"] == "best_scored"
+    # Omitting it is the platform's previous behaviour.
+    assert "unselected_fallback" not in ConfiguredTaskSetup(**_options(tmp_path)).overrides
+
+
+def test_an_unknown_unselected_fallback_is_refused_before_the_run_starts(tmp_path, plugin):
+    """It is read at the very end of a run, so a typo would surface after the spend."""
+    with pytest.raises(ValueError, match="unselected_fallback must be one of"):
+        ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {"unselected_fallback": "best"}})
+    with pytest.raises(ValueError, match="unselected_fallback must be one of"):
+        ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {"unselected_fallback": True}})
+    configured._check_finalization({"unselected_fallback": "none"})
+    configured._check_finalization({})

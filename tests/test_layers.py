@@ -790,6 +790,7 @@ def test_finalize_without_a_selection_still_reports_the_best_scored_attempt():
     setup.plugin = SimpleNamespace(selection_free=False)
     setup.context = None
     setup.broker = SimpleNamespace(selected_attempt_id=None, best_scored_attempt=lambda: best)
+    setup.overrides = {}
     report = setup.finalize(None, None, {"ok": False})
     assert report["ok"] is False and report["best_scored_attempt"] == best
     assert "did not finish and select" in report["reason"]
@@ -864,6 +865,7 @@ def test_finalize_without_a_broker_reports_no_scores_rather_than_failing():
     setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
     setup.plugin = SimpleNamespace(selection_free=False)
     setup.context = setup.broker = None
+    setup.overrides = {}
     assert setup.scored_so_far() == {}
     assert setup.finalize(None, None, {"ok": False})["ok"] is False
 
@@ -1043,3 +1045,174 @@ def test_an_activation_open_when_the_lower_run_dies_is_closed_as_no_decision(tmp
     assert coordinator.await_activation(5)["state"] == "finished"
     assert len(coordinator.activations) == 1
     coordinator.close()
+
+
+def test_a_fallback_without_a_final_protocol_selects_nothing(tmp_path):
+    """The fallback falls back on selection, so it needs a protocol to measure with.
+
+    A task that declares no final protocol has no held-out measurement for
+    anyone. Designating a candidate there would add a selection claim and no
+    number, which is the one thing this must not do.
+    """
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    best = {"attempt_id": "att-89e8f9a1b5", "score": 1.1656666328980632, "scored_attempts": 1,
+            "completed_attempts": 1, "direction": "minimize", "metric": "mean_lut_ratio",
+            "split": "validation", "measured_on": "gate_session"}
+    noted = []
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False, final=None)
+    setup.context = None
+    setup.final_config = None
+    setup.overrides = {"unselected_fallback": "best_scored"}
+    setup.broker = SimpleNamespace(selected_attempt_id=None, best_scored_attempt=lambda: best)
+    host = SimpleNamespace(trajectory_journal=lambda: SimpleNamespace(
+        append=lambda event, **fields: noted.append((event, fields))))
+    report = setup.finalize(host, None, {"ok": False})
+    assert report["ok"] is False and "selected_attempt_id" not in report
+    assert report["best_scored_attempt"] == best
+    assert noted == [("unselected_fallback_skipped",
+                      {"reason": "task declares no final protocol"})]
+
+
+def test_a_configured_fallback_designates_the_best_attempt_and_still_measures_it(tmp_path, monkeypatch):
+    """What the run reports is the protocol's number, never the gate score.
+
+    Of 27 runs with a score and no selection, 24 ended on infrastructure after
+    the work was measured and 3 lost research work. With
+    overrides.unselected_fallback best_scored the best measured attempt becomes
+    the final candidate and the fixed final protocol runs on it.
+
+    The two numbers in this fixture are both real epfl6 measurements on
+    different splits -- 1.1656666328980632 is epfl6-single-20261103h's gate
+    score on validation, 1.5132359001379403 is epfl6-layered-20261102c's
+    held-out score on test -- because the whole point is that the first may
+    never stand in for the second.
+    """
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+
+    class _Final:
+        def __init__(self):
+            self.seen = []
+
+        def submit_attempt(self, request, designated=None):
+            self.seen.append((designated.label, designated.attempt_id, designated.purpose))
+            return {"metrics": {"mean_lut_ratio": 1.5132359001379403}}
+
+        def close(self):
+            self.closed = True
+
+    class _Broker:
+        selected_reference_id = None
+        monitor = SimpleNamespace(rules=None)
+
+        def __init__(self):
+            self.selected_attempt_id = None
+            self.designated = []
+
+        def best_scored_attempt(self):
+            return {"attempt_id": "att-89e8f9a1b5", "score": 1.1656666328980632,
+                    "scored_attempts": 4, "completed_attempts": 4, "direction": "minimize",
+                    "metric": "mean_lut_ratio", "split": "validation",
+                    "measured_on": "gate_session"}
+
+        def designate_unselected(self, attempt_id):
+            self.designated.append(attempt_id)
+            self.selected_attempt_id = attempt_id
+            return {"attempt_id": attempt_id, "selected": True, "selected_by": "host_fallback"}
+
+        def selected_payload_path(self):
+            return tmp_path
+
+        def selected_identity(self):
+            return {"path": str(tmp_path), "attempt_id": self.selected_attempt_id,
+                    "kind": "solver", "recorded_sha256": "0" * 64, "provenance": {}}
+
+    session = _Final()
+    import rsiplat.eval_broker as broker_module
+    import rsiplat.evaluation_runtime as runtime_module
+    monkeypatch.setattr(broker_module.EvalBroker, "open_final", classmethod(lambda cls, *a, **k: session))
+    monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)
+
+    noted = []
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False, final=None,
+                                   candidate_digest=lambda path: "1" * 64)
+    setup.context = None
+    setup.registry = None
+    setup.final_config = {"candidates": ["selected"]}
+    setup.overrides = {"unselected_fallback": "best_scored"}
+    setup.broker = _Broker()
+    host = SimpleNamespace(run_dir=tmp_path, resumed=False,
+                           trajectory_journal=lambda: SimpleNamespace(
+                               append=lambda event, **fields: noted.append((event, fields))))
+    package = SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation={"split": "validation"})))
+
+    report = setup.finalize(host, package, {"ok": False, "stop": "transport_error"})
+    assert setup.broker.designated == ["att-89e8f9a1b5"]
+    assert session.seen == [("selected", "att-89e8f9a1b5", "selected")]
+    assert report["ok"] is True and report["selected_attempt_id"] == "att-89e8f9a1b5"
+    # The number the run reports comes from the final protocol.
+    assert report["metrics"] == {"selected": {"mean_lut_ratio": 1.5132359001379403}}
+    # And the candidate is marked as designated, not chosen.
+    assert report["selected_by"] == "host_fallback"
+    assert report["fallback"] == {"select": "best_scored", "agent_stop": "transport_error",
+                                  "gate_score": 1.1656666328980632, "gate_metric": "mean_lut_ratio",
+                                  "gate_split": "validation", "scored_attempts": 4,
+                                  "completed_attempts": 4, "attempt_id": "att-89e8f9a1b5"}
+    assert report["metrics"]["selected"]["mean_lut_ratio"] != report["fallback"]["gate_score"]
+    assert [event for event, _ in noted] == ["unselected_fallback_designated",
+                                             "task_fixed_final_protocol"]
+
+
+def test_a_fallback_run_keeps_the_sessions_own_verdict(tmp_path, monkeypatch):
+    """A measured fallback does not turn a failed session into a finished run.
+
+    finalize reporting ok True means the protocol completed. The session's own
+    ok stays what it was, which is how rsiplat.run_config decides the run's
+    stop reason, so a fallback adds a number without claiming the Agent
+    finished.
+    """
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False,
+                                   final=lambda context, broker: {"ok": True, "metrics": {"m": 1.0}})
+    setup.context = None
+    setup.final_config = {"candidates": ["selected"]}
+    setup.overrides = {"unselected_fallback": "best_scored"}
+    best = {"attempt_id": "att-1", "score": 1.0, "split": "validation"}
+    setup.broker = SimpleNamespace(
+        selected_attempt_id=None, best_scored_attempt=lambda: best,
+        designate_unselected=lambda attempt_id: {"attempt_id": attempt_id, "selected": True,
+                                                 "selected_by": "host_fallback"})
+    host = SimpleNamespace(trajectory_journal=lambda: SimpleNamespace(append=lambda *a, **k: None))
+    report = setup.finalize(host, None, {"ok": False, "stop": "transport_error"})
+    # A plugin-owned final protocol is marked too, so the mark does not depend
+    # on which branch produced the report.
+    assert report["ok"] is True and report["selected_by"] == "host_fallback"
+    assert report["fallback"]["agent_stop"] == "transport_error"
+
+
+def test_a_refused_designation_leaves_the_bare_reason_and_says_why(tmp_path):
+    """A fallback that cannot designate must not report a selection."""
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from rsiplat.eval_broker import EvalBrokerError
+
+    def refuse(attempt_id):
+        raise EvalBrokerError("att-0 is already the final candidate", "policy")
+
+    noted = []
+    best = {"attempt_id": "att-1", "score": 1.0, "split": "validation"}
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False, final=None)
+    setup.context = None
+    setup.final_config = {"candidates": ["selected"]}
+    setup.overrides = {"unselected_fallback": "best_scored"}
+    setup.broker = SimpleNamespace(selected_attempt_id=None, best_scored_attempt=lambda: best,
+                                   designate_unselected=refuse)
+    host = SimpleNamespace(trajectory_journal=lambda: SimpleNamespace(
+        append=lambda event, **fields: noted.append((event, fields))))
+    report = setup.finalize(host, None, {"ok": False})
+    assert report["ok"] is False and "selected_attempt_id" not in report
+    assert report["best_scored_attempt"] == best
+    assert noted[0][0] == "unselected_fallback_refused"
+    assert noted[0][1]["error_type"] == "EvalBrokerError"

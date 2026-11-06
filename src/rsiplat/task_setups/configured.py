@@ -44,6 +44,16 @@ Both land in ``TaskSpec.extra`` under their own key, which is where the gateway
 and ``human_step.OutsidePolicy.from_task`` read them, so they are part of the
 frozen run authority like every other override here.
 
+``unselected_fallback`` says what finalization does when the run ends with
+scores and no selection. ``none`` is the default and is what the platform did
+before: the run reports its best measured attempt as a reason and stops there.
+``best_scored`` designates that attempt as the final candidate and runs the
+fixed final protocol on it. It falls back on *selection* only -- the held-out
+measurement still happens, so a fallback run reports a number measured on the
+split a finished run is scored on, never the gate score that picked the
+candidate. Of 27 runs that had a score and no selection, 24 ended on
+infrastructure after the work was already measured and 3 lost research work.
+
 ``improvement_objects`` binds each object the task package declares
 (``rsiplat.improvement_object``) to the root its parts live at, by the same
 path references; the Broker then records a version of each at every round and
@@ -75,6 +85,12 @@ _ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "
 #: may spend) nor access policy (which is what it may ask for), and each lands
 #: in ``TaskSpec.extra`` under its own name rather than in a group of its own.
 _LIMITS = ("provisioning_timeout_s", "outside_step")
+#: What finalization does when the Agent selected nothing. Not a limit and not
+#: access policy: it changes which candidate the fixed final protocol measures,
+#: and it is read by ``finalize`` here rather than landing in ``TaskSpec.extra``,
+#: because the worker never needs to know it.
+_FINALIZATION = ("unselected_fallback",)
+_FALLBACKS = ("none", "best_scored")
 _FRAMEWORK = "framework:"
 BASELINE_RETRIES = 2
 
@@ -184,6 +200,20 @@ def _check_limits(overrides):
         OutsidePolicy.from_mapping(_keys(raw, POLICY_KEYS, "overrides.outside_step"))
 
 
+def _check_finalization(overrides):
+    """Refuse a fallback choice the run cannot mean, before the run starts.
+
+    This one is read only at the very end of a run, so a typo in it would
+    otherwise surface after the compute is spent -- which is the same failure
+    the run would have been configured to avoid.
+    """
+    if "unselected_fallback" in overrides:
+        choice = overrides["unselected_fallback"]
+        if choice not in _FALLBACKS:
+            raise ValueError("overrides.unselected_fallback must be one of "
+                             + ", ".join(_FALLBACKS))
+
+
 def _keys(raw, allowed, label):
     if not isinstance(raw, dict):
         raise ValueError(label + " must be an object")
@@ -238,10 +268,12 @@ class ConfiguredTaskSetup:
         if type(baseline_before_agent) is not bool:
             raise ValueError("baseline_before_agent must be a boolean")
         self.baseline_before_agent = baseline_before_agent
-        self.overrides = _keys(dict(overrides or {}), ("budget", "stop", *_ACCESS, *_LIMITS),
+        self.overrides = _keys(dict(overrides or {}),
+                               ("budget", "stop", *_ACCESS, *_LIMITS, *_FINALIZATION),
                                "overrides")
         _check_access(self.overrides)
         _check_limits(self.overrides)
+        _check_finalization(self.overrides)
         self.framework_images = None
         if "budget" in self.overrides:
             from dataclasses import fields
@@ -762,25 +794,77 @@ class ConfiguredTaskSetup:
         best = getattr(self.broker, "best_scored_attempt", None)
         return {"best_scored_attempt": best() if callable(best) else None}
 
+    def _fall_back_to_best_scored(self, host, report):
+        """Designate the best measured attempt when the Agent selected none.
+
+        Off unless the run configuration asks for it
+        (``overrides.unselected_fallback``), because choosing the final
+        candidate is the research decision and belongs to the Agent.
+
+        It falls back on selection, not on scoring. The fixed final protocol
+        still runs on the designated candidate, so the run reports a
+        measurement on the split a finished run is scored on. A task with no
+        final protocol therefore gets no fallback at all: designating a
+        candidate there would add a selection claim and no measurement.
+        """
+        if self.overrides.get("unselected_fallback", "none") != "best_scored":
+            return None
+        if self.broker is None:
+            return None
+        journal = host.trajectory_journal()
+        if self.final_config is None:
+            journal.append("unselected_fallback_skipped", reason="task declares no final protocol")
+            return None
+        best = self.broker.best_scored_attempt()
+        if best is None:
+            journal.append("unselected_fallback_skipped", reason="no scored attempt")
+            return None
+        attempt_id = str(best["attempt_id"])
+        try:
+            designated = self.broker.designate_unselected(attempt_id)
+        except Exception as error:
+            journal.append("unselected_fallback_refused", attempt_id=attempt_id,
+                           error_type=type(error).__name__, reason=str(error))
+            return None
+        note = {"select": "best_scored", "agent_stop": report.get("stop"),
+                "gate_score": best.get("score"), "gate_metric": best.get("metric"),
+                "gate_split": best.get("split"),
+                "scored_attempts": best.get("scored_attempts"),
+                "completed_attempts": best.get("completed_attempts")}
+        journal.append("unselected_fallback_designated",
+                       attempt_id=designated["attempt_id"], **note)
+        return {**note, "attempt_id": designated["attempt_id"]}
+
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import evaluation_backend_from_config
         if getattr(self.plugin, "selection_free", False) is True:
             # An upper layer of a stack selects no candidate; it reports the stack.
             result = dict(self.plugin.final(self.context, self.broker))
             return {**result, "ok": bool(report.get("ok")) and result.get("ok") is True}
+        fallback = None
         if not report.get("ok") or self.broker is None or not self.broker.selected_attempt_id:
             # Not selecting for the Agent, but not discarding the measurements
             # either. The base of epfl6-layered-20261102b had three scored
             # rounds and a best attempt when the layer above it stopped it, and
             # finalization returned this bare reason, so the run reported
             # nothing at all.
-            return {"ok": False, "reason": "Agent did not finish and select a completed candidate",
-                    **self.scored_so_far()}
+            fallback = self._fall_back_to_best_scored(host, report)
+            if fallback is None:
+                return {"ok": False, "reason": "Agent did not finish and select a completed candidate",
+                        **self.scored_so_far()}
         hook = getattr(self.plugin, "final", None)
         if hook is not None:
-            return hook(self.context, self.broker)
+            outcome = dict(hook(self.context, self.broker))
+            return outcome if fallback is None else {
+                **outcome, "selected_by": "host_fallback", "fallback": fallback}
         selected = self.broker.selected_payload_path()
         result = {"ok": True, "selected_attempt_id": self.broker.selected_attempt_id}
+        if fallback is not None:
+            # The session still reports its own ok False; this says the number
+            # below belongs to a candidate the Host designated, not one the
+            # Agent chose, so no reader can take it for a finished run.
+            result["selected_by"] = "host_fallback"
+            result["fallback"] = fallback
         if self.broker.selected_reference_id is not None:
             result["selected_reference_id"] = self.broker.selected_reference_id
         if self.final_config is None:

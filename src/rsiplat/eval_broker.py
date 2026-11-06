@@ -2373,6 +2373,46 @@ class EvalBroker:
         self.monitor.note_gate('request_final',ok=True,attempt_id=aid,selected=True)
         return {'attempt_id':aid,'selected':True}
 
+    def designate_unselected(self, attempt_id: str) -> dict[str, Any]:
+        """Make an already measured attempt the final candidate, from the Host side.
+
+        The Agent's own selection is ``request_final``; this is a different
+        operation on purpose, and it is not on the Agent's service surface. It
+        exists for a run that ended with scores and no selection, and a run
+        configuration has to ask for it
+        (``overrides.unselected_fallback`` in ``rsiplat.task_setups.configured``).
+
+        It designates *which* candidate the fixed final protocol measures. It
+        produces no score and reports none: the protocol still runs, on the
+        split a finished run is scored on, so what such a run reports is a
+        measurement and never the gate score that picked the candidate. Those
+        are different splits -- for epfl-lut6-synthesis the same frozen
+        baseline solver scores 1.5773059818086757 on validation and
+        1.9255725086499347 on test.
+
+        Unlike ``request_final`` it does not consult ``min_attempts`` or the
+        stop policy. Those hold the Agent to finishing its research before it
+        ends it; here the session is already over, so there is nothing left to
+        keep open, and the three runs this is for had one scored attempt each.
+        """
+        if self._selected_attempt_id:
+            raise EvalBrokerError(
+                f"{self._selected_attempt_id} is already the final candidate", "policy")
+        aid = str(attempt_id).strip()
+        record = next((item for item in self._history if item.attempt_id == aid), None)
+        if record is None:
+            raise EvalBrokerError(f"completed attempt_id not found: {aid!r}", "policy")
+        if aid not in self._scores:
+            raise EvalBrokerError(
+                f"attempt {aid!r} has no score, so there is nothing to fall back on", "policy")
+        self._selected_attempt_id = aid
+        selection_path = self._run_root() / "candidate_selection.json"
+        selection_path.write_text(json.dumps(
+            {"attempt_id": aid, "kind": record.kind, "selected": True,
+             "selected_by": "host_fallback"}, sort_keys=True) + "\n", encoding="utf-8")
+        self._persist_state()
+        return {"attempt_id": aid, "selected": True, "selected_by": "host_fallback"}
+
     def _after_selection(self, operation: str) -> None:
         """Refuse an operation that would spend after a candidate was selected.
 

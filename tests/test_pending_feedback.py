@@ -174,3 +174,68 @@ def test_scores_survive_a_persist_and_restore_round_trip(tmp_path, monkeypatch):
     monkeypatch.setattr(type(fresh), '_persist_state', lambda self: None)
     fresh._restore_state()
     assert fresh._scores == {} and len(fresh._history) == 3
+
+
+# -------------------------------- designating a candidate the Agent never selected
+
+def _fallback_broker(tmp_path, monkeypatch):
+    item = _scored(broker())
+    monkeypatch.setattr(EvalBroker, '_refresh_evaluations', lambda self: None)
+    monkeypatch.setattr(EvalBroker, '_run_root', lambda self: tmp_path)
+    monkeypatch.setattr(EvalBroker, '_persist_state', lambda self: None)
+    return item
+
+
+def test_designating_an_unselected_attempt_records_who_designated_it(tmp_path, monkeypatch):
+    """A fallback selection must be legible as one, not as the Agent's choice.
+
+    27 runs ended with a score and no selection. A run configuration may ask
+    for the best measured attempt to be designated anyway, and the record it
+    writes is the same file a selection writes -- so it carries selected_by,
+    and a reader who sees candidate_selection.json can tell which happened.
+    """
+    import json
+    item = _fallback_broker(tmp_path, monkeypatch)
+    answer = item.designate_unselected('att-29bbee1373')
+    assert answer == {'attempt_id': 'att-29bbee1373', 'selected': True,
+                      'selected_by': 'host_fallback'}
+    assert item.selected_attempt_id == 'att-29bbee1373'
+    assert json.loads((tmp_path / 'candidate_selection.json').read_text()) == {
+        'attempt_id': 'att-29bbee1373', 'kind': 'candidate',
+        'selected': True, 'selected_by': 'host_fallback'}
+
+
+def test_designating_refuses_to_replace_a_selection_the_agent_made(tmp_path, monkeypatch):
+    """The Agent's decision stands; a fallback is for its absence, not against it."""
+    item = _fallback_broker(tmp_path, monkeypatch)
+    item._selected_attempt_id = 'att-381f6d551a'
+    with pytest.raises(EvalBrokerError, match='already the final candidate'):
+        item.designate_unselected('att-29bbee1373')
+    assert item.selected_attempt_id == 'att-381f6d551a'
+
+
+def test_designating_refuses_an_attempt_that_was_never_scored(tmp_path, monkeypatch):
+    """It designates among measurements that exist and invents none."""
+    item = _fallback_broker(tmp_path, monkeypatch)
+    item._scores.pop('att-29bbee1373')
+    with pytest.raises(EvalBrokerError, match='nothing to fall back on'):
+        item.designate_unselected('att-29bbee1373')
+    with pytest.raises(EvalBrokerError, match='not found'):
+        item.designate_unselected('att-never-ran')
+    assert item.selected_attempt_id is None
+
+
+def test_designating_does_not_ask_the_policy_that_holds_the_agent_to_its_research(tmp_path, monkeypatch):
+    """request_final refuses here and the fallback does not, on purpose.
+
+    min_attempts holds the Agent to finishing its research before it ends it,
+    so the one irreversible operation is not the unguarded one. After the
+    session there is no further attempt to keep open, and the runs this exists
+    for had one scored attempt each -- asking the same question again would
+    refuse exactly the cases it is for.
+    """
+    item = _fallback_broker(tmp_path, monkeypatch)
+    item.iteration_stop = SimpleNamespace(min_attempts=9)
+    with pytest.raises(EvalBrokerError, match='minimum evaluation attempts'):
+        item.request_final({'attempt_id': 'att-29bbee1373'})
+    assert item.designate_unselected('att-29bbee1373')['selected'] is True
