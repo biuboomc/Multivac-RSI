@@ -16,6 +16,7 @@
 | 预算、停止条件 | `overrides.budget`、`overrides.stop` | 原有 |
 | 租约停在 PROVISIONING 的上限 | `task_setup.options.overrides.provisioning_timeout_s` | 秒，`0` 关掉这个判定。它结束的是一个**永远不会变得可用**的租约：这里健康的 provisioning 是 52–198 秒，而出问题的那几个臂在这个条件上停了 50072 秒。网关原本只从任务包的 `extra` 读它，所以在此之前只能改任务包——那是把一个属于单次运行的数字写在所有运行共用的地方 |
 | 平台自己不执行的那个位置 | `task_setup.options.overrides.outside_step.deadline_s`、`.unreturned`、`.re_asks` | `deadline_s` 是这一圈等多久（默认一天）。`unreturned` 是**没人回答时怎么办**，这件事在此之前没有任何策略可言：`re_ask`（重新张贴，再等 `re_asks` 个截止期）、`carry_forward`（这一圈不带测量结果地结束，继续往下走）、`stop`（结束整个运行；在把结果写到桌面上之后抛 `OutsideStepStopped`）。默认 `carry_forward`，因为这正是平台原来的行为，换一个默认等于替所有已写好的运行做决定。单个 operation 自己的 `options` 仍然比本次运行优先。见 [DSH_INSTRUCTION_PATH.md](DSH_INSTRUCTION_PATH.md) |
+| 没有选择时怎么收尾 | `task_setup.options.overrides.unselected_fallback` | `none`（默认，即平台原来的行为）或 `best_scored`。运行以**有分数、没有选择**结束时，`best_scored` 把已测得最好的那次尝试指定为最终候选，固定的最终协议照常在它上面跑。它兜底的是**选择**，不是**计分**：最终协议仍然执行，所以这样的运行报的是一个在「一次完成的运行据以计分的那个划分」上测得的数字，**绝不会**是挑中它的那个 gate 分数（epfl-lut6-synthesis 上同一个冻结基线求解器在 validation 是 1.5773059818086757、在 test 是 1.9255725086499347）。没有声明最终协议的任务因此完全不兜底——在那里指定一个候选只会多出一句选择的宣称而没有任何测量。指定这件事记成 Host 做的（`candidate_selection.json`、终结报告和轨迹日志里的 `selected_by: host_fallback`），会话自己的 `ok` 不变。27 次有分数没选择的运行里，24 次是工作已经测完之后倒在基础设施上，3 次真的丢了研究工作 |
 | 分层的介入节奏、最少轮数 | `layer` 插件的 `layers[].activation`、`base_patch` 中的 `overrides.stop` | 见 [MULTILAYER_RSI.md](MULTILAYER_RSI.md) |
 
 ## 规则
