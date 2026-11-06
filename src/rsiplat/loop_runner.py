@@ -571,6 +571,16 @@ class LoopRunner:
                 f"{type(returned).__name__}; a loop operation returns one "
                 "mapping, whose keys include every name it declared as an output")
         missing = [name for name in operation.outputs if name not in returned]
+        outside = extra.get("outside")
+        if missing and outside is not None and not outside.outcome.carries_a_value:
+            # A desk step that declined, or that nobody answered, has no number
+            # to report, and ``perform_outside`` deliberately returns nothing
+            # for it. Refusing the lap here would make every decline a crash,
+            # which nothing noticed while no host passed a desk at all. The name
+            # simply stays unproduced, so a later step that declares it as an
+            # input is where this is refused -- by the rule above, which names
+            # the step that actually needed it.
+            missing = []
         if missing:
             raise LoopRunError(
                 f"{step.id} ({operation.name!r}) declares output(s) "
@@ -582,7 +592,8 @@ class LoopRunner:
         return OperationOutcome(
             step=step, operation=operation.name, position=step.position,
             performer=operation.performer,
-            outputs={name: returned[name] for name in operation.outputs},
+            outputs={name: returned[name] for name in operation.outputs
+                     if name in returned},
             produced=dict(returned), inputs=tuple(operation.inputs),
             satisfied=self.credits(step, operation),
             seconds=time.monotonic() - started, **extra)

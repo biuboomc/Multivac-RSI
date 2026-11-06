@@ -89,6 +89,7 @@ performed rather than silently skipped, exactly as the runner already does.
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -102,6 +103,7 @@ from rsiplat.loop_runner import (
     StopLap,
 )
 from rsiplat.evaluation_backend import TERMINAL_STATES
+from rsiplat.human_step import OutsideDesk
 from rsiplat.loop_structure import (
     CYCLE_ORDER,
     FRAMEWORK_OWNED_OUTPUT,
@@ -114,6 +116,12 @@ SCHEMA_VERSION = "rsiplat.loop_host.v1"
 
 #: Where the main path records what the loop did, inside the run directory.
 LOOP_DIR = "loop"
+
+#: Who the desk records as having answered a position declared the Agent's.
+#: Named, because "the loop's own driver" and "the run's Agent session" are two
+#: different parties and a reader of the desk has to be able to tell which one
+#: answered -- the Agent session does not exist yet while these laps run.
+DRIVER_ANSWERER = "loop.driver"
 
 
 class NoModelConfigured:
@@ -297,6 +305,69 @@ def candidate_evaluated(broker: Any, journal: Any, submission: Mapping[str, Any]
         return gate
     gate["result"] = result
     return gate
+
+
+def driver_answers(services: Mapping[str, Any]) -> Any:
+    """Answer an Agent-declared position with the loop's own declared driver.
+
+    A configured loop runs before the run's Agent session exists -- which is
+    why ``loop.driver`` exists at all: the model an operation calls is the
+    loop's, not the Agent's. A position declared ``{"performer": "agent"}`` is
+    that same statement with no named work attached, so it is answered the same
+    way, through the desk, where the question and the answer are on the record
+    like any other.
+
+    Two limits are the desk's and are stated rather than worked around. A
+    result is **one finite number** (:func:`rsiplat.human_step.report`), so this
+    fills the position's single declared output with a number; a position that
+    has to produce a candidate is an operation, not a desk step. And the
+    answerer sees the request alone, exactly what a person reading the desk
+    sees -- not the lap's carried values.
+
+    A driver that answers with anything but a number declines, with what it did
+    say in the note. Guessing a number out of prose would put a figure on the
+    record that nobody reported.
+    """
+    def answer(request: Any, desk: Any) -> None:
+        from rsiplat.human_step import report
+
+        model = services.get("model")
+        complete = getattr(model, "complete", None)
+        if complete is None:
+            report(desk.root, request.step, declined=True, reported_by=DRIVER_ANSWERER,
+                   note=str(getattr(model, "reason", "") or
+                            "this loop declared no driver, so an agent position has "
+                            "no model to answer it"))
+            return
+        asked = [f"You are answering one position of an improvement loop: {request.step}.",
+                 f"The operation is {request.operation!r} and what it asks is:",
+                 request.asks]
+        if request.metric:
+            asked.append(f"The metric is {request.metric}.")
+        if request.objective:
+            asked.append(f"The objective is {request.objective}.")
+        if request.inputs:
+            asked.append("The names handed to this position are: "
+                         + ", ".join(request.inputs) + ".")
+        if request.note:
+            asked.append(request.note)
+        asked.append("Answer with one number and nothing else.")
+        try:
+            said = complete("\n".join(asked), max_tokens=200)
+        except Exception as error:  # noqa: BLE001 -- a driver failure is a decline
+            report(desk.root, request.step, declined=True, reported_by=DRIVER_ANSWERER,
+                   note=f"the driver raised {type(error).__name__}")
+            return
+        text = str(said or "").strip()
+        numbers = re.findall(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", text)
+        if len(numbers) != 1:
+            report(desk.root, request.step, declined=True, reported_by=DRIVER_ANSWERER,
+                   note=("the driver was asked for one number and said "
+                         + (repr(text[:200]) if text else "nothing")))
+            return
+        report(desk.root, request.step, value=float(numbers[0]),
+               reported_by=DRIVER_ANSWERER, note=f"answered {text[:120]!r}")
+    return answer
 
 
 def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
@@ -565,9 +636,13 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                        attempt_id=str(gate.get("attempt_id") or ""))
         return {FRAMEWORK_OWNED_OUTPUT: gate}
 
+    # A position declared the Agent's is executed, not recorded as skipped: the
+    # request goes on a desk under the run and the loop's own driver answers it.
     runner = LoopRunner(structure, package_root=config.package,
                         run_dir=host.run_dir, services=services,
-                        before_step=before_step, after_step=after_step)
+                        before_step=before_step, after_step=after_step,
+                        outside_desk=OutsideDesk(loop_dir / "desk"),
+                        outside_options={"answer": driver_answers(services)})
     rounds = config.loop_rounds()
     if rounds is None:
         # Declared "until_stop": the lap count is the stop policy's. Both ways

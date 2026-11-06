@@ -175,6 +175,83 @@ def test_loop_rounds_are_declared_with_the_loop_and_survive_the_round_trip(tmp_p
         RunConfig.load(path)
 
 
+AGENT_POSITION = {'name': 'hunch', 'performer': 'agent', 'outputs': ['hunch'],
+                  'options': {'asks': 'how many lines of the solver look wrong?',
+                              'metric': 'lines'}}
+
+
+def agent_loop(tmp_path, monkeypatch, said):
+    """A loop whose OBSERVE is declared the Agent's, with a driver that says *said*."""
+    monkeypatch.setattr('rsiplat.loop_host._model_handle',
+                        lambda host, declared=None: SimpleNamespace(
+                            complete=lambda prompt, max_tokens=None: said))
+    return launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'positions': {
+            'observe': [dict(AGENT_POSITION)],
+            'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
+                        'outputs': ['candidate']}]}}})
+
+
+def desk_files(run_dir):
+    folders = sorted((run_dir / 'loop/desk').iterdir())
+    assert len(folders) == 1, [p.name for p in folders]
+    return {path.name: json.loads(path.read_text(encoding='utf-8'))
+            for path in folders[0].iterdir()}
+
+
+def test_a_position_declared_the_agents_is_answered_by_the_loops_own_driver(
+        tmp_path, monkeypatch):
+    """The Agent-declared position is executed, not recorded as skipped.
+
+    The laps run before the run's Agent session exists, which is why
+    ``loop.driver`` exists: the model a loop calls is the loop's own. So the
+    request goes on a desk under the run and that driver answers it, and the
+    answer fills the position's one declared output.
+    """
+    config = agent_loop(tmp_path, monkeypatch, '0.42')
+    report = run_from_config(config)
+    assert report['ok'] is True
+    lap = report['loop']['laps'][0]
+    assert lap['steps'] == ['round/1/observe/0', 'round/1/change/0']
+    assert 'hunch' in lap['carried']
+    files = desk_files(config.run_dir)
+    assert files['request.json']['performer'] == 'agent'
+    assert files['request.json']['asks'] == 'how many lines of the solver look wrong?'
+    assert files['result.json']['value'] == 0.42
+    assert files['result.json']['reported_by'] == 'loop.driver', (
+        'the desk has to say which party answered: the loop driver and the run'
+        " Agent session are different, and the session does not exist yet")
+    assert files['outcome.json']['outcome'] == 'returned'
+    rows = [json.loads(line) for line in
+            (config.run_dir / 'loop/steps.jsonl').read_text(encoding='utf-8').splitlines()]
+    agent = [row for row in rows if row.get('performer') == 'agent']
+    assert [row['step'] for row in agent] == ['round/1/observe/0']
+    assert agent[0]['performed'] is True
+
+
+def test_a_driver_that_answers_in_prose_declines_rather_than_inventing_a_number(
+        tmp_path, monkeypatch):
+    """A desk result is a number somebody reported, so prose is a decline.
+
+    Reading a figure out of a sentence would put a number on the record that
+    nothing reported it. The note keeps what the driver did say.
+    """
+    config = agent_loop(tmp_path, monkeypatch, 'several, perhaps 3 or 4 of them')
+    report = run_from_config(config)
+    assert report['ok'] is True
+    lap = report['loop']['laps'][0]
+    assert 'hunch' not in lap['carried'], 'a declined position fills nothing'
+    files = desk_files(config.run_dir)
+    assert files['result.json']['declined'] is True
+    assert 'value' not in files['result.json']
+    assert 'perhaps 3 or 4' in files['result.json']['note']
+    rows = [json.loads(line) for line in
+            (config.run_dir / 'loop/steps.jsonl').read_text(encoding='utf-8').splitlines()]
+    agent = [row for row in rows if row.get('performer') == 'agent']
+    assert agent[0]['performed'] is False and agent[0]['note'] == 'declined'
+
+
 def test_until_stop_is_refused_when_no_policy_can_end_the_research(tmp_path, monkeypatch):
     """A loop asking the stop policy needs one that closes by itself.
 

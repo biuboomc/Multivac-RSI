@@ -651,7 +651,9 @@ def execute_outside_step(operation: Operation, step: Step, *, desk: OutsideDesk,
                          default_deadline_s: float | None = None,
                          now: Callable[[], float] = time.time,
                          sleep: Callable[[float], None] = time.sleep,
-                         poll_s: float = DEFAULT_POLL_S) -> OutsideResult:
+                         poll_s: float = DEFAULT_POLL_S,
+                         answer: Callable[[OutsideRequest, OutsideDesk], None] | None = None,
+                         ) -> OutsideResult:
     """Open an outside operation, wait for it, and act on how it ended.
 
     Open, wait, record -- and then the fourth move, which is what this run's
@@ -660,6 +662,13 @@ def execute_outside_step(operation: Operation, step: Step, *, desk: OutsideDesk,
     :class:`OutsideStepStopped` *after* the outcome is on the desk;
     ``carry_forward`` returns it, which is what this function always did. A
     ``PLUGIN`` operation is refused by the request it would build.
+
+    ``answer`` is one more writer at the desk, called once the request is on
+    disk and readable. It deposits a result the way :func:`report` does, or
+    leaves it for somebody else. It is not a second kind of answering: the same
+    ``wait`` collects from the same file, so the deadline, the ``Unreturned``
+    policy and the record are exactly as they are for a person. It sees the
+    request and nothing more, which is what a person at the desk sees too.
     """
     request = request_from_operation(operation, step, policy=policy,
                                      default_deadline_s=default_deadline_s,
@@ -667,6 +676,8 @@ def execute_outside_step(operation: Operation, step: Step, *, desk: OutsideDesk,
     asked = 0
     while True:
         desk.open(request, now=now)
+        if answer is not None:
+            answer(request, desk)
         result = desk.wait(request, now=now, sleep=sleep, poll_s=poll_s)
         if (result.outcome is not Outcome.UNRETURNED
                 or request.unreturned is not Unreturned.RE_ASK
