@@ -47,8 +47,13 @@ def compute_blocks(document):
 
 
 def test_the_validation_set_exists():
-    """Without this, every check below would pass by iterating nothing."""
-    assert len(validation_configs()) == 5
+    """Without this, every check below would pass by iterating nothing.
+
+    A floor, not a count: this guards against a glob that matches nothing, and
+    an exact number turns every config added to the validation set into a
+    failure here. It was written at 5 and was already failing at 11.
+    """
+    assert len(validation_configs()) >= 5
 
 
 @pytest.mark.parametrize("path", validation_configs(), ids=lambda p: p.stem)

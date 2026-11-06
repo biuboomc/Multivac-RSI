@@ -211,7 +211,7 @@
           "receipt_root": "probe_evaluation",
           "openness": {
             "purpose": "gate",
-            "granularity": "aggregate"
+            "granularity": "per_task"
           },
           "access": {
             "billed": false,
