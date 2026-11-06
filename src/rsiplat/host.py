@@ -373,6 +373,9 @@ class Host:
         on the same path.
         """
         import os
+        from rsiplat.unix_socket import LIMIT as SOCKET_LIMIT
+        from rsiplat.unix_socket import fits as socket_fits
+        from rsiplat.unix_socket import private_folder as socket_folder
 
         # Explicit arguments override ambient settings, including an empty
         # listen address to keep a local gate from opening an ambient TCP port.
@@ -380,7 +383,24 @@ class Host:
         presented = os.environ.get(AGENT_GATE_TOKEN_ENV, "") if token is None else token
         if not unix_socket and not listen:
             raise ValueError("TCP-only Agent gate requires a listen address")
-        path = Path(sock_path) if sock_path else (self.run_dir / "agent.gate.sock")
+        if sock_path:
+            # An explicit path is the caller's decision, including a long one.
+            path = Path(sock_path)
+        else:
+            path = self.run_dir / "agent.gate.sock"
+            if not socket_fits(path):
+                # Reachable without touching any site setting: with this site's
+                # runs root the default is 93 bytes, so a run id about fifteen
+                # characters longer makes it unbindable, and the bind fails with
+                # "AF_UNIX path too long" naming only the socket. child_runs
+                # already moved its own control socket for this reason; this is
+                # the same rule, so the gate opens instead of the run ending
+                # before its first turn.
+                moved = socket_folder("rsig-", "agent.gate.sock") / "agent.gate.sock"
+                self.trajectory_journal().append(
+                    "agent_gate_socket_relocated", declared_bytes=len(str(path)),
+                    limit=SOCKET_LIMIT, socket=str(moved))
+                path = moved
         existing = self._agent_gate
         if existing is not None and getattr(existing, "path", None) == path:
             if getattr(existing, "_thread", None) is not None or getattr(existing, "_tcp_thread", None) is not None:

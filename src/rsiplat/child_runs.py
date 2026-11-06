@@ -27,7 +27,6 @@ import socket
 import subprocess
 import sys
 import tarfile
-import tempfile
 import threading
 import time
 from typing import Any, Mapping
@@ -689,40 +688,15 @@ class ChildRunService:
 _SOCKET_DIR_ENV = "RSIPLAT_SOCKET_DIR"
 
 
-def _short_socket_dirs() -> list[str]:
-    """Short directories that can hold a control socket, most specific first."""
-    named = os.environ.get(_SOCKET_DIR_ENV)
-    candidates = [named] if named else []
-    candidates += ["/tmp", "/var/tmp", "/run/user/%d" % os.getuid()]
-    return [c for c in candidates if c and os.path.isdir(c)]
-
-
 def _socket_folder() -> Path:
-    """A private directory for a child's control socket, short enough for AF_UNIX."""
-    folder = Path(tempfile.mkdtemp(prefix="rsic-"))
-    if len(str(folder / "control.sock")) <= 100:
-        folder.chmod(0o700)
-        return folder
-    folder.rmdir()
-    # TMPDIR names a path too long for a unix socket, so fall back to a short
-    # directory. Any candidate can still refuse: /tmp is a small tmpfs on some
-    # hosts and runs out of inodes long before it runs out of bytes, so move on
-    # to the next one rather than letting its ENOSPC end the run.
-    refused = []
-    for base in _short_socket_dirs():
-        try:
-            folder = Path(tempfile.mkdtemp(prefix="rsic-", dir=base))
-        except OSError as exc:
-            refused.append("%s: %s" % (base, exc))
-            continue
-        if len(str(folder / "control.sock")) > 100:
-            folder.rmdir()
-            refused.append("%s: a socket path under it would exceed 100 bytes" % base)
-            continue
-        folder.chmod(0o700)
-        return folder
-    raise ChildRunError("no directory can hold a child's control socket: "
-                        + "; ".join(refused or ["no candidate directory exists"]))
+    """A private directory for a child's control socket, short enough for AF_UNIX.
+
+    The rule is :mod:`rsiplat.unix_socket`, which is where it lives now so the
+    Host's other sockets are held to the same one; this keeps the name and the
+    error type the callers here already expect.
+    """
+    from rsiplat.unix_socket import private_folder
+    return private_folder("rsic-", "control.sock", error=ChildRunError)
 
 
 def _note_kind():
