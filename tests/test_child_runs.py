@@ -132,6 +132,23 @@ def parent(tmp_path):
     host.close()
 
 
+@pytest.fixture
+def recorded_parent(monkeypatch):
+    """A parent pid the control server can both validate and observe.
+
+    ``ChildControlServer._watch_parent`` compares ``os.getppid()`` to the pid the
+    child recorded, and ``child_control`` refuses a recorded pid below 2 -- a
+    child reparented to init has no parent left to lose. A pytest started
+    detached is itself reparented to init, so ``os.getppid()`` is 1 there and no
+    value is both valid and observable. These tests exercise the control
+    server's requests, not orphan detection, so they pin the pid they watch
+    instead of reading the process tree.
+    """
+    pid = os.getppid() if os.getppid() >= 2 else os.getpid()
+    monkeypatch.setattr(os, "getppid", lambda: pid)
+    return pid
+
+
 def _service(parent, tmp_path, **kw):
     limits = kw.pop("limits", {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5})
     return ChildRunService(parent, source=_child_source(tmp_path), limits=ChildLimits.from_mapping(limits),
@@ -284,14 +301,14 @@ def socket_folder():
     folder.rmdir()
 
 
-def test_child_control_serves_status_and_live_trace(parent, socket_folder):
+def test_child_control_serves_status_and_live_trace(parent, socket_folder, recorded_parent):
     lid = _lease(parent)
     live = parent.gateway._live_of(lid)
     trace = b'{"event":"run_turn"}\n{"event":"partial'
     parent.gateway.backend.exec(live.handle, ["sh", "-c", "mkdir -p workspace/.rsi && printf '%s' \"$1\" > "
                                               "workspace/.rsi/harness_trajectory.jsonl", "x", trace.decode()], {}, 30)
     control = {"child_id": "l0-abcdef", "purpose": "layer", "socket": str(socket_folder / "c.sock"),
-               "parent_pid": os.getppid()}
+               "parent_pid": recorded_parent}
     server = ChildControlServer(parent, control, workdir="/workspace", poll_s=0.05).start()
     try:
         client = ChildControlClient(control["socket"])
@@ -322,13 +339,13 @@ def test_child_control_serves_status_and_live_trace(parent, socket_folder):
         ChildControlServer(parent, control, workdir="/workspace").start()
 
 
-def test_layer_control_grants_and_tunnels_to_its_units(tmp_path, socket_folder):
+def test_layer_control_grants_and_tunnels_to_its_units(tmp_path, socket_folder, recorded_parent):
     home = tmp_path / "unit-home"
     home.mkdir()
     echo = EchoServer()
     host = Host.create(_task(direct_ssh=False), SshLocalBackend(tmp_path / "units", home, echo.port), tmp_path / "run")
     control = {"child_id": "l0-abcdef", "purpose": "layer", "socket": str(socket_folder / "c.sock"),
-               "parent_pid": os.getppid(), "ssh": True}
+               "parent_pid": recorded_parent, "ssh": True}
     server = ChildControlServer(host, control, workdir="/workspace", poll_s=0.05).start()
     try:
         lid = _lease(host)
