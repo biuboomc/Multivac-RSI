@@ -20,6 +20,9 @@ from typing import Mapping
 from rsiplat.agent_process import AgentProcessSpec, run_agent_process
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.controller_stop import request_stop
+
+#: ``loop.rounds`` asking for the stop policy's count rather than a fixed one.
+LOOP_UNTIL_STOP = "until_stop"
 from rsiplat.plugin_reference import MODULE_PREFIX as PACKAGE_PLUGIN_PREFIX
 from rsiplat.plugin_reference import resolve as resolve_plugins
 
@@ -108,7 +111,8 @@ class RunConfig:
     storage: Mapping = field(default_factory=dict)
     #: The improvement loop's positions, as
     #: ``rsiplat.loop_structure.LoopStructure.to_dict()`` renders them, plus
-    #: an optional ``rounds`` (how many laps the platform runs; one if unsaid).
+    #: an optional ``rounds`` (how many laps the platform runs; one if unsaid,
+    #: or ``"until_stop"`` to run until the stop policy closes research).
     #: Empty is today's behaviour -- every position free, so the Agent drives
     #: the run and nothing is scheduled in its place. Until this field existed
     #: only an algorithm package could declare positions, so the mechanism
@@ -301,9 +305,15 @@ class RunConfig:
         loop = {}
         if "loop" in raw:
             declared_loop = _object(raw["loop"], "loop")
+            # A number runs exactly that many laps whatever the run thinks;
+            # LOOP_UNTIL_STOP hands the count to the run's own stop policy,
+            # which is already the thing that decides when research is over.
             loop_rounds = declared_loop.pop("rounds", 1)
-            if isinstance(loop_rounds, bool) or not isinstance(loop_rounds, int) or loop_rounds < 1:
-                raise ValueError("loop.rounds must be a positive integer")
+            if loop_rounds != LOOP_UNTIL_STOP and (
+                    isinstance(loop_rounds, bool) or not isinstance(loop_rounds, int)
+                    or loop_rounds < 1):
+                raise ValueError(
+                    'loop.rounds must be a positive integer or "%s"' % LOOP_UNTIL_STOP)
             # The model the loop's own operations call. An algorithm that
             # proposes a candidate has to call one, and on this path the Agent
             # reaches its model through the harness, so there is no host-side
@@ -463,11 +473,18 @@ class RunConfig:
         declared.pop("reference_timeout_s", None)
         return LoopStructure.from_dict(declared)
 
-    def loop_rounds(self) -> int:
-        """How many laps the configured loop runs. One unless the loop says more."""
+    def loop_rounds(self) -> int | None:
+        """How many laps the configured loop runs, or None for ``"until_stop"``.
+
+        One unless the loop says more. ``None`` is the declared
+        :data:`LOOP_UNTIL_STOP`: the count belongs to the run's stop policy, so
+        the host asks it before each lap instead of counting. An unset ``rounds``
+        is still 1, so ``None`` cannot be read as "nothing was said".
+        """
         if not self.loop:
             return 1
-        return int(self.loop.get("rounds", 1) or 1)
+        rounds = self.loop.get("rounds", 1) or 1
+        return None if rounds == LOOP_UNTIL_STOP else int(rounds)
 
     def loop_reference_timeout_s(self) -> float:
         """How long the loop waits for the gate's configured reference.

@@ -160,6 +160,86 @@ def test_loop_rounds_are_declared_with_the_loop_and_survive_the_round_trip(tmp_p
     path.write_text(json.dumps(raw), encoding='utf-8')
     with pytest.raises(ValueError, match='loop.rounds'):
         RunConfig.load(path)
+    # "until_stop" is the one non-number: None, so no caller can add 1 to it
+    # and run a lap the policy did not ask for. Unset is still 1, which is why
+    # None cannot be mistaken for "rounds was not declared".
+    raw['loop']['rounds'] = 'until_stop'
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    config = RunConfig.load(path)
+    assert config.loop_rounds() is None
+    path.write_text(json.dumps(config.to_dict()), encoding='utf-8')
+    assert RunConfig.load(path).loop_rounds() is None
+    raw['loop']['rounds'] = 'until_it_feels_right'
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    with pytest.raises(ValueError, match='positive integer or "until_stop"'):
+        RunConfig.load(path)
+
+
+def test_until_stop_is_refused_when_no_policy_can_end_the_research(tmp_path, monkeypatch):
+    """A loop asking the stop policy needs one that closes by itself.
+
+    ``agent_decides`` is the default policy and answers "keep going" forever, so
+    a round loop driven by it would not stop. The refusal happens before the
+    first lap: discovering it afterwards costs the whole budget, which is the
+    shape of failure this stage exists to remove.
+    """
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'rounds': 'until_stop',
+        'positions': {'change': [{'name': 'mutate',
+                                  'plugin': 'mutate = package:ops.py:mutate',
+                                  'outputs': ['candidate']}]}}})
+    with pytest.raises(ValueError, match='agent_decides never closes it'):
+        run_from_config(config)
+
+
+def test_the_broker_answers_when_research_is_closed(tmp_path):
+    """``research_closed`` is the submit cap asked before the work, not after.
+
+    One method, so a lap the loop runs and a submit the Agent makes cannot
+    disagree about whether research is over.
+    """
+    from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
+    from rsiplat.artifacts import ArtifactStore
+    from rsiplat.eval_broker import EvalBroker
+    from rsiplat.iteration_stop import IterationStop
+
+    class Evaluator:
+        def prepare(self, target, *, run_dir):
+            return run_dir
+
+        def score(self, value, target, *, run_dir):
+            return EvaluationReceipt(
+                'user-eval', 'protocol-v1',
+                target['execution_context']['candidate_sha256'],
+                {'score': float(Path(value).read_text())})
+
+        def project_feedback(self, receipt, *, policy):
+            return {'metrics': dict(receipt.metrics)}
+
+    def broker_with(stop, where):
+        return EvalBroker.open(
+            None, workroot=tmp_path / where / 'work', run_dir=tmp_path / where / 'eval',
+            evaluation_adapter=Evaluator(),
+            evaluation_target={'candidate_kind': 'code', 'metrics': [{'id': 'score'}]},
+            artifact_adapter=ArtifactStoreAdapter(ArtifactStore(tmp_path / where / 'store')),
+            iteration_stop=stop)
+
+    # agent_decides closes nothing, which is why loop_host refuses it above.
+    assert broker_with(IterationStop(), 'open').research_closed() is None
+
+    capped = broker_with(IterationStop(mode='attempts', min_attempts=1, max_attempts=1), 'capped')
+    assert capped.research_closed() is None, 'no attempt has been made yet'
+    (capped.workroot / 'solver.txt').write_text('0.5', encoding='utf-8')
+    capped.submit_attempt({'kind': 'code', 'path': 'solver.txt'})
+    assert capped.research_closed() == 'evaluation attempt limit reached (1)'
+
+    spent = broker_with(IterationStop(mode='wall_time', wall_s=1), 'spent')
+    assert spent.research_closed() is None
+    # shift_start counts a phase as already elapsed, so a positive offset is
+    # what makes this session look older than its wall-time cap.
+    spent.shift_start(2.0)
+    assert spent.research_closed() == 'iteration wall-time limit reached (1s)'
 
 
 @pytest.mark.parametrize('extra,message', [

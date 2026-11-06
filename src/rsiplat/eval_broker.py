@@ -2388,6 +2388,26 @@ class EvalBroker:
                 f"research is over: {self._selected_attempt_id} is the final candidate, so {operation} "
                 "is no longer available", "policy")
 
+    def research_closed(self) -> str | None:
+        """Why the stop policy wants no further attempt, or None while it does.
+
+        The same question ``submit_attempt`` is held to, asked before a lap
+        instead of after it, so a loop declared ``rounds: "until_stop"`` and the
+        Agent's own submits cannot disagree about when research is over.
+
+        ``agent_decides`` closes nothing by itself and so answers None forever:
+        a round loop driven by it alone would not end, which is why
+        ``rsiplat.loop_host`` refuses that combination before the first lap
+        rather than discovering it after the budget is gone.
+        """
+        if self._selected_attempt_id:
+            return f"{self._selected_attempt_id} is the final candidate"
+        self._refresh_evaluations()
+        return self.iteration_stop.reject_submit(
+            completed_attempts=len(self._history),
+            elapsed_s=max(0.0, time.time() - self._started_at_wall),
+            target_reached=self._target_attempt_id is not None)
+
     def _stop_holds_research_open(self) -> str | None:
         """Why the stop policy still wants another attempt, if it does.
 

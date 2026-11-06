@@ -569,7 +569,24 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                         run_dir=host.run_dir, services=services,
                         before_step=before_step, after_step=after_step)
     rounds = config.loop_rounds()
-    journal.append("loop_started", rounds=rounds,
+    if rounds is None:
+        # Declared "until_stop": the lap count is the stop policy's. Both ways
+        # this can be unanswerable are refused now, not after the budget is
+        # spent on laps nothing will end. ``broker`` is the one this function
+        # already bound for the laps -- a second name for it here shadowed it
+        # and left the gate step with None.
+        if not hasattr(broker, "research_closed"):
+            raise ValueError(
+                'loop.rounds "until_stop" asks the run\'s stop policy when to '
+                "stop, so it needs a bound evaluation session to ask")
+        if broker.iteration_stop.mode == "agent_decides":
+            raise ValueError(
+                'loop.rounds "until_stop" needs a stop policy that can end '
+                "research: iteration_stop.mode agent_decides never closes it, so "
+                "the loop would not stop. Declare attempts, wall_time or score, "
+                "or give loop.rounds a number")
+    rounds_declared = "until_stop" if rounds is None else rounds
+    journal.append("loop_started", rounds=rounds_declared,
                    depth=structure.depth,
                    operations=sorted(runner.operations),
                    free_positions=[p.value for p in structure.free_positions()],
@@ -578,8 +595,18 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                                for p, row in structure.unoccupied.items()})
     laps = []
     ended = ""
+    closed = ""
     carried: dict[str, Any] = {}
-    for index in range(1, rounds + 1):
+    index = 0
+    while True:
+        index += 1
+        if rounds is None:
+            closed = broker.research_closed() or ""
+            if closed:
+                journal.append("loop_stop_policy_closed", round=index, reason=closed)
+                break
+        elif index > rounds:
+            break
         current.update(round=index, candidate=None, evaluated=False, invalid=None)
         lap = runner.lap(index, carried=carried)
         laps.append(lap)
@@ -599,11 +626,11 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             # already refused to continue.
             ended = lap.stopped
             break
-    stopped = ended
+    stopped = ended or closed
     summary = {"schema_version": SCHEMA_VERSION,
                "structure": structure.to_dict(),
                "depth": structure.depth,
-               "rounds_configured": rounds, "rounds_run": len(laps),
+               "rounds_configured": rounds_declared, "rounds_run": len(laps),
                "resolved_operations": sorted(runner.operations),
                "coverage": {position.value: {"operations": list(row["operations"]),
                                              "anchor": row["anchor"].value,
@@ -622,7 +649,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         encoding="utf-8")
     journal.append("loop_finished", rounds_run=len(laps), stopped=stopped)
     return {"schema_version": SCHEMA_VERSION,
-            "rounds_configured": rounds, "rounds_run": len(laps),
+            "rounds_configured": rounds_declared, "rounds_run": len(laps),
             "resolved_operations": sorted(runner.operations),
             "free_positions": [p.value for p in structure.free_positions()],
             "agent_positions": [p.value for p in structure.agent_positions],
