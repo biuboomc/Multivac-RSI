@@ -235,8 +235,17 @@ registry.example/project-gpu/rsiplat-agent-runner:root_v2
 
 ```bash
 # 1) 刷新离线 wheel（覆盖 docker/agent-runner/wheels/rsiplat-*.whl）
-pip wheel . -w docker/agent-runner/wheels
+#    在仓库里直接 pip wheel 会复用 setuptools 的 build/lib，那个目录保留着已删除
+#    的模块，于是 wheel 里会多出源码里早没有的文件（实测：2026-11-04 的 779c167a
+#    删掉了 src/rsiplat/layers.py，而 build/lib/rsiplat/layers.py 仍在，被打进了
+#    wheel）。所以从一份只含已跟踪文件的导出里构建：
+export=$(mktemp -d) && git archive HEAD | tar -x -C "$export"
+(cd "$export" && pip wheel . --no-deps -w docker/agent-runner/wheels)
+cp "$export"/docker/agent-runner/wheels/rsiplat-*.whl docker/agent-runner/wheels/
+# 不要把 TMPDIR 指到 /mnt/shared-storage-user（fuseblk）：pip 装构建依赖会报
+# OSError(19, 'No such device')。
 # 本地契约：pytest tests/test_agent_runner_wheel_contract.py
+# 两条都要过：第一条验打包的模块是当前源码，第二条验打包集合与已跟踪集合一致。
 # 2) 在有 Docker 的机器（control-host）build/push；建议 stamp tip sha
 sudo docker build --no-cache -f docker/agent-runner/Dockerfile --target full \
   --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD) \
