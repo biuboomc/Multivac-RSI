@@ -119,10 +119,14 @@ in control flow.
 **An agent-declared position is a step.** `LoopStructure.at()` synthesises the
 one operation that declaration means — performed by `Performer.AGENT`, naming
 no plugin, declaring nothing — so `steps()` yields it and the runner reaches
-it. No desk exists yet (that is a later stage), so it records
-`performed=False` with the note *this position is the Agent's and the desk is
-not wired yet*. What changed is that the row says one thing instead of being
-unreadable. A position declared `nobody`, one a coarse operation covers, and
+it. Since 2026-11-06 `loop_host` passes a desk
+on the main path, so in a run the position is handed over and records a number
+or a declined answer. A runner built without one -- a caller that passes no
+`outside_desk=`, which is what the unit tests do -- records `performed=False`
+with the note *this position is the Agent's and no desk was passed to this
+runner*. What changed first is that the row says one thing instead of being
+unreadable; what changed next is that in a real run there is a row with a
+value in it. A position declared `nobody`, one a coarse operation covers, and
 one nothing declares all still contribute no step.
 
 **The `stages` form is total too, and needs `positions` beside it to be.** The

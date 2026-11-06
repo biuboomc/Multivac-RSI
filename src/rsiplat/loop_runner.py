@@ -689,7 +689,7 @@ class LoopRunner:
         and the desk is not wired yet -- and the note says it.
         """
         if self.outside_desk is None:
-            whose = ("this position is the Agent's and the desk is not wired yet"
+            whose = ("this position is the Agent's and no desk was passed to this runner"
                      if operation.performer is Performer.AGENT else
                      f"no desk for a {operation.performer.value} performer")
             return OperationOutcome(

@@ -682,8 +682,11 @@ def test_an_agent_declared_position_is_a_step_the_runner_reaches():
     assert operation.plugin == "" and operation.outputs == ()
     outcome = LoopRunner(structure, operations={}).perform(step, operation, {})
     assert outcome.performed is False
-    assert outcome.note == ("this position is the Agent's and the desk is not "
-                            "wired yet; pass outside_desk= to execute it")
+    # The note names what this caller did, not a missing feature: loop_host
+    # passes a desk on the main path, so a row saying this came from a runner
+    # built without one -- as this test's LoopRunner is.
+    assert outcome.note == ("this position is the Agent's and no desk was passed "
+                            "to this runner; pass outside_desk= to execute it")
     # Nothing to resolve: the Agent is not a selection in the group.
     from rsiplat.loop_runner import declared_selections
     assert declared_selections(structure) == ("mutate = tests:m",)
