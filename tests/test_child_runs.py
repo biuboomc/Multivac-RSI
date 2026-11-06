@@ -544,3 +544,43 @@ def test_layer_cli_builds_requests(monkeypatch, capsys):
                     ("layer.read", {"layer": 0, "path": "data/notes.md", "offset": 0, "limit": 65536}),
                     ("layer.history", {})]
     assert agent_cli.main(["layer", "pass"]) != 0
+
+
+def test_closing_the_parent_waits_for_a_child_past_its_agent_session(parent, tmp_path):
+    """A child in its own finalization is waited for; one still working is stopped.
+
+    ``ac001-val-ai4ai-double-20261105a`` lost 10.3 GPU-hours this way: the
+    parent's transport died, ``close()`` signalled the lower run, and the
+    candidate its Agent had already selected never reached the held-out
+    evaluation.
+    """
+    limits = {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5, "finalize_grace_s": 3}
+    service = _service(parent, tmp_path, limits=limits)
+    working = service.start(purpose="layer", harness=_harness(tmp_path / "working", "SLEEP"))
+    _running(service, working)
+    started = time.time()
+    service.close()
+    assert time.time() - started < 3, "a child still working is not waited for"
+    assert service.get(working).state == "stopped"
+
+    second = tmp_path / "second"
+    second.mkdir()
+    later = _service(parent, second, limits=limits)
+    child = later.start(purpose="layer", harness=_harness(second / "finalizing", "SLEEP"))
+    _running(later, child)
+    report = later.get(child).run_dir / "agent_process" / "report.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps({"ok": True, "stop": "selected", "returncode": 0}), encoding="utf-8")
+    started = time.time()
+    later.close()
+    assert time.time() - started >= 3, "a child past its Agent session was signalled anyway"
+    journal = [json.loads(line) for line
+               in (parent.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
+    awaited = [row for row in journal if row["event"] == "child_run_finalization_awaited"]
+    assert [row["child_id"] for row in awaited] == [child] and awaited[0]["grace_s"] == 3
+
+
+def test_an_unknown_child_limit_is_still_refused_with_the_new_one():
+    with pytest.raises(ValueError, match="must be positive"):
+        ChildLimits.from_mapping({"finalize_grace_s": 0})
+    assert ChildLimits.from_mapping({"finalize_grace_s": 60}).finalize_grace_s == 60

@@ -372,6 +372,48 @@ def _worker_live_env_paths(workdir: str) -> tuple[str, str]:
     return f"{base}/{_LIVE_ENV_REL}", f"{base}/{_LIVE_ENV_ART_REL}"
 
 
+def _live_env_from_stdout(stdout: str) -> tuple[str, dict[str, Any] | None]:
+    """The runner's live-env line and its payload, scraped from exec stdout.
+
+    ``rsiplat.runner.main.live_env_stdout_line`` prints the same payload it
+    dumps to ``.rsi/worker_live_env.json``, for the Host to read "even after
+    RELEASE" -- which includes a session whose transport died before the file
+    could be pulled. The payload carries no secret: it reports ``api_key_set``
+    as a bool, never a key.
+    """
+    for line in (stdout or "").splitlines():
+        if line.startswith("WORKER_LIVE_ENV_JSON="):
+            try:
+                body = json.loads(line.split("=", 1)[1])
+            except json.JSONDecodeError:
+                return line, None
+            return line, body if isinstance(body, dict) else None
+    return "", None
+
+
+def _live_env_nail_error(body: Mapping[str, Any], merged_env: Mapping[str, str],
+                         source: str) -> str | None:
+    """The ENV_NAIL complaint about this live env, or None when it satisfies them.
+
+    Shared by the pulled file and the stdout line, so one payload cannot pass
+    through one of them and fail the other.
+    """
+    turn = str(body.get("RSI_TURN_TIMEOUT_S") or "").strip()
+    hint = str(body.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
+    want_turn = str(merged_env.get("RSI_TURN_TIMEOUT_S") or "").strip()
+    want_hint = str(merged_env.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
+    if want_turn and turn != want_turn:
+        return (f"live_env RSI_TURN_TIMEOUT_S={turn!r} != Host nail {want_turn!r} "
+                f"(stale wheel or env strip). {source}")
+    if want_hint and hint != want_hint:
+        return (f"live_env RSI_CODEX_COMPUTE_HINT={hint!r} != Host nail "
+                f"{want_hint!r}. {source}")
+    if want_turn in {"0", "-1"} and body.get("resolved_turn_timeout_s") not in (None,):
+        return (f"live_env resolved_turn_timeout_s={body.get('resolved_turn_timeout_s')!r} "
+                f"want null under TIMEOUT={want_turn!r} (stale cli_glue). {source}")
+    return None
+
+
 def _dump_exec_evidence(evidence_dir: Path, result: ExecResult, *, redact_values=()) -> None:
     """Persist exec stdout/stderr (+ WORKER_LIVE_ENV_JSON line) before fail-loud raise."""
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -383,24 +425,16 @@ def _dump_exec_evidence(evidence_dir: Path, result: ExecResult, *, redact_values
             stderr = stderr.replace(secret, "[REDACTED]")
     (evidence_dir / "exec_stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
     (evidence_dir / "exec_stderr.txt").write_text(stderr, encoding="utf-8", errors="replace")
-    live_line = ""
-    for line in stdout.splitlines():
-        if line.startswith("WORKER_LIVE_ENV_JSON="):
-            live_line = line
-            break
+    live_line, body = _live_env_from_stdout(stdout)
     if live_line:
         (evidence_dir / "worker_live_env_stdout_line.txt").write_text(
             live_line + "\n", encoding="utf-8", errors="replace"
         )
-        payload = live_line.split("=", 1)[1]
-        try:
-            body = json.loads(payload)
-            (evidence_dir / "worker_live_env_from_stdout.json").write_text(
-                json.dumps(body, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except json.JSONDecodeError:
-            pass
+    if body is not None:
+        (evidence_dir / "worker_live_env_from_stdout.json").write_text(
+            json.dumps(body, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
 
 
 def _pull_worker_live_env(
@@ -412,6 +446,7 @@ def _pull_worker_live_env(
     nails_required: bool,
     merged_env: Mapping[str, str],
     timeout_s: int,
+    stdout_live_env: Mapping[str, Any] | None = None,
 ) -> Path | None:
     """Copy worker_live_env.json to Host before RELEASE. Fail loud if nails required."""
     primary, mirror = _worker_live_env_paths(workdir)
@@ -443,27 +478,31 @@ def _pull_worker_live_env(
                 raise RuntimeError(
                     f"worker_live_env pulled but unreadable at {host_path}: {e}"
                 ) from e
-            turn = str(body.get("RSI_TURN_TIMEOUT_S") or "").strip()
-            hint = str(body.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
-            want_turn = str(merged_env.get("RSI_TURN_TIMEOUT_S") or "").strip()
-            want_hint = str(merged_env.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
-            if want_turn and turn != want_turn:
-                raise RuntimeError(
-                    f"ENV_NAIL: live_env RSI_TURN_TIMEOUT_S={turn!r} != Host nail "
-                    f"{want_turn!r} (stale wheel or env strip). path={host_path}"
-                )
-            if want_hint and hint != want_hint:
-                raise RuntimeError(
-                    f"ENV_NAIL: live_env RSI_CODEX_COMPUTE_HINT={hint!r} != Host nail "
-                    f"{want_hint!r}. path={host_path}"
-                )
-            if want_turn in {"0", "-1"} and body.get("resolved_turn_timeout_s") not in (None,):
-                raise RuntimeError(
-                    f"ENV_NAIL: live_env resolved_turn_timeout_s="
-                    f"{body.get('resolved_turn_timeout_s')!r} want null under "
-                    f"TIMEOUT={want_turn!r} (stale cli_glue). path={host_path}"
-                )
+            complaint = _live_env_nail_error(body, merged_env, f"path={host_path}")
+            if complaint is not None:
+                raise RuntimeError("ENV_NAIL: " + complaint)
         return host_path
+
+    # The file could not be pulled, and the runner printed the same payload. When
+    # that line satisfies the nails there is nothing left to prove: a transport
+    # that died after the dump is not a policy breach, and raising here ends a
+    # session that had finished -- together with any child run it owns.
+    if nails_required and stdout_live_env is not None:
+        complaint = _live_env_nail_error(stdout_live_env, merged_env, "source=exec stdout")
+        if complaint is not None:
+            raise RuntimeError("ENV_NAIL: " + complaint)
+        if evidence_dir is None:
+            return None
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+        dest = evidence_dir / "worker_live_env.json"
+        dest.write_text(json.dumps(dict(stdout_live_env), ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+        (evidence_dir / "worker_live_env_source.json").write_text(
+            json.dumps({"schema_version": "rsiplat.worker_live_env_source.v1",
+                        "source": "exec_stdout",
+                        "pull_error_type": type(last_err).__name__ if last_err is not None else None},
+                       ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return dest
 
     # Missing file — diagnostic exec then fail if nails were requested.
     diag_out = ""
@@ -762,6 +801,10 @@ def run_agent_cpu_worker(
                     nails_required=must_live and not getattr(result, "timed_out", False),
                     merged_env=merged,
                     timeout_s=timeout_s,
+                    # The runner prints the payload it dumps, so a session whose
+                    # transport died after printing it still proves its env.
+                    stdout_live_env=_live_env_from_stdout(
+                        getattr(result, "stdout", "") or "")[1],
                 )
             except Exception:
                 # 7a38b08-r1: pull raise happened before wrapper could scrape stdout;

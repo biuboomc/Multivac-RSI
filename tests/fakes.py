@@ -131,8 +131,12 @@ class FakeGpuBackend:
         live_blob = (_json.dumps(live, ensure_ascii=False, indent=2) + "\n").encode()
         if not self.omit_live_env:
             u.files.setdefault("/workspace/.rsi/worker_live_env.json", live_blob)
-        marker = "WORKER_LIVE_ENV_JSON=" + _json.dumps(live, ensure_ascii=False)
-        out = marker + "\n" + " ".join(argv) + "\n" + "\n".join(f"{k}={v}" for k, v in sorted(env.items()))
+        # The runner prints the payload it dumps (rsiplat.runner.main), so a worker
+        # that never dumped the file never printed the line either: omitting one
+        # and keeping the other is a runner that cannot exist.
+        marker = "" if self.omit_live_env else (
+            "WORKER_LIVE_ENV_JSON=" + _json.dumps(live, ensure_ascii=False) + "\n")
+        out = marker + " ".join(argv) + "\n" + "\n".join(f"{k}={v}" for k, v in sorted(env.items()))
         return ExecResult(exit_code=0, stdout=out, stderr="", duration_s=0.001)
 
     def copy_in(self, h: Handle, src: str, dst: str) -> None:

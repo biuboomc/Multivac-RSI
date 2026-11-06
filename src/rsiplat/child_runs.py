@@ -368,6 +368,7 @@ class ChildLimits:
     ssh: bool = True                   # the child's units accept the parent Agent's ssh
     timeout_s: float = 172800.0        # wall limit of one child controller
     stop_grace_s: float = 900.0        # SIGTERM to SIGKILL when stopping a child
+    finalize_grace_s: float = 1800.0   # wait for a child already past its Agent session
 
     @classmethod
     def from_mapping(cls, raw: Mapping | None) -> "ChildLimits":
@@ -382,7 +383,7 @@ class ChildLimits:
                 raise ValueError("child limit " + name + " must be a positive integer")
         if type(limits.ssh) is not bool:
             raise ValueError("child limit ssh must be a boolean")
-        for name in ("timeout_s", "stop_grace_s"):
+        for name in ("timeout_s", "stop_grace_s", "finalize_grace_s"):
             value = getattr(limits, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                 raise ValueError("child limit " + name + " must be positive")
@@ -620,11 +621,37 @@ class ChildRunService:
                     pass
         threading.Thread(target=escalate, daemon=True, name="child-stop").start()
 
+    def _past_its_agent_session(self, child: _Child) -> bool:
+        """True when only the child's own finalization is left to run.
+
+        ``agent_process/`` is created before the subprocess starts, so its
+        presence proves nothing; ``report.json`` inside it is written when the
+        session ends. A child there is scoring what it has already produced.
+        """
+        return (child.run_dir / "agent_process" / "report.json").is_file()
+
     def close(self) -> None:
-        """Stop every running child and wait for them to release their units."""
+        """Stop every running child and wait for them to release their units.
+
+        A child past its Agent session is in its own finalization -- for a task
+        run, the held-out evaluation of the candidate it selected. Signalling it
+        there discards work already charged for, so such a child is waited for
+        first and only what is still working is stopped.
+        """
         with self._lock:
             self._closed = True
             running = [c for c in self._children.values() if c.state == "running"]
+        finalizing = [c for c in running if self._past_its_agent_session(c)]
+        if finalizing:
+            deadline = time.time() + self.limits.finalize_grace_s
+            for child in finalizing:
+                self.host.trajectory_journal().append("child_run_finalization_awaited",
+                    child_id=child.id, purpose=child.purpose,
+                    grace_s=self.limits.finalize_grace_s)
+            for child in finalizing:
+                child.done.wait(max(0.0, deadline - time.time()))
+            with self._lock:
+                running = [c for c in self._children.values() if c.state == "running"]
         for child in running:
             self.stop(child.id, reason="parent_closing")
         deadline = time.time() + self.limits.stop_grace_s + 60
