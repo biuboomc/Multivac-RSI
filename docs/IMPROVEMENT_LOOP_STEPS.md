@@ -545,8 +545,13 @@ external system can reach it, waits to a configurable deadline, and records
 `returned`, `declined` or `unreturned`. It accepts an `AGENT` position too, and
 refuses a `PLUGIN` one, because a plugin runs on the platform's clock and the
 desk exists for work that does not. So `human_operation()` has a caller at
-last; what is still missing is the runner that would reach it on its own,
-rather than a caller passing it one operation and one `Step`. See
+last, and since 2026-11-06 the runner reaches it on its own: `loop_host` passes
+`OutsideDesk(<run_dir>/loop/desk)` and an `answer` for the agent position on the
+main path, and the loop's own declared driver (`loop.driver`) answers it -- one
+finite number is recorded, anything else is recorded as a declined answer with
+the reason it was declined. What is still missing is narrower and is in
+`KNOWN_ISSUES.md`: a loop whose only declarations are `nobody` and the Agent's
+has no scheduled work, so the host skips it and the desk is never reached. See
 `docs/DSH_INSTRUCTION_PATH.md`.
 
 That execution path is also why `Performer` staying closed costs the `HUMAN`
@@ -585,10 +590,12 @@ the new declaration forms. What reads it is asking "is there scheduled work
 here": `loop_host` decides whether to run the loop at all, and `run_config`
 whether to resolve operators. A loop that declares positions `nobody` or the
 Agent's has no scheduled work, so true is the right answer — and what a host
-should *do* with an agent-declared position is the desk, which is not wired
-yet. The consequence to know is in `KNOWN_ISSUES.md`: a loop whose only
-declarations are `nobody` and the Agent's is agent-driven, so the host skips
-the loop and those positions record nothing.
+*does* with an agent-declared position is the desk, which `loop_host` now
+passes on the main path. The consequence to know is unchanged and is in
+`KNOWN_ISSUES.md`: a loop whose only declarations are `nobody` and the Agent's
+is agent-driven, so the host skips the loop, those positions record nothing and
+the desk is never reached. The desk serves a loop that is run, which means one
+that also holds scheduled work.
 
 What a partly declared loop needs instead is `free_positions()`,
 `agent_drives(position)` and `missing_positions()`. The first two are

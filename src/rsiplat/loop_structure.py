@@ -934,8 +934,11 @@ class LoopStructure:
         which decides whether to run the loop at all, and ``run_config``, which
         decides whether to resolve operators -- is asking "is there scheduled
         work here", and a loop that declares positions ``nobody`` or the
-        Agent's has none. Whether a host should *do* something with an
-        agent-declared position is the desk, and the desk is not wired yet.
+        Agent's has none. What a host *does* with an agent-declared position is
+        the desk, which ``loop_host`` now passes on the main path -- but only
+        for a loop it runs at all. A loop whose only declarations are ``nobody``
+        and the Agent's still answers True here, so the host skips it and those
+        positions record nothing; that consequence is in ``KNOWN_ISSUES.md``.
 
         So this is not the per-position answer: :meth:`agent_drives` is, and
         :meth:`missing_positions` is the one this cannot give at all -- a

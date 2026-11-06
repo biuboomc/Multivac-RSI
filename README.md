@@ -106,15 +106,44 @@ setup、Agent 选哪个 harness 引擎、Driver 选哪条边界检查、Monitor 
 可定义的位置有两种，共六个：三个块各自的**填充**，和块之间的三处**连接**
 （observe→change、change→experiment、experiment→observe，最后一处闭合这一圈）。
 
-**自由就是没有操作。** 一个块没有填充，这个块就跑 Agent；六个位置全空就是今天的默认
-行为——`is_agent_driven` 为真、不排任何步骤，Agent 自己决定什么时候调
-`eval.submit_attempt`。所以平台不需要一个"由 Agent 决定顺序"的操作，去掉一个操作就
-把自由还回去，它不是一个要打开的模式。
+**没有任何操作就是完全自由。** 一个循环没有排任何操作时 `is_agent_driven` 为真，
+整圈不排任何步骤，Agent 自己决定什么时候调 `eval.submit_attempt`——这是今天 58 个运行
+配置里 54 个的样子（它们根本没写 `loop` 键，而漏写不是加载失败）。所以平台不需要一个
+"由 Agent 决定顺序"的操作：去掉所有操作就把自由还回去，它不是一个要打开的模式。
+
+**但"某个位置空着"和"某个位置是 Agent 的"是两件事，而且是两个写法。** 一个声明里有
+操作、而某个位置没填，那个位置就只是**没有人声明**（`missing_positions()`），平台不再
+把它推断成 Agent 的——推断会让"问过 Agent 但没人执行"和"根本没人声明过这个位置"在
+日志里长成同一行。要让 Agent 做某个位置，就显式写 `{"performer": "agent"}`；要说一个
+位置故意没人做，就写 `{"nobody": "<原因>"}`。想要"全自由"又想把它记进结构，
+`LoopStructure.all_free()` 把**五个**操作位置声明给 Agent，并把计费评测那个位置声明给
+框架（定分归框架，Agent 只决定何时提交）。
+
+**一个声明给 Agent 的位置会真的被执行——只要这个循环本身会跑。** 它经一张桌子交出去——`<run_dir>/loop/desk/`
+下每步一个 `request.json` / `result.json` / `outcome.json` 的目录协议
+（`rsiplat.human_step`）——而回答它的是循环自己声明的驱动（`loop.driver`）：驱动给出
+一个有限的数就记这个数，给出别的就记成一次拒答并写明原因。等多久、没人答怎么办由
+`overrides.outside_step` 说（`deadline_s`、`re_ask` / `carry_forward` / `stop`）。
+需要知道的边界：`is_agent_driven` 只问"有没有排好的工作"，所以一个**只**声明了
+`nobody` 和 Agent 的循环没有排好的工作，host 会整圈跳过它，那些位置一行都不记、桌子
+也不会被用到——见[已知问题](docs/KNOWN_ISSUES.md)第 10 条。
+
+**轮数可以不是一个数。** `loop.rounds` 写 `"until_stop"` 时，每一圈开始前问这次运行的
+停止策略还要不要下一次尝试（`EvalBroker.research_closed()`），也就是和 Agent 自己提交
+时被问的是同一个问题——这样"声明了 until_stop 的循环"和"Agent 的提交"不会对"研究什么
+时候结束"有两种说法。`agent_decides` 单靠自己永远不结束，所以那个组合在第一圈之前就
+被拒绝，而不是等预算花完才发现。
+
+**最终候选由谁选也是声明。** `loop.selection` 说这一圈之后谁来选最终候选，默认是
+`{"performer": "agent"}`。这件事以前没有写法：一个被配置的循环里，`request_final` 只能
+从 gate（Agent）或者算法包自己的 bench 路径到达，所以一个算法**没有任何办法**选择——
+`ac001-val-gepa-20261106a` 最终定下来的是自由 Agent 的候选而不是 GEPA 第四轮的那个，
+原因就是这个，不是归属判断。
 
 **`newloop` 就是递归**：一个 `newloop` 操作是又一整圈三块循环，它的观察对象是下一层
 循环的轨迹和结果。所以分层不是另一套机制，而是同一个结构作用在另一种对象上。
 
-**一个被配置的循环现在自己就能跑完一圈。** 它可以声明自己要调的模型（`loop.driver`，句柄和 Agent 那个句柄同一种包装，所以算法的 token 花在同一本预算上）；框架在 gating 之前自己把任务声明的参考评测跑完（等多久由 `loop.reference_timeout_s` 说，默认一小时）；候选自己说明它改了哪个面（`changed_surface`）和它是不是在重复（`repeats_earlier`），框架照这两句话决定提交还是停；步骤行记录操作**自己说的话**（`stated`），超限时记成 `{truncated_chars, head}`——宣告自己截过。
+**一个被配置的循环现在自己就能跑完一圈。** 它可以声明自己要调的模型（`loop.driver`，句柄和 Agent 那个句柄同一种包装，所以算法的 token 花在同一本预算上，而同一个驱动也是上面那张桌子的回答者）；框架在 gating 之前自己把任务声明的参考评测跑完（等多久由 `loop.reference_timeout_s` 说，默认一小时）；候选自己说明它改了哪个面（`changed_surface`）和它是不是在重复（`repeats_earlier`），框架照这两句话决定提交还是停；步骤行记录操作**自己说的话**（`stated`），超限时记成 `{truncated_chars, head}`——宣告自己截过。
 见[改进循环的位置](docs/IMPROVEMENT_LOOP_STEPS.md)。
 
 ### 分层是一个注册的算法对象，不是平台组件
