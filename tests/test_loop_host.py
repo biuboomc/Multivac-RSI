@@ -336,8 +336,12 @@ def test_the_framework_will_not_invent_a_required_submission_field(tmp_path, mon
     report = run_from_config(RunConfig.load(config.source_path))
     loop = report['loop']
     assert loop['rounds_run'] == 1
-    assert 'changed_surface' in loop['stopped']
-    assert "return the candidate as a mapping" in loop['stopped']
+    # A refused candidate costs the lap, not the run: the loop reports no stop
+    # of its own, and the lap carries the refusal and its reason.
+    assert loop['stopped'] == ''
+    assert loop['laps'][0]['refused'] is True
+    assert 'changed_surface' in loop['laps'][0]['stopped']
+    assert "return the candidate as a mapping" in loop['laps'][0]['stopped']
     # Nothing was submitted: the refusal is before the evaluator, not after it.
     assert not (Path(config.run_dir) / 'heval/evaluation_runs').exists() or \
         list((Path(config.run_dir) / 'heval/evaluation_runs').iterdir()) == []
@@ -399,8 +403,12 @@ def mutate_repeating(call):
 
     report = run_from_config(RunConfig.load(config.source_path))
     loop = report['loop']
-    assert 'repeats a payload this run already submitted' in loop['stopped']
-    assert 'the operation said so itself' in loop['stopped']
+    # A refused candidate costs the lap, not the run: the loop reports no stop
+    # of its own, and the lap carries the refusal and its reason.
+    assert loop['stopped'] == ''
+    assert loop['laps'][0]['refused'] is True
+    assert 'repeats a payload this run already submitted' in loop['laps'][0]['stopped']
+    assert 'the operation said so itself' in loop['laps'][0]['stopped']
     # Nothing was submitted, so no attempt is on the official record.
     runs = Path(config.run_dir) / 'heval/evaluation_runs'
     assert not runs.exists() or list(runs.iterdir()) == []
@@ -451,8 +459,12 @@ def validate_refusing(call):
 
     report = run_from_config(RunConfig.load(config.source_path))
     loop = report['loop']
-    assert 'unfit to submit' in loop['stopped']
-    assert 'the operation said so itself' in loop['stopped']
+    # A refused candidate costs the lap, not the run: the loop reports no stop
+    # of its own, and the lap carries the refusal and its reason.
+    assert loop['stopped'] == ''
+    assert loop['laps'][0]['refused'] is True
+    assert 'unfit to submit' in loop['laps'][0]['stopped']
+    assert 'the operation said so itself' in loop['laps'][0]['stopped']
     runs = Path(config.run_dir) / 'heval/evaluation_runs'
     assert not runs.exists() or list(runs.iterdir()) == [], 'the gate was billed'
     journal = [json.loads(line) for line in
@@ -507,3 +519,62 @@ def test_a_candidate_that_does_not_say_so_is_submitted_as_before(tmp_path, monke
     report = run_from_config(RunConfig.load(config.source_path))
     assert report['loop']['stopped'] == ''
     assert len(list((Path(config.run_dir) / 'heval/evaluation_runs').iterdir())) == 1
+
+
+def test_a_refused_candidate_costs_the_lap_and_the_next_round_still_runs(tmp_path, monkeypatch):
+    """A declined candidate must not end the run.
+
+    Refusing to bill one candidate and ending the research are different
+    decisions, and until now the loop made the second when an operation asked
+    for the first. ac001-val-gepa-20261105a is the case that shows the cost: a
+    Pareto search answers a rejected child by selecting a different parent, so
+    a run that ends on the first rejection never gets to try. Its author had to
+    default that refusal off to keep the run alive, which is the wrong reason
+    for a default.
+    """
+    ops = OPS + '''
+
+def mutate_each_round(call):
+    (call["workspace"] / "cand.txt").write_text(
+        "candidate for round %d" % call["round"], encoding="utf-8")
+    return {"candidate": {"path": "cand.txt", "changed_surface": "solver"}}
+
+
+def validate_refusing_the_first_round_only(call):
+    if call["round"] == 1:
+        return {"validation": {"ok": False, "checks": {"non_empty": True}}}
+    return {"validation": {"ok": True, "checks": {"non_empty": True}}}
+'''
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'rounds': 2,
+        'positions': {
+            'change': [{'name': 'mutate',
+                        'plugin': 'mutate = package:ops.py:mutate_each_round',
+                        'outputs': ['candidate']}],
+            'change->experiment': [
+                {'name': 'validate',
+                 'plugin': 'validate = package:ops.py:validate_refusing_the_first_round_only',
+                 'inputs': ['candidate'], 'outputs': ['validation']}]}}})
+    (tmp_path / 'package' / 'ops.py').write_text(ops, encoding='utf-8')
+
+    loop = run_from_config(RunConfig.load(config.source_path))['loop']
+
+    # Both rounds ran, and the run reports no stop of its own.
+    assert loop['rounds_run'] == 2
+    assert loop['stopped'] == ''
+    assert loop['laps'][0]['refused'] is True
+    assert 'unfit to submit' in loop['laps'][0]['stopped']
+    assert loop['laps'][1]['refused'] is False
+    assert loop['laps'][1]['stopped'] == ''
+
+    # Exactly one gate was spent: the second round's candidate, not the first.
+    runs = Path(config.run_dir) / 'heval/evaluation_runs'
+    assert len(list(runs.iterdir())) == 1
+
+    journal = [json.loads(line) for line in
+               (Path(config.run_dir) / 'monitor_trajectory.jsonl').read_text(
+                   encoding='utf-8').splitlines() if line.strip()]
+    refused = [row for row in journal if row.get('event') == 'loop_candidate_refused']
+    assert [row['round'] for row in refused] == [1]
+    assert 'unfit to submit' in refused[0]['reason']

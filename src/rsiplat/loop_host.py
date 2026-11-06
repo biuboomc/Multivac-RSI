@@ -98,6 +98,7 @@ from rsiplat.loop_runner import (
     LoopRunner,
     OperationOutcome,
     RESERVED_CALL_KEYS,
+    CandidateRefused,
     StopLap,
 )
 from rsiplat.evaluation_backend import TERMINAL_STATES
@@ -476,7 +477,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                    if isinstance(candidate, Mapping) else None)
         repeats = bool(candidate.get("repeats_earlier")) if isinstance(candidate, Mapping) else False
         if not isinstance(rel, str) or not rel.strip():
-            raise StopLap(
+            raise CandidateRefused(
                 "the staged candidate names no workspace-relative path the "
                 "platform can evaluate; a 'candidate' output is a path, or a "
                 "mapping whose 'path' is one")
@@ -498,7 +499,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             # vocabulary.
             journal.append("loop_candidate_repeats", step=step_id, ok=False,
                            path=rel)
-            raise StopLap(
+            raise CandidateRefused(
                 "the staged candidate repeats a payload this run already "
                 "submitted, which this task's monitor refuses, so it was not "
                 "submitted; the operation said so itself")
@@ -521,7 +522,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             journal.append("loop_candidate_invalid", step=step_id, ok=False,
                            path=rel, checks=invalid.get("checks"),
                            probe=invalid.get("probe"))
-            raise StopLap(
+            raise CandidateRefused(
                 "an operation of this lap reported the staged candidate unfit "
                 "to submit ('validation' with ok false), so the gate was not "
                 "spent on it; the operation said so itself")
@@ -536,7 +537,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             # and must not invent one: a submission field the task requires is
             # the operation's statement about its own candidate. A candidate
             # output may be a mapping, so it can carry it.
-            raise StopLap(
+            raise CandidateRefused(
                 "this task requires 'changed_surface' on every submission and "
                 "the staged candidate does not state one; return the candidate "
                 "as a mapping whose 'changed_surface' names the part role that "
@@ -573,19 +574,29 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                    operations=sorted(runner.operations),
                    free_positions=[p.value for p in structure.free_positions()])
     laps = []
+    ended = ""
     carried: dict[str, Any] = {}
     for index in range(1, rounds + 1):
-        current.update(round=index, candidate=None, evaluated=False)
+        current.update(round=index, candidate=None, evaluated=False, invalid=None)
         lap = runner.lap(index, carried=carried)
         laps.append(lap)
         carried = dict(lap.carried)
         _append(laps_log, lap.to_dict())
+        if lap.refused:
+            # One candidate was declined, not the loop. The operations ran and
+            # the next lap produces a different candidate, so the round loop
+            # goes on; ending the run here is what left ac001-val-gepa-20261105a
+            # unable to answer a rejected child by trying another parent.
+            journal.append("loop_candidate_refused", round=index,
+                           reason=lap.stopped)
+            continue
         if lap.stopped:
             # A stopped lap settled this round against the candidate; running
             # the remaining rounds would spend the budget on a loop that has
             # already refused to continue.
+            ended = lap.stopped
             break
-    stopped = laps[-1].stopped if laps else ""
+    stopped = ended
     summary = {"schema_version": SCHEMA_VERSION,
                "structure": structure.to_dict(),
                "depth": structure.depth,
@@ -610,7 +621,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             "stopped": stopped,
             "laps": [{"round": lap.round,
                       "steps": [row.step.id for row in lap.steps],
-                      "stopped": lap.stopped,
+                      "stopped": lap.stopped, "refused": bool(lap.refused),
                       "carried": sorted(lap.carried)} for lap in laps]}
 
 

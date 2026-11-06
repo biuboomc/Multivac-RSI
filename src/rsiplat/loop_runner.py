@@ -146,6 +146,20 @@ class StopLap(Exception):
         self.reason = str(reason) or "the lap was stopped"
 
 
+class CandidateRefused(StopLap):
+    """This lap's candidate was not submitted, and the loop goes on.
+
+    A :class:`StopLap` ends the lap *and* the round loop, because a loop that
+    cannot evaluate has nothing left to spend a budget on. Refusing one
+    candidate is a smaller fact: the operations ran, they produced something
+    the framework declined to bill, and the next lap produces a different
+    candidate. ``ac001-val-gepa-20261105a`` is why this distinction exists --
+    a Pareto search answers a rejected child by trying another parent, so
+    ending its run on the first rejection would have left it with no gate
+    attempt at all.
+    """
+
+
 def selection_name(selection: str) -> str:
     """The name half of a plugin selection.
 
@@ -360,6 +374,9 @@ class LapOutcome:
     carried: Mapping[str, Any] = field(default_factory=dict)
     #: Why the lap ended before its last position, or empty when it did not.
     stopped: str = ""
+    #: True when :attr:`stopped` was a :class:`CandidateRefused`, so the round
+    #: loop may run another lap instead of ending the run.
+    refused: bool = False
 
     @property
     def performed(self) -> tuple[OperationOutcome, ...]:
@@ -382,7 +399,7 @@ class LapOutcome:
     def to_dict(self) -> dict[str, Any]:
         return {"schema_version": SCHEMA_VERSION, "round": int(self.round),
                 "path": self.path, "carried": sorted(self.carried),
-                "stopped": self.stopped,
+                "stopped": self.stopped, "refused": bool(self.refused),
                 "satisfied": [row.to_dict() for row in self.satisfied()],
                 "free_positions": [p.value for p in self.free_positions()],
                 "steps": [row.to_dict() for row in self.steps]}
@@ -441,6 +458,7 @@ class LoopRunner:
         pool: MutableMapping[str, Any] = dict(carried or {})
         rows: list[OperationOutcome] = []
         stopped = ""
+        refused = False
         for step in self.structure.steps(int(round_), path=path):
             operation = self.structure.operation_at(step.position, step.index)
             try:
@@ -449,6 +467,7 @@ class LoopRunner:
                 outcome = self.perform(step, operation, pool)
             except StopLap as stop:
                 stopped = stop.reason
+                refused = isinstance(stop, CandidateRefused)
                 break
             rows.append(outcome)
             pool.update(outcome.outputs)
@@ -458,11 +477,12 @@ class LoopRunner:
                 added = self.after_step(outcome)
             except StopLap as stop:
                 stopped = stop.reason
+                refused = isinstance(stop, CandidateRefused)
                 break
             if added:
                 pool.update(dict(added))
         return LapOutcome(round=int(round_), path=path, steps=tuple(rows),
-                          carried=dict(pool), stopped=stopped)
+                          carried=dict(pool), stopped=stopped, refused=refused)
 
     def laps(self, rounds: int, *, path: str = "",
              carried: Mapping[str, Any] | None = None) -> tuple[LapOutcome, ...]:
@@ -601,7 +621,8 @@ class LoopRunner:
             # A nested cycle that stopped has not produced what the outer
             # operation declared, and the outer lap has no business continuing
             # as if it had.
-            raise StopLap(f"{step.id} ({operation.name!r}): {lap.stopped}")
+            kind = CandidateRefused if lap.refused else StopLap
+            raise kind(f"{step.id} ({operation.name!r}): {lap.stopped}")
         return self.finish(step, operation, inputs, dict(lap.carried), started,
                            nested=lap.steps)
 
@@ -641,6 +662,7 @@ class LoopRunner:
 
 
 __all__ = [
+    "CandidateRefused",
     "LapOutcome",
     "LoopRunError",
     "LoopRunner",
