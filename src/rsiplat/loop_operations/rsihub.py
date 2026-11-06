@@ -60,6 +60,7 @@ from rsiplat.loop_operations.part_edit import (
     digest,
     mutable_part,
     part_path,
+    full_target_text,
     read_target,
     remember_staged,
     require_text,
@@ -174,8 +175,11 @@ def rollout(call: Mapping[str, Any]) -> dict[str, Any]:
                                        "level, so rollout has no way to measure "
                                        "the parent without billing the gate"}}
     _, part, source, target = _part(call)
-    text, _ = read_target(call, source, target)
-    staged = stage_candidate(call, source, target, text, PARENT_NAME)
+    # The parent is staged to be measured, not to be shown to a model, so it
+    # is written whole: ``read_target``'s windowed text would stage a long
+    # program with its tail cut off and report the score as the parent's.
+    staged = stage_candidate(call, source, target,
+                             full_target_text(call, source, target), PARENT_NAME)
     out = call["evaluate"](path=staged, level=level,
                            changed_surface=part.role.value,
                            rationale="RSIHub rollout: the parent's own score")

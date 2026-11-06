@@ -915,3 +915,33 @@ def test_both_configs_declare_a_reasoning_allowance():
         doc = json.loads((root / "examples/run_configs" / name).read_text(encoding="utf-8"))
         allowance = doc["loop"]["driver"].get("reasoning_allowance")
         assert isinstance(allowance, int) and allowance > 0, name
+
+
+def test_rollout_stages_the_whole_parent_even_when_it_is_longer_than_a_prompt(world, tmp_path):
+    """A long parent must be measured whole, not with its tail cut off.
+
+    ``read_target`` windows at ``TEXT_WINDOW`` so that a prompt fits its output
+    allowance, and ``rollout`` wrote that windowed text into the staged parent.
+    The score would then belong to a program missing everything past the
+    window while the record called it the parent's. epfl6's ``run.sh`` is 453
+    bytes, so this never fired on any run on record -- it was waiting for a
+    longer target.
+    """
+    from rsiplat.loop_operations import part_edit
+
+    long_text = RUN_SH + "\n" + "\n".join(
+        "# padding line %d" % i for i in range(part_edit.TEXT_WINDOW // 10))
+    assert len(long_text) > part_edit.TEXT_WINDOW
+    (world["root"] / "solver" / "run.sh").write_text(long_text, encoding="utf-8")
+    call = {"step": "round/1/observe/2", "position": "observe", "round": 1,
+            "options": {"file": "run.sh"}, "inputs": {"parent": {}},
+            "run_dir": tmp_path, **services(world)}
+
+    out = rsihub.rollout(call)
+
+    assert out["evidence"]["performed"] is True
+    staged = world["workspace"] / rsihub.PARENT_NAME / "run.sh"
+    assert staged.read_text(encoding="utf-8") == long_text
+    # And the windowed read is still what a prompt would get.
+    windowed, cut = part_edit.read_target(call, world["root"] / "solver", "run.sh")
+    assert cut is True and len(windowed) == part_edit.TEXT_WINDOW

@@ -238,13 +238,24 @@ def target_inside(call: Mapping[str, Any], source: Path) -> str:
     return ""
 
 
-def read_target(call: Mapping[str, Any], source: Path, target: str) -> tuple[str, bool]:
-    """The target's current text, and whether the read was cut short."""
+def full_target_text(call: Mapping[str, Any], source: Path, target: str) -> str:
+    """The target's whole text, for staging rather than for a prompt.
+
+    :func:`read_target` cuts at :data:`TEXT_WINDOW` because a prompt has to fit
+    an output allowance. Text that will be *written back* must not be cut:
+    staging a windowed read of a long target writes a program with its tail
+    removed and then measures it as if it were the parent.
+    """
     path = source / target if target else source
     if not path.is_file():
         raise PartEditRefused(
             f"{path.name!r} is not a file in this part, so there is nothing to read")
-    text = path.read_text(encoding="utf-8", errors="replace")
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def read_target(call: Mapping[str, Any], source: Path, target: str) -> tuple[str, bool]:
+    """The target's current text, and whether the read was cut short."""
+    text = full_target_text(call, source, target)
     return (text[:TEXT_WINDOW], True) if len(text) > TEXT_WINDOW else (text, False)
 
 
@@ -274,6 +285,6 @@ def stage_candidate(call: Mapping[str, Any], source: Path, target: str,
 
 
 __all__ = ["PartEditRefused", "STAGED_DIGESTS", "TEXT_WINDOW", "already_staged",
-           "declaration_of", "digest", "mutable_part", "part_path",
-           "read_target", "remember_staged", "require_text", "stage_candidate",
-           "target_inside"]
+           "declaration_of", "digest", "full_target_text", "mutable_part",
+           "part_path", "read_target", "remember_staged", "require_text",
+           "stage_candidate", "target_inside"]
