@@ -37,8 +37,8 @@ report = _report()
 #: package or break the containment rule, since a `package:` reference cannot
 #: reach outside its own package. Counting files instead gave the wrong answer
 #: twice -- a benchmark names its own evaluation in several of its own files.
-SHARED_EVALUATIONS = {"ai4ai-dpo-formal", "layer", "rsibench-gpqa-weights",
-                      "solver-checker"}
+SHARED_EVALUATIONS = {"ai4ai-dpo-formal", "harbor-weights", "layer",
+                      "rsibench-gpqa-weights", "solver-checker"}
 
 
 def test_nothing_registered_is_unselected():
@@ -55,12 +55,15 @@ def test_the_shared_evaluations_are_exactly_the_ones_we_say_they_are():
     eleven, so neither is a hard-coded task config; the rest are one benchmark
     each. If that changes, the plan for moving them changes with it.
 
-    `ai4ai-dpo-formal` is shared for a different reason and the difference
-    matters to that plan: it is one package selected by two configurations --
-    the AC001 validation set runs that task twice, single-layer on claude-code
-    and double-layer on codex -- rather than one evaluation serving many
-    benchmarks. It is listed as shared because it is, not because it has
-    become general."""
+    `ai4ai-dpo-formal` and `harbor-weights` are shared for a different reason
+    and the difference matters to that plan: each is one benchmark selected by
+    two configurations, rather than one evaluation serving many benchmarks. The
+    AC001 validation set runs the ai4ai task twice, single-layer on claude-code
+    and double-layer on codex; `harbor-weights` belongs to the AIME26 harbor
+    package and is named by `rsibench_aime26_configured.json` and by
+    `val_aime26_two_inference_libraries.json`, which is the same benchmark with
+    two inference libraries bound. Both are listed as shared because the count
+    says so, not because either has become general."""
     shared, single = set(), set()
     for group, name, packages, configurations, _chose in report.report():
         if group != "rsiplat.task_evaluations":
