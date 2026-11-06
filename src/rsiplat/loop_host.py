@@ -101,6 +101,7 @@ from rsiplat.loop_runner import (
     RESERVED_CALL_KEYS,
     CandidateRefused,
     StopLap,
+    resolve_one,
 )
 from rsiplat.evaluation_backend import TERMINAL_STATES
 from rsiplat.human_step import OutsideDesk
@@ -109,6 +110,7 @@ from rsiplat.loop_structure import (
     FRAMEWORK_OWNED_OUTPUT,
     FRAMEWORK_OWNED_POSITION,
     LoopStructure,
+    Operation,
     Position,
 )
 
@@ -368,6 +370,75 @@ def driver_answers(services: Mapping[str, Any]) -> Any:
         report(desk.root, request.step, value=float(numbers[0]),
                reported_by=DRIVER_ANSWERER, note=f"answered {text[:120]!r}")
     return answer
+
+
+#: What the declared selection is called with, beside the run's services.
+SELECTION_CALL_KEYS: tuple[str, ...] = ("options", "run_dir", "laps")
+
+
+def perform_selection(host: Any, config: Any, journal: Any, *, services: Mapping[str, Any],
+                      laps: Any, broker: Any) -> dict[str, Any]:
+    """Run the declared selection, and make the irreversible call here.
+
+    The operation **names** an attempt; ``request_final`` is the platform's to
+    call. Selecting ends research for good, so an operation that could end it by
+    itself would make the one irreversible action in a run the only one no host
+    looked at. It is also why no lap is handed a way to select: only the
+    declared selection is asked, and only once, after the laps.
+
+    Declaring nothing is ``{"performer": "agent"}`` -- the Agent choosing in the
+    session that follows, which is what every run does today. The loop choosing
+    instead is a real change to what comes after it: once a candidate is
+    selected the broker refuses anything that would spend
+    (``EvalBroker._after_selection``), so the Agent session that follows these
+    laps can read but not submit. That is recorded rather than left to be
+    discovered.
+    """
+    declared = dict(config.loop_selection())
+    if "plugin" not in declared and declared.get("performer") == "agent":
+        journal.append("loop_selection_declared", performer="agent", selected=False)
+        return {"performer": "agent", "selected": False}
+    chooser = Operation.from_dict(declared)
+    journal.append("loop_selection_declared", performer="plugin",
+                   operation=chooser.name, selects=chooser.plugin)
+    operator = resolve_one(chooser.plugin, package_root=config.package)
+    clash = sorted(set(services) & set(SELECTION_CALL_KEYS))
+    if clash:
+        raise ValueError("run services may not take the selection's own call keys: "
+                         + ", ".join(clash))
+    said = operator({"options": dict(chooser.options),
+                     "run_dir": Path(host.run_dir),
+                     # ``LapOutcome.to_dict`` records the carried **names**, which
+                     # is what belongs in a file; choosing needs the values -- the
+                     # gate rows hold the attempt ids there is anything to choose
+                     # between. This is the one caller that gets them.
+                     "laps": tuple({"round": int(lap.round), "path": lap.path,
+                                    "stopped": lap.stopped, "refused": bool(lap.refused),
+                                    "carried": dict(lap.carried)} for lap in laps),
+                     **dict(services)})
+    if said is None:
+        said = {}
+    if not isinstance(said, Mapping):
+        raise ValueError(f"loop.selection {chooser.name!r} returned "
+                         f"{type(said).__name__}; it returns one mapping, which names "
+                         "the attempt to finalize or nothing to leave the choice")
+    attempt = said.get("attempt_id")
+    reference = said.get("reference_id")
+    if attempt is None and reference is None:
+        journal.append("loop_selection_declined", operation=chooser.name,
+                       note=str(said.get("note") or ""), selected=False)
+        return {"performer": "plugin", "operation": chooser.name, "selected": False,
+                "note": str(said.get("note") or "")}
+    req = {"attempt_id": attempt} if attempt is not None else {"reference_id": reference}
+    answer = broker.request_final(req)
+    journal.append("loop_selection_made", operation=chooser.name,
+                   selected=True, **{k: v for k, v in req.items()})
+    # Said once, here, because this is where it becomes true.
+    journal.append("agent_session_cannot_spend",
+                   reason="a candidate is selected, so the Agent session that follows "
+                          "these laps may read but not submit")
+    return {"performer": "plugin", "operation": chooser.name, "selected": True,
+            **{k: v for k, v in req.items()}, "answer": dict(answer)}
 
 
 def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
@@ -702,6 +773,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             ended = lap.stopped
             break
     stopped = ended or closed
+    selection = perform_selection(host, config, journal, services=services,
+                                  laps=laps, broker=broker)
     summary = {"schema_version": SCHEMA_VERSION,
                "structure": structure.to_dict(),
                "depth": structure.depth,
@@ -718,6 +791,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                                         "reason": row.reason}
                               for p, row in structure.unoccupied.items()},
                "stopped": stopped,
+               "selection": selection,
                "laps": [lap.to_dict() for lap in laps]}
     (loop_dir / "summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True, default=str) + "\n",
@@ -731,6 +805,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             "unoccupied": {p.value: row.reason
                            for p, row in structure.unoccupied.items()},
             "stopped": stopped,
+            "selection": selection,
             "laps": [{"round": lap.round,
                       "steps": [row.step.id for row in lap.steps],
                       "stopped": lap.stopped, "refused": bool(lap.refused),

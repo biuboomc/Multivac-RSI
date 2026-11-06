@@ -328,6 +328,26 @@ class RunConfig:
                         or not isinstance(loop_reference_timeout, (int, float))
                         or loop_reference_timeout <= 0):
                     raise ValueError("loop.reference_timeout_s must be a positive number")
+            # Who chooses the final candidate. Absent is today's behaviour said
+            # out loud: the Agent calls eval.request_final in its own session.
+            loop_selection = declared_loop.pop("selection", None)
+            if loop_selection is not None:
+                loop_selection = _object(loop_selection, "loop.selection")
+                from rsiplat.loop_structure import Operation, Performer
+                if set(loop_selection) == {"performer"}:
+                    if str(loop_selection["performer"]) != "agent":
+                        raise ValueError(
+                            'loop.selection naming only a performer must be '
+                            '{"performer": "agent"}: the Agent choosing in its own '
+                            "session, which is what an undeclared selection is")
+                else:
+                    chooser = Operation.from_dict(loop_selection)
+                    if chooser.performer is not Performer.PLUGIN:
+                        raise ValueError(
+                            "loop.selection names an operation, so a plugin performs "
+                            "it; a " + chooser.performer.value + " would need a desk "
+                            "with a deadline for the one irreversible choice a run "
+                            "makes, and nothing implements that")
             loop_driver = declared_loop.pop("driver", None)
             if loop_driver is not None:
                 loop_driver = _object(loop_driver, "loop.driver")
@@ -338,6 +358,8 @@ class RunConfig:
                 loop["rounds"] = loop_rounds
             if loop_driver is not None:
                 loop["driver"] = loop_driver
+            if loop_selection is not None:
+                loop["selection"] = loop_selection
             if loop_reference_timeout is not None:
                 loop["reference_timeout_s"] = float(loop_reference_timeout)
         invocation_levels = ()
@@ -471,6 +493,7 @@ class RunConfig:
         declared.pop("rounds", None)
         declared.pop("driver", None)
         declared.pop("reference_timeout_s", None)
+        declared.pop("selection", None)
         return LoopStructure.from_dict(declared)
 
     def loop_rounds(self) -> int | None:
@@ -485,6 +508,17 @@ class RunConfig:
             return 1
         rounds = self.loop.get("rounds", 1) or 1
         return None if rounds == LOOP_UNTIL_STOP else int(rounds)
+
+    def loop_selection(self) -> dict:
+        """Who chooses the final candidate, as a declaration rather than a default.
+
+        Absent is ``{"performer": "agent"}``, which is what every run does
+        today: the Agent calls ``eval.request_final`` in the session that
+        follows the laps. An operation here is the loop choosing instead -- and
+        the host, not the operation, makes the irreversible call.
+        """
+        declared = dict(thaw_json(self.loop.get("selection") or {})) if self.loop else {}
+        return declared or {"performer": "agent"}
 
     def loop_reference_timeout_s(self) -> float:
         """How long the loop waits for the gate's configured reference.

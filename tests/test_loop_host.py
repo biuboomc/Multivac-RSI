@@ -46,6 +46,16 @@ def sweep(call):
 
 def noop(call):
     return {}
+
+
+def choose(call):
+    """Name the attempt the gate billed in the last lap."""
+    gate = call["laps"][-1]["carried"]["gate"]
+    return {"attempt_id": gate["attempt_id"]}
+
+
+def abstain(call):
+    return {"note": "nothing here is worth finalizing"}
 '''
 
 #: An unbilled probe allowance wider than the built-in level's 64, declared the
@@ -250,6 +260,97 @@ def test_a_driver_that_answers_in_prose_declines_rather_than_inventing_a_number(
             (config.run_dir / 'loop/steps.jsonl').read_text(encoding='utf-8').splitlines()]
     agent = [row for row in rows if row.get('performer') == 'agent']
     assert agent[0]['performed'] is False and agent[0]['note'] == 'declined'
+
+
+def selecting_loop(tmp_path, monkeypatch, selection):
+    return launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'selection': selection,
+        'positions': {
+            'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
+                        'outputs': ['candidate']}],
+            'experiment->observe': [{'name': 'record',
+                                     'plugin': 'record = package:ops.py:record',
+                                     'inputs': ['gate'], 'outputs': ['verdict']}]},
+        'available': ['gate']}})
+
+
+def test_the_selection_defaults_to_the_agent_and_says_so(tmp_path):
+    """An undeclared selection is the Agent's, as an answer and not an absence."""
+    path, raw = setup_config(tmp_path)
+    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+                   'positions': total({'change': [
+                       {'name': 'noop', 'plugin': 'noop = package:ops.py:noop'}]})}
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    assert RunConfig.load(path).loop_selection() == {'performer': 'agent'}
+    raw['loop']['selection'] = {'performer': 'agent'}
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    config = RunConfig.load(path)
+    assert config.loop_selection() == {'performer': 'agent'}
+    assert 'selection' not in config.loop_structure().to_dict()
+    path.write_text(json.dumps(config.to_dict()), encoding='utf-8')
+    assert RunConfig.load(path).loop_selection() == {'performer': 'agent'}
+    # Which rule refuses which shape, since two of them can: Operation's own
+    # check fires first for a non-plugin performer that names a plugin anyway.
+    for bad, message in ((
+            {'performer': 'human'}, 'must be'),
+            ({'name': 'pick', 'performer': 'human'}, 'desk'),
+            ({'name': 'pick', 'performer': 'human',
+              'plugin': 'pick = package:ops.py:choose'}, 'names no plugin'),
+            ({'name': 'pick'}, 'not both and not neither'),
+            ({'plugin': 'pick = package:ops.py:choose'}, 'needs a name')):
+        raw['loop']['selection'] = bad
+        path.write_text(json.dumps(raw), encoding='utf-8')
+        with pytest.raises(ValueError, match=message):
+            RunConfig.load(path)
+
+
+def test_a_declared_selection_chooses_and_the_host_makes_the_call(tmp_path, monkeypatch):
+    """The operation names an attempt; request_final is the platform's to call.
+
+    Selecting ends research for good, so the one irreversible action in a run
+    does not belong to an operation that could take it unseen. What the loop
+    chose, and that the Agent session which follows can no longer spend, are
+    both on the record.
+    """
+    config = selecting_loop(tmp_path, monkeypatch,
+                            {'name': 'pick', 'plugin': 'pick = package:ops.py:choose'})
+    report = run_from_config(config)
+    assert report['ok'] is True
+    selection = report['loop']['selection']
+    assert selection['selected'] is True and selection['operation'] == 'pick'
+    assert selection['attempt_id'] and selection['answer']['selected'] is True
+    chosen = json.loads((config.run_dir / 'heval/candidate_selection.json')
+                        .read_text(encoding='utf-8'))
+    assert chosen == {'attempt_id': selection['attempt_id'], 'kind': 'code',
+                      'selected': True}
+    events = [json.loads(line)['event'] for line in
+              (config.run_dir / 'monitor_trajectory.jsonl')
+              .read_text(encoding='utf-8').splitlines()]
+    assert 'loop_selection_declared' in events and 'loop_selection_made' in events
+    assert 'agent_session_cannot_spend' in events, (
+        'the Agent session becoming read-only is a consequence of this choice and'
+        ' is recorded rather than left to be discovered')
+    assert json.loads((config.run_dir / 'loop/summary.json')
+                      .read_text(encoding='utf-8'))['selection']['selected'] is True
+
+
+def test_a_selection_that_names_nothing_leaves_the_choice_where_it_was(
+        tmp_path, monkeypatch):
+    """Declining is not selecting: research stays open and the Agent still chooses."""
+    config = selecting_loop(tmp_path, monkeypatch,
+                            {'name': 'pick', 'plugin': 'pick = package:ops.py:abstain'})
+    report = run_from_config(config)
+    assert report['ok'] is True
+    selection = report['loop']['selection']
+    assert selection['selected'] is False
+    assert selection['note'] == 'nothing here is worth finalizing'
+    assert not (config.run_dir / 'heval/candidate_selection.json').exists()
+    events = [json.loads(line)['event'] for line in
+              (config.run_dir / 'monitor_trajectory.jsonl')
+              .read_text(encoding='utf-8').splitlines()]
+    assert 'loop_selection_declined' in events
+    assert 'agent_session_cannot_spend' not in events
 
 
 def test_until_stop_is_refused_when_no_policy_can_end_the_research(tmp_path, monkeypatch):

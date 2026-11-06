@@ -219,6 +219,27 @@ def resolve_operations(structure: LoopStructure, *, package_root: Path | str | N
     return loaded
 
 
+def resolve_one(selection: str, *, package_root: Path | str | None = None,
+                group: str = OPERATION_GROUP) -> Any:
+    """Resolve and load one operation that sits at no position.
+
+    The loop's declared selection is the case: it is one operation, but not at
+    one of the six positions, so :func:`declared_selections` does not see it. It
+    is resolved and checked here the same way and at the same time -- before any
+    operator is imported and before the run has spent anything.
+    """
+    from rsiplat.plugin_reference import resolve
+
+    for entry in resolve(group, (selection,), package_root=package_root):
+        operator = entry.load()
+        if not callable(operator):
+            raise LoopRunError(
+                f"{group}:{entry.name} loads but is not callable; a loop "
+                "operation is one callable taking one mapping")
+        return operator
+    raise LoopRunError(f"{selection!r} resolved to nothing in {group}")
+
+
 @dataclass(frozen=True)
 class OperationCall:
     """What one operation is called with: one mapping, and what is in it.
@@ -706,6 +727,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "StopLap",
     "declared_selections",
+    "resolve_one",
     "resolve_operations",
     "STATED_CHARS",
     "stated_outputs",
