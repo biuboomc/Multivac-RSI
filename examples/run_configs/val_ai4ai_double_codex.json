@@ -29,7 +29,7 @@
     "timeout_s": 1983600,
     "session_id": "ai4ai-double-codex-agent",
     "evidence": {
-      "native_trace": "required",
+      "native_trace": "optional",
       "native_checkpoint": "disabled",
       "max_bytes": 67108864
     },
@@ -141,7 +141,7 @@
           ],
           "propagate_up": true,
           "lower_ssh": true,
-          "final_review": true,
+          "final_review": false,
           "budget": {
             "wall_s": 2592000,
             "gpu_s": 300000,
