@@ -178,6 +178,7 @@
         ]
       },
       "overrides": {
+        "provisioning_timeout_s": 5400,
         "budget": {
           "wall_s": 2592000,
           "gpu_s": 300000,
