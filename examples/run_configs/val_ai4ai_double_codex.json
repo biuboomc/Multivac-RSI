@@ -31,6 +31,7 @@
     "evidence": {
       "native_trace": "optional",
       "native_checkpoint": "disabled",
+      "stream_interval_s": 300,
       "max_bytes": 67108864
     },
     "driver": {
@@ -50,6 +51,7 @@
       "RSI_PROVIDER_REFUSAL_RETRIES": "3",
       "RSI_AGENT_CONTINUATION_RETRIES": "2",
       "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_SESSION_HEARTBEAT_S": "45",
       "RSI_DRIVER_RETRIES": "60",
       "RSI_DRIVER_STALL_ACTIVATIONS": "3",
       "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",

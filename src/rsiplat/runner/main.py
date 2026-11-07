@@ -190,6 +190,25 @@ def _retry_bound(name: str) -> int:
     return int(raw)
 
 
+def _at_rest_hooks(harness, *, session_id: str, workdir, evidence, sensitive):
+    """What a session does whenever its native trace is quiet.
+
+    Two unrelated jobs share the one moment: a heartbeat line keeps the
+    session's own ssh channel from being closed under it (see
+    runner.session_liveness for the run that lost one), and a trace snapshot
+    leaves the newest evidence where the Host can pull it. Neither can fail the
+    session.
+    """
+    from rsiplat.runner.session_liveness import at_rest, heartbeat_writer
+    from rsiplat.runner.trace_evidence import snapshot_writer
+    return at_rest(
+        heartbeat_writer(session_id=session_id,
+                         interval_s=int(_seconds("RSI_SESSION_HEARTBEAT_S", 60))),
+        snapshot_writer(harness, session_id=session_id, workdir=workdir,
+                        spec=evidence, secrets=sensitive),
+    )
+
+
 def _seconds(name: str, default: float) -> float:
     """Configured pause from ``name``, between zero and one hour."""
     raw = os.environ.get(name, "").strip()
@@ -417,14 +436,14 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
         if layer_role == "layer":
             from rsiplat.agent_gate import call_gate, gate_endpoint_from_env
             from rsiplat.runner.own_loop import run_layer_session
-            from rsiplat.runner.trace_evidence import snapshot_writer
             endpoint = gate_endpoint_from_env()
             report = run_layer_session(
                 harness, prompt=prompt, workdir=workdir, session_id=args.session_id,
                 call=lambda request: _gate_call(call_gate, endpoint, request),
                 session_deadline_at=_session_deadline_at(),
-                after_turn=snapshot_writer(harness, session_id=args.session_id,
-                                           workdir=workdir, spec=evidence, secrets=sensitive),
+                after_turn=_at_rest_hooks(harness, session_id=args.session_id,
+                                          workdir=workdir, evidence=evidence,
+                                          sensitive=sensitive),
                 driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
                 driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                 driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
@@ -439,9 +458,9 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
             stop = IterationStop.from_mapping(iteration_raw)
             select_loop_mode(inventory, configured_ownership=start_cfg.get("loop_ownership"))
             from rsiplat.runner.own_loop import run_owned_session
-            from rsiplat.runner.trace_evidence import snapshot_writer
-            _trace_snapshot = snapshot_writer(harness, session_id=args.session_id,
-                                              workdir=workdir, spec=evidence, secrets=sensitive)
+            _trace_snapshot = _at_rest_hooks(harness, session_id=args.session_id,
+                                             workdir=workdir, evidence=evidence,
+                                             sensitive=sensitive)
 
             report = run_owned_session(
                 harness, prompt=prompt, workdir=workdir,
