@@ -173,8 +173,13 @@ def test_a_pod_that_cannot_come_up_is_failed_on_the_boot_bound(tmp_path):
         host.close()
 
 
-def test_the_receipt_says_how_long_each_phase_took(tmp_path):
-    """So a finished run says whether it waited for a machine or failed to boot."""
+def test_the_ledger_says_how_long_each_phase_took(tmp_path):
+    """So a finished run says whether it waited for a machine or failed to boot.
+
+    A note rather than a receipt field: a settlement entry is pinned to exactly
+    {queued_s, provisioning_s, usage}, and a receipt rebuilt from the ledger on
+    a resume would bring a field the ledger cannot carry back as 0.
+    """
     host = open_host(tmp_path, queue_polls=2, boot_polls=2)
     try:
         client = host.agent_context().compute
@@ -182,9 +187,14 @@ def test_the_receipt_says_how_long_each_phase_took(tmp_path):
         while client.state(lease) != LeaseState.READY:
             pass
         receipt = client.release(lease)
-        assert receipt.scheduler_queue_s > 0
-        assert receipt.boot_s > 0
+        phases = [e.data for e in host.ledger
+                  if e.ref == str(lease) and e.note == 'lease provisioning phases']
+        assert len(phases) == 1, phases
+        assert phases[0]['scheduler_queue_s'] > 0
+        assert phases[0]['boot_s'] > 0
         # Their sum is what provisioning_s measured as one number.
-        assert receipt.scheduler_queue_s + receipt.boot_s <= receipt.provisioning_s + 0.05
+        assert phases[0]['scheduler_queue_s'] + phases[0]['boot_s'] <= receipt.provisioning_s + 0.05
+        # And the note is not a settlement, so nothing that reads settlements sees it.
+        assert all(e.charged is False for e in host.ledger if e.note == 'lease provisioning phases')
     finally:
         host.close()

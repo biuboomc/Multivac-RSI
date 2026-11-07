@@ -1786,14 +1786,23 @@ class PolicyGateway:
         r = LeaseReceipt(
             lease=rec.id, role=rec.spec.role, final_state=rec.state, queued_s=q, provisioning_s=p, held_s=held,
             gpu_count=rec.spec.gpu, usage=usage or Usage(), infra_failure=infra_failure,
-            scheduler_queue_s=round(self._phase_spent(live, BackendState.PENDING.value), 3),
-            boot_s=round(self._phase_spent(live, BackendState.STARTING.value), 3),
         )
         if record:
             with self.accounting_group.lock:
                 self.budget.charge_lease(r)
                 live.accounted = True
                 live.final_receipt = r
+            # As a note, not on the receipt: a settlement entry is pinned to
+            # exactly {queued_s, provisioning_s, usage} by operation_evidence
+            # and operation_record, and a receipt field the ledger cannot carry
+            # returns as 0 from a resume. This says which half of provisioning_s
+            # was the scheduler's queue and which was the pod coming up, which
+            # provisioning_s alone cannot.
+            self.budget.ledger.record(LedgerKind.NOTE, ref=str(rec.id), charged=False,
+                note="lease provisioning phases", data={
+                    "scheduler_queue_s": round(self._phase_spent(live, BackendState.PENDING.value), 3),
+                    "boot_s": round(self._phase_spent(live, BackendState.STARTING.value), 3),
+                    "provisioning_s": round(p, 3)})
         return r
 
     # -------------------------------------------------------------- sweeping
