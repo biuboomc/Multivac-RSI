@@ -87,7 +87,15 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
     if spec.evidence.native_trace != "disabled":
         retained = evidence / "native_trace/retention_receipt.json"
         native = json.loads(retained.read_text()) if retained.is_file() else {"ok": False, "retained": False}
-        if spec.evidence.native_trace == "required" and native.get("retained") is not True:
+        # A snapshot pulled while the session ran is a complete, validated
+        # archive of a *prefix* of the session, so a transport that dies at the
+        # end costs the tail rather than the whole. agent_cpu already declines
+        # to fail the session over that; this layer has to agree, or accepting
+        # one there changes nothing here.
+        from rsiplat.trace_retention import accepted_native_trace_snapshot
+        snapshot = (None if native.get("retained") is True
+                    else accepted_native_trace_snapshot(evidence / "native_trace"))
+        if spec.evidence.native_trace == "required" and native.get("retained") is not True and snapshot is None:
             # Keep the session's own stop next to the evidence failure.
             # epfl6-layered-20261102b read agent_session_end stop_reason
             # "evidence_capture_error" at every level, and the real cause --
@@ -98,10 +106,19 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
             original = report.get("agent_report", report)
             report = {**report, "ok": False, "stop": "evidence_capture_error", "agent_report": original,
                       "agent_stop": report.get("agent_stop") or report.get("stop")}
-        report["native_evidence"] = native
+        # A run saved by a snapshot has to say so where a person will read it.
+        # ok alone cannot carry the distinction: the trace is a prefix of the
+        # session, not the session's own export, and no console shows evidence
+        # completeness (runs.py and run_facts.py have no such field).
+        report["native_evidence"] = native if snapshot is None else {**native, "snapshot": snapshot}
         journal.append("native_trace_retained", session_id=spec.session_id, engine=spec.harness,
-            ok=native.get("retained") is True, archive_sha256=native.get("archive_sha256"),
-            native_records=native.get("native_records"), artifact_id=native.get("artifact_id"))
+            ok=native.get("retained") is True or snapshot is not None,
+            archive_sha256=native.get("archive_sha256"),
+            native_records=native.get("native_records"), artifact_id=native.get("artifact_id"),
+            from_snapshot=snapshot is not None,
+            snapshot_is_prefix_of_session=bool(snapshot and snapshot.get("is_prefix_of_session")),
+            snapshot_archive_sha256=(snapshot or {}).get("archive_sha256"),
+            snapshot_pulled_at=(snapshot or {}).get("pulled_at"))
     if spec.evidence.native_checkpoint != 'disabled':
         path=evidence/'native_checkpoint/retention_receipt.json'
         checkpoint=json.loads(path.read_text()) if path.is_file() else {'ok':False,'retained':False}

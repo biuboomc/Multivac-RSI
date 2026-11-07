@@ -1,5 +1,6 @@
 """Transport wiring evidence, not a real-model autonomy claim."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -155,6 +156,93 @@ def test_runner_classifies_missing_relay_identity_before_harness(tmp_path,monkey
     report=json.loads(capsys.readouterr().out.splitlines()[-1])
     assert report['ok'] is False and report['stop']=='gate_transport_error'
     assert report['error_kind']=='infrastructure'
+
+
+def _required_trace_worker(gpu_host, monkeypatch):
+    """The setup both snapshot cases share: a required trace and an open role."""
+    from dataclasses import replace
+    from rsiplat.compute.backend import NetworkMode
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+    roles = dict(gpu_host.gateway.task.roles)
+    roles[Role.AGENT] = replace(roles[Role.AGENT], network=NetworkMode.OPEN)
+    gpu_host.gateway.task = replace(gpu_host.gateway.task, roles=roles)
+    monkeypatch.setenv('SELECTED_KEY', 'selected-test-key')
+    spec = AgentProcessSpec(harness='dsh', python='python', timeout_s=60, session_id='run-agent',
+        evidence=AgentEvidenceSpec(native_trace='required'),
+        driver=AgentDriverSpec(kind='local_serve', base_url='http://model.internal:8000/v1',
+            model='controller', api_key_env='SELECTED_KEY', timeout_s=60))
+    worker = {'image': 'registry.example/agent@sha256:' + 'a' * 64, 'workdir': '/workspace',
+              'gate': {'listen': 'tcp://0.0.0.0:0', 'advertise_host': '192.0.2.1'},
+              'resources': {'cpu': 1, 'mem_gb': 2, 'disk_gb': 4}}
+    return spec, worker
+
+
+def _launch_with_lost_trace(*, snapshot):
+    """A worker whose session reported fine but whose end-of-session trace was lost."""
+    def launch(compute, **kwargs):
+        native = Path(kwargs['evidence_dir']) / 'native_trace'
+        native.mkdir(parents=True, exist_ok=True)
+        (native / 'retention_receipt.json').write_text(json.dumps(
+            {'ok': False, 'retained': False, 'mode': 'required', 'engine': 'dsh',
+             'reason': 'native trace retrieval or verification failed'}))
+        if snapshot:
+            # What pull_native_trace_snapshot leaves behind mid-session.
+            (native / 'session_evidence_snapshot.tar.gz').write_bytes(b'archive')
+            (native / 'snapshot.json').write_text(json.dumps(
+                {'schema_version': 'rsiplat.native_trace_snapshot.v1', 'engine': 'dsh',
+                 'session_id': kwargs['session_id'], 'archive_sha256': 'f' * 64,
+                 'pulled_at': 1700.5, 'archive': 'session_evidence_snapshot.tar.gz',
+                 'is_prefix_of_session': True}))
+        return ExecResult(0, json.dumps({'ok': True, 'stop': 'agent'}) + '\n', '', 1.0)
+    return launch
+
+
+def test_an_accepted_snapshot_keeps_a_required_session_from_failing(gpu_host, tmp_path, monkeypatch):
+    """Both layers have to agree, or accepting one changes nothing.
+
+    agent_cpu declines to fail the session when a mid-session snapshot was
+    pulled; this layer re-reads retention_receipt.json and used to fail a
+    "required" session on retained: false alone, which would have undone that
+    decision one call later.
+    """
+    spec, worker = _required_trace_worker(gpu_host, monkeypatch)
+    monkeypatch.setattr('rsiplat.agent_worker.run_agent_cpu_worker',
+                        _launch_with_lost_trace(snapshot=True))
+    try:
+        report = run_configured_worker(gpu_host, spec, worker, stage_dir=tmp_path)
+        assert report['ok'] is True and report['stop'] == 'agent'
+        # And it says the trace stops short of the end, where a person reads it.
+        snapshot = report['native_evidence']['snapshot']
+        assert snapshot['is_prefix_of_session'] is True
+        assert report['native_evidence']['retained'] is False
+        recorded = json.loads((gpu_host.run_dir / 'agent_process/report.json').read_text())
+        assert recorded['native_evidence']['snapshot']['archive_sha256'] == 'f' * 64
+        rows = [json.loads(line) for line
+                in (gpu_host.run_dir / 'monitor_trajectory.jsonl').read_text().splitlines()]
+        retained = [r for r in rows if r.get('event') == 'native_trace_retained']
+        assert retained and retained[-1]['from_snapshot'] is True
+        assert retained[-1]['snapshot_is_prefix_of_session'] is True
+        assert retained[-1]['ok'] is True
+    finally:
+        gpu_host.close()
+
+
+def test_without_a_snapshot_a_required_session_still_fails(gpu_host, tmp_path, monkeypatch):
+    """The acceptance is not a way out of the requirement."""
+    spec, worker = _required_trace_worker(gpu_host, monkeypatch)
+    monkeypatch.setattr('rsiplat.agent_worker.run_agent_cpu_worker',
+                        _launch_with_lost_trace(snapshot=False))
+    try:
+        report = run_configured_worker(gpu_host, spec, worker, stage_dir=tmp_path)
+        assert report['ok'] is False and report['stop'] == 'evidence_capture_error'
+        assert report['agent_stop'] == 'agent'
+        assert 'snapshot' not in report['native_evidence']
+        rows = [json.loads(line) for line
+                in (gpu_host.run_dir / 'monitor_trajectory.jsonl').read_text().splitlines()]
+        retained = [r for r in rows if r.get('event') == 'native_trace_retained']
+        assert retained and retained[-1]['from_snapshot'] is False and retained[-1]['ok'] is False
+    finally:
+        gpu_host.close()
 
 
 def test_the_recorded_report_keeps_the_stop_under_an_evidence_failure(gpu_host,tmp_path,monkeypatch):
