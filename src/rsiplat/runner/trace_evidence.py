@@ -11,11 +11,19 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import tarfile
+import time
 from typing import Mapping
 
 SCHEMA = "rsiplat.native_trace.v1"
 ARCHIVE_REL = ".rsi/session_evidence.tar.gz"
 RECEIPT_REL = ".rsi/session_evidence_receipt.json"
+#: Where the worker leaves the newest snapshot of the same export while the
+#: session is still running, for the Host to pull as the session goes rather
+#: than once at the end. Each snapshot is the whole session so far, so it is a
+#: complete archive of a prefix of the session and ``validate_native_trace``
+#: reads it with no change.
+STREAM_ARCHIVE_REL = ".rsi/session_evidence_stream.tar.gz"
+STREAM_RECEIPT_REL = ".rsi/session_evidence_stream_receipt.json"
 CONFIG_ENV = "RSI_AGENT_EVIDENCE_CONFIG"
 SK_TOKEN_PATTERN = r"(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{8,}"
 BEARER_PATTERN = r"(?i:Bearer\s+[A-Za-z0-9._~+/=-]+)"
@@ -27,6 +35,14 @@ class AgentEvidenceSpec:
     max_bytes: int = 64 * 1024 * 1024
     native_checkpoint: str = "disabled"
     trace_content: str = "original"
+    #: Seconds between snapshots of the native trace while the session runs.
+    #: The engine writes its trace as append-only JSONL inside the worker, so a
+    #: snapshot is cheap and each one supersedes the last. ``0`` keeps the
+    #: historical behaviour, where the only copy is taken at session end -- and
+    #: ac001-val-ai4ai-double-20261107a is what that costs: its trace was
+    #: complete in the pod at 19:05:13 and the session channel died at
+    #: 02:31:58, so a session that had already been recorded was lost whole.
+    stream_interval_s: int = 300
 
     def __post_init__(self):
         if self.trace_content not in {"original", "sanitized"}:
@@ -37,10 +53,13 @@ class AgentEvidenceSpec:
             raise ValueError("evidence max_bytes must be a positive integer")
         if self.native_checkpoint not in {"disabled", "optional", "required"}:
             raise ValueError("native_checkpoint must select disabled, optional or required")
+        if type(self.stream_interval_s) is not int or self.stream_interval_s < 0:
+            raise ValueError("evidence stream_interval_s must be a non-negative integer of seconds")
 
     @classmethod
     def from_mapping(cls, value):
-        if not isinstance(value, Mapping) or set(value) - {"native_trace", "max_bytes", "native_checkpoint", "trace_content"}:
+        if not isinstance(value, Mapping) or set(value) - {"native_trace", "max_bytes", "native_checkpoint",
+                                                           "trace_content", "stream_interval_s"}:
             raise ValueError("invalid Agent evidence configuration")
         return cls(**dict(value))
 
@@ -244,6 +263,67 @@ def export_native_trace(harness, *, session_id: str, destination: Path, spec: Ag
             "archive_sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
             "files": len(files), "native_records": sum(item["native_records"] for item in files),
             "redacted_credentials": sum(item["redacted_credentials"] for item in files)}
+
+
+def export_native_trace_snapshot(harness, *, session_id: str, workdir: Path,
+                                 spec: AgentEvidenceSpec, secrets=()) -> dict:
+    """Write the newest snapshot of this session's native trace, atomically.
+
+    The same export the session end performs, run while the session is still
+    going. The archive is renamed into place before its receipt is written, so
+    a Host that reads the receipt and then the archive either sees a matching
+    pair or sees an older receipt against a newer archive -- a mismatch it
+    discards and retries, never a half-written file it trusts.
+    """
+    archive = workdir / STREAM_ARCHIVE_REL
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    staging = archive.with_suffix(archive.suffix + ".partial")
+    if staging.exists():
+        staging.unlink()
+    receipt = export_native_trace(harness, session_id=session_id, destination=staging,
+                                  spec=spec, secrets=secrets)
+    os.replace(staging, archive)
+    os.chmod(archive, 0o600)
+    path = workdir / STREAM_RECEIPT_REL
+    temporary = path.with_suffix(path.suffix + ".partial")
+    with temporary.open("w", encoding="utf-8") as stream:
+        os.chmod(temporary, 0o600)
+        json.dump(receipt, stream)
+        stream.write("\n")
+    os.replace(temporary, path)
+    return receipt
+
+
+def snapshot_writer(harness, *, session_id: str, workdir: Path, spec: AgentEvidenceSpec,
+                    secrets=(), clock=time.monotonic):
+    """A per-turn callable that snapshots the native trace, at most once per interval.
+
+    Rate limited rather than written every turn: a turn can be seconds long --
+    both activations in ac001-val-ai4ai-double-20261107a ran 40 turns in four
+    minutes -- and each snapshot re-reads the session's whole JSONL.
+
+    The callable never raises. A snapshot is evidence taken beside the session,
+    and a session must not fail because one could not be written; the export
+    taken at session end is unaffected either way. It answers whether it wrote
+    one, so a caller that wants to count them can.
+    """
+    written = [0.0]
+
+    def write(turn: int = 0) -> bool:
+        if spec.native_trace == "disabled" or spec.stream_interval_s <= 0:
+            return False
+        now = clock()
+        if written[0] and now - written[0] < spec.stream_interval_s:
+            return False
+        written[0] = now
+        try:
+            export_native_trace_snapshot(harness, session_id=session_id, workdir=workdir,
+                                         spec=spec, secrets=secrets)
+        except Exception:
+            return False
+        return True
+
+    return write
 
 
 def validate_native_trace(path: Path, *, engine: str, session_id: str, max_bytes: int, secrets=()) -> dict:

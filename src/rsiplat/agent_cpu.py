@@ -16,6 +16,7 @@ import os
 import re
 import tarfile
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -565,6 +566,63 @@ def stage_platform_runtime(compute: Any, lease: Any, source_root: Path) -> dict[
     return {"PYTHONPATH": destination + "/src", "RSI_PLATFORM_SOURCE_SHA256": digest}
 
 
+class _TraceStreaming:
+    """Pulls the worker's newest native-trace snapshot while the session runs.
+
+    The engine writes its trace as append-only JSONL inside the worker, and
+    before this the only copy was taken after the session ended -- at the one
+    moment a transport is most likely to be gone. In
+    ac001-val-ai4ai-double-20261107a the trace was complete in the pod at
+    19:05:13 and the session channel was closed by the remote host at 02:31:58,
+    so a session that had been fully recorded was lost whole.
+
+    Each pull is its own ssh channel, so this does not disturb the session's
+    own long-running one, and a failed pull is simply not counted.
+    """
+
+    def __init__(self, pull, interval_s: int):
+        self._pull, self._interval = pull, max(1, int(interval_s))
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="rsi-trace-stream", daemon=True)
+        self.pulled = 0
+
+    def start(self) -> "_TraceStreaming":
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        # Waits before the first pull: the worker has to have written a
+        # snapshot before there is anything to take.
+        while not self._stop.wait(self._interval):
+            try:
+                if self._pull() is not None:
+                    self.pulled += 1
+            except Exception:
+                continue
+
+    def stop(self) -> int:
+        self._stop.set()
+        self._thread.join(timeout=30)
+        return self.pulled
+
+
+def _start_trace_streaming(compute, lease, *, workdir, destination, engine, session_id,
+                           spec, secrets, resolver):
+    """A running :class:`_TraceStreaming`, or None when this run does not stream."""
+    if spec is None or destination is None:
+        return None
+    if spec.native_trace == "disabled" or int(getattr(spec, "stream_interval_s", 0) or 0) <= 0:
+        return None
+    from rsiplat.trace_retention import pull_native_trace_snapshot
+
+    def pull():
+        return pull_native_trace_snapshot(compute, lease, workdir=workdir, destination=destination,
+                                          engine=engine, session_id=session_id, spec=spec,
+                                          secrets=secrets, resolver=resolver)
+
+    return _TraceStreaming(pull, int(spec.stream_interval_s)).start()
+
+
 def _evidence_marker(result: ExecResult, *, stop: str, harness: str, error: str,
                      session_id: str | None) -> str:
     """An evidence failure as a report line that keeps the session's own stop.
@@ -734,19 +792,36 @@ def run_agent_cpu_worker(
                 used += inherited
             session_s = max(1, int(timeout_s - used))
             merged["RSI_SESSION_DEADLINE_AT"] = repr(time.time() + session_s - grace)
-            result = compute.exec(
-                lid,
-                agent_cpu_argv(
-                    prompt=prompt,
-                    harness=harness,
-                    workdir=work,
-                    max_turns=max_turns,
-                    python=python,
-                    session_id=session_id,
-                ),
-                timeout_s=session_s,
-                env=merged or None,
-            )
+            # Resolved before the session, because the snapshots are pulled
+            # while it runs and they land beside the end-of-session copy.
+            evid = Path(evidence_dir) if evidence_dir is not None else None
+            if evid is None and stage_dir is not None:
+                # Sensible default when Host staged files but forgot evidence_dir
+                # (launch wrappers often have a RUN dir separately — prefer explicit).
+                evid = Path(stage_dir) / "artifacts"
+            from rsiplat.runner.trace_evidence import credential_values as _credential_values
+            streaming = _start_trace_streaming(
+                compute, lid, workdir=work,
+                destination=(evid / "native_trace") if evid is not None else None,
+                engine=harness, session_id=session_id, spec=native_evidence,
+                secrets=_credential_values(merged), resolver=artifacts_resolve)
+            try:
+                result = compute.exec(
+                    lid,
+                    agent_cpu_argv(
+                        prompt=prompt,
+                        harness=harness,
+                        workdir=work,
+                        max_turns=max_turns,
+                        python=python,
+                        session_id=session_id,
+                    ),
+                    timeout_s=session_s,
+                    env=merged or None,
+                )
+            finally:
+                if streaming is not None:
+                    streaming.stop()
             # Pull live_env BEFORE lease RELEASE (replica gone afterward).
             nails_requested = any(
                 k in merged and str(merged[k]).strip() != ""
@@ -757,11 +832,6 @@ def run_agent_cpu_worker(
                 if require_live_env is not None
                 else nails_requested
             )
-            evid = Path(evidence_dir) if evidence_dir is not None else None
-            if evid is None and stage_dir is not None:
-                # Sensible default when Host staged files but forgot evidence_dir
-                # (launch wrappers often have a RUN dir separately — prefer explicit).
-                evid = Path(stage_dir) / "artifacts"
             if native_evidence is not None and native_evidence.native_trace != "disabled":
                 from rsiplat.trace_retention import retain_worker_native_trace
                 from rsiplat.runner.trace_evidence import credential_values, TraceEvidenceError
@@ -772,10 +842,17 @@ def run_agent_cpu_worker(
                         engine=harness, session_id=session_id, spec=native_evidence,
                         secrets=credential_values(merged), resolver=artifacts_resolve)
                 except TraceEvidenceError:
-                    marker = _evidence_marker(result, stop="evidence_capture_error", harness=harness,
-                        error="required native trace was not retained", session_id=session_id)
-                    result = ExecResult(result.exit_code or 1, result.stdout + "\n" + marker + "\n",
-                        result.stderr, result.duration_s, timed_out=result.timed_out)
+                    # A snapshot pulled while the session ran is a complete,
+                    # validated archive of a prefix of the session, so losing
+                    # the transport at the end costs the tail rather than all of
+                    # it. Accepting one is why the session is not failed here.
+                    from rsiplat.trace_retention import accepted_native_trace_snapshot
+                    snapshot = accepted_native_trace_snapshot(evid / "native_trace")
+                    if snapshot is None:
+                        marker = _evidence_marker(result, stop="evidence_capture_error", harness=harness,
+                            error="required native trace was not retained", session_id=session_id)
+                        result = ExecResult(result.exit_code or 1, result.stdout + "\n" + marker + "\n",
+                            result.stderr, result.duration_s, timed_out=result.timed_out)
             if native_evidence is not None and native_evidence.native_checkpoint != "disabled":
                 from rsiplat.trace_retention import retain_worker_native_checkpoint
                 from rsiplat.runner.trace_evidence import credential_values, TraceEvidenceError

@@ -34,6 +34,66 @@ def test_agent_owned_session_uses_only_agent_authored_next_prompt(tmp_path: Path
     assert prompts == ["initial goal", "agent chose the next experiment"]
 
 
+def test_a_turn_boundary_is_offered_to_the_session_hook_every_turn(tmp_path: Path):
+    """The only moment a snapshot of the engine's trace can be taken safely.
+
+    The engine writes its trace as append-only JSONL while a turn runs, so a
+    reader that copies it mid-turn can catch a partly written record. Between
+    turns the file is quiet, which is why the hook is called here and not on a
+    timer inside the session.
+    """
+    rsi = tmp_path / ".rsi"
+    rsi.mkdir()
+    turns, hooked = [], []
+
+    class Harness:
+        def run_turn(self, prompt, *, session_id):
+            turns.append(prompt)
+            # The hook has not run for this turn yet -- it runs after it.
+            assert len(hooked) == len(turns) - 1
+            payload = {"prompt": "next"} if len(turns) < 3 else {"stop": True}
+            (rsi / "agent_next.json").write_text(json.dumps(payload), encoding="utf-8")
+            return SimpleNamespace(status="ok", error=None)
+
+    report = run_owned_session(
+        Harness(), prompt="initial goal", workdir=tmp_path, session_id="s1",
+        stop=IterationStop.from_mapping({"mode": "agent_decides"}),
+        after_turn=hooked.append,
+    )
+    assert report["turns"] == 3
+    assert hooked == [1, 2, 3]
+
+
+def test_a_session_runs_to_its_own_stop_when_the_turn_hook_fails(tmp_path: Path):
+    """A hook is for collecting evidence beside the session, never a gate on it."""
+    rsi = tmp_path / ".rsi"
+    rsi.mkdir()
+
+    class Harness:
+        def run_turn(self, prompt, *, session_id):
+            (rsi / "agent_next.json").write_text(json.dumps({"stop": True}), encoding="utf-8")
+            return SimpleNamespace(status="ok", error=None)
+
+    def hook(turn):
+        raise OSError("snapshot could not be written")
+
+    with pytest.raises(OSError):
+        run_owned_session(Harness(), prompt="goal", workdir=tmp_path, session_id="s1",
+                          stop=IterationStop.from_mapping({"mode": "agent_decides"}),
+                          after_turn=hook)
+    # So the hook the runner installs swallows its own failures -- see
+    # trace_evidence.snapshot_writer, which is what main.py passes here.
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, snapshot_writer
+    broken = SimpleNamespace(capabilities=lambda: None,
+                             trace_sources=lambda session: 1 / 0)
+    spec = AgentEvidenceSpec(native_trace="required", stream_interval_s=1)
+    report = run_owned_session(Harness(), prompt="goal", workdir=tmp_path, session_id="s1",
+                               stop=IterationStop.from_mapping({"mode": "agent_decides"}),
+                               after_turn=snapshot_writer(broken, session_id="s1",
+                                                          workdir=tmp_path, spec=spec))
+    assert report["stop"] == "agent"
+
+
 def test_agent_owned_session_enforces_attempt_cap_without_host_continuation(tmp_path: Path):
     rsi = tmp_path / ".rsi"
     rsi.mkdir()

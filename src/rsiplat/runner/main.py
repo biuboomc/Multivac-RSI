@@ -417,11 +417,14 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
         if layer_role == "layer":
             from rsiplat.agent_gate import call_gate, gate_endpoint_from_env
             from rsiplat.runner.own_loop import run_layer_session
+            from rsiplat.runner.trace_evidence import snapshot_writer
             endpoint = gate_endpoint_from_env()
             report = run_layer_session(
                 harness, prompt=prompt, workdir=workdir, session_id=args.session_id,
                 call=lambda request: _gate_call(call_gate, endpoint, request),
                 session_deadline_at=_session_deadline_at(),
+                after_turn=snapshot_writer(harness, session_id=args.session_id,
+                                           workdir=workdir, spec=evidence, secrets=sensitive),
                 driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
                 driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                 driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
@@ -436,6 +439,10 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
             stop = IterationStop.from_mapping(iteration_raw)
             select_loop_mode(inventory, configured_ownership=start_cfg.get("loop_ownership"))
             from rsiplat.runner.own_loop import run_owned_session
+            from rsiplat.runner.trace_evidence import snapshot_writer
+            _trace_snapshot = snapshot_writer(harness, session_id=args.session_id,
+                                              workdir=workdir, spec=evidence, secrets=sensitive)
+
             report = run_owned_session(
                 harness, prompt=prompt, workdir=workdir,
                 session_id=args.session_id, stop=stop,
@@ -450,6 +457,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                 driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
                 layer_hold=_layer_hold(),
+                after_turn=_trace_snapshot,
             )
             ok = (
                 report.get("stop") in {"selected", "attempts", "wall_time", "score", "session_time", "agent"}

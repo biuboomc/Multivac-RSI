@@ -148,6 +148,7 @@ def run_owned_session(
     driver_backoff_cap_s: float = 60,
     sleep: Callable[[float], None] = time.sleep,
     layer_hold: Callable[[], str | None] | None = None,
+    after_turn: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Follow Agent-authored continuation under the configured stop policy.
 
@@ -167,6 +168,13 @@ def run_owned_session(
     stopped by isolated faults that it already recovered from.
     ``score_stop_retries`` (default ``continuation_retries``) bounds the
     consecutive early stops a ``score`` policy answers with ``SCORE_STOP_NOTICE``.
+
+    ``after_turn`` is called with the turn number once each turn has returned,
+    for work that belongs beside the session rather than in it -- today the
+    snapshot of the native trace the Host pulls as the session goes. It is
+    called inside the loop deliberately, because the loop is the only place
+    that knows a turn has ended; what it must not do is fail a turn, so the
+    caller swallows its own errors and this loop does not guard it.
     """
     if not isinstance(stop, IterationStop):
         raise TypeError('Agent session requires an explicit IterationStop')
@@ -236,6 +244,8 @@ def run_owned_session(
             return report
         result = harness.run_turn(current, session_id=session_id)
         turn += 1
+        if after_turn is not None:
+            after_turn(turn)
 
         if getattr(result,"error_kind",None)=="provider_refusal":
             if refusals_retried < provider_refusal_retries:
@@ -331,6 +341,7 @@ def run_layer_session(
     driver_backoff_s: float = 5,
     driver_backoff_cap_s: float = 60,
     driver_stall_activations: int = 0,
+    after_turn: Callable[[int], None] | None = None,
     wall_clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -341,6 +352,14 @@ def run_layer_session(
     decision or by the Host, and waits again. It ends when the lower layer has
     finished and its final review is done. ``prompt`` (the opening brief) leads
     the first activation; the session stays one native session throughout.
+
+    ``after_turn`` is called with the turn count whenever this session's native
+    trace is at rest: after each turn, and on every pass of the wait between
+    activations. The wait is the important one. A layer session spends almost
+    all of its life there -- in ac001-val-ai4ai-double-20261107a the remote host
+    closed L1's channel after 7h26m of it -- and a hook called only after turns
+    would lose any turns taken since the last copy, because a rate-limited
+    writer may have skipped them and no turn follows to trigger another.
 
     ``driver_retries`` is spent per activation, so a driver that never answers
     would otherwise be retried afresh at every activation for as long as the
@@ -355,6 +374,8 @@ def run_layer_session(
     while True:
         if session_deadline_at is not None and clock() >= session_deadline_at:
             return {"stop": "session_time", "turns": turns, "activations": activations}
+        if after_turn is not None:
+            after_turn(turns)
         response = call({"op": "layer.await", "timeout": 45})
         if not response.get("ok"):
             sleep(10)
@@ -373,6 +394,8 @@ def run_layer_session(
         while True:
             result = harness.run_turn(current, session_id=session_id)
             turns += 1
+            if after_turn is not None:
+                after_turn(turns)
             this_turn_answered = getattr(result, "status", None) == "ok"
             answered = answered or this_turn_answered
             if getattr(result, "error_kind", None) == "harness_not_installed":

@@ -534,6 +534,52 @@ def test_layer_runner_turns_happen_only_inside_activations(tmp_path):
     assert calls.count("layer.await") == 5
 
 
+def test_a_layer_session_offers_its_trace_while_it_waits_not_only_after_turns(tmp_path):
+    """The session that was lost in ac001-val-ai4ai-double-20261107a.
+
+    A layer session spends almost all of its life waiting for the stack to
+    activate it -- there the remote host closed L1's channel after 7h26m -- so a
+    copy taken only after a turn would be rate-limited away and never retaken.
+    The hook is offered on every pass of the wait as well, and the turn count it
+    carries is what lets a reader see which turns a copy can contain.
+    """
+    from rsiplat.runner.own_loop import run_layer_session
+    harness = _Harness(tmp_path, [{"prompt": "keep looking"}, {}])
+    replies = iter([
+        {"ok": True, "result": {"state": "waiting"}},
+        {"ok": True, "result": {"state": "activation", "prompt": "brief 1", "round": 1}},
+        {"ok": True, "result": {"activation_open": True}},
+        {"ok": True, "result": {"activation_open": False}},
+        {"ok": True, "result": {"state": "finished", "lower": {"state": "completed"}}}])
+    offered = []
+    report = run_layer_session(harness, prompt="opening", workdir=tmp_path,
+                               call=lambda request: next(replies), sleep=lambda s: None,
+                               after_turn=offered.append)
+    assert report["stop"] == "lower_finished" and report["turns"] == 2
+    # Two waits before any turn, then after turn 1, after turn 2, then the
+    # wait that finds the lower layer finished.
+    assert offered == [0, 0, 1, 2, 2]
+
+
+def test_a_layer_session_reaches_its_own_stop_when_a_snapshot_cannot_be_written(tmp_path):
+    """Evidence taken beside a session is never a gate on it."""
+    from rsiplat.runner.own_loop import run_layer_session
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, snapshot_writer
+    harness = _Harness(tmp_path, [{}])
+    replies = iter([
+        {"ok": True, "result": {"state": "activation", "prompt": "brief 1", "round": 1}},
+        {"ok": True, "result": {"activation_open": False}},
+        {"ok": True, "result": {"state": "finished", "lower": {"state": "completed"}}}])
+    broken = SimpleNamespace(capabilities=lambda: None, trace_sources=lambda session: 1 / 0)
+    report = run_layer_session(
+        harness, prompt="opening", workdir=tmp_path, call=lambda request: next(replies),
+        sleep=lambda s: None,
+        after_turn=snapshot_writer(broken, session_id="agent", workdir=tmp_path,
+                                   spec=AgentEvidenceSpec(native_trace="required",
+                                                          stream_interval_s=1)))
+    assert report["stop"] == "lower_finished" and report["turns"] == 1
+
+
 def test_layer_runner_finishes_when_its_driver_never_answers(tmp_path):
     """A revoked key must end the stack, not have it wait on every activation."""
     from rsiplat.runner.own_loop import run_layer_session
