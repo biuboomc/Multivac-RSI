@@ -38,8 +38,8 @@
       "model": "deepseek-v4.1-flash",
       "api_key_env": "RSI_DRIVER_KEY",
       "timeout_s": 3600,
-      "api_protocol": "chat_completions",
-      "output_limit_parameter": "max_tokens"
+      "api_protocol": "responses",
+      "output_limit_parameter": "max_output_tokens"
     },
     "env": {
       "NO_PROXY": "localhost,127.0.0.1",

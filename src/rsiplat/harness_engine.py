@@ -300,6 +300,28 @@ def known_harness_engines() -> str:
         + " entry point added an engine")
 
 
+def fixed_api_protocol(name: str) -> str | None:
+    """The one driver ``api_protocol`` this engine can speak, or None for any.
+
+    An engine whose CLI accepts a single wire protocol cannot be pointed at
+    another, and the driver proxy opens exactly the one operation the declared
+    protocol names (:mod:`rsiplat.driver_proxy`). Declaring the wrong one is
+    therefore not a slow path but a dead one: every turn gets 404
+    ``unsupported_operation``. ``ac001-val-ai4ai-double-20261107a`` and ``-c``
+    each spent 80 turns that way, and ``ac001-val-flashrsi-20261105c`` ran its
+    whole session with a dead engine while its plugin-driven loop scored
+    normally -- which is how the mismatch stayed invisible.
+
+    Returns None when the engine declares nothing, and also when the engine
+    cannot be resolved here at all: this answers a validation question, so
+    being unable to answer it must not stop a run that would otherwise work.
+    """
+    try:
+        return getattr(harness_engine_class(name), "wire_api_protocol", None) or None
+    except Exception:
+        return None
+
+
 def load_harness_engine(name: str):
     """Instantiate the engine ``name`` selects; never fall back to a default."""
     return harness_engine_class(name)()

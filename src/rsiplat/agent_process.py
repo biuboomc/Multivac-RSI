@@ -51,6 +51,14 @@ class AgentProcessSpec:
         object.__setattr__(self,'driver_transport',freeze_json(validate_transport(self.driver_transport)))
         if not isinstance(self.evidence, AgentEvidenceSpec):
             raise ValueError("Agent evidence must be an AgentEvidenceSpec")
+        from rsiplat.harness_engine import fixed_api_protocol
+        fixed = fixed_api_protocol(self.harness)
+        if fixed is not None and self.driver.api_protocol != fixed:
+            raise ValueError(
+                f"the {self.harness} engine speaks only api_protocol {fixed!r}, so a driver "
+                f"declaring {self.driver.api_protocol!r} cannot reach a model: the driver proxy "
+                f"opens the one operation the declared protocol names and every turn would get "
+                f"404 unsupported_operation")
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, object]) -> "AgentProcessSpec":

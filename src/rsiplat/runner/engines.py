@@ -536,6 +536,11 @@ _CODEX_DISABLED_FEATURES = ("remote_compaction_v2", "browser_use", "browser_use_
 
 class CodexHarness(CliHarnessGlue):
     engine_id = "codex"
+    #: This engine speaks one wire protocol and cannot be asked for another, so
+    #: a run that declares a different ``api_protocol`` is refused before it
+    #: starts rather than 404ing on every turn. See _wire_api below for why it
+    #: is fixed, and AgentProcessSpec for where the refusal happens.
+    wire_api_protocol = "responses"
     license_note = "OpenAI Codex CLI — Apache-2.0 (@openai/codex)"
     binary_candidates = ("codex",)
     install_env = "RSI_CODEX_HOME"
@@ -660,8 +665,9 @@ class CodexHarness(CliHarnessGlue):
         # RSI_CODEX_WIRE_API=chat is REJECTED ("no longer supported") -- do not set it
         # expecting chat/completions. If the channel lacks /v1/responses
         # (newapi-final-validation + claude-opus-5), use OpenCodeHarness (chat path).
-        wire = (os.environ.get("RSI_CODEX_WIRE_API") or "responses").strip().lower()
-        return "responses" if wire != "responses" else wire
+        wire = (os.environ.get("RSI_CODEX_WIRE_API") or "").strip().lower()
+        fixed = CodexHarness.wire_api_protocol
+        return fixed if wire != fixed else wire
 
     @staticmethod
     def _network_access() -> bool:
