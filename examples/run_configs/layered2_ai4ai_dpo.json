@@ -154,7 +154,8 @@
           },
           "limits": {
             "timeout_s": 2592000,
-            "stop_grace_s": 900
+            "stop_grace_s": 900,
+            "finalize_grace_s": 86400
           }
         }
       },
