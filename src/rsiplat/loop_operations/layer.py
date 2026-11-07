@@ -963,13 +963,50 @@ class LayerCoordinator:
                     return {"state": "waiting"}
                 self._cond.wait(left)
 
-    def turn_end(self, answered: bool = True) -> dict:
+    def _record_turn_failure(self, act: dict, error_kind, error) -> None:
+        """Keep why an unanswered turn failed, once per distinct reason.
+
+        ac001-val-ai4ai-double-20261107a closed two activations as "no decision
+        within 40 turns" with answered_turns 0 and recorded **not one reason**:
+        this operation took a bool, and the engine's own trace -- the only other
+        place a turn error lands -- went with the session's transport. An
+        activation that says the layer never spoke, without saying why, cannot
+        be acted on; the run cost 10 GPU hours and left nothing to diagnose.
+
+        Distinct reasons only, and a bounded number of them, so forty identical
+        failures cost one record instead of forty. The text is redacted and
+        bounded before it is written, because it comes from a provider and a
+        trajectory is a deliverable.
+
+        This is what the session **reported** about its own turn, not something
+        the Host observed -- hence the ``reported_`` names in the journal. The
+        layer's own ledger has been wrong about its own work before.
+        """
+        from rsiplat.provider_errors import redact_provider_text
+
+        kind = str(error_kind)[:80] if error_kind else None
+        text = redact_provider_text(error)[-300:] if error else ""
+        if not kind and not text:
+            return
+        reason = {"error_kind": kind, "error": text or None}
+        seen = act.setdefault("turn_errors", [])
+        if reason in seen or len(seen) >= 5:
+            return
+        seen.append(reason)
+        self.host.trajectory_journal().append(
+            "layer_turn_failed", index=self.index, activation=act["id"],
+            turn=act["turns"], reported_error_kind=kind, reported_error=reason["error"])
+
+    def turn_end(self, answered: bool = True, error_kind=None, error=None) -> dict:
         """End one turn of the open activation; answered is whether it produced a reply.
 
         A turn that errored before the model ever spoke is counted but not
         credited, so an activation that ran out of turns can say whether the
         layer thought and did not decide, or never got a turn at all. The
         counts land in the ledger as the ``detail`` of its decision record.
+
+        ``error_kind`` and ``error`` say why an unanswered turn failed; see
+        :meth:`_record_turn_failure` for why they are worth carrying.
         """
         with self._cond:
             act = self.current
@@ -978,6 +1015,8 @@ class LayerCoordinator:
         act["turns"] += 1
         if answered:
             act["answered_turns"] += 1
+        else:
+            self._record_turn_failure(act, error_kind, error)
         if act["turns"] >= self.max_turns:
             self._close(act, self._no_decision(act, f"no decision within {self.max_turns} turns"))
             return {"activation_open": False}

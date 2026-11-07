@@ -337,7 +337,9 @@ class LayerAction:
         if op == "await":
             return c.await_activation(float(payload.get("timeout") or 30))
         if op == "turn_end":
-            return c.turn_end(answered=bool(payload.get("answered", True)))
+            return c.turn_end(answered=bool(payload.get("answered", True)),
+                              error_kind=payload.get("error_kind"),
+                              error=payload.get("error"))
         if op == "history":
             return c.history()
         if op == "status":

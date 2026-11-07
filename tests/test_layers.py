@@ -534,6 +534,159 @@ def test_layer_runner_turns_happen_only_inside_activations(tmp_path):
     assert calls.count("layer.await") == 5
 
 
+class _FailingHarness:
+    """An engine whose turns fail, the way L1's did for all 80 of them."""
+
+    def __init__(self, results):
+        self.results, self.prompts = list(results), []
+
+    def run_turn(self, prompt, session_id=None):
+        self.prompts.append(prompt)
+        return self.results.pop(0) if self.results else SimpleNamespace(
+            status="error", error_kind="driver_http_error", error="HTTP 400: bad request")
+
+
+def test_an_unanswered_turn_tells_the_host_why(tmp_path):
+    """ac001-val-ai4ai-double-20261107a recorded 80 booleans and not one reason.
+
+    Both activations closed as "no decision within 40 turns" with
+    answered_turns 0, and the only other place a turn error lands -- the
+    engine's own native trace -- went with the session's transport. Ten GPU
+    hours left nothing to diagnose.
+    """
+    from rsiplat.runner.own_loop import run_layer_session
+    harness = _FailingHarness([
+        SimpleNamespace(status="error", error_kind="driver_http_error", error="HTTP 400: bad request"),
+        SimpleNamespace(status="error", error_kind="driver_shape_error", error="no choices in response")])
+    calls = []
+
+    def call(request):
+        calls.append(request)
+        if request["op"] == "layer.await":
+            waits = sum(1 for c in calls if c["op"] == "layer.await")
+            if waits == 1:
+                return {"ok": True, "result": {"state": "activation", "prompt": "brief 1", "round": 1}}
+            return {"ok": True, "result": {"state": "finished", "lower": {"state": "completed"}}}
+        ends = sum(1 for c in calls if c["op"] == "layer.turn_end")
+        return {"ok": True, "result": {"activation_open": ends < 2}}
+
+    report = run_layer_session(harness, prompt="opening", workdir=tmp_path, call=call,
+                               sleep=lambda s: None)
+    assert report["stop"] == "lower_finished" and report["turns"] == 2
+    ends = [c for c in calls if c["op"] == "layer.turn_end"]
+    assert [(c["answered"], c["error_kind"], c["error"]) for c in ends] == [
+        (False, "driver_http_error", "HTTP 400: bad request"),
+        (False, "driver_shape_error", "no choices in response")]
+
+
+def test_an_answered_turn_carries_no_reason_at_all(tmp_path):
+    """A reason is written only for a turn that produced no reply."""
+    from rsiplat.runner.own_loop import run_layer_session
+    harness = _Harness(tmp_path, [{}])
+    replies = iter([
+        {"ok": True, "result": {"state": "activation", "prompt": "brief 1", "round": 1}},
+        {"ok": True, "result": {"activation_open": False}},
+        {"ok": True, "result": {"state": "finished", "lower": {"state": "completed"}}}])
+    calls = []
+    run_layer_session(harness, prompt="opening", workdir=tmp_path,
+                      call=lambda request: calls.append(request) or next(replies),
+                      sleep=lambda s: None)
+    end = [c for c in calls if c["op"] == "layer.turn_end"][0]
+    assert end["answered"] is True
+    assert "error" not in end and "error_kind" not in end
+
+
+def _one_layer(tmp_path, *, max_turns=40):
+    """One L1 coordinator over a base task, with its activation already open."""
+    broker = _Broker()
+    base = _Host(tmp_path / "L0", broker=broker)
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    coordinator = LayerCoordinator(
+        host, structure=_declare(1, {"activation": {"plugin": "schedule"},
+                                     "max_turns_per_activation": max_turns,
+                                     "activation_timeout_s": 30}),
+        index=1, service=_Service(base, lambda: False), lower_harness=tmp_path / "bh",
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
+        poll_s=0.02, final_review=False)
+    action = LayerAction(coordinator)
+    coordinator.start()
+    broker.completed = 1
+    BaseLayerAction(base.layer_link, base).call("turn_end", {})
+    state = action.call("await", {"timeout": 5})
+    assert state["state"] == "activation"
+    return coordinator, action, host
+
+
+def test_forty_identical_failures_cost_one_record_not_forty(tmp_path):
+    """Distinct reasons only -- an activation's record stays readable."""
+    coordinator, action, host = _one_layer(tmp_path)
+    try:
+        for _ in range(12):
+            action.call("turn_end", {"answered": False, "error_kind": "driver_http_error",
+                                     "error": "HTTP 400: bad request"})
+        action.call("turn_end", {"answered": False, "error_kind": "driver_shape_error",
+                                 "error": "no choices in response"})
+        assert coordinator.current["turns"] == 13
+        assert coordinator.current["answered_turns"] == 0
+        assert coordinator.current["turn_errors"] == [
+            {"error_kind": "driver_http_error", "error": "HTTP 400: bad request"},
+            {"error_kind": "driver_shape_error", "error": "no choices in response"}]
+        failed = [fields for event, fields in host.journal.events if event == "layer_turn_failed"]
+        assert len(failed) == 2
+        assert failed[0]["reported_error_kind"] == "driver_http_error"
+        assert failed[0]["turn"] == 1 and failed[1]["turn"] == 13
+    finally:
+        coordinator.close()
+
+
+def test_a_credential_in_a_turn_error_does_not_reach_the_journal(tmp_path):
+    """A trajectory is a deliverable, and the text comes from a provider."""
+    coordinator, action, host = _one_layer(tmp_path)
+    try:
+        action.call("turn_end", {"answered": False, "error_kind": "driver_http_error",
+                                 "error": "401 from https://api.example/v1 key=sk-abcdefgh12345678"})
+        failed = [fields for event, fields in host.journal.events if event == "layer_turn_failed"]
+        assert len(failed) == 1
+        assert "sk-abcdefgh12345678" not in failed[0]["reported_error"]
+        assert "[REDACTED]" in failed[0]["reported_error"]
+        assert "sk-abcdefgh12345678" not in json.dumps(coordinator.current["turn_errors"])
+    finally:
+        coordinator.close()
+
+
+def test_a_reasonless_unanswered_turn_is_still_just_counted(tmp_path):
+    """Nothing is invented for a caller that reported no reason."""
+    coordinator, action, host = _one_layer(tmp_path)
+    try:
+        action.call("turn_end", {"answered": False})
+        assert coordinator.current["turns"] == 1
+        assert "turn_errors" not in coordinator.current
+        assert not [e for e, _ in host.journal.events if e == "layer_turn_failed"]
+    finally:
+        coordinator.close()
+
+
+def test_the_reason_lands_in_the_closed_activation_record(tmp_path):
+    """So a finished run says why its layer never spoke, without the trace."""
+    coordinator, action, host = _one_layer(tmp_path, max_turns=2)
+    try:
+        action.call("turn_end", {"answered": False, "error_kind": "driver_http_error",
+                                 "error": "HTTP 400: bad request"})
+        closed = action.call("turn_end", {"answered": False, "error_kind": "driver_http_error",
+                                          "error": "HTTP 400: bad request"})
+        assert closed == {"activation_open": False}
+        record = coordinator.activations[-1]
+        assert record["answered_turns"] == 0 and record["decision"]["kind"] == "no_decision"
+        assert record["turn_errors"] == [{"error_kind": "driver_http_error",
+                                          "error": "HTTP 400: bad request"}]
+        written = [json.loads(line) for line in
+                   (coordinator.root / "activations.jsonl").read_text().splitlines()]
+        assert written[-1]["turn_errors"] == record["turn_errors"]
+    finally:
+        coordinator.close()
+
+
 def test_a_layer_session_offers_its_trace_while_it_waits_not_only_after_turns(tmp_path):
     """The session that was lost in ac001-val-ai4ai-double-20261107a.
 
@@ -740,7 +893,11 @@ def test_layer_runner_stops_at_the_first_turn_when_the_engine_is_absent(tmp_path
     assert report["error"] == "claude-code engine is not installed"
     # The one turn it did take is reported as unanswered, so the Host closes
     # that activation as stalled rather than as a pass.
-    assert calls[-1] == {"op": "layer.turn_end", "answered": False}
+    # The turn says why, not just that it did not answer: a run that ends here
+    # otherwise leaves the reason only in a native trace that may not survive.
+    assert calls[-1] == {"op": "layer.turn_end", "answered": False,
+                         "error_kind": "harness_not_installed",
+                         "error": "claude-code engine is not installed"}
 
 
 def _bare_coordinator(tmp_path, max_turns=3):

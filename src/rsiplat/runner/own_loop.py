@@ -405,7 +405,9 @@ def run_layer_session(
                 # activation the stack opens. epfl6-layered-20261102b ran 120
                 # turns and three activations this way, recorded all three as
                 # ordinary passes, and looked like a layered run.
-                call({"op": "layer.turn_end", "answered": False})
+                call({"op": "layer.turn_end", "answered": False,
+                      "error_kind": "harness_not_installed",
+                      "error": getattr(result, "error", None)})
                 return {"stop": "driver_unavailable", "turns": turns, "activations": activations,
                         "stalled_activations": stalled + 1, "harness_installed": False,
                         "error": getattr(result, "error", None)}
@@ -415,7 +417,13 @@ def run_layer_session(
                 sleep(min(driver_backoff_cap_s, driver_backoff_s * driver_retried))
                 current = DRIVER_RETRY_NOTICE
                 continue
-            ended = call({"op": "layer.turn_end", "answered": this_turn_answered})
+            # A turn that did not answer says why, because the Host has no other
+            # way to learn it: see LayerCoordinator._record_turn_failure.
+            ending = {"op": "layer.turn_end", "answered": this_turn_answered}
+            if not this_turn_answered:
+                ending["error_kind"] = getattr(result, "error_kind", None)
+                ending["error"] = getattr(result, "error", None)
+            ended = call(ending)
             if getattr(result, "status", None) != "ok" and getattr(result, "error_kind", None) in {
                     "budget_exhausted", "driver_usage_unresolved", "driver_service_unavailable"}:
                 return {"stop": _failure_stop(result), "turns": turns, "activations": activations,
