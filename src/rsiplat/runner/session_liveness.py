@@ -13,8 +13,22 @@ failed although its child had finished its work.
 
 So the session writes a heartbeat line on its own stdout whenever it is at
 rest. That is the same channel the report travels on, which is the point: data
-on the channel is what keeps it, and a Host reading the stream also gets
-positive liveness for a session that would otherwise be silent for hours.
+on the channel is what keeps it.
+
+**Where the line is and is not visible.** On the default path
+``SshSessionChannel.run`` uses ``subprocess.run(capture_output=True)``, so the
+Host sees nothing until the command exits -- the heartbeats keep the channel
+warm and then arrive all at once with the report. They become observable only
+on the other path: when ``inactivity_timeout_s`` is set,
+``_attempt_watched`` reads the pipes as they fill and, in its own words, treats
+the arrival time of the last byte as a progress clock.
+
+That is the second thing this is for. An inactivity deadline was unusable for a
+layer session before, because a session waiting hours for its child produces no
+bytes and any deadline would have killed a healthy run; with a heartbeat a
+waiting session ticks and only a wedged one goes quiet. The deadline's own
+number is a policy choice and still defaults to 0 (off) -- see Known Issue 2 --
+but the signal it needs now exists.
 """
 from __future__ import annotations
 
