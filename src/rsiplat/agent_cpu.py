@@ -676,6 +676,7 @@ def run_agent_cpu_worker(
     artifacts_resolve: Callable | None = None,
     lease_role: Role = Role.WORKER,
     session_grace_s: int | None = None,
+    session_inactivity_timeout_s: int = 0,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -806,6 +807,9 @@ def run_agent_cpu_worker(
                 engine=harness, session_id=session_id, spec=native_evidence,
                 secrets=_credential_values(merged), resolver=artifacts_resolve)
             try:
+                # The progress deadline goes on this one execution and on no
+                # other: the staging copies above and anything the Host runs on
+                # the same lease are not sessions and do not heartbeat.
                 result = compute.exec(
                     lid,
                     agent_cpu_argv(
@@ -818,6 +822,7 @@ def run_agent_cpu_worker(
                     ),
                     timeout_s=session_s,
                     env=merged or None,
+                    inactivity_timeout_s=max(0, int(session_inactivity_timeout_s or 0)),
                 )
             finally:
                 if streaming is not None:

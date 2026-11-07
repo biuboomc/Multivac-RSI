@@ -259,6 +259,11 @@ def capability_catalog(backend) -> list[dict]:
                     _object({"handle": _HANDLE, "argv": {"type": "array", "items": {"type": "string"},
                                                          "minItems": 1},
                              "env": _ENV, "timeout_s": {"type": "number", "exclusiveMinimum": 0},
+                             # A progress deadline inside timeout_s: seconds the command may
+                             # produce no output before the device stops waiting for it.
+                             # Optional, and sent only when a caller asks, so an ordinary
+                             # execution's recorded arguments are unchanged.
+                             "inactivity_timeout_s": {"type": "integer", "exclusiveMinimum": 0},
                              # a mediated interactive session's channel (in-process; see section 8)
                              "channel": {"type": "string", "pattern": "^session-[a-f0-9]{12}$"}},
                             ("handle", "argv", "env", "timeout_s")),

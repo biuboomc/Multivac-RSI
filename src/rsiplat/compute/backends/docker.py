@@ -456,8 +456,13 @@ class DockerSiblingBackend:
         return mapped
 
     def exec(
-        self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int
+        self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int,
+        *, inactivity_timeout_s: int = 0
     ) -> ExecResult:
+        if int(inactivity_timeout_s or 0):
+            raise BackendError(
+                "this backend does not observe command progress, so it cannot apply "
+                "inactivity_timeout_s; it declares exec_inactivity_bound=False")
         u = self._unit(h)
         if u.state not in (BackendState.RUNNING, BackendState.STARTING):
             # Refresh once in case we are stale.

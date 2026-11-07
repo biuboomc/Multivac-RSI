@@ -60,7 +60,7 @@ import time
 import tempfile
 import tarfile
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Iterator, Mapping, Sequence
 
@@ -521,6 +521,7 @@ class RjobRlaunchBackend:
             env_injection=True,
             sessions=self._enable_sshd,
             direct_ssh=self._enable_sshd and self._direct_ssh_port is not None,
+            exec_inactivity_bound=self._enable_sshd,
             exclusive=True,
             measures_gpu_time=False,
             measures_gpu_idle=False,
@@ -1162,11 +1163,23 @@ class RjobRlaunchBackend:
             raise BackendObservationError("scheduler status query unavailable; existing handle retained") from error
 
     def exec(
-        self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int
+        self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int,
+        *, inactivity_timeout_s: int = 0
     ) -> ExecResult:
+        # Before the handle is resolved: a deadline this backend cannot honour is
+        # refused whatever the handle is, so the refusal cannot be masked by an
+        # unrelated lookup failure.
+        if int(inactivity_timeout_s or 0) and not self._enable_sshd:
+            raise BackendError("an inactivity bound needs the session channel (enable_sshd=False)")
         job = self._job(h)
         self._wait_running(job)
         ch = self._channel_for(job)
+        quiet = max(0, int(inactivity_timeout_s or 0))
+        if quiet:
+            # On the channel this execution obtained, not on the factory: the
+            # deadline belongs to the one command whose bytes are being read,
+            # and a channel is built per execution here.
+            ch.target = replace(ch.target, inactivity_timeout_s=quiet)
         try:
             if env:
                 export = " ".join(

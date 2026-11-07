@@ -1,0 +1,178 @@
+"""The Agent session's progress deadline, and why it belongs to the session.
+
+A wall says how long a command may take. It cannot say that a command has
+stopped working: `ac001-val-ai4ai-double-20261107a` held a lease for 7h26m
+after its channel went quiet, inside a wall that had not expired. The missing
+signal is progress, observed above the transport as bytes arriving from the
+command -- and it only became usable once a session started writing a
+heartbeat line at every point where it waits rather than works
+(``rsiplat.runner.session_liveness``), because before that a healthy session
+waiting on a child run looked exactly like a stuck one.
+
+So the deadline is per execution, not per lease and not per backend: a
+training step on the same unit may legitimately be silent for an hour.
+"""
+import pytest
+
+from rsiplat.agent_cpu import run_agent_cpu_worker
+from rsiplat.agent_process import AgentDriverSpec, AgentProcessSpec
+from rsiplat.compute.backend import Capabilities
+from rsiplat.compute.lease import LeaseRejected
+from rsiplat.host import Host
+from tests.fakes import TEST_RUNNER_IMAGE, FakeGpuBackend
+
+
+def _spec(**over):
+    raw = {"harness": "dsh", "driver": {"kind": "openai_compatible", "base_url": "https://g/v1",
+                                        "model": "m", "api_key_env": "K"}}
+    raw.update(over)
+    return AgentProcessSpec.from_mapping(raw)
+
+
+# ---------------------------------------------------------------- declaration
+
+def test_a_backend_declares_nothing_by_default():
+    """So a backend that cannot observe progress cannot silently accept a bound."""
+    assert Capabilities(name="x").exec_inactivity_bound is False
+
+
+def test_the_agent_block_carries_the_number():
+    assert _spec().inactivity_timeout_s is None
+    assert _spec(inactivity_timeout_s=600).inactivity_timeout_s == 600
+
+
+@pytest.mark.parametrize("bad", [0, -1, 7200, 9000, 600.0, "600", True])
+def test_a_bound_outside_the_wall_or_not_an_integer_is_refused(bad):
+    """It is a deadline inside timeout_s, so it cannot be 0, negative or >= the wall."""
+    with pytest.raises(ValueError, match="inactivity_timeout_s"):
+        _spec(inactivity_timeout_s=bad)
+
+
+def test_a_run_configuration_may_set_it():
+    from rsiplat.run_config import _fields
+    _fields({"inactivity_timeout_s": 600}, ("inactivity_timeout_s",), "agent")
+    with pytest.raises(ValueError, match="unknown fields"):
+        _fields({"inactivity_timeout_sec": 600}, ("inactivity_timeout_s",), "agent")
+
+
+# ------------------------------------------------------------------- gateway
+
+def _host(tmp_path, *, bound: bool):
+    from tests.conftest import make_task
+    backend = FakeGpuBackend(inactivity_bound=bound)
+    return Host.create(make_task(strict=True, train_gpu=1), backend, tmp_path / "run",
+                       secrets={"AGENT_LLM_KEY": "sk-agent", "JUDGE_LLM_KEY": "sk-judge"}), backend
+
+
+def test_a_bound_is_refused_on_a_backend_that_does_not_declare_it(tmp_path):
+    """Refused, not dropped: a caller who asked and silently did not get it
+    would wait the whole wall on a unit that stopped working."""
+    host, backend = _host(tmp_path, bound=False)
+    try:
+        with pytest.raises(LeaseRejected, match="exec_inactivity_bound"):
+            run_agent_cpu_worker(host.host_compute(), harness="dsh", prompt="p", timeout_s=60,
+                                 image=TEST_RUNNER_IMAGE, session_inactivity_timeout_s=30)
+    finally:
+        host.close()
+
+
+def test_the_refusal_names_the_backend(tmp_path):
+    host, backend = _host(tmp_path, bound=False)
+    try:
+        with pytest.raises(LeaseRejected, match="fake-gpu"):
+            run_agent_cpu_worker(host.host_compute(), harness="dsh", prompt="p", timeout_s=60,
+                                 image=TEST_RUNNER_IMAGE, session_inactivity_timeout_s=30)
+    finally:
+        host.close()
+
+
+def test_without_a_bound_the_keyword_is_not_passed_at_all(tmp_path):
+    """Every backend written before this argument existed keeps working."""
+    host, backend = _host(tmp_path, bound=False)
+    try:
+        res = run_agent_cpu_worker(host.host_compute(), harness="dsh", prompt="p", timeout_s=60,
+                                   image=TEST_RUNNER_IMAGE)
+        assert res.exit_code == 0
+        assert set(backend.exec_inactivity) == {0}
+    finally:
+        host.close()
+
+
+# -------------------------------------------------------------- the scoping
+
+def test_only_the_session_execution_carries_the_bound(tmp_path):
+    """The staging and diagnostic commands on the same lease are not sessions
+    and do not heartbeat, so a deadline on them would condemn healthy work."""
+    host, backend = _host(tmp_path, bound=True)
+    try:
+        res = run_agent_cpu_worker(host.host_compute(), harness="dsh", prompt="p", timeout_s=60,
+                                   image=TEST_RUNNER_IMAGE, session_inactivity_timeout_s=30)
+        assert res.exit_code == 0
+    finally:
+        host.close()
+    assert 30 in backend.exec_inactivity, backend.exec_inactivity
+    assert backend.exec_inactivity.count(30) == 1, backend.exec_inactivity
+    assert set(backend.exec_inactivity) <= {0, 30}, backend.exec_inactivity
+
+
+# ------------------------------------------------------------------ transport
+
+def test_the_channel_target_receives_the_number():
+    """The deadline lands where the bytes are read, not on the lease."""
+    from rsiplat.compute.ssh_channel import SshTarget
+    assert SshTarget(host="h", user="root").inactivity_timeout_s == 0
+    assert SshTarget(host="h", user="root", inactivity_timeout_s=600).inactivity_timeout_s == 600
+
+
+def test_rjob_declares_the_capability_only_with_a_session_channel():
+    """Without sshd there is no channel whose bytes could be observed, so the
+    capability must follow enable_sshd rather than being asserted flatly."""
+    from rjob_site import rjob_site
+    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    with_sshd = RjobRlaunchBackend(**rjob_site(enable_sshd=True))
+    without = RjobRlaunchBackend(**rjob_site(enable_sshd=False))
+    assert with_sshd.capabilities().exec_inactivity_bound is True
+    assert without.capabilities().exec_inactivity_bound is False
+
+
+def test_rjob_refuses_a_bound_it_has_no_channel_for():
+    """A backend that declared False must raise rather than drop the deadline."""
+    from rjob_site import rjob_site
+    from rsiplat.compute.backend import BackendError
+    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    backend = RjobRlaunchBackend(**rjob_site(enable_sshd=False))
+    with pytest.raises(BackendError, match="session channel"):
+        backend.exec("rjob-nonexistent", ["true"], {}, 10, inactivity_timeout_s=30)
+
+
+def test_an_interactive_channel_refuses_a_deadline_it_would_drop(tmp_path):
+    """The channel's commands go through the caller's own channel, whose target
+    already carries the deadline, so accepting one here would report a bound
+    that nothing applies -- and the refusal comes before the channel lookup, so
+    an unknown channel cannot mask it."""
+    from rsiplat.compute.backend import BackendError
+    from rsiplat.compute.device_runtime import ComputeDeviceRuntime
+    from rsiplat.compute.backend import ExecResult
+
+    class _Channel:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, argv, timeout_s, **kw):
+            self.calls.append((list(argv), timeout_s, kw))
+            return ExecResult(0, "", "", 0.0)
+
+        def close(self):
+            pass
+
+    device = ComputeDeviceRuntime("compute:test", FakeGpuBackend(inactivity_bound=True))
+    device.adopt_resource("unit-1", lease_id="lease-000000000000", role="worker")
+    channel = _Channel()
+    channel_id = device.register_channel("unit-1", channel)
+    base = {"handle": "unit-1", "argv": ["true"], "env": {}, "timeout_s": 10,
+            "channel": channel_id}
+    with pytest.raises(BackendError, match="channel's own target"):
+        device.call("compute.exec", dict(base, inactivity_timeout_s=30))
+    assert channel.calls == [], "the refusal must come before the channel runs anything"
+    device.call("compute.exec", dict(base))
+    assert len(channel.calls) == 1

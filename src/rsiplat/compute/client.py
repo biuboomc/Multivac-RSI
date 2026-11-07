@@ -88,9 +88,17 @@ class ComputeClient:
         """Copy an artifact (or a file from the agent workspace) into the unit."""
         self._gw.put(lease, src, dst, requester=self._requester)
 
-    def exec(self, lease: LeaseId, argv: list[str], timeout_s: int, env: Mapping[str, str] | None = None) -> ExecResult:
-        """Run one command. Agent-supplied ``env`` cannot override policy-injected keys."""
-        return self._gw.exec(lease, list(argv), timeout_s, env, requester=self._requester)
+    def exec(self, lease: LeaseId, argv: list[str], timeout_s: int, env: Mapping[str, str] | None = None,
+             *, inactivity_timeout_s: int = 0) -> ExecResult:
+        """Run one command. Agent-supplied ``env`` cannot override policy-injected keys.
+
+        ``inactivity_timeout_s`` is the per-execution progress deadline; see
+        :meth:`rsiplat.compute.backend.ComputeBackend.exec`. It is 0 for every
+        caller that does not ask, and the gateway refuses it on a backend that
+        does not declare ``exec_inactivity_bound``.
+        """
+        return self._gw.exec(lease, list(argv), timeout_s, env, requester=self._requester,
+                             inactivity_timeout_s=inactivity_timeout_s)
 
     def require_tracked_execution(self):
         return self._gw.require_tracked_execution()

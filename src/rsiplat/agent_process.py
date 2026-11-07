@@ -37,6 +37,16 @@ class AgentProcessSpec:
     # Seconds before timeout_s at which the runner stops between turns;
     # None uses min(900, timeout_s // 10).
     session_grace_s: int | None = None
+    #: Seconds the session's own command may produce no output before the
+    #: transport stops waiting for it. None leaves only ``timeout_s``, which is
+    #: what every run did before this existed. It belongs to the session and
+    #: not to the lease: a training step on the same unit may legitimately be
+    #: silent for an hour, and a session cannot, because since
+    #: ``runner/session_liveness`` it writes a heartbeat line at every point
+    #: where it is waiting rather than working. So silence here means stuck,
+    #: and `ac001-val-ai4ai-double-20261107a` is the run that showed what the
+    #: absence costs: 7h26m holding a lease after its channel went quiet.
+    inactivity_timeout_s: int | None = None
 
     def __post_init__(self) -> None:
         if not self.harness.strip() or self.harness == "stub":
@@ -46,6 +56,11 @@ class AgentProcessSpec:
         if self.session_grace_s is not None and (type(self.session_grace_s) is not int
                                                  or not 0 < self.session_grace_s < self.timeout_s):
             raise ValueError("Agent session_grace_s must be a positive integer below timeout_s")
+        if self.inactivity_timeout_s is not None and (type(self.inactivity_timeout_s) is not int
+                                                      or not 0 < self.inactivity_timeout_s < self.timeout_s):
+            raise ValueError(
+                "Agent inactivity_timeout_s must be a positive integer below timeout_s; it is a "
+                "progress deadline inside the wall, not a second wall")
         object.__setattr__(self, "env", freeze_json(self.env))
         from rsiplat.driver_transport import validate_transport
         object.__setattr__(self,'driver_transport',freeze_json(validate_transport(self.driver_transport)))
@@ -73,7 +88,8 @@ class AgentProcessSpec:
                    env=dict(raw.get("env") or {}),
                    evidence=AgentEvidenceSpec.from_mapping(raw.get("evidence", {})),
                    driver_transport=raw.get('driver_transport',{}),
-                   session_grace_s=raw.get('session_grace_s'))
+                   session_grace_s=raw.get('session_grace_s'),
+                   inactivity_timeout_s=raw.get('inactivity_timeout_s'))
 
 
 def configured_agent_env(spec: AgentProcessSpec, *, credential_override: str | None = None) -> dict[str, str]:

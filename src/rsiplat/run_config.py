@@ -197,7 +197,7 @@ class RunConfig:
             if isinstance(value, list): return [expand(item) for item in value]
             return value
         agent = _object(raw.get("agent"), "agent")
-        _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env", "worker", "evidence", "driver_transport", "harness_profile"), "agent")
+        _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env", "worker", "evidence", "driver_transport", "harness_profile", "inactivity_timeout_s"), "agent")
         harness_profile = agent.pop("harness_profile", None)
         if harness_profile is not None:
             harness_profile = resolve(expand(harness_profile), "agent.harness_profile")

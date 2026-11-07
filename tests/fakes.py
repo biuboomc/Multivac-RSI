@@ -54,7 +54,12 @@ class FakeGpuBackend:
     reported PENDING could not exercise the second one."""
 
     def __init__(self, queue_polls: int = 0, boot_polls: int = 0, max_gpu: int = 8, sessions: bool = True,
-                 network_modes=frozenset({NetworkMode.NONE, NetworkMode.WHITELIST, NetworkMode.OPEN})):
+                 network_modes=frozenset({NetworkMode.NONE, NetworkMode.WHITELIST, NetworkMode.OPEN}),
+                 inactivity_bound: bool = False):
+        # Off by default, so every existing test keeps a backend that does not
+        # declare the capability and the gateway's refusal stays reachable.
+        self.inactivity_bound = bool(inactivity_bound)
+        self.exec_inactivity: list[int] = []
         self.queue_polls = queue_polls
         self.boot_polls = boot_polls
         self.max_gpu = max_gpu
@@ -74,6 +79,7 @@ class FakeGpuBackend:
             network_modes=self._network_modes, read_only_mounts=True, read_write_mounts=True,
             env_injection=True, sessions=self._sessions, exclusive=True, measures_gpu_time=True,
             measures_gpu_idle=True, may_queue=self.queue_polls > 0, may_preempt=True, supports_pools=True,
+            exec_inactivity_bound=self.inactivity_bound,
         )
 
     def _u(self, h: Handle) -> _Unit:
@@ -110,10 +116,12 @@ class FakeGpuBackend:
     def set_gpu_idle(self, h: Handle, idle_s: float) -> None:
         self.units[h].gpu_idle_s = idle_s
 
-    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
+    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int,
+             *, inactivity_timeout_s: int = 0) -> ExecResult:
         u = self._u(h)
         if u.state != BackendState.RUNNING:
             raise BackendError("unit not running")
+        self.exec_inactivity.append(int(inactivity_timeout_s))
         self.last_exec_timeout_s = int(timeout_s)
         self.exec_timeouts.append(int(timeout_s))
         u.logs.append(" ".join(argv))

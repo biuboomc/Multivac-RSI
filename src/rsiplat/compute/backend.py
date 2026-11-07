@@ -174,6 +174,12 @@ class Capabilities:
     tracked_executions: bool = False  # stable command identities and authoritative lookup/observation
     retained_resources: bool = False  # attach/fence an existing resource with original resolved policy
     direct_ssh: bool = False  # agent-held per-lease keys; bytes relayed to the unit's sshd (DirectSshBackend)
+    #: ``exec`` honours ``inactivity_timeout_s``: it observes progress above the
+    #: transport, as bytes arriving from the command, and gives up on a unit
+    #: that answers keepalives while producing nothing. A backend that cannot
+    #: observe that must declare False and refuse a non-zero bound rather than
+    #: ignore it, because ignoring it would report a bound that is not applied.
+    exec_inactivity_bound: bool = False
 
     def unsupported(self, resolved: ResolvedLease) -> list[str]:
         """Return human-readable reasons this backend cannot honour the lease."""
@@ -305,7 +311,21 @@ class ComputeBackend(Protocol):
 
     def status(self, h: Handle) -> BackendState: ...
 
-    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult: ...
+    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int,
+             *, inactivity_timeout_s: int = 0) -> ExecResult:
+        """Run one command. ``timeout_s`` is the wall.
+
+        ``inactivity_timeout_s`` is a second, independent deadline: seconds the
+        command may produce no output before the backend stops waiting. 0 means
+        only the wall applies, which is every caller that does not ask. It is a
+        per-execution argument and not a lease or backend setting on purpose --
+        a training step may legitimately be silent for an hour on the same unit
+        where an agent session must not be.
+
+        A backend that does not declare ``exec_inactivity_bound`` must raise
+        ``BackendError`` for a non-zero value.
+        """
+        ...
 
     def copy_in(self, h: Handle, src: str, dst: str) -> None:
         """``src`` is a host path; ``dst`` is a path inside the unit. Backends that

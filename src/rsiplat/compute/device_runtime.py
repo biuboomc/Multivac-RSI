@@ -452,6 +452,15 @@ class ComputeDeviceRuntime:
             self._observed(handle, state)
             return {"state": state}, {"kind": "scheduler_record", "details": {"state": state}}
         if capability_id == "compute.exec" and arguments.get("channel"):
+            if int(arguments.get("inactivity_timeout_s") or 0):
+                # Refused rather than dropped, and before the channel is looked
+                # up so an unrelated lookup failure cannot mask it: an
+                # interactive channel's commands run through the channel the
+                # caller already holds, whose own target carries the deadline,
+                # so accepting it here would report a bound nothing applies.
+                raise BackendError(
+                    "an interactive channel's commands carry no per-execution inactivity "
+                    "deadline; set it on the channel's own target")
             with self._lock:
                 owner, channel = self._channels.get(arguments["channel"], (None, None))
             if channel is None:  # closed after the request was accepted
@@ -461,8 +470,14 @@ class ComputeDeviceRuntime:
             return body, {"kind": "command_result", "details": {"exit_code": body["exit_code"],
                                                                 "channel": "session"}}
         if capability_id == "compute.exec":
-            outcome = backend.exec(Handle(handle), list(arguments["argv"]), dict(arguments["env"]),
-                                   arguments["timeout_s"])
+            # Absent for every caller that does not ask, so the recorded
+            # arguments of an ordinary execution are unchanged.
+            quiet = int(arguments.get("inactivity_timeout_s") or 0)
+            outcome = (backend.exec(Handle(handle), list(arguments["argv"]), dict(arguments["env"]),
+                                    arguments["timeout_s"], inactivity_timeout_s=quiet)
+                       if quiet else
+                       backend.exec(Handle(handle), list(arguments["argv"]), dict(arguments["env"]),
+                                    arguments["timeout_s"]))
             body = profile.exec_result_json(outcome)
             return body, {"kind": "command_result", "details": {"exit_code": body["exit_code"]}}
         if capability_id in ("compute.copy_in", "compute.copy_out"):
@@ -634,9 +649,20 @@ class RuntimeBackend:
     def status(self, h: Handle) -> BackendState:
         return BackendState(self._call("compute.status", {"handle": h})["state"])
 
-    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
-        return profile.exec_result(self._call("compute.exec", {"handle": h, "argv": list(argv), "env": dict(env),
-                                                               "timeout_s": timeout_s}))
+    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int,
+             *, inactivity_timeout_s: int = 0) -> ExecResult:
+        """The device is in-process, so it carries the deadline to the real backend.
+
+        This wrapper sits between the gateway and every backend, and it
+        forwards ``capabilities()`` unchanged -- so refusing the deadline here
+        would make ``exec_inactivity_bound`` unreachable for all of them. The
+        argument is added to the recorded arguments only when a caller asked
+        for it, which leaves every ordinary execution's record as it was.
+        """
+        arguments = {"handle": h, "argv": list(argv), "env": dict(env), "timeout_s": timeout_s}
+        if int(inactivity_timeout_s or 0):
+            arguments["inactivity_timeout_s"] = int(inactivity_timeout_s)
+        return profile.exec_result(self._call("compute.exec", arguments))
 
     def copy_in(self, h: Handle, src: str, dst: str) -> None:
         self._call("compute.copy_in", {"handle": h, "src": str(src), "dst": str(dst)})

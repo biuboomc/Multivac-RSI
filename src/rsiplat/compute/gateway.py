@@ -967,6 +967,7 @@ class PolicyGateway:
         timeout_s: int,
         env: Mapping[str, str] | None = None,
         requester: Requester = Requester.HOST,
+        inactivity_timeout_s: int = 0,
     ) -> ExecResult:
         live = self._live_of(lid)
         self._authorize(live, requester, op="exec")
@@ -980,10 +981,21 @@ class PolicyGateway:
             if live.rec.state == LeaseState.READY:
                 live.rec.transition(LeaseState.RUNNING)
             effective = self._exec_timeout_s(live, timeout_s)
+            quiet = max(0, int(inactivity_timeout_s or 0))
+            if quiet and not self.backend.capabilities().exec_inactivity_bound:
+                # Refused here rather than dropped: a caller that asked for a
+                # progress deadline and silently did not get one would wait the
+                # whole wall on a unit that stopped working, which is the
+                # failure this argument exists to end.
+                raise LeaseRejected(
+                    f"backend {self.backend.capabilities().name} does not declare "
+                    f"exec_inactivity_bound, so it cannot apply an inactivity deadline",
+                    "capability")
             live.untracked_active=True
             self._persist_retained(live)
             try:
-                res = self.backend.exec(h, argv, merged, effective)
+                res = (self.backend.exec(h, argv, merged, effective, inactivity_timeout_s=quiet)
+                       if quiet else self.backend.exec(h, argv, merged, effective))
             except BackendError as e:
                 self._fail(live, str(e))
                 raise
