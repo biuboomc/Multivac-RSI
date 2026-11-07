@@ -48,11 +48,15 @@ class _Unit:
 
 class FakeGpuBackend:
     """Every exec returns exit 0 and echoes argv. ``queue_polls`` controls how many
-    ``status()`` calls a unit stays PENDING before RUNNING."""
+    ``status()`` calls a unit stays PENDING before RUNNING, and ``boot_polls``
+    how many it then stays STARTING -- the gateway bounds the scheduler's queue
+    and the pod coming up with separate deadlines, so a fake that only ever
+    reported PENDING could not exercise the second one."""
 
-    def __init__(self, queue_polls: int = 0, max_gpu: int = 8, sessions: bool = True,
+    def __init__(self, queue_polls: int = 0, boot_polls: int = 0, max_gpu: int = 8, sessions: bool = True,
                  network_modes=frozenset({NetworkMode.NONE, NetworkMode.WHITELIST, NetworkMode.OPEN})):
         self.queue_polls = queue_polls
+        self.boot_polls = boot_polls
         self.max_gpu = max_gpu
         self._sessions = sessions
         self._network_modes = frozenset(network_modes)
@@ -92,9 +96,11 @@ class FakeGpuBackend:
         u = self.units.get(h)
         if u is None:
             return BackendState.GONE
-        if u.state == BackendState.PENDING:
+        if u.state in (BackendState.PENDING, BackendState.STARTING):
             self._polls[h] += 1
-            if self._polls[h] >= self.queue_polls:
+            if u.state == BackendState.PENDING and self._polls[h] >= self.queue_polls:
+                u.state = BackendState.STARTING if self.boot_polls else BackendState.RUNNING
+            elif u.state == BackendState.STARTING and self._polls[h] >= self.queue_polls + self.boot_polls:
                 u.state = BackendState.RUNNING
         return u.state
 

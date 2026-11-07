@@ -14,7 +14,8 @@ import pytest
 from conftest import make_task
 from fakes import FakeGpuBackend
 from rsiplat.budget import LedgerKind
-from rsiplat.compute.gateway import DEFAULT_PROVISIONING_TIMEOUT_S
+from rsiplat.compute.backend import BackendState
+from rsiplat.compute.gateway import DEFAULT_PROVISIONING_TIMEOUT_S, DEFAULT_QUEUE_TIMEOUT_S
 from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
 from rsiplat.host import Host
 
@@ -23,20 +24,32 @@ def spec():
     return LeaseSpec(role=Role.TRAIN, image='registry.example/test@sha256:' + 'a' * 64, gpu=1, timeout_s=60)
 
 
-def open_host(tmp_path, *, provisioning_timeout_s=None, queue_polls=10 ** 9):
-    """A host whose backend never reports RUNNING, so a lease stays PROVISIONING."""
-    extra = {} if provisioning_timeout_s is None else {'provisioning_timeout_s': provisioning_timeout_s}
+def open_host(tmp_path, *, provisioning_timeout_s=None, queue_timeout_s=None,
+              queue_polls=10 ** 9, boot_polls=0):
+    """A host whose backend never reports RUNNING, so a lease stays PROVISIONING.
+
+    ``queue_polls`` keeps it PENDING and ``boot_polls`` then keeps it STARTING,
+    which is the distinction the two deadlines are drawn on.
+    """
+    extra = {name: value for name, value in (('provisioning_timeout_s', provisioning_timeout_s),
+                                             ('queue_timeout_s', queue_timeout_s))
+             if value is not None}
     return Host.create(make_task(strict=False, extra=extra),
-                       FakeGpuBackend(queue_polls=queue_polls), tmp_path / 'run')
+                       FakeGpuBackend(queue_polls=queue_polls, boot_polls=boot_polls), tmp_path / 'run')
+
+
+def phase(host, lease, state):
+    return host.gateway._phase_spent(host.gateway._live[lease], state.value)
 
 
 def test_a_lease_that_never_becomes_ready_is_failed(tmp_path):
-    host = open_host(tmp_path, provisioning_timeout_s=0.05)
+    """This backend reports PENDING, so what bounds it here is the queue."""
+    host = open_host(tmp_path, queue_timeout_s=0.05)
     try:
         client = host.agent_context().compute
         lease = client.request(spec())
         assert host.gateway._live[lease].rec.state == LeaseState.PROVISIONING
-        assert host.gateway._live[lease].provisioning_deadline is not None
+        assert host.gateway._live[lease].phase == BackendState.PENDING.value
         time.sleep(0.1)
         with pytest.raises(RuntimeError, match='terminal state'):
             client.wait(lease, timeout_s=2)
@@ -49,7 +62,7 @@ def test_a_lease_that_never_becomes_ready_is_failed(tmp_path):
 
 def test_a_lease_that_never_became_ready_is_not_billed(tmp_path):
     """Nothing was ever held, so this is an infra failure and not a TIMEOUT."""
-    host = open_host(tmp_path, provisioning_timeout_s=0.05)
+    host = open_host(tmp_path, queue_timeout_s=0.05)
     try:
         client = host.agent_context().compute
         lease = client.request(spec())
@@ -65,11 +78,11 @@ def test_a_lease_that_never_became_ready_is_not_billed(tmp_path):
 
 def test_zero_disables_the_deadline(tmp_path):
     """The convention compute/ssh_channel.py already uses for its inactivity wall."""
-    host = open_host(tmp_path, provisioning_timeout_s=0)
+    host = open_host(tmp_path, provisioning_timeout_s=0, queue_timeout_s=0)
     try:
         client = host.agent_context().compute
         lease = client.request(spec())
-        assert host.gateway._live[lease].provisioning_deadline is None
+        assert (host.gateway._provisioning_timeout_s, host.gateway._queue_timeout_s) == (0.0, 0.0)
         time.sleep(0.1)
         assert client.state(lease) == LeaseState.PROVISIONING
         assert host.ledger.of_kind(LedgerKind.INFRA_FAILURE) == []
@@ -79,12 +92,12 @@ def test_zero_disables_the_deadline(tmp_path):
 
 def test_a_lease_that_becomes_ready_is_not_subject_to_it(tmp_path):
     """queue_polls=2: request observes PENDING, the next observation is RUNNING."""
-    host = open_host(tmp_path, provisioning_timeout_s=1.0, queue_polls=2)
+    host = open_host(tmp_path, provisioning_timeout_s=1.0, queue_timeout_s=1.0, queue_polls=2)
     try:
         client = host.agent_context().compute
         lease = client.request(spec())
         assert client.state(lease) == LeaseState.READY
-        assert host.gateway._live[lease].provisioning_deadline is None
+        assert host.gateway._live[lease].phase is None
         time.sleep(1.2)  # well past what the provisioning deadline would have been
         assert client.exec(lease, ['python', 'train.py'], timeout_s=5).exit_code == 0
         assert host.ledger.of_kind(LedgerKind.INFRA_FAILURE) == []
@@ -92,22 +105,86 @@ def test_a_lease_that_becomes_ready_is_not_subject_to_it(tmp_path):
         host.close()
 
 
-def test_the_task_package_may_state_the_deadline(tmp_path):
-    host = open_host(tmp_path, provisioning_timeout_s=1234)
+def test_the_task_package_may_state_either_deadline(tmp_path):
+    host = open_host(tmp_path, provisioning_timeout_s=1234, queue_timeout_s=4321)
     try:
         assert host.gateway._provisioning_timeout_s == 1234.0
+        assert host.gateway._queue_timeout_s == 4321.0
     finally:
         host.close()
 
 
-def test_the_default_applies_when_nothing_states_it(tmp_path):
+def test_the_defaults_apply_when_nothing_states_them(tmp_path):
     host = open_host(tmp_path)
     try:
         assert host.gateway._provisioning_timeout_s == DEFAULT_PROVISIONING_TIMEOUT_S
+        assert host.gateway._queue_timeout_s == DEFAULT_QUEUE_TIMEOUT_S
+        # The queue is allowed far longer than the boot, because a queued lease
+        # holds no device and a pod that cannot come up never will.
+        assert host.gateway._queue_timeout_s > host.gateway._provisioning_timeout_s
     finally:
         host.close()
 
 
-def test_a_value_that_is_not_seconds_is_refused(tmp_path):
+@pytest.mark.parametrize('name', ['provisioning_timeout_s', 'queue_timeout_s'])
+def test_a_value_that_is_not_seconds_is_refused(tmp_path, name):
     with pytest.raises(ValueError, match='number of seconds'):
-        open_host(tmp_path, provisioning_timeout_s='soon')
+        open_host(tmp_path, **{name: 'soon'})
+
+
+def test_a_slow_queue_does_not_spend_the_deadline_meant_for_the_boot(tmp_path):
+    """The failure this split exists for.
+
+    ac001-val-ai4ai-double-20261107c reported provisioning_s 1802.5, held_s
+    0.0, infra_failure true -- and nothing about which half it was. Its own
+    configuration already said ready_timeout_s 172800, so the caller was
+    willing to wait 48 hours; a single bound one layer down ended it in half an
+    hour. A lease still in the scheduler's queue must not be charged against
+    the time allowed for coming up.
+    """
+    host = open_host(tmp_path, provisioning_timeout_s=0.05, queue_timeout_s=10)
+    try:
+        client = host.agent_context().compute
+        lease = client.request(spec())
+        time.sleep(0.2)
+        assert client.state(lease) == LeaseState.PROVISIONING
+        assert phase(host, lease, BackendState.PENDING) > 0.05
+        assert phase(host, lease, BackendState.STARTING) == 0
+        assert host.ledger.of_kind(LedgerKind.INFRA_FAILURE) == []
+    finally:
+        host.close()
+
+
+def test_a_pod_that_cannot_come_up_is_failed_on_the_boot_bound(tmp_path):
+    """queue_polls=1 then STARTING forever: the queue is over, the boot is not."""
+    host = open_host(tmp_path, provisioning_timeout_s=0.05, queue_timeout_s=600,
+                     queue_polls=1, boot_polls=10 ** 9)
+    try:
+        client = host.agent_context().compute
+        lease = client.request(spec())
+        assert host.gateway._live[lease].phase == BackendState.STARTING.value
+        time.sleep(0.1)
+        with pytest.raises(RuntimeError, match='terminal state'):
+            client.wait(lease, timeout_s=2)
+        assert host.gateway._live[lease].rec.state == LeaseState.FAILED
+        notes = [e.note for e in host.ledger.of_kind(LedgerKind.INFRA_FAILURE)]
+        assert any('coming up' in n and 'never became ready' in n for n in notes), notes
+    finally:
+        host.close()
+
+
+def test_the_receipt_says_how_long_each_phase_took(tmp_path):
+    """So a finished run says whether it waited for a machine or failed to boot."""
+    host = open_host(tmp_path, queue_polls=2, boot_polls=2)
+    try:
+        client = host.agent_context().compute
+        lease = client.request(spec())
+        while client.state(lease) != LeaseState.READY:
+            pass
+        receipt = client.release(lease)
+        assert receipt.scheduler_queue_s > 0
+        assert receipt.boot_s > 0
+        # Their sum is what provisioning_s measured as one number.
+        assert receipt.scheduler_queue_s + receipt.boot_s <= receipt.provisioning_s + 0.05
+    finally:
+        host.close()

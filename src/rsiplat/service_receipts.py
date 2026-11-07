@@ -53,7 +53,8 @@ class ReceiptCapture:
             journal.append(kind+'_resource_released',job_id=identifier,lease_id=receipt.lease,
                 role=receipt.role.value,final_state=receipt.final_state.value,usage=asdict(receipt.usage),
                 held_s=receipt.held_s,queued_s=receipt.queued_s,provisioning_s=receipt.provisioning_s,
-                gpu_count=receipt.gpu_count,infra_failure=receipt.infra_failure)
+                gpu_count=receipt.gpu_count,infra_failure=receipt.infra_failure,
+                scheduler_queue_s=receipt.scheduler_queue_s,boot_s=receipt.boot_s)
 
 
 class _CapturingCompute:

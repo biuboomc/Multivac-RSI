@@ -166,10 +166,44 @@ class SshTunnel:
 #: for the backend-side readiness wait, so the stack states one number for how
 #: long a lease may take to become usable.
 #:
-#: This is still a policy number. Raise it if a legitimate queue here can
-#: exceed half an hour -- the runs measured above queued for ~0 s, so queueing
-#: is accounted separately and did not contribute.
-DEFAULT_PROVISIONING_TIMEOUT_S = 1800.0
+#: This is still a policy number, and a wider one than the sentence it used to
+#: carry. That sentence said the measured runs "queued for ~0 s, so queueing is
+#: accounted separately and did not contribute", which reads as though the
+#: scheduler's queue were measured elsewhere. It is not.  ``queued_s`` spans
+#: QUEUED to PROVISIONING, and those two transitions are adjacent statements
+#: either side of one lock release (see ``lease``), so it measures this
+#: gateway's own admission and is ~0 by construction -- 2.4e-06 s in every
+#: lease of ac001-val-ai4ai-double-20261107c. The cluster's queue falls inside
+#: ``provisioning_s``, because PROVISIONING ends only when the backend reports
+#: RUNNING.
+#:
+#: So this number bounds *waiting for a GPU at all*, queue included, and a busy
+#: pool and a broken submission reach it identically. That is what cost
+#: ac001-val-ai4ai-double-20261107c its held-out number: provisioning_s 1802.5,
+#: held_s 0.0, infra_failure true, and nothing recorded about which it was. The
+#: same run provisioned successfully in 109.5, 110.5, 458.5 and 1308.9 s, a
+#: spread that is itself mostly queue.
+#:
+#: The distinction exists one layer down and is thrown away here:
+#: ``BackendState.PENDING`` is documented as the scheduler's queue and
+#: ``STARTING`` as image pull and container create, and the rjob backend maps
+#: both. Splitting them -- bounding the boot and letting the queue run against
+#: the run's own wall -- is the fix; this constant is what stands in until then.
+DEFAULT_PROVISIONING_TIMEOUT_S = 3600.0
+
+#: Seconds a lease may spend in the scheduler's queue -- BackendState.PENDING --
+#: before the gateway stops waiting for a machine that may never come free. A
+#: queued lease holds no device, so what this bounds is wall time and a run that
+#: is going nowhere, not hardware.
+#:
+#: It is deliberately generous and it gives something up. The three dead control
+#: arms of 2026-11-02 (ctrl-epfl6/tasr26/iea37-20261101b: provisioning_s 50072 =
+#: 13h54m, queued_s ~0, no agent_lease_ready.json, zero lease.exec) were PENDING
+#: throughout, so a bound that used to catch them inside an hour now lets them
+#: sit for a day. Catching those for the right reason needs the scheduler's own
+#: account of why it will not place the job -- rjob has it, the backend does not
+#: surface it yet -- rather than a shorter clock on every queue.
+DEFAULT_QUEUE_TIMEOUT_S = 86400.0
 
 
 # Env keys an agent may never set on exec(); policy always wins.
@@ -183,9 +217,13 @@ class _Live:
     handle: Handle | None = None
     session: Session | None = None
     ready_deadline: float | None = None
-    #: Armed while the lease is PROVISIONING; ready_deadline cannot cover that
-    #: stretch because the transition that arms it is the one that never happens.
-    provisioning_deadline: float | None = None
+    #: PROVISIONING as the backend reported it, phase by phase. ready_deadline
+    #: cannot cover that stretch -- the transition that arms it is the one that
+    #: never happens -- and one number for the whole of it cannot say whether a
+    #: lease waited for a free machine or failed to boot one.
+    phase_seconds: dict = field(default_factory=dict)
+    phase: str | None = None
+    phase_at: float | None = None
     accounted: bool = False
     final_receipt: LeaseReceipt | None = None
     execution_tracker: object | None = None
@@ -246,6 +284,7 @@ class PolicyGateway:
         retention_journal=None,
         device_journal: str | Path | None = None,
         provisioning_timeout_s: float | None = None,
+        queue_timeout_s: float | None = None,
     ):
         self.task = task
         from rsiplat.compute.role_images import configured_role_images
@@ -265,16 +304,21 @@ class PolicyGateway:
         self.rsi_id: str | None = None
         self._caps = backend.capabilities()
         self.retention_journal=retention_journal
-        # How long a lease may stay PROVISIONING before it is called unusable.
-        # The caller wins; otherwise the task package states it; otherwise
-        # DEFAULT_PROVISIONING_TIMEOUT_S. 0 disables the deadline, matching the
-        # inactivity deadline's convention in compute/ssh_channel.py.
-        configured = (provisioning_timeout_s if provisioning_timeout_s is not None
-                      else task.extra.get("provisioning_timeout_s", DEFAULT_PROVISIONING_TIMEOUT_S))
-        try:
-            self._provisioning_timeout_s = max(0.0, float(configured))
-        except (TypeError, ValueError) as error:
-            raise ValueError("provisioning_timeout_s must be a number of seconds") from error
+        # How long a lease may spend coming up, and how long it may spend in the
+        # scheduler's queue, before it is called unusable. The caller wins;
+        # otherwise the task package states it; otherwise the default. 0
+        # disables either deadline, matching the inactivity deadline's
+        # convention in compute/ssh_channel.py.
+        def seconds(name, given, default):
+            configured = given if given is not None else task.extra.get(name, default)
+            try:
+                return max(0.0, float(configured))
+            except (TypeError, ValueError) as error:
+                raise ValueError(name + " must be a number of seconds") from error
+
+        self._provisioning_timeout_s = seconds("provisioning_timeout_s", provisioning_timeout_s,
+                                               DEFAULT_PROVISIONING_TIMEOUT_S)
+        self._queue_timeout_s = seconds("queue_timeout_s", queue_timeout_s, DEFAULT_QUEUE_TIMEOUT_S)
         self._live: dict[LeaseId, _Live] = {}
         self._research_closed: str | None = None
         _LIVE_GATEWAYS.add(self)
@@ -620,8 +664,9 @@ class PolicyGateway:
         # 4. provision (outside the global lock)
         with live.lock:
             rec.transition(LeaseState.PROVISIONING)
-            if self._provisioning_timeout_s > 0:
-                live.provisioning_deadline = time.monotonic() + self._provisioning_timeout_s
+            # Until the first observation the scheduler has it, so the stretch
+            # opens as queue; _observe_phase corrects it on the first status.
+            live.phase, live.phase_at = BackendState.PENDING.value, time.monotonic()
             if self._caps.retained_resources and self.retention_journal is not None:
                 self._append_retained(live,'admission',{
                     'backend':self._caps.name,'task_id':self.task.task_id,'run_id':self.task.run_id,
@@ -654,10 +699,12 @@ class PolicyGateway:
                 data={"operation":"status", "observation_error_type":type(error).__name__, "lease_retained":True})
             raise BackendObservationError("lease status observation unavailable; query the same lease again") from error
         rec = live.rec
+        if rec.state == LeaseState.PROVISIONING:
+            self._observe_phase(live, st)
         if rec.state == LeaseState.PROVISIONING and st == BackendState.RUNNING:
             rec.transition(LeaseState.READY)
             live.ready_deadline = rec.state_history[-1][1] + rec.spec.timeout_s
-            live.provisioning_deadline = None
+            live.phase, live.phase_at = None, None
             self._persist_retained(live)
         elif st in (BackendState.PREEMPTED, BackendState.GONE) and not rec.state.terminal:
             self._fail(live, f"backend reports {st.value}")
@@ -821,18 +868,54 @@ class PolicyGateway:
                 )
             time.sleep(poll_s)
 
+    def _observe_phase(self, live: _Live, st: BackendState) -> None:
+        """Credit the time since the last observation to the phase it was in.
+
+        One PROVISIONING state covers the scheduler's queue and the pod coming
+        up, and only the backend can tell them apart: BackendState.PENDING is
+        documented as the queue and STARTING as image pull and container
+        create. Keeping them apart is what lets a failure say which it was.
+        ac001-val-ai4ai-double-20261107c reported provisioning_s 1802.5 and
+        nothing else, so a run that may only have been waiting for a busy pool
+        is indistinguishable from one whose image would never boot.
+
+        A backend that reports neither -- rjob maps an unrecognised state to
+        PENDING -- is credited as queue, which is the generous side.
+        """
+        now = time.monotonic()
+        if live.phase is not None and live.phase_at is not None:
+            live.phase_seconds[live.phase] = (live.phase_seconds.get(live.phase, 0.0)
+                                              + (now - live.phase_at))
+        live.phase, live.phase_at = st.value, now
+
+    def _phase_spent(self, live: _Live, phase: str) -> float:
+        """Seconds the lease has spent in one phase, open span included."""
+        spent = float(live.phase_seconds.get(phase, 0.0))
+        if live.phase == phase and live.phase_at is not None:
+            spent += time.monotonic() - live.phase_at
+        return spent
+
     def _enforce_timeout(self, live: _Live) -> None:
         rec = live.rec
-        if (live.provisioning_deadline is not None and rec.state == LeaseState.PROVISIONING
-                and time.monotonic() > live.provisioning_deadline):
+        if rec.state == LeaseState.PROVISIONING:
             # A lease that never became usable delivered nothing, so this is an
             # infrastructure failure and not a TIMEOUT: TIMEOUT bills held time,
             # and nothing was ever held. Power cannot detect this either -- a CPU
             # lease has no device to read, and a GPU was never attached.
-            live.provisioning_deadline = None
-            self._fail(live, f"role={rec.spec.role.value} never became ready within "
-                             f"{self._provisioning_timeout_s:g}s of provisioning")
-            return
+            #
+            # Queue and boot are bounded apart because they fail for different
+            # reasons and the message has to say which: a full pool is not a
+            # broken image, and one of them is worth waiting out.
+            queue_s = self._phase_spent(live, BackendState.PENDING.value)
+            boot_s = self._phase_spent(live, BackendState.STARTING.value)
+            for spent, bound, what in ((queue_s, self._queue_timeout_s, "waiting for a machine"),
+                                       (boot_s, self._provisioning_timeout_s, "coming up")):
+                if bound > 0 and spent > bound:
+                    live.phase, live.phase_at = None, None
+                    self._fail(live, f"role={rec.spec.role.value} never became ready: {spent:.0f}s "
+                                     f"{what} is past the {bound:g}s bound "
+                                     f"(queue {queue_s:.0f}s, coming up {boot_s:.0f}s)")
+                    return
         if live.ready_deadline is not None and not rec.state.terminal and time.monotonic() > live.ready_deadline:
             self._close_interactive(live)
             usage = None
@@ -1703,6 +1786,8 @@ class PolicyGateway:
         r = LeaseReceipt(
             lease=rec.id, role=rec.spec.role, final_state=rec.state, queued_s=q, provisioning_s=p, held_s=held,
             gpu_count=rec.spec.gpu, usage=usage or Usage(), infra_failure=infra_failure,
+            scheduler_queue_s=round(self._phase_spent(live, BackendState.PENDING.value), 3),
+            boot_s=round(self._phase_spent(live, BackendState.STARTING.value), 3),
         )
         if record:
             with self.accounting_group.lock:

@@ -25,7 +25,8 @@ Two waiting limits are overridable here as well, and neither was reachable from
 a run configuration before -- only by editing the task package, which is the
 wrong place for a number that belongs to one run:
 
-``provisioning_timeout_s``
+``provisioning_timeout_s`` (how long a lease may spend coming up),
+``queue_timeout_s`` (how long it may spend in the scheduler's queue)
     How long a lease may stay PROVISIONING before it is called unusable
     (``rsiplat.compute.gateway``). ``0`` disables the deadline. It matters
     because this is the deadline that ends a lease that never becomes usable:
@@ -84,7 +85,7 @@ _ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "
 #: something it does not control, so neither is budget (which is what the run
 #: may spend) nor access policy (which is what it may ask for), and each lands
 #: in ``TaskSpec.extra`` under its own name rather than in a group of its own.
-_LIMITS = ("provisioning_timeout_s", "outside_step")
+_LIMITS = ("provisioning_timeout_s", "queue_timeout_s", "outside_step")
 #: What finalization does when the Agent selected nothing. Not a limit and not
 #: access policy: it changes which candidate the fixed final protocol measures,
 #: and it is read by ``finalize`` here rather than landing in ``TaskSpec.extra``,
@@ -186,11 +187,12 @@ def _check_limits(overrides):
     only finds out there is no such key as ``deadline`` when a person has
     already been asked to deploy something has found out too late.
     """
-    if "provisioning_timeout_s" in overrides:
-        value = overrides["provisioning_timeout_s"]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-            raise ValueError("overrides.provisioning_timeout_s must be a non-negative number"
-                             " of seconds, or 0 to disable the deadline")
+    for name in ("provisioning_timeout_s", "queue_timeout_s"):
+        if name in overrides:
+            value = overrides[name]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                raise ValueError("overrides." + name + " must be a non-negative number"
+                                 " of seconds, or 0 to disable the deadline")
     if "outside_step" in overrides:
         from rsiplat.human_step import POLICY_KEYS, OutsidePolicy
         try:
