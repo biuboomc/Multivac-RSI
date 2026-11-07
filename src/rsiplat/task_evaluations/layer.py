@@ -69,6 +69,24 @@ class _NoEvaluation:
         return {"metrics": {}}
 
 
+# The child-run limits a configuration may set. Derived from ChildLimits rather
+# than listed, because ca1b9a3e added finalize_grace_s to two shipped configs
+# and this check -- then a literal {"timeout_s", "stop_grace_s"} -- refused
+# them at launch while --check-only passed them, so the commit was never
+# exercised by a run. What stays out is what this evaluation decides itself:
+# ssh comes from lower_ssh, and a layer has exactly one lower layer.
+_LAYER_OWNED_LIMITS = frozenset({"ssh", "max_children", "max_concurrent"})
+
+
+def _configured_child_limits() -> frozenset:
+    from rsiplat.child_runs import ChildLimits
+
+    return frozenset(ChildLimits.__dataclass_fields__) - _LAYER_OWNED_LIMITS
+
+
+CONFIGURED_CHILD_LIMITS = _configured_child_limits()
+
+
 class LayerEvaluation:
     is_layer = True
     #: Finalization reports the stack's outcome; this layer selects no candidate.
@@ -112,8 +130,10 @@ class LayerEvaluation:
             if unknown:
                 raise ValueError("unknown lower layer budget fields: " + ", ".join(sorted(unknown)))
         limits = dict(limits or {})
-        if set(limits) - {"timeout_s", "stop_grace_s"}:
-            raise ValueError("limits sets timeout_s and stop_grace_s of the lower layer run")
+        unknown = set(limits) - CONFIGURED_CHILD_LIMITS
+        if unknown:
+            raise ValueError("limits sets " + ", ".join(sorted(CONFIGURED_CHILD_LIMITS))
+                             + " of the lower layer run, not " + ", ".join(sorted(unknown)))
         self.limits = limits
         if isinstance(poll_s, bool) or not isinstance(poll_s, (int, float)) or poll_s <= 0:
             raise ValueError("poll_s must be positive")

@@ -286,7 +286,7 @@ hook（`server_argv`、`endpoint_serves`、`bound_probe_source`）的参数集�
 这一条。在那之前这里能加的只有一条"注册的东西真的打分"的测试，而那条测试
 要能看见 `bind()` 注册了什么，等于把 Host 的绑定过程搬进单元测试。
 
-## 9. `--check-only` 通过，不代表引擎会接受这个配置
+## 9. `--check-only` 通过，不代表这次运行起得来
 
 **影响。** `scripts/launch_example.py --check-only` 把配置解析好、在一个临时目录里
 用 `--check-plugins` 跑一遍控制器，然后报 `check_ok`。它检查的是**配置本身能不能解析
@@ -301,8 +301,20 @@ hook（`server_argv`、`endpoint_serves`、`bound_probe_source`）的参数集�
 所以 worker 根本到不了任何模型。两件都只有在有租约之后才能发现，而两次的配置检查都
 是通过的。
 
+**不止是引擎：任务插件自己的校验也在检查之外。** 2026-11-07 的
+`ac001-val-ai4ai-double-20261107b` 在启动时就死了，`ValueError` 出在
+`task_evaluations/layer.py` 的 `__init__` 里，而同一个配置的 `check_ok` 是 `true`。
+原因是 `ca1b9a3e` 往两个示例配置的 `limits` 里加了 `finalize_grace_s` 却**只改了配置、
+src 一行没动**，而当时这个评测自己的白名单写死是 `{"timeout_s", "stop_grace_s"}`。
+`ChildLimits` 本来就有这个字段、值也是直接 splat 进去的，所以这是一次纯粹的"配置和校验
+对不上"——而它**从来没有被任何一次启动跑过**，因为那之后只做过检查。白名单现在从
+`ChildLimits` 派生（`CONFIGURED_CHILD_LIMITS`），并且
+`tests/test_layer_child_limits.py` 直接扫**出厂配置本身**，所以"改了配置没人跑过"这件事
+落不下来了。但这类缺口的一般形态仍然在：**一个插件在 `__init__` 里做的校验，检查看不到。**
+
 **现在应该怎么做。** 把 `--check-only` 当成"这个配置文件写对了"，不要当成"这次运行
-能跑起来"。一个新引擎或新镜像的第一次，用一个最小的真实运行去试，不要用检查去试；
+能跑起来"。**只改了配置文件的提交，也要跑一次真实启动**——至少跑到控制器把插件构造
+出来。一个新引擎或新镜像的第一次，用一个最小的真实运行去试，不要用检查去试；
 `control/agent_lease_ready.json` 存在才说明租约和评测真的绑上了。
 
 **为什么没有直接修。** 要让检查覆盖这四样，它就得申请一次租约，也就是要花算力、要
