@@ -35,7 +35,14 @@ def test_a_heartbeat_is_never_mistaken_for_the_session_report():
     assert beat(1) is True
     now[0] += 60
     assert beat(2) is True
-    assert session_report(stream.getvalue(), 0, session_id="one")["stop"] == "missing_session_report"
+    # Heartbeats alone are not an answer: ok stays false and nothing from the
+    # heartbeat becomes the report. The stop names the transport rather than a
+    # missing report, because the heartbeats prove the session was running --
+    # see agent_process.session_report.
+    only_beats = session_report(stream.getvalue(), 0, session_id="one")
+    assert only_beats["ok"] is False
+    assert only_beats["stop"] == "transport_lost"
+    assert "schema_version" not in only_beats and "session_id" in only_beats
     # And a real report among heartbeats is still the answer.
     stream.write(json.dumps({"ok": True, "stop": "lower_finished"}) + "\n")
     report = session_report(stream.getvalue(), 0, session_id="one")

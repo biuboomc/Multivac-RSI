@@ -20,6 +20,7 @@ from typing import Mapping
 from rsiplat.agent_driver import AgentDriverSpec, driver_env
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV
+from rsiplat.runner.session_liveness import SCHEMA as HEARTBEAT_SCHEMA
 
 DRIVER_CREDENTIAL_ENV = "RSI_AGENT_DRIVER_API_KEY"
 
@@ -138,13 +139,55 @@ def bind_agent_runtime_authority(host, environment):
 
 
 def session_report(stdout: str, returncode: int, *, session_id: str, timed_out: bool = False) -> dict[str, object]:
+    """What the session said, or -- when it said nothing -- why there is nothing.
+
+    A session that never spoke and a session that spoke until its transport
+    ended are different failures, and before this they were the same word.
+    Measured on ``ac001-val-ai4ai-double-20261107d``: the layer session wrote
+    **665** heartbeats over 8.87 hours, its last at ``23:02:41Z``, and at
+    ``23:03:29Z`` the remote closed the connection -- ``returncode 255``, with
+    a 52-byte stderr whose whole content was one sentence saying the remote
+    host had closed the connection. The run then recorded
+    ``missing_session_report``, which reads as
+    "the session produced no report" when in fact it had been reporting every
+    45 seconds right up to the end.
+
+    So the absence of a report is split by the only evidence that is actually
+    here: whether the session was alive. A heartbeat carries neither ``ok`` nor
+    ``stop`` (:mod:`rsiplat.runner.session_liveness` keeps it that way on
+    purpose, so it can never be mistaken for the answer), but it does prove the
+    session was running and writing to the same channel the report travels on.
+    With heartbeats and no report the stop is ``transport_lost`` and carries
+    the last one's clock and turn count; with neither it stays
+    ``missing_session_report``.
+
+    What this deliberately does **not** do is guess from ``returncode`` or from
+    the remote's message text. 255 is also an ordinary program exit code, and
+    the sentence a gateway prints when it closes a connection is that
+    deployment's wording, not a contract.
+
+    Why the distinction is not cosmetic: the drop in that run was **not** an
+    idle-data timeout. ``ssh_channel`` already sends ``ServerAliveInterval=30``
+    and :func:`~rsiplat.runner.session_liveness.heartbeat_writer` flushes every
+    line, so channel data was flowing the whole time. Of three parent sessions
+    in that batch, the one that ran 6.57 hours ended cleanly and the one that
+    ran 8.87 hours was cut, so the cause is still open -- and a stop word that
+    says "the transport ended" rather than "there was no report" is what makes
+    it investigable instead of looking like the Agent's own failure.
+    """
     report = None
+    heartbeat = None
     for line in stdout.splitlines():
         try:
             value = json.loads(line)
         except ValueError:
             continue
-        if isinstance(value, dict) and "stop" in value and "ok" in value:
+        if not isinstance(value, dict):
+            continue
+        if value.get("schema_version") == HEARTBEAT_SCHEMA:
+            heartbeat = value
+            continue
+        if "stop" in value and "ok" in value:
             if value.get("stop") == "evidence_capture_error" and report is not None:
                 value = {**value, "agent_report": report.get("agent_report", report),
                          "agent_stop": value.get("agent_stop") or report.get("stop")}
@@ -152,9 +195,18 @@ def session_report(stdout: str, returncode: int, *, session_id: str, timed_out: 
     if timed_out:
         report = {"ok": False, "stop": "process_timeout"}
     if report is None:
-        report = {"ok": False, "stop": "missing_session_report"}
+        report = _report_absent(heartbeat)
     return {**report, "ok": report.get("ok") is True and returncode == 0 and not timed_out,
             "returncode": returncode, "session_id": session_id}
+
+
+def _report_absent(heartbeat: Mapping | None) -> dict[str, object]:
+    """The stop for a session that produced no report, named by what is known."""
+    if heartbeat is None:
+        return {"ok": False, "stop": "missing_session_report"}
+    return {"ok": False, "stop": "transport_lost",
+            "last_heartbeat_at": heartbeat.get("at"),
+            "last_heartbeat_turns": heartbeat.get("turns")}
 
 
 def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]:
