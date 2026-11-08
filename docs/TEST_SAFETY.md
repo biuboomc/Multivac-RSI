@@ -107,3 +107,36 @@ a live stop/delete run. Hold worker
 `rsi-connect-hold-20260917-153609-70634649` stays out of scope (already
 closed by Dean; do not delete or treat it as a live resource).
 
+
+## The leak check cannot see a bare-word site value (2026-11-08)
+
+`scripts/site_leak_check.py` reads the site profile, collects every string in
+it, and searches the tracked tree for those literals. Two filters narrow that
+set before the search (`site_values`, around line 178):
+
+```text
+len(value) >= MIN_LENGTH        drop values too short to be distinctive
+any(sep in value for sep in "/.:-_")   keep only values that look like a path,
+                                       a host, a URL or an id
+```
+
+The second filter is deliberate. A site value that is a single word with none
+of those separators in it also appears inside every path under the operator's
+home directory and inside every run id, so searching for it matches most of the
+tree and the check becomes useless. The cost of keeping it usable is that such
+a value is **invisible to the check**: a clean exit means "carries no site
+value except a bare word", not "carries no site value".
+
+This deployment has one such field (`rjob_ssh_cluster_user`). On 2026-11-08 it
+was found in three tracked files, 7 occurrences, all in prose, and scrubbed in
+`7276d465`; all 1860 tracked text files were then scanned against all 37
+literals with 0 left. That was a manual pass, not something the check did.
+
+**What this requires of anyone adding a field to the site profile.** If the new
+value has no `/ . : - _` in it, the check will never report it. Grep the tracked
+tree for it by hand before the first push, and prefer a value shape that carries
+a separator so the check can see it.
+
+Open as R15c: whether to give the check a word-boundary rule for bare words
+(which risks false positives on exactly the paths and run ids the filter exists
+to avoid) or to keep the manual step this section describes.
