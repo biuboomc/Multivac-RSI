@@ -3,6 +3,22 @@
 > Historical design snapshot. InnerLoop and Host planner implementations have
 > been deleted; there is no legacy entry point. See REPOSITORY_RESTRUCTURING.md
 > for the current Agent-owned runtime and removed interfaces.
+>
+> **Checked 2026-11-08: things this page names that are not in the repository.**
+> `KernelCycleImprover` and `KeepGoalImprover` appear in **no** file under `src/`,
+> so the L0/L1 wiring written below cannot be constructed as written. The smoke
+> commands `bash scripts/e2e-harness-gate-smoke.sh`,
+> `bash scripts/e2e-connect-harness-smoke.sh`,
+> `bash scripts/e2e-option-a-nonstub-smoke.sh` and
+> `bash scripts/e2e-recursive-rsi-smoke.sh` name scripts that are **absent** —
+> do not try to run them. The evidence directories
+> `artifacts/option-a-codex-model-connect/`, `artifacts/option-a-codex-ww-net/`,
+> `artifacts/real-rjob-gate-smoke/`, `artifacts/real-rjob-harness-smoke/` and
+> `artifacts/recursive-rsi-smoke/` are absent too, so every **Verified** /
+> **passed** / **proven** line below that rests on them has **no citable
+> evidence** in this repository. `docs/skill/` does not exist either. For what
+> is actually wired today read [WIRED_CAPABILITIES.md](WIRED_CAPABILITIES.md)
+> and [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 The v1 core is intentionally small.  It defines a workflow, not a domain
 implementation:
