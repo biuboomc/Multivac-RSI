@@ -7,12 +7,12 @@ directory and reference objective values; the run config names the splits
 and how objectives become scores. An optional ``sha256sum``-format checksum
 file in the source lets a run config pin one file instead of every instance. The
 Agent sees the ``dev`` split and the checker; the feedback and final splits
-stay Host-private. ``agent_split: null`` declares a run with nothing
-Agent-visible: nothing is staged and every split is frozen, so every split is
-one the Host can score -- which is what a run with no Agent (an acceptance
-harness for an external algorithm) needs, because an unbilled probe level bound
-to the training split cannot be served while that split is the one split the
-Host never scores.
+stay Host-private. Every split is frozen into Host-private storage, the
+Agent-visible one included, so an unbilled level may be scored on the training
+split: what it measures is the frozen copy, not the writable one staged for the
+Agent. ``agent_split: null`` declares a run with nothing Agent-visible --
+nothing is staged at all -- which is what a run with no Agent (an acceptance
+harness for an external algorithm) needs.
 """
 from __future__ import annotations
 
@@ -106,11 +106,10 @@ class SolverCheckerEvaluation:
             path = PurePosixPath(rel) if isinstance(rel, str) else None
             if not rel or path is None or path.is_absolute() or ".." in path.parts:
                 raise ValueError(label + " must be a relative path inside the source")
-        # ``agent_split: null`` is a run with no Agent-visible split: nothing is
-        # staged for an improvement side to read, and *every* split is frozen
-        # and therefore Host-evaluable. That is what an acceptance harness with
-        # no Agent needs -- a probe level bound to the training split cannot be
-        # served at all while that split is the one the Host never scores.
+        # ``agent_split: null`` is a run with no Agent-visible split: nothing
+        # is staged for an improvement side to read. Every split is frozen and
+        # therefore Host-evaluable either way (see ``freeze``), so this setting
+        # now decides only what is staged, not what can be scored.
         self.split_names = {"agent": agent_split or None, "feedback": feedback_split,
                             "final": final_split}
         # A split file in the source is read once the source is verified.
@@ -241,9 +240,14 @@ class SolverCheckerEvaluation:
     def freeze(self, context):
         from rsiplat.artifacts import path_identity
         root = context.private_dir / "solver_checker"
+        # Every split is frozen, the Agent-visible one included. Its instances
+        # are staged into the Agent's workspace writable, so a Host score read
+        # off that directory would measure whatever the Agent last left there;
+        # the frozen copy is what an unbilled level scored on this split
+        # measures. Freezing a split the Agent already holds a copy of
+        # discloses nothing, and the digest to verify it against is already in
+        # ``protocol["splits"]``, which covers every split.
         for split, ids in self.splits.items():
-            if split == self.split_names["agent"]:
-                continue
             for name in ids:
                 shutil.copytree(self.data["instances"] / name, root / "splits" / split / name)
                 if path_identity(root / "splits" / split / name)["sha256"] != self.protocol["splits"][split][name]:

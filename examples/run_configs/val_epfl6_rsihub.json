@@ -210,14 +210,15 @@
           "name": "probe",
           "receipt_root": "probe_evaluation",
           "openness": {
-            "purpose": "gate",
+            "purpose": "train",
             "granularity": "per_task"
           },
           "access": {
             "billed": false,
             "max_candidates": 4,
             "max_calls": 120
-          }
+          },
+          "evaluates": "dev"
         }
       ],
       "final": {
@@ -230,6 +231,12 @@
         },
         "report": {
           "scope": "solver-program improvement on held-out instances; checker and data fixed"
+        }
+      },
+      "probe": {
+        "set": "dev",
+        "target": {
+          "split": "dev"
         }
       },
       "overrides": {

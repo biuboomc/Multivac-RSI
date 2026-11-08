@@ -462,7 +462,12 @@ class SolverCheckerAdapter:
             raise SolverCheckerError("target does not select the solver-checker evaluator")
         if target.get("candidate_kind") != self.protocol["candidate_kind"]:
             raise SolverCheckerError("candidate kind differs from the frozen protocol")
-        if target.get("split") not in self.protocol["splits"] or target.get("split") == self.protocol["agent_split"]:
+        # Every split in the protocol is frozen into Host-private storage, so
+        # being in it is the whole requirement. The agent split used to be
+        # excluded here as a stand-in for "not frozen"; now that it is frozen
+        # the stand-in is simply wrong, and what a score on it measures is the
+        # frozen copy -- never the writable one staged into the workspace.
+        if target.get("split") not in self.protocol["splits"]:
             raise SolverCheckerError("evaluation requires one frozen Host split")
         names = [m.get("id") if isinstance(m, dict) else None for m in target.get("metrics", ())]
         scored = [self.protocol["metric"]["id"], FEASIBLE_RATE]
