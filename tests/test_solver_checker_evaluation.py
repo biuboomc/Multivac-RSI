@@ -229,14 +229,66 @@ def test_a_many_instance_split_keeps_reporting_the_gap_alone(tmp_path):
     evaluation.close(None)
 
 
-def test_agent_split_and_wrong_contract_are_rejected(tmp_path):
+def test_a_wrong_contract_is_rejected(tmp_path):
+    """``{"split": "dev"}`` used to be in this list, as a stand-in for "a split
+    the Host never froze". Every split is frozen now, so an unknown split is
+    what is left to refuse -- see
+    ``test_the_agent_split_is_scored_from_the_frozen_copy`` for what replaced
+    the agent-split rule itself."""
     evaluation = plugin(tmp_path)
     target, _, _, registry = bound(tmp_path, evaluation)
     try:
-        for change in ({"split": "dev"}, {"candidate_kind": "code"}, {"metrics": [{"id": "mean_gap"}]},
+        for change in ({"split": "nope"}, {"split": ""}, {"candidate_kind": "code"},
+                       {"metrics": [{"id": "mean_gap"}]},
                        {"evaluator_runtime": {"fingerprint": "other"}}):
             with pytest.raises(ValueError):
                 evaluation_backend_from_config({**target, **change}, registry=registry)
+    finally:
+        evaluation.close(None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_the_agent_split_is_scored_from_the_frozen_copy(tmp_path):
+    """An unbilled level may be scored on the split staged for the Agent, and
+    what it measures is the Host's frozen copy.
+
+    This is the whole safety of letting a probe read the training split: the
+    staged directory is writable, so a score read off it would report whatever
+    the Agent last left there. Here the staged copy is replaced with a
+    different problem before the split is scored, and the score still belongs
+    to the original instance.
+    """
+    evaluation = plugin(tmp_path)
+    target, facts, stage, registry = bound(tmp_path, evaluation)
+    try:
+        frozen = tmp_path / "run/control/task/solver_checker/splits/dev/a/items.json"
+        assert json.loads(frozen.read_text()) == {"values": [1, 9, 2, 8], "target": 10}
+        # The Agent's own copy becomes a different problem: on this one the
+        # greedy solver has to take all four items, so an objective of 2 can
+        # only have come from the frozen instance.
+        (stage / "dev/instances/a/items.json").write_text(
+            json.dumps({"values": [1, 1, 1, 1], "target": 4}))
+
+        greedy = solver(tmp_path, "greedy", GREEDY)
+        backend = evaluation_backend_from_config({**target, "split": "dev"}, registry=registry)
+        try:
+            configured = {**target, "split": "dev",
+                          "execution_context": {"candidate_sha256": evaluation.candidate_digest(greedy)}}
+            handle = backend.evaluate(greedy, configured, run_dir=tmp_path / "eval/dev")
+            assert backend.wait(handle, timeout_s=60).state == "completed"
+            # This fixture's dev split holds one instance, and a one-instance
+            # split also reports what was measured and the record it was
+            # measured against -- which is the evidence itself here: the
+            # tampered copy would have measured 4. (epfl6's dev split has
+            # seven, so a real run reports the scored pair alone.)
+            assert dict(backend.receipt(handle).metrics) == {
+                "mean_gap": 0.0, "feasible_rate": 1.0,
+                "measured_value": 2.0, "record_value": 2.0}
+            detail = json.loads((tmp_path / "eval/dev/private_instance_results.json").read_text())
+            assert detail["a"]["objective"] == 2 and detail["a"]["reference"] == 2
+        finally:
+            backend.close()
+        assert json.loads(frozen.read_text()) == {"values": [1, 9, 2, 8], "target": 10}
     finally:
         evaluation.close(None)
 
