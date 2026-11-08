@@ -244,7 +244,12 @@ class LocalProcessBackend:
         u = self._units.get(h)
         return BackendState.GONE if u is None else u.state
 
-    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
+    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int,
+             *, inactivity_timeout_s: int = 0) -> ExecResult:
+        if int(inactivity_timeout_s or 0):
+            raise BackendError(
+                "this backend does not observe command progress, so it cannot apply "
+                "inactivity_timeout_s; it declares exec_inactivity_bound=False")
         return self._run(self._unit(h), argv, env, timeout_s)
 
     def copy_in(self, h: Handle, src: str, dst: str, control: TransferControl | None = None) -> None:

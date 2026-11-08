@@ -63,12 +63,18 @@ CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() /
 def site_profiles(site: Path | None = None):
     """Every readable site profile, in the order they are searched.
 
-    A site profile is local to its deployment and is not committed, so the
-    committed template is skipped: it carries placeholder values on purpose.
+    A site profile is local to its deployment and is not committed. It lives
+    outside every checkout, one per machine; ``rsiplat.site_profile.find_profiles``
+    is the resolver, and it reads a checkout's own leftover copy after the
+    machine's own. The committed template is never read: it carries placeholder
+    values on purpose.
     """
-    profiles = [site] if site else [path for path in sorted((Path(__file__).parents[2]
-                                                             / "examples" / "sites").glob("*.json"))
-                                    if path.name != "example.json"]
+    from rsiplat.site_profile import find_profiles
+
+    if site:
+        profiles: list = [site]
+    else:
+        profiles, _state, _searched = find_profiles(Path(__file__).resolve().parents[2])
     for profile in profiles:
         try:
             yield json.loads(Path(profile).read_text(encoding="utf-8"))
@@ -450,10 +456,11 @@ class Console:
             self.message = f"refused: {error}"
             return
         if not checked.get("check_ok"):
-            self.message = f"check failed for {run_id}; nothing started (see its check.log)"
+            self.message = (f"check failed for {run_id}; nothing started and the run id is free: "
+                            + " / ".join(checked.get("check_tail") or ["no output"]))
             return
         if self.ask(window, f"check passed — launch {run_id}? [yes/no]:") != "yes":
-            self.message = "cancelled; the checked configuration stays recorded"
+            self.message = "cancelled; nothing was recorded, so the run id is still free"
             return
         try:
             started = launch(site_path, site, example, run_id,
@@ -515,7 +522,8 @@ class Console:
             self.message = f"refused: {error}"
             return
         if not checked.get("check_ok"):
-            self.message = f"check failed for {new_id}; nothing started"
+            self.message = (f"check failed for {new_id}; nothing started: "
+                            + " / ".join(checked.get("check_tail") or ["no output"]))
             return
         if self.ask(window, f"check passed — launch {new_id}? [yes/no]:") != "yes":
             self.message = "cancelled"

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `AgentContext` / `AgentGate` | 给 Agent 提供任务视图、租约、训练、推理、内部检查和受限反馈 | 是（投影后的接口） |
 | `ThreeBlockKernel` / `InnerLoop` | `Execute → Test/Observe → Reflect/Improve` 的循环骨架 | 由 Agent 决定内容 |
-| `AgentHarness` / `HarnessExecutor` | 持久会话、工作区、工具和多轮状态；当前有 `dsh/codex/opencode/pi` 适配器（harness id 必须显式指定） | Agent 运行时 |
+| `AgentHarness` / `HarnessExecutor` | 持久会话、工作区、工具和多轮状态；当前有 `claude-code/codex/dsh/opencode/pi` 五个适配器（harness id 必须显式指定；唯一的声明处是 `harness_engine.BUILTIN_ENGINES`，`python -m rsiplat.harness_engine` 打印它） | Agent 运行时 |
 | `AgentDriver` | 主 Agent 使用的模型推理接口，计量 token、健康状态和模型指纹 | 只通过调用结果 |
 | `Host` / `PolicyGateway` | 预算、租约、秘密、审计、恢复和信息边界 | 否 |
 | `Monitor` / `TrajectoryJournal` | 方法准入、反作弊、证据完整性、轨迹审计和 gate/cycle 状态监控 | 否 |

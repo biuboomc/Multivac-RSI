@@ -1,0 +1,426 @@
+# Known Issues
+
+本页是 Multivac AC001 发布线上**已知、尚未修复**的问题。每条写清楚：影响是什么、证据在哪里、
+使用者现在应该怎么做。
+
+下面第 1、2 条留在这里而不是直接改掉，是因为它们**需要先定一个策略数值**——超时
+多久算卡死、多久没有进展算没有进展。这个数值一改就改变所有运行的行为，该由使用这
+套平台的人来定，不该由改代码的人替他定。第 3 条是一个新工作区的环境陷阱，它在仓库
+里修不了；第 4 到 10 条是已经记下来、本版不动的缺口。其中第 7、8 条是两处**被审查过
+并且故意留着**的洞，留它们的理由写在各自那一条里——第 7 条是因为先拒类型会让真正
+的那道防线变得不可达，第 8 条是因为换掉它要先给一个 entry point 文法的便车找到代码
+里的等价写法。第 9 条说的是启动前那次检查**看不到**什么，第 10 条是一个声明得出来、
+却没有人去走的位置，第 11 条是一处**故意**不记的信息——它不是缺陷，但不知道它的人会在一个失败的运行目录里找一句不存在的话。
+
+原来的第 9 条（"位置可以声明给 Agent，但没有任何桌子去执行它"）已经修掉，不再列在
+这里：`rsiplat.loop_host` 现在在主路径上给 `LoopRunner` 传一个
+`OutsideDesk(<run>/loop/desk)`，并且声明为 Agent 的位置由循环自己声明的驱动来答，
+所以这样的位置会真的执行、真的记下一个数或者一次拒答。
+
+## 1. 上层 Agent 只是"答得慢"时，activation 没有无进展超时
+
+**影响。** 一次 activation 开着、上层 Agent 既没 commit 也没 pass 的时候，唯一
+会结束它的东西是 `activation_timeout_s`（默认 21600 秒，即 6 小时，见
+`src/rsiplat/loop_operations/layer.py` 里的 `DEFAULT_ACTIVATION_TIMEOUT_S`）。
+这段时间里上层 Agent 的 lease 一直占着。最常见的原因是它的 driver 一直在报
+upstream 失败——这种 activation 实际上答不上来，但平台无法把"答不上来"和
+"这一轮 review 本来就要想很久"区分开。
+
+**证据（`epfl6-layered-20261103f`）。** 时间取自该运行的 `monitor_trajectory.jsonl`：
+
+| 时间 (UTC) | 事件 |
+| --- | --- |
+| 03:52:07 | `child_run_started` / `layer_started` |
+| 12:07:12 | `child_run_finished`——L0 的 controller 以 returncode 1 退出（它自己的 ENV_NAIL 失败） |
+| 12:07:20 | `layer_lower_finished`，紧接着 `layer_activation_opened`（final review） |
+| 18:07:20 | `layer_activation_closed`——正好是 12:07:20 之后 21600 秒 |
+| 18:09:18 | `agent_session_end` / `unstarted_research_stopped` |
+
+整段运行里有 715 条 `driver_upstream_failure`：上层 Agent 的 driver 在 review 期间
+就没有答过。
+
+**这条证据里已经修掉的部分。** "下层死了没人发现"从来不是问题——
+`ChildRunService._reap()`（`src/rsiplat/child_runs.py`，轮询
+`child.process.poll()`）和层协调器的轮询循环 **8 秒内就发现了**。真正的缺口在
+activation 的等待循环只看 deadline。现在它还看下层：
+
+- 下层**没有以 `completed` 结束**时，不再开 final review，并记一条
+  `layer_final_review_skipped`（带 `lower_state` 与 `returncode`）。失败退出的
+  运行没有下一轮可以让新 harness 生效，review 决定不了任何事。
+- 一次 round activation 开着的时候下层结束了，这次 activation 立刻以
+  `no_decision` 关闭（理由写在 note 里），不再等到 deadline。commit 是通过下层自己的
+  child-control socket 装 harness 的，运行没了就装不上。
+
+所以上面这条 18:07:20 的 6 小时空转不会再发生。**留在这里的是另一半**：上层
+Agent 只是答得慢、而下层还活着的时候，该等多久。
+
+**现在应该怎么做。**
+
+- 在层配置里按这次 review 真正需要的时间显式写 `activation_timeout_s`，不要用 6 小时的默认值。
+- 盯 `layer_activation_opened`：如果它后面迟迟没有 `layer_activation_closed`，而
+  `layer_lower_finished` 也没出现，就是这个形态（下层还在跑，上层没在答）。
+- 这种情况下手工停掉运行（控制台的 stop，或给 controller 一个 SIGTERM，它会走完 cleanup）。
+
+**为什么没有直接修。** 一个"多久没有 turn 就算答不上来"的阈值一旦写进代码，就对
+每一次运行生效，包括那些 review 本来就该想很久的任务。定多少是使用者的决定——
+和下面第 2 条是同一类问题。
+
+## 2. Agent 通道的静默超时默认不开
+
+**影响。** 一个连上了、但始终不产生任何进展的 pod 会把运行**无限期**挂住，并且
+一直占着它的 lease（GPU 任务里就是一张卡）。连接超时和 keepalive 都抓不到它：
+`src/rsiplat/compute/ssh_channel.py` 里的 `connect_timeout_s`(:86) 只管连接阶段，
+`ServerAliveInterval` / `ServerAliveCountMax`(:163-167) 只管对端还在不在——而这个
+pod 既在、也回话，只是不干活。真正缺的是一个**无进展超时**：多久没有一个 turn、
+没有一次 gate 调用，就判定这条通道没救了。
+
+**2026-11-07：这条已经接通，剩下的只有"默认不开"。**
+
+两件事按顺序发生。先是信号：在会话开始往自己的 stdout 写心跳之前，这个超时是**不能
+开**的——一个为等子运行而等了七个多小时的**健康**层会话会被当成卡死杀掉，因为它一个
+字节都不产生（`ac001-val-ai4ai-double-20261107a` 等了 7 小时 26 分）。现在会话在每个
+静止点写一行心跳（`runner/session_liveness.py`，`RSI_SESSION_HEARTBEAT_S`，默认 60
+秒），所以**等待中的会话会跳，只有真卡住的才会安静下来**，而
+`ssh_channel._attempt_watched` 用的正是"最后一个字节的到达时间"。
+
+然后是接线。`agent.inactivity_timeout_s` 现在是运行配置里的一个数，经
+`ComputeClient.exec` → 网关 → 设备 → 后端送到读字节的那条通道上，**只作用于 Agent
+会话那一次执行**：同一个租约上的暂存拷贝和 Host 自己跑的命令不是会话、不写心跳，给
+它们加期限会判健康的工作死刑。校验要求它是正整数且小于 `timeout_s`——它是墙内的进度
+期限，不是第二道墙。
+
+**没有观察能力的后端会被拒绝，不会被忽略。** 能力位是
+`Capabilities.exec_inactivity_bound`；一个声明 False 的后端收到非零值必须抛
+`BackendError`，网关在调用之前就按能力位拒绝。理由是：一个要了进度期限却静默地没拿到
+的调用方，会在一台已经停止工作的机器上等满整面墙，而这正是这个参数要终结的那种失败。
+
+**剩下的代价。** 默认是 0，也就是不开——一次没有设这个数的运行仍然会无限期挂住。
+设多少是按任务定的策略，不是平台能替你定的常数：按 45 秒的心跳，600 秒就是"连续十个
+心跳周期没有任何字节"。`examples/run_configs/val_ai4ai_double_codex.json` 用的是这个值。
+没有设它的运行，上面那两条手工办法仍然适用：盯 turn / gate 活动（Monitor 的 step 图，
+或 `gate_audit.jsonl` 的最后一条）而不是只盯进程还在不在；长时间没有新 turn 就手工停
+掉它，把 lease 放回去。
+
+## 3. 新 checkout 没有 `src/rsiplat.egg-info`，测试跑不起来，看起来像代码坏了
+
+**影响。** 一个刚 `git clone` 或刚 `git worktree add` 出来的工作区里没有
+`src/rsiplat.egg-info`。它是构建 wheel 的副产物，并且在 `.gitignore` 里，所以不会
+跟着仓库来。没有它，平台按组名读的 entry point 一个都解析不出来，整条测试套件
+**在收集阶段就中断，一个测试都跑不了**；把中断那一个文件跳过让它继续跑，则有
+**107 个测试失败**。失败信息指向插件、注册和加载，**看起来像是这些代码坏了**。
+它们没坏。
+
+**证据。** 这件事已经把**三次独立的排查**带错了方向：每一次都从"插件注册有
+回归"开始查，而真正的原因是工作区里缺一个目录。这一条不是靠读代码推出来的，是
+那三次排查留下的。
+
+数字是量出来的，不是继承的，和早先记下的"约 88 个"不一样（那个数早于这次测量）；
+**症状本身也变了**——现在第一个症状是收集中断而不是一批失败。每一行标明它是在哪个
+commit 上量的，因为这三行不是同一次测量：
+
+| 工作区 | 命令 | 结果 | 量于 |
+| --- | --- | --- | --- |
+| 缺 egg-info | `python -m pytest` | `Interrupted: 1 error during collection`；`2 skipped, 1 error in 18.95s`；**0 个测试被执行** | `c00377ea` |
+| 缺 egg-info | 同上 `--ignore=tests/test_model_service_contract.py` | **107 failed, 3971 passed, 23 skipped** | `c00377ea` |
+| 有 egg-info | `python -m pytest` | **4097 passed, 22 skipped**，没有失败 | `a4d591de`（发布线 tip） |
+
+**`c00377ea` 上那 1 个失败是怎么没的。** 旧的这一行写的是 `1 failed, 4093 passed,
+23 skipped`，并把那 1 个记成"已知计时抖动"。`c00377ea..a4d591de` 之间只有三个 commit，
+**改的全是文档**——没有 `src/`、没有 `tests/`（`git log --stat c00377ea..a4d591de` 可以自己看）。
+所以它既不是被修掉的，也不是被从收集里去掉的（收集总数还涨了）：它是一个抖动的测试
+这一次恰好过了。旧的那一行**没有写出它是哪一个测试**，那才是这里真正的缺陷：
+下次记一个失败，连测试名一起记，否则"修了还是没收集"这个问题没人能回答。
+
+**这几个总数不要当成跨机器可比的基线。**
+`tests/test_site_values_stay_local.py::test_no_tracked_file_carries_a_site_value`
+按 `scripts/site_leak_check.py` 在**这台机器**上找到的站点 profile 逐个参数化，
+而那个查找会读 `git config --get-all rsiplat.siteprofile`——git 配置是所有 worktree 共用的，
+于是一个新 worktree 会把**另一个 checkout** 的 profile 也算进来，多出一个用例。
+在 `a4d591de` 的一份干净导出上 `--collect-only` 是 4114 个用例，在一个带着那条 git 配置的
+worktree 里是 4115。所以"N passed"这种写法只有连同机器和 checkout 一起说才有意义。
+
+中断来自 `tests/test_model_service_contract.py`：它在模块导入时就断言
+`rsiplat.driver_services` 必须注册了东西，于是这一个断言把整次收集拦下来。
+
+**同一个缺口还卡住过启动，不只是测试。** 控制器跑的是 `git archive HEAD` 的快照，
+那里同样没有 `src/rsiplat.egg-info`，于是运行配置按名字选的插件一条都解析不出来，
+启动在第一道检查上就停在
+`plugin selection requires exactly one rsiplat.task_setups:configured; found 0`。
+本部署 snapshots 根下 130 个 `platform-snapshot-*` 目录里只有一个带着它（手工写进去
+的），最近每一次
+成功的运行都跑在那一棵树上。现在它由快照自己的 `pyproject.toml` 生成，并且被
+`verify_snapshot` 重算比对——机制、以及它和"手工写进去"之间的分界线，见
+[REGISTRATIONS.md](REGISTRATIONS.md#快照里的发行版元数据是生成的不是写进去的)。
+
+**现在应该怎么做。** 在新工作区里生成一次：
+
+```bash
+PYTHONPATH=src python3 -m rsiplat.snapshot_metadata          # 生成
+PYTHONPATH=src python3 -m rsiplat.snapshot_metadata --check   # 只报告差异，不写
+ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
+```
+
+这件事**整条测试套件看不见**：在 4508 passed 的绿灯下，没有一个快照能启动运行。
+所以给它配的单元测试是必要而不充分的，端到端的那一步不能省——新建一个快照，确认
+`importlib.metadata` 在它里面解析得出 `rsiplat.task_setups`，再用
+`python -m rsiplat.run_config launch.json --check-plugins` 对着它跑一次。
+
+两件事别做错：
+
+- **不要用 `pip install -e .` 去生成它**，也不要 `pip install .`。理由要说准：
+  editable 装出来的是一个指回 `src/` 的转发器，它指向的就是这个 checkout，不会盖住它；
+  会盖住的是**非 editable 的那一份**——`pip install .` 或装一个 wheel 会把源码复制进
+  `site-packages`，那份副本属于当时那个 checkout，之后在任何目录里 `import rsiplat`
+  都先命中它。这台控制机现在就有一份，`~/.local/lib/python3.10/site-packages/rsiplat/`，
+  日期 2026-09-18。`python -m pytest` 不受影响，因为 `pyproject.toml` 的
+  `pythonpath = ["src"]` 会把 checkout 的 `src/` 放在最前面；受影响的是
+  `python3 -c "import rsiplat"` 和直接跑的脚本，所以那两种场合要 `PYTHONPATH=src`。
+- **不要再用 `pip wheel --no-deps .`**（这里原来写的就是它，`--no-build-isolation`
+  那条警告也是为它写的）。这台控制机上的系统 `setuptools` 是 59.6.0，读不到
+  `pyproject.toml` 的 `[project]` 段，于是会**静默**构建出一个 `UNKNOWN-0.0.0` 的
+  wheel、**不生成 egg-info**，而且退出码是 0。
+  **但"pip 在这台机器上构建不出来"不是换掉它的理由**：2026-11-05 实测，**开着**构建
+  隔离从一个干净的 `git archive` 展开目录里 `pip wheel --no-deps .` 是成功的，产出
+  `rsiplat-0.1.0`（`/etc/pip.conf` 指向的内网 index 能提供新版 setuptools）。真正的
+  理由是用途：`verify_snapshot` 要在**只读**的快照上、启动时、不联网、不跑构建地重算
+  一遍期望字节，而且每次都得到同一个答案。一次构建不满足其中任何一条。
+  `python -m rsiplat.snapshot_metadata` 不经过 setuptools，只读 TOML 写三个文件，
+  因此同一段代码既能生成也能校验。
+
+生成好之后不要提交它——它是 gitignore 的，而且受保护的运行时包按设计装不下它
+（见[三类注册](REGISTRATIONS.md#为什么-harness-引擎在代码里声明而那个组只能往上加)）。
+
+**原来这里的"为什么没有直接修"写错了，留着当记录。** 原话是"没法在仓库里修：把
+egg-info 提交进来，就等于把一份构建产物钉在某个 `pyproject.toml` 的版本上；而让测试
+自己去生成它，等于让测试在被测的工作区里跑一次构建"。那两个选项各自的理由都对，但
+它们不是全部——第三个选项是把**生成这件事本身**写成代码。
+`rsiplat.snapshot_metadata` 既没有提交构建产物（目录仍然是 gitignore 的，每次从当前
+`pyproject.toml` 重算），也没有跑构建（它不碰 setuptools）。所以这一条现在是**已经
+修掉的**，剩下要记住的只有"别用 pip 装 rsiplat"那一半。
+README 的[快速开始](../README.md#-quick-start)里也写了同一件事。
+
+## 4. `experiment` 块上的那次评测没有执行者，它的步骤 id 还会撞号
+
+**影响。** `experiment` 是 `FRAMEWORK_OWNED_POSITION`：没有操作坐在那里，评测候选是
+框架自己做的。于是两件事：
+
+- **那次评测不计在任何人头上。** 它在 `steps.jsonl` 里是
+  `round/1/experiment/0`、`performer: framework`，而同一圈的记录会把 `experiment`
+  报成"自由"——尽管平台确实在那里评了一个候选。`loop_structure.Performer` 只有
+  `agent` / `plugin` / `human` 三个值，没有"平台自己"这个值，所以没有东西可计。
+- **它的步骤 id 会和一个被覆盖的位置撞上。** 在 OPRO 那次运行里，
+  `round/1/experiment/0` 既是 OPRO 用 `probe_scores` 覆盖那个位置的凭据，又是 Host
+  自己那次计费的 gate 评测。两件不同的工作挂在同一个 id 下。
+
+**证据。** `artifacts/loop-runner/HANDOFF.md` 的 "Two things these runs make
+visible" 一节，取自 hill-climb、layered 和 OPRO 三次运行自己的 `steps.jsonl`。
+
+**现在应该怎么做。** 读一圈的记录时，不要把 `experiment` 报成"自由"当成"那里没有
+发生评测"；那一圈的评测结果去 Broker 的记录里读。不要用步骤 id 做
+`round/N/experiment/0` 这一个位置的连接键——今天还没有任何东西这么用，所以现在也
+还没有坏。
+
+**为什么没有直接修。** 补一个 `framework` 执行者，等于往一个刻意封闭的枚举里加第四
+个值，而那个枚举封闭是"平台之外的工作就是 `human`"这条判断立住的前提；换步骤 id 的
+编法，会改掉已有运行记录的 id 形状。两件都不是在这一版里顺手做的事，所以先写下来。
+
+## 5. `Placement.PROCESS` 可以声明，但到了那一步会被拒
+
+**影响。** 一个操作可以在配置里声明 `placement: process`，配置加载和校验都会通过；
+真正跑到这一步时 `rsiplat.loop_runner` 拒绝它，理由是只有 `inline` 有实现
+（`src/rsiplat/loop_runner.py`，`LoopRunner.perform`）。也就是说这个错不是在
+`--check` 的时候报，而是在那一圈跑到那个位置的时候报。拒绝本身是对的——接受它就等于
+声称一个不存在的能力——问题只在于它报得晚。
+
+**现在应该怎么做。** 任何操作都不要写 `placement`，让它保持默认的 `inline`。
+一次运行启动前想确认，就读一遍冻结下来的循环结构里有没有 `process`。
+
+**为什么没有直接修。** 这个值留着是为了已有配置还能照原样反序列化；把检查提前到
+配置加载，等于把一个今天只在运行时出现的拒绝变成启动期拒绝，会改变已有配置的
+启动行为。
+
+## 6. 轨迹日志把列表字段截到 8 项，而且**不留标记**
+
+**影响。** `src/rsiplat/monitor.py` 的脱敏路径对任何列表字段取 `list(val)[:8]`
+（写这一条时在第 622 行），截完之后**没有任何标记说它截过**。于是一条九个操作的
+`loop_started` 在轨迹日志里读起来就是八个操作。同一个文件里还有第二处同样的上限
+（`list(raw_checks)[:8]`，用于观测的 checks 列表）。
+
+**证据。** 2026-11-05 的 RSIHub 配置循环运行：`loop_started` 记下了那次运行九个
+已解析操作里的八个，而**读到八条的人把它当成了解析失败**——`resolve_operations`
+从 worktree 和从冻结快照都返回九条。这一条是那次误读留下的，不是读代码推出来的。
+
+**现在应该怎么做。** 任何列表字段的**条数**都不要从轨迹日志里读。`loop/steps.jsonl`
+每个步骤一行，要数就数那里。
+
+**为什么没有直接修。** 加宽这个上限要动脱敏路径，而要动它的时候有运行在跑。值得
+对照的是同一天加进去的另一个上限：`loop_runner.STATED_CHARS`（4000）超限时记成
+`{truncated_chars, head}`，**宣告自己截过**——那个形状正是因为这一条产生过一个
+自信的错误读数才那样写的。见[改进循环的位置](IMPROVEMENT_LOOP_STEPS.md)。
+
+## 7. 没有任何东西要求 `rsiplat.driver_services` 里注册的条目真的是一个 `ManagedModelService`
+
+**影响。** `_load_configured_factory` 加载 entry point 指向的任何东西，
+`prepare_managed_driver` 对 `prepare` / `close` 做 duck-type。所以往这个组里注册一个
+根本不是 `ManagedModelService` 子类的对象，运行时没有东西会拒绝它。`close(host)`
+可以被实现覆盖，这一条是按设计。
+
+**这是被审查过、并且故意留着的。** 在那里拒绝一个非契约的 `prepare`，会让**结果
+形状检查变得不可达**，而那个检查才是对一个不可信插件的防线。先拒类型，等于把唯一
+真正看见插件返回了什么的那道检查关掉。
+
+**契约这一侧被守住的是什么**（这样"故意留着"不会读成"那边什么都没有"）：三个
+hook（`server_argv`、`endpoint_serves`、`bound_probe_source`）的参数集被逐个钉住；
+"没有任何已注册的实现替换掉 `prepare` 或 `served_model`"这条断言按整个组参数化，
+所以第三个实现出现的那天就被覆盖；另有一遍是把契约的整个 body 跑在一个对十二个
+训练 / 评测 / 候选挑选句柄全部抛异常的 Host 包装上。这个守卫是被**证明会响**的：
+往 `contract.py` 里注入一个 `host.bind_training_action(None)` 之后它点名那个句柄
+失败，然后 `contract.py` 被还原并逐字节比对过。
+
+见[托管模型服务](MANAGED_DRIVER_SERVICES.md)与
+`docs/development_records/2026-11-04-r8-managed-service-audit.md`。
+
+## 8. 评测的角色检查归结为类上的一个 `selection_free` 声明
+
+**影响。** `src/rsiplat/task_evaluation.py` 的 `check_entry_role` 读
+`getattr(plugin, "selection_free", False) is True`，再要求"角色是 `selection`"与
+"它什么都不打分"这两件事一致。于是一个注册成 `[scorer]`、而 `bind()` 其实什么都
+没注册的插件，没有 `selection_free` 这个属性，`scores_nothing` 为假，角色相符，
+**现有的每一个测试都会放它过**。
+
+**这个洞今天是空的，但那是审出来的，不是由一条常设测试守住的。**
+`pyproject.toml` 的 `rsiplat.task_evaluations` 有九条：八条 `[scorer]` 都真的注册了
+各自 benchmark 的评测适配器与评分后端，一条 `[selection]`（`layer`）确实什么都不
+打分，也确实在类上声明了 `selection_free = True`。这九条是逐条读过的；没有任何测试
+在每次运行时重新证明"一个 `[scorer]` 真的注册了东西"。
+
+**现在应该怎么做。** 往这个组里加一条 `[scorer]` 的时候，自己确认它的 `bind()`
+真的注册了评测适配器和评分后端。角色检查不会替你确认这件事，它只会在一个插件
+**声明了** `selection_free` 而角色写成 `scorer` 时报错。
+
+**为什么没有直接修。** 角色现在搭的是 entry point 文法的 `EntryPoint.extras` 便车，
+换成一张代码表要先给角色找一个代码里的等价写法——[三类注册](REGISTRATIONS.md#那么这些表到底该在元数据里还是该像-harness-引擎那样写进代码)
+把这件事连同那六个组一起记成了一个需要**代码表等价写法**的决定，并从那一边指回
+这一条。在那之前这里能加的只有一条"注册的东西真的打分"的测试，而那条测试
+要能看见 `bind()` 注册了什么，等于把 Host 的绑定过程搬进单元测试。
+
+## 9. `--check-only` 通过，不代表这次运行起得来
+
+**影响。** `scripts/launch_example.py --check-only` 把配置解析好、在一个临时目录里
+用 `--check-plugins` 跑一遍控制器，然后报 `check_ok`。它检查的是**配置本身能不能解析
+成一次运行**：示例名、配置片段、站点值的绑定、插件能不能按名字找到。它**不申请任何
+算力**，所以它从来没有碰到过引擎、worker 镜像、pty、或者 worker 到模型的那条路。这四
+样东西任何一样不对，运行都会在第一个 turn 之前死掉——而检查会在那之前报
+`check_ok: true`。
+
+**证据。** `opencode` 和 `pi` 两个引擎的头几次运行都是这样死的，而且是两件不同的事：
+一是 `/dev/ptmx` 被 Landlock 拒掉，报出来的是"out of pty devices"，看起来像 pod 的
+限制而不像一条缺少的授权；二是 `driver_proxy_routed` 为假——恰好就是这两个引擎——
+所以 worker 根本到不了任何模型。两件都只有在有租约之后才能发现，而两次的配置检查都
+是通过的。
+
+**不止是引擎：任务插件自己的校验也在检查之外。** 2026-11-07 的
+`ac001-val-ai4ai-double-20261107b` 在启动时就死了，`ValueError` 出在
+`task_evaluations/layer.py` 的 `__init__` 里，而同一个配置的 `check_ok` 是 `true`。
+原因是 `ca1b9a3e` 往两个示例配置的 `limits` 里加了 `finalize_grace_s` 却**只改了配置、
+src 一行没动**，而当时这个评测自己的白名单写死是 `{"timeout_s", "stop_grace_s"}`。
+`ChildLimits` 本来就有这个字段、值也是直接 splat 进去的，所以这是一次纯粹的"配置和校验
+对不上"——而它**从来没有被任何一次启动跑过**，因为那之后只做过检查。白名单现在从
+`ChildLimits` 派生（`CONFIGURED_CHILD_LIMITS`），并且
+`tests/test_layer_child_limits.py` 直接扫**出厂配置本身**，所以"改了配置没人跑过"这件事
+落不下来了。但这类缺口的一般形态仍然在：**一个插件在 `__init__` 里做的校验，检查看不到。**
+
+**现在应该怎么做。** 把 `--check-only` 当成"这个配置文件写对了"，不要当成"这次运行
+能跑起来"。**只改了配置文件的提交，也要跑一次真实启动**——至少跑到控制器把插件构造
+出来。一个新引擎或新镜像的第一次，用一个最小的真实运行去试，不要用检查去试；
+`control/agent_lease_ready.json` 存在才说明租约和评测真的绑上了。
+
+**为什么没有直接修。** 要让检查覆盖这四样，它就得申请一次租约，也就是要花算力、要
+拿到配额、还要在检查失败时把租约收干净——那不再是一次检查，那是一次运行。把它做成
+真正有用的东西的办法是另一件事：一个**最小真实运行**的预设（一个 turn、一个评测），
+它和检查是两个东西，不是同一个东西的两档。
+
+## 10. 只声明了 `nobody` 和 Agent 的循环会被整圈跳过
+
+**影响。** `is_agent_driven` 只读 `operations`，也就是"有没有排好的工作"。一个声明里
+没有任何操作列表——`LoopStructure.all_free()` 是这样，只写 `nobody` 和
+`{"performer": "agent"}` 的声明也是这样——它的 `operations` 是 `{}`，于是
+`is_agent_driven` 为真，而 `rsiplat.run_config` 在那种情况下**直接跳过整个循环**
+（`if not loop_structure.is_agent_driven: run_configured_loop(...)`）。所以那些**已经
+声明出来**的位置连一行都不会被记下来，桌子也不会被用到——桌子只对"真的会跑的循环"
+起作用。
+
+**证据。** 在当前 HEAD 上直接读出来的：`all_free()` 的 `operations` 是 `{}` 且
+`is_agent_driven` 为 `True`；`{"observe": {"performer": "agent"}, "change": {"nobody": …}}`
+这样的声明同样是 `{}` / `True`，而它的 `free_positions()` 有一项、`missing_positions()`
+有四项——也就是说结构**知道**这些位置的状态，只是没有人去走它们。
+
+**现在应该怎么做。** 想让一个声明给 Agent 的位置真的被执行、真的记下一个数或一次拒答，
+这个循环里得**同时有排好的操作**（哪怕只有一个）。要表达"完全自由"，就不要写 `loop`
+键——这正是 58 个运行配置里 54 个的做法，行为也正是今天的默认。`all_free()` 的用处是
+把"全自由"写进结构给人读，而不是让它被执行。
+
+**为什么没有直接修。** 把 `is_agent_driven` 改成"声明感知"会改变 `loop_host` 和
+`run_config` 两个读它的地方对"要不要起这一圈"的回答，而它们问的本来就是"有没有排好的
+工作"——那是对的问题。真正要加的是第三个答案（"没有排好的工作，但有声明出来的位置要
+走"），那会让一个今天被跳过的循环开始申请租约并走步骤，是一次行为变更，该由一次运行
+来验证，而不是在发布收口时顺手改掉。
+
+## 11. 失败的运行记录里**故意**没有异常消息
+
+**影响。** 一次运行在控制器里失败时，`control/runtime_failure.json` 记下
+`error_type`、`failure_frames`（只含平台自己的模块、函数、行号）、`http_status` 和
+`worker_ready`，**不记异常消息**。这是故意的：一条异常消息里可能带着配置值或者提供方
+的凭据，而这个文件和运行目录一起被读、被拷、被贴。代价是只拿到运行目录的人看不到
+"到底报了什么"，那句话只在控制器的日志里。
+
+**证据。** `src/rsiplat/run_config.py` 里写失败记录的那段自己说明了理由（"Exception
+messages can contain credentials or data"），`_failure_frames` 的文档也说了同一件事：
+消息在**任何**报告失败的地方都被扣住，所以这三样是那个文件原本就有的内容。
+
+**现在应该怎么做。** 要那句消息，就去控制器的日志（运行目录之外，启动时的
+`nohup`/`setsid` 输出），不要在运行目录里找。排查的时候先用 `error_type` 加
+`failure_frames` 的最后一帧定位到代码行——这两样通常已经够定位，`worker_ready` 还能
+分清"租约都没绑上"和"绑上了之后才失败"。
+
+**为什么没有直接修。** 这条不是等着修的缺陷，是一个取舍：要把消息写进运行目录，就得
+先有一个能证明消息里没有凭据的办法，而那等于给每一种异常消息做一次脱敏。记在这里是
+因为不知道这件事的人会在一个失败的运行目录里找一句不存在的话，并由此以为记录坏了。
+
+## 12. 长会话会被远端切断，原因不明；平台只做到了把它记清楚
+
+一个父层（layer）会话在 **8.87 小时**之后被远端关闭连接，`returncode 255`，
+运行因此以 `task_finalization_failed` 结束。切断的原因**没有查清**。
+
+**已经排除的**：
+
+- 不是配置的超时。那次运行 `agent.timeout_s` 是 1983600（约 23 天），
+  agent 块里没有 `inactivity_timeout_s`。
+- 不是通道空闲。`compute/backends` 的 ssh 通道已经在发 `ServerAliveInterval=30`，
+  而 `runner/session_liveness.heartbeat_writer` 每写一行就 flush；那次会话在
+  8.87 小时里写了 **665** 条心跳，最后一条在连接被关闭前 **48 秒**。
+
+**量到的**：同一批的三个父层会话里，**6.57 小时**那个干净结束
+（`stop: lower_finished`、`returncode 0`、stderr 为空），**8.87 小时**那个被切断，
+第三个也被切断且 stderr 是同一句话。两个被切断、一个没事，所以上限落在
+6.6 到 8.9 小时之间，但 n 太小，**不要把它当成一个已知的数值**，也不要据此断定
+一定是连接时长上限——堡垒机的会话策略或一次服务端事件都还没有被排除。
+
+**影响**：任何预期运行超过约 6 小时的层运行，父层会话都可能在中途失去传输。
+下层不会因此被丢掉（见下），但父层那一侧的结局会是失败。
+
+**平台这一版做到了什么**：
+
+1. `agent_process.session_report` 把两种"没有报告"分开。有心跳而没有报告时，
+   stop 是 **`transport_lost`**，并带上最后一条心跳的 `at` 和 `turns`；两样都没有
+   才是 `missing_session_report`。所以这件事现在在记录里是可查的，而不是看起来像
+   Agent 自己没有回答。它**不**从 `returncode 255` 或网关打印的那句话去猜：255 也是
+   普通程序的退出码，那句话是某个部署的措辞而不是契约。
+2. 传输断掉之后，运行**不会**连带丢掉下层。实测：`killed_leases: 0`，
+   然后 `child_run_finalization_awaited`（`grace_s` 86400），下层又跑了
+   **13 小时 24 分**，走完正式训练、打分和留出评测并被选中。
+
+**没有做到的**：切断本身没有被修掉，原因也没有定位。重连没有实现——
+传输丢失之后，一个本来还可能被再次激活的层会话就再也不会被激活了。
+**不要**用 ssh keepalive 去"修"这一条：keepalive 已经在发，而且通道上一直有数据。
+

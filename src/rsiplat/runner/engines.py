@@ -208,6 +208,10 @@ class DshHarness(CliHarnessGlue):
     # The SDK takes the prompt in-process, so no command line carries it.
     prompt_delivery = "sdk"
     driver_proxy_routed = True
+    harness_profile = True
+    # capabilities() reports this too; declared here so the registry reads the
+    # same answer off the class that the live adapter gives.
+    native_trace_export = True
 
     def __init__(self):
         super().__init__()
@@ -532,6 +536,11 @@ _CODEX_DISABLED_FEATURES = ("remote_compaction_v2", "browser_use", "browser_use_
 
 class CodexHarness(CliHarnessGlue):
     engine_id = "codex"
+    #: This engine speaks one wire protocol and cannot be asked for another, so
+    #: a run that declares a different ``api_protocol`` is refused before it
+    #: starts rather than 404ing on every turn. See _wire_api below for why it
+    #: is fixed, and AgentProcessSpec for where the refusal happens.
+    wire_api_protocol = "responses"
     license_note = "OpenAI Codex CLI — Apache-2.0 (@openai/codex)"
     binary_candidates = ("codex",)
     install_env = "RSI_CODEX_HOME"
@@ -544,6 +553,7 @@ class CodexHarness(CliHarnessGlue):
     prompt_delivery = "stdin"
     native_trace_export = True
     driver_proxy_routed = True
+    harness_profile = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -655,8 +665,9 @@ class CodexHarness(CliHarnessGlue):
         # RSI_CODEX_WIRE_API=chat is REJECTED ("no longer supported") -- do not set it
         # expecting chat/completions. If the channel lacks /v1/responses
         # (newapi-final-validation + claude-opus-5), use OpenCodeHarness (chat path).
-        wire = (os.environ.get("RSI_CODEX_WIRE_API") or "responses").strip().lower()
-        return "responses" if wire != "responses" else wire
+        wire = (os.environ.get("RSI_CODEX_WIRE_API") or "").strip().lower()
+        fixed = CodexHarness.wire_api_protocol
+        return fixed if wire != fixed else wire
 
     @staticmethod
     def _network_access() -> bool:
@@ -913,6 +924,27 @@ class CodexHarness(CliHarnessGlue):
         )
 
 
+#: The one name OpenCode can ask for an output allowance by.
+#:
+#: Measured, not assumed.  Its ``@ai-sdk/openai-compatible`` provider
+#: serializes the AI SDK's ``maxOutputTokens`` as ``max_tokens`` -- the
+#: published package contains ``max_tokens: maxOutputTokens`` in both its chat
+#: and completion models and the string ``max_completion_tokens`` nowhere at
+#: all -- and the vendored ``opencode-ai@1.18.31`` has no setting that names
+#: the field: its provider configuration schema (``packages/core/src/v1/
+#: config/provider.ts`` at v1.18.31) gives a model ``limit``, ``options``,
+#: ``headers``, ``cost`` and capability flags, and nothing that selects a wire
+#: field name.  The only ``max_tokens`` -> ``max_completion_tokens`` rewrite in
+#: that build is hard-coded inside the built-in ``snowflake-cortex`` provider's
+#: own ``fetch`` and is unreachable from configuration.  A
+#: ``compatibility.maxTokensField`` key does exist -- in a *later* schema
+#: (``https://opencode.ai/config.json`` today declares it with the enum
+#: ``max_completion_tokens`` / ``max_tokens``) -- but not in this build, which
+#: would ignore it where it stands.  So the other field is refused below
+#: rather than written into a file that would look configured and not be.
+OUTPUT_LIMIT_FIELD = "max_tokens"
+
+
 class OpenCodeHarness(CliHarnessGlue):
     engine_id = "opencode"
     license_note = "OpenCode — MIT (opencode-ai / anomalyco/opencode)"
@@ -921,14 +953,23 @@ class OpenCodeHarness(CliHarnessGlue):
     driver_settings = {"base_url": ("RSI_OPENCODE_BASE_URL", "OPENAI_BASE_URL"),
                        "model": ("RSI_OPENCODE_MODEL", "OPENAI_MODEL"),
                        "provider": ("RSI_OPENCODE_PROVIDER",),
-                       "api_key": ("OPENAI_API_KEY",)}
-    driver_defaults = {"provider": "newapi"}
+                       "api_key": ("OPENAI_API_KEY",),
+                       "output_limit_parameter": ("RSI_AGENT_OUTPUT_LIMIT_PARAMETER",)}
+    driver_defaults = {"provider": "newapi", "output_limit_parameter": OUTPUT_LIMIT_FIELD}
     driver_required = ("model",)
     # OpenCode hangs on a non-TTY pipe, and invoke() cannot both allocate a PTY
     # and feed stdin, so this one prompt stays on the command line.
     prompt_delivery = "argv"
     # OpenCode hangs on non-TTY pipes (capture_output); needs a PTY.
     needs_pty = True
+    # A leased worker reaches the control host and nothing else: a direct
+    # connection to the configured gateway times out there, measured at 25 s,
+    # while the same request through the control host answers in under a
+    # second.  So an engine that is handed the gateway address verbatim
+    # cannot reach a model from a worker at all -- which is what this engine
+    # did, reporting only that it could not connect.  Routed, it is handed
+    # the proxy's own endpoint on the control host instead.
+    driver_proxy_routed = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -948,6 +989,30 @@ class OpenCodeHarness(CliHarnessGlue):
         # Same-session multi-turn: track completed turns for ``--continue``.
         self._opencode_turn_count = 0
 
+    def _engine_env(self) -> dict[str, str]:
+        env = super()._engine_env()
+        # The run's output allowance, through the one lever OpenCode gives for
+        # it.  Measured off ``opencode-ai@1.18.31``:
+        # ``ProviderTransform.maxOutputTokens`` is ``Math.min(model.limit
+        # .output, outputTokenMax) || outputTokenMax`` and its result goes to
+        # ``streamText`` as ``maxOutputTokens``, which
+        # ``@ai-sdk/openai-compatible`` serializes as ``max_tokens``.
+        # ``outputTokenMax`` is the built-in ``OUTPUT_TOKEN_MAX`` of 32000
+        # unless ``OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX`` names another
+        # (``packages/opencode/src/effect/runtime-flags.ts``, which takes a
+        # positive integer and ignores anything else).  So the engine was not
+        # sending no allowance -- it was sending 32000, a number no run chose,
+        # which a bound declared below it refuses outright and a bound above it
+        # meters as if the Agent had asked for 32000.  Naming the ceiling makes
+        # the request carry the configured allowance: for a provider the
+        # catalogue does not know, which is every gateway this writes a
+        # provider for, ``limit.output`` merges to 0 and ``0 || ceiling`` is
+        # the ceiling exactly; for one it does know, the smaller of the two
+        # wins, which is still never above what the run configured.
+        env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = str(
+            resolve_max_tokens(model=self.driver_setting("model") or None))
+        return env
+
     def gateway_config_path(self) -> Path:
         cfg_home = Path(
             os.environ.get("XDG_CONFIG_HOME")
@@ -963,6 +1028,19 @@ class OpenCodeHarness(CliHarnessGlue):
             # No gateway configured: OpenCode keeps its own configuration.
             return None
         settings = self.gateway()
+        parameter = settings["output_limit_parameter"]
+        if parameter != OUTPUT_LIMIT_FIELD:
+            # Refused rather than written: see OUTPUT_LIMIT_FIELD for why this
+            # build can only ask by that one name.  A metered driver admits
+            # exactly the field the run configured, so a run that configures
+            # the other one has selected a harness that cannot satisfy it, and
+            # saying so here beats every request coming back as
+            # driver_request_or_usage_invalid with no field named.
+            raise ValueError(
+                f"opencode asks for its output allowance as {OUTPUT_LIMIT_FIELD} and cannot name "
+                f"{parameter!r}: the vendored opencode-ai@1.18.31 provider configuration has no "
+                f"output-allowance field selector, so configure the agent driver's "
+                f"output_limit_parameter as {OUTPUT_LIMIT_FIELD} or select another harness")
         body = {
             "$schema": "https://opencode.ai/config.json",
             "provider": {
@@ -973,6 +1051,12 @@ class OpenCodeHarness(CliHarnessGlue):
                     # not be persisted in the worker workspace or artifacts.
                     "options": {"baseURL": Setting("base_url"),
                                 "apiKey": CredentialRef("braced")},
+                    # The allowance is not configured here; see
+                    # ``_engine_env``.  OpenCode's per-model ``limit.output``
+                    # is the same slot its models.dev catalogue fills, and its
+                    # schema requires ``limit.context`` beside it, so writing
+                    # one would replace a real context window with a number
+                    # this run has nothing to say about.
                     "models": {Setting("model", via=_bare_model):
                                {"name": Setting("model", via=_bare_model)}},
                 }
@@ -1018,9 +1102,13 @@ class OpenCodeHarness(CliHarnessGlue):
         try:
             proc = self.invoke(argv)
             self._opencode_turn_count = int(getattr(self, "_opencode_turn_count", 0) or 0) + 1
-            return self._result_from_process(
+            turn = self._result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files,
             )
+            # The proxy's typed refusal reaches OpenCode only as output text,
+            # and under a PTY both streams arrive on stdout, so both are read.
+            return self.classified_proxy_failure(
+                turn, getattr(proc, "stdout", ""), getattr(proc, "stderr", ""), turn.error)
         except Exception as e:  # noqa: BLE001
             return HarnessTurnResult(messages=(), status="error", error=str(e))
 
@@ -1034,15 +1122,25 @@ class PiHarness(CliHarnessGlue):
                        "model": ("RSI_PI_MODEL", "OPENAI_MODEL"),
                        "provider": ("RSI_PI_PROVIDER",),
                        "api_key": ("OPENAI_API_KEY",),
-                       "api_protocol": ("RSI_AGENT_API_PROTOCOL",)}
+                       "api_protocol": ("RSI_AGENT_API_PROTOCOL",),
+                       "output_limit_parameter": ("RSI_AGENT_OUTPUT_LIMIT_PARAMETER",)}
     # Pi talks to the gateway as a plain OpenAI provider, where the others name
     # the gateway itself; declared rather than buried so the difference is visible.
-    driver_defaults = {"provider": "openai", "api_protocol": "chat_completions"}
+    driver_defaults = {"provider": "openai", "api_protocol": "chat_completions",
+                       "output_limit_parameter": "max_tokens"}
     driver_required = ("model",)
     # Pi needs a TTY too; see OpenCodeHarness.prompt_delivery.
     prompt_delivery = "argv"
     # Pi (Node) hangs on non-TTY pipes without a PTY — same class as OpenCode.
     needs_pty = True
+    # A leased worker reaches the control host and nothing else: a direct
+    # connection to the configured gateway times out there, measured at 25 s,
+    # while the same request through the control host answers in under a
+    # second.  So an engine that is handed the gateway address verbatim
+    # cannot reach a model from a worker at all -- which is what this engine
+    # did, reporting only that its request timed out.  Routed, it is handed
+    # the proxy's own endpoint on the control host instead.
+    driver_proxy_routed = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1092,9 +1190,16 @@ class PiHarness(CliHarnessGlue):
                     "baseUrl": Setting("base_url"),
                     "api": "openai-responses" if responses else "openai-completions",
                     "apiKey": CredentialRef("dollar"),
+                    # Pi names the output-allowance field itself, and its default is
+                    # ``max_completion_tokens``.  A metered driver admits exactly the
+                    # field the run configured, so the default made every request a
+                    # refusal: "an explicit unique output allowance is required",
+                    # which the client saw only as driver_request_or_usage_invalid.
+                    # The DSH provider patch already derives this key the same way.
                     "compat": {"supportsDeveloperRole": False,
                                **({"supportsMaxOutputTokens": True} if responses else
-                                  {"supportsReasoningEffort": False})},
+                                  {"maxTokensField": Setting("output_limit_parameter"),
+                                   "supportsReasoningEffort": False})},
                     "models": [
                         {
                             "id": Setting("model"),
@@ -1142,9 +1247,14 @@ class PiHarness(CliHarnessGlue):
         argv.extend(["--", prompt])
         try:
             proc = self.invoke(argv)
-            return self._result_from_process(
+            turn = self._result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files,
             )
+            # Pi was recorded as already classifying these; it did not.  Same
+            # class as OpenCode: a PTY engine that sees the proxy's typed
+            # refusal as output text and nothing else.
+            return self.classified_proxy_failure(
+                turn, getattr(proc, "stdout", ""), getattr(proc, "stderr", ""), turn.error)
         except Exception as e:  # noqa: BLE001
             return HarnessTurnResult(messages=(), status="error", error=str(e))
 
@@ -1214,6 +1324,10 @@ class ClaudeCodeHarness(CliHarnessGlue):
     prompt_delivery = "stdin"
     native_trace_export = True
     driver_proxy_routed = True
+    harness_profile = True
+    # The CLI reads a rendered profile and its own skills directory, not the
+    # surface, so the packaged platform skills were never seeded for it.
+    platform_skills = False
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1240,13 +1354,29 @@ class ClaudeCodeHarness(CliHarnessGlue):
         return self._workdir / ".home" / ".claude"
 
     def _write_settings(self) -> None:
-        """The CLI's settings.json from ``RSI_CLAUDE_CODE_SETTINGS`` (a JSON object), when configured."""
-        raw = os.environ.get("RSI_CLAUDE_CODE_SETTINGS")
+        """This CLI's settings file, from ``RSI_HARNESS_SETTINGS``, when configured.
+
+        The name is harness-generic on purpose. A run configuration should not
+        have to name an engine in an environment key: it declares
+        ``agent.harness`` once and the adapter for that engine is what knows
+        where its settings live and in what format. An engine-specific key
+        would be a second place the configuration has to agree with the engine,
+        and the only thing it would buy is the ability to set settings for an
+        engine the run is not using.
+        """
+        raw = os.environ.get("RSI_HARNESS_SETTINGS")
         if not raw:
             return
-        settings = json.loads(raw)
+        try:
+            settings = json.loads(raw)
+        except ValueError as error:
+            # A malformed value is a configuration mistake, and a bare
+            # JSONDecodeError from here reads as an engine defect:
+            # ac001-val-ai4ai-single-20261105b died this way and the
+            # traceback named json/decoder.py, not the setting.
+            raise ValueError("RSI_HARNESS_SETTINGS is not valid JSON: %s" % error) from error
         if not isinstance(settings, dict):
-            raise ValueError("RSI_CLAUDE_CODE_SETTINGS must be a JSON object")
+            raise ValueError("RSI_HARNESS_SETTINGS must be a JSON object")
         self._config_dir().mkdir(parents=True, exist_ok=True)
         (self._config_dir() / "settings.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 
@@ -1352,21 +1482,30 @@ class ClaudeCodeHarness(CliHarnessGlue):
         return turn
 
 
-KNOWN_ENGINES = ("dsh", "codex", "opencode", "pi", "claude-code")
+# The five classes above are named in ``rsiplat.harness_engine.BUILTIN_ENGINES``
+# -- the platform's one declaration of which engines it ships, in code so that
+# it travels inside ``src/rsiplat/`` and therefore reaches a source-tree
+# controller and a protected-runtime worker alike -- and read back through
+# :mod:`rsiplat.harness_engine`.  ``ENGINE_CLASSES`` and ``KNOWN_ENGINES``
+# stay the names this module has always exported, but they are now views on
+# that registry rather than a second and a third table that an added engine
+# had to be written into by hand.  Resolved on use, so importing this module
+# still reads no distribution metadata and imports no entry point.
+def __getattr__(name):
+    from rsiplat.harness_engine import harness_engine_classes, harness_engine_names
 
-ENGINE_CLASSES = {
-    "dsh": DshHarness,
-    "codex": CodexHarness,
-    "opencode": OpenCodeHarness,
-    "pi": PiHarness,
-    "claude-code": ClaudeCodeHarness,
-}
-
+    if name == "ENGINE_CLASSES":
+        return harness_engine_classes()
+    if name == "KNOWN_ENGINES":
+        return harness_engine_names()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def routes_driver_proxy(engine_id: str) -> bool:
     """Whether the named harness sends all model traffic through the configured driver."""
-    return bool(getattr(ENGINE_CLASSES.get(engine_id), "driver_proxy_routed", False))
+    from rsiplat.harness_engine import harness_engine_classes
+
+    return bool(getattr(harness_engine_classes().get(engine_id), "driver_proxy_routed", False))
 
 
 __all__ = [

@@ -25,8 +25,8 @@ An existing digest-pinned image can instead set `kind: "prebuilt"` with `role`, 
 The Host can resolve a configured package version against an immutable base image before preparing the final image. `resolve` runs pip's dry-run in that base image, downloads/builds only the selected install set into a wheelhouse, and emits a complete hash lock. The resolver may use the configured package index; the final image build and version/CLI probes run without network. Example:
 
 ```bash
-rsiplat-images resolve resolve-lm-eval.json --docker-command 'sudo -n docker' --site examples/sites/SITE.json
-rsiplat-images prepare prepare.json prepared-images.json --docker-command 'sudo -n docker' --site examples/sites/SITE.json
+rsiplat-images resolve resolve-lm-eval.json --docker-command 'sudo -n docker' --site ~/.config/rsiplat/site.json
+rsiplat-images prepare prepare.json prepared-images.json --docker-command 'sudo -n docker' --site ~/.config/rsiplat/site.json
 ```
 
 A configuration names its registry as `{site:registry}` / `{site:user_images}` / `{site:project_images}`, the way a run config does, and `--site` binds a local site profile; the receipt pins the digest of the **unbound** file, so what is pinned is the portable configuration rather than one site's rendering of it. Without `--site` a placeholder is left as written, which a build will reject.

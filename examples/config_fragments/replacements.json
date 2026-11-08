@@ -2,6 +2,16 @@
   "schema_version": "rsiplat.config_fragment_replacements.v1",
   "note": "Each fragment on the left bundled two or more independent dimensions, so it could not be reused for either one alone. Pass the fragments on the right instead, in the order given: `--overlay` repeats. Two fragments held the same configuration under two task names; they are one fragment now, so a replacement set may also be a single rename.",
   "replacements": {
+    "ai4ai_arm_layered": [
+      "agent_ai4ai_layer_opus5.json",
+      "compute_shared_nodes_ready_1800.json",
+      "ai4ai_layer_base_setup.json"
+    ],
+    "ai4ai_arm_single": [
+      "agent_ai4ai_l0_opus5.json",
+      "compute_shared_nodes_ready_1800.json",
+      "ai4ai_eval_pool_stop_setup.json"
+    ],
     "aime26_gpt6_score": [
       "agent_driver_gpt6_sol.json",
       "aime26_stop_score_08.json"

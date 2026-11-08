@@ -19,7 +19,7 @@ paper-scale numerical reproduction.
 | AI4AI DPO/Formal | `repro/ai4ai-dpo` | `examples/task_packages/ai4ai_dpo_preference_alignment/development_records/CLOSURE.md` | Formal candidate 159/413 vs matched baseline 158/413; one answer is not a stable-improvement claim. |
 | Gödel GPQA + DROP | `repro/godel-gpqa-drop` | `examples/task_packages/godel_gpqa_drop/development_records/CLOSURE.md` | Source-agent revisions and repeated GPQA/DROP replays; adapted model/loop scale. |
 | PostTrainBench AIME 2025 | `repro/posttrainbench-aime2025` | `examples/task_packages/posttrainbench_aime2025/development_records/RUN_PROGRESS.md` and `artifacts/posttrain-aime-roll/` | Official evaluator receipts under the ROLL runtime; not the upstream vLLM environment. |
-| Anthropic AAR sycophancy | `repro/aar-sycophancy` | `docs/EVAL_MONITOR_AAR_CHECKLIST.md` | Adapted GPU Instance B closes P3.7–P3.10; not paper-scale leaderboard reproduction. |
+| Anthropic AAR sycophancy | `repro/aar-sycophancy` | *(the cited `docs/EVAL_MONITOR_AAR_CHECKLIST.md` is **not in this repository**)* | Adapted GPU Instance B closes P3.7–P3.10; not paper-scale leaderboard reproduction. The closure evidence this row pointed at is absent, so **this row carries no citable evidence**. What the repository does hold on AAR is [AAR_CONFIGURED_RUNTIME_PROGRESS.md](AAR_CONFIGURED_RUNTIME_PROGRESS.md), which is a runtime progress record and is not claimed to be the same material. |
 
 For review, the branch refs and evidence paths are more authoritative than a
 single aggregate score. New platform changes must preserve these task-specific

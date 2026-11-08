@@ -468,21 +468,25 @@ def verify_run_images(receipt: Mapping[str, object], *, training: Mapping[str, o
     for role, launch in (("train", training), ("infer", inference)):
         if not launch:
             continue
-        adapter_config = launch["adapter_config"]
-        key = (role, adapter_config["adapter"])
-        if key not in selected:
-            continue
-        item = selected[key]
-        if adapter_config["lease"]["image"] != item["image"]:
-            raise ValueError("configured " + role + " image differs from prepared framework image")
-        if adapter_config.get("python") != item["python"]:
-            raise ValueError("configured " + role + " interpreter differs from prepared framework image")
-        declared = dict(adapter_config.get("dependencies", {}))
-        if "version" in adapter_config:
-            declared[item["version_package"]] = adapter_config["version"]
-        if any(declared.get(name) != version for name, version in item["packages"].items()):
-            raise ValueError("configured " + role + " dependency versions differ from prepared image")
-        used.add(key)
+        # A run may permit several libraries for one role. Every permitted
+        # library is checked against its own prepared image, so a result can
+        # never be produced by a library whose runtime this run did not probe.
+        for adapter_config in [launch["adapter_config"],
+                               *(item["adapter_config"] for item in launch.get("alternative_adapters", ()))]:
+            key = (role, adapter_config["adapter"])
+            if key not in selected:
+                continue
+            item = selected[key]
+            if adapter_config["lease"]["image"] != item["image"]:
+                raise ValueError("configured " + role + " image differs from prepared framework image")
+            if adapter_config.get("python") != item["python"]:
+                raise ValueError("configured " + role + " interpreter differs from prepared framework image")
+            declared = dict(adapter_config.get("dependencies", {}))
+            if "version" in adapter_config:
+                declared[item["version_package"]] = adapter_config["version"]
+            if any(declared.get(name) != version for name, version in item["packages"].items()):
+                raise ValueError("configured " + role + " dependency versions differ from prepared image")
+            used.add(key)
 
     if evaluation is not None:
         for target in evaluation.targets:

@@ -1,0 +1,52 @@
+{
+  "adapter": "lmdeploy",
+  "kind": "inference",
+  "model": "models--Qwen--Qwen3-4B-Instruct-2507",
+  "ok": true,
+  "timings_s": {
+    "model_artifact": 30.8,
+    "lease_and_run": 334.9
+  },
+  "platform_mount_dir": "adapter-venvs",
+  "model_sha256": "2c2a34fc6606f7fe7d607ff1214f54a33dad34e2ddbf8e2e48c80bd5ee3b6c6a",
+  "model_bytes": 8060896487,
+  "protocol_sha256": "6e32d5143da46bf2c1156e7a17ad074dfd5ee9c79ac0beef44abaa0b029e178c",
+  "capability": "lmdeploy",
+  "exit_code": 0,
+  "stdout_tail": "",
+  "stderr_tail": "[TM][WARN][1102.06:50:13.569530][turbomind.cc:128] `max_context_token_num` is not set, default to 262144.\n\nLoading:   0%|          | 0/36 [00:00<?, ?it/s]\nLoading:   8%|▊         | 3/36 [00:00<00:01, 29.35it/s]\nLoading:  19%|█▉        | 7/36 [00:00<00:00, 30.65it/s]\nLoading:  31%|███       | 11/36 [00:00<00:00, 31.57it/s]\nLoading:  42%|████▏     | 15/36 [00:00<00:00, 32.27it/s]\nLoading:  53%|█████▎    | 19/36 [00:00<00:00, 19.87it/s]\nLoading:  64%|██████▍   | 23/36 [00:00<00:00, 23.02it/s]\nLoading:  75%|███████▌  | 27/36 [00:01<00:00, 25.56it/s]\nLoading:  86%|████████▌ | 31/36 [00:01<00:00, 27.18it/s]\nLoading:  97%|█████████▋| 35/36 [00:01<00:00, 28.65it/s]\n                                                        \n[TM][WARN][1102.06:50:16.530017][slab.h:136] slab_size 67108864, object_size 9437184, object_count 7, ratio 0.984375\n",
+  "wall_s": 312.68341165594757,
+  "lease_terminal": true,
+  "output": {
+    "schema_version": "rsiplat.lmdeploy_batch.v1",
+    "identity_bound": true,
+    "protocol_bound": true,
+    "dependency_versions": {
+      "lmdeploy": "0.18.0",
+      "transformers": "5.22.1"
+    },
+    "rows": 8,
+    "samples_per_row": [
+      1
+    ],
+    "prompt_tokens": 146,
+    "completion_tokens": 144,
+    "first_rows": [
+      {
+        "id": "q00",
+        "prompt_tokens": 20,
+        "text": "Paris"
+      },
+      {
+        "id": "q01",
+        "prompt_tokens": 15,
+        "text": "The largest ocean on Earth is the **Pacific Ocean**. It covers approximately 63 million square miles (165 million square kilometers), making it the largest and deepest of the five major oceans."
+      },
+      {
+        "id": "q02",
+        "prompt_tokens": 20,
+        "text": "Water boils at **100°C** (212°F) at sea level."
+      }
+    ]
+  }
+}

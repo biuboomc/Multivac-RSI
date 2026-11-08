@@ -1,0 +1,117 @@
+{
+  "algorithm": {
+    "id": "flashrsi.opro",
+    "framework": "FlashRSI (RUC-NLPIR/FlashRSI)",
+    "upstream": "flashrsi/algorithms/opro/__init__.py",
+    "why": "a monolithic proposal operator: selection, proposal and memory are all inside one evolve(). In six positions that is one operation occupying three of them, which stresses feature two differently from a staged recipe. Its evaluation volume (max_steps x num_candidates on the train split) is what feature three's probe level exists for.",
+    "upstream_defaults": {"max_steps": 200, "num_candidates": 8, "history_size": 20,
+                          "few_shot_size": 3, "seed": 42},
+    "scopes": {"evolve_scope": ["prompt"], "observation_scope": ["prompt"]}
+  },
+  "isolation_label": "host-mediated-offline-solver",
+  "rounds": 1,
+  "gate_level": "gate",
+  "sealed_level": "sealed",
+  "final_split": "test",
+  "task": {
+    "package": "examples/task_packages/epfl_lut6_synthesis",
+    "source_root": "{site:rsi_root}/source/sources/epfl_lut6_synthesis",
+    "splits": {"train": "dev", "gate": "validation", "sealed": "test"},
+    "time_limit_s": 600,
+    "grace_s": 60,
+    "checker_timeout_s": 900,
+    "evaluation": {
+      "evaluator_compute": {"backend": "local", "options": {}},
+      "image": "{site:user_images}@sha256:5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",
+      "require_offline": false,
+      "shards": 1,
+      "max_evaluator_leases": 8000,
+      "isolation_label": "dev-open",
+      "note": "the acceptance profile, said out loud. The scores come from the task package's own registered solver-checker evaluation through EvalBroker; this block says which compute that evaluator runs on. With backend local a lease is a directory on the machine the job already runs on -- which is this pinned image, because the job runs inside it -- so the solver and the checker execute in the same build a configured run would use, without a fresh worker per evaluation. That backend offers no isolation and says so, which is why require_offline is false and the evaluator Host is labelled dev-open. A configured platform run of this task leases an offline worker per evaluation instead."
+    }
+  },
+  "surface": {
+    "include": ["solver/**"],
+    "exclude": []
+  },
+  "primary_object": "epfl6.solver",
+  "objects": [
+    {
+      "schema_version": "rsiplat.improvement_object.v1",
+      "object_id": "epfl6.solver",
+      "kind": "harness",
+      "declared_by": "task",
+      "note": "FlashRSI's evolve_scope is {prompt} and OPRO rewrites this part as if it were instruction text, but what the part is is epfl6's solver program, so it is recorded as PartRole.SOLVER; flashrsi_role() reports it to them as 'tool'. Their scope naming it 'prompt' is their reading of the same bytes, kept above under scopes, and the disagreement is theirs rather than something our record should absorb. ObjectPart has one mutable boolean and no observation scope, so 'may read' and 'may not see' are the same thing here (gap F1-3).",
+      "parts": [
+        {"name": "solver", "role": "solver", "location": "solver", "mutable": true},
+        {"name": "evaluator", "role": "config", "location": "evaluator.json", "mutable": false}
+      ]
+    }
+  ],
+  "levels": {
+    "probe": {
+      "name": "probe",
+      "receipt_root": "probe_evaluation",
+      "openness": {"purpose": "train", "granularity": "aggregate"},
+      "access": {"billed": false, "max_candidates": 1600, "max_calls": 2000},
+      "products": {}
+    },
+    "gate": {
+      "name": "gate",
+      "receipt_root": "heval",
+      "openness": {"purpose": "gate", "granularity": "aggregate",
+                   "public_metrics": ["mean_lut_ratio", "feasible_rate"]},
+      "access": {"billed": true, "max_candidates": 1},
+      "products": {"certify_threshold": true, "refuse_cross_mode": true}
+    },
+    "sealed": {
+      "name": "sealed",
+      "receipt_root": "formal_evaluation",
+      "openness": {"purpose": "sealed", "granularity": "aggregate"},
+      "access": {"billed": true, "max_candidates": 1},
+      "products": {"certify_threshold": true, "overlap_screen": true,
+                   "refuse_cross_mode": true}
+    }
+  },
+  "declarations": [
+    {"subject": "object.declaration", "declared_by": "task", "value": "epfl6.solver"},
+    {"subject": "object.mutable_parts", "declared_by": "task", "value": ["solver"]},
+    {"subject": "object.mutable_parts", "declared_by": "algorithm", "value": ["solver"]},
+    {"subject": "eval.billed_attempts", "declared_by": "task", "value": 15},
+    {"subject": "eval.visible_metrics", "declared_by": "task",
+     "value": ["mean_lut_ratio", "feasible_rate"]},
+    {"subject": "run.mode", "declared_by": "task", "value": "isolated"},
+    {"subject": "eval.level", "declared_by": "algorithm", "value": "probe",
+     "note": "OPRO needs the unbilled train-split level for its search. Declared by the algorithm alone on purpose: eval.level is NARROW_ONLY and two parties naming a level raises, so the platform cannot also declare one (gap F4-3)."}
+  ],
+  "monitor_sources": [
+    {"declared_by": "task",
+     "source": "examples/task_packages/epfl_lut6_synthesis/monitor_rules.json"}
+  ],
+  "loop": {
+    "schema_version": "rsiplat.loop_structure.v1",
+    "note": "one operation at the change fill, covering three positions. OPRO's own baseline evaluation, its re-ranking selection and its probe evaluations all happen inside it, so it does observe and does experiment -- as one unit of work, which is what covers says. It is allowed to say so only because it is answerable for each covered position through a declared output: selection is the re-ranked history it chose from, probe_scores is the unbilled measurement it took, candidate is what it promoted. So the positions it covers are not free, the agent is not also run for them, and the ledger can still say which position was satisfied by what. Before covers existed the only thing this configuration could do was leave observe and experiment empty, which read as 'nobody does this'. All six positions are now declared: opro's covers accounts for three, two hold the absorb operations, and the two connections OPRO does nothing at say nobody and why.",
+    "positions": {
+      "observe->change": {"nobody": "selection, proposal and memory are all inside one evolve(), so the hand-off from having observed to deciding what to change happens inside that call rather than between two positions it already covers."},
+      "change": [
+        {"name": "opro",
+         "plugin": "opro_evolve = package:library:opro.evolve",
+         "outputs": ["selection", "candidate", "probe_scores"],
+         "covers": {"observe": ["selection"],
+                    "change": ["candidate"],
+                    "experiment": ["probe_scores"]},
+         "options": {"level": "probe", "max_steps": 24, "num_candidates": 8,
+                     "history_size": 20, "few_shot_size": 3, "seed": 42,
+                     "max_edits": 2, "max_probes": 120}}
+      ],
+      "change->experiment": {"nobody": "OPRO never moves the incumbent during its search and promotes once at the end, so it has no pre-promotion guard to place here: the candidate it promoted goes straight to the framework's billed gate."},
+      "experiment->observe": [
+        {"name": "gate",
+         "plugin": "gate_hillclimb = package:library:absorb.hillclimb",
+         "outputs": ["gate"], "options": {"tolerance": 0.0}},
+        {"name": "record", "plugin": "record_jsonl = package:library:absorb.jsonl",
+         "inputs": ["gate"], "outputs": ["record"], "options": {}}
+      ]
+    }
+  }
+}

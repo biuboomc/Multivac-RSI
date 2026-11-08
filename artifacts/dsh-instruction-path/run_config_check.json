@@ -1,0 +1,8 @@
+{
+  "returncode": 0,
+  "ok": true,
+  "mode": "configuration_check",
+  "task_id": "epfl-lut6-synthesis",
+  "transport": "compute_worker",
+  "backend": "rjob"
+}

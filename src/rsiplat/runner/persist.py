@@ -6,7 +6,6 @@ from pathlib import Path
 
 from rsiplat.artifacts import ArtifactStore
 from rsiplat.candidate import ArtifactRef, Candidate, CandidateKind, new_candidate_id
-from rsiplat.runner.engines import KNOWN_ENGINES
 from rsiplat.runner.workspace import HarnessSurface, ensure_all_surfaces
 
 
@@ -24,8 +23,16 @@ def restore_surface(store: ArtifactStore, ref: ArtifactRef, workdir: Path | str,
 
 
 def snapshot_all_surfaces(store: ArtifactStore, workdir: Path | str,
-                          engines: tuple[str, ...] = KNOWN_ENGINES) -> Candidate:
-    """Bundle all engine surfaces into one COMPOSITE candidate for Archive.submit."""
+                          engines: tuple[str, ...] | None = None) -> Candidate:
+    """Bundle all engine surfaces into one COMPOSITE candidate for Archive.submit.
+
+    ``engines`` defaults to every registered engine, read when the snapshot is
+    taken: as an argument default it was read once at import instead.
+    """
+    if engines is None:
+        from rsiplat.harness_engine import harness_engine_names
+
+        engines = harness_engine_names()
     ensure_all_surfaces(Path(workdir), engines)
     refs: list[ArtifactRef] = []
     for eng in engines:

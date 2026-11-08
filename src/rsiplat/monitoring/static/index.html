@@ -1,6 +1,6 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RSI Monitor</title><link rel="stylesheet" href="/app.css"></head>
-<body><header><h1>RSI / 实时控制台</h1><div id="connection">正在读取运行记录…</div></header><main>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Multivac Monitor</title><link rel="stylesheet" href="/app.css"></head>
+<body><header><h1>Multivac / 实时控制台</h1><div id="connection">正在读取运行记录…</div></header><main>
 <section class="toolbar"><div id="counts"></div><div class="controls"><label>筛选 <select id="filter"><option value="all">全部运行</option><option value="running">当前在线</option><option value="attention">需要关注</option></select></label><label>查找 <input id="search" placeholder="任务或运行名称"></label><button id="follow" aria-pressed="true">暂停画面更新</button></div></section>
 <div id="error" role="alert" hidden></div><section id="usage-overview" class="usage-overview" aria-label="全部运行用量"></section><div class="table-wrap"><table><thead><tr><th>任务 / 运行</th><th>状态 / 最新动作</th><th>轮次 / 选择</th><th>Token / 累计卡时</th><th>控制进程观测</th></tr></thead><tbody id="runs"></tbody></table></div>
 <div class="toolbar" id="pager"><button id="previous">上一页</button><span id="page-info"></span><button id="next">下一页</button></div>

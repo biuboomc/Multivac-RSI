@@ -1,0 +1,52 @@
+{
+  "adapter": "sglang",
+  "kind": "inference",
+  "model": "models--Qwen--Qwen3-4B-Instruct-2507",
+  "ok": true,
+  "timings_s": {
+    "model_artifact": 26.5,
+    "lease_and_run": 418.6
+  },
+  "platform_mount_dir": "adapter-venvs",
+  "model_sha256": "2c2a34fc6606f7fe7d607ff1214f54a33dad34e2ddbf8e2e48c80bd5ee3b6c6a",
+  "model_bytes": 8060896487,
+  "protocol_sha256": "f43091bdf916ed1944e6344025b04ac78f58c868e572451ce45837d89918fbfe",
+  "capability": "sglang",
+  "exit_code": 0,
+  "stdout_tail": "[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0\n[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0\n[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0\n[Gloo] Rank 0 is connected to 0 peer ranks. Expected number of connected peer ranks is : 0\n",
+  "stderr_tail": "█▏       | 8/36 [00:01<00:02, 10.85it/s]\nCapturing batches (bs=192 avail_mem=38.87 GB):  22%|██▏       | 8/36 [00:01<00:02, 10.85it/s]\nCapturing batches (bs=184 avail_mem=38.86 GB):  22%|██▏       | 8/36 [00:01<00:02, 10.85it/s]\nCapturing batches (bs=184 avail_mem=38.86 GB):  28%|██▊       | 10/36 [00:01<00:02, 12.55it/s]\nCapturing batches (bs=176 avail_mem=38.86 GB):  28%|██▊       | 10/36 [00:01<00:02, 12.55it/s]\nCapturing batches (bs=168 avail_mem=38.86 GB):  28%|██▊       | 10/36 [00:01<00:02, 12.55it/s]\nCapturing batches (bs=168 avail_mem=38.86 GB):  33%|███▎      | 12/36 [00:01<00:01, 14.00it/s]\nCapturing batches (bs=160 avail_mem=38.86 GB):  33%|███▎      | 12/36 [00:01<00:01, 14.00it/s]\nCapturing batches (bs=152 avail_mem=38.86 GB):  33%|███▎      | 12/36 [00:01<00:01, 14.00it/s]\nCapturing batches (bs=152 avail_mem=38.86 GB):  39%|███▉      | 14/36 [00:01<00:01, 15.18it/s]\nCapturing batches (bs=144 avail_mem=38.85 GB):  39%|███▉      | 14/36 [00:01<00:01, 15.18it/s]\nCapturing batches (bs=136 avail_mem=38.85 GB):  39%|███▉      | 14/36 [00:01<00:01, 15.18it/s]\nCapturing batches (bs=136 avail_mem=38.85 GB):  44%|████▍     | 16/36 [00:01<00:01, 15.93it/s]\nCapturing batches (bs=128 avail_mem=38.85 GB):  44%|████▍     | 16/36 [00:01<00:01, 15.93it/s]\nCapturing batches (bs=120 avail_mem=38.84 GB):  44%|████▍     | 16/36 [00:01<00:01, 15.93it/s]\nCapturing batches (bs=120 avail_mem=38.84 GB):  50%|█████     | 18/36 [00:01<00:01, 16.11it/s]\nCapturing batches (bs=112 avail_mem=38.84 GB):  50%|█████     | 18/36 [00:01<00:01, 16.11it/s]\nCapturing batches (bs=104 avail_mem=38.84 GB):  50%|█████     | 18/36 [00:01<00:01, 16.11it/s]\nCapturing batches (bs=104 avail_mem=38.84 GB):  56%|█████▌    | 20/36 [00:01<00:01, 14.60it/s]\nCapturing batches (bs=96 avail_mem=38.84 GB):  56%|█████▌    | 20/36 [00:01<00:01, 14.60it/s] \nCapturing batches (bs=88 avail_mem=38.84 GB):  56%|█████▌    | 20/36 [00:01<00:01, 14.60it/s]\nCapturing batches (bs=88 avail_mem=38.84 GB):  61%|██████    | 22/36 [00:01<00:00, 15.34it/s]\nCapturing batches (bs=80 avail_mem=38.83 GB):  61%|██████    | 22/36 [00:01<00:00, 15.34it/s]\nCapturing batches (bs=72 avail_mem=38.83 GB):  61%|██████    | 22/36 [00:01<00:00, 15.34it/s]\nCapturing batches (bs=72 avail_mem=38.83 GB):  67%|██████▋   | 24/36 [00:01<00:00, 16.33it/s]\nCapturing batches (bs=64 avail_mem=38.83 GB):  67%|██████▋   | 24/36 [00:01<00:00, 16.33it/s]\nCapturing batches (bs=56 avail_mem=38.83 GB):  67%|██████▋   | 24/36 [00:02<00:00, 16.33it/s]\nCapturing batches (bs=56 avail_mem=38.83 GB):  72%|███████▏  | 26/36 [00:02<00:00, 17.23it/s]\nCapturing batches (bs=48 avail_mem=38.82 GB):  72%|███████▏  | 26/36 [00:02<00:00, 17.23it/s]\nCapturing batches (bs=40 avail_mem=38.82 GB):  72%|███████▏  | 26/36 [00:02<00:00, 17.23it/s]\nCapturing batches (bs=32 avail_mem=38.82 GB):  72%|███████▏  | 26/36 [00:02<00:00, 17.23it/s]\nCapturing batches (bs=32 avail_mem=38.82 GB):  81%|████████  | 29/36 [00:02<00:00, 18.22it/s]\nCapturing batches (bs=24 avail_mem=38.82 GB):  81%|████████  | 29/36 [00:02<00:00, 18.22it/s]\nCapturing batches (bs=16 avail_mem=38.82 GB):  81%|████████  | 29/36 [00:02<00:00, 18.22it/s]\nCapturing batches (bs=16 avail_mem=38.82 GB):  86%|████████▌ | 31/36 [00:02<00:00, 14.33it/s]\nCapturing batches (bs=12 avail_mem=38.81 GB):  86%|████████▌ | 31/36 [00:02<00:00, 14.33it/s]\nCapturing batches (bs=8 avail_mem=38.81 GB):  86%|████████▌ | 31/36 [00:02<00:00, 14.33it/s] \nCapturing batches (bs=8 avail_mem=38.81 GB):  92%|█████████▏| 33/36 [00:02<00:00, 14.97it/s]\nCapturing batches (bs=4 avail_mem=38.81 GB):  92%|█████████▏| 33/36 [00:02<00:00, 14.97it/s]\nCapturing batches (bs=2 avail_mem=38.81 GB):  92%|█████████▏| 33/36 [00:02<00:00, 14.97it/s]\nCapturing batches (bs=1 avail_mem=38.80 GB):  92%|█████████▏| 33/36 [00:02<00:00, 14.97it/s]\nCapturing batches (bs=1 avail_mem=38.80 GB): 100%|██████████| 36/36 [00:02<00:00, 17.08it/s]\nCapturing batches (bs=1 avail_mem=38.80 GB): 100%|██████████| 36/36 [00:02<00:00, 13.32it/s]\n",
+  "wall_s": 395.58219669002574,
+  "lease_terminal": true,
+  "output": {
+    "schema_version": "rsiplat.sglang_batch.v1",
+    "identity_bound": true,
+    "protocol_bound": true,
+    "dependency_versions": {
+      "sglang": "0.5.6",
+      "transformers": "4.57.1"
+    },
+    "rows": 8,
+    "samples_per_row": [
+      1
+    ],
+    "prompt_tokens": 146,
+    "completion_tokens": 155,
+    "first_rows": [
+      {
+        "id": "q00",
+        "prompt_tokens": 20,
+        "text": "Paris"
+      },
+      {
+        "id": "q01",
+        "prompt_tokens": 15,
+        "text": "The largest ocean on Earth is the **Pacific Ocean**. It covers more than 60 million square miles (about 160 million square kilometers), making it the largest and deepest ocean by both area and volume."
+      },
+      {
+        "id": "q02",
+        "prompt_tokens": 20,
+        "text": "Water boils at **100°C** (212°F) at sea level."
+      }
+    ]
+  }
+}

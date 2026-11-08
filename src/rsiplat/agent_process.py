@@ -20,6 +20,7 @@ from typing import Mapping
 from rsiplat.agent_driver import AgentDriverSpec, driver_env
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV
+from rsiplat.runner.session_liveness import SCHEMA as HEARTBEAT_SCHEMA
 
 DRIVER_CREDENTIAL_ENV = "RSI_AGENT_DRIVER_API_KEY"
 
@@ -37,6 +38,16 @@ class AgentProcessSpec:
     # Seconds before timeout_s at which the runner stops between turns;
     # None uses min(900, timeout_s // 10).
     session_grace_s: int | None = None
+    #: Seconds the session's own command may produce no output before the
+    #: transport stops waiting for it. None leaves only ``timeout_s``, which is
+    #: what every run did before this existed. It belongs to the session and
+    #: not to the lease: a training step on the same unit may legitimately be
+    #: silent for an hour, and a session cannot, because since
+    #: ``runner/session_liveness`` it writes a heartbeat line at every point
+    #: where it is waiting rather than working. So silence here means stuck,
+    #: and `ac001-val-ai4ai-double-20261107a` is the run that showed what the
+    #: absence costs: 7h26m holding a lease after its channel went quiet.
+    inactivity_timeout_s: int | None = None
 
     def __post_init__(self) -> None:
         if not self.harness.strip() or self.harness == "stub":
@@ -46,11 +57,24 @@ class AgentProcessSpec:
         if self.session_grace_s is not None and (type(self.session_grace_s) is not int
                                                  or not 0 < self.session_grace_s < self.timeout_s):
             raise ValueError("Agent session_grace_s must be a positive integer below timeout_s")
+        if self.inactivity_timeout_s is not None and (type(self.inactivity_timeout_s) is not int
+                                                      or not 0 < self.inactivity_timeout_s < self.timeout_s):
+            raise ValueError(
+                "Agent inactivity_timeout_s must be a positive integer below timeout_s; it is a "
+                "progress deadline inside the wall, not a second wall")
         object.__setattr__(self, "env", freeze_json(self.env))
         from rsiplat.driver_transport import validate_transport
         object.__setattr__(self,'driver_transport',freeze_json(validate_transport(self.driver_transport)))
         if not isinstance(self.evidence, AgentEvidenceSpec):
             raise ValueError("Agent evidence must be an AgentEvidenceSpec")
+        from rsiplat.harness_engine import fixed_api_protocol
+        fixed = fixed_api_protocol(self.harness)
+        if fixed is not None and self.driver.api_protocol != fixed:
+            raise ValueError(
+                f"the {self.harness} engine speaks only api_protocol {fixed!r}, so a driver "
+                f"declaring {self.driver.api_protocol!r} cannot reach a model: the driver proxy "
+                f"opens the one operation the declared protocol names and every turn would get "
+                f"404 unsupported_operation")
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, object]) -> "AgentProcessSpec":
@@ -65,7 +89,8 @@ class AgentProcessSpec:
                    env=dict(raw.get("env") or {}),
                    evidence=AgentEvidenceSpec.from_mapping(raw.get("evidence", {})),
                    driver_transport=raw.get('driver_transport',{}),
-                   session_grace_s=raw.get('session_grace_s'))
+                   session_grace_s=raw.get('session_grace_s'),
+                   inactivity_timeout_s=raw.get('inactivity_timeout_s'))
 
 
 def configured_agent_env(spec: AgentProcessSpec, *, credential_override: str | None = None) -> dict[str, str]:
@@ -114,22 +139,74 @@ def bind_agent_runtime_authority(host, environment):
 
 
 def session_report(stdout: str, returncode: int, *, session_id: str, timed_out: bool = False) -> dict[str, object]:
+    """What the session said, or -- when it said nothing -- why there is nothing.
+
+    A session that never spoke and a session that spoke until its transport
+    ended are different failures, and before this they were the same word.
+    Measured on ``ac001-val-ai4ai-double-20261107d``: the layer session wrote
+    **665** heartbeats over 8.87 hours, its last at ``23:02:41Z``, and at
+    ``23:03:29Z`` the remote closed the connection -- ``returncode 255``, with
+    a 52-byte stderr whose whole content was one sentence saying the remote
+    host had closed the connection. The run then recorded
+    ``missing_session_report``, which reads as
+    "the session produced no report" when in fact it had been reporting every
+    45 seconds right up to the end.
+
+    So the absence of a report is split by the only evidence that is actually
+    here: whether the session was alive. A heartbeat carries neither ``ok`` nor
+    ``stop`` (:mod:`rsiplat.runner.session_liveness` keeps it that way on
+    purpose, so it can never be mistaken for the answer), but it does prove the
+    session was running and writing to the same channel the report travels on.
+    With heartbeats and no report the stop is ``transport_lost`` and carries
+    the last one's clock and turn count; with neither it stays
+    ``missing_session_report``.
+
+    What this deliberately does **not** do is guess from ``returncode`` or from
+    the remote's message text. 255 is also an ordinary program exit code, and
+    the sentence a gateway prints when it closes a connection is that
+    deployment's wording, not a contract.
+
+    Why the distinction is not cosmetic: the drop in that run was **not** an
+    idle-data timeout. ``ssh_channel`` already sends ``ServerAliveInterval=30``
+    and :func:`~rsiplat.runner.session_liveness.heartbeat_writer` flushes every
+    line, so channel data was flowing the whole time. Of three parent sessions
+    in that batch, the one that ran 6.57 hours ended cleanly and the one that
+    ran 8.87 hours was cut, so the cause is still open -- and a stop word that
+    says "the transport ended" rather than "there was no report" is what makes
+    it investigable instead of looking like the Agent's own failure.
+    """
     report = None
+    heartbeat = None
     for line in stdout.splitlines():
         try:
             value = json.loads(line)
         except ValueError:
             continue
-        if isinstance(value, dict) and "stop" in value and "ok" in value:
+        if not isinstance(value, dict):
+            continue
+        if value.get("schema_version") == HEARTBEAT_SCHEMA:
+            heartbeat = value
+            continue
+        if "stop" in value and "ok" in value:
             if value.get("stop") == "evidence_capture_error" and report is not None:
-                value = {**value, "agent_report": report.get("agent_report", report)}
+                value = {**value, "agent_report": report.get("agent_report", report),
+                         "agent_stop": value.get("agent_stop") or report.get("stop")}
             report = value
     if timed_out:
         report = {"ok": False, "stop": "process_timeout"}
     if report is None:
-        report = {"ok": False, "stop": "missing_session_report"}
+        report = _report_absent(heartbeat)
     return {**report, "ok": report.get("ok") is True and returncode == 0 and not timed_out,
             "returncode": returncode, "session_id": session_id}
+
+
+def _report_absent(heartbeat: Mapping | None) -> dict[str, object]:
+    """The stop for a session that produced no report, named by what is known."""
+    if heartbeat is None:
+        return {"ok": False, "stop": "missing_session_report"}
+    return {"ok": False, "stop": "transport_lost",
+            "last_heartbeat_at": heartbeat.get("at"),
+            "last_heartbeat_turns": heartbeat.get("turns")}
 
 
 def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]:
@@ -186,7 +263,15 @@ def _run_agent_process(host: object, spec: AgentProcessSpec, *, credential_overr
                 engine=spec.harness, session_id=spec.session_id, spec=spec.evidence, secrets=credential_values(env))
         except TraceEvidenceError:
             native = json.loads((evidence / "native_trace/retention_receipt.json").read_text())
-            report = {"ok": False, "stop": "evidence_capture_error", "session_id": spec.session_id, "agent_report": report}
+            # Keep the session's own stop next to the evidence failure.
+            # epfl6-layered-20261102b read agent_session_end stop_reason
+            # "evidence_capture_error" at every level, and the real cause --
+            # a layer whose image had no claude, so "driver_unavailable" --
+            # was only in the agent process stdout, four files away. An
+            # evidence failure is a second fact about the session, not a
+            # replacement for the first.
+            report = {"ok": False, "stop": "evidence_capture_error", "session_id": spec.session_id,
+                      "agent_report": report, "agent_stop": (report or {}).get("stop")}
         report["native_evidence"] = native
         journal.append("native_trace_retained", session_id=spec.session_id, engine=spec.harness,
             ok=native.get("retained") is True, archive_sha256=native.get("archive_sha256"),
@@ -206,6 +291,10 @@ def _run_agent_process(host: object, spec: AgentProcessSpec, *, credential_overr
         report['native_checkpoint']={key:checkpoint[key] for key in ('ok','retained','archive_sha256','session_sha256','minimum_seq') if key in checkpoint}
         journal.append('native_checkpoint_retained',session_id=spec.session_id,engine=spec.harness,
             ok=checkpoint.get('retained') is True,archive_sha256=checkpoint.get('archive_sha256'),minimum_seq=checkpoint.get('minimum_seq'))
-    journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"], stop_reason=report["stop"])
+    # The cause an evidence failure displaced is in "agent_stop" (see above);
+    # carry it onto the row so the trajectory names it without report.json.
+    displaced = report.get("agent_stop")
+    journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"],
+        stop_reason=report["stop"], **({"agent_stop": displaced} if displaced else {}))
     (evidence / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report

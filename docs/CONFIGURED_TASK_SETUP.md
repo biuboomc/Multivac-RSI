@@ -25,6 +25,24 @@
   自定义final）。训练与推理继续使用已有的顶层 `training` / `inference`
   配置及其注册Adapter。
 
+组内每个 entry 都在注册行上用 entry-point extra 声明自己的 **role**
+（词表见 `rsiplat.task_evaluation.ROLES`），所以读 `pyproject.toml`
+就知道一个名字是什么，不必先打开模块：
+
+- `[scorer]`：真正打分。注册该 benchmark 的评测 Adapter 与评测后端，
+  一轮的度量就是它返回的东西。九个里有八个是这一类。
+- `[selection]`：不打分。只有 `layer` 一个，而且是有意保留的——每个分层配置
+  一直写的就是 `evaluation.plugin = "layer"`，这个名字必须继续解析；它不含
+  任何分层逻辑，只把栈的声明交给注册的算法对象
+  （`rsiplat.loop_operations.layer`），并注册一个拒绝一切打分请求的评测目标，
+  因为栈唯一的评测是底层基础任务的那些轮次。
+
+`load_task_evaluation` 会拒绝与插件实际行为不符的 role，判据是平台已有的
+`selection_free`（`ConfiguredTaskSetup.finalize` 与 `run_config` 读的就是它）。
+role 不表达反馈模式：per-task 反馈是绑定时按构造选项协商出来的后端能力
+（`evaluation_backend.EvaluationCapabilities.feedback_modes`），
+不是某个名字的静态属性。
+
 Agent说明文字从Python字符串移入各task package的 `agent_protocol.md`。
 
 ## 配置结构

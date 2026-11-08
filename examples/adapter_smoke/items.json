@@ -1,0 +1,36 @@
+{
+  "items": [
+    {
+      "id": "q00",
+      "prompt": "What is the capital of France? Answer in one word."
+    },
+    {
+      "id": "q01",
+      "prompt": "Name the largest ocean on Earth."
+    },
+    {
+      "id": "q02",
+      "prompt": "At what temperature in Celsius does water boil at sea level?"
+    },
+    {
+      "id": "q03",
+      "prompt": "Who wrote the play Hamlet?"
+    },
+    {
+      "id": "q04",
+      "prompt": "What is the chemical symbol for gold?"
+    },
+    {
+      "id": "q05",
+      "prompt": "How many sides does a hexagon have?"
+    },
+    {
+      "id": "q06",
+      "prompt": "In which year did the first Moon landing happen?"
+    },
+    {
+      "id": "q07",
+      "prompt": "What is 127 times 31? Answer with the number only."
+    }
+  ]
+}

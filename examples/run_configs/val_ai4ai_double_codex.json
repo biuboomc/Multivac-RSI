@@ -1,0 +1,198 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/rsi_layer",
+  "run_dir": "{site:rsi_root}/runs/val-ai4ai-double-codex-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 172800,
+      "job_prefix": "ai4ai-double-codex-agent",
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}",
+      "gpu_charged_group": "{site:gpu_pool_charged_group}",
+      "gpu_namespace": "{site:gpu_namespace}",
+      "gpu_ssh_namespace": "{site:gpu_ssh_namespace}"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "codex",
+    "python": "python3",
+    "timeout_s": 1983600,
+    "inactivity_timeout_s": 600,
+    "session_id": "ai4ai-double-codex-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "disabled",
+      "stream_interval_s": 300,
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "responses",
+      "output_limit_parameter": "max_output_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_SESSION_HEARTBEAT_S": "45",
+      "RSI_DRIVER_RETRIES": "60",
+      "RSI_DRIVER_STALL_ACTIVATIONS": "3",
+      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    },
+    "harness_profile": "{config_dir}/../multilayer/layer/harness"
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "layer",
+        "options": {
+          "base_config": "{config_dir}/ai4ai_dpo_configured.json",
+          "base_patch": [
+            {
+              "agent": {
+                "driver": {
+                  "model": "deepseek-v4.1-flash"
+                },
+                "harness_profile": "{config_dir}/../multilayer/ai4ai_l0/harness",
+                "env": {
+                  "RSI_GATE_STATUS_RETRIES": "20",
+                  "RSI_DRIVER_RETRIES": "60",
+                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
+                }
+              }
+            },
+            {
+              "compute": {
+                "options": {
+                  "charged_group": "{site:cpu_charged_group}",
+                  "namespace": "{site:cpu_namespace}",
+                  "ssh_namespace": "{site:cpu_namespace}"
+                }
+              },
+              "task_setup": {
+                "options": {
+                  "evaluation": {
+                    "options": {
+                      "formal_compute": {
+                        "options": {
+                          "charged_group": "{site:gpu_pool_charged_group}"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "layer_harness": "{config_dir}/../multilayer/layer/harness",
+          "layers": [
+            {
+              "activation": {
+                "plugin": "schedule",
+                "options": {
+                  "first_round": 1,
+                  "every": 1
+                }
+              }
+            }
+          ],
+          "propagate_up": true,
+          "lower_ssh": true,
+          "final_review": false,
+          "budget": {
+            "wall_s": 2592000,
+            "gpu_s": 300000,
+            "lease_count": 300,
+            "max_concurrent_leases": 4,
+            "max_gpu_per_lease": 1,
+            "max_concurrent_gpus": 1,
+            "max_cpu_per_lease": 8
+          },
+          "limits": {
+            "timeout_s": 2592000,
+            "stop_grace_s": 900,
+            "finalize_grace_s": 86400
+          }
+        }
+      },
+      "agent": {
+        "inventory": {
+          "goal": "Improve the harness of the layer directly below you in a stack of Agents built on one research run on AI4AI DPO preference alignment (preference data the Agent builds itself, scored by a fixed fresh retrain of the Formal replay).",
+          "layer_commands": "rsiplat layer describe|status|history|trajectory|trace|files|read|ssh|commit|pass|revert"
+        },
+        "brief": [
+          "package:agent_protocol.md"
+        ]
+      },
+      "workspace": {
+        "writable": [
+          {
+            "path": "layer",
+            "mode": "777"
+          }
+        ]
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 2592000,
+          "gpu_s": 300000,
+          "lease_count": 300,
+          "max_concurrent_leases": 4,
+          "max_gpu_per_lease": 1,
+          "max_concurrent_gpus": 1,
+          "max_cpu_per_lease": 8
+        },
+        "lease_images": {
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        }
+      }
+    }
+  }
+}

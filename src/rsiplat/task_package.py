@@ -15,6 +15,7 @@ from typing import Any, Mapping
 
 from rsiplat.eval_contract import EvalProfile, load_eval_profile
 from rsiplat.eval_config import UnifiedEvaluationConfig, load_evaluation_config, validate_ownership_config
+from rsiplat.improvement_object import ImprovementObjectError, ObjectDeclaration, load_declarations
 from rsiplat.monitor import MonitorRuleSet, load_monitor_rules
 from rsiplat.run_intent import RunIntent, RunIntentError, load_run_intent
 from rsiplat.spec import AgentTaskView, TaskSpec
@@ -132,6 +133,10 @@ class TaskPackageHostView:
     role_policy_present: bool
     evaluation_config: UnifiedEvaluationConfig | None = None
     run_intent: RunIntent | None = None
+    #: What a round of this task changes, declared part by part (see
+    #: ``rsiplat.improvement_object``). A run binds each object to a root and
+    #: the Broker versions them; an empty tuple leaves the task unversioned.
+    improvement_objects: tuple[ObjectDeclaration, ...] = ()
 
     @property
     def primary_profile(self) -> EvalProfile:
@@ -209,6 +214,7 @@ def _budget_summary(spec: TaskSpec) -> dict[str, Any]:
         "max_concurrent_leases": b.max_concurrent_leases,
         "max_gpu_per_lease": b.max_gpu_per_lease,
         "max_concurrent_gpus": b.max_concurrent_gpus,
+        "max_concurrent_eval_gpus": b.max_concurrent_eval_gpus,
         "max_cpu_per_lease": b.max_cpu_per_lease,
     }
 
@@ -403,13 +409,24 @@ def load_task_package(path: str | Path) -> TaskPackage:
     rules = MonitorRuleSet.defaults()
     rules_rel = manifest.get("monitor_rules")
     if isinstance(rules_rel, str) and rules_rel.strip():
-        rules = load_monitor_rules(_resolve_rel(root, rules_rel, label="monitor_rules"))
+        rules = load_monitor_rules(_resolve_rel(root, rules_rel, label="monitor_rules"),
+                                   declared_by="task")
     elif isinstance(manifest.get("monitor_rules"), dict):
-        rules = load_monitor_rules(manifest["monitor_rules"])
+        rules = load_monitor_rules(manifest["monitor_rules"], declared_by="task")
 
     if "recursive_rsi" in manifest:
         raise TaskPackageError("manifest recursive_rsi was retired; a multi-layer run is a run config "
                                "whose evaluation is the layer plugin (docs/MULTILAYER_RSI.md)")
+
+    objects_rel = manifest.get("improvement_objects")
+    raw_objects: Any = objects_rel
+    if isinstance(objects_rel, str) and objects_rel.strip():
+        raw_objects = json.loads(
+            _resolve_rel(root, objects_rel, label="improvement_objects").read_text(encoding="utf-8"))
+    try:
+        improvement_objects = load_declarations(raw_objects, declared_by="task")
+    except (ImprovementObjectError, TypeError, KeyError, ValueError) as exc:
+        raise TaskPackageError(f"invalid improvement_objects: {exc}") from exc
 
     run_intent: RunIntent
     run_intent_rel = manifest.get("run_intent")
@@ -492,6 +509,7 @@ def load_task_package(path: str | Path) -> TaskPackage:
         role_policy_present=bool(task_spec.roles),
         evaluation_config=evaluation_config,
         run_intent=run_intent,
+        improvement_objects=improvement_objects,
     )
     agent = TaskPackageAgentView(
         package_id=package_id,

@@ -1,7 +1,11 @@
 ## Unified max tokens
 
-`RSI_MAX_TOKENS` default **65536** (64k). Overrides: `DSH_MAX_TOKENS`, `RSI_PI_MAX_TOKENS`.
-Gemini models are clamped to **65536** (API upper bound exclusive 65537).
+`RSI_MAX_TOKENS` default **128000** (`generation_limits.DEFAULT_MAX_TOKENS`).
+Overrides, first one set wins in this order: `DSH_MAX_TOKENS`, `RSI_PI_MAX_TOKENS`,
+`RSI_MAX_TOKENS`. A non-positive or unparseable value falls back to the default.
+**No model-name clamp:** `resolve_max_tokens` accepts `model=` but never reduces the
+configured allowance because of it, so a provider's own ceiling surfaces as a provider
+rejection rather than a silent downgrade.
 
 # Agent Runner 镜像
 
@@ -11,6 +15,180 @@ Gemini models are clamped to **65536** (API upper bound exclusive 65537).
 
 这是 Phase 1 的**运行时底座**：在隔离工作容器里启动可插拔的**开源** agent harness。
 平台不绑定 DeepSeek Harness 或 Codex；通过环境变量选择适配器。
+
+## 外部获取路径（本仓库不发布镜像）
+
+这一节只回答一个问题：**一个拿到这个仓库的人，怎么得到 agent-runner 镜像。**
+
+结论：**我们没有发布任何预构建镜像。** 仓库里出现的
+`{site:registry}/rsiplat-agent-runner@sha256:…` 指向本部署自己的私有 registry：
+`{site:registry}` 由本地站点配置绑定，外部用户既没有那个地址也没有读权限，
+拉不到那些镜像。外部用户唯一的路径是**自己构建、推到自己的 registry、把自己的摘要写回运行
+配置**。好消息是：构建所需的全部输入都是公开可得的，没有一项是专有发行物。
+
+### 从零构建需要什么
+
+| 输入 | 来源 | 本仓库是否提供 | 外部是否可得 |
+|---|---|---|---|
+| 基础镜像 `python:3.12-slim` | Docker Hub 官方库 | 只在 Dockerfile 里引用 | **可得**（公开） |
+| `rsiplat` wheel | `docker/agent-runner/wheels/rsiplat-0.1.0-py3-none-any.whl` | **提供**（已跟踪） | **可得**（在仓库里，也可 `pip wheel --no-deps .` 重建） |
+| `rsiplat` 的运行时依赖 | 没有（只有 Windows 上的 `tzdata`） | — | **可得**；lean 构建因此能完全离线（`pip --no-index`） |
+| DSH：`deepseek-harness-sdk==0.1.5rc1`、`deepseek-harness-runtime-bin==0.1.5rc1` | 公开 PyPI | 否（`vendor/wheels/`，gitignore） | **部分**。2026-11-05 实测 `pip download --index-url https://pypi.org/simple`：`deepseek-harness-sdk==0.1.5rc1` 取得到；`deepseek-harness-runtime-bin` 公开只有 `0.0.0.dev0`，`==0.1.5rc1` 取不到。镜像里装的就是 `0.1.5rc1`，所以 `:full` 的 DSH 这一项外部目前**复不出来**，不是像本表以前写的那样两个版本都公开可得 |
+| Codex CLI `0.154.0`（linux-x64 原生） | 公开 npm `@openai/codex` | 否（`vendor/bin/codex`） | **可得** |
+| Codex 自带的 `bwrap`（musl，529,776 字节） | 同一 npm tarball 的 `package/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap` | **钉死 sha256**：`docker/agent-runner/bwrap.codex-digest` | **可得**，且公开 tarball 里的那个文件正好等于仓库钉的摘要 |
+| OpenCode `1.18.31`（linux-x64 原生） | 公开 npm `opencode-ai` | 否（`vendor/bin/opencode`） | **可得** |
+| Node `v26.8.2`（linux-x64） | `nodejs.org/dist` | 否（`vendor/bin/node`） | **可得** |
+| Pi `0.85.1`：`@earendil-works/pi-coding-agent` + `{chord,pi-agent-core,pi-ai,pi-tui}` | 公开 npm | 否（`vendor/pi/`） | **可得** |
+| `libatomic.so.1`（Pi/Node 在 debian slim 上需要） | Debian `libatomic1` | 否（`vendor/lib/`） | **可得** |
+| Claude Code CLI（`:full`，也可用 `Dockerfile.claude-code` 加到别的 base 上） | 公开 npm `@anthropic-ai/claude-code`（本部署用 `2.1.306`） | 否（`vendor/bin/claude`） | **可得** |
+| `openssh-client`、`rsync`（仅 `Dockerfile.tools`） | Debian 镜像源，构建时 apt | 否 | **可得**，但这是唯一一个构建时要联网的变体 |
+| `docker/agent-runner/vendor/` 这个目录本身 | 由上面几行拼出来 | **不提供**（`.gitignore`，几百 MB 第三方二进制） | 需自己准备；输入都公开 |
+| 一个可写的、算力后端能拉到的 registry | 你自己的部署 | 不提供 | **不可得**，必须自备 |
+| 模型 API 凭据 | 你自己的账号 | 不提供（凭据不进仓库、不进镜像层） | **不可得**，必须自备 |
+| 本部署镜像的 `@sha256:` 摘要 | 本部署的私有 registry | 示例配置里写着字面值 | **不可得**，必须换成你自己的 |
+
+也就是说，"外部不可得"的只有三类：我们私有 registry 里的镜像与它们的摘要、一个可写
+registry、模型凭据。四个 harness 引擎（DSH、Codex、OpenCode、Pi）和 Claude Code 全部在公开
+PyPI / npm 上，版本就是上表这些。
+
+### lean（`:dev`）：只要 Docker 和 Docker Hub
+
+`rsiplat` 没有运行时依赖，所以 lean 构建不需要 PyPI、不需要 apt、不需要任何 vendor 文件：
+
+```bash
+pip wheel --no-deps . -w docker/agent-runner/wheels      # 可选：仓库里已跟踪一个
+docker build -f docker/agent-runner/Dockerfile --target lean \
+  -t YOUR_REGISTRY/rsiplat-agent-runner:dev .
+docker run --rm YOUR_REGISTRY/rsiplat-agent-runner:dev --health
+```
+
+lean 里**没有任何 harness 引擎**。镜像的 ENV 把 `RSI_HARNESS` 预设成 `dsh`（`Dockerfile`
+第 22 行 base 层、第 93 行 full 层各一次），但**平台代码本身没有默认引擎**：
+`harness_engine_class` 对未设 / 空 / 空白的 id 直接抛
+`ValueError`（`a harness adapter id is required`），不会回落到任何引擎。所以在 lean 里即便
+沿用预设的 `dsh`，`run_turn` 也会直接报错。
+lean 只够 `--health`、CLI 接线检查，以及跑你自己写的 harness。
+
+### full（`:full`）：先把公开发行物放进 gitignore 的 `vendor/`
+
+需要的文件与它们公开的来源：
+
+```text
+docker/agent-runner/vendor/
+├── bin/claude      @anthropic-ai/claude-code@2.1.306 的 linux-x64 原生构建
+├── bin/codex       @openai/codex@0.154.0-linux-x64 里的原生二进制
+├── bin/bwrap       同一 tarball 的 package/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap
+├── bin/opencode    opencode-ai@1.18.31 的 linux-x64 原生二进制
+├── bin/node        node-v26.8.2-linux-x64.tar.xz 里的 bin/node
+├── bin/pi          一行 sh: exec /opt/harness/bin/node /opt/harness/pi/dist/bundle/cli.js "$@"
+├── pi/             @earendil-works/pi-coding-agent@0.85.1 解包（含 dist/bundle/cli.js）
+│   └── node_modules/@earendil-works/{chord,pi-agent-core,pi-ai,pi-tui}@0.85.1
+├── wheels/         deepseek-harness-sdk==0.1.5rc1 + deepseek-harness-runtime-bin==0.1.5rc1 及依赖
+└── lib/            libatomic.so.1 与 libatomic.so.1.2.0
+```
+
+取法（任意一台有外网的 Linux x64 机器，不必是构建机）：
+
+```bash
+npm pack @openai/codex@0.154.0-linux-x64 opencode-ai@1.18.31 \
+         @earendil-works/pi-coding-agent@0.85.1 \
+         @earendil-works/chord@0.85.1 @earendil-works/pi-agent-core@0.85.1 \
+         @earendil-works/pi-ai@0.85.1 @earendil-works/pi-tui@0.85.1
+pip download --only-binary=:all: --platform manylinux2014_x86_64 --python-version 3.12 \
+    -d docker/agent-runner/vendor/wheels \
+    deepseek-harness-sdk==0.1.5rc1 deepseek-harness-runtime-bin==0.1.5rc1
+# node: nodejs.org/dist/v26.8.2/node-v26.8.2-linux-x64.tar.xz
+# libatomic: debian 的 libatomic1 包，或构建机上的 /usr/lib/x86_64-linux-gnu/libatomic.so.1*
+```
+
+`vendor/bin/bwrap` **必须**是 Codex 自带的那个，不能是发行版的 `/usr/bin/bwrap`：Codex 把期望
+的 sha256 编进了二进制，不符就 `BWRAP_DIGEST_MISMATCH`，`approval=never` 也绕不过（见下面
+「Codex bwrap digest」一节）。`scripts/sync-codex-bwrap.sh` 从本机已安装的 Codex 里取并对
+`bwrap.codex-digest` 校验，`:full` 的 Dockerfile 在 COPY 之后再校验一次。2026-11-02 核对过：
+公开 npm tarball 里那个文件的 sha256 就等于仓库钉死的 `01fb705f…`，所以外部用户按上表版本取
+到的二进制一定过得了这道门——这个钉子不是只有本部署能满足的。
+
+然后：
+
+```bash
+docker build -f docker/agent-runner/Dockerfile --target full \
+  --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD) \
+  --build-arg CLAUDE_CODE_VERSION=2.1.306 \
+  -t YOUR_REGISTRY/rsiplat-agent-runner:YOUR_TAG .
+```
+
+`CLAUDE_CODE_VERSION` 没有默认值，必须写：那道断言是
+`claude --version | grep -F "${CLAUDE_CODE_VERSION}"`，空值能匹配任何输出，断言就白做了。
+它要等于 `vendor/bin/claude` 实际的版本，不是你希望的版本。
+
+两个派生变体同理，`--build-arg BASE=` 填你自己刚构建并推送的镜像（带 `@sha256:`）：
+
+- `Dockerfile.tools`：加 `ssh`、`ssh-keygen`、`rsync`，`rsiplat ssh` / `rsiplat layer ssh` 需要。
+  **要能访问 Debian 镜像源**，是唯一一个构建时联网的变体。
+- `Dockerfile.claude-code`：把 Claude Code 加到**一个还没有它的 base** 上。`:full` 自己已经
+  装了 `claude`，所以 agent-runner 不再需要这个变体；需要它的是**任务自己的 solver 镜像**
+  （`{site:user_images}@sha256:…`，由任务工具链构建而非由本 Dockerfile 构建，
+  `tests/test_portable_agent_runner_image.py` 的 `SOLVER_BUILDS` 里有五个不含 `claude`）。
+  把 npm 原生 linux-x64 构建解包成 `<context>/package/claude`，构建本身不需要网络。
+
+### 把自己的摘要写回配置
+
+平台**不接受浮动 tag**：`assert_image_digest_pinned` 在申请租约之前就要求镜像引用含
+`@sha256:`。推送后取你自己的摘要：
+
+```bash
+docker push YOUR_REGISTRY/rsiplat-agent-runner:YOUR_TAG
+docker inspect --format '{{index .RepoDigests 0}}' YOUR_REGISTRY/rsiplat-agent-runner:YOUR_TAG
+```
+
+仓库里的示例运行配置把 `agent.worker.image`（以及 `overrides.lease_images.<role>`）写成
+`{site:agent_runner_image}`：**整条**镜像引用来自站点配置的 `values.agent_runner_image`，摘要
+也在里面。外部用户只在自己的站点配置里写一次，示例配置一份都不用改：
+
+```json
+"values": {
+  "agent_runner_image": "YOUR_REGISTRY/rsiplat-agent-runner@sha256:<上一步取到的摘要>"
+}
+```
+
+`examples/sites/example.json` 带这个字段的模板值（摘要是全 0 的假值），拷成本机的
+`~/.config/rsiplat/site.json`（每台机器一份，在所有 checkout 之外）改掉即可。`load_site` 拒绝不含 `@sha256:` 的值，
+所以 digest pin 仍然是唯一写法。
+
+另一条路是配置里**不写** image：`agent.worker.image` 现在可以缺省，缺省时从
+`RSI_AGENT_RUNNER_IMAGE` 取；两者都没有时的报错会把这两个位置一起说出来。显式写出的 image
+仍然优先于环境变量——示例写的 `{site:agent_runner_image}` 已经是部署自己的选择，不该被某个
+shell 里留下的旧变量悄悄换掉。
+
+选 harness 的配置片段（`agent_claude_code`、`agent_codex`、`agent_ai4ai_*`、`epfl6_layer_opus55`
+及几个 `layered_*_setup` 的 `base_patch`）也写 `{site:agent_runner_image}`。曾经它们各自钉死
+本部署的第二个构建（`@sha256:5e94acc8`，比当时的默认镜像多一个 `claude`），一共十五处；现在
+只有一个 agent-runner，五个引擎的二进制都在里面，所以片段不再需要自己的摘要，外部用户一行
+都不用改。
+
+选引擎仍然是选一个装了那个引擎的镜像，只是这件事现在由站点配置的那一个值回答。片段若要钉
+**任务自己的**镜像（`{site:user_images}@sha256:…`，带 solver 工具链），那就得是一个确实装了
+所选 harness 的构建：`tests/test_portable_agent_runner_image.py` 的 `RUNNER_BUILDS` /
+`SOLVER_BUILDS` 记着每个构建实测装了哪些 harness 二进制，`tests/test_config_fragments.py`
+和 `test_a_run_configuration_selects_a_harness_only_on_an_image_that_can_run_it` 据此检查。
+
+### 我们还没有提供的
+
+- **任何可公开拉取的 agent-runner 镜像。** 没有公共 registry、没有 tarball、没有
+  `docker save` 的归档。外部用户必须自己构建。
+- **`vendor/` 的 lock 文件。** 上表的版本是从本部署当前镜像里实测出来的（`rsi.tip_sha`
+  标签只记平台 tip，不记 harness 版本），仓库里没有一份可被校验的 vendor 清单；除 `bwrap`
+  以外的 vendor 二进制也没有钉死的哈希。
+- **一个以上的 agent-runner 构建。** 这里只剩一个（`all-five-f9832f87`，`@sha256:f94bbcf9`）：
+  本 Dockerfile 的 `--target full`（五个引擎的二进制都来自这一个文件）再加 `Dockerfile.tools`
+  一层 apt。运行配置、配置片段和任务包都只认这一个；外部用户同样只需要一个构建，但它必须装齐
+  五个引擎的二进制，否则选 harness 又会落到一个起不来的镜像上。
+  它上一版（`@sha256:5e94acc8`）的 `claude` 是构建**之后**叠的一层
+  （`Dockerfile.claude-code` 叠在 `Dockerfile.tools` 叠在 `:full` 上），仓库里没有任何一个
+  Dockerfile 能产出它，`--target full` 重建出来的镜像仍然起不了 claude-code。现在 `:full`
+  自己就装 `claude`，只有 ssh/rsync 那层还是派生的——因为只有它需要联网 apt。
+- **模型凭据。** 五个引擎都要你自己的 API key，只经站点配置的 `credential_files` 进控制
+  器环境，不进镜像层、不进 argv、不进日志。
 
 ## Tip 刷新（ENV_NAIL / Host timeout·hint → 预构建 wheel → 镜像）
 
@@ -41,8 +219,10 @@ registry.example/project-gpu/rsiplat-agent-runner:root_v2
 `extra.agent_runner_image` 已删除：平台没有任何代码读它。）
 
 源码里**没有**镜像常量：`agent_cpu.resolve_agent_runner_image` 只从传入的 image 或
-`RSI_AGENT_RUNNER_IMAGE` 取，两者都没有就 raise（`agent runner image is required`），
-不含 `@sha256:` 也 raise。所以镜像只有两个来源：run config 和那个环境变量。
+`RSI_AGENT_RUNNER_IMAGE` 取，两者都没有就 raise（`agent runner image is required`，报错里会
+说清该设哪个站点值、哪个环境变量），不含 `@sha256:` 也 raise，未绑定的 `{site:…}` 同样 raise。
+所以镜像只有两个来源：run config（其值通常来自站点配置的 `values.agent_runner_image`）和那个
+环境变量。
 
 容器内安装的代码须满足：
 
@@ -55,8 +235,19 @@ registry.example/project-gpu/rsiplat-agent-runner:root_v2
 
 ```bash
 # 1) 刷新离线 wheel（覆盖 docker/agent-runner/wheels/rsiplat-*.whl）
-pip wheel . -w docker/agent-runner/wheels
+#    在仓库里直接 pip wheel 会复用 setuptools 的 build/lib，那个目录保留着已删除
+#    的模块，于是 wheel 里会多出源码里早没有的文件（实测：2026-11-04 的 779c167a
+#    删掉了 src/rsiplat/layers.py，而 build/lib/rsiplat/layers.py 仍在，被打进了
+#    wheel）。所以从一份只含已跟踪文件的导出里构建：
+export=$(mktemp -d) && git archive HEAD | tar -x -C "$export"
+(cd "$export" && pip wheel . --no-deps -w docker/agent-runner/wheels)
+cp "$export"/docker/agent-runner/wheels/rsiplat-*.whl docker/agent-runner/wheels/
+# 不要把 TMPDIR 指到 /mnt/shared-storage-user（fuseblk）：pip 装构建依赖会报
+# OSError(19, 'No such device')。
 # 本地契约：pytest tests/test_agent_runner_wheel_contract.py
+# 两条都要过：第一条验打包的模块是当前源码，第二条验打包集合与已跟踪集合一致。
+# 因此：**任何改动 src/rsiplat 的提交都要在同一轮里重建 wheel**，否则这两条立刻
+# 变红。不是可选的收尾动作——wheel 是跟踪文件，它和源码的落差就是这么攒出来的。
 # 2) 在有 Docker 的机器（control-host）build/push；建议 stamp tip sha
 sudo docker build --no-cache -f docker/agent-runner/Dockerfile --target full \
   --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD) \
@@ -90,7 +281,7 @@ Codex CLI（如 `@openai/codex@0.154.0`）把期望的 bubblewrap sha256 **编�
 ```bash
 # lean / :dev（仅 rsiplat，不含引擎）
 docker build -f docker/agent-runner/Dockerfile --target lean -t rsiplat-agent-runner:dev .
-# full（+ Node CLIs: codex/opencode/pi + deepseek-harness-sdk）
+# full（+ 五个引擎的二进制：claude / codex / opencode / pi 的 CLI 与 node，+ deepseek-harness-sdk 的 wheel）
 docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
 ```
 
@@ -120,7 +311,11 @@ docker run --rm rsiplat-agent-runner:full --health
 docker run --rm -e RSI_HARNESS=dsh rsiplat-agent-runner:full --prompt "hello"
 ```
 
-默认 `RSI_HARNESS=dsh`。`:full` 里可切 `codex`/`opencode`/`pi`；`run_turn` 会调各引擎非交互 CLI（无 API key 时真实模型调用会失败，但 argv/进程接线已通）。
+镜像 ENV 预设 `RSI_HARNESS=dsh`（平台代码无默认，见下面「配置」一节）。`:full` 里五个引擎
+的二进制都在，可切 `codex`/`opencode`/`pi`/`claude-code`；但 `claude-code` **装得上不等于用得
+上**，仍须由 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 按精确 id 点名才允许——镜像归镜像，许可归
+许可，这两件事是分开的。`run_turn` 会调各引擎非交互 CLI（无 API key
+时真实模型调用会失败，但 argv/进程接线已通）。
 
 ```bash
 docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
@@ -130,16 +325,16 @@ docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 
 | 变量 | 含义 | 默认 |
 |---|---|---|
-| `RSI_HARNESS` | 开源 harness 适配器 id：`dsh`/`codex`/`opencode`/`pi` | 无（必须指定） |
+| `RSI_HARNESS` | 引擎 id。已注册的五个：`claude-code`/`codex`/`dsh`/`opencode`/`pi`（权威清单：`python -m rsiplat.harness_engine`，只打印名字与要求，不打印值）。`claude-code` **不是开源**，`require_open_source` 会拒绝它，除非 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 用逗号分隔的列表按**精确 id** 点名（读进程环境变量，不是运行配置字段）| 平台代码**无默认**（未设即报错）；本镜像的 ENV 预设 `dsh` |
 | `RSI_WORKDIR` | 容器内工作目录 | `/workspace` |
-| `RSI_PROMPT` | 未传 `--prompt` 时的一次性提示 | `health-check` |
+| `RSI_PROMPT` | 未传 `--prompt` 时的一次性提示 | 无默认；未设即只发 opening brief。（`health-check` 不是默认值，只是 `prepare_turn_prompt` 与空串同等对待的占位串）|
 | `RSI_TURN_TIMEOUT_S` | 单次 `run_turn` 超时秒数 | `600` |
 | `RSI_OPENCODE_MODEL` / `RSI_OPENCODE_PROVIDER` | OpenCode `-m provider/model`（裸 model 时默认 provider=`newapi`） | 空 |
 | `RSI_CODEX_MODEL` / `RSI_CODEX_BASE_URL` | Codex：有 base URL 时写入 `CODEX_HOME/config.toml` 的 `model` + 自定义 `model_providers`（也可复用 `OPENAI_MODEL` / `OPENAI_BASE_URL`）；无 base URL 时仍可用 `-c model=` | 空 |
 | `RSI_CODEX_PROVIDER` | 自定义 provider id（写入 `model_provider` / `[model_providers.<id>]`） | `newapi` |
 | `DSH_MODEL` / `DSH_PROVIDER` | DeepSeek Harness SDK model/provider（NewAPI 需自定义 llm-pi-ai Cordis 配置，见下方） | 空 |
 
-适配器已注册：`dsh`/`codex`/`opencode`/`pi`；引擎未安装时 turn 直接报错。`:full` 把引擎装进 `/opt/harness` 与 site-packages；行为面仍在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，日常自改不靠镜像重建。
+适配器已注册：`claude-code`/`codex`/`dsh`/`opencode`/`pi`（`claude-code` 另需 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 点名）；引擎未安装时 turn 直接报错。`:full` 把引擎装进 `/opt/harness` 与 site-packages；行为面仍在 `/workspace/harness/<id>/{profile,plugins,skills}`，用 Archive 快照/回滚，日常自改不靠镜像重建。
 
 
 ## :full bake checklist (Pi + libatomic)
@@ -225,7 +420,11 @@ sudo docker run --rm \
 
 换地址：`-e HTTP_PROXY=...` 覆盖（Host `collect_worker_env` / 启动 `-e` 优先于镜像 ENV）。IP 若变更，重建镜像或运行时覆盖环境变量。
 
-一般镜像用途可 `-e RSI_DISABLE_PROXY=1` 关闭代理；**pack1** `scripts/rsibench_gpqa_agent_cpu_launch.py` **禁止** `RSI_DISABLE_PROXY`（launch / `--dry-run-launch` / `--check` 会失败），worker 须走 mihomo `198.51.100.11:17890` / `:17891`。
+一般镜像用途可 `-e RSI_DISABLE_PROXY=1` 关闭代理。pack1 对 `RSI_DISABLE_PROXY` 的禁令曾由
+`scripts/rsibench_gpqa_agent_cpu_launch.py` 执行，**该脚本已在 `3518845e` 删除**，现在仓库里
+没有任何代码强制这条禁令；它只留在
+`examples/task_packages/rsibench_gpqa_diamond/development_records/` 的历史检查单里。worker 仍
+应走 mihomo 的 mixed / SOCKS 端口。
 
 `docker build` 拉外网时可 `-e`/`--build-arg` 使用同一代理，或 `--network=host`。
 
@@ -251,7 +450,7 @@ sudo docker run --rm \
 - **Codex + NewAPI**：必须写自定义 `model_providers.<id>`（`base_url` + `env_key = "OPENAI_API_KEY"` + `wire_api = "responses"`），并由 runner 设置 `CODEX_HOME=<workdir>/.codex`。不要用内置 `openai_base_url`（会走 ChatGPT 登录路径 → 401）。有 base URL 时**不要**传 `--ignore-user-config`。
 - **直连 NewAPI**（非 pack1 launch）：关闭镜像内置 mihomo 代理，`-e RSI_DISABLE_PROXY=1`。pack1 agent_cpu launch **forbid** `RSI_DISABLE_PROXY`。
 - **OpenCode**：需要可写的 `XDG_CONFIG`（或等价配置目录），否则 provider 配置无法落盘。
-- **DSH**：用默认 `deepseek-official` + `OPENAI_BASE_URL`/`DEEPSEEK_BASE_URL` + key；**禁止** `DSH_PROVIDER=openai`。有 base URL 时默认 `max_tokens=8192`（Gemini 上限 <65537）。
+- **DSH**：用默认 `deepseek-official` + `OPENAI_BASE_URL`/`DEEPSEEK_BASE_URL` + key；**禁止** `DSH_PROVIDER=openai`。`max_tokens` 走 `resolve_max_tokens`，即上面「Unified max tokens」那一套（默认 **128000**，用 `DSH_MAX_TOKENS` 覆盖）；有 base URL 时**没有** 8192 这样的另一套默认，也没有按模型名的上限钳制——端点自己的上限由端点拒绝来体现。
 - **Pi vendor**：需 `node_modules/@earendil-works/chord`（及 `pi-agent-core`/`pi-ai`/`pi-tui`）+ `libatomic`；详见 [HARNESS_NEWAPI.md](HARNESS_NEWAPI.md)。
 
 See also [HARNESS_NEWAPI.md](HARNESS_NEWAPI.md).
@@ -263,13 +462,16 @@ OpenAI-compatible NewAPI 需要 Cordis/`llm-pi-ai` 自定义 provider（`api: op
 
 
 
-## Option A non-stub smoke (control-host)
+## Non-stub smoke (control-host)
 
-Prefer **codex** first (script default):
+`scripts/e2e-option-a-nonstub-smoke.sh` was deleted in `3518845e`. The non-stub smoke that
+exists is the real-rjob full loop, which also defaults to **codex**:
 
 ```bash
-HARNESS=codex STEPS=2 bash scripts/e2e-option-a-nonstub-smoke.sh
+HARNESS=codex MULTI_IN_TURN=3 bash scripts/e2e-nonstub-rjob-full-loop.sh
 ```
+
+(It takes `MULTI_IN_TURN`, not `STEPS`, and syncs the tree to the control host itself.)
 
 `:full` must include `/opt/harness/bin/bwrap` whose sha256 matches
 `docker/agent-runner/bwrap.codex-digest` (Codex-bundled, not system bwrap).

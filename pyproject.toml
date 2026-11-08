@@ -3,6 +3,10 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
+# The product is Multivac and this development release is AC001; the Python
+# package stays "rsiplat". "version" below is the PEP 440 distribution version
+# a wheel reports and tooling resolves against -- the release name is
+# rsiplat.RELEASE_NAME in src/rsiplat/__init__.py, and is not a PEP 440 version.
 name = "rsiplat"
 version = "0.1.0"
 description = "Inner-loop agent-visible layer for an open-ended recursive self-improvement (RSI) research platform, with a pluggable compute compatibility layer."
@@ -23,26 +27,103 @@ rsiplat-monitor = "rsiplat.monitoring.server:main"
 dev = ["pytest>=8"]
 godel = ["numpy>=1.24", "scipy>=1.10", "pandas>=2"]
 
+# The agent harness engines, by the name a run configuration selects with
+# ``agent.harness``, are NOT declared here.  rsiplat.harness_engine holds the
+# platform's only declaration of which engines it ships, and every other
+# reader -- ENGINE_CLASSES, KNOWN_ENGINES, HARNESS_REGISTRY, the set whose
+# surfaces get the platform skills, the set that reads a harness profile --
+# reads it from there instead of restating the names.
+#
+# No [project.entry-points."rsiplat.harness_engines"] section: the engines
+# this distribution ships are declared in rsiplat.harness_engine.BUILTIN_ENGINES,
+# because the platform resolves agent.harness from source trees that carry no
+# distribution metadata (a git-archive snapshot has no src/rsiplat.egg-info,
+# and the protected runtime bundle cannot carry one).  The group is still read,
+# additively, for an engine installed from another distribution -- and a name a
+# built-in already uses is refused, so declaring the built-ins here as well
+# would make rsiplat refuse its own metadata.
+
+# The algorithm objects this distribution registers. The group is meant to
+# stay empty -- the platform provides the pipeline, not the methods -- and
+# the one entry is the thing that was not a method of the platform and had
+# been written as one: layering. See rsiplat/loop_operations/__init__.py.
+[project.entry-points."rsiplat.loop_operations"]
+layer = "rsiplat.loop_operations.layer:layer"
+
 [project.entry-points."rsiplat.task_setups"]
 workspace-evaluation = "rsiplat.task_setups.workspace_evaluation:WorkspaceEvaluationTaskSetup"
 configured = "rsiplat.task_setups.configured:ConfiguredTaskSetup"
 
+# The evaluations a configured task scores with, by the name
+# `task_setup.options.evaluation.plugin` selects. Evaluation is not one of the
+# release's user-facing registrations -- those are the device, the library and
+# the algorithm -- so this group holds the platform's own scorers and nothing
+# may hide in it: every entry below was audited for whether it scores, and
+# each one declares what it is.
+#
+# A role is an entry-point extra, `name = "module:Attr [role]"`. The brackets
+# are part of the entry-point grammar, so `importlib.metadata` parses them
+# into `EntryPoint.extras` while `module`, `attr` and `load()` ignore them, and
+# setuptools writes them through to the installed metadata. That is the point:
+# the role travels with the registration, so a reader of this file -- or of an
+# installed distribution's `entry_points.txt` -- can tell what a name is
+# without opening the module behind it. The vocabulary is
+# `rsiplat.task_evaluation.ROLES`, and `load_task_evaluation` refuses a role
+# that disagrees with the plugin the entry actually loads:
+#
+#   [scorer]     it scores a candidate. It registers this benchmark's
+#                evaluation adapter and score backend, and a round's
+#                measurement is what it returns. Eight of the nine.
+#   [selection]  it scores nothing. One entry carries it, `layer`, and it is
+#                kept deliberately: every layered configuration has always
+#                written `evaluation.plugin = "layer"`, so that name must keep
+#                resolving. It holds no layering logic -- it hands the stack's
+#                declaration to the registered algorithm object
+#                (`rsiplat.loop_operations.layer`) and registers an evaluation
+#                target that refuses every request, because the base task's
+#                rounds are the stack's only evaluation. The role is how the
+#                group says so, instead of leaving a reader to find out.
+#
+# A role is not a feedback declaration. Which feedback modes an evaluation
+# supports (`eval_broker.FEEDBACK_MODES`) depends on the options it was
+# constructed with -- `solver-checker` offers per-task rows only for the
+# splits it was given -- so it is negotiated at bind time through
+# `evaluation_backend.EvaluationCapabilities.feedback_modes` and cannot be a
+# static fact about a name.
 [project.entry-points."rsiplat.task_evaluations"]
-rsibench-gpqa-weights = "rsiplat.task_evaluations.gpqa:GpqaWeightsEvaluation"
-rsibench-gpqa-harness = "rsiplat.task_evaluations.gpqa_harness:GpqaHarnessEvaluation"
-godel-solver = "rsiplat.task_evaluations.godel:GodelSolverEvaluation"
-posttrain-aime-official = "rsiplat.task_evaluations.aime:AimeOfficialEvaluation"
-aar-sycophancy-native = "rsiplat.task_evaluations.aar:AarSycophancyEvaluation"
-ai4ai-dpo-formal = "rsiplat.task_evaluations.ai4ai:Ai4aiDpoEvaluation"
-layer = "rsiplat.task_evaluations.layer:LayerEvaluation"
-harbor-weights = "rsiplat.task_evaluations.harbor:HarborWeightsEvaluation"
-solver-checker = "rsiplat.task_evaluations.solver_checker:SolverCheckerEvaluation"
+rsibench-gpqa-weights = "rsiplat.task_evaluations.gpqa:GpqaWeightsEvaluation [scorer]"
+rsibench-gpqa-harness = "rsiplat.task_evaluations.gpqa_harness:GpqaHarnessEvaluation [scorer]"
+godel-solver = "rsiplat.task_evaluations.godel:GodelSolverEvaluation [scorer]"
+posttrain-aime-official = "rsiplat.task_evaluations.aime:AimeOfficialEvaluation [scorer]"
+aar-sycophancy-native = "rsiplat.task_evaluations.aar:AarSycophancyEvaluation [scorer]"
+ai4ai-dpo-formal = "rsiplat.task_evaluations.ai4ai:Ai4aiDpoEvaluation [scorer]"
+layer = "rsiplat.task_evaluations.layer:LayerEvaluation [selection]"
+harbor-weights = "rsiplat.task_evaluations.harbor:HarborWeightsEvaluation [scorer]"
+solver-checker = "rsiplat.task_evaluations.solver_checker:SolverCheckerEvaluation [scorer]"
+
+[project.entry-points."rsiplat.monitor_reviews"]
+declared-change-substance = "rsiplat.monitor_judges:declared_change_substance"
 
 [project.entry-points."rsiplat.driver_bounds"]
 declared-api-limits = "rsiplat.declared_driver_bounds:create"
+# `vllm-reviewed-context` keeps its name although nothing it checks is
+# particular to a serving library: it reads a receipt for a reviewed
+# single-sequence OpenAI chat endpoint, and its code now lives neutrally at
+# `rsiplat.driver_services.reviewed_bounds`. The name stays because committed
+# run configurations select it, and a neutral synonym was tried and removed --
+# `tests/test_plugin_selection.py` refuses a registered name no shipped
+# configuration selects, and a synonym for an already-selected plugin is
+# exactly that kind of silence. So one bound, one registered name, and the
+# module behind it says what it really does.
 vllm-reviewed-context = "rsiplat.driver_services.vllm_bounds:create"
 
+# Managed model services: a weights location plus a pinned image plus a
+# resource declaration in, an OpenAI-compatible endpoint out. The contract is
+# `rsiplat.driver_services.contract.ManagedModelService` and this group is the
+# library registration for it, so a further serving library is one more line
+# here and no platform change.
 [project.entry-points."rsiplat.driver_services"]
+managed-sglang = "rsiplat.driver_services.sglang:ManagedSglangService"
 managed-vllm = "rsiplat.driver_services.vllm:ManagedVllmService"
 
 [tool.setuptools.packages.find]
@@ -57,4 +138,10 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-q"
+# No -q here. A -q in addopts and a -q on the command line make -qq, and at -qq
+# pytest prints no final summary line at all: every test count this project has
+# reported was reconstructed by counting progress characters, and two separate
+# agents read the missing line as the process dying before it could flush. The
+# default run is quiet enough; whoever wants less passes -q themselves and still
+# gets the summary.
+addopts = ""

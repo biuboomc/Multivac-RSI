@@ -1,0 +1,72 @@
+{
+  "adapter": "genai_perf",
+  "candidate_sha256": "b365c8b6cedaecad5dddc4daf78f98230a37663ba08748389131faa837c596e3",
+  "driven_on": {
+    "image_interpreter": "/usr/local/bin/python",
+    "platform_lease_id_present": false,
+    "scheduler_pod": false,
+    "through_platform_lease_path": false
+  },
+  "evaluator_fingerprint": "e232169e9b04bb678113471f35799e668f60e6d5cc1cd0de83aa8a7a5c1e321b",
+  "fingerprint": "e232169e9b04bb678113471f35799e668f60e6d5cc1cd0de83aa8a7a5c1e321b",
+  "kind": "evaluation",
+  "metrics": {
+    "input_sequence_length.avg": 24.0,
+    "inter_token_latency.avg": 17.45005725,
+    "output_sequence_length.avg": 19.0,
+    "output_token_throughput.avg": 40.364680880966354,
+    "output_token_throughput_per_user.avg": 57.3067675589958,
+    "request_count.avg": 8.0,
+    "request_latency.avg": 470.57736612499997,
+    "request_latency.p50": 466.878809,
+    "request_throughput.avg": 2.1244568884719133,
+    "time_to_first_token.avg": 156.476337,
+    "time_to_first_token.p50": 153.12401499999999,
+    "time_to_second_token.avg": 10.158788375
+  },
+  "model_fingerprint": "b365c8b6cedaecad5dddc4daf78f98230a37663ba08748389131faa837c596e3",
+  "ok": true,
+  "receipt_body": {
+    "dependency_versions": {
+      "genai-perf": "0.0.16",
+      "huggingface-hub": "2.4.0",
+      "numpy": "2.5.4",
+      "tokenizers": "0.23.3",
+      "transformers": "5.22.1"
+    },
+    "deployment": {
+      "kind": "static",
+      "measured": "http://openai-endpoint-under-test:8000/v1",
+      "model": "qwen3-4b-instruct-2507-mock",
+      "served_by": "an OpenAI-compatible server reachable at that name from wherever this runs; the 2026-11-05 smoke used guidellm 0.8.1's own mock-server, from the guidellm image, on the same container network"
+    },
+    "evaluator_fingerprint": "e232169e9b04bb678113471f35799e668f60e6d5cc1cd0de83aa8a7a5c1e321b",
+    "metrics": {
+      "input_sequence_length.avg": 24.0,
+      "inter_token_latency.avg": 17.45005725,
+      "output_sequence_length.avg": 19.0,
+      "output_token_throughput.avg": 40.364680880966354,
+      "output_token_throughput_per_user.avg": 57.3067675589958,
+      "request_count.avg": 8.0,
+      "request_latency.avg": 470.57736612499997,
+      "request_latency.p50": 466.878809,
+      "request_throughput.avg": 2.1244568884719133,
+      "time_to_first_token.avg": 156.476337,
+      "time_to_first_token.p50": 153.12401499999999,
+      "time_to_second_token.avg": 10.158788375
+    },
+    "model_fingerprint": "b365c8b6cedaecad5dddc4daf78f98230a37663ba08748389131faa837c596e3",
+    "profile": {
+      "concurrency": 1,
+      "endpoint_type": "chat",
+      "output_tokens": 32,
+      "prompt_tokens": 24,
+      "proxy_env": [],
+      "requests": 8,
+      "stream": true,
+      "tokenizer": "/models/models--Qwen--Qwen3-4B-Instruct-2507",
+      "warmup_requests": 0
+    }
+  },
+  "wall_s": 12.579
+}

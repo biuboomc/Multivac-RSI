@@ -160,8 +160,9 @@ Host orchestration (`Host.copy_base_model_into`, `Host.request_deploy`,
    (injectable URL opener) **before** `mark_served`; record `serve_url` on the
    generation.
 4. The configured run path binds a served generation as the Agent's Driver
-   through a managed Driver service (`driver_service: managed-vllm`); the
-   Agent reaches it only through the budgeted Driver proxy. Self-iteration
+   through a managed model service (`driver_service`, whose backend is not
+   fixed to vLLM -- see [managed model services](MANAGED_DRIVER_SERVICES.md));
+   the Agent reaches it only through the budgeted Driver proxy. Self-iteration
    (`self_iteration.subject: driver_weights`) checks that the service serves
    the generation model and marks it served / harness attached.
 5. Handover: within one run each generation is a configured session in

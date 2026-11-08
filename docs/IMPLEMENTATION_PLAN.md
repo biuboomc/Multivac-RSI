@@ -1,5 +1,19 @@
 # 通用 RSI 平台实现计划
 
+> **这份计划引用的下列东西不在本仓库里**（2026-11-08 核对）。判据是「引用的路径不存在
+> 就不能当作证据」；这条规则在仓库里唯一被执行的地方是
+> `scripts/harness_availability_probe.py` 的 `check_citations`，它只守着它自己生成的
+> 那一份文档，**没有覆盖本文件**，所以下面这些是人工核对出来的：
+> 脚本 `scripts/e2e-option-a-nonstub-smoke.sh`、`scripts/e2e-recursive-rsi-smoke.sh`
+> 与 `scripts/e2e_option_a_nonstub_smoke.py`（`scripts/` 下没有任何 Option-A 或
+> recursive 运行器）、单元测试 `tests/test_recursive_subject.py`、以及被当作证据引用的
+> `artifacts/option-a-codex-model-connect/`、`artifacts/real-rjob-harness-smoke/`、
+> `artifacts/recursive-rsi-smoke/`。**凡以这些路径为依据的「已证」字样都没有可核的证据。**
+> 仍然存在的是 `scripts/e2e-real-rjob-gate-smoke.sh`、
+> `scripts/e2e-real-rjob-harness-smoke.sh`、`scripts/e2e-real-rjob-harness-smoke-gpu1.sh`
+> 与 `scripts/e2e-nonstub-rjob-full-loop.sh`；它们写出的 `artifacts/…` 目录是**运行产物**，
+> 不随发布附带，这不是引用过期。
+
 ## 设计基线
 
 目标是构建一个领域无关的 RSI 平台。核心只定义最小工作流程；现实中的

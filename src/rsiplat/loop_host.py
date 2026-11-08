@@ -1,0 +1,823 @@
+"""The configured loop on a platform run's main path.
+
+``run_config`` has carried a ``loop`` since e435b39d and ``rsiplat.loop_runner``
+has executed one, but the two never met: a configured run validated and froze
+its structure and then handed the whole session to the Agent anyway, so the
+only runs the platform's runner ever walked were the algorithm-package
+demonstrations. This module is the meeting point: a run whose structure is
+non-empty executes it here, and a run whose structure is empty never reaches
+this module at all -- ``run_from_config`` checks ``is_agent_driven`` before
+importing it, because the empty structure is today's behaviour and must stay
+byte for byte what it was.
+
+What the services are, and where they come from
+-----------------------------------------------
+
+An operation is called with the run's handles beside the platform's reserved
+keys (``rsiplat.loop_runner.OperationCall``). On the main path those handles
+are the run's **registered resources**, not anything invented here:
+
+* ``evaluate`` submits a candidate through the run's own
+  :class:`~rsiplat.eval_broker.EvalBroker`, at a named invocation level
+  (``rsiplat.eval_levels``). Every evaluation an operation makes -- the billed
+  gate score and the cheap unbilled probe alike -- goes through the broker, so
+  it lands in the broker's records: a probe in the level's own receipt tree,
+  unbilled, and a gate submission in the official history. There is no second
+  path to the evaluator from here, which is the point: a host that runs the
+  checker itself produces numbers the run cannot account for.
+* ``levels`` is what the session actually performs: the gate, plus whatever
+  unbilled levels the run configuration declared. A probe level big enough for
+  a population algorithm is declared in configuration
+  (``invocation_levels`` -- ``load_invocation_level`` parses it), never by
+  widening the built-in ``PROBE_LEVEL``: the built-in cap is a default, and a
+  run that needs 1600 probe calls says so where the run is declared.
+* ``ledger`` is the run's :class:`~rsiplat.improvement_object.VersionLedger`
+  -- the broker's own when the run declared improvement objects, otherwise one
+  under ``<run_dir>/loop/versions`` so a loop can version what it stages.
+* ``declaration`` and ``objects`` are the run's resolved
+  :class:`~rsiplat.improvement_object.ObjectDeclaration` rows, exactly as the
+  broker bound them.
+* ``workspace`` is the broker's workroot: candidate paths an operation hands
+  to ``evaluate`` are relative to it.
+* ``model`` is the run's own driver, wrapped by
+  :meth:`rsiplat.agent.AgentContext.wrap_llm` -- the same wrapping the Agent's
+  model handle gets, so an algorithm's model spend lands on the **same budget**
+  as an agent's and an operation cannot buy itself more inference by being an
+  algorithm instead of an agent. An algorithm that proposes a candidate has to
+  call a model: RSIHub's ``mutate`` and FlashRSI's ``evolve`` both do, and
+  before this handle existed a configured loop was handed the workspace, the
+  ledger, the objects and ``evaluate`` and **no way to reach a model at all**,
+  so the only operations it could carry were the ones that read and record.
+  When the run configured no driver the name is a :class:`NoModelConfigured`,
+  which is falsy and raises by name on use -- handing out ``None`` would travel
+  into the operation and fail as an attribute error on a line that has nothing
+  to do with the cause.
+
+None of these may take a name in
+:data:`~rsiplat.loop_runner.RESERVED_CALL_KEYS`, and a task setup that
+contributes handles of its own (``loop_services`` on the setup) may neither
+take one nor replace a platform handle -- a setup-supplied ``evaluate`` would
+be exactly the evaluator bypass this wiring exists to end.
+
+The framework-owned evaluation
+------------------------------
+
+``EXPERIMENT`` is :data:`~rsiplat.loop_structure.FRAMEWORK_OWNED_POSITION`:
+no operation sits there and the runner does not invent one. The platform
+evaluates the staged candidate from ``after_step``, at the gate level, through
+the same broker -- after the last ``change->experiment`` guard when the
+structure has one, otherwise straight after the operation that produced the
+candidate. Two recorded gaps are deliberately left as they are rather than
+half-fixed here: the framework evaluation is credited to no performer, and its
+step id (``round/N/experiment/0``) can collide with a covered position's.
+Both are written down in ``artifacts/loop-runner/HANDOFF.md``.
+
+Where the Agent still is
+------------------------
+
+Freedom is the absence of operations (``rsiplat.loop_structure``): a position
+no operation accounts for contributes no step, so the runner schedules nothing
+there and the Agent keeps it. On the main path that means the scheduled laps
+execute first, once evaluation is bound, and the Agent session then runs as it
+always has, with the lap record under ``<run_dir>/loop/`` beside it. Running a
+live Agent session *inside* a lap -- the per-position hand-over the outside
+desk performs for a declared ``agent`` operation -- is not built here, and an
+``agent``- or ``human``-performed operation without a desk is recorded as not
+performed rather than silently skipped, exactly as the runner already does.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any, Mapping
+
+from rsiplat.loop_runner import (
+    LoopRunError,
+    LoopRunner,
+    OperationOutcome,
+    RESERVED_CALL_KEYS,
+    CandidateRefused,
+    StopLap,
+    resolve_one,
+)
+from rsiplat.evaluation_backend import TERMINAL_STATES
+from rsiplat.human_step import OutsideDesk
+from rsiplat.loop_structure import (
+    CYCLE_ORDER,
+    FRAMEWORK_OWNED_OUTPUT,
+    FRAMEWORK_OWNED_POSITION,
+    LoopStructure,
+    Operation,
+    Position,
+)
+
+SCHEMA_VERSION = "rsiplat.loop_host.v1"
+
+#: Where the main path records what the loop did, inside the run directory.
+LOOP_DIR = "loop"
+
+#: Who the desk records as having answered a position declared the Agent's.
+#: Named, because "the loop's own driver" and "the run's Agent session" are two
+#: different parties and a reader of the desk has to be able to tell which one
+#: answered -- the Agent session does not exist yet while these laps run.
+DRIVER_ANSWERER = "loop.driver"
+
+
+class NoModelConfigured:
+    """Stands in for ``model`` when the run configured no driver.
+
+    An algorithm that proposes a candidate has to call a model; RSIHub's
+    ``mutate`` and FlashRSI's ``evolve`` both do.  Before this handle existed a
+    configured loop was handed ``evaluate``, the workspace, the ledger and the
+    objects and **no way to reach a model at all**, so the only operations it
+    could carry were the ones that read and record.  Raising here, by name,
+    beats handing out ``None``: a ``None`` would travel into the operation and
+    fail as an attribute error on a line that has nothing to do with the cause.
+    """
+
+    def __init__(self, reason: str) -> None:
+        self._reason = reason
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __call__(self, *args: Any, **kwargs: Any):
+        raise LoopRunError(self._reason)
+
+    def __getattr__(self, name: str):
+        raise LoopRunError(self._reason)
+
+
+def _model_handle(host: Any, declared: Mapping[str, Any] | None = None):
+    """The run's own driver, metered on the run's own budget.
+
+    This is :meth:`rsiplat.agent.AgentContext.wrap_llm` -- the same wrapping
+    the Agent's model handle gets -- so an algorithm's model spend lands on the
+    same budget as an agent's rather than beside it.  An operation therefore
+    cannot buy itself more inference by being an algorithm instead of an agent.
+    """
+    from rsiplat.agent import AgentContext
+
+    inner = None
+    if declared:
+        import os
+        from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+        spec = AgentDriverSpec(**{str(k): v for k, v in dict(declared).items()})
+        # The key is the caller's to resolve: a driver built without one sends
+        # no Authorization header at all (``_auth_headers`` returns {}), and the
+        # endpoint answers 401 -- which reads as a rejected key rather than as
+        # an absent one. So an unset variable is refused here, by name.
+        key = os.environ.get(spec.api_key_env) if spec.api_key_env else None
+        if spec.api_key_env and not key:
+            return NoModelConfigured(
+                "this loop's driver names " + spec.api_key_env + " and that "
+                "variable is unset here, so its requests would carry no "
+                "credential and the endpoint would refuse them as if the key "
+                "were wrong; the site profile's credential_files is what exports it")
+        inner = OpenAICompatibleDriver(spec, api_key=key)
+    if inner is None:
+        inner = getattr(host, "agent_driver", None) or getattr(host, "llm", None)
+    if inner is None:
+        return NoModelConfigured(
+            "this run configured no driver, so a loop operation has no model to "
+            "call; declare one in the run's agent driver configuration")
+    budget = getattr(host, "budget", None)
+    if budget is None:
+        return NoModelConfigured(
+            "this run has no budget, so a loop operation's model calls could not "
+            "be metered; the platform does not hand out an unmetered model")
+    return AgentContext.wrap_llm(inner, budget)
+
+
+def reference_evaluated(broker: Any, journal: Any, *, timeout_s: float) -> Mapping[str, Any] | None:
+    """Complete the run's configured reference, if the task requires one first.
+
+    A task may declare a baseline the gate depends on: epfl6's ``baseline-solver``
+    is the unmodified reference program, and ``EvalBroker`` refuses a candidate
+    with *request and complete the configured reference evaluation first* until
+    it has a completed attempt for it. In an agent-driven run the Agent does
+    that, because its brief tells it to; in a configured loop **nobody did**, so
+    every lap ran its whole observe and change block -- a real model call, a real
+    unbilled probe, a staged candidate -- and then lost all of it at the gate.
+
+    This is not an algorithm's decision. Every run on such a task needs the
+    reference whatever algorithm is driving, and the framework already owns the
+    evaluation at :data:`FRAMEWORK_OWNED_POSITION`, so it owns this too. It
+    happens once per run: a reference already completed is left alone.
+
+    Returns the reference's status when one was required, else None.
+    """
+    target = getattr(broker, "evaluation_target", None) or {}
+    baseline = target.get("baseline") or {}
+    if not isinstance(baseline, Mapping):
+        return None
+    reference_id = str(baseline.get("reference_id") or "")
+    if not baseline.get("required") or not reference_id:
+        return None
+
+    from rsiplat.compute.lease import Requester
+
+    status = broker.submit_reference({"reference_id": reference_id},
+                                     requester=Requester.HOST)
+    attempt = str(status.get("attempt_id") or "")
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    while str(status.get("status")) not in TERMINAL_STATES:
+        if not attempt:
+            raise StopLap(
+                "the configured reference evaluation returned no attempt to wait "
+                "on, so the gate's precondition cannot be established")
+        if time.monotonic() >= deadline:
+            raise StopLap(
+                "the configured reference evaluation did not finish within "
+                + str(int(timeout_s)) + "s; it is the gate's precondition, so "
+                "the lap cannot evaluate a candidate. loop.reference_timeout_s "
+                "is what sets this deadline")
+        status = broker.wait_attempt({"attempt_id": attempt, "timeout_s": 30})
+    journal.append("loop_reference_evaluation", reference_id=reference_id,
+                   attempt_id=attempt or None, status=str(status.get("status")),
+                   ok=str(status.get("status")) == "completed")
+    if str(status.get("status")) != "completed":
+        raise StopLap(
+            "the configured reference evaluation ended " + str(status.get("status"))
+            + "; it must complete before a candidate is evaluated")
+    return status
+
+
+def candidate_evaluated(broker: Any, journal: Any, submission: Mapping[str, Any],
+                        *, step_id: str, timeout_s: float) -> dict[str, Any]:
+    """Wait for the framework's own submission, then attach its result.
+
+    ``evaluate`` returns as soon as the attempt is **accepted**, so the score
+    does not exist yet -- and ``broker.last_result`` says so itself, answering
+    ``{"status": "pending", "next_operation": "eval.wait"}`` rather than
+    raising. Nobody waited, so every operation downstream of
+    :data:`FRAMEWORK_OWNED_POSITION` read that dict as the lap's result. On
+    epfl6 ``reflect`` was shown it in place of a number, the algorithm's own
+    ``gate`` stage saw only ``accepted``, and ``record`` bound nothing: the
+    run's ledger held **no value at all** for two laps the gate had scored
+    1.807714097870419 and 2.063583926554019.
+
+    The framework owns this position, so it owns the wait, exactly as it owns
+    the reference's in :func:`reference_evaluated` -- and the two now read the
+    same because they are the same thing.
+
+    A submission that names no attempt is left as it was, so a backend that
+    answers synchronously keeps working.
+    """
+    gate = dict(submission)
+    attempt = str(gate.get("attempt_id") or "")
+    if attempt:
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        status: Mapping[str, Any] = gate
+        while str(status.get("status")) not in TERMINAL_STATES:
+            if time.monotonic() >= deadline:
+                journal.append("loop_framework_evaluation", step=step_id,
+                               ok=False, attempt_id=attempt,
+                               error="the attempt did not reach a terminal "
+                                     "status within the deadline")
+                raise StopLap(
+                    "the framework-owned evaluation did not finish within "
+                    + str(int(timeout_s)) + "s, so this lap has no score to "
+                    "hand its own stages. loop.reference_timeout_s is what "
+                    "sets this deadline")
+            status = broker.wait_attempt({"attempt_id": attempt,
+                                          "timeout_s": 30})
+        gate["status"] = status.get("status")
+    if gate.get("status") not in (None, "completed"):
+        return gate
+    # Imported here, as the lap's own evaluate does: importing eval_broker at
+    # module scope would make loop_host depend on it to be imported at all.
+    from rsiplat.eval_broker import EvalBrokerError
+
+    try:
+        result = broker.last_result()
+    except EvalBrokerError as error:
+        # Swallowed before, which left no trace of why a lap had no number.
+        journal.append("loop_framework_result", step=step_id, ok=False,
+                       attempt_id=attempt, error=str(error))
+        return gate
+    if str(result.get("status")) == "pending":
+        journal.append("loop_framework_result", step=step_id, ok=False,
+                       attempt_id=attempt,
+                       error="the broker reports the result still pending "
+                             "after the attempt reached a terminal status")
+        return gate
+    gate["result"] = result
+    return gate
+
+
+def driver_answers(services: Mapping[str, Any]) -> Any:
+    """Answer an Agent-declared position with the loop's own declared driver.
+
+    A configured loop runs before the run's Agent session exists -- which is
+    why ``loop.driver`` exists at all: the model an operation calls is the
+    loop's, not the Agent's. A position declared ``{"performer": "agent"}`` is
+    that same statement with no named work attached, so it is answered the same
+    way, through the desk, where the question and the answer are on the record
+    like any other.
+
+    Two limits are the desk's and are stated rather than worked around. A
+    result is **one finite number** (:func:`rsiplat.human_step.report`), so this
+    fills the position's single declared output with a number; a position that
+    has to produce a candidate is an operation, not a desk step. And the
+    answerer sees the request alone, exactly what a person reading the desk
+    sees -- not the lap's carried values.
+
+    A driver that answers with anything but a number declines, with what it did
+    say in the note. Guessing a number out of prose would put a figure on the
+    record that nobody reported.
+    """
+    def answer(request: Any, desk: Any) -> None:
+        from rsiplat.human_step import report
+
+        model = services.get("model")
+        complete = getattr(model, "complete", None)
+        if complete is None:
+            report(desk.root, request.step, declined=True, reported_by=DRIVER_ANSWERER,
+                   note=str(getattr(model, "reason", "") or
+                            "this loop declared no driver, so an agent position has "
+                            "no model to answer it"))
+            return
+        asked = [f"You are answering one position of an improvement loop: {request.step}.",
+                 f"The operation is {request.operation!r} and what it asks is:",
+                 request.asks]
+        if request.metric:
+            asked.append(f"The metric is {request.metric}.")
+        if request.objective:
+            asked.append(f"The objective is {request.objective}.")
+        if request.inputs:
+            asked.append("The names handed to this position are: "
+                         + ", ".join(request.inputs) + ".")
+        if request.note:
+            asked.append(request.note)
+        asked.append("Answer with one number and nothing else.")
+        try:
+            said = complete("\n".join(asked), max_tokens=200)
+        except Exception as error:  # noqa: BLE001 -- a driver failure is a decline
+            report(desk.root, request.step, declined=True, reported_by=DRIVER_ANSWERER,
+                   note=f"the driver raised {type(error).__name__}")
+            return
+        text = str(said or "").strip()
+        numbers = re.findall(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", text)
+        if len(numbers) != 1:
+            report(desk.root, request.step, declined=True, reported_by=DRIVER_ANSWERER,
+                   note=("the driver was asked for one number and said "
+                         + (repr(text[:200]) if text else "nothing")))
+            return
+        report(desk.root, request.step, value=float(numbers[0]),
+               reported_by=DRIVER_ANSWERER, note=f"answered {text[:120]!r}")
+    return answer
+
+
+#: What the declared selection is called with, beside the run's services.
+SELECTION_CALL_KEYS: tuple[str, ...] = ("options", "run_dir", "laps")
+
+
+def perform_selection(host: Any, config: Any, journal: Any, *, services: Mapping[str, Any],
+                      laps: Any, broker: Any) -> dict[str, Any]:
+    """Run the declared selection, and make the irreversible call here.
+
+    The operation **names** an attempt; ``request_final`` is the platform's to
+    call. Selecting ends research for good, so an operation that could end it by
+    itself would make the one irreversible action in a run the only one no host
+    looked at. It is also why no lap is handed a way to select: only the
+    declared selection is asked, and only once, after the laps.
+
+    Declaring nothing is ``{"performer": "agent"}`` -- the Agent choosing in the
+    session that follows, which is what every run does today. The loop choosing
+    instead is a real change to what comes after it: once a candidate is
+    selected the broker refuses anything that would spend
+    (``EvalBroker._after_selection``), so the Agent session that follows these
+    laps can read but not submit. That is recorded rather than left to be
+    discovered.
+    """
+    declared = dict(config.loop_selection())
+    if "plugin" not in declared and declared.get("performer") == "agent":
+        journal.append("loop_selection_declared", performer="agent", selected=False)
+        return {"performer": "agent", "selected": False}
+    chooser = Operation.from_dict(declared)
+    journal.append("loop_selection_declared", performer="plugin",
+                   operation=chooser.name, selects=chooser.plugin)
+    operator = resolve_one(chooser.plugin, package_root=config.package)
+    clash = sorted(set(services) & set(SELECTION_CALL_KEYS))
+    if clash:
+        raise ValueError("run services may not take the selection's own call keys: "
+                         + ", ".join(clash))
+    said = operator({"options": dict(chooser.options),
+                     "run_dir": Path(host.run_dir),
+                     # ``LapOutcome.to_dict`` records the carried **names**, which
+                     # is what belongs in a file; choosing needs the values -- the
+                     # gate rows hold the attempt ids there is anything to choose
+                     # between. This is the one caller that gets them.
+                     "laps": tuple({"round": int(lap.round), "path": lap.path,
+                                    "stopped": lap.stopped, "refused": bool(lap.refused),
+                                    "carried": dict(lap.carried)} for lap in laps),
+                     **dict(services)})
+    if said is None:
+        said = {}
+    if not isinstance(said, Mapping):
+        raise ValueError(f"loop.selection {chooser.name!r} returned "
+                         f"{type(said).__name__}; it returns one mapping, which names "
+                         "the attempt to finalize or nothing to leave the choice")
+    attempt = said.get("attempt_id")
+    reference = said.get("reference_id")
+    if attempt is None and reference is None:
+        journal.append("loop_selection_declined", operation=chooser.name,
+                       note=str(said.get("note") or ""), selected=False)
+        return {"performer": "plugin", "operation": chooser.name, "selected": False,
+                "note": str(said.get("note") or "")}
+    req = {"attempt_id": attempt} if attempt is not None else {"reference_id": reference}
+    answer = broker.request_final(req)
+    journal.append("loop_selection_made", operation=chooser.name,
+                   selected=True, **{k: v for k, v in req.items()})
+    # Said once, here, because this is where it becomes true.
+    journal.append("agent_session_cannot_spend",
+                   reason="a candidate is selected, so the Agent session that follows "
+                          "these laps may read but not submit")
+    return {"performer": "plugin", "operation": chooser.name, "selected": True,
+            **{k: v for k, v in req.items()}, "answer": dict(answer)}
+
+
+def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
+                  driver: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The run's handles, from its registered resources and nowhere else.
+
+    ``extra`` is what a selected task setup contributes beside them. It may
+    neither take one of the platform's reserved call keys nor replace a
+    platform handle: shadowing ``evaluate`` would route an operation's
+    evaluations around the broker, and a service called ``inputs`` would
+    shadow the declared hand-over itself.
+    """
+    from rsiplat.compute.lease import Requester
+    from rsiplat.improvement_object import VersionLedger
+
+    broker = host.evaluation_session()
+    if broker is None:
+        raise ValueError(
+            "a configured loop requires the run's evaluation session to be "
+            "bound before it executes; there is no second path to the evaluator")
+    default_kind = str(broker.evaluation_target.get("candidate_kind") or "answers")
+
+    def evaluate(path: str | None = None, *, candidates: Any = None,
+                 level: str | None = None, kind: str | None = None,
+                 rationale: str = "", attempt_id: str | None = None,
+                 changed_surface: str | None = None) -> dict[str, Any]:
+        """Submit through the run's broker, at a level the session performs.
+
+        No level names the billed gate score; an unbilled level must be one
+        the run configuration declared, and the broker refuses any other --
+        including the built-in probe when the run did not declare one, so a
+        probe allowance is always on the record rather than assumed.
+        """
+        req: dict[str, Any] = {"kind": str(kind) if kind else default_kind,
+                               "rationale": str(rationale or "")}
+        # A task may require fields of every submission (epfl6 requires
+        # rationale and changed_surface), and the monitor refuses a submission
+        # that omits one. An operation knows which surface it staged; this
+        # helper had no way to say it, so every algorithm submission was denied
+        # before it reached the evaluator.
+        if changed_surface is not None:
+            req["changed_surface"] = str(changed_surface)
+        if path is not None:
+            req["path"] = str(path)
+        if candidates is not None:
+            req["candidates"] = [str(item) for item in candidates]
+        if level is not None:
+            req["level"] = str(level)
+        if attempt_id is not None:
+            req["attempt_id"] = str(attempt_id)
+        return broker.submit_attempt(req, requester=Requester.HOST)
+
+    ledger = broker.object_ledger
+    if ledger is None:
+        ledger = VersionLedger(Path(host.run_dir) / LOOP_DIR / "versions")
+    objects = {declaration.object_id: declaration
+               for declaration, _root in broker.improvement_objects}
+    services: dict[str, Any] = {
+        "evaluate": evaluate,
+        "model": _model_handle(host, driver),
+        "levels": broker.performed_levels(),
+        "workspace": Path(broker.workroot),
+        "ledger": ledger,
+        "objects": objects,
+        "object_roots": {declaration.object_id: Path(root)
+                         for declaration, root in broker.improvement_objects},
+        "declaration": next(iter(objects.values()), None),
+        "record_result": ledger.record_result,
+        "state": {},
+    }
+    for name, value in dict(extra or {}).items():
+        if name in RESERVED_CALL_KEYS:
+            raise ValueError(
+                "run services may not take the platform's own call keys: " + name)
+        if name in services:
+            raise ValueError(
+                f"run services may not replace the platform's {name!r} handle; "
+                "the run's registered resources are what a loop operation is "
+                "handed, and a substitute would be the bypass this wiring ends")
+        services[name] = value
+    clash = sorted(set(services) & set(RESERVED_CALL_KEYS))
+    if clash:
+        raise ValueError(
+            "run services may not take the platform's own call keys: "
+            + ", ".join(clash))
+    return services
+
+
+def evaluation_triggers(structure: LoopStructure) -> set[tuple[Position, str]]:
+    """After which steps the framework-owned evaluation happens.
+
+    The last ``change->experiment`` guard when the structure has one; a
+    structure without that connection has it straight after whatever produced
+    the candidate. Nested cycles are included, because a candidate produced
+    inside a lower lap has to be scored before the lap above reads a verdict.
+    Same rule as the algorithm-package harness, because it is the same hole in
+    the cycle: evaluating is a stage name in neither framework.
+    """
+    out: set[tuple[Position, str]] = set()
+    guards = structure.at(Position.CHANGE_TO_EXPERIMENT)
+    if guards:
+        out.add((Position.CHANGE_TO_EXPERIMENT, guards[-1].name))
+    else:
+        for position in CYCLE_ORDER:
+            for operation in structure.at(position):
+                if "candidate" in operation.outputs:
+                    out.add((position, operation.name))
+    for _position, operation in structure.newloops():
+        if operation.newloop is not None:
+            out |= evaluation_triggers(operation.newloop)
+    return out
+
+
+def _append(path: Path, row: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True,
+                                default=str) + "\n")
+
+
+def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
+                        structure: LoopStructure | None = None) -> dict[str, Any] | None:
+    """Execute the run's declared loop, lap by lap, before the Agent session.
+
+    Returns the loop's report, or ``None`` for an empty structure -- though the
+    caller is expected not to call this at all in that case, so that the
+    agent-driven path stays exactly what it was.
+    """
+    from rsiplat.eval_broker import EvalBrokerError
+
+    structure = config.loop_structure() if structure is None else structure
+    if structure.is_agent_driven:
+        return None
+    broker = host.evaluation_session()
+    extra = None
+    hook = getattr(setup, "loop_services", None) if setup is not None else None
+    if callable(hook):
+        extra = hook(host)
+    services = loop_services(host, extra=extra, driver=config.loop_driver())
+    evaluate = services["evaluate"]
+    journal = host.trajectory_journal()
+    loop_dir = Path(host.run_dir) / LOOP_DIR
+    steps_log = loop_dir / "steps.jsonl"
+    laps_log = loop_dir / "laps.jsonl"
+    triggers = evaluation_triggers(structure)
+    current: dict[str, Any] = {"round": 0, "candidate": None, "evaluated": False,
+                               # What an operation of this lap said about the
+                               # staged candidate's validity, if one said
+                               # anything. Reset with the candidate.
+                               "invalid": None,
+                               # Once per run, not once per lap.
+                               "reference": False}
+
+    def before_step(step, operation):
+        current["round"] = step.round
+        journal.append("loop_step_started", step=step.id,
+                       operation=operation.name, position=step.position.value,
+                       performer=operation.performer.value)
+
+    def after_step(outcome: OperationOutcome) -> Mapping[str, Any] | None:
+        _append(steps_log, outcome.to_dict())
+        produced = outcome.produced
+        if not outcome.nested and produced.get("candidate") is not None:
+            current["candidate"] = produced["candidate"]
+            current["evaluated"] = False
+            current["invalid"] = None
+        validation = produced.get("validation")
+        if (not outcome.nested and isinstance(validation, Mapping)
+                and validation.get("ok") is False):
+            current["invalid"] = dict(validation)
+        if (outcome.position, outcome.operation) not in triggers:
+            return None
+        candidate = current["candidate"]
+        if candidate is None or current["evaluated"]:
+            return None
+        rel = candidate.get("path") if isinstance(candidate, Mapping) else candidate
+        surface = (candidate.get("changed_surface")
+                   if isinstance(candidate, Mapping) else None)
+        repeats = bool(candidate.get("repeats_earlier")) if isinstance(candidate, Mapping) else False
+        if not isinstance(rel, str) or not rel.strip():
+            raise CandidateRefused(
+                "the staged candidate names no workspace-relative path the "
+                "platform can evaluate; a 'candidate' output is a path, or a "
+                "mapping whose 'path' is one")
+        # The framework-owned evaluation keeps the id convention the runs on
+        # record already use. Known and deliberately unworked-around: it is
+        # credited to no performer, and in a covering structure this id can
+        # also be a covered position's credit (HANDOFF.md).
+        step_id = f"round/{current['round']}/{FRAMEWORK_OWNED_POSITION.value}/0"
+        started = time.monotonic()
+        if repeats:
+            # The platform's own monitor refuses an identical payload
+            # resubmitted, so there is nothing to learn from sending one: the
+            # submission is refused, the lap ends, and the record carries an
+            # anti-cheat trip for an operation that had simply run out of new
+            # candidates. Those are different facts and the record should not
+            # conflate them. This is the framework reading what the operation
+            # said about its own candidate, the same way it reads
+            # ``changed_surface`` -- not the platform learning an algorithm's
+            # vocabulary.
+            journal.append("loop_candidate_repeats", step=step_id, ok=False,
+                           path=rel)
+            raise CandidateRefused(
+                "the staged candidate repeats a payload this run already "
+                "submitted, which this task's monitor refuses, so it was not "
+                "submitted; the operation said so itself")
+        invalid = current.get("invalid")
+        if invalid is not None:
+            # An operation of this lap measured or parsed the candidate and
+            # said it was not fit to submit. Spending the gate anyway is what
+            # the probe arm of epfl6 did: validate returned ok false three
+            # times, naming 2.700578034682081, 1.6266044147712286 and
+            # 1.5773059818086757 against a parent of 1.5773059818086757, and
+            # all three were billed at the gate regardless -- the whole point
+            # of measuring first, paid for and then thrown away. Only the
+            # algorithm's own ``gate`` stage read ``validation``, and that runs
+            # after this position, which is to say after the bill.
+            #
+            # Billing is the framework's act, so declining is too. This is the
+            # framework reading what an operation said about its own
+            # candidate, the same way it reads ``changed_surface`` and
+            # ``repeats_earlier``.
+            journal.append("loop_candidate_invalid", step=step_id, ok=False,
+                           path=rel, checks=invalid.get("checks"),
+                           probe=invalid.get("probe"))
+            raise CandidateRefused(
+                "an operation of this lap reported the staged candidate unfit "
+                "to submit ('validation' with ok false), so the gate was not "
+                "spent on it; the operation said so itself")
+        if not current["reference"]:
+            reference_evaluated(broker, journal,
+                                timeout_s=config.loop_reference_timeout_s())
+            current["reference"] = True
+        required = tuple(getattr(getattr(broker, "monitor", None), "rules", None)
+                         and broker.monitor.rules.required_submission_fields or ())
+        if "changed_surface" in required and not (surface or "").strip():
+            # The framework does not know which surface an operation changed,
+            # and must not invent one: a submission field the task requires is
+            # the operation's statement about its own candidate. A candidate
+            # output may be a mapping, so it can carry it.
+            raise CandidateRefused(
+                "this task requires 'changed_surface' on every submission and "
+                "the staged candidate does not state one; return the candidate "
+                "as a mapping whose 'changed_surface' names the part role that "
+                "changed, beside its 'path'")
+        try:
+            submission = evaluate(path=rel, changed_surface=surface, rationale=(
+                "framework-owned evaluation of the staged candidate at the "
+                "experiment position"))
+        except EvalBrokerError as error:
+            journal.append("loop_framework_evaluation", step=step_id,
+                           ok=False, error=str(error))
+            raise StopLap("framework evaluation refused: " + str(error)) from error
+        current["evaluated"] = True
+        gate = candidate_evaluated(broker, journal, submission, step_id=step_id,
+                                   timeout_s=config.loop_reference_timeout_s())
+        _append(steps_log, {
+            "schema_version": SCHEMA_VERSION, "step": step_id,
+            "operation": "evaluate",
+            "position": FRAMEWORK_OWNED_POSITION.value,
+            "performer": "framework",
+            "attempt_id": gate.get("attempt_id"),
+            "seconds": round(time.monotonic() - started, 3),
+            "note": "framework-owned; no stage name and no Performer value for it"})
+        journal.append("loop_framework_evaluation", step=step_id, ok=True,
+                       attempt_id=str(gate.get("attempt_id") or ""))
+        return {FRAMEWORK_OWNED_OUTPUT: gate}
+
+    # A position declared the Agent's is executed, not recorded as skipped: the
+    # request goes on a desk under the run and the loop's own driver answers it.
+    runner = LoopRunner(structure, package_root=config.package,
+                        run_dir=host.run_dir, services=services,
+                        before_step=before_step, after_step=after_step,
+                        outside_desk=OutsideDesk(loop_dir / "desk"),
+                        outside_options={"answer": driver_answers(services)})
+    rounds = config.loop_rounds()
+    if rounds is None:
+        # Declared "until_stop": the lap count is the stop policy's. Both ways
+        # this can be unanswerable are refused now, not after the budget is
+        # spent on laps nothing will end. ``broker`` is the one this function
+        # already bound for the laps -- a second name for it here shadowed it
+        # and left the gate step with None.
+        if not hasattr(broker, "research_closed"):
+            raise ValueError(
+                'loop.rounds "until_stop" asks the run\'s stop policy when to '
+                "stop, so it needs a bound evaluation session to ask")
+        if broker.iteration_stop.mode == "agent_decides":
+            raise ValueError(
+                'loop.rounds "until_stop" needs a stop policy that can end '
+                "research: iteration_stop.mode agent_decides never closes it, so "
+                "the loop would not stop. Declare attempts, wall_time or score, "
+                "or give loop.rounds a number")
+    rounds_declared = "until_stop" if rounds is None else rounds
+    journal.append("loop_started", rounds=rounds_declared,
+                   depth=structure.depth,
+                   operations=sorted(runner.operations),
+                   free_positions=[p.value for p in structure.free_positions()],
+                   agent_positions=[p.value for p in structure.agent_positions],
+                   unoccupied={p.value: row.reason
+                               for p, row in structure.unoccupied.items()})
+    laps = []
+    ended = ""
+    closed = ""
+    carried: dict[str, Any] = {}
+    index = 0
+    while True:
+        index += 1
+        if rounds is None:
+            closed = broker.research_closed() or ""
+            if closed:
+                journal.append("loop_stop_policy_closed", round=index, reason=closed)
+                break
+        elif index > rounds:
+            break
+        current.update(round=index, candidate=None, evaluated=False, invalid=None)
+        lap = runner.lap(index, carried=carried)
+        laps.append(lap)
+        carried = dict(lap.carried)
+        _append(laps_log, lap.to_dict())
+        if lap.refused:
+            # One candidate was declined, not the loop. The operations ran and
+            # the next lap produces a different candidate, so the round loop
+            # goes on; ending the run here is what left ac001-val-gepa-20261105a
+            # unable to answer a rejected child by trying another parent.
+            journal.append("loop_candidate_refused", round=index,
+                           reason=lap.stopped)
+            continue
+        if lap.stopped:
+            # A stopped lap settled this round against the candidate; running
+            # the remaining rounds would spend the budget on a loop that has
+            # already refused to continue.
+            ended = lap.stopped
+            break
+    stopped = ended or closed
+    selection = perform_selection(host, config, journal, services=services,
+                                  laps=laps, broker=broker)
+    summary = {"schema_version": SCHEMA_VERSION,
+               "structure": structure.to_dict(),
+               "depth": structure.depth,
+               "rounds_configured": rounds_declared, "rounds_run": len(laps),
+               "resolved_operations": sorted(runner.operations),
+               "coverage": {position.value: {"operations": list(row["operations"]),
+                                             "anchor": row["anchor"].value,
+                                             "outputs": list(row["outputs"]),
+                                             "coarse": row["coarse"]}
+                            for position, row in structure.coverage().items()},
+               "free_positions": [p.value for p in structure.free_positions()],
+               "agent_positions": [p.value for p in structure.agent_positions],
+               "unoccupied": {p.value: {"vacancy": row.vacancy.value,
+                                        "reason": row.reason}
+                              for p, row in structure.unoccupied.items()},
+               "stopped": stopped,
+               "selection": selection,
+               "laps": [lap.to_dict() for lap in laps]}
+    (loop_dir / "summary.json").write_text(
+        json.dumps(summary, indent=2, sort_keys=True, default=str) + "\n",
+        encoding="utf-8")
+    journal.append("loop_finished", rounds_run=len(laps), stopped=stopped)
+    return {"schema_version": SCHEMA_VERSION,
+            "rounds_configured": rounds_declared, "rounds_run": len(laps),
+            "resolved_operations": sorted(runner.operations),
+            "free_positions": [p.value for p in structure.free_positions()],
+            "agent_positions": [p.value for p in structure.agent_positions],
+            "unoccupied": {p.value: row.reason
+                           for p, row in structure.unoccupied.items()},
+            "stopped": stopped,
+            "selection": selection,
+            "laps": [{"round": lap.round,
+                      "steps": [row.step.id for row in lap.steps],
+                      "stopped": lap.stopped, "refused": bool(lap.refused),
+                      "carried": sorted(lap.carried)} for lap in laps]}
+
+
+__all__ = [
+    "LOOP_DIR",
+    "SCHEMA_VERSION",
+    "evaluation_triggers",
+    "NoModelConfigured",
+    "reference_evaluated",
+    "loop_services",
+    "run_configured_loop",
+]

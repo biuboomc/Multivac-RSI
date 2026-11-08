@@ -75,7 +75,7 @@ DSH 的文件工具组合可通过 `agent.env.RSI_DSH_FILE_TOOLS` 配置：默�
 
 ## Compute worker 与任务准备插件
 
-`examples/run_configs/rsibench_gpqa_configured.json` 展示相同入口如何启动远端 GPQA（其余四项任务同理，见 `examples/run_configs/README.md`）。用 `scripts/launch_example.py --site examples/sites/<site>.json <example> <run_id>` 绑定站点：它填写新 `run_dir`、可从 worker 到达的 `gate.advertise_host` 与站点资产位置。该示例面向现有 H 集群环境；不是任意机器都可运行的默认配置。控制端启动命令仍是 `rsiplat-run config.json`。
+`examples/run_configs/rsibench_gpqa_configured.json` 展示相同入口如何启动远端 GPQA（其余四项任务同理，见 `examples/run_configs/README.md`）。用 `scripts/launch_example.py <example> <run_id>` 绑定站点（默认读本机的 `$XDG_CONFIG_HOME/rsiplat/site.json`，要指定别的才加 `--site <路径>`）：它填写新 `run_dir`、可从 worker 到达的 `gate.advertise_host` 与站点资产位置。该示例面向现有 H 集群环境；不是任意机器都可运行的默认配置。控制端启动命令仍是 `rsiplat-run config.json`。
 
 `--patch startup_node` 让运行记录启动节点，`--from-node SOURCE_RUN_ID` 从已记录的节点开始新运行（`docs/RUN_NODES.md`）。站点的 `storage` 上限会写入运行配置，可用空间低于下限时拒绝启动（`docs/STORAGE.md`）。
 

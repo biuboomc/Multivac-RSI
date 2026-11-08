@@ -18,6 +18,56 @@ def default_inference_registry():
         kwargs={key:configuration[key] for key in ('engine_args','sampling','dependencies','python','env','chat','triton_cache_manager') if key in configuration}
         return VllmBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
     registry.register('inference','vllm_batch',factory)
+    def sglang_factory(configuration):
+        from rsiplat.inferencers.sglang import SglangBatchAdapter
+        allowed={'adapter','lease','version','engine_args','sampling','dependencies','python','env','chat','triton_cache_manager','required_input_types'}
+        if set(configuration)-allowed:raise ValueError('unknown SGLang inference configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
+            raise ValueError('inference role is fixed; lease contains only supported resource fields')
+        kwargs={key:configuration[key] for key in ('engine_args','sampling','dependencies','python','env','chat','triton_cache_manager') if key in configuration}
+        return SglangBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
+    registry.register('inference','sglang',sglang_factory)
+    def lmdeploy_factory(configuration):
+        from rsiplat.inferencers.lmdeploy import LmdeployBatchAdapter
+        allowed={'adapter','lease','version','backend','engine_args','sampling','dependencies','python','env','chat','triton_cache_manager','required_input_types'}
+        if set(configuration)-allowed:raise ValueError('unknown LMDeploy inference configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
+            raise ValueError('inference role is fixed; lease contains only supported resource fields')
+        kwargs={key:configuration[key] for key in ('backend','engine_args','sampling','dependencies','python','env','chat','triton_cache_manager') if key in configuration}
+        return LmdeployBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
+    registry.register('inference','lmdeploy',lmdeploy_factory)
+    def mlx_lm_factory(configuration):
+        from rsiplat.inferencers.mlx_lm import MlxLmBatchAdapter
+        allowed={'adapter','lease','version','sampling','dependencies','python','env','chat','required_input_types'}
+        if set(configuration)-allowed:raise ValueError('unknown MLX-LM inference configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
+            raise ValueError('inference role is fixed; lease contains only supported resource fields')
+        kwargs={key:configuration[key] for key in ('sampling','dependencies','python','env','chat') if key in configuration}
+        return MlxLmBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
+    # No engine_args: mlx-lm's load takes a path and a trust_remote_code the
+    # adapter pins off, so there is no engine configuration to pass through.
+    registry.register('inference','mlx_lm',mlx_lm_factory)
+
+    def tgi_factory(configuration):
+        from rsiplat.inferencers.tgi import TgiBatchAdapter
+        allowed={'adapter','lease','version','sampling','dependencies','python','env','chat',
+                 'launcher','launcher_args','server_env','port','ready_timeout_s','request_timeout_s',
+                 'triton_cache_manager','required_input_types'}
+        if set(configuration)-allowed:raise ValueError('unknown TGI inference configuration fields')
+        lease=configuration.get('lease')
+        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
+            raise ValueError('inference role is fixed; lease contains only supported resource fields')
+        kwargs={key:configuration[key] for key in ('sampling','dependencies','python','env','chat',
+                'launcher','launcher_args','server_env','port','ready_timeout_s','request_timeout_s',
+                'triton_cache_manager')
+                if key in configuration}
+        return TgiBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
+    # No engine_args: TGI takes its engine configuration as launcher flags, and
+    # launcher_args is that passage -- with the three the contract binds refused.
+    registry.register('inference','tgi',tgi_factory)
     return registry
 
 

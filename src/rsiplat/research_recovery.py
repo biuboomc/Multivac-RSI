@@ -59,16 +59,19 @@ def preflight_research(config,registry,*,recover_running=False):
             artifacts=artifacts,restore=True,max_bytes=cfg['max_manifest_bytes'])
         evidence=OperationEvidence(kind='training',root=root/'control/training',authority=bound,
             max_bytes=cfg['max_manifest_bytes'],max_terminal_bytes=cfg['max_terminal_bytes'])
-        adapter=selected_training_adapter(cfg['adapter_config'],registry)
-        policy=TrainingRecipePolicy(cfg['recipe'],cfg['mutable_fields'])
+        from rsiplat.training_launch import configured_training_adapters, configured_training_policies
+        adapters=configured_training_adapters(cfg,registry)
+        policies=configured_training_policies(cfg)
+        adapter=adapters[cfg['adapter_config']['adapter']]
+        policy=policies[cfg['adapter_config']['adapter']]
         if recover_running:
-            jobs,_=TrainingAction.prepare_running_restore(evidence=evidence,adapter=adapter,policy=policy,
+            jobs,_=TrainingAction.prepare_running_restore(evidence=evidence,adapter=adapter,adapters=adapters,policy=policy,policies=policies,
                 model=refs['model'],artifacts=artifacts,fixed_inputs={name:refs['asset.'+name] for name in cfg['assets']},
                 data_roots=tuple(workspace_relative(value) for value in cfg['data_roots']),allow_model_evolution=cfg['allow_model_evolution'],
                 ledger=ledger,retention_journal=retention)
         else:
             jobs=TrainingAction.validate_retained_snapshots(evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger),
-                adapter=adapter,policy=policy,allow_model_evolution=cfg['allow_model_evolution'])
+                adapter=adapter,adapters=adapters,policy=policy,policies=policies,allow_model_evolution=cfg['allow_model_evolution'])
         for entry in jobs.values():
             if entry['request'].get('base_job_id') is None and entry['plan'].metadata['requested_model_sha256']!=refs['model'].sha256:
                 raise ValueError('retained training initial model differs')
@@ -89,12 +92,14 @@ def preflight_research(config,registry,*,recover_running=False):
                 raise ValueError('retained inference training source is not completed and owned')
             return entry['candidate']
         catalog=CandidateCatalog(models,{'training':completed} if cfg['training_outputs'] else {})
-        adapter=selected_inference_adapter(cfg['adapter_config'],registry)
+        from rsiplat.inference_launch import configured_inference_adapters
+        infer_adapters=configured_inference_adapters(cfg,registry)
+        adapter=infer_adapters[cfg['adapter_config']['adapter']]
         evidence=OperationEvidence(kind='inference',root=root/'control/inference',authority=bound,
             max_bytes=cfg['max_manifest_bytes'],max_terminal_bytes=cfg['max_terminal_bytes'])
         if recover_running:
-            InferenceAction.prepare_running_restore(evidence=evidence,adapter=adapter,catalog=catalog,artifacts=artifacts,
+            InferenceAction.prepare_running_restore(evidence=evidence,adapter=adapter,adapters=infer_adapters,catalog=catalog,artifacts=artifacts,
                 input_roots=tuple(workspace_relative(value) for value in cfg['input_roots']),ledger=ledger,retention_journal=retention)
         else:
             for snapshot in evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger):
-                InferenceAction.validate_retained_snapshot(snapshot,catalog=catalog,adapter=adapter,artifacts=artifacts)
+                InferenceAction.validate_retained_snapshot(snapshot,catalog=catalog,adapter=adapter,adapters=infer_adapters,artifacts=artifacts)

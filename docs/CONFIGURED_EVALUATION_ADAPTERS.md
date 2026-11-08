@@ -87,8 +87,16 @@ rsiplat eval request-final --attempt-id <attempt-id>
 required_capabilities是共享生命周期操作列表：asynchronous、cancel_pending、
 cancel_running、resume_running、resume_completed。列表中的未知名称、重复项、
 错误类型及不支持的API版本在构造插件前拒绝。仅绑定同步scorer不能满足生命周期
-声明；可用注册的EvaluationBackend或显式线程桥承载。Broker当前只投影aggregate
-或none反馈，不支持的反馈模式也在绑定时拒绝，避免评分后才发现不能返回。
+声明；可用注册的EvaluationBackend或显式线程桥承载。Broker投影aggregate、per_task
+或none反馈（`eval_broker.FEEDBACK_MODES`），不支持的反馈模式也在绑定时拒绝，避免
+评分后才发现不能返回。
+
+per_task每个实例一行，只报该实例自己的测量值和它所对标的记录值
+（`measured_value` / `record_value`）；`score`、`ratio`、`gap`、`relative_gap`
+这类相对分数按名字拒绝——gap 归零会被读成天花板，问题自身的数值不会。三条约束
+同时成立：目标声明该模式才会投影；final/sealed 会话与 sealed profile 直接拒绝该
+模式；未计费的 level 只有自己声明`openness.granularity: per_task`时才看到行，
+所以它只能看到比计费路径更少的信息，永远不会更多。
 
 modality是用户可扩展的非空名称。llm/vlm/agent是常用标签，自定义物理/仿真
 评测可以声明其他名称；是否支持由后端capabilities判断，Kernel不添加领域枚举。

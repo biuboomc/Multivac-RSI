@@ -2,8 +2,10 @@
 
 Site values belong in configuration and never in the repository, so the check
 cannot name them: it reads whatever site profiles are on this machine -- they are
-git-ignored -- and looks for their own values in the files git tracks. On a
-machine with no site profile there is nothing to leak and nothing to check.
+git-ignored and live outside the checkout, one per machine -- and looks for their
+own values in the files git tracks. On a machine that records no site values
+there is nothing to leak and nothing to check; on a machine that has them and
+cannot find them, the check refuses rather than reporting every file clean.
 
 A match is not always a mistake: a value may be a word (an account named "admin",
 a port, a one-character root). The check therefore ignores values that are too
@@ -14,6 +16,12 @@ replacing it with an example value.
 The check itself lives in scripts/site_leak_check.py, because a push is the
 moment it matters and the checkouts that can push are not all on a branch that
 has this test. The hook that runs it at push time is tested here too.
+
+Keeping site values out of the repository has a second half: a tracked
+configuration has to stay launchable somewhere else. Every {site:NAME} the
+examples write must be a name the committed template profile documents, or a
+deployment that copies the template is refused at load over a field nobody told
+it to fill. That half is checked at the end of this file.
 """
 
 from __future__ import annotations
@@ -21,10 +29,14 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from rsiplat.site_profile import VALUE_PLACEHOLDER
+from site_examples import example
 
 ROOT = Path(__file__).resolve().parents[1]
 SITES = ROOT / "examples/sites"
@@ -91,8 +103,16 @@ def _repo(path: Path, *, profile: dict | None, tracked: dict[str, str]) -> Path:
     return path
 
 
-def _push(repo: Path, remote: Path, *extra: str):
-    environment = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+def _push(repo: Path, remote: Path, *extra: str, config_home: Path | None = None):
+    """Push, with the per-machine profile directory pinned under the fixture.
+
+    Pinned because the check reads it: left inherited, every one of these
+    assertions would depend on whether the machine running the suite happens to
+    be a deployment. ``<tmp_path>/xdg/rsiplat`` does not exist unless a test
+    makes it, which is the "this machine has no site values" state.
+    """
+    home = repo.parent / "xdg" if config_home is None else config_home
+    environment = dict(os.environ, GIT_TERMINAL_PROMPT="0", XDG_CONFIG_HOME=str(home))
     return subprocess.run(["git", "-C", str(repo), "push", *extra, str(remote), "main"],
                           capture_output=True, text=True, env=environment)
 
@@ -141,15 +161,19 @@ def test_the_hook_lets_a_clean_push_through(guarded):
     assert done.returncode == 0, done.stderr
 
 
-def test_the_hook_says_what_it_cannot_check(guarded):
-    """A checkout with no profile of its own is the gap, and it is named rather
-    than passed over in silence: one of the pushable checkouts on this machine
-    is in exactly that state."""
+def test_the_hook_lets_through_a_machine_that_records_no_site_values(guarded):
+    """Somebody who cloned the repository can still push from it.
+
+    No per-machine directory means this machine was never set up as a deployment,
+    so there is genuinely nothing of anyone's to leak and a pass is the right
+    answer. Named a profile explicitly, the same checkout is refused.
+    """
     repo, remote = guarded(profile=None,
                            tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
+    assert not (repo.parent / "xdg/rsiplat").exists(), "the fixture's premise"
     done = _push(repo, remote)
-    assert done.returncode == 0
-    assert check.PROFILE_CONFIG in done.stderr + done.stdout
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert "records no site values" in done.stderr + done.stdout
     # Named explicitly, the same checkout is refused.
     profile = repo.parent / "elsewhere.json"
     profile.write_text(json.dumps({"schema_version": "rsiplat.site.v1",
@@ -157,6 +181,56 @@ def test_the_hook_says_what_it_cannot_check(guarded):
                        encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "config", check.PROFILE_CONFIG, str(profile)], check=True)
     assert _push(repo, remote).returncode != 0
+
+
+def test_the_hook_refuses_when_a_deployments_profile_cannot_be_found(guarded):
+    """Fail closed: a deployment whose profile went missing is not a clean tree.
+
+    This is the hole the per-machine location closes. The baseline used to live
+    in ``examples/sites`` -- inside the checkout the check guards -- so
+    ``git clean -xdf`` or deleting that directory left the check with no values
+    to look for, and it reported every tracked file clean and exited 0. The
+    values had not gone anywhere; only the check's ability to see them had.
+
+    The per-machine directory is what tells the two apart: it exists here, so
+    this machine holds site values, and the profile is not in it.
+    """
+    repo, remote = guarded(profile=None,
+                           tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
+    (repo.parent / "xdg/rsiplat").mkdir(parents=True)
+    refused = _push(repo, remote)
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "refused" in output, output
+    assert "no site profile found" in output, output
+    assert "carries a site value" not in output, output
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"
+    # Saying so is the way out, and it is the same directory that was the signal.
+    (repo.parent / "xdg/rsiplat" / check.NO_PROFILE_FILE).touch()
+    assert _push(repo, remote).returncode == 0
+
+
+def test_a_profile_outside_the_checkout_survives_cleaning_the_checkout(guarded):
+    """The same leak, found after the checkout's own copy is gone.
+
+    Exactly the sequence that used to disarm the check: put the values where the
+    machine keeps them, take ``examples/sites`` away, and push.
+    """
+    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+                                    "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
+                           tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
+    home = repo.parent / "xdg/rsiplat"
+    home.mkdir(parents=True)
+    (home / check.PROFILE_FILE).write_text(
+        (repo / "examples/sites/local.json").read_text(encoding="utf-8"), encoding="utf-8")
+    shutil.rmtree(repo / "examples/sites")
+    refused = _push(repo, remote)
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "deployment-seventeen" in output, output
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"
 
 
 def test_the_installer_only_sets_one_thing(tmp_path):
@@ -171,3 +245,195 @@ def test_the_installer_only_sets_one_thing(tmp_path):
     subprocess.run(["git", "-C", str(repo), "config", "--unset", "core.hooksPath"], check=True)
     assert subprocess.run(["git", "-C", str(repo), "config", "--get", "core.hooksPath"],
                           capture_output=True).returncode != 0
+
+
+def test_the_hook_refuses_rather_than_passing_a_profile_it_cannot_read(guarded):
+    """An unreadable profile used to produce the same verdict as a clean tree.
+
+    `leaks` skipped a profile it could not parse, so a single broken one left it
+    with no values to look for and the script printed "no tracked file carries a
+    site value" -- a positive answer reached by reading nothing.
+    """
+    repo, remote = guarded(profile=None,
+                           tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
+    sites = repo / "examples/sites"
+    sites.mkdir(parents=True, exist_ok=True)
+    (sites / "local.json").write_text("{not json", encoding="utf-8")
+    refused = _push(repo, remote)
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "could not be read" in output, output
+    assert "local.json" in output, output
+    assert "carries a site value" not in output, output
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"
+
+
+def test_the_hook_refuses_a_push_whose_history_carries_a_value_under_a_clean_tip(guarded):
+    """The tip is what the working tree shows; the push publishes the commits.
+
+    A value added and then taken out again leaves a clean checkout and a commit
+    that still names the site, and that commit is what travels.
+    """
+    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+                                    "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
+                           tracked={"docs/notes.md": "placeholder\n"})
+    notes = repo / "docs/notes.md"
+    notes.write_text("the runs live under /srv/deployment-seventeen/rsi\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-am", "leak"], check=True)
+    notes.write_text("the runs live under {site:rsi_root}\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-am", "take it out again"], check=True)
+    assert check.leaks(repo) == [], "the tip itself is clean, which is the point"
+    refused = _push(repo, remote)
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "deployment-seventeen" in output, output
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"
+    assert _push(repo, remote, "--no-verify").returncode == 0
+
+
+def test_history_scan_ignores_what_the_remote_already_has(guarded):
+    """Only this push's own commits are its responsibility."""
+    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+                                    "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
+                           tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
+    assert _push(repo, remote, "--no-verify").returncode == 0
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(remote)], check=True)
+    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], check=True)
+    (repo / "docs/notes.md").write_text("the runs live under {site:rsi_root}\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-am", "name it properly"], check=True)
+    done = _push(repo, remote)
+    assert done.returncode == 0, done.stderr + done.stdout
+
+
+def test_vendoring_the_hook_survives_a_branch_that_does_not_carry_it(tmp_path):
+    """core.hooksPath is shared by every worktree and a relative value resolves
+    inside each one, so a worktree on a branch from before the hook has no hook.
+    --vendor puts the copy outside every branch and names it absolutely."""
+    repo = _repo(tmp_path / "work", profile=None, tracked={"keep.md": "x\n"})
+    (repo / "scripts/hooks").mkdir(parents=True)
+    (repo / "scripts/hooks/pre-push").write_bytes(HOOK.read_bytes())
+    (repo / "scripts/site_leak_check.py").write_bytes(
+        (ROOT / "scripts/site_leak_check.py").read_bytes())
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "hooks"], check=True)
+    done = subprocess.run(["sh", str(ROOT / "scripts/install_git_hooks.sh"), "--vendor"],
+                          cwd=str(repo), capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    vendored = repo / ".git/site-hooks"
+    assert (vendored / "hooks/pre-push").is_file()
+    assert (vendored / "site_leak_check.py").is_file(), "the hook looks for the check beside itself"
+    assert subprocess.run(["git", "-C", str(repo), "config", "--get", "core.hooksPath"],
+                          capture_output=True, text=True).stdout.strip() == str(vendored / "hooks")
+    # A worktree on a branch that has neither file still gets the hook.
+    subprocess.run(["git", "-C", str(repo), "branch", "-q", "bare-branch", "HEAD~1"], check=True)
+    other = tmp_path / "elsewhere"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(other), "bare-branch"],
+                   check=True)
+    assert not (other / "scripts/hooks/pre-push").exists()
+    hook = subprocess.run(["git", "-C", str(other), "rev-parse", "--git-path", "hooks/pre-push"],
+                          capture_output=True, text=True).stdout.strip()
+    assert Path(hook).is_file(), hook
+    profile = tmp_path / "elsewhere.json"
+    profile.write_text(json.dumps({"schema_version": "rsiplat.site.v1",
+                                   "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}}),
+                       encoding="utf-8")
+    subprocess.run(["git", "-C", str(other), "config", check.PROFILE_CONFIG, str(profile)], check=True)
+    (other / "notes.md").write_text("under /srv/deployment-seventeen/rsi\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(other), "add", "notes.md"], check=True)
+    subprocess.run(["git", "-C", str(other), "commit", "-q", "-m", "leak"], check=True)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    refused = subprocess.run(["git", "-C", str(other), "push", str(remote), "bare-branch"],
+                             capture_output=True, text=True,
+                             env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "push refused" in output, output
+
+
+def test_the_hook_refuses_rather_than_run_a_check_that_cannot_see_history(guarded):
+    """The hook uses the check installed beside it, and says so when that check
+    is too old to look at the commits.
+
+    Found by pushing: a vendored hook preferred the checked-out branch's own
+    copy, which predated --history, read the flag as a repository path, checked
+    the working tree instead and reported it clean -- so a leaking commit under
+    a clean tip was let through.
+    """
+    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+                                    "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
+                           tracked={"docs/notes.md": "the runs live under {site:rsi_root}\n"})
+    (repo / "scripts/site_leak_check.py").write_text(
+        "import sys\nsys.exit(0)  # a copy from before the commits were checked\n",
+        encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-am", "older check"], check=True)
+    refused = _push(repo, remote)
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "install_git_hooks.sh" in output, output
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"
+
+
+# -------------------------------------------------------- the committed template
+
+#: The one profile that is committed: what an outside deployment copies and fills in.
+TEMPLATE = SITES / "example.json"
+
+
+def tracked_examples() -> list[Path]:
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "examples"],
+                             capture_output=True, text=True, check=True)
+    return [ROOT / name for name in listing.stdout.split("\0") if name]
+
+
+def written_placeholders() -> dict[str, list[str]]:
+    """Every ``{site:NAME}`` the tracked examples write -> the files writing it."""
+    written: dict[str, list[str]] = {}
+    for path in tracked_examples():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for name in sorted(set(VALUE_PLACEHOLDER.findall(text))):
+            written.setdefault(name, []).append(str(path.relative_to(ROOT)))
+    return written
+
+
+def test_the_template_documents_every_site_value_the_examples_write():
+    """A placeholder the template does not list is a field nobody is told to fill.
+
+    This is not a documentation gap on its own: bind_values refuses an unlisted
+    name, so a deployment that copies the template and launches that
+    configuration fails at load, and nothing it has says the field was ever
+    meant to be there. gpu_base, cpu_namespace, cpu_charged_group and
+    gpu_pool_charged_group were each in exactly that state -- written by tracked
+    configurations, absent from the template -- which is why the names are
+    collected here rather than listed by hand.
+    """
+    documented = set(json.loads(TEMPLATE.read_text(encoding="utf-8")).get("values") or {})
+    missing = {name: files for name, files in written_placeholders().items()
+               if name not in documented}
+    assert not missing, "\n".join(
+        "examples/sites/example.json documents no values.%s, written by %d tracked file(s): %s"
+        % (name, len(files), ", ".join(files[:3])) for name, files in sorted(missing.items()))
+
+
+def test_the_template_binds_every_tracked_example_configuration():
+    """And documented is enough: the template reads every committed configuration.
+
+    site_examples.example() is what a launch does to a config's text, and it now
+    reaches the config fragments too -- the four missing values were all a
+    fragment needed to be unbindable, so nothing could check them this way.
+    """
+    for path in tracked_examples():
+        if path.suffix != ".json" or path == TEMPLATE:
+            continue
+        try:
+            bound = json.dumps(example(path))
+        except ValueError as reason:
+            raise AssertionError("%s: %s" % (path.relative_to(ROOT), reason)) from None
+        assert "{site:" not in bound, "%s keeps a placeholder bind_values does not match" % (
+            path.relative_to(ROOT),)

@@ -325,7 +325,12 @@ class MockRjobBackend:
                 self._event(u, f"[rjob get] {u.name} Running")
         return u.state
 
-    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
+    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int,
+             *, inactivity_timeout_s: int = 0) -> ExecResult:
+        if int(inactivity_timeout_s or 0):
+            raise BackendError(
+                "this backend does not observe command progress, so it cannot apply "
+                "inactivity_timeout_s; it declares exec_inactivity_bound=False")
         u = self._unit(h)
         self._require_running(u)
         merged = dict(u.policy_env)
@@ -658,7 +663,12 @@ class MockOpenSandboxBackend:
                 self._log(u, f"[sandbox status] {u.sandbox_id} Running")
         return u.state
 
-    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
+    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int,
+             *, inactivity_timeout_s: int = 0) -> ExecResult:
+        if int(inactivity_timeout_s or 0):
+            raise BackendError(
+                "this backend does not observe command progress, so it cannot apply "
+                "inactivity_timeout_s; it declares exec_inactivity_bound=False")
         u = self._unit(h)
         self._require_running(u)
         merged = dict(u.policy_env)

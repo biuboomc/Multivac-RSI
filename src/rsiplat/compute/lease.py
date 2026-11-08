@@ -252,6 +252,14 @@ class LeaseReceipt:
     gpu_count: int
     usage: Usage
     infra_failure: bool      # if True, held_s is NOT charged (see budget.Ledger)
+    # The split of provisioning_s into the scheduler's queue and the pod coming
+    # up is deliberately NOT here. A receipt is rebuilt from the ledger on a
+    # resume (operation_record.restore_collected), and the ledger entry for a
+    # settlement is pinned to exactly {queued_s, provisioning_s, usage} in two
+    # places, so a field here that the ledger cannot carry comes back as 0 and
+    # a restored receipt stops equalling the original -- which is what
+    # test_collected_output_survives_release_before_terminal_commit caught.
+    # The gateway records the two spans as a ledger note instead.
 
 
 @dataclass

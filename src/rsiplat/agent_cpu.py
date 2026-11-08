@@ -13,17 +13,36 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import re
 import tarfile
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_TOKEN_ENV, parse_gate_endpoint
 from rsiplat.compute.lease import ExecResult, LeaseSpec, Role
+from rsiplat.site_profile import AGENT_RUNNER_IMAGE_VALUE
 
 # Deployment images belong to run configuration, never to the shared runtime.
 _AGENT_RUNNER_IMAGE_ENV = "RSI_AGENT_RUNNER_IMAGE"
+# An unbound {site:NAME} reaching the resolver means the configuration was never
+# bound to a site profile; the backend would otherwise take the braces for a
+# registry host and the run would fail at lease time, far from the cause.
+_UNBOUND_SITE_VALUE = re.compile(r"\{site:[a-z][a-z0-9_]*\}")
+# The only two places an image reference may come from, named in full: a
+# deployment that configured neither cannot be told which one it meant.
+_MISSING_IMAGE_HELP = (
+    "agent runner image is required, and the platform has no default registry. "
+    f"Either set values.{AGENT_RUNNER_IMAGE_VALUE} in your site profile -- copy "
+    "examples/sites/example.json to this machine's profile "
+    "($XDG_CONFIG_HOME/rsiplat/site.json, by default ~/.config/rsiplat/site.json, "
+    "which is outside every checkout and not committed), "
+    f'and write "image": "{{site:{AGENT_RUNNER_IMAGE_VALUE}}}" in agent.worker.image '
+    f"-- or leave agent.worker.image out and export {_AGENT_RUNNER_IMAGE_ENV}. "
+    "Either way the reference must be digest-pinned: <repository>@sha256:<digest>."
+)
 
 # Non-secret nails promoted into lease policy.env (same Host path as GATE).
 # Exec-merge alone is not enough for harness-visible worker os.environ on all
@@ -41,18 +60,34 @@ def assert_image_digest_pinned(image: str) -> str:
     """Fail-closed: agent-cpu / nails path refuses floating tags without @sha256:."""
     img = (image or "").strip()
     if not img:
-        raise ValueError("agent runner image is required; configure worker.image or RSI_AGENT_RUNNER_IMAGE")
+        raise ValueError(_MISSING_IMAGE_HELP)
+    unbound = _UNBOUND_SITE_VALUE.search(img)
+    if unbound is not None:
+        raise ValueError(
+            f"agent runner image {img!r} still carries the unbound site placeholder "
+            f"{unbound.group(0)}. A launch fills it from the site profile's values; add "
+            f"that name to this machine's site profile, or pass the reference directly."
+        )
     if "@sha256:" not in img:
         raise ValueError(
             "agent runner image must be digest-pinned (@sha256:...); "
             f"refusing floating tag {img!r}. "
-            f"Set {_AGENT_RUNNER_IMAGE_ENV} or pass image=...@sha256:<digest>."
+            f"Pin values.{AGENT_RUNNER_IMAGE_VALUE} in your site profile, set "
+            f"{_AGENT_RUNNER_IMAGE_ENV}, or pass image=...@sha256:<digest>."
         )
     return img
 
 
 def resolve_agent_runner_image(image: str | None = None) -> str:
-    """Resolve explicit image or operator environment; no deployment fallback."""
+    """Resolve an explicit image, else the operator environment; no deployment fallback.
+
+    An explicit reference keeps precedence, because an example writes it as
+    {site:agent_runner_image} and a launch binds that from the site profile:
+    the deployment already chose, and a stale environment variable must not
+    quietly replace the digest a run records. A configuration that names no
+    image is the portable case and falls through to the environment; naming
+    neither raises, with both sources spelled out.
+    """
     env_img = (os.environ.get(_AGENT_RUNNER_IMAGE_ENV) or "").strip()
     raw = (image or env_img).strip()
     return assert_image_digest_pinned(raw)
@@ -338,6 +373,48 @@ def _worker_live_env_paths(workdir: str) -> tuple[str, str]:
     return f"{base}/{_LIVE_ENV_REL}", f"{base}/{_LIVE_ENV_ART_REL}"
 
 
+def _live_env_from_stdout(stdout: str) -> tuple[str, dict[str, Any] | None]:
+    """The runner's live-env line and its payload, scraped from exec stdout.
+
+    ``rsiplat.runner.main.live_env_stdout_line`` prints the same payload it
+    dumps to ``.rsi/worker_live_env.json``, for the Host to read "even after
+    RELEASE" -- which includes a session whose transport died before the file
+    could be pulled. The payload carries no secret: it reports ``api_key_set``
+    as a bool, never a key.
+    """
+    for line in (stdout or "").splitlines():
+        if line.startswith("WORKER_LIVE_ENV_JSON="):
+            try:
+                body = json.loads(line.split("=", 1)[1])
+            except json.JSONDecodeError:
+                return line, None
+            return line, body if isinstance(body, dict) else None
+    return "", None
+
+
+def _live_env_nail_error(body: Mapping[str, Any], merged_env: Mapping[str, str],
+                         source: str) -> str | None:
+    """The ENV_NAIL complaint about this live env, or None when it satisfies them.
+
+    Shared by the pulled file and the stdout line, so one payload cannot pass
+    through one of them and fail the other.
+    """
+    turn = str(body.get("RSI_TURN_TIMEOUT_S") or "").strip()
+    hint = str(body.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
+    want_turn = str(merged_env.get("RSI_TURN_TIMEOUT_S") or "").strip()
+    want_hint = str(merged_env.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
+    if want_turn and turn != want_turn:
+        return (f"live_env RSI_TURN_TIMEOUT_S={turn!r} != Host nail {want_turn!r} "
+                f"(stale wheel or env strip). {source}")
+    if want_hint and hint != want_hint:
+        return (f"live_env RSI_CODEX_COMPUTE_HINT={hint!r} != Host nail "
+                f"{want_hint!r}. {source}")
+    if want_turn in {"0", "-1"} and body.get("resolved_turn_timeout_s") not in (None,):
+        return (f"live_env resolved_turn_timeout_s={body.get('resolved_turn_timeout_s')!r} "
+                f"want null under TIMEOUT={want_turn!r} (stale cli_glue). {source}")
+    return None
+
+
 def _dump_exec_evidence(evidence_dir: Path, result: ExecResult, *, redact_values=()) -> None:
     """Persist exec stdout/stderr (+ WORKER_LIVE_ENV_JSON line) before fail-loud raise."""
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -349,24 +426,16 @@ def _dump_exec_evidence(evidence_dir: Path, result: ExecResult, *, redact_values
             stderr = stderr.replace(secret, "[REDACTED]")
     (evidence_dir / "exec_stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
     (evidence_dir / "exec_stderr.txt").write_text(stderr, encoding="utf-8", errors="replace")
-    live_line = ""
-    for line in stdout.splitlines():
-        if line.startswith("WORKER_LIVE_ENV_JSON="):
-            live_line = line
-            break
+    live_line, body = _live_env_from_stdout(stdout)
     if live_line:
         (evidence_dir / "worker_live_env_stdout_line.txt").write_text(
             live_line + "\n", encoding="utf-8", errors="replace"
         )
-        payload = live_line.split("=", 1)[1]
-        try:
-            body = json.loads(payload)
-            (evidence_dir / "worker_live_env_from_stdout.json").write_text(
-                json.dumps(body, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except json.JSONDecodeError:
-            pass
+    if body is not None:
+        (evidence_dir / "worker_live_env_from_stdout.json").write_text(
+            json.dumps(body, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
 
 
 def _pull_worker_live_env(
@@ -378,6 +447,7 @@ def _pull_worker_live_env(
     nails_required: bool,
     merged_env: Mapping[str, str],
     timeout_s: int,
+    stdout_live_env: Mapping[str, Any] | None = None,
 ) -> Path | None:
     """Copy worker_live_env.json to Host before RELEASE. Fail loud if nails required."""
     primary, mirror = _worker_live_env_paths(workdir)
@@ -409,27 +479,31 @@ def _pull_worker_live_env(
                 raise RuntimeError(
                     f"worker_live_env pulled but unreadable at {host_path}: {e}"
                 ) from e
-            turn = str(body.get("RSI_TURN_TIMEOUT_S") or "").strip()
-            hint = str(body.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
-            want_turn = str(merged_env.get("RSI_TURN_TIMEOUT_S") or "").strip()
-            want_hint = str(merged_env.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
-            if want_turn and turn != want_turn:
-                raise RuntimeError(
-                    f"ENV_NAIL: live_env RSI_TURN_TIMEOUT_S={turn!r} != Host nail "
-                    f"{want_turn!r} (stale wheel or env strip). path={host_path}"
-                )
-            if want_hint and hint != want_hint:
-                raise RuntimeError(
-                    f"ENV_NAIL: live_env RSI_CODEX_COMPUTE_HINT={hint!r} != Host nail "
-                    f"{want_hint!r}. path={host_path}"
-                )
-            if want_turn in {"0", "-1"} and body.get("resolved_turn_timeout_s") not in (None,):
-                raise RuntimeError(
-                    f"ENV_NAIL: live_env resolved_turn_timeout_s="
-                    f"{body.get('resolved_turn_timeout_s')!r} want null under "
-                    f"TIMEOUT={want_turn!r} (stale cli_glue). path={host_path}"
-                )
+            complaint = _live_env_nail_error(body, merged_env, f"path={host_path}")
+            if complaint is not None:
+                raise RuntimeError("ENV_NAIL: " + complaint)
         return host_path
+
+    # The file could not be pulled, and the runner printed the same payload. When
+    # that line satisfies the nails there is nothing left to prove: a transport
+    # that died after the dump is not a policy breach, and raising here ends a
+    # session that had finished -- together with any child run it owns.
+    if nails_required and stdout_live_env is not None:
+        complaint = _live_env_nail_error(stdout_live_env, merged_env, "source=exec stdout")
+        if complaint is not None:
+            raise RuntimeError("ENV_NAIL: " + complaint)
+        if evidence_dir is None:
+            return None
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+        dest = evidence_dir / "worker_live_env.json"
+        dest.write_text(json.dumps(dict(stdout_live_env), ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+        (evidence_dir / "worker_live_env_source.json").write_text(
+            json.dumps({"schema_version": "rsiplat.worker_live_env_source.v1",
+                        "source": "exec_stdout",
+                        "pull_error_type": type(last_err).__name__ if last_err is not None else None},
+                       ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return dest
 
     # Missing file — diagnostic exec then fail if nails were requested.
     diag_out = ""
@@ -492,6 +566,87 @@ def stage_platform_runtime(compute: Any, lease: Any, source_root: Path) -> dict[
     return {"PYTHONPATH": destination + "/src", "RSI_PLATFORM_SOURCE_SHA256": digest}
 
 
+class _TraceStreaming:
+    """Pulls the worker's newest native-trace snapshot while the session runs.
+
+    The engine writes its trace as append-only JSONL inside the worker, and
+    before this the only copy was taken after the session ended -- at the one
+    moment a transport is most likely to be gone. In
+    ac001-val-ai4ai-double-20261107a the trace was complete in the pod at
+    19:05:13 and the session channel was closed by the remote host at 02:31:58,
+    so a session that had been fully recorded was lost whole.
+
+    Each pull is its own ssh channel, so this does not disturb the session's
+    own long-running one, and a failed pull is simply not counted.
+    """
+
+    def __init__(self, pull, interval_s: int):
+        self._pull, self._interval = pull, max(1, int(interval_s))
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="rsi-trace-stream", daemon=True)
+        self.pulled = 0
+
+    def start(self) -> "_TraceStreaming":
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        # Waits before the first pull: the worker has to have written a
+        # snapshot before there is anything to take.
+        while not self._stop.wait(self._interval):
+            try:
+                if self._pull() is not None:
+                    self.pulled += 1
+            except Exception:
+                continue
+
+    def stop(self) -> int:
+        self._stop.set()
+        self._thread.join(timeout=30)
+        return self.pulled
+
+
+def _start_trace_streaming(compute, lease, *, workdir, destination, engine, session_id,
+                           spec, secrets, resolver):
+    """A running :class:`_TraceStreaming`, or None when this run does not stream."""
+    if spec is None or destination is None:
+        return None
+    if spec.native_trace == "disabled" or int(getattr(spec, "stream_interval_s", 0) or 0) <= 0:
+        return None
+    from rsiplat.trace_retention import pull_native_trace_snapshot
+
+    def pull():
+        return pull_native_trace_snapshot(compute, lease, workdir=workdir, destination=destination,
+                                          engine=engine, session_id=session_id, spec=spec,
+                                          secrets=secrets, resolver=resolver)
+
+    return _TraceStreaming(pull, int(spec.stream_interval_s)).start()
+
+
+def _evidence_marker(result: ExecResult, *, stop: str, harness: str, error: str,
+                     session_id: str | None) -> str:
+    """An evidence failure as a report line that keeps the session's own stop.
+
+    epfl6-single-20261104j ended with stop "evidence_capture_error" and an
+    error_kind of "evidence", so a debugging cycle went to trace retention. The
+    real cause was a startup failure -- the worker could not load the configured
+    harness, "ValueError: unknown harness 'claude-code'" -- which survived only
+    in agent_process/stderr.log, because this marker was the only report line in
+    stdout and so became the whole report. An evidence failure is a second fact
+    about the session, not a replacement for the first: carry the session's own
+    report and stop alongside, as agent_worker does for its own path (see the
+    epfl6-layered-20261102b note there). When the worker never reported at all,
+    that is itself the fact to keep -- "missing_session_report" points at the
+    process, not at evidence retention.
+    """
+    from rsiplat.agent_process import session_report
+    agent = session_report(result.stdout, result.exit_code, session_id=session_id or "",
+                           timed_out=result.timed_out)
+    return json.dumps({"ok": False, "stop": stop, "harness": harness, "error_kind": "evidence",
+                       "error": error, "agent_report": agent,
+                       "agent_stop": agent.get("agent_stop") or agent.get("stop")})
+
+
 def run_agent_cpu_worker(
     compute: Any,
     *,
@@ -521,6 +676,7 @@ def run_agent_cpu_worker(
     artifacts_resolve: Callable | None = None,
     lease_role: Role = Role.WORKER,
     session_grace_s: int | None = None,
+    session_inactivity_timeout_s: int = 0,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -637,19 +793,40 @@ def run_agent_cpu_worker(
                 used += inherited
             session_s = max(1, int(timeout_s - used))
             merged["RSI_SESSION_DEADLINE_AT"] = repr(time.time() + session_s - grace)
-            result = compute.exec(
-                lid,
-                agent_cpu_argv(
-                    prompt=prompt,
-                    harness=harness,
-                    workdir=work,
-                    max_turns=max_turns,
-                    python=python,
-                    session_id=session_id,
-                ),
-                timeout_s=session_s,
-                env=merged or None,
-            )
+            # Resolved before the session, because the snapshots are pulled
+            # while it runs and they land beside the end-of-session copy.
+            evid = Path(evidence_dir) if evidence_dir is not None else None
+            if evid is None and stage_dir is not None:
+                # Sensible default when Host staged files but forgot evidence_dir
+                # (launch wrappers often have a RUN dir separately — prefer explicit).
+                evid = Path(stage_dir) / "artifacts"
+            from rsiplat.runner.trace_evidence import credential_values as _credential_values
+            streaming = _start_trace_streaming(
+                compute, lid, workdir=work,
+                destination=(evid / "native_trace") if evid is not None else None,
+                engine=harness, session_id=session_id, spec=native_evidence,
+                secrets=_credential_values(merged), resolver=artifacts_resolve)
+            try:
+                # The progress deadline goes on this one execution and on no
+                # other: the staging copies above and anything the Host runs on
+                # the same lease are not sessions and do not heartbeat.
+                result = compute.exec(
+                    lid,
+                    agent_cpu_argv(
+                        prompt=prompt,
+                        harness=harness,
+                        workdir=work,
+                        max_turns=max_turns,
+                        python=python,
+                        session_id=session_id,
+                    ),
+                    timeout_s=session_s,
+                    env=merged or None,
+                    inactivity_timeout_s=max(0, int(session_inactivity_timeout_s or 0)),
+                )
+            finally:
+                if streaming is not None:
+                    streaming.stop()
             # Pull live_env BEFORE lease RELEASE (replica gone afterward).
             nails_requested = any(
                 k in merged and str(merged[k]).strip() != ""
@@ -660,11 +837,6 @@ def run_agent_cpu_worker(
                 if require_live_env is not None
                 else nails_requested
             )
-            evid = Path(evidence_dir) if evidence_dir is not None else None
-            if evid is None and stage_dir is not None:
-                # Sensible default when Host staged files but forgot evidence_dir
-                # (launch wrappers often have a RUN dir separately — prefer explicit).
-                evid = Path(stage_dir) / "artifacts"
             if native_evidence is not None and native_evidence.native_trace != "disabled":
                 from rsiplat.trace_retention import retain_worker_native_trace
                 from rsiplat.runner.trace_evidence import credential_values, TraceEvidenceError
@@ -675,22 +847,31 @@ def run_agent_cpu_worker(
                         engine=harness, session_id=session_id, spec=native_evidence,
                         secrets=credential_values(merged), resolver=artifacts_resolve)
                 except TraceEvidenceError:
-                    marker = json.dumps({"ok": False, "stop": "evidence_capture_error", "harness": harness,
-                        "error_kind": "evidence", "error": "required native trace was not retained"})
+                    # A snapshot pulled while the session ran is a complete,
+                    # validated archive of a prefix of the session, so losing
+                    # the transport at the end costs the tail rather than all of
+                    # it. Accepting one is why the session is not failed here.
+                    from rsiplat.trace_retention import accepted_native_trace_snapshot
+                    snapshot = accepted_native_trace_snapshot(evid / "native_trace")
+                    if snapshot is None:
+                        marker = _evidence_marker(result, stop="evidence_capture_error", harness=harness,
+                            error="required native trace was not retained", session_id=session_id)
+                        result = ExecResult(result.exit_code or 1, result.stdout + "\n" + marker + "\n",
+                            result.stderr, result.duration_s, timed_out=result.timed_out)
+            if native_evidence is not None and native_evidence.native_checkpoint != "disabled":
+                from rsiplat.trace_retention import retain_worker_native_checkpoint
+                from rsiplat.runner.trace_evidence import credential_values, TraceEvidenceError
+                if evid is None:
+                    raise TraceEvidenceError("native checkpoint requires a Host evidence directory")
+                try:
+                    retain_worker_native_checkpoint(compute, lid, workdir=work, destination=evid / "native_checkpoint",
+                        engine=harness, session_id=session_id, spec=native_evidence,
+                        secrets=credential_values(merged), resolver=artifacts_resolve)
+                except TraceEvidenceError:
+                    marker = _evidence_marker(result, stop="checkpoint_capture_error", harness=harness,
+                        error="required native checkpoint was not retained", session_id=session_id)
                     result = ExecResult(result.exit_code or 1, result.stdout + "\n" + marker + "\n",
                         result.stderr, result.duration_s, timed_out=result.timed_out)
-            if native_evidence is not None and native_evidence.native_checkpoint != 'disabled':
-                from rsiplat.trace_retention import retain_worker_native_checkpoint
-                from rsiplat.runner.trace_evidence import credential_values,TraceEvidenceError
-                if evid is None:raise TraceEvidenceError('native checkpoint requires a Host evidence directory')
-                try:
-                    retain_worker_native_checkpoint(compute,lid,workdir=work,destination=evid/'native_checkpoint',
-                        engine=harness,session_id=session_id,spec=native_evidence,
-                        secrets=credential_values(merged),resolver=artifacts_resolve)
-                except TraceEvidenceError:
-                    marker=json.dumps({'ok':False,'stop':'checkpoint_capture_error','harness':harness,
-                        'error_kind':'evidence','error':'required native checkpoint was not retained'})
-                    result=ExecResult(result.exit_code or 1,result.stdout+'\n'+marker+'\n',result.stderr,result.duration_s,timed_out=result.timed_out)
             try:
                 _pull_worker_live_env(
                     compute,
@@ -702,6 +883,10 @@ def run_agent_cpu_worker(
                     nails_required=must_live and not getattr(result, "timed_out", False),
                     merged_env=merged,
                     timeout_s=timeout_s,
+                    # The runner prints the payload it dumps, so a session whose
+                    # transport died after printing it still proves its env.
+                    stdout_live_env=_live_env_from_stdout(
+                        getattr(result, "stdout", "") or "")[1],
                 )
             except Exception:
                 # 7a38b08-r1: pull raise happened before wrapper could scrape stdout;

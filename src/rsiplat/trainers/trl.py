@@ -1,0 +1,339 @@
+"""TRL SFT recipe adapter; dependencies belong in the selected image.
+
+The shape is the ms-swift adapter's, because TRL takes the same kind of input:
+``trl sft --config <file>`` is a real entry point. ``trl.cli:main`` is the
+distribution's only console script, it dispatches to ``trl.scripts.sft``, and
+``TrlParser.parse_args_and_config`` pops ``--config``, reads the file with
+``yaml.safe_load`` and spreads its keys across the four dataclasses the script
+takes.
+
+The command calls that entry point through ``python -c`` rather than
+``python -m trl.cli``, because ``trl.cli`` is a package with no ``__main__``:
+``python -m trl.cli`` fails with "is a package and cannot be directly
+executed". The console script ``trl`` would work, but its path is the image's
+to choose, and the plan already carries the interpreter. So the prelude
+imports ``trl.cli.main`` and exits with what it returns -- ``main`` returns an
+int, and dropping it would turn a failed subcommand into exit 0.
+
+``TrlParser.parse_args_and_config`` pops ``--config``, reads the file with
+``yaml.safe_load`` and spreads its keys across the four dataclasses the script
+takes (``ScriptArguments``, ``SFTConfig``, ``ModelConfig``,
+``DatasetMixtureConfig``). So the recipe is one flat document the adapter
+writes and binds, not an argument vector assembled per request.
+
+The document the platform writes is JSON, and that is not a mismatch: JSON is
+a subset of YAML, so ``yaml.safe_load`` accepts what the training bootstrap's
+``json_inputs`` path expansion produces. Using the bootstrap's own expansion is
+the point -- ``{input:model}``, ``{input:data}`` and ``{output}`` are rebound
+inside the unit, where the real paths exist, rather than guessed here.
+
+Five things are TRL's own and are checked here rather than discovered on a
+leased unit.
+
+The dataset is a *directory*, not a file, and that is the one thing here that
+had to be measured on a real unit rather than read. ``trl.scripts.sft.main``
+hands ``dataset_name`` straight to ``datasets.load_dataset``, and ``datasets``
+5.1.0 refuses a path to a single data file -- ``FileNotFoundError: Couldn't
+find any data file at <path>`` -- whichever extension or name it carries, while
+a directory holding that same file loads as one ``train`` split. The first
+version of this adapter bound the file, the way the ms-swift adapter has to,
+and the smoke trained nothing: it leased an H200, transferred the real 4B
+checkpoint, ran the command and died in ``load_dataset`` before the model was
+touched (``artifacts/adapter-smoke/trl.json``). So the directory is bound at
+the executor's own default path and ``datasets`` infers the ``json`` builder
+and the split from what is inside it.
+
+``datasets`` -- ``DatasetMixtureConfig``'s field, not the distribution -- is
+refused. When it is set, ``main`` calls ``get_dataset`` and ignores
+``dataset_name`` entirely, with a warning rather than an error, so a recipe
+that set it would train on a mixture resolved from the Hub while the bound,
+hash-verified dataset input went unread.
+
+What counts as a usable row is TRL's decision, not a guess. ``SFTTrainer``
+accepts a conversational row (``messages``, or ``prompt`` with ``completion``),
+a prompt-completion row, or a plain-text row under ``dataset_text_field``,
+which defaults to ``text``. ``_check_local_dataset`` refuses a first record
+that satisfies none of those, before a unit is leased.
+
+``push_to_hub`` is managed to false. It is the one SFTConfig field whose
+default behaviour reaches the network from inside the unit, after training has
+already succeeded, and a unit has no credentials for it.
+
+``HF_HUB_OFFLINE`` is pinned to ``1`` in the plan environment, for the same
+reason and one step earlier: ``datasets.load_dataset`` and
+``from_pretrained`` both fall back to a Hub lookup when a local path does not
+resolve the way they expect, and a unit with no egress waits out its timeout
+instead of failing with the real reason. A configuration that sets it to
+anything else is a conflict and is refused rather than silently overridden.
+
+The output is at the root of ``{output}``, not in ``checkpoint-<step>``:
+``main`` ends with ``trainer.save_model(training_args.output_dir)``.
+``validate_result`` reads that back, and which files it requires follows
+whether the recipe asked for PEFT -- ``get_peft_config(model_args)`` returns a
+LoRA configuration only when ``use_peft`` is set, and a PEFT run saves an
+adapter where a full fine-tune saves a model. Any ``checkpoint-<step>``
+directory the Trainer's own save schedule also wrote is left alone; it is
+inside the collected tree either way.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import tempfile
+from typing import Mapping
+
+from rsiplat.candidate import ArtifactRef
+from rsiplat.compute.lease import LeaseSpec, Role
+from rsiplat.config_snapshot import freeze_json, thaw_json
+from rsiplat.training import TrainingCapabilities, TrainingInputError, TrainingPlan
+
+
+#: Recipe fields the adapter binds; a recipe that sets one is refused.
+_MANAGED = ('model_name_or_path', 'dataset_name', 'output_dir', 'push_to_hub')
+
+#: Refused outright: TRL reads this instead of the bound dataset, and warns
+#: rather than failing, so the verified input would simply go unused.
+_REFUSED = ('datasets',)
+
+#: Extensions ``datasets`` has a packaged builder for and this adapter checks a
+#: record out of. A directory may hold several; the first by name is read.
+_DATA_SUFFIXES = ('.jsonl', '.json')
+
+#: Pinned in the plan environment so no code path inside the unit waits on a
+#: Hub lookup it cannot complete.
+_OFFLINE = {'HF_HUB_OFFLINE': '1'}
+
+#: The platform's own Triton cache manager, shipped to the unit as a frozen
+#: input the way rsiplat.trainers.pinned_program ships it. A Landlock ABI 1
+#: worker refuses a rename between two directories inside the same writable
+#: root, and Triton's cache writes into a per-process temp directory and then
+#: renames into the cache directory, so a real SFT step on this cluster dies at
+#: `OSError: [Errno 18] Invalid cross-device link` inside
+#: triton/runtime/cache.py -- after the dataset has loaded and the model is on
+#: the device, with the progress bar at 0/6. That is what the trl smoke hit.
+_TRITON_COMPAT = Path(__file__).parents[1] / 'runtime_compat' / 'triton_cache.py'
+
+#: SFTTrainer's own accepted row shapes. ``dataset_text_field`` renames the
+#: last one, so the recipe's value is read rather than assumed.
+_COMPLETION = ('completion',)
+
+#: Calls TRL's own console-script entry point. ``trl.cli`` is a package with no
+#: ``__main__``, so ``python -m trl.cli`` cannot run it, and ``main`` returns
+#: the subcommand's status rather than raising, so it has to be propagated.
+_RUN = '''import sys
+from trl.cli import main
+sys.exit(main(['sft','--config',sys.argv[1]]))
+'''
+
+
+def _first_record(path: Path):
+    with path.open(encoding='utf-8') as stream:
+        if path.suffix == '.jsonl':
+            line = next((line for line in stream if line.strip()), None)
+            return None if line is None else json.loads(line)
+        rows = json.load(stream)
+    return rows[0] if isinstance(rows, list) and rows else rows
+
+
+def _data_files(root: Path) -> list[Path]:
+    return sorted(path for path in root.iterdir()
+                  if path.is_file() and path.suffix in _DATA_SUFFIXES)
+
+
+def _check_local_dataset(root: Path, text_field: str) -> None:
+    """Refuse a dataset SFTTrainer cannot read before a unit is leased."""
+    files = _data_files(root)
+    if not files:
+        raise TrainingInputError(
+            'the data directory must hold at least one ' + ' or '.join(_DATA_SUFFIXES)
+            + ' file; datasets.load_dataset infers its builder and its split from what is '
+            'inside the directory, and refuses a path to a single file')
+    try:
+        record = _first_record(files[0])
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise TrainingInputError('dataset ' + files[0].name
+                                 + ' must be JSON or JSON Lines, one JSON object per record') from None
+    if not isinstance(record, Mapping):
+        raise TrainingInputError('the dataset file must hold at least one JSON object record')
+    if 'messages' in record:
+        return
+    if 'prompt' in record and any(column in record for column in _COMPLETION):
+        return
+    if text_field in record:
+        return
+    raise TrainingInputError(
+        'dataset records satisfy none of the shapes TRL recognizes: a messages field; '
+        'or prompt with ' + ', '.join(_COMPLETION) + '; or the language-modelling column '
+        + repr(text_field) + ' that dataset_text_field names')
+
+
+@dataclass(frozen=True)
+class TrlSftAdapter:
+    lease: LeaseSpec
+    version: str
+    dependencies: Mapping[str,str] = field(default_factory=dict)
+    python: str = 'python3'
+    command: tuple[str,...] | None = None
+    env: Mapping[str,str] = field(default_factory=dict)
+    triton_cache_manager: str = 'native'
+
+    def __post_init__(self):
+        if self.triton_cache_manager not in ('native','same_directory'):
+            raise ValueError('triton_cache_manager must be native or same_directory')
+        if not isinstance(self.version,str) or not self.version.strip():raise ValueError('TRL version must be pinned')
+        if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.TRAIN:raise ValueError('TRL requires a TRAIN resource request')
+        pins=dict(self.dependencies)
+        if 'trl' in pins and pins['trl']!=self.version:raise ValueError('TRL version declarations conflict')
+        pins['trl']=self.version
+        object.__setattr__(self,'dependencies',freeze_json(pins))
+        environment=dict(self.env)
+        for name,value in _OFFLINE.items():
+            if environment.get(name,value)!=value:
+                raise ValueError('TRL pins '+name+'='+value+' so no path inside the unit waits on a Hub lookup')
+            environment[name]=value
+        object.__setattr__(self,'env',freeze_json(environment))
+        object.__setattr__(self,'command',tuple(self.command) if self.command is not None else
+                           (self.python,'-c',_RUN,'{config:recipe}'))
+        if '{config:recipe}' not in self.command:raise ValueError('TRL command must bind the prepared recipe')
+
+    @property
+    def plan_env(self):
+        if self.triton_cache_manager == 'native':
+            return self.env
+        # Same mechanism as the pinned-program adapter: the compat module
+        # travels as a frozen input and publishes every Triton cache artifact
+        # in one directory, so no rename crosses a directory boundary.
+        return freeze_json({**thaw_json(self.env),'PYTHONPATH':'{input:triton_compat}',
+                            'TRITON_CACHE_MANAGER':'triton_same_directory:SameDirectoryFileCacheManager'})
+
+    @property
+    def input_names(self):
+        return {'model','data','recipe',
+                *(() if self.triton_cache_manager == 'native' else ('triton_compat',))}
+
+    def capabilities(self):
+        # `trl sft` only. TRL's DPO, GRPO, KTO, RLOO and reward trainers are
+        # separate subcommands with their own configuration dataclasses, and
+        # the library lock imported them without running one.
+        return TrainingCapabilities('trl',frozenset({'sft'}),candidate_kinds=frozenset({'weights','final_model'}),
+            input_contract={'model':{'type':'directory','format':'huggingface-full-model'},
+                'data':{'type':'directory','format':'json-lines',
+                    'required_files':'at least one .jsonl or .json file; datasets.load_dataset '
+                                     'refuses a path to a single data file and reads a directory',
+                    'records':'one of: a messages field; or prompt with completion; or the column '
+                              'dataset_text_field names, which defaults to text',
+                    'split':'a directory of data files loads as one train split, so '
+                            'dataset_train_split must stay train',
+                    'documentation':'https://huggingface.co/docs/trl/en/dataset_formats'},
+                'managed_recipe_fields':list(_MANAGED),
+                'refused_recipe_fields':list(_REFUSED),
+                'recipe':{'peft':'use_peft selects a LoRA run; get_peft_config reads it',
+                    'evaluation':'eval_strategy other than no needs a test split this one file cannot carry'},
+                'environment':dict(_OFFLINE),
+                'triton_cache':self.triton_cache_manager,
+                'output':{'location':'the root of the output directory, from trainer.save_model',
+                    'format':'huggingface-full-model unless use_peft is set, otherwise a PEFT adapter'}})
+
+    def _text_field(self,recipe):
+        value=recipe.get('dataset_text_field','text')
+        if not isinstance(value,str) or not value:
+            raise TrainingInputError('dataset_text_field must be a column name')
+        return value
+
+    def _output_is_full_model(self,recipe):
+        return not bool(recipe.get('use_peft'))
+
+    def prepare(self,*,model: ArtifactRef,data: ArtifactRef,recipe: Mapping[str,object],artifacts):
+        if not isinstance(model,ArtifactRef) or not model.is_dir:
+            raise ValueError('TRL requires a model directory artifact')
+        if not isinstance(data,ArtifactRef) or not data.is_dir:
+            raise TrainingInputError('TRL takes a dataset directory, not a single file: '
+                                     'datasets.load_dataset refuses a path to one data file')
+        artifacts.resolve(model)
+        if not isinstance(recipe,Mapping):raise ValueError('TRL recipe must be an object')
+        prepared=thaw_json(freeze_json(recipe))
+        if set(prepared)&set(_MANAGED):raise TrainingInputError('model, dataset, output and hub fields are bound by the adapter')
+        if set(prepared)&set(_REFUSED):
+            raise TrainingInputError('the datasets field makes TRL ignore the bound dataset input; '
+                                     'name the rows in the dataset file instead')
+        # TrlParser pops `env` from the config and exports every key in it, so
+        # a recipe could otherwise set environment the plan never declared.
+        if 'env' in prepared:
+            raise TrainingInputError("TRL's config reader exports the recipe's env keys into the "
+                                     'training process; declare environment in the adapter '
+                                     'configuration, where the plan records it')
+        split=prepared.get('dataset_train_split','train')
+        if split!='train':
+            raise TrainingInputError('one dataset file loads as a single train split, so '
+                                     'dataset_train_split cannot be '+repr(split))
+        _check_local_dataset(Path(artifacts.resolve(data)),self._text_field(prepared))
+        prepared.update({'model_name_or_path':'{input:model}','dataset_name':'{input:data}',
+                         'output_dir':'{output}','push_to_hub':False})
+        document=json.dumps(prepared,ensure_ascii=False,allow_nan=False)
+        ref=artifacts.add_text(document,'trl_recipe.json')
+        inputs={'model':model,'data':data,'recipe':ref}
+        if self.triton_cache_manager != 'native':
+            with tempfile.TemporaryDirectory() as staging:
+                compat=Path(staging)/'triton_compat'
+                compat.mkdir()
+                (compat/'triton_same_directory.py').write_bytes(_TRITON_COMPAT.read_bytes())
+                inputs['triton_compat']=artifacts.add_path(compat,'triton_compat')
+        return TrainingPlan('trl','sft',inputs,self.command,self.lease,
+            json_inputs=('recipe',),python=self.python,env=self.plan_env,dependencies=self.dependencies,
+            metadata={'recipe_sha256':ref.sha256,
+                      'output_format':'hf-full-model' if self._output_is_full_model(prepared) else 'peft-adapter'})
+
+    def validate_plan(self,plan,*,artifacts):
+        if not isinstance(plan,TrainingPlan) or plan.adapter!=self.capabilities().name or plan.algorithm not in self.capabilities().algorithms:
+            raise ValueError('training plan differs from the selected TRL adapter')
+        if (plan.lease!=self.lease or plan.command!=self.command or dict(plan.dependencies)!=dict(self.dependencies)
+                or plan.python!=self.python or dict(plan.env)!=dict(self.plan_env) or plan.json_inputs!=('recipe',) or plan.output_subdir
+                or plan.input_paths or plan.output_path!='/job/training/output'
+                or plan.output_type!='directory'):
+            raise ValueError('training execution differs from the selected environment')
+        # A subset rather than an exact set: the contract tests inject one more
+        # frozen input to put a stubbed library on PYTHONPATH, which is how
+        # every training adapter here is exercised on a real lease.
+        if (not self.input_names<=set(plan.inputs) or not plan.inputs['model'].is_dir
+                or not plan.inputs['data'].is_dir):
+            raise ValueError('training plan lacks its bound model, dataset directory, recipe '
+                             'or Triton compatibility module')
+        body=json.loads(artifacts.read_text(plan.inputs['recipe']))
+        if not isinstance(body,dict):raise ValueError('training recipe must be an object')
+        expected={'model_name_or_path':'{input:model}','dataset_name':'{input:data}',
+                  'output_dir':'{output}','push_to_hub':False}
+        if any(type(body.get(key)) is not type(value) or body.get(key)!=value for key,value in expected.items()):
+            raise ValueError('training recipe managed paths or flags were rebound')
+        if set(body)&set(_REFUSED) or 'env' in body:
+            raise ValueError('training recipe reintroduced a refused field')
+        if plan.metadata.get('output_format')!=('hf-full-model' if self._output_is_full_model(body) else 'peft-adapter'):
+            raise ValueError('training recipe PEFT selection differs from the declared output format')
+
+    def validate_result(self,result,*,artifacts):
+        if result.ok:
+            root=Path(artifacts.resolve(result.candidate.artifacts[0]))
+            peft=(root/'adapter_config.json').is_file()
+            if peft:
+                weights=[*root.glob('adapter_model.safetensors'),*root.glob('adapter_model.bin')]
+                if not any(item.is_file() and item.stat().st_size>0 for item in weights):
+                    raise ValueError('TRL PEFT output has an adapter_config.json and no adapter weights')
+            else:
+                weights=[*root.glob('model*.safetensors'),*root.glob('pytorch_model*.bin')]
+                if not (root/'config.json').is_file() or not any(item.is_file() and item.stat().st_size>0 for item in weights):
+                    raise ValueError('TRL output is not a saved model: trainer.save_model writes '
+                                     'config.json and weights at the root of the output directory')
+        return result
+
+    def validate_authorized_recipe(self,plan,expected,*,artifacts):
+        recipe=json.loads(artifacts.read_text(plan.inputs['recipe']))
+        if {key:value for key,value in recipe.items() if key not in _MANAGED}!=expected:
+            raise ValueError('running training recipe differs from authorized changes')
+
+    def train(self,plan,*,service,artifacts,parent=None):
+        self.validate_plan(plan,artifacts=artifacts)
+        return self.validate_result(service.run_plan(plan,parent=parent),artifacts=artifacts)
+
+    def collect(self,plan,*,service,artifacts,lease,request_id,parent=None):
+        self.validate_plan(plan,artifacts=artifacts)
+        return self.validate_result(service.collect_plan(plan,lease,request_id,parent=parent),artifacts=artifacts)

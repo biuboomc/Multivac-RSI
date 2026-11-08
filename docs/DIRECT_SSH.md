@@ -14,13 +14,15 @@ Agent 用普通的 `ssh`/`scp`/`sftp`/`rsync` 登录单元自己的 sshd，会�
   （`ssh_grant`、`ssh_revoke`、`open_ssh_tunnel`）。
   - `rjob`：站点配置 `rjob_direct_ssh_port`（单元内 sshd 的端口，经 `--enable-sshd`
     启动），未配置则不声明，网关拒绝（`capability`）。站点没有默认值；
-    在本地站点配置（`examples/sites/SITE.json`，不提交）里设置，H集群一般为 `22`。
+    在本机站点配置（`$XDG_CONFIG_HOME/rsiplat/site.json`，不提交，也不在任何 checkout 里）里设置，H集群一般为 `22`。
   - `local`、`docker`、mock：不声明。
 
 - Agent 所在的工作镜像要有 `ssh`、`ssh-keygen`（`rsync` 可选）。`python:3.12-slim` 底的
   agent-runner 镜像没有，`rsiplat ssh` 会报 `No such file or directory`；用
   `docker/agent-runner/Dockerfile.tools` 在已钉死的镜像上加 openssh-client 和 rsync
-  （示例配置已换成这样派生出的 `rsiplat-agent-runner@sha256:e3b81a22…`）。
+  （示例配置经站点配置的 `values.agent_runner_image` 指向这样派生出的
+  `rsiplat-agent-runner@sha256:f94bbcf9…`：`:full` 已经自带五个引擎的二进制，`claude` 在内，
+  这一层只补 openssh-client 和 rsync，所以 `ssh` / `ssh-keygen` / `rsync` 都在）。
 
 ## 使用
 

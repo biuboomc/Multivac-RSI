@@ -1,0 +1,5 @@
+{
+  "agent": {
+    "harness_profile": "{config_dir}/../multilayer/solver_l0/harness"
+  }
+}

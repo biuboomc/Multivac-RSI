@@ -7,7 +7,12 @@ directory and reference objective values; the run config names the splits
 and how objectives become scores. An optional ``sha256sum``-format checksum
 file in the source lets a run config pin one file instead of every instance. The
 Agent sees the ``dev`` split and the checker; the feedback and final splits
-stay Host-private.
+stay Host-private. ``agent_split: null`` declares a run with nothing
+Agent-visible: nothing is staged and every split is frozen, so every split is
+one the Host can score -- which is what a run with no Agent (an acceptance
+harness for an external algorithm) needs, because an unbilled probe level bound
+to the training split cannot be served while that split is the one split the
+Host never scores.
 """
 from __future__ import annotations
 
@@ -52,8 +57,11 @@ def _positive(raw, names, label):
 
 def _splits(raw, names):
     from rsiplat.score_backends.solver_checker import _ID
-    if not isinstance(raw, dict) or set(names.values()) - set(raw):
-        raise ValueError("splits must name the agent, feedback and final splits")
+    # ``agent`` is None for a run with nothing Agent-visible, and a name that
+    # is not declared is not required to exist.
+    required = {value for value in names.values() if value}
+    if not isinstance(raw, dict) or required - set(raw):
+        raise ValueError("splits must name the declared agent, feedback and final splits")
     seen, splits = set(), {}
     for name, ids in raw.items():
         if not isinstance(ids, list) or not ids or any(not isinstance(i, str) or not _ID.fullmatch(i) for i in ids):
@@ -98,7 +106,13 @@ class SolverCheckerEvaluation:
             path = PurePosixPath(rel) if isinstance(rel, str) else None
             if not rel or path is None or path.is_absolute() or ".." in path.parts:
                 raise ValueError(label + " must be a relative path inside the source")
-        self.split_names = {"agent": agent_split, "feedback": feedback_split, "final": final_split}
+        # ``agent_split: null`` is a run with no Agent-visible split: nothing is
+        # staged for an improvement side to read, and *every* split is frozen
+        # and therefore Host-evaluable. That is what an acceptance harness with
+        # no Agent needs -- a probe level bound to the training split cannot be
+        # served at all while that split is the one the Host never scores.
+        self.split_names = {"agent": agent_split or None, "feedback": feedback_split,
+                            "final": final_split}
         # A split file in the source is read once the source is verified.
         self.splits = None if isinstance(splits, str) else _splits(splits, self.split_names)
         if isinstance(shards, bool) or not isinstance(shards, int) or not 1 <= shards <= 64:
@@ -159,6 +173,11 @@ class SolverCheckerEvaluation:
             if item.is_file() and listed.get(rel) != _file_sha256(item):
                 raise ValueError("source file differs from its checksum: " + rel)
 
+    def _agent_ids(self):
+        """The Agent-visible instances; empty when no agent split is declared."""
+        name = self.split_names["agent"]
+        return list(self.splits[name]) if name else []
+
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         from rsiplat.artifacts import path_identity
@@ -181,7 +200,7 @@ class SolverCheckerEvaluation:
         hidden = [i for name, ids in self.splits.items() if name != self.split_names["agent"] for i in ids]
         if not isinstance(references, dict) or any(name not in references for name in hidden):
             raise ValueError("reference values must cover every Host split instance")
-        for name in self.splits[self.split_names["agent"]] + hidden:
+        for name in self._agent_ids() + hidden:
             value = references.get(name)
             if name in references and (isinstance(value, bool) or not isinstance(value, (int, float))):
                 raise ValueError("reference values must be numbers: " + name)
@@ -198,7 +217,7 @@ class SolverCheckerEvaluation:
             "solver": dict(self.solver), "checker": dict(self.checker), "metric": dict(self.metric),
             "splits": digests, "agent_split": self.split_names["agent"],
             "references": {name: references[name] for name in sorted(references) if name in set(hidden) |
-                           set(self.splits[self.split_names["agent"]])},
+                           set(self._agent_ids())},
             "checker_sha256": path_identity(checker)["sha256"],
             "source_pin": {k: v for k, v in context.source_pins.get(self.source, {}).items() if k != "path"},
             "shards": self.shards,
@@ -244,19 +263,26 @@ class SolverCheckerEvaluation:
                 "checker_argv": self.checker["argv"], "score": self.metric["score"],
                 "objective": self.metric["objective"], "infeasible_score": self.metric["infeasible_score"],
                 "split_sizes": {split: len(ids) for split, ids in self.splits.items()},
-                "dev_instances": "dev/instances", "dev_checker": "dev/checker",
-                # An objective score measures against nothing, so the Agent is
-                # handed no reference values: a record we copied once would be a
-                # claim about the state of the art that we would have to keep true.
-                **({} if self.metric["score"] == "objective" else {"dev_references": "dev/references.json"})}
+                # No agent split means nothing is staged, so naming a staged
+                # path in the inventory would describe a directory that is
+                # never written.
+                **({} if not self.split_names["agent"] else {
+                    "dev_instances": "dev/instances", "dev_checker": "dev/checker",
+                    # An objective score measures against nothing, so the Agent is
+                    # handed no reference values: a record we copied once would be a
+                    # claim about the state of the art that we would have to keep true.
+                    **({} if self.metric["score"] == "objective"
+                       else {"dev_references": "dev/references.json"})})}
 
     def stage(self, context, stage):
+        if not self.split_names["agent"]:
+            return
         dev = stage / "dev"
-        for name in self.splits[self.split_names["agent"]]:
+        for name in self._agent_ids():
             shutil.copytree(self.data["instances"] / name, dev / "instances" / name)
         shutil.copytree(self.data["checker"], dev / "checker")
         if self.metric["score"] != "objective":
-            references = {name: self.protocol["references"][name] for name in self.splits[self.split_names["agent"]]
+            references = {name: self.protocol["references"][name] for name in self._agent_ids()
                           if name in self.protocol["references"]}
             (dev / "references.json").write_text(json.dumps(references, indent=2) + "\n", encoding="utf-8")
 

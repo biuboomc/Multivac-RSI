@@ -19,6 +19,7 @@ import pytest
 
 from rsiplat.child_runs import merge_overlay
 from rsiplat.run_config import RunConfig, main
+from test_portable_agent_runner_image import can_run, engine_binaries
 from test_run_config import setup_config
 
 FRAGMENTS = Path(__file__).parents[1] / "examples/config_fragments"
@@ -34,6 +35,8 @@ DIMENSIONS = ("agent", "task_setup", "inference", "training", "framework_images"
 COUPLED = {
     "research_service_routes": "a service scope is what makes a role service-only",
     "startup_node": "a startup node is recorded from the baseline that runs before the Agent",
+    "rjob_cpu_shared_pool": "an agent pod in one namespace whose evaluator pod stays in another "
+                             "submits fine and strands the evaluation hours later",
 }
 
 
@@ -111,3 +114,54 @@ def test_a_replacement_set_merges_to_one_object_per_dimension():
             continue  # a rename, not a split: one fragment under one name
         assert len(sections) == len(set(sections)), f"{old}: {new} patch one section twice"
         assert set(merged) == set(sections), old
+
+
+def _agent_blocks(obj: object, path: str = ""):
+    """Every agent block in a fragment, including the ones inside base_patch."""
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if key == "agent" and isinstance(value, dict):
+                yield path + "agent", value
+            yield from _agent_blocks(value, f"{path}{key}.")
+    elif isinstance(obj, list):
+        for index, value in enumerate(obj):
+            yield from _agent_blocks(value, f"{path}{index}.")
+
+
+@pytest.mark.parametrize("fragment", fragments(), ids=lambda p: p.stem)
+def test_selecting_a_harness_also_pins_an_image_that_can_run_it(fragment: Path):
+    """A fragment that switches agent.harness must name an image that can run it.
+
+    Pinning an image is no longer the whole of it. One agent-runner serves every
+    engine, so a fragment writes ``{site:agent_runner_image}`` and the deployment
+    decides which build that is. What a fragment can still get wrong is naming a
+    *task's* image, which carries a solver toolchain plus whichever harness that
+    build happened to include. So the check is the property the pin was standing in
+    for: the image this fragment names is recorded to hold a binary that starts the
+    harness it selects, and naming no image still fails, because an image chosen
+    for another engine is not a record of anything.
+
+    epfl6_layer_opus55 set harness: claude-code and no image, so the
+    layer agents of epfl6-layered-20261102b kept the run config's default
+    rsiplat-agent-runner@sha256:e3b81a22 pin, whose /opt/harness/bin
+    holds bwrap, codex, node, opencode and pi and no claude. Every turn
+    returned "claude-code engine is not installed", so the run spent 120 empty
+    turns and three stalled activations and contained no layering at all, while
+    recording each stall as an ordinary pass. An image is part of choosing a
+    harness, not a separate decision that may be left to whatever the run
+    config happened to pin for a different engine.
+    """
+    patches = json.loads(fragment.read_text(encoding="utf-8"))
+    for patch in patches if isinstance(patches, list) else [patches]:
+        for where, agent in _agent_blocks(patch):
+            harness = agent.get("harness")
+            if not harness:
+                continue
+            image = (agent.get("worker") or {}).get("image")
+            assert image, (f"{fragment.name} selects harness {harness!r} at {where} and names "
+                           "no image, so it runs on whatever the run config pinned for some "
+                           "other engine")
+            assert can_run(image, harness), (
+                f"{fragment.name} selects harness {harness!r} at {where} on an image recorded "
+                f"to hold none of {sorted(engine_binaries(harness))}; see RUNNER_BUILDS and "
+                "SOLVER_BUILDS in tests/test_portable_agent_runner_image.py")

@@ -476,3 +476,232 @@ def test_missing_or_ambiguous_plugin_fails_before_import(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match='exactly one'):
         RunConfig.load(path).check()
     assert not (tmp_path / 'run').exists()
+
+
+# ------------------------------------------------- the loop a run config carries
+def _rest(declared):
+    """The positions `declared` does not name, declared deliberately empty.
+
+    ``loop.positions`` is total, so this is what a configuration that only
+    cares about one position still has to say about the other five.
+    """
+    from rsiplat.loop_structure import CYCLE_ORDER, FRAMEWORK_OWNED_POSITION
+
+    return {position.value: (
+                {'framework': 'the harness evaluates the candidate'}
+                if position is FRAMEWORK_OWNED_POSITION
+                else {'nobody': 'this configuration schedules nothing here'})
+            for position in CYCLE_ORDER if position.value not in declared}
+
+
+def _loop(positions=None, **extra):
+    raw = {'schema_version': 'rsiplat.loop_structure.v1'}
+    if positions is not None:
+        raw['positions'] = {**positions, **_rest(positions)}
+    raw.update(extra)
+    return raw
+
+
+def _mutate(**extra):
+    return {'name': 'mutate', 'plugin': 'mutate = package:ops:mutate.run', **extra}
+
+
+def test_a_configured_run_can_declare_loop_positions(tmp_path):
+    """Until the top-level field list was opened only an algorithm package could
+    declare positions, so the mechanism was unreachable from an ordinary run."""
+    path, raw = setup_config(tmp_path)
+    raw['loop'] = _loop({'change': [_mutate(outputs=['candidate'])],
+                         'experiment->observe': [
+                             {'name': 'gate', 'plugin': 'gate = package:ops:absorb.gate',
+                              'inputs': ['candidate'], 'outputs': ['gate']}]})
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    config = RunConfig.load(path)
+    structure = config.loop_structure()
+    assert not structure.is_agent_driven
+    assert [p.value for p in structure.filled()] == ['change', 'experiment->observe']
+    assert structure.at('change')[0].name == 'mutate'
+    # The round trip keeps it, so a frozen launch.json replays the same loop.
+    path.write_text(json.dumps(config.to_dict()), encoding='utf-8')
+    assert RunConfig.load(path).loop_structure().to_dict() == structure.to_dict()
+
+
+def test_a_run_config_without_a_loop_is_still_agent_driven(tmp_path):
+    """A missing `loop` block is a declaration, not an omission inside one.
+
+    `loop.positions` is total, but a configuration with no `loop` at all is not
+    refused -- 54 of the 58 committed run configurations have none. It resolves
+    to `all_free()`, which *states* that the Agent drives every operator
+    position instead of leaving it to be inferred from the absence of a block.
+    `is_agent_driven` is unchanged, which is what the host reads.
+    """
+    from rsiplat.loop_structure import FRAMEWORK_OWNED_POSITION, LoopStructure
+
+    path, raw = setup_config(tmp_path)
+    config = RunConfig.load(path)
+    assert config.loop == {}
+    assert 'loop' not in config.to_dict()
+    structure = config.loop_structure()
+    assert structure == LoopStructure.all_free()
+    assert structure.is_agent_driven
+    assert structure.is_total
+    assert structure.agent_drives('observe')
+    assert not structure.agent_drives(FRAMEWORK_OWNED_POSITION)
+
+
+def test_a_configured_loop_may_name_stages_instead_of_positions(tmp_path):
+    """The stage vocabulary stays one translation: the loaded config holds
+    positions, because that is what from_stages produced."""
+    path, raw = setup_config(tmp_path)
+    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+                   'stages': {'select': [{'name': 'select',
+                                          'plugin': 'select = package:ops:select.greedy',
+                                          'outputs': ['parents']}],
+                              'mutate': [_mutate(inputs=['parents'], outputs=['candidate'])]},
+                   'positions': _rest({'observe', 'change'})}
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    from rsiplat.loop_structure import CYCLE_ORDER
+
+    config = RunConfig.load(path)
+    stored = config.to_dict()['loop']['positions']
+    # All six, because the declaration is total and the two vocabularies merge
+    # into the one that has a name for every position.
+    assert list(stored) == [p.value for p in CYCLE_ORDER]
+    assert [name for name, row in stored.items() if isinstance(row, list)] == [
+        'observe', 'change']
+    assert 'stages' not in config.to_dict()['loop']
+
+
+@pytest.mark.parametrize('loop,message', [
+    ({'schema_version': 'rsiplat.loop_structure.v1',
+      'positions': {'change': [{'name': 'mutate', 'plugin': 'p = package:ops:m.run'}]},
+      'stages': {'mutate': []}}, 'by position or by stage'),
+    (_loop({'observe': [{'name': 'analyze', 'plugin': 'a = package:ops:a.run',
+                         'inputs': ['rollout'], 'outputs': ['observation']},
+                        {'name': 'rollout', 'plugin': 'r = package:ops:r.run',
+                         'outputs': ['rollout']}]}),
+     'later in the same lap'),
+    (_loop({'deploy': []}), 'unknown loop position'),
+    (_loop({'change': [{'name': 'mutate', 'plugin': 'p = package:ops:m.run',
+                        'retries': 3}]}), 'declares what nothing reads'),
+])
+def test_a_loop_a_run_cannot_execute_fails_the_configuration(tmp_path, loop, message):
+    """The refusal is at load, not at check: a configuration that schedules an
+    analysis before the evidence it reads must not produce a run at all."""
+    path, raw = setup_config(tmp_path)
+    raw['loop'] = loop
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    with pytest.raises(ValueError, match=message):
+        RunConfig.load(path)
+
+
+def test_check_resolves_the_loops_operations_with_the_other_selections(tmp_path, monkeypatch):
+    """An operation whose code nobody can find must fail before a run starts."""
+    from rsiplat.loop_runner import OPERATION_GROUP
+    path, raw = setup_config(tmp_path)
+    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+                   'positions': {'change': [{'name': 'mutate',
+                                             'plugin': 'mutate = package:ops.py:run',
+                                             'outputs': ['candidate']}],
+                                 **_rest({'change'})}}
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    config = RunConfig.load(path)
+    with pytest.raises(ValueError, match='mutate'):
+        config.check()
+    (config.package / 'ops.py').write_text('def run(ctx):\n    return {}\n', encoding='utf-8')
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
+    assert config.check() is not None
+    from rsiplat.loop_runner import resolve_operations
+    assert sorted(resolve_operations(config.loop_structure(),
+                                     package_root=config.package)) == ['mutate']
+    assert OPERATION_GROUP == 'rsiplat.loop_operations'
+
+
+def test_a_configuration_failure_reports_where_it_failed_without_the_message(tmp_path, monkeypatch, capsys):
+    """The swallowed exception left an operator a sentence that named nothing.
+
+    ``main`` withholds the exception message on purpose -- it can carry a
+    provider credential or a configuration value -- but a configuration check
+    fails before a run directory exists, so ``control/runtime_failure.json``
+    and its ``failure_frames`` are never written either, and the launcher's
+    ``controller.log`` held a type and one generic sentence. Four launches went
+    into one such failure and it was misdiagnosed three times. The frames carry
+    a module, a function and a line and nothing else, which is why they are
+    safe to print and why they are the diagnosis.
+    """
+    path, raw = setup_config(tmp_path)
+    # The selected name stands in for a configuration value here: it is what
+    # the withheld exception message would have reproduced verbatim.
+    secret = 'credential-value-that-must-never-be-exported'
+    raw['task_setup'] = {'plugin': secret, 'options': {}}
+    path.write_text(json.dumps(raw))
+    # No distribution metadata at all: exactly what a git-archive snapshot
+    # without src/rsiplat.egg-info gives the controller.
+    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
+    assert main([str(path)]) == 2
+    printed = capsys.readouterr().out
+    report = json.loads(printed)
+    assert report == {'ok': False, 'error_type': 'ValueError',
+                      'failure_frames': report['failure_frames'],
+                      # A ValueError carried no status; the key is present and
+                      # null so a reader never has to tell "no status" from
+                      # "this report predates the field".
+                      'http_status': None,
+                      'message': 'configuration or run startup failed; inspect the selected '
+                                 'configuration and retained run evidence'}
+    assert all(set(frame) == {'module', 'function', 'line'} for frame in report['failure_frames'])
+    modules = [frame['module'] for frame in report['failure_frames']]
+    assert 'rsiplat.run_config' in modules and modules[-1] == 'rsiplat.plugin_reference'
+    assert [frame['function'] for frame in report['failure_frames']][-2:] == ['_selected_entries', 'resolve']
+    assert all(isinstance(frame['line'], int) for frame in report['failure_frames'])
+    assert secret not in printed and 'task_setups' not in printed
+
+
+def test_frames_in_the_module_run_as_main_are_named_rather_than_dropped():
+    """The controller is ``python -m rsiplat.run_config``, so this file is __main__.
+
+    A name-prefix test dropped every frame in it, which is every frame that
+    says which check refused. Measured against a real snapshot with no
+    entry-point metadata, the report named ``plugin_reference.resolve`` and its
+    immediate caller and nothing else -- the module doing the selecting was
+    missing from its own diagnostic.
+    """
+    import rsiplat.run_config as module_under_test
+    from rsiplat.run_config import _failure_frames, _platform_module
+
+    class Frame:
+        def __init__(self, globals_):
+            self.f_globals = globals_
+
+    here = module_under_test.__file__
+    assert _platform_module(Frame({"__name__": "__main__", "__file__": here})) == "rsiplat.run_config"
+    package = str(Path(here).parent / "__init__.py")
+    assert _platform_module(Frame({"__name__": "__main__", "__file__": package})) == "rsiplat"
+    # Anything outside the package stays out, however it was run.
+    assert _platform_module(Frame({"__name__": "__main__", "__file__": __file__})) is None
+    assert _platform_module(Frame({"__name__": "json.decoder"})) is None
+    try:
+        raise ValueError("x")
+    except ValueError as error:
+        assert _failure_frames(error) == []
+
+
+def test_package_carried_plugin_frames_reach_the_diagnostic():
+    """The prefix was restated and restated wrongly, so these frames were dropped.
+
+    ``run_config`` filtered platform frames on ``_rsiplat_plugin_`` while
+    ``plugin_reference`` names those modules ``rsiplat_task_package_``, so a
+    failure inside a plugin the task package carries contributed no frame to
+    any diagnostic ever written. The prefix now comes from the one module that
+    defines it.
+    """
+    from rsiplat.plugin_reference import MODULE_PREFIX
+    from rsiplat.run_config import _failure_frames
+    source = compile('def boom():\n    raise ValueError("x")\n', '<pkgplugin>', 'exec')
+    namespace = {'__name__': MODULE_PREFIX + 'fixture_0123456789ab'}
+    exec(source, namespace)
+    try:
+        namespace['boom']()
+    except ValueError as error:
+        frames = _failure_frames(error)
+    assert frames == [{'module': MODULE_PREFIX + 'fixture_0123456789ab',
+                       'function': 'boom', 'line': 2}]

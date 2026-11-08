@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "kind": "prebuilt",
+      "role": "infer",
+      "adapter": "tgi",
+      "image": "{site:user_images}@sha256:58ad6b9e47e5540dddef534d18ba042d0a794dc6f7810c0ae6d9a49d5c23713d",
+      "python": "/usr/src/.venv/bin/python3",
+      "version_package": "text-generation-server",
+      "smoke_command": [
+        "/usr/src/.venv/bin/python3",
+        "-c",
+        "import subprocess, text_generation_server; done = subprocess.run(['/usr/local/bin/text-generation-launcher', '--version'], capture_output=True, text=True); print((done.stdout + done.stderr).strip().splitlines()[-1])"
+      ],
+      "packages": {
+        "text-generation-server": "2.0.5.dev0",
+        "torch": "2.7.0+cu128",
+        "transformers": "4.51.0",
+        "tokenizers": "0.21.0",
+        "safetensors": "0.5.2"
+      }
+    }
+  ]
+}

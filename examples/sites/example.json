@@ -1,6 +1,6 @@
 {
   "schema_version": "rsiplat.site.v1",
-  "description": "Template only. Copy to examples/sites/<name>.json (git-ignored) and fill in this deployment's values.",
+  "description": "Template only. Copy to examples/sites/<name>.json (git-ignored) and fill in this deployment's values. Optional rjob_* fields are omitted on purpose: absent means the feature is off, and a template value for one would switch it on with a placeholder. A deployment that must bill carded and 0-card jobs to different quota groups adds rjob_gpu_charged_group (and optionally rjob_gpu_namespace, rjob_gpu_private_machine, rjob_gpu_ssh_namespace); a run configuration can set the same names under compute.options instead.",
   "control_host": "10.0.0.10",
   "snapshots_root": "/srv/storage/rsi/source/code",
   "runs_root": "/srv/storage/rsi/runs",
@@ -15,10 +15,7 @@
   "rjob_gpfs_uri_base": "gpfs://gpfs1/example-user",
   "rjob_direct_ssh_port": 22,
   "credential_files": {
-    "RSI_DRIVER_KEY": "~/.config/rsiplat/driver_key",
-    "RSI_SOLVER_KEY": "~/.config/rsiplat/driver_key",
-    "RSI_CLAUDE_DRIVER_KEY": "~/.config/rsiplat/claude_driver_key",
-    "RSI_GPT_DRIVER_KEY": "~/.config/rsiplat/gpt_driver_key"
+    "RSI_DRIVER_KEY": "~/.config/rsiplat/driver_key"
   },
   "controller_profile": "/etc/profile.d/site-env.sh",
   "no_proxy": [
@@ -33,11 +30,18 @@
     "warn_free_bytes": 536870912000
   },
   "values": {
+    "agent_runner_image": "registry.example.org/project/rsiplat-agent-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "rsi_root": "/srv/storage/rsi",
     "llm_gateway": "http://10.0.0.20:3888/v1",
     "registry": "registry.example.org/project",
     "user_images": "registry.example.org/user/images",
     "brainbox_project": "example-project",
-    "project_images": "registry.example.org/project/images"
+    "project_images": "registry.example.org/project/images",
+    "gpu_base": "registry.example.org/project/gpu-base:tag",
+    "cpu_namespace": "example-cpu-namespace",
+    "cpu_charged_group": "example_cpu",
+    "gpu_pool_charged_group": "example_gpu_pool",
+    "gpu_namespace": "example-gpu-namespace",
+    "gpu_ssh_namespace": "example-gpu-ssh-namespace"
   }
 }

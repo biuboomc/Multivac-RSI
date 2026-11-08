@@ -1,0 +1,56 @@
+{
+  "what_this_is": "the two rows on the version are real -- one reported from outside, one the agent's own measure. The sealed row is constructed here, because this script measured nothing with a sealed measure; it exists only to show the three-way refusal",
+  "recorded_on_the_version": [
+    {
+      "version_id": "dsh-instruction-harness@v0000",
+      "metric": "mean_lut_ratio",
+      "value": 1.401,
+      "profile_id": "",
+      "step": "round/1/change->experiment/0",
+      "billed": false,
+      "at": 1793604777.67335,
+      "detail": {
+        "outcome": "returned",
+        "step": "round/1/change->experiment/0",
+        "operation": "deploy_on_the_real_fleet",
+        "performer": "human",
+        "waited_s": 0.21247577667236328,
+        "reported_by": "fleet-operator",
+        "note": "two racks, 48 production netlists",
+        "evidence_kind": "real_deployment"
+      }
+    },
+    {
+      "version_id": "dsh-instruction-harness@v0000",
+      "metric": "mean_lut_ratio",
+      "value": 1.38,
+      "profile_id": "",
+      "step": "round/1/experiment/0",
+      "billed": false,
+      "at": 1793604781.0790467,
+      "detail": {
+        "outcome": "returned",
+        "step": "round/1/experiment/0",
+        "operation": "score_with_my_own_measure",
+        "performer": "agent",
+        "waited_s": 0.35152745246887207,
+        "reported_by": "agent",
+        "note": "my own measure: mean ratio over the 12 instances I kept back",
+        "evidence_kind": "agent_set"
+      }
+    }
+  ],
+  "constructed_sealed": [
+    {
+      "metric": "mean_lut_ratio",
+      "value": 1.926,
+      "detail": {
+        "evidence_kind": "sealed"
+      }
+    }
+  ],
+  "refusals": {
+    "reported and agent-set together": "refused: these results are 2 different kinds of claim (agent_set, real_deployment) and must not be combined; a sealed measure, a measure the agent set itself and an observation from a real deployment are evidence for different things",
+    "all three kinds together": "refused: these results are 3 different kinds of claim (agent_set, real_deployment, sealed) and must not be combined; a sealed measure, a measure the agent set itself and an observation from a real deployment are evidence for different things"
+  }
+}

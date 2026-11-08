@@ -3,6 +3,22 @@
 > Historical design snapshot. InnerLoop and Host planner implementations have
 > been deleted; there is no legacy entry point. See REPOSITORY_RESTRUCTURING.md
 > for the current Agent-owned runtime and removed interfaces.
+>
+> **Checked 2026-11-08: things this page names that are not in the repository.**
+> `KernelCycleImprover` and `KeepGoalImprover` appear in **no** file under `src/`,
+> so the L0/L1 wiring written below cannot be constructed as written. The smoke
+> commands `bash scripts/e2e-harness-gate-smoke.sh`,
+> `bash scripts/e2e-connect-harness-smoke.sh`,
+> `bash scripts/e2e-option-a-nonstub-smoke.sh` and
+> `bash scripts/e2e-recursive-rsi-smoke.sh` name scripts that are **absent** —
+> do not try to run them. The evidence directories
+> `artifacts/option-a-codex-model-connect/`, `artifacts/option-a-codex-ww-net/`,
+> `artifacts/real-rjob-gate-smoke/`, `artifacts/real-rjob-harness-smoke/` and
+> `artifacts/recursive-rsi-smoke/` are absent too, so every **Verified** /
+> **passed** / **proven** line below that rests on them has **no citable
+> evidence** in this repository. `docs/skill/` does not exist either. For what
+> is actually wired today read [WIRED_CAPABILITIES.md](WIRED_CAPABILITIES.md)
+> and [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 The v1 core is intentionally small.  It defines a workflow, not a domain
 implementation:
@@ -11,9 +27,19 @@ implementation:
 initialization → execute → test/observe → brainstorm/reflect/improve → repeat
 ```
 
-There is **no** commander Host chatting to an agent. Open-source harnesses
-(`dsh` / `codex` / `opencode` / `pi` / `stub`) are only interchangeable
-**executors** for the execute step via `run_turn`.
+There is **no** commander Host chatting to an agent. The registered harness
+engines are only interchangeable **executors** for the execute step via
+`run_turn`. The one place they are named is
+`rsiplat.harness_engine.BUILTIN_ENGINES` -- `claude-code`, `codex`, `dsh`,
+`opencode`, `pi` -- and `claude-code` is not open source, so it is refused
+unless `RSI_ACCEPTED_PROPRIETARY_HARNESSES` names it. `opencode` and `pi` are
+adapted and registered and have never been exercised: zero runs, zero example
+configurations (`docs/RELEASE_NOTES.md`). There is no `stub` engine.
+
+This page is a historical snapshot of the v1 core. The settled shape of the
+release is three user-facing registrations -- device, library, algorithm -- with
+everything else configuration (`docs/REGISTRATIONS.md`), and the loop is three
+blocks with six definable positions (`docs/IMPROVEMENT_LOOP_STEPS.md`).
 
 ## Initialization
 

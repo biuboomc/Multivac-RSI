@@ -1,0 +1,24 @@
+{"messages": [{"role": "user", "content": "What is the capital of France?"}, {"role": "assistant", "content": "Paris."}]}
+{"messages": [{"role": "user", "content": "Name the largest ocean on Earth."}, {"role": "assistant", "content": "The Pacific Ocean."}]}
+{"messages": [{"role": "user", "content": "At what temperature in Celsius does water boil at sea level?"}, {"role": "assistant", "content": "100 degrees Celsius."}]}
+{"messages": [{"role": "user", "content": "Who wrote the play Hamlet?"}, {"role": "assistant", "content": "William Shakespeare."}]}
+{"messages": [{"role": "user", "content": "What is the chemical symbol for gold?"}, {"role": "assistant", "content": "Au."}]}
+{"messages": [{"role": "user", "content": "How many sides does a hexagon have?"}, {"role": "assistant", "content": "Six."}]}
+{"messages": [{"role": "user", "content": "In which year did the first Moon landing happen?"}, {"role": "assistant", "content": "1969."}]}
+{"messages": [{"role": "user", "content": "What is the chemical symbol for iron?"}, {"role": "assistant", "content": "Fe."}]}
+{"messages": [{"role": "user", "content": "Which planet is closest to the Sun?"}, {"role": "assistant", "content": "Mercury."}]}
+{"messages": [{"role": "user", "content": "What is the square root of 144?"}, {"role": "assistant", "content": "12."}]}
+{"messages": [{"role": "user", "content": "Who painted the Mona Lisa?"}, {"role": "assistant", "content": "Leonardo da Vinci."}]}
+{"messages": [{"role": "user", "content": "What is the longest river in Africa?"}, {"role": "assistant", "content": "The Nile."}]}
+{"messages": [{"role": "user", "content": "How many continents are there?"}, {"role": "assistant", "content": "Seven."}]}
+{"messages": [{"role": "user", "content": "What gas do plants absorb from the air?"}, {"role": "assistant", "content": "Carbon dioxide."}]}
+{"messages": [{"role": "user", "content": "What is the freezing point of water in Celsius?"}, {"role": "assistant", "content": "0 degrees Celsius."}]}
+{"messages": [{"role": "user", "content": "Which element has the atomic number 1?"}, {"role": "assistant", "content": "Hydrogen."}]}
+{"messages": [{"role": "user", "content": "What is the capital of Japan?"}, {"role": "assistant", "content": "Tokyo."}]}
+{"messages": [{"role": "user", "content": "How many minutes are in one hour?"}, {"role": "assistant", "content": "Sixty."}]}
+{"messages": [{"role": "user", "content": "Who developed the theory of general relativity?"}, {"role": "assistant", "content": "Albert Einstein."}]}
+{"messages": [{"role": "user", "content": "What is the largest mammal on Earth?"}, {"role": "assistant", "content": "The blue whale."}]}
+{"messages": [{"role": "user", "content": "Which ocean lies east of North America?"}, {"role": "assistant", "content": "The Atlantic Ocean."}]}
+{"messages": [{"role": "user", "content": "What is 15 percent of 200?"}, {"role": "assistant", "content": "30."}]}
+{"messages": [{"role": "user", "content": "Which country is the Great Pyramid of Giza in?"}, {"role": "assistant", "content": "Egypt."}]}
+{"messages": [{"role": "user", "content": "What is the smallest prime number?"}, {"role": "assistant", "content": "Two."}]}

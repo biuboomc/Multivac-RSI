@@ -1,0 +1,377 @@
+"""The run's own final/sealed measurement is issued by the evaluation module.
+
+Two paths used to write the official receipt trees without coming through
+:class:`~rsiplat.eval_broker.EvalBroker`: ``task_setups/configured.py``'s
+``finalize`` (every configured task's ``final_evaluation/``) and
+``task_evaluations/ai4ai.py``'s Formal phase (``formal_evaluation/``). Each
+called the evaluation backend directly, so the numbers a run published had no
+attempt id, no Monitor submission check, no digest audit and no place in any
+count -- and the ``candidate_sha256`` ``finalize`` wrote into the receipt was
+compared by nothing, because the only comparison lived in the Broker.
+
+These tests hold the two halves of the fix: that neither path can write an
+official receipt tree without a broker submission, and that the submission
+refuses a candidate whose content is not the one the gate recorded.
+"""
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+
+import pytest
+
+from rsiplat.adapters import EvaluationReceipt
+from rsiplat.eval_broker import DesignatedCandidate, EvalBroker, EvalBrokerError
+from rsiplat.eval_levels import OFFICIAL_RECEIPT_ROOTS, PROBE_LEVEL
+from rsiplat.evaluation_backend import API_VERSION, EvaluationCapabilities, ThreadedEvaluationBackend
+from rsiplat.monitor import Monitor, TrajectoryJournal, payload_digest
+
+SRC = Path(__file__).parents[1] / "src/rsiplat"
+KIND = "code"
+NAME = "final-protocol-double"
+
+
+# --------------------------------------------------------------------------
+# "nothing writes an official receipt tree except through the Broker"
+# --------------------------------------------------------------------------
+def _function(path: Path, name: str) -> ast.FunctionDef:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+            return node
+    raise AssertionError(f"{path.name} has no function {name!r}")
+
+
+def _attribute_calls(node: ast.AST) -> dict[str, list[ast.Call]]:
+    out: dict[str, list[ast.Call]] = {}
+    for item in ast.walk(node):
+        if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
+            out.setdefault(item.func.attr, []).append(item)
+    return out
+
+
+FINAL_PATHS = ((SRC / "task_setups/configured.py", "finalize"),
+               (SRC / "task_evaluations/ai4ai.py", "final"))
+
+
+@pytest.mark.parametrize("path, function", FINAL_PATHS, ids=lambda value: getattr(value, "stem", value))
+def test_a_final_protocol_measures_through_a_broker_submission(path, function):
+    calls = _attribute_calls(_function(path, function))
+    assert "submit_attempt" in calls, (
+        f"{path.name}:{function} publishes a final measurement and issues no broker "
+        "submission for it")
+    assert "evaluate" not in calls, (
+        f"{path.name}:{function} calls an evaluation backend directly; a final measurement "
+        "goes through EvalBroker.submit_attempt so that it gets an attempt id, the Monitor's "
+        "checks, the digest audit and a place in the count")
+
+
+def test_the_broker_is_the_only_module_that_hands_an_evaluator_a_receipt_directory():
+    """A direct ``evaluate(..., run_dir=...)`` is how a receipt tree gets written.
+
+    ``evaluators/group.py`` is the one legitimate other caller: it composes
+    component evaluations *inside* the run directory a broker submission
+    already gave it, so it never chooses an official root of its own. Anything
+    else appearing here is a second writer of the official trees, which is the
+    defect this release item closed -- it is meant to fail until someone can
+    say why a new one is not one.
+    """
+    writers = set()
+    for path in sorted(SRC.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "evaluate"
+                    and any(word.arg == "run_dir" for word in node.keywords)):
+                writers.add(path.relative_to(SRC).as_posix())
+    assert writers == {"eval_broker.py", "evaluators/group.py"}, writers
+
+
+def test_an_unbilled_level_has_no_official_receipt_root_to_write_to():
+    for root in OFFICIAL_RECEIPT_ROOTS:
+        assert PROBE_LEVEL.receipt_root != root
+
+
+# --------------------------------------------------------------------------
+# the designated submission itself
+# --------------------------------------------------------------------------
+def _backend(metrics=None, *, fingerprint=None):
+    class Adapter:
+        def score(self, candidate, target, *, run_dir):
+            Path(run_dir, "scored.json").write_text(
+                json.dumps({"candidate": str(candidate)}) + "\n", encoding="utf-8")
+            return EvaluationReceipt(
+                adapter=NAME, evaluator_fingerprint=fingerprint,
+                model_fingerprint=(target["execution_context"]["candidate_sha256"]
+                                   if fingerprint is None else fingerprint),
+                metrics=dict(metrics or {"score": 0.75}),
+                metadata={"split": target.get("split")})
+
+    return ThreadedEvaluationBackend(
+        lambda target: Adapter(),
+        EvaluationCapabilities(name=NAME, modalities=frozenset({"program"}),
+                               candidate_kinds=frozenset({KIND})))
+
+
+def _target(**extra):
+    return {"config_id": "final-double", "modality": "program", "candidate_kind": KIND,
+            "feedback": "none", "split": "test", "backend_api_version": API_VERSION,
+            "metrics": [{"id": "score", "direction": "maximize"}], **extra}
+
+
+def _session(tmp_path, *, root="final_evaluation", target=None, journal=True, **open_kwargs):
+    receipt_root = tmp_path / "run" / root
+    monitor = Monitor(journal=TrajectoryJournal(tmp_path / "run/trajectory.jsonl", render_md=False)
+                      if journal else None)
+    return EvalBroker.open_final(target or _target(), receipt_root=receipt_root,
+                                 evaluation_backend=_backend(), monitor=monitor, **open_kwargs)
+
+
+def _candidate(tmp_path, text="the candidate that passed the gate"):
+    root = tmp_path / "gate/frozen_candidates/att-1"
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / "solver"
+    path.mkdir(exist_ok=True)
+    (path / "run.sh").write_text(text, encoding="utf-8")
+    return path, payload_digest(kind=KIND, answers={}, path=path)
+
+
+def _designated(path, digest, **extra):
+    return DesignatedCandidate(label="selected", attempt_id="att-1", kind=KIND,
+                               source_path=path, recorded_sha256=digest, **extra)
+
+
+def _retained_receipt(tmp_path, label="selected", root="final_evaluation"):
+    """The receipt inside the retained backend state.
+
+    The lifecycle bridge persists ``backend_state.json``; a ``receipt.json``
+    beside it is a thing the real adapters write, and this double does not
+    pretend to be one.
+    """
+    state = json.loads((tmp_path / "run" / root / label / "backend_state.json")
+                       .read_text(encoding="utf-8"))
+    return state["receipt"]
+
+
+def _journal(tmp_path):
+    rows = (tmp_path / "run/trajectory.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(row) for row in rows if row.strip()]
+
+
+def test_a_designated_measurement_is_counted_and_lands_where_every_run_put_it(tmp_path):
+    path, digest = _candidate(tmp_path)
+    final = _session(tmp_path)
+    try:
+        answer = final.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+        status = final.iteration_status()
+    finally:
+        final.close()
+    assert answer["accepted"] is True and answer["status"] == "completed"
+    assert answer["metrics"] == {"score": 0.75}
+    assert answer["attempt_id"].startswith("fin-")
+    assert answer["recorded_sha256"] == digest
+    # Counted: one billed call and one completed attempt in the session's history.
+    assert (status["billed_calls"], status["completed_attempts"]) == (1, 1)
+    # The receipt layout is the one every previous run wrote, so a reader of an
+    # older run directory -- artifacts/epfl6-layering-20261102/status.py globs
+    # ``final_evaluation/*/receipt.json`` -- needs no compatibility path.
+    assert (tmp_path / "run/final_evaluation/selected").is_dir()
+    receipt = _retained_receipt(tmp_path)
+    assert receipt["metrics"] == {"score": 0.75} and receipt["model_fingerprint"] == digest
+    events = {row["event"] for row in _journal(tmp_path)}
+    assert {"designated_candidate", "final_evaluation_started",
+            "final_evaluation_completed"} <= events
+
+
+def test_a_candidate_whose_content_is_not_the_recorded_one_is_refused(tmp_path):
+    path, digest = _candidate(tmp_path)
+    (path / "run.sh").write_text("a different candidate", encoding="utf-8")
+    final = _session(tmp_path)
+    try:
+        with pytest.raises(EvalBrokerError, match="only measure the candidate that passed"):
+            final.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+    finally:
+        final.close()
+    # Refused before anything was written: the sealed tree stays empty, and the
+    # refusal is in the journal with both digests so it can be read back.
+    assert not (tmp_path / "run/final_evaluation/selected").exists()
+    refusal = [row for row in _journal(tmp_path)
+               if row["event"] == "designated_candidate" and row["ok"] is False]
+    assert len(refusal) == 1 and refusal[0]["recorded_sha256"] == digest[:16]
+    assert refusal[0]["measured_sha256"] != digest[:16]
+
+
+class _LaxBackend:
+    """A lifecycle backend that hands back whatever receipt it is told to.
+
+    The shipped bridge validates a receipt inside its own worker thread, which
+    would hide whether the Broker compares the candidate identity itself. It
+    does, and this is how that is visible.
+    """
+
+    def __init__(self, receipt):
+        self._receipt, self._jobs = receipt, {}
+
+    def capabilities(self):
+        return EvaluationCapabilities(name="lax-double", modalities=frozenset({"program"}),
+                                      candidate_kinds=frozenset({KIND}))
+
+    def evaluate(self, candidate, target, *, run_dir):
+        from rsiplat.evaluation_backend import EvaluationHandle, EvaluationStatus
+        import time
+        run = Path(run_dir).resolve()
+        run.mkdir(parents=True, exist_ok=True)
+        handle = EvaluationHandle("eval-lax", "lax-double", run)
+        now = time.time()
+        self._jobs[handle.id] = EvaluationStatus(handle, "completed", now, now, now)
+        return handle
+
+    def status(self, handle):
+        return self._jobs[handle.id]
+
+    def wait(self, handle, *, timeout_s=None):
+        return self._jobs[handle.id]
+
+    def cancel(self, handle):
+        return self._jobs[handle.id]
+
+    def resume(self, handle):
+        return handle
+
+    def receipt(self, handle):
+        return self._receipt
+
+    def usage(self, handle):
+        return {}
+
+
+def test_a_receipt_for_a_different_candidate_is_refused(tmp_path):
+    """The evaluator's own claim about what it measured is compared too."""
+    path, digest = _candidate(tmp_path)
+    receipt = EvaluationReceipt(adapter=NAME, evaluator_fingerprint=None,
+                                model_fingerprint="f" * 64, metrics={"score": 0.75})
+    final = EvalBroker.open_final(_target(), receipt_root=tmp_path / "run/final_evaluation",
+                                  evaluation_backend=_LaxBackend(receipt), monitor=Monitor())
+    try:
+        with pytest.raises(EvalBrokerError, match="did not complete"):
+            final.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+        # This backend reports a completed evaluation and validates nothing, so
+        # the only thing that can have refused the receipt is the Broker's own
+        # comparison of the configured candidate identity against what the
+        # receipt says it measured. Nothing is counted and no metric is
+        # returned: a number the evaluator cannot tie to this candidate is not
+        # a measurement of this candidate.
+        assert final.iteration_status()["completed_attempts"] == 0
+    finally:
+        final.close()
+
+
+def test_the_shipped_bridge_also_rejects_such_a_receipt(tmp_path):
+    path, digest = _candidate(tmp_path)
+    final = EvalBroker.open_final(_target(), receipt_root=tmp_path / "run/final_evaluation",
+                                  evaluation_backend=_backend(fingerprint="f" * 64),
+                                  monitor=Monitor())
+    try:
+        with pytest.raises(EvalBrokerError, match="did not complete"):
+            final.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+    finally:
+        final.close()
+
+
+def test_a_final_session_will_not_overwrite_a_sealed_result(tmp_path):
+    path, digest = _candidate(tmp_path)
+    final = _session(tmp_path)
+    try:
+        final.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+    finally:
+        final.close()
+    second = _session(tmp_path)
+    try:
+        with pytest.raises(EvalBrokerError, match="already holds evidence"):
+            second.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+    finally:
+        second.close()
+
+
+def test_a_resumed_host_adopts_the_retained_final_evaluation(tmp_path):
+    path, digest = _candidate(tmp_path)
+    final = _session(tmp_path)
+    try:
+        first = final.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+    finally:
+        final.close()
+    resumed = _session(tmp_path)
+    try:
+        again = resumed.submit_attempt({"kind": KIND, "resume": True},
+                                       designated=_designated(path, digest))
+    finally:
+        resumed.close()
+    # The same attempt id, the same receipt, no second evaluation: the sealed
+    # protocol is the one measurement a run may not repeat.
+    assert again["attempt_id"] == first["attempt_id"]
+    assert again["metrics"] == first["metrics"]
+    assert again["evaluation_handle"] == first["evaluation_handle"]
+
+
+def test_a_final_session_has_no_workspace_submission_and_no_unbilled_level(tmp_path):
+    final = _session(tmp_path)
+    try:
+        with pytest.raises(EvalBrokerError, match="no Agent workspace"):
+            final.submit_attempt({"kind": KIND, "path": "solver"})
+    finally:
+        final.close()
+    with pytest.raises(ValueError, match="probing a sealed set voids the seal"):
+        EvalBroker.open(None, workroot=tmp_path / "work",
+                        run_dir=tmp_path / "run/formal_evaluation", final_protocol=True,
+                        levels=(PROBE_LEVEL,), evaluation_backend=_backend(),
+                        evaluation_target=_target(), monitor=Monitor())
+
+
+def test_a_designated_candidate_is_not_a_gate_submission(tmp_path):
+    path, digest = _candidate(tmp_path)
+    gate = EvalBroker.open(None, workroot=tmp_path / "work", run_dir=tmp_path / "run/heval",
+                           evaluation_backend=_backend(), evaluation_target=_target(split="validation"),
+                           monitor=Monitor())
+    try:
+        with pytest.raises(EvalBrokerError, match="re-bill a candidate that session already scored"):
+            gate.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+    finally:
+        gate.close()
+
+
+def test_a_final_session_writes_an_official_receipt_tree_and_nothing_else(tmp_path):
+    with pytest.raises(ValueError, match="not one of"):
+        _session(tmp_path, root="probe_evaluation")
+
+
+@pytest.mark.parametrize("key", ["path", "candidates", "attempt_id", "level", "async"])
+def test_a_designated_submission_refuses_keys_it_does_not_read(tmp_path, key):
+    path, digest = _candidate(tmp_path)
+    final = _session(tmp_path)
+    try:
+        with pytest.raises(EvalBrokerError, match="is not read here"):
+            final.submit_attempt({"kind": KIND, key: "x"}, designated=_designated(path, digest))
+    finally:
+        final.close()
+
+
+def test_the_evaluator_identity_may_differ_from_the_recorded_one(tmp_path):
+    """``gpqa_harness`` digests a candidate with the ArtifactStore function.
+
+    Two identities of the same bytes, so the designated candidate carries both:
+    the recorded one is recomputed and compared here, the evaluator's is what
+    the receipt is validated against.
+    """
+    from rsiplat.artifacts import path_identity
+    path, digest = _candidate(tmp_path)
+    evaluator_digest = path_identity(path)["sha256"]
+    assert evaluator_digest != digest
+    final = _session(tmp_path)
+    try:
+        answer = final.submit_attempt(
+            {"kind": KIND}, designated=_designated(path, digest, candidate_sha256=evaluator_digest))
+    finally:
+        final.close()
+    assert answer["candidate_sha256"] == evaluator_digest
+    assert answer["recorded_sha256"] == digest
+    assert _retained_receipt(tmp_path)["model_fingerprint"] == evaluator_digest

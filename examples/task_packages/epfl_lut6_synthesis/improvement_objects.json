@@ -1,0 +1,50 @@
+{
+  "schema_version": "rsiplat.improvement_object.v1",
+  "objects": [
+    {
+      "object_id": "epfl6-solver-harness",
+      "kind": "harness",
+      "note": "The solver program the Agent improves. Its root is the research workspace, so the part is the submitted candidate surface itself.",
+      "parts": [
+        {
+          "name": "solver",
+          "role": "solver",
+          "location": "solver",
+          "mutable": true
+        }
+      ]
+    },
+    {
+      "object_id": "epfl6-benchmark-data",
+      "kind": "data",
+      "note": "The EPFL circuits the solver is scored on, their split assignment and the published LUT-6 references. Nothing here may change inside a run: a changed instance or reference makes every score in the run a measurement of a different task. closed_root: a file written anywhere under this root, including where no part is declared, is a change -- without it such a file is invisible to undeclared_changes, which compares declared parts only.",
+      "parts": [
+        {
+          "name": "instances",
+          "role": "data",
+          "location": "instances",
+          "mutable": false
+        },
+        {
+          "name": "splits",
+          "role": "data",
+          "location": "splits.json",
+          "mutable": false
+        },
+        {
+          "name": "references",
+          "role": "data",
+          "location": "references.json",
+          "mutable": false
+        },
+        {
+          "name": "checksums",
+          "role": "data",
+          "location": "SHA256SUMS",
+          "mutable": false
+        }
+      ],
+      "closed_root": true
+    }
+  ]
+}

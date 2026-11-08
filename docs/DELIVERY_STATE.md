@@ -1,10 +1,10 @@
-# 交付状态：三个契约里有多少库，以及其余的卡在哪
+# 交付状态：各契约里有多少库，以及其余的卡在哪
 
-更新：2026-10-31。本文只写量过的数字，每个数字都指向它的证据。
+更新：2026-11-04。本文只写量过的数字，每个数字都指向它的证据。
 目标与验收标准见[平台总目标](PLATFORM_DELIVERY_GOAL.md)；
 逐库状态见[库支持矩阵](LIBRARY_SUPPORT.md)。
 
-## 一、三个契约里适配的库的数量
+## 一、各契约里适配的库的数量
 
 "适配"指**有平台适配器代码、运行配置可以按名字选它**——也就是状态落在
 `adapter_unverified` / `smoke_verified` / `implemented` 三者之一
@@ -13,24 +13,243 @@
 
 | 契约 | 有适配器 | 该契约登记的库 |
 | --- | --- | --- |
-| 训练 | **1** | 13 |
-| 推理 | **1** | 10 |
-| 评测 | **10** | 22 |
-| 合计 | **12** | 45 |
+| 训练 | **3** | 13 |
+| 推理 | **5** | 10 |
+| 评测 | **18** | 22 |
+| 性能（走评测契约） | **2** | 2 |
+| 合计 | **28** | 47 |
 
-训练是 `llamafactory`，推理是 `vllm_batch`，评测是 8 个 `implemented`
-（`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、`layer`、
-`posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）
-加 2 个 `smoke_verified`（`inspect_ai`、`lm_eval_harness`）。
+训练是 `llamafactory`、`ms_swift` 和 `trl`，推理是 `vllm_batch`、`sglang`、`lmdeploy`、
+`mlx_lm` 和 `tgi`，性能那一个是 `guidellm`（它走的是评测契约，被测对象是那次部署本身，
+不是判分端点），
+评测是 8 个 `implemented`（`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、
+`layer`、`posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）、
+9 个 `smoke_verified`（`deepeval`、`evalscope`、`inspect_ai`、`lighteval`、`lm_eval_harness`、
+`lmms_eval`、`opencompass`、`ragas`、`tau_bench`）
+加 1 个 `adapter_unverified`（`vlmevalkit`）。
+
+`ms_swift`、`sglang`、`lmdeploy` 这三个是 2026-11-02 写的，当天都对真模型跑过了：
+同一份 Qwen3-4B-Instruct-2507（8,060,896,487 字节，sha256 `2c2a34fc`）、一块 H200、
+平台自己的 lease / 受限传输 / exec / 释放路径。两个推理适配器各 8 条用例、146 个 prompt token，
+completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步、收回了
+`checkpoint-6` 里一个 5,898,240 参数的 rank-8 LoRA。回执在 `artifacts/adapter-smoke/`，
+所以三项现在都是 `smoke_verified`。（这段原来写的是「一次都没有对真模型跑过，因为 GPU job
+没能被调度」——那是 2026-11-02 当天早些时候的实情，调度问题后来查清了：
+那三次 job 是 `gpu=0` 提到了 GPU 池，而 GPU 池不收 `gpu=0`。）
+
+`trl` 是 2026-11-04 写的。到这一跑之前它量了三次，而第三次才是原因，前两次的结论都更大：
+先是 2026-10-31 那个从 python:3.12-slim 派生的镜像被拒在
+`cannot resolve physical worker interpreter`，而那个基座里 openssh 一个包都没有，看起来就是
+这个；然后同一个 CPU 池上一个**有** openssh 的、GPU 基座派生的镜像被拒在同一段解析的前一步；
+最后量出来的是：rjob 后端里 `namespace` 和 `ssh_namespace` 是独立的，而这个站点档案的
+`rjob_ssh_namespace` 不是 CPU 池的 namespace，所以往 CPU 池提 job、按站点 namespace 寻址
+pod，那条 ssh 连不上。换到 GPU 池之后同一个镜像走通了。记下来是因为前两个结论各自都像是答案，
+而其中一个（「`prepare` 建出来的镜像没法 lease」）会把十二个 CPU 镜像一起判错。
+
+同一天另外五个训练库拿到了镜像（`megatron_lm`、`litgpt`、`verl`、`openrlhf`、`unsloth`，
+digest 和探到的版本见
+[`evidence/2026-11-04-training-images-pushed.json`](evidence/2026-11-04-training-images-pushed.json)），
+所以它们从 `library_locked` 走到了 `image_prepared`，仍然都还差一个适配器。
+其中 `megatron_lm`、`litgpt`、`verl` 三项的重解析复现了 2026-10-31 那份锁自己的
+`requirements_sha256`，`openrlhf` 和 `unsloth` 没有：轮子数一样（16 和 17），哈希不同，
+说明有钉死的依赖在这两周里动过，而 2026-10-31 的 wheelhouse 没留下来，所以说不出是哪一个。
+
+`deepeval` 是同一天写的第四个，当时是 `adapter_unverified`：有代码、运行配置能按名字选它、
+契约校验走通了（29 个测试），但没有对判分端点跑过，而且缺的不是代码：
+那 66 个 wheel 是 cp312 的，这台控制机只有 Python 3.10。2026-11-04 补上了这一跑，
+所以它现在是 `smoke_verified`。缺的那一步正是"在哪里跑"：
+`CommandEvaluationAdapter.score` 把评测器当本地子进程启动，所以**必须是适配器自己的进程**
+进到镜像里去，而不是把一个 worker 发出去——一次 CPU lease（`gpu=0`、4 CPU）、
+deepeval 4.3.2 镜像、Python 3.12.14，23.7 秒 exit 0，job
+`adpsmoke-deepeval-20261104-115903-11aa49`。走的是运行配置自己那条路
+（`default_evaluation_registry()` 然后 `evaluation_adapter_from_config`），判分模型是配置里那个
+推理型端点、`max_tokens` 给到 8192。两条用例——一条答到点子上、一条没有——
+`AnswerRelevancyMetric` 给出 1.0 和 0.0，各带理由，和 10-31 那次库锁手跑出来的区分一致。
+它不说明的事：一个指标、两条用例，证明的是适配器能驱动这个库和这个判分模型，
+不是量过任何一个 benchmark。回执在 `artifacts/adapter-smoke/deepeval.json`。
+**这个形状是可复用的**：`evalscope`、`lighteval`、`opencompass`、`ragas`、`tau_bench`
+的真实结果同样是对着一个 OpenAI 兼容端点量出来的，所以它们要的也是同一种便宜的 CPU lease，
+不是 GPU（见[库支持矩阵](LIBRARY_SUPPORT.md)）。
+
+`lmms_eval` 是 2026-11-04 写的第五个，当天就跑成了，是 `smoke_verified`：
+代码在 `rsiplat.evaluators.lmms_eval:LmmsEvalAdapter`，运行配置能按名字选它，
+35 个测试用一个放在 worker `PYTHONPATH` 上的 stub 覆盖了它的契约。
+它**不是**文本 harness 那个桥的子类，因为 lmms-eval 0.7.4 的命令行有五处不一样是要命的，
+每一处都是从 wheel 里读出来的而不是继承来的：`--model_args`／`--gen_kwargs` 是逗号分隔的
+`key=value` 而不是 JSON；`--apply_chat_template` 是 `store_true`、不收模板名；
+没有 `--samples`；聚合结果落在 `<output_path>/<model_name_sanitized>/<datetime>_results.json`，
+两段都是库自己取的名，所以文本 harness 用的 `results*.json` 在这里一个都匹配不到。
+在一块 H200 上对真库跑过，**把库锁自己那个数字一模一样地复现了**：
+AI2D test 3088 题里的 40 题，exact_match 0.825、stderr 0.0608，41.2 秒 exit 0，job
+`adpsmoke-lmms-eval-20261104-124140-ef93a9`。库锁那次是手敲 CLI，这次走的是
+`default_evaluation_registry()` 加 `evaluation_adapter_from_config`，分数是从 lmms-eval
+自己的聚合结果文件里读出来的，不是这边算的。资产得先取回来——库锁用的那份后来被回收了——
+两个 AI2D 分片回来是 62,292,686 和 77,173,738 字节，和库锁记下的一致，所以是同一份数据。
+
+**三个缺陷是这一跑才找出来的**，契约测试一个都找不到，因为 stub 既不 import 任务也不加载
+checkpoint。最便宜的那个是一次 `gpu=0` 探针在动卡之前抓到的：`qwen2_5_vl` 的 `__init__`
+最后一行是 `assert kwargs == {}`，所以 `model_args` 每个键都必须是它自己声明过的，
+而 `dtype` 不是。第一块 H200 花在一个路径上：拷出来的任务记的是构建机看到的分片路径、
+不是 lease 看到的，于是库在它自己的 dataset 下载里深处挂掉，报的是
+`tenacity.RetryError[... FileNotFoundError]`，一个路径都不提。第三个在适配器自己身上：
+任务源摘要本来是对 `include_path` 底下所有东西做的，但 lmms-eval 正是从那里 import 任务的
+`utils.py`，于是 CPython 在跑的过程中往那个目录里写了 `__pycache__`，适配器就把自己启动的这一跑
+当成任务源漂移给拒了——而它并没有漂移。现在 `task_source_digest()` 只对人写的文件做摘要、
+跳过字节码。
+
+它不说明的事：3088 题里的 40 题、wheel 带的 58 个任务组里的 1 个，而且库是走出口代理装的、
+不是从哈希锁定的 wheelhouse——离线哈希锁定那一步是库锁早就证过的。
+
+`ragas` 是第六个，也是 2026-11-04 当天跑成的，**第一次就过**——因为 lease 的形状在
+`deepeval` 那里已经定下来了，这个桥就是照着那个形状写的。一次 CPU lease（`gpu=0`、4 CPU）、
+Python 3.12.14，16.8 秒 exit 0，job `adpsmoke-ragas-20261104-130455-5afef8`，
+把库锁自己那一对数复现了：有依据的回答 1.0、编造了日期和城市的回答 0.0。
+
+**它和 `deepeval` 的关系值得写清楚**，因为这是"同一种形状能复用"的第一个证据。
+`deepeval` 三条拒绝里有两条原样搬过来了：target 里出现 `api_key` 直接拒（target 会被写进
+run 目录），以及 threshold 加判分模型的 `model`/`base_url`/`provider` 都进协议指纹
+（挪 threshold 就挪了哪些答案算通过，而且一个判分模型给的分不是另一个给的分）。
+**第三条反过来了**，这是两个桥唯一真正的契约差异：`deepeval` 把"还需要检索上下文"的指标
+当成另一种输入契约拒掉，而对 `Faithfulness` 来说那个契约**就是**这个指标——
+所以 `retrieved_contexts` 是必填而不是被拒，一条没有非空上下文的 case 会被拒，
+因为对着空气算出来的 faithfulness 不是分数。case 的形状是
+`{id, user_input, response, retrieved_contexts}`。
+
+两件从 wheel 里读出来、没有照着 sibling 猜的事：`Faithfulness.ascore` 是协程、没有同步入口，
+所以 worker 用 `asyncio.run` 驱动它、读 `MetricResult.value`；判分模型是
+`ragas.llms.base.llm_factory(model, provider=..., client=AsyncOpenAI(...))` 建的。
+还有一件在怪分数之前该知道的事：判分模型必须能产出结构化输出，因为 `Faithfulness`
+会把回答拆成原子陈述再对每条做 NLI——做不到的模型是在库里面挂掉，不是分数难看。
+`langchain-community` 读回来是 0.3.31，这个 pin 是要命的：到 0.4.2 装是能装上的，
+然后 `import ragas.evaluation` 就在 `langchain_community.chat_models.vertexai` 上
+`ModuleNotFoundError`——worker 自己那道依赖检查就是用来抓镜像漂移的。
+
+它不说明的事：一个指标、两条 case，而且没有跑任何需要 embedding 的指标，
+因为配置里那个端点还没有被要求提供 embedding 模型。
+
+`evalscope` 是 2026-11-04 的第八个，`smoke_verified`，但它是**到目前为止唯一一个改了库锁结论**的：
+库锁给这同一个 1.14.1 记的 `eval_type` 是 `server`，而 1.14.1 根本没有这个值。
+`evalscope.constants.EvalType` 的端点成员叫 `openai_api`，报错里会把十二个合法值全列出来——
+库锁说"1.14.1 会大声拒绝一个错值并且把对的那个说出来"这件事是对的，这次就是靠这个报错找回来的，
+错的是它记下的那个值。lease 的形状和 `deepeval` 一样（`gpu=0`、4 CPU、evalscope 1.14.1 镜像、
+Python 3.12.14，5.3 秒 exit 0，job `adpsmoke-evalscope-20261104-134027-9643da`），
+三条 `general_qa` 对配置里那个端点真跑了，拿到的是**库自己在 `primary_metric_identity` 里
+指名的那个指标**，Rouge-L recall，读数 0.3333。
+
+这一跑还抓出适配器自己的两个缺陷，都已经修掉，48 个测试里有专门的用例守着：
+
+一是**十三个指标塌成一个**。`schema_version: 2` 的报告是自己声明结构的
+（`metrics[].identity`、下面的 `categories[].subsets[]`、以及一个
+`primary_metric_identity`），而一份 `general_qa` 报告里有十三个指标的
+`identity.name` 只有 `bleu` 和 `rouge` 两种，差别全在 `identity.dimensions` 上。
+第一版适配器是泛泛地遍历报告、按它找到的 `name` 做 key，于是十三个全落到
+`general_qa.example` 这一个 key 上，谁最后被写进去谁就成了分数——它当时报的 0.4667
+是 Rouge-L F1，纯属巧合。改成按声明的结构读、用完整 identity 给每个指标命名之后，
+那一个 key 变成 18 个，headline 也变成库自己指名的那个指标。
+
+二是**一个干净的 0.0 其实是没算出来**。`general_qa` 的 BLEU 是走 NLTK 的，
+而 NLTK 的 `punkt_tab` 是第一次用的时候才去下载。在离线镜像里这个查找每条都抛异常；
+evalscope 把异常记在每条样本的 `metric_errors` 里、给这条样本判零，
+聚合出来就是一个干净的 `0.0`，报告里**没有任何东西**能把它和"模型真考了零分"区分开。
+现在适配器会去读逐样本的 reviews，把库记了错的指标从 metrics 里拿掉、
+连出错条数一起记到 `metadata.metric_errors`。辅助指标这样挂掉就记下来、这一跑照样算分；
+**主指标**这样挂掉就直接拒绝，因为那时候根本没有分数。所以这份回执里是 18 个指标、没有 bleu。
+
+key 也和 `deepeval` 那条路不一样，值得单记一句：evalscope 那个 openai 兼容 model 写的是
+`api_key or os.environ.get('EVALSCOPE_API_KEY')`，看着有环境变量这条路，
+但 `TaskConfig.api_key` 默认是 `SecretStr('EMPTY')`，`get_secret_value` 出来是真值字符串
+`"EMPTY"`，`or` 被它赢掉，环境变量那条路在默认情况下是死的。
+把 `--api-key` 传成**空值**才会把它重新打开。所以这个桥总是传一个空的 `--api-key`、
+再从配置指名的那个变量把 `EVALSCOPE_API_KEY` 导进子进程环境：
+key 从来不是一个 argv 元素、从来不在写到 run 目录里的 target 里，
+而 target 里出现 `api_key` 会被直接拒掉。回执在 `artifacts/adapter-smoke/evalscope.json`。
+
+它不说明的事：三条 case 是噪声不是测量——同一份配置早一次跑在同样三道题上读到的是 0.6667，
+因为那个端点是个推理模型在答开放题、而 Rouge 量的是它的用词。
+这一跑证明的是适配器能驱动这个库、能把库自己的指标取出来，不是这个数稳定。
+evalscope 自带的 benchmark 目录一个都没碰，judged benchmark 是直接拒绝的，
+`use_cache` 也是（它拿上一次的输出目录回放、不问模型，那样跑出来的数没有测任何东西）。
 
 **适配器的数量不再受"必须是已安装发行包"限制。** 2026-10-31 起一条选择项除了名字
 还可以说它的代码在哪，包括任务包自带的 `.py` 文件或目录（见[插件引用](PLUGIN_REFERENCES.md)）。
 `tests/test_packaged_adapters.py` 用三个契约各自的真实校验证明了这一点：
 任务包自带的 trainer 和 inferencer 能被按名字选中并通过契约校验，
 缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
-所以**三个契约接受的适配器数量没有上限**，上面的 12 是"已经写好并验证过的数量"。
+所以**三个契约接受的适配器数量没有上限**，上面的 24 是"已经写好的数量"——其中 23 个到了 implemented 或 smoke_verified，1 个还停在 adapter_unverified。
 
-## 二、另外 15 个库：有锁、有真结果、还没有适配器
+`vlmevalkit` 是另一种结果，值得单独说：**适配器写完了、48 个测试过了，但它没有被驱动过，
+所以是 `adapter_unverified` 而不是 `smoke_verified`。** 这条行原来记的拦路虎是判分模型
+（"用它给 MMBench 判分需要一个判分模型，而这个依赖平台还没决定要不要接"），
+2026-11-04 这个决定做了：用一个能连上的 OpenAI 兼容判分模型，接受 LLM 判出来的 MMBench 数，
+判分模型进协议指纹（因为判分模型决定这个数——库自己的
+`judge_util.warn_if_judge_model_changed` 就是专门为这件事警告的）。适配器实现的正是这个，
+所以**记下来的那个理由已经不拦路了**。
+
+真正拦路的是另一回事：**基础设施，不是判分模型。** 这是评测里唯一一个没有推过镜像的库
+（10-31 推的 17 个里没有它），而且除了镜像，当初那次锁跑用到的东西在存储上一样都没留下——
+73 个锁好的 wheel、`requirements.lock`、Qwen2.5-VL-3B-Instruct 权重、MMBench 的 TSV，
+以及 job `libgpu-vlmevalkit-20261101-172322` 存下来的预测，全都没有。
+留下来的只有源码树 `source/code/vlmevalkit-e6fcedaf` 和两个锁的**输入**配置。
+所以真跑一次的代价是：过 egress 代理重新解锁、建并推一个镜像、
+经 mihomo 中继重新拉约 7GB 权重（平台代理到不了 huggingface.co）、再从镜像站拿 TSV，
+然后一次 GPU lease。是一天的量级，不是一小时，而且是这十一行里唯一要 GPU 的一行。
+
+适配器里还钉死了两件库自己的行为，都有测试守着。一是 `exact_matching` 直接拒绝：
+在 MCQ 上它按设计写一张空的准确率表（库锁量到的是 18 字节、只有表头的 `acc.csv`，
+因为 300 条预测里只有 3 条是光秃秃一个选项字母），没有任何回退能从里面救出一个数——
+它不是"同一个分数的便宜走法"，它是"没有分数"。二是**判分模型连不上会静默退化成同一张空表**：
+`evaluate_heuristic` 建好判分模型后查 `model.working()`，false 就 `warnings.warn` 一下、
+把 `model` 设成 `None`，然后这一跑照样 exit 0；更糟的是 `name_str` 是在回退**之前**算的，
+所以产物文件名还是那个压根没跑过的判分模型。桥是从库自己那句警告里读出来并拒绝的，
+同时也拒绝没有数据行的准确率表。
+
+顺带记一句可复用的：`run.py` 收 `--mode eval` 和 `--reuse`，所以**对已有预测重新判分根本不需要 GPU**。
+要是当初那次的预测还在，这一行就是一次便宜的 CPU lease。预测没留下，这条捷径就用不上了——
+如果以后有人接这一行，这是第一件该试的事。
+
+`opencompass` 和 `tau_bench` 是 2026-11-04 的第九、第十个，都 `smoke_verified`，
+而且两个都**把库锁自己的数字一模一样地复现了**：opencompass 在同一份五条算术题上读到 score 100.00
+（31.9 秒，job `adpsmoke-opencompass-20261104-142344-92f08e`），
+tau_bench 在 retail 的第 0 号任务上拿到环境给的 reward 1.0、24 轮轨迹
+（52.4 秒，job `adpsmoke-tau-bench-20261104-143044-a674a0`）。
+
+这两个各自有一件事值得记下来，因为都不是"再写一个 CommandEvaluationAdapter"能解决的。
+
+**opencompass 的配置是 Python，而且那个 Python 文件不是普通 Python。** 它的命令行只接一个
+config 模块，而唯一的模型快捷参数是 Hugging Face 那一套（建的是本地模型）——
+没有任何参数能把它指到一个 OpenAI 兼容端点上，所以端点评测必须有一份 config 文件。
+"把配置里的字符串拼进源码"等于把配置变成代码，所以第一版让 config 去读一个 JSON sidecar，
+结果 mmengine 直接拒了：`Config.fromfile` 是**解析** AST（lazy import 模式）而不是执行，
+`Config._get_base_modules` 会拒绝任何上下文管理器不是 `read_base` 的 `with` 块。
+也就是说这里的 config **不能打开文件**。所以配置值是以**一个 JSON 字面量**的形式进去的：
+只含 str/int/float/list/dict 的 JSON 文档同时也是合法的 Python 字面量表达式，
+而 JSON 的字符串转义保证任何配置字符串都闭不掉自己的引号。桥不只是这么论证——
+它每次渲染都会把渲染结果 `ast.parse` 一遍、再用 `ast.literal_eval` 把字面量读回来和 spec 比对，
+并且拒绝 spec 里出现 bool/None（JSON 写成 true/false/null，那不是 Python）。
+测试里喂了一个试图闭引号再 `os.system` 的 prompt，它老老实实是数据。
+另外 opencompass 的 work dir **不是**结果所在的地方：`main.py` 自己会追加一个时钟命名的层级、
+summarizer 再加一层，所以 summary 在两层时钟目录下面，只能靠搜索找；
+找到两个就报错，而不是挑一个。
+
+**tau_bench 则是"环境自己算分"。** 别的桥是请一个库给一个答案打分；tau_bench 是跑一整段对话——
+agent 和模拟用户都是那个被服务的模型——然后它自己的环境拿 agent 对数据库做的写操作去对任务的
+ground truth，给出一个 reward。平台这一侧**不计算、不缩放、不后处理**这个数，回执里专门有一个
+字段说明这件事。它还有两个硬事实：这个 wheel **根本没有命令行**（没有 console script、
+没有 `__main__`，打进包的 `run.py` 里既没有 argparse 也没有 `__main__` 守卫，
+仓库顶层那个 `run.py` 没被打包），对外只有 `run(config: RunConfig)`，
+所以是一个桥自己拥有的固定 driver 去调它——和 opencompass 的 config 模板同一个套路、同一个理由：
+不让任何来自 target 的东西变成 Python 源码。
+
+另一个硬事实是第一次 smoke 的学费：`tau_bench.run` 拼 checkpoint 文件名的时候，
+agent 模型过了一次 `split('/')[-1]`，而 `user_model` 是**原样**插进去的。
+第一次用的是 litellm 风格的 `openai/deepseek-v4.1-flash`，于是文件名里多了一个路径分隔符，
+而库只 `os.makedirs(log_dir)` 自己那一层——对话跑完了、环境也打完分了，
+最后存盘抛 `FileNotFoundError`，整次 run 全丢。读库才定下正确形式：agent 和用户都是
+`litellm.completion(model=self.model, custom_llm_provider=self.provider, ...)`，
+provider 走自己的参数，名字必须是光的。现在适配器会直接拒掉任何一个模型名里的斜杠，
+并把这个理由写在报错里——而不是等付完一整段轨迹的代价之后才发现。
+
+## 二、另外 5 个库：有锁、有真结果、还没有适配器
 
 `library_locked` 的含义是：有一份哈希完整的离线锁，库能用
 `pip install --no-index --require-hashes` 装进钉死的基础镜像，**并且跑出了一个真数字**。
@@ -38,10 +257,10 @@
 
 | 契约 | `library_locked` |
 | --- | --- |
-| 训练 | 9（`dare`、`litgpt`、`megatron_lm`、`ms_swift`、`openrlhf`、`roll`、`slime`、`unsloth`、`verl`） |
-| 推理 | 3（`lmdeploy`、`ray_serve`、`sglang`） |
-| 评测 | 3（`lmms_eval`、`promptfoo`、`vlmevalkit`） |
-| 合计 | **15** |
+| 训练 | 3（`dare`、`roll`、`slime`） |
+| 推理 | 1（`ray_serve`） |
+| 评测 | 1（`promptfoo`） |
+| 合计 | **5** |
 
 每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
 逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。
@@ -68,17 +287,31 @@
 
 **要一次镜像推送**（`prepare` 会 build+push+probe 一步完成）：
 
-- 已经做完的那部分：2026-10-31 这 15 个库全部拿到了钉死镜像，到了 `image_prepared`。推进的是
+- 已经做完的那部分：2026-10-31 这 17 个库全部拿到了钉死镜像，到了 `image_prepared`。推进的是
   操作者自己的镜像仓库（和 worker 镜像同一个），不是共享的项目仓库。每个 digest、锁的
   sha256、以及从推上去的镜像里探回来的发行包版本，逐条记在
   [`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json)。
-  其中 12 个是 `prepare` 一步建+推+探出来的；另外 3 个（`deepspeed`、`browsergym`、`ollama`）
+  其中 14 个是 `prepare` 一步建+推+探出来的；另外 3 个（`deepspeed`、`browsergym`、`ollama`）
   的镜像要带 pip 装不出来的东西——`g++`+`libgomp1`、chromium 运行库加浏览器本体、1.5 GB 的
   服务端二进制——所以是先各自建好、按 digest 推上去，再用
   `ExistingFrameworkImageSpec`（`kind: "prebuilt"`）核对，做法记在
   [库支持矩阵](LIBRARY_SUPPORT.md#自带非-pip-组件的镜像怎么做)。
-  这三个还额外在自己的 digest 里把真活跑了一遍，所以证据比另外十二个硬一层。
-  但到了 `image_prepared` 都不等于能用：这 15 个都还没有适配器，运行配置还不能按名字选它们。
+  这三个还额外在自己的 digest 里把真活跑了一遍，所以证据比另外十四个硬一层。
+  但到了 `image_prepared` 都不等于能用。那份回执里 17 条镜像记录，每一条的 `not_yet` 都带着
+  同一句「no platform adapter: no entry point, so a run configuration cannot select it by name」，
+  而且回执自己的 `read_carefully.an_image_is_not_an_adapter` 把这句话说成是对**全部**记录
+  成立的。**那是 2026-10-31 推镜像那一刻的陈述，不是现在对目录的陈述**。
+  它已经过期了 **10** 条：`deepeval`、`evalscope`、`genai_perf`、`guidellm`、`lighteval`、`mlx_lm`、`opencompass`、`ragas`、`tau_bench`、`trl`——这几条现在都有 entry point，运行配置能按名字选到它们。
+  回执是证据，不改；当前状态只看 `rsiplat.library_catalog` 里那一行的 `status`。
+  这 17 条里有 **10** 条已经拿到适配器代码、**7** 条还没有；
+  `tests/test_library_catalog.py::test_the_document_does_not_repeat_the_receipts_blanket_adapter_claim`
+  会在这两个数字变了而这段话没改时失败——它不是比对字面，而是从回执和目录里把这两个数重新算出来。
+  上面这两句里的数字和那串 id 都由 `scripts/sync_library_docs.py` 从回执和目录里生成，
+  和两张表一样，所以不要手动改它们：改了 `--check` 会报出来。
+
+  一条回执的 `not_yet` 一般都这样：它写的是写它那天缺什么，不是今天缺什么。
+  今天缺什么由目录的 `status` 说，这也是 `test_a_pushed_image_is_not_still_listed_as_missing`
+  这类检查存在的理由——今天这份库覆盖审计之所以对七行给错了答案，就是把那一句话当成了逐行的现状。
 - 还剩 `triton_server` 要一个本来就带 Triton 的基座：PyPI 上的 `tritonserver` 只是
   in-process API 的绑定，`import tritonserver` 就 `ImportError: libtritonserver.so`，
   真正的服务端是 NVIDIA 容器里的 C++ 库，任何 index 上都没有。它比上面三项还差一层——
@@ -88,7 +321,7 @@
 
 **要一块 GPU**：
 
-- 18 个库从 `library_locked` / `descriptor_only` 走到 `smoke_verified`——
+- 18 个库从 `library_locked` / `descriptor_only` / `adapter_unverified` 走到 `smoke_verified`（其中 3 个已经有适配器，差的只是一次真跑）——
   装得上不等于跑得起来，训练框架要跑完一步、推理框架要真的载入权重。
 - 上面那 5255 行的搬动：每一个都要那个 benchmark 自己的运行来证明没搬坏
   （各有 worker 侧部件和一份自指纹，读 diff 不够），而这六个 benchmark 全要 GPU。

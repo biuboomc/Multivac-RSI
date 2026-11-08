@@ -8,9 +8,21 @@ from types import SimpleNamespace
 import pytest
 
 from rsiplat.child_runs import ChildRunError
-from rsiplat.layers import (AgentProfile, BaseLayerAction, HarnessVersions, LayerAction, LayerCoordinator,
-                            LayerError, LayerLink, ScheduleActivation, StalledActivation, base_notice,
-                            harness_diff, load_activation, round_scores)
+from rsiplat.layer_link import (AgentProfile, BaseLayerAction, LayerAction, LayerError, LayerLink,
+                                base_notice, round_scores)
+from rsiplat.loop_operations.layer import (HarnessVersions, LayerCoordinator, ScheduleActivation,
+                                           StalledActivation, declare, harness_diff, load_activation)
+
+
+def _declare(index: int, settings=None):
+    """The declaration of a stack of ``index`` upper layers, as a config's is.
+
+    Only the top layer's settings are this layer's; the rows below it are there
+    to make the nesting the right depth, which is what tells the coordinator
+    whether the run below it is another layer or the agent-driven base task.
+    """
+    rows = [{"activation": {"plugin": "schedule"}} for _ in range(index - 1)]
+    return declare([*rows, dict(settings or {})])
 
 
 def _harness(root: Path, text: str = "# Agent\nwork carefully\n", skills=None) -> Path:
@@ -174,17 +186,19 @@ def test_base_run_holds_after_each_round_until_released(tmp_path):
 
 # ------------------------------------------------------------ the stack
 class _Child:
-    def __init__(self, host, finished):
+    def __init__(self, host, finished, *, ended="completed", returncode=0):
         self.id, self.host, self._finished = "lx-" + host.run_dir.parent.name, host, finished
         self.run_dir = host.run_dir
+        self.ended, self.returncode = ended, returncode
 
     @property
     def state(self):
-        return "completed" if self._finished() else "running"
+        return self.ended if self._finished() else "running"
 
     def record(self):
-        return {"state": self.state, "returncode": 0, "run_dir": str(self.run_dir),
-                "result": {"ok": True, "stop": "attempts", "task_finalization": {"ok": True, "metrics": {"m": 1}}},
+        ok = self.ended == "completed"
+        return {"state": self.state, "returncode": self.returncode, "run_dir": str(self.run_dir),
+                "result": {"ok": ok, "stop": "attempts", "task_finalization": {"ok": ok, "metrics": {"m": 1}}},
                 "usage": {}}
 
 
@@ -208,8 +222,9 @@ class _Control:
 class _Service:
     """In-process stand-in for ChildRunService: the lower layer is a Host in this process."""
 
-    def __init__(self, lower, finished):
-        self.lower, self.child = lower, _Child(lower, finished)
+    def __init__(self, lower, finished, *, ended="completed", returncode=0):
+        self.lower = lower
+        self.child = _Child(lower, finished, ended=ended, returncode=returncode)
         self.started, self.closed = [], False
 
     def start(self, *, purpose, harness, name=None):
@@ -249,10 +264,13 @@ class _Stack:
                 host.layer_link = LayerLink(host, AgentProfile(host, "dsh", layer_initial))
             profile = host.layer_link.profile if host.layer_link else AgentProfile(host, "dsh", layer_initial)
             coordinator = LayerCoordinator(
-                host, index=index, service=_Service(lower, lower_done),
-                lower_harness=base_initial if index == 1 else layer_initial, lower_is_layer=index > 1,
-                workspace=host.workspace, profile=profile, link=host.layer_link, policy=schedules[index],
-                propagate_up=propagate_up, max_turns=5, activation_timeout_s=30, poll_s=0.02)
+                host, structure=_declare(index, {"activation": schedules[index],
+                                                 "max_turns_per_activation": 5,
+                                                 "activation_timeout_s": 30}),
+                index=index, service=_Service(lower, lower_done),
+                lower_harness=base_initial if index == 1 else layer_initial,
+                workspace=host.workspace, profile=profile, link=host.layer_link,
+                propagate_up=propagate_up, poll_s=0.02)
             self.hosts[index], self.coordinators[index] = host, coordinator
             lower, lower_done = host, (lambda c=coordinator: c.finished)
         self.plans = {}  # (index, round) -> ("commit", text) | ("pass",) | ("revert", version)
@@ -306,8 +324,8 @@ class _Stack:
 
 
 def test_a_four_layer_stack_acts_top_down_on_its_schedule(tmp_path):
-    schedules = {1: ScheduleActivation(first_round=1, every=1), 2: ScheduleActivation(first_round=2, every=2),
-                 3: ScheduleActivation(first_round=3, every=3)}
+    schedules = {index: {"plugin": "schedule", "options": {"first_round": index, "every": index}}
+                 for index in (1, 2, 3)}
     stack = _Stack(tmp_path, schedules)
     stack.plans = {(1, 1): ("commit", "# base v1"), (2, 2): ("commit", "# layer by L2"),
                    (3, 3): ("commit", "# layer by L3"), (1, 3): ("revert", "v000"), (1, 4): ("commit", "# base v3")}
@@ -349,8 +367,9 @@ def test_a_four_layer_stack_acts_top_down_on_its_schedule(tmp_path):
 
 
 def test_propagation_can_be_switched_off(tmp_path):
-    schedules = {1: ScheduleActivation(first_round=99), 2: ScheduleActivation(first_round=1),
-                 3: ScheduleActivation(first_round=99)}
+    schedules = {1: {"plugin": "schedule", "options": {"first_round": 99}},
+                 2: {"plugin": "schedule", "options": {"first_round": 1}},
+                 3: {"plugin": "schedule", "options": {"first_round": 99}}}
     stack = _Stack(tmp_path, schedules, propagate_up=False)
     stack.plans = {(2, 1): ("commit", "# layer by L2")}
     stack.round(1)
@@ -363,7 +382,8 @@ def test_propagation_can_be_switched_off(tmp_path):
 
 
 def test_activation_decisions_are_checked_and_bounded(tmp_path):
-    schedules = {1: ScheduleActivation(), 2: ScheduleActivation(first_round=99), 3: ScheduleActivation(first_round=99)}
+    schedules = {1: {"plugin": "schedule"}, 2: {"plugin": "schedule", "options": {"first_round": 99}},
+                 3: {"plugin": "schedule", "options": {"first_round": 99}}}
     stack = _Stack.__new__(_Stack)
     stack.order, stack.notes, stack.plans = [], [], {}
     broker = _Broker()
@@ -372,9 +392,11 @@ def test_activation_decisions_are_checked_and_bounded(tmp_path):
     host = _Host(tmp_path / "L1")
     finished = []
     coordinator = LayerCoordinator(
-        host, index=1, service=_Service(base, lambda: bool(finished)), lower_harness=tmp_path / "bh",
-        lower_is_layer=False, workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
-        policy=schedules[1], max_turns=3, activation_timeout_s=30, poll_s=0.02, final_review=False)
+        host, structure=_declare(1, {"activation": schedules[1], "max_turns_per_activation": 3,
+                                     "activation_timeout_s": 30}),
+        index=1, service=_Service(base, lambda: bool(finished)), lower_harness=tmp_path / "bh",
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
+        poll_s=0.02, final_review=False)
     action = LayerAction(coordinator)
     coordinator.start()
     with pytest.raises(LayerError, match="no activation is open"):
@@ -425,9 +447,9 @@ def test_a_lower_layer_that_ends_before_any_round_gets_no_review(tmp_path):
     base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
     host = _Host(tmp_path / "L1")
     coordinator = LayerCoordinator(
-        host, index=1, service=_Service(base, lambda: True), lower_harness=tmp_path / "bh", lower_is_layer=False,
-        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
-        policy=ScheduleActivation(), activation_timeout_s=30, poll_s=0.02)
+        host, structure=_declare(1, {"activation_timeout_s": 30}), index=1,
+        service=_Service(base, lambda: True), lower_harness=tmp_path / "bh",
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None, poll_s=0.02)
     coordinator.start()
     assert coordinator.await_activation(5)["state"] == "finished"
     assert coordinator.activations == [] and coordinator.lower_result["state"] == "completed"
@@ -441,9 +463,9 @@ def test_activation_records_turns_open_state_and_the_last_base_round(tmp_path):
     finished = []
     host = _Host(tmp_path / "L1")
     coordinator = LayerCoordinator(
-        host, index=1, service=_Service(base, lambda: bool(finished)), lower_harness=tmp_path / "bh",
-        lower_is_layer=False, workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
-        policy=ScheduleActivation(), max_turns=5, activation_timeout_s=30, poll_s=0.02)
+        host, structure=_declare(1, {"max_turns_per_activation": 5, "activation_timeout_s": 30}),
+        index=1, service=_Service(base, lambda: bool(finished)), lower_harness=tmp_path / "bh",
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None, poll_s=0.02)
     coordinator.start()
     submits.write_text(json.dumps({"event": "submit", "ok": True, "attempt_id": "eval-1", "aggregate": 0.3}) + "\n")
     broker.completed = 1
@@ -512,6 +534,205 @@ def test_layer_runner_turns_happen_only_inside_activations(tmp_path):
     assert calls.count("layer.await") == 5
 
 
+class _FailingHarness:
+    """An engine whose turns fail, the way L1's did for all 80 of them."""
+
+    def __init__(self, results):
+        self.results, self.prompts = list(results), []
+
+    def run_turn(self, prompt, session_id=None):
+        self.prompts.append(prompt)
+        return self.results.pop(0) if self.results else SimpleNamespace(
+            status="error", error_kind="driver_http_error", error="HTTP 400: bad request")
+
+
+def test_an_unanswered_turn_tells_the_host_why(tmp_path):
+    """ac001-val-ai4ai-double-20261107a recorded 80 booleans and not one reason.
+
+    Both activations closed as "no decision within 40 turns" with
+    answered_turns 0, and the only other place a turn error lands -- the
+    engine's own native trace -- went with the session's transport. Ten GPU
+    hours left nothing to diagnose.
+    """
+    from rsiplat.runner.own_loop import run_layer_session
+    harness = _FailingHarness([
+        SimpleNamespace(status="error", error_kind="driver_http_error", error="HTTP 400: bad request"),
+        SimpleNamespace(status="error", error_kind="driver_shape_error", error="no choices in response")])
+    calls = []
+
+    def call(request):
+        calls.append(request)
+        if request["op"] == "layer.await":
+            waits = sum(1 for c in calls if c["op"] == "layer.await")
+            if waits == 1:
+                return {"ok": True, "result": {"state": "activation", "prompt": "brief 1", "round": 1}}
+            return {"ok": True, "result": {"state": "finished", "lower": {"state": "completed"}}}
+        ends = sum(1 for c in calls if c["op"] == "layer.turn_end")
+        return {"ok": True, "result": {"activation_open": ends < 2}}
+
+    report = run_layer_session(harness, prompt="opening", workdir=tmp_path, call=call,
+                               sleep=lambda s: None)
+    assert report["stop"] == "lower_finished" and report["turns"] == 2
+    ends = [c for c in calls if c["op"] == "layer.turn_end"]
+    assert [(c["answered"], c["error_kind"], c["error"]) for c in ends] == [
+        (False, "driver_http_error", "HTTP 400: bad request"),
+        (False, "driver_shape_error", "no choices in response")]
+
+
+def test_an_answered_turn_carries_no_reason_at_all(tmp_path):
+    """A reason is written only for a turn that produced no reply."""
+    from rsiplat.runner.own_loop import run_layer_session
+    harness = _Harness(tmp_path, [{}])
+    replies = iter([
+        {"ok": True, "result": {"state": "activation", "prompt": "brief 1", "round": 1}},
+        {"ok": True, "result": {"activation_open": False}},
+        {"ok": True, "result": {"state": "finished", "lower": {"state": "completed"}}}])
+    calls = []
+    run_layer_session(harness, prompt="opening", workdir=tmp_path,
+                      call=lambda request: calls.append(request) or next(replies),
+                      sleep=lambda s: None)
+    end = [c for c in calls if c["op"] == "layer.turn_end"][0]
+    assert end["answered"] is True
+    assert "error" not in end and "error_kind" not in end
+
+
+def _one_layer(tmp_path, *, max_turns=40):
+    """One L1 coordinator over a base task, with its activation already open."""
+    broker = _Broker()
+    base = _Host(tmp_path / "L0", broker=broker)
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    coordinator = LayerCoordinator(
+        host, structure=_declare(1, {"activation": {"plugin": "schedule"},
+                                     "max_turns_per_activation": max_turns,
+                                     "activation_timeout_s": 30}),
+        index=1, service=_Service(base, lambda: False), lower_harness=tmp_path / "bh",
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
+        poll_s=0.02, final_review=False)
+    action = LayerAction(coordinator)
+    coordinator.start()
+    broker.completed = 1
+    BaseLayerAction(base.layer_link, base).call("turn_end", {})
+    state = action.call("await", {"timeout": 5})
+    assert state["state"] == "activation"
+    return coordinator, action, host
+
+
+def test_forty_identical_failures_cost_one_record_not_forty(tmp_path):
+    """Distinct reasons only -- an activation's record stays readable."""
+    coordinator, action, host = _one_layer(tmp_path)
+    try:
+        for _ in range(12):
+            action.call("turn_end", {"answered": False, "error_kind": "driver_http_error",
+                                     "error": "HTTP 400: bad request"})
+        action.call("turn_end", {"answered": False, "error_kind": "driver_shape_error",
+                                 "error": "no choices in response"})
+        assert coordinator.current["turns"] == 13
+        assert coordinator.current["answered_turns"] == 0
+        assert coordinator.current["turn_errors"] == [
+            {"error_kind": "driver_http_error", "error": "HTTP 400: bad request"},
+            {"error_kind": "driver_shape_error", "error": "no choices in response"}]
+        failed = [fields for event, fields in host.journal.events if event == "layer_turn_failed"]
+        assert len(failed) == 2
+        assert failed[0]["reported_error_kind"] == "driver_http_error"
+        assert failed[0]["turn"] == 1 and failed[1]["turn"] == 13
+    finally:
+        coordinator.close()
+
+
+def test_a_credential_in_a_turn_error_does_not_reach_the_journal(tmp_path):
+    """A trajectory is a deliverable, and the text comes from a provider."""
+    coordinator, action, host = _one_layer(tmp_path)
+    try:
+        action.call("turn_end", {"answered": False, "error_kind": "driver_http_error",
+                                 "error": "401 from https://api.example/v1 key=sk-abcdefgh12345678"})
+        failed = [fields for event, fields in host.journal.events if event == "layer_turn_failed"]
+        assert len(failed) == 1
+        assert "sk-abcdefgh12345678" not in failed[0]["reported_error"]
+        assert "[REDACTED]" in failed[0]["reported_error"]
+        assert "sk-abcdefgh12345678" not in json.dumps(coordinator.current["turn_errors"])
+    finally:
+        coordinator.close()
+
+
+def test_a_reasonless_unanswered_turn_is_still_just_counted(tmp_path):
+    """Nothing is invented for a caller that reported no reason."""
+    coordinator, action, host = _one_layer(tmp_path)
+    try:
+        action.call("turn_end", {"answered": False})
+        assert coordinator.current["turns"] == 1
+        assert "turn_errors" not in coordinator.current
+        assert not [e for e, _ in host.journal.events if e == "layer_turn_failed"]
+    finally:
+        coordinator.close()
+
+
+def test_the_reason_lands_in_the_closed_activation_record(tmp_path):
+    """So a finished run says why its layer never spoke, without the trace."""
+    coordinator, action, host = _one_layer(tmp_path, max_turns=2)
+    try:
+        action.call("turn_end", {"answered": False, "error_kind": "driver_http_error",
+                                 "error": "HTTP 400: bad request"})
+        closed = action.call("turn_end", {"answered": False, "error_kind": "driver_http_error",
+                                          "error": "HTTP 400: bad request"})
+        assert closed == {"activation_open": False}
+        record = coordinator.activations[-1]
+        assert record["answered_turns"] == 0 and record["decision"]["kind"] == "no_decision"
+        assert record["turn_errors"] == [{"error_kind": "driver_http_error",
+                                          "error": "HTTP 400: bad request"}]
+        written = [json.loads(line) for line in
+                   (coordinator.root / "activations.jsonl").read_text().splitlines()]
+        assert written[-1]["turn_errors"] == record["turn_errors"]
+    finally:
+        coordinator.close()
+
+
+def test_a_layer_session_offers_its_trace_while_it_waits_not_only_after_turns(tmp_path):
+    """The session that was lost in ac001-val-ai4ai-double-20261107a.
+
+    A layer session spends almost all of its life waiting for the stack to
+    activate it -- there the remote host closed L1's channel after 7h26m -- so a
+    copy taken only after a turn would be rate-limited away and never retaken.
+    The hook is offered on every pass of the wait as well, and the turn count it
+    carries is what lets a reader see which turns a copy can contain.
+    """
+    from rsiplat.runner.own_loop import run_layer_session
+    harness = _Harness(tmp_path, [{"prompt": "keep looking"}, {}])
+    replies = iter([
+        {"ok": True, "result": {"state": "waiting"}},
+        {"ok": True, "result": {"state": "activation", "prompt": "brief 1", "round": 1}},
+        {"ok": True, "result": {"activation_open": True}},
+        {"ok": True, "result": {"activation_open": False}},
+        {"ok": True, "result": {"state": "finished", "lower": {"state": "completed"}}}])
+    offered = []
+    report = run_layer_session(harness, prompt="opening", workdir=tmp_path,
+                               call=lambda request: next(replies), sleep=lambda s: None,
+                               after_turn=offered.append)
+    assert report["stop"] == "lower_finished" and report["turns"] == 2
+    # Two waits before any turn, then after turn 1, after turn 2, then the
+    # wait that finds the lower layer finished.
+    assert offered == [0, 0, 1, 2, 2]
+
+
+def test_a_layer_session_reaches_its_own_stop_when_a_snapshot_cannot_be_written(tmp_path):
+    """Evidence taken beside a session is never a gate on it."""
+    from rsiplat.runner.own_loop import run_layer_session
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, snapshot_writer
+    harness = _Harness(tmp_path, [{}])
+    replies = iter([
+        {"ok": True, "result": {"state": "activation", "prompt": "brief 1", "round": 1}},
+        {"ok": True, "result": {"activation_open": False}},
+        {"ok": True, "result": {"state": "finished", "lower": {"state": "completed"}}}])
+    broken = SimpleNamespace(capabilities=lambda: None, trace_sources=lambda session: 1 / 0)
+    report = run_layer_session(
+        harness, prompt="opening", workdir=tmp_path, call=lambda request: next(replies),
+        sleep=lambda s: None,
+        after_turn=snapshot_writer(broken, session_id="agent", workdir=tmp_path,
+                                   spec=AgentEvidenceSpec(native_trace="required",
+                                                          stream_interval_s=1)))
+    assert report["stop"] == "lower_finished" and report["turns"] == 1
+
+
 def test_layer_runner_finishes_when_its_driver_never_answers(tmp_path):
     """A revoked key must end the stack, not have it wait on every activation."""
     from rsiplat.runner.own_loop import run_layer_session
@@ -564,7 +785,10 @@ def test_layer_plugin_options_lower_layer_and_final(tmp_path):
     layers = [{"activation": {"plugin": "schedule", "options": {"every": 1}}}, {"max_turns_per_activation": 3}]
     plugin = LayerEvaluation(base_config=base, layers=layers, layer_harness=str(_harness(tmp_path / "lh")))
     assert plugin.index == 2
-    assert plugin.freeze(None) == {"layer": {"role": "layer", "index": 2, "lower": "L1"}}
+    frozen = plugin.freeze(None)["layer"]
+    assert {key: frozen[key] for key in ("role", "index", "lower", "operation", "depth")} == {
+        "role": "layer", "index": 2, "lower": "L1", "operation": "layer", "depth": 3}
+    assert frozen["structure"] == plugin.structure.to_dict()
     fields = plugin.prepare(None)
     assert fields["adapter"] == "layer" and fields["evaluator_runtime"]["fingerprint"].startswith("layer@sha256:")
     source = tmp_path / "launch.json"
@@ -639,3 +863,559 @@ def test_base_run_does_not_hold_the_round_that_reached_the_score_target(tmp_path
     assert action.call("turn_end", {}) == {"hold": False}
     broker.target = None
     assert action.call("turn_end", {}) == {"hold": True, "round": 1}
+
+
+def test_layer_runner_stops_at_the_first_turn_when_the_engine_is_absent(tmp_path):
+    """A worker image without the selected engine ends the session, not 120 turns.
+
+    epfl6-layered-20261102b ran a layer whose image had no claude
+    binary. Every turn returned "claude-code engine is not installed", which
+    is not a transient upstream failure and cannot become one, yet the session
+    spent the full 40-turn cap on each of three activations before
+    driver_stall_activations ended it -- 120 model-less turns, and three
+    activations recorded as decisions. The condition is known at turn one.
+    """
+    from rsiplat.runner.own_loop import run_layer_session
+
+    class NoEngine:
+        def run_turn(self, prompt, session_id=None):
+            return SimpleNamespace(status="error", error_kind="harness_not_installed",
+                                   error="claude-code engine is not installed")
+
+    replies = iter([{"ok": True, "result": {"state": "activation", "prompt": "brief", "round": 1}},
+                    {"ok": True, "result": {"activation_open": True}}])
+    calls: list = []
+    report = run_layer_session(NoEngine(), prompt="opening", workdir=tmp_path,
+                               call=lambda request: calls.append(request) or next(replies),
+                               sleep=lambda s: None, driver_retries=60, driver_stall_activations=3)
+    assert report["stop"] == "driver_unavailable" and report["harness_installed"] is False
+    assert report["turns"] == 1 and report["activations"] == 1
+    assert report["error"] == "claude-code engine is not installed"
+    # The one turn it did take is reported as unanswered, so the Host closes
+    # that activation as stalled rather than as a pass.
+    # The turn says why, not just that it did not answer: a run that ends here
+    # otherwise leaves the reason only in a native trace that may not survive.
+    assert calls[-1] == {"op": "layer.turn_end", "answered": False,
+                         "error_kind": "harness_not_installed",
+                         "error": "claude-code engine is not installed"}
+
+
+def _bare_coordinator(tmp_path, max_turns=3):
+    """A coordinator with its record directories, and no stack under it."""
+    base = _Host(tmp_path / "L0", broker=_Broker())
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    coordinator = LayerCoordinator(
+        host, structure=_declare(1, {"max_turns_per_activation": max_turns, "activation_timeout_s": 30}),
+        index=1, service=_Service(base, lambda: False), lower_harness=tmp_path / "bh",
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None, poll_s=0.02,
+        final_review=False)
+    coordinator.root.mkdir(parents=True, exist_ok=True)
+    return coordinator
+
+
+def _open_activation(activation_id, *, round_, kind="round"):
+    return {"id": activation_id, "round": round_, "kind": kind, "state": "open", "opened_at": "now",
+            "turns": 0, "answered_turns": 0, "decision": None, "lower_version": "v000",
+            "workdir": f"layer/{activation_id}/lower_harness", "brief": "b"}
+
+
+def test_a_stalled_activation_cannot_be_recorded_as_a_decision(tmp_path):
+    """The acceptance test for DECISION as a first-class improvement object.
+
+    Seed epfl6-layered-20261102b recorded
+    ``{"kind": "pass", "note": "no decision within 40 turns", "auto": true}``
+    for three activations whose engine was never installed -- byte for byte
+    what a layer that read the round and deliberately declined writes. So the
+    run looked like three rounds of layering, contained none, and was reported
+    as the mechanism working.
+
+    With a typed decision carrying required grounds, "no grounds because the
+    driver was unavailable" cannot be written as a pass, and the two are told
+    apart by reading the ledger alone: no activations.jsonl, no agent stdout,
+    no trajectory.
+    """
+    from rsiplat.improvement_object import DecisionOutcome, VersionLedger
+    coordinator = _bare_coordinator(tmp_path, max_turns=3)
+
+    # One activation in which the layer never speaks: the Host closes it.
+    coordinator.current = _open_activation("a001", round_=1)
+    assert coordinator.turn_end(answered=False) == {"activation_open": True, "turns": 1}
+    coordinator.turn_end(answered=False)
+    assert coordinator.turn_end(answered=False) == {"activation_open": False}
+
+    # One in which it speaks and then declines, with grounds.
+    coordinator.current = _open_activation("a002", round_=2)
+    coordinator.turn_end(answered=True)
+    coordinator.pass_("round 1 is still the best harness; nothing worth changing yet")
+
+    # Everything below reads only the ledger.
+    decisions = VersionLedger(coordinator.root / "objects").decisions()
+    assert [d.decision_id for d in decisions] == ["L1:a001", "L1:a002"]
+    stall, declination = decisions
+    assert stall.outcome is DecisionOutcome.NO_DECISION and stall.is_decision() is False
+    assert stall.grounds == "" and "no decision within 3 turns" in stall.reason
+    assert stall.detail["answered_turns"] == 0 and stall.detail["turns"] == 3
+    assert declination.outcome is DecisionOutcome.DECLINED and declination.is_decision() is True
+    assert "nothing worth changing" in declination.grounds
+    assert [d.decision_id for d in
+            VersionLedger(coordinator.root / "objects").decisions(made_only=True)] == ["L1:a002"]
+    # And the activation record points at the ledger rather than holding the grounds.
+    assert coordinator.activations[0]["decision"]["decision_id"] == "L1:a001"
+    assert coordinator.activations[0]["decision"]["outcome"] == "no_decision"
+
+
+def test_a_commit_selects_a_version_out_of_the_set_that_existed(tmp_path):
+    """A commit is a selection, and its record says over which candidate set."""
+    from rsiplat.improvement_object import DecisionOutcome
+    coordinator = _bare_coordinator(tmp_path)
+    act = _open_activation("a001", round_=1)
+    decision = coordinator._decision_record(
+        act, {"kind": "commit", "version": "v001", "note": "tightened the ABC flow caps"})
+    assert decision.outcome is DecisionOutcome.SELECTED and decision.selected == "v001"
+    assert "v001" in decision.considered and decision.from_versions == ("v000",)
+    assert "ABC flow caps" in decision.grounds
+
+
+def test_finalize_without_a_selection_still_reports_the_best_scored_attempt():
+    """The bare reason string discarded everything the run had measured.
+
+    epfl6-layered-20261102b propagated task_finalization_failed with
+    {"ok": false, "reason": "Agent did not finish and select a completed
+    candidate"} and nothing else, although its broker held three scored
+    attempts. Selecting stays the Agent's decision -- this reports, it does
+    not select.
+    """
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    best = {"attempt_id": "att-29bbee1373", "score": 1.19062692868011, "scored_attempts": 3,
+            "completed_attempts": 3, "direction": "minimize", "metric": "mean_lut_ratio"}
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False)
+    setup.context = None
+    setup.broker = SimpleNamespace(selected_attempt_id=None, best_scored_attempt=lambda: best)
+    setup.overrides = {}
+    report = setup.finalize(None, None, {"ok": False})
+    assert report["ok"] is False and report["best_scored_attempt"] == best
+    assert "did not finish and select" in report["reason"]
+    # Nothing was selected on the Agent*s behalf.
+    assert "selected_attempt_id" not in report
+    # And it is the same summary a controller stop records.
+    assert setup.scored_so_far() == {"best_scored_attempt": best}
+
+
+def test_a_failed_final_label_keeps_the_labels_already_measured(tmp_path, monkeypatch):
+    """A later label's failure discarded an earlier label's completed metrics.
+
+    self-harness-gpqa-gen0-20261017e selected att round-3, its final evaluation
+    of ``selected`` completed (accuracy 0.84, invalid_answer_rate 0.12), and the
+    configured reference label ``generation_harness`` then failed with "artifact
+    stream failed". finalize returned {"ok": false, "reason": "fixed final
+    evaluation failed", "phase": "generation_harness"} and the completed
+    measurement went with it, so the run reported no number at all. The protocol
+    is still incomplete -- ok stays false and nothing is selected -- but what was
+    measured is named as measured.
+    """
+    from rsiplat.eval_broker import EvalBrokerError
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+
+    class _Final:
+        def __init__(self):
+            self.seen = []
+
+        def submit_attempt(self, request, designated=None):
+            self.seen.append(designated.label)
+            if designated.label == "selected":
+                return {"metrics": {"accuracy": 0.84, "invalid_answer_rate": 0.12}}
+            raise EvalBrokerError("artifact stream failed; control-plane diagnostics required", "backend")
+
+        def close(self):
+            self.closed = True
+
+    session = _Final()
+    import rsiplat.eval_broker as broker_module
+    import rsiplat.evaluation_runtime as runtime_module
+    monkeypatch.setattr(broker_module.EvalBroker, "open_final", classmethod(lambda cls, *a, **k: session))
+    monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)
+
+    identity = {"path": str(tmp_path), "attempt_id": "round-3", "kind": "agent_harness",
+                "recorded_sha256": "0" * 64, "provenance": {}}
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False, final=None, candidate_digest=lambda path: "1" * 64)
+    setup.context = None
+    setup.registry = None
+    setup.final_config = {"candidates": ["selected", "generation_harness"]}
+    setup.broker = SimpleNamespace(
+        selected_attempt_id="round-3", selected_reference_id=None,
+        selected_payload_path=lambda: tmp_path,
+        selected_identity=lambda: identity,
+        reference_identity=lambda label: identity,
+        monitor=SimpleNamespace(rules=None))
+    host = SimpleNamespace(run_dir=tmp_path, resumed=False,
+                           trajectory_journal=lambda: SimpleNamespace(append=lambda *a, **k: None))
+    package = SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation={"split": "validation"})))
+
+    report = setup.finalize(host, package, {"ok": True})
+    assert session.seen == ["selected", "generation_harness"]
+    assert report["ok"] is False and report["phase"] == "generation_harness"
+    assert report["reason"] == "fixed final evaluation failed"
+    assert report["measured"] == {"selected": {"accuracy": 0.84, "invalid_answer_rate": 0.12}}
+    # An incomplete protocol still reports no metrics as the run's result.
+    assert "metrics" not in report
+
+
+def test_finalize_without_a_broker_reports_no_scores_rather_than_failing():
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False)
+    setup.context = setup.broker = None
+    setup.overrides = {}
+    assert setup.scored_so_far() == {}
+    assert setup.finalize(None, None, {"ok": False})["ok"] is False
+
+
+def test_a_pass_needs_its_grounds_just_as_a_commit_needs_its_note(tmp_path):
+    """Declining is a decision, so it may not be recorded without grounds.
+
+    ``commit`` has always required -m. ``pass`` did not, which left the
+    decision a layer makes most often as the only one with no required
+    grounds -- and a pass with nothing to say is shaped exactly like an
+    activation nobody answered in, which is the confusion
+    epfl6-layered-20261102b was misread through.
+    """
+    coordinator = _bare_coordinator(tmp_path)
+    coordinator.current = _open_activation("a001", round_=1)
+    with pytest.raises(LayerError, match="pass needs -m"):
+        coordinator.pass_("   ")
+    assert coordinator.current is not None, "a refused pass leaves the activation open"
+    coordinator.pass_("the base solver is still improving on its own")
+    assert coordinator.activations[-1]["decision"]["outcome"] == "declined"
+
+
+def test_the_turn_an_agent_decides_inside_counts_as_answered(tmp_path):
+    """A real decision must not read like an activation nobody spoke in.
+
+    ``layer.turn_end`` credits a turn that answered, but an Agent that decides
+    inside a turn never ends that turn, so the credit never happened and the
+    decision closed with ``answered_turns`` 0 -- the same number a stall
+    writes. Seen live: ``epfl6-layered-20261102c`` L1 ``a001`` closed
+    ``turns 1, answered_turns 0`` on a pass whose note read "Round 1 improved
+    1.577->1.273 ... No harness problem evident; keep v000."
+    """
+    coordinator = _bare_coordinator(tmp_path)
+    coordinator.current = _open_activation("a001", round_=1)
+    coordinator.pass_("round 1 improved on its own; no harness problem evident")
+    record = coordinator.activations[-1]
+    assert record["turns"] == 1 and record["answered_turns"] == 1
+    assert record["decision"]["outcome"] == "declined"
+
+    # An activation the Host closed is still uncredited, which is the point.
+    coordinator.current = _open_activation("a002", round_=2)
+    for _ in range(3):
+        coordinator.turn_end(answered=False)
+    stalled = coordinator.activations[-1]
+    assert stalled["answered_turns"] == 0
+    assert stalled["decision"]["outcome"] == "no_decision"
+
+
+# ------------------------------------------ the lap, and a lower run that failed
+def _one_round(base, broker, submits, *, score=0.3, attempt="eval-1"):
+    """Finish one base round and hold the boundary, as the base runner does."""
+    with submits.open("a") as stream:
+        stream.write(json.dumps({"event": "submit", "ok": True, "attempt_id": attempt,
+                                 "aggregate": score}) + "\n")
+    broker.completed = len(submits.read_text().splitlines())
+    BaseLayerAction(base.layer_link, base).call("turn_end", {})
+
+
+def _stack_of_one(tmp_path, *, ended="completed", returncode=0, finished=None, final_review=True,
+                  settings=None):
+    """L1 over L0, with the lower run's end state under the test's control."""
+    broker = _Broker()
+    base = _Host(tmp_path / "L0", broker=broker)
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    done = [] if finished is None else finished
+    coordinator = LayerCoordinator(
+        host, structure=_declare(1, settings or {"max_turns_per_activation": 5,
+                                                 "activation_timeout_s": 30}),
+        index=1, service=_Service(base, lambda: bool(done), ended=ended, returncode=returncode),
+        lower_harness=tmp_path / "bh", workspace=host.workspace,
+        profile=AgentProfile(host, "dsh", None), link=None, poll_s=0.02,
+        final_review=final_review)
+    return coordinator, base, host, broker, done
+
+
+def test_each_boundary_is_one_lap_of_the_declared_cycle(tmp_path):
+    """The boundary runs on the platform's loop runner, not beside it.
+
+    The layer's work at a boundary is the ``experiment->observe`` step of its
+    own cycle, executed through the one operation contract: the registered
+    ``layer`` object is resolved out of ``rsiplat.loop_operations``, handed
+    exactly its declared ``lower_rounds``, and checked for the
+    ``lower_harness`` it declared. The lap is recorded the way every other
+    configured loop records one.
+    """
+    coordinator, base, host, broker, _ = _stack_of_one(tmp_path)
+    coordinator.start()
+    assert sorted(coordinator.runner.operations) == ["layer"]
+    _one_round(base, broker, base.run_dir / "monitor_trajectory.jsonl")
+    assert coordinator.await_activation(5)["state"] == "activation"
+    coordinator.commit("# base v1 written by the layer")
+    deadline = time.monotonic() + 5
+    laps = coordinator.root / "laps.jsonl"
+    while time.monotonic() < deadline and not laps.is_file():
+        time.sleep(0.02)
+    lap, = [json.loads(line) for line in laps.read_text().splitlines()]
+    assert [row["step"] for row in lap["steps"]] == ["L1/round/1/change/0",
+                                                     "L1/round/1/experiment->observe/0"]
+    # The lower cycle is another process, so what it produced was handed over.
+    assert lap["steps"][0]["inputs"] == ["lower_rounds", "lower_result"]
+    assert lap["steps"][0]["nested"] == [] and lap["steps"][1]["inputs"] == ["lower_rounds"]
+    assert {row["position"]: row["operation"] for row in lap["satisfied"]} == {
+        "change": "L0", "experiment": "L0", "experiment->observe": "L1"}
+    assert sorted(lap["free_positions"]) == ["change->experiment", "observe", "observe->change"]
+    # And the version the operation produced is the one the layer committed.
+    assert lap["carried"] == ["lower_harness", "lower_result", "lower_rounds"]
+    coordinator.close()
+
+
+def test_a_failed_lower_run_opens_no_final_review(tmp_path):
+    """The epfl6-layered-20261103f shape, from its journal.
+
+    L0's controller exited with returncode 1. The parent noticed in 8 seconds
+    -- that was never the gap -- and then opened a final review that the upper
+    Agent never answered and held it for the full six-hour
+    ``activation_timeout_s``, ending the run with no sealed result. A review of
+    a run that failed can decide nothing: there is no next round for a harness
+    to reach, and the rounds it would reflect on were cut short by the failure.
+    So none is opened, and the skip is on the journal with the state and the
+    returncode that caused it.
+    """
+    coordinator, base, host, broker, done = _stack_of_one(
+        tmp_path, ended="failed", returncode=1, finished=[True])
+    (base.run_dir / "monitor_trajectory.jsonl").write_text(
+        json.dumps({"event": "submit", "ok": True, "attempt_id": "eval-1", "aggregate": 0.3}) + "\n")
+    coordinator.start()
+    assert coordinator.await_activation(5)["state"] == "finished"
+    assert coordinator.activations == []
+    assert coordinator.lower_result["state"] == "failed" and coordinator.lower_result["returncode"] == 1
+    skipped = [fields for event, fields in host.journal.events if event == "layer_final_review_skipped"]
+    assert skipped == [{"index": 1, "round": 1, "lower_state": "failed", "returncode": 1,
+                        "reason": "the lower run did not complete, so a review of it cannot decide anything"}]
+    assert not any(event == "layer_activation_opened" for event, _ in host.journal.events)
+    coordinator.close()
+
+
+def test_a_completed_lower_run_still_gets_its_final_review(tmp_path):
+    """The other half of the same condition: completing is what makes it reviewable."""
+    coordinator, base, host, broker, done = _stack_of_one(tmp_path, finished=[True])
+    (base.run_dir / "monitor_trajectory.jsonl").write_text(
+        json.dumps({"event": "submit", "ok": True, "attempt_id": "eval-1", "aggregate": 0.3}) + "\n")
+    coordinator.start()
+    opened = coordinator.await_activation(5)
+    assert opened["state"] == "activation" and opened["kind"] == "final" and opened["round"] == 1
+    coordinator.pass_("retrospective written")
+    assert coordinator.await_activation(5)["state"] == "finished"
+    coordinator.close()
+
+
+def test_an_activation_open_when_the_lower_run_dies_is_closed_as_no_decision(tmp_path):
+    """The wait loop watches the lower run, not only its deadline.
+
+    A round activation's only outcome that changes anything is a commit, and a
+    commit installs its harness through the lower run's own child-control
+    socket. Once that run is gone the activation is undecidable rather than
+    slow, and waiting out ``activation_timeout_s`` holds a lease for nothing.
+    It is closed as the absence of a decision, naming why -- which is not a
+    ``pass``, so it cannot be read as a layer that looked and declined.
+    """
+    from rsiplat.improvement_object import DecisionOutcome
+
+    coordinator, base, host, broker, done = _stack_of_one(
+        tmp_path, ended="failed", returncode=1, settings={"activation_timeout_s": 3600})
+    coordinator.start()
+    _one_round(base, broker, base.run_dir / "monitor_trajectory.jsonl")
+    assert coordinator.await_activation(5)["state"] == "activation"
+    done.append(True)  # the lower run dies while the layer is still thinking
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not coordinator.activations:
+        time.sleep(0.02)
+    closed, = coordinator.activations
+    assert closed["decision"]["kind"] == "no_decision"
+    assert closed["decision"]["outcome"] == DecisionOutcome.NO_DECISION.value
+    assert "no harness change can reach a run that has gone" in closed["decision"]["note"]
+    # And no final review follows a run that failed.
+    assert coordinator.await_activation(5)["state"] == "finished"
+    assert len(coordinator.activations) == 1
+    coordinator.close()
+
+
+def test_a_fallback_without_a_final_protocol_selects_nothing(tmp_path):
+    """The fallback falls back on selection, so it needs a protocol to measure with.
+
+    A task that declares no final protocol has no held-out measurement for
+    anyone. Designating a candidate there would add a selection claim and no
+    number, which is the one thing this must not do.
+    """
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    best = {"attempt_id": "att-89e8f9a1b5", "score": 1.1656666328980632, "scored_attempts": 1,
+            "completed_attempts": 1, "direction": "minimize", "metric": "mean_lut_ratio",
+            "split": "validation", "measured_on": "gate_session"}
+    noted = []
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False, final=None)
+    setup.context = None
+    setup.final_config = None
+    setup.overrides = {"unselected_fallback": "best_scored"}
+    setup.broker = SimpleNamespace(selected_attempt_id=None, best_scored_attempt=lambda: best)
+    host = SimpleNamespace(trajectory_journal=lambda: SimpleNamespace(
+        append=lambda event, **fields: noted.append((event, fields))))
+    report = setup.finalize(host, None, {"ok": False})
+    assert report["ok"] is False and "selected_attempt_id" not in report
+    assert report["best_scored_attempt"] == best
+    assert noted == [("unselected_fallback_skipped",
+                      {"reason": "task declares no final protocol"})]
+
+
+def test_a_configured_fallback_designates_the_best_attempt_and_still_measures_it(tmp_path, monkeypatch):
+    """What the run reports is the protocol's number, never the gate score.
+
+    Of 27 runs with a score and no selection, 24 ended on infrastructure after
+    the work was measured and 3 lost research work. With
+    overrides.unselected_fallback best_scored the best measured attempt becomes
+    the final candidate and the fixed final protocol runs on it.
+
+    The two numbers in this fixture are both real epfl6 measurements on
+    different splits -- 1.1656666328980632 is epfl6-single-20261103h's gate
+    score on validation, 1.5132359001379403 is epfl6-layered-20261102c's
+    held-out score on test -- because the whole point is that the first may
+    never stand in for the second.
+    """
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+
+    class _Final:
+        def __init__(self):
+            self.seen = []
+
+        def submit_attempt(self, request, designated=None):
+            self.seen.append((designated.label, designated.attempt_id, designated.purpose))
+            return {"metrics": {"mean_lut_ratio": 1.5132359001379403}}
+
+        def close(self):
+            self.closed = True
+
+    class _Broker:
+        selected_reference_id = None
+        monitor = SimpleNamespace(rules=None)
+
+        def __init__(self):
+            self.selected_attempt_id = None
+            self.designated = []
+
+        def best_scored_attempt(self):
+            return {"attempt_id": "att-89e8f9a1b5", "score": 1.1656666328980632,
+                    "scored_attempts": 4, "completed_attempts": 4, "direction": "minimize",
+                    "metric": "mean_lut_ratio", "split": "validation",
+                    "measured_on": "gate_session"}
+
+        def designate_unselected(self, attempt_id):
+            self.designated.append(attempt_id)
+            self.selected_attempt_id = attempt_id
+            return {"attempt_id": attempt_id, "selected": True, "selected_by": "host_fallback"}
+
+        def selected_payload_path(self):
+            return tmp_path
+
+        def selected_identity(self):
+            return {"path": str(tmp_path), "attempt_id": self.selected_attempt_id,
+                    "kind": "solver", "recorded_sha256": "0" * 64, "provenance": {}}
+
+    session = _Final()
+    import rsiplat.eval_broker as broker_module
+    import rsiplat.evaluation_runtime as runtime_module
+    monkeypatch.setattr(broker_module.EvalBroker, "open_final", classmethod(lambda cls, *a, **k: session))
+    monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)
+
+    noted = []
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False, final=None,
+                                   candidate_digest=lambda path: "1" * 64)
+    setup.context = None
+    setup.registry = None
+    setup.final_config = {"candidates": ["selected"]}
+    setup.overrides = {"unselected_fallback": "best_scored"}
+    setup.broker = _Broker()
+    host = SimpleNamespace(run_dir=tmp_path, resumed=False,
+                           trajectory_journal=lambda: SimpleNamespace(
+                               append=lambda event, **fields: noted.append((event, fields))))
+    package = SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation={"split": "validation"})))
+
+    report = setup.finalize(host, package, {"ok": False, "stop": "transport_error"})
+    assert setup.broker.designated == ["att-89e8f9a1b5"]
+    assert session.seen == [("selected", "att-89e8f9a1b5", "selected")]
+    assert report["ok"] is True and report["selected_attempt_id"] == "att-89e8f9a1b5"
+    # The number the run reports comes from the final protocol.
+    assert report["metrics"] == {"selected": {"mean_lut_ratio": 1.5132359001379403}}
+    # And the candidate is marked as designated, not chosen.
+    assert report["selected_by"] == "host_fallback"
+    assert report["fallback"] == {"select": "best_scored", "agent_stop": "transport_error",
+                                  "gate_score": 1.1656666328980632, "gate_metric": "mean_lut_ratio",
+                                  "gate_split": "validation", "scored_attempts": 4,
+                                  "completed_attempts": 4, "attempt_id": "att-89e8f9a1b5"}
+    assert report["metrics"]["selected"]["mean_lut_ratio"] != report["fallback"]["gate_score"]
+    assert [event for event, _ in noted] == ["unselected_fallback_designated",
+                                             "task_fixed_final_protocol"]
+
+
+def test_a_fallback_run_keeps_the_sessions_own_verdict(tmp_path, monkeypatch):
+    """A measured fallback does not turn a failed session into a finished run.
+
+    finalize reporting ok True means the protocol completed. The session's own
+    ok stays what it was, which is how rsiplat.run_config decides the run's
+    stop reason, so a fallback adds a number without claiming the Agent
+    finished.
+    """
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False,
+                                   final=lambda context, broker: {"ok": True, "metrics": {"m": 1.0}})
+    setup.context = None
+    setup.final_config = {"candidates": ["selected"]}
+    setup.overrides = {"unselected_fallback": "best_scored"}
+    best = {"attempt_id": "att-1", "score": 1.0, "split": "validation"}
+    setup.broker = SimpleNamespace(
+        selected_attempt_id=None, best_scored_attempt=lambda: best,
+        designate_unselected=lambda attempt_id: {"attempt_id": attempt_id, "selected": True,
+                                                 "selected_by": "host_fallback"})
+    host = SimpleNamespace(trajectory_journal=lambda: SimpleNamespace(append=lambda *a, **k: None))
+    report = setup.finalize(host, None, {"ok": False, "stop": "transport_error"})
+    # A plugin-owned final protocol is marked too, so the mark does not depend
+    # on which branch produced the report.
+    assert report["ok"] is True and report["selected_by"] == "host_fallback"
+    assert report["fallback"]["agent_stop"] == "transport_error"
+
+
+def test_a_refused_designation_leaves_the_bare_reason_and_says_why(tmp_path):
+    """A fallback that cannot designate must not report a selection."""
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from rsiplat.eval_broker import EvalBrokerError
+
+    def refuse(attempt_id):
+        raise EvalBrokerError("att-0 is already the final candidate", "policy")
+
+    noted = []
+    best = {"attempt_id": "att-1", "score": 1.0, "split": "validation"}
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False, final=None)
+    setup.context = None
+    setup.final_config = {"candidates": ["selected"]}
+    setup.overrides = {"unselected_fallback": "best_scored"}
+    setup.broker = SimpleNamespace(selected_attempt_id=None, best_scored_attempt=lambda: best,
+                                   designate_unselected=refuse)
+    host = SimpleNamespace(trajectory_journal=lambda: SimpleNamespace(
+        append=lambda event, **fields: noted.append((event, fields))))
+    report = setup.finalize(host, None, {"ok": False})
+    assert report["ok"] is False and "selected_attempt_id" not in report
+    assert report["best_scored_attempt"] == best
+    assert noted[0][0] == "unselected_fallback_refused"
+    assert noted[0][1]["error_type"] == "EvalBrokerError"

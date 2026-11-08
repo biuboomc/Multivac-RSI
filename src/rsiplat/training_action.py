@@ -20,6 +20,7 @@ from rsiplat.evaluation_handoff import EvaluationHandoffs
 from rsiplat.operation_jobs import OPERATION_ID_PATTERN, operation_submit_schema
 from rsiplat.provider_errors import redact_provider_text
 from rsiplat.compute.lease import lease_refusal
+from rsiplat.adapters import permitted_adapters
 
 
 def _digest(value):
@@ -33,7 +34,7 @@ FAILURE_FEEDBACK=('code','stderr_tail')
 
 
 class TrainingAction:
-    def __init__(self,*,adapter,service,artifacts,model,policy,workroot,run_dir,journal,startup_authority,
+    def __init__(self,*,adapter,adapters=None,service,artifacts,model,policy,policies=None,workroot,run_dir,journal,startup_authority,
                  data_roots=('data',),fixed_inputs=None,max_data_bytes=268435456,
                  max_request_bytes=65536,max_parallel=1,allow_model_evolution=False,max_manifest_bytes=4194304,
                  max_terminal_bytes=8388608,restore_terminal=False,ledger=None,restore_running=False,recovery_host=None,
@@ -49,7 +50,18 @@ class TrainingAction:
         if any(type(value) is not int or value<1 for value in (max_data_bytes,max_request_bytes,max_parallel)):
             raise ValueError('training limits must be positive integers')
         self.adapter,self.service,self.artifacts=adapter,service,artifacts
+        self.adapters=permitted_adapters(adapter,adapters,kind='training')
         self.model,self.policy=model,policy
+        # One recipe policy per permitted library: the parameter vocabulary is
+        # the library's, so the startup authority over the recipe is too.
+        self.policies=dict(policies) if policies is not None else {}
+        if self.policies:
+            if self.policies.get(adapter.capabilities().name) is not policy:
+                raise ValueError('the configured default training recipe policy must be among the permitted policies')
+            if set(self.policies)!=set(self.adapters):
+                raise ValueError('every permitted training library requires a recipe policy')
+        if any(not isinstance(item,TrainingRecipePolicy) for item in self.policies.values()):
+            raise ValueError('training requires a typed recipe policy for every permitted library')
         artifacts.resolve(model)
         self.workroot=Path(workroot).resolve(strict=True)
         self.data_roots=tuple(workspace_relative(value) for value in data_roots)
@@ -80,23 +92,56 @@ class TrainingAction:
             if ledger is None:raise ValueError('restored training requires the original ledger')
             self._restore_terminal(ledger)
 
+    def _policy_for(self,name):
+        """The recipe policy of one permitted library.
+
+        self.policy is read live for the configured default, so that binding
+        stays the single place the default is held.
+        """
+        if name==self.adapter.capabilities().name:return self.policy
+        policy=self.policies.get(name)
+        if policy is None:
+            raise TaskActionError('training library has no configured recipe policy: '+str(name))
+        return policy
+
+    def _adapter_for(self,name):
+        """The permitted training library by name.
+
+        An unpermitted library is refused by name: a run must never report a
+        result under a library it did not offer, so there is no fallback to the
+        configured default here.
+        """
+        # The configured default is read from self.adapter, live, so that
+        # binding stays the single place the default is held; the alternatives
+        # come from the permitted set frozen at startup.
+        if name==self.adapter.capabilities().name:return self.adapter
+        adapter=self.adapters.get(name)
+        if adapter is None:
+            raise TaskActionError('training library is outside the configured permitted set: '+str(name)
+                                  +'; permitted libraries are '+', '.join(sorted(self.adapters)))
+        return adapter
+
     @staticmethod
-    def prepare_running_restore(*,evidence,adapter,policy,model,artifacts,fixed_inputs,data_roots,allow_model_evolution,ledger,retention_journal):
+    def prepare_running_restore(*,evidence,adapter,adapters=None,policy,policies=None,model,artifacts,fixed_inputs,data_roots,allow_model_evolution,ledger,retention_journal):
         """Validate retained work without attaching resources or dispatching commands."""
         from rsiplat.operation_execution_recovery import OperationExecutionRecovery
-        if any(not callable(getattr(adapter,name,None)) for name in ('collect','validate_plan','validate_authorized_recipe')):
+        adapters=permitted_adapters(adapter,adapters,kind='training')
+        if any(not callable(getattr(item,name,None)) for item in adapters.values()
+               for name in ('collect','validate_plan','validate_authorized_recipe')):
             raise ValueError('training adapter does not implement original collection validation')
         inventory=evidence.state_inventory()
         terminal=[identifier for identifier,state in inventory.items() if state.get('state') in {'completed','failed'}]
         jobs=TrainingAction.validate_retained_snapshots(evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger,identifiers=terminal),
-            adapter=adapter,policy=policy,allow_model_evolution=allow_model_evolution)
+            adapter=adapter,adapters=adapters,policy=policy,policies=policies,allow_model_evolution=allow_model_evolution)
         active=[]
         for identifier in inventory:
             if identifier in terminal:continue
             snapshot=evidence.active_snapshot(identifier,artifacts=artifacts)
             state=snapshot['state'];manifest=snapshot['manifest'];payload=manifest['payload'];body=payload['request']
             plan=TrainingPlan.from_dict(payload['plan'])
-            if plan.sha256!=state['plan_sha256'] or plan.metadata.get('recipe_policy_sha256')!=policy.sha256:
+            job_policy=(policies or {}).get(plan.adapter,policy if plan.adapter==adapter.capabilities().name else None)
+            if (plan.sha256!=state['plan_sha256'] or job_policy is None
+                    or plan.metadata.get('recipe_policy_sha256')!=job_policy.sha256):
                 raise ValueError('running training plan or permission policy differs')
             parent=Candidate.from_dict(payload['parent']) if payload['parent'] else None
             if body.get('base_job_id') is not None:
@@ -112,11 +157,14 @@ class TrainingAction:
             if not any(relative==root or root in relative.parents for root in data_roots):raise ValueError('running training data is outside configured roots')
             if any(plan.inputs.get(name)!=ref for name,ref in fixed_inputs.items()):
                 raise ValueError('running training fixed inputs differ')
-            expected=policy.apply(body.get('changes',{}))
-            adapter.validate_authorized_recipe(plan,expected,artifacts=artifacts)
-            if _digest({'request':body,'model':requested_model.sha256,'data':plan.inputs['data'].sha256,'policy':policy.sha256})!=manifest['binding_sha256']:
+            expected=job_policy.apply(body.get('changes',{}))
+            running=adapters.get(plan.adapter)
+            if running is None:raise ValueError('running training library is not permitted by this run: '+str(plan.adapter))
+            running.validate_authorized_recipe(plan,expected,artifacts=artifacts)
+            if _digest({'request':body,'model':requested_model.sha256,'data':plan.inputs['data'].sha256,
+                        'policy':job_policy.sha256,'adapter':plan.adapter})!=manifest['binding_sha256']:
                 raise ValueError('running training semantic binding differs')
-            adapter.validate_plan(plan,artifacts=artifacts)
+            running.validate_plan(plan,artifacts=artifacts)
             recovered=OperationExecutionRecovery(evidence=evidence,identifier=identifier,manifest_sha256=state['manifest_sha256'],
                 artifacts=artifacts,ledger=ledger,retention_journal=retention_journal)
             if len(recovered.snapshots)!=1:raise ValueError('training plan collection requires one original resource')
@@ -129,7 +177,8 @@ class TrainingAction:
         return jobs,active
 
     def _restore_running(self,host,ledger):
-        self._jobs,active=self.prepare_running_restore(evidence=self.evidence,adapter=self.adapter,policy=self.policy,
+        self._jobs,active=self.prepare_running_restore(evidence=self.evidence,adapter=self.adapter,adapters=self.adapters,
+            policy=self.policy,policies=self.policies or None,
             model=self.model,artifacts=self.artifacts,fixed_inputs=self.fixed_inputs,data_roots=self.data_roots,
             allow_model_evolution=self.allow_model_evolution,ledger=ledger,retention_journal=host.gateway.retention_journal)
         for entry,recovered,lid,request_id in active:
@@ -142,19 +191,24 @@ class TrainingAction:
 
     def _restore_terminal(self,ledger):
         self._jobs=self.validate_retained_snapshots(self.evidence.terminal_snapshots(artifacts=self.artifacts,ledger=ledger),
-            adapter=self.adapter,policy=self.policy,allow_model_evolution=self.allow_model_evolution)
+            adapter=self.adapter,adapters=self.adapters,policy=self.policy,policies=self.policies or None,
+            allow_model_evolution=self.allow_model_evolution)
         for entry in self._jobs.values():self.journal.append('training_restored',job_id=entry['id'],
             state=entry['state'],terminal_sha256=entry['terminal_sha256'],research_owner='agent')
 
     @staticmethod
-    def validate_retained_snapshots(snapshots,*,adapter,policy,allow_model_evolution):
+    def validate_retained_snapshots(snapshots,*,adapter,adapters=None,policy,policies=None,allow_model_evolution):
+        adapters=permitted_adapters(adapter,adapters,kind='training')
         restored={}
         for snapshot in snapshots:
             state=snapshot['state'];manifest=snapshot['manifest'];payload=manifest['payload']
             plan=TrainingPlan.from_dict(payload['plan'])
-            if plan.sha256!=state['plan_sha256'] or plan.metadata.get('recipe_policy_sha256')!=policy.sha256:
+            expected=(policies or {}).get(plan.adapter,policy if plan.adapter==adapter.capabilities().name else None)
+            if (plan.sha256!=state['plan_sha256'] or expected is None
+                    or plan.metadata.get('recipe_policy_sha256')!=expected.sha256):
                 raise ValueError('retained training plan or policy differs')
-            if plan.adapter!=adapter.capabilities().name or plan.algorithm not in adapter.capabilities().algorithms:
+            retained=adapters.get(plan.adapter)
+            if retained is None or plan.algorithm not in retained.capabilities().algorithms:
                 raise ValueError('retained training adapter capability differs')
             candidate=Candidate.from_dict(state['candidate']) if state.get('candidate') is not None else None
             if (state['state']=='completed' and (candidate is None or candidate.meta.get('training_plan_sha256')!=plan.sha256)
@@ -183,8 +237,17 @@ class TrainingAction:
                     'operation':'train.evaluate','requires_completed_job':True}
         return {**caps.agent_projection(),'evaluation_handoff':evaluation,'adapter':self.adapter.capabilities().name,
             'submit_schema':operation_submit_schema(),
+            'permitted_libraries':{name:{'algorithms':sorted(item.capabilities().algorithms),
+                                         'input_contract':thaw_json(item.capabilities().input_contract),
+                                         'candidate_kinds':sorted(item.capabilities().candidate_kinds),
+                                         'mutable_fields':list(self._policy_for(name).mutable_fields),
+                                         'base_recipe':thaw_json(self._policy_for(name).base_recipe),
+                                         'recipe_policy_sha256':self._policy_for(name).sha256}
+                                   for name,item in sorted(self.adapters.items())},
             'request_schema':{'type':'object','required':['data_path'],'additionalProperties':False,
                 'properties':{'data_path':{'type':'string','minLength':1},
+                    'adapter':{'type':'string','enum':sorted(self.adapters),
+                        'description':'The training library to run this job. Omitted means the configured default; a library outside permitted_libraries is refused.'},
                     'changes':{'type':'object','propertyNames':{'pattern':'^/'},
                         'description':'Keys are canonical JSON pointers within mutable_fields. Omit fixed recipe fields; an empty object uses the base recipe.'},
                     'base_job_id':{'type':'string','minLength':1,
@@ -222,7 +285,7 @@ class TrainingAction:
             raise TaskActionError('evaluation attempt identity is invalid')
         if self.evaluator is None:raise TaskActionError('training evaluation is not configured')
         kind=self.evaluator.evaluation_target.get('candidate_kind')
-        if kind not in self.adapter.capabilities().candidate_kinds:
+        if not any(kind in item.capabilities().candidate_kinds for item in self.adapters.values()):
             raise TaskActionError('evaluation candidate kind is not a declared training output')
         if self.evaluator.evaluation_target.get('execution_mode')!='async':
             raise TaskActionError('training artifact handoff requires configured asynchronous evaluation')
@@ -248,7 +311,11 @@ class TrainingAction:
         return ref
 
     def _project(self,entry):
-        result={'job_id':entry['id'],'state':entry['state'],'plan_sha256':entry['plan'].sha256}
+        # The library that produced this job, and the image it ran in: a reader
+        # of control/training/<job>/state.json can tell which one without
+        # re-deriving it from the plan.
+        result={'job_id':entry['id'],'state':entry['state'],'plan_sha256':entry['plan'].sha256,
+                'adapter':entry['plan'].adapter,'adapter_image':entry['plan'].lease.image}
         result['manifest_sha256']=entry['manifest_sha256']
         if entry.get('terminal_sha256') is not None:result['terminal_sha256']=entry['terminal_sha256']
         if entry.get('candidate') is not None:result['candidate']=entry['candidate'].to_dict()
@@ -286,9 +353,13 @@ class TrainingAction:
         request=self._snapshot(payload.get('path'),self.limits[1])
         if request.is_dir:raise TaskActionError('training request must be a JSON file')
         body=json.loads(self.artifacts.read_text(request))
-        if not isinstance(body,dict) or set(body)-{'data_path','changes','base_job_id'}:
-            raise TaskActionError('training request may only select data, recipe changes and an authorized base job')
-        try:self.policy.apply(body.get('changes',{}))
+        if not isinstance(body,dict) or set(body)-{'data_path','changes','base_job_id','adapter'}:
+            raise TaskActionError('training request may only select data, recipe changes, a permitted training library and an authorized base job')
+        if 'adapter' in body and not isinstance(body['adapter'],str):
+            raise TaskActionError('training library must be named by one of train.describe permitted_libraries')
+        adapter=self._adapter_for(body.get('adapter',self.adapter.capabilities().name))
+        policy=self._policy_for(adapter.capabilities().name)
+        try:policy.apply(body.get('changes',{}))
         except (ValueError,PermissionError):
             raise TaskActionError('changes must map allowed canonical JSON pointers to values; use mutable_fields from train.describe and omit fixed recipe fields') from None
         data_path=workspace_relative(body.get('data_path'))
@@ -303,13 +374,14 @@ class TrainingAction:
                 previous=self._jobs.get(body['base_job_id'])
                 if previous is None or previous['state']!='completed':raise TaskActionError('base job is not a completed authorized training job')
                 parent=previous['candidate'];model=parent.artifacts[0]
-            binding=_digest({'request':body,'model':model.sha256,'data':data.sha256,'policy':self.policy.sha256})
+            binding=_digest({'request':body,'model':model.sha256,'data':data.sha256,'policy':policy.sha256,
+                             'adapter':adapter.capabilities().name})
             if identifier in self._jobs:
                 existing=self._jobs[identifier]
                 if existing['binding']!=binding:raise TaskActionError('training request identity already binds different inputs')
                 return self._project(existing)
             try:
-                plan=prepare_training_request(self.adapter,policy=self.policy,changes=body.get('changes',{}),
+                plan=prepare_training_request(adapter,policy=policy,changes=body.get('changes',{}),
                     model=model,data=data,artifacts=self.artifacts)
             except TrainingInputError as error:
                 raise TaskActionError('training data or recipe does not satisfy the adapter input contract: '+str(error)) from None
@@ -321,7 +393,8 @@ class TrainingAction:
             self._persist(entry);self._jobs[identifier]=entry
             self.journal.append('training_submitted',job_id=identifier,plan_sha256=plan.sha256,
                                 manifest_sha256=entry['manifest_sha256'],
-                                recipe_policy_sha256=self.policy.sha256,model_sha256=model.sha256,data_sha256=data.sha256,
+                                adapter=plan.adapter,adapter_image=plan.lease.image,
+                                recipe_policy_sha256=policy.sha256,model_sha256=model.sha256,data_sha256=data.sha256,
                                 research_owner='agent')
             entry['future']=self._pool.submit(self._run,entry)
             return self._project(entry)
@@ -346,11 +419,12 @@ class TrainingAction:
         candidate=None;state='failed'
         try:
             with self._lock:entry['state']='running';self._persist(entry)
+            adapter=self._adapter_for(entry['plan'].adapter)
             if restored is None:
                 capture.bind_operation(self.evidence,entry['id'],entry['manifest_sha256'],self.journal)
-                result=self.adapter.train(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'])
+                result=adapter.train(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'])
             else:
-                try:result=self.adapter.collect(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'],lease=lid,request_id=request_id)
+                try:result=adapter.collect(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'],lease=lid,request_id=request_id)
                 finally:capture.compute.release(lid)
             candidate=result.candidate if result.ok else None
             state='completed' if result.ok else 'failed'
@@ -370,6 +444,7 @@ class TrainingAction:
                 capture.note(self.journal,'training',entry['id'])
                 self.journal.append('training_finished',job_id=entry['id'],state=entry['state'],
                                     terminal_sha256=entry['terminal_sha256'],
+                                    adapter=entry['plan'].adapter,adapter_image=entry['plan'].lease.image,
                                     plan_sha256=entry['plan'].sha256,usage=entry['usage'],research_owner='agent')
 
     def call(self,operation,payload):

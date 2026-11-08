@@ -1,0 +1,21 @@
+{
+  "adapter": "ms_swift",
+  "kind": "training",
+  "model": "models--Qwen--Qwen3-4B-Instruct-2507",
+  "ok": false,
+  "timings_s": {
+    "model_artifact": 37.9,
+    "lease_and_run": 427.4
+  },
+  "platform_mount_dir": "adapter-venvs",
+  "model_sha256": "2c2a34fc6606f7fe7d607ff1214f54a33dad34e2ddbf8e2e48c80bd5ee3b6c6a",
+  "model_bytes": 8060896487,
+  "capability": "ms_swift",
+  "plan_sha256": "4341065cc6a33bac8ebb81b4a8c5ee1cae1e3280e2f19d4367e3e2b806877a03",
+  "plan_metadata": {
+    "recipe_sha256": "227c0d414574fe9cc0df70921ed7b39df1dcc37dcac019aafc0ed8756ef1edcd",
+    "output_format": "peft-adapter"
+  },
+  "error": "LeaseRejected: artifact download cannot contain unsafe members",
+  "traceback": "Traceback (most recent call last):\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/scripts/adapter_smoke_platform.py\", line 177, in main\n    result = stage(\"lease_and_run\", lambda: adapter.train(\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/scripts/adapter_smoke_platform.py\", line 96, in stage\n    return work()\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/scripts/adapter_smoke_platform.py\", line 177, in <lambda>\n    result = stage(\"lease_and_run\", lambda: adapter.train(\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/trainers/ms_swift.py\", line 199, in train\n    return self.validate_result(service.run_plan(plan,parent=parent),artifacts=artifacts)\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/services.py\", line 159, in run_plan\n    candidate=self._collect_plan_output(plan,lease,result,parent)\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/services.py\", line 170, in _collect_plan_output\n    try:output=self._compute.get(lease,output_path)\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/compute/service_scope.py\", line 89, in call\n    with self._gateway.service_access_context(self._access):return target(*args,**kwargs)\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/compute/client.py\", line 131, in get\n    return self._gw.get(lease, src, requester=self._requester)\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/compute/gateway.py\", line 1156, in get\n    self.backend.copy_out(h, src, str(tmp))\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/compute/device_runtime.py\", line 645, in copy_out\n    self._call(\"compute.copy_out\", {\"handle\": h, \"src\": str(src), \"dst\": str(dst)})\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/compute/device_runtime.py\", line 621, in _call\n    return self.runtime.call(capability_id, arguments)\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/compute/device_runtime.py\", line 283, in call\n    raise failure\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/compute/device_runtime.py\", line 365, in _execute\n    result, evidence = self._dispatch(run_id, capability[\"capability_id\"], arguments)\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/compute/device_runtime.py\", line 470, in _dispatch\n    method(Handle(handle), arguments[\"src\"], arguments[\"dst\"], **self._transfer(run_id, method))\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/compute/backends/rjob_rlaunch.py\", line 1152, in copy_out\n    return self._confined_copy_out(job,src,Path(dst),control)\n  File \"{site:rsi_root}/source/code/platform-runs-20261028/src/rsiplat/compute/backends/rjob_rlaunch.py\", line 1239, in _confined_copy_out\n    raise LeaseRejected('artifact download cannot contain unsafe members','authz')\nrsiplat.compute.lease.LeaseRejected: artifact download cannot contain unsafe members\n"
+}

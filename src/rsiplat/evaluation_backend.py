@@ -26,7 +26,11 @@ from rsiplat.controller_stop import close_pool
 API_VERSION = "rsiplat.evaluation_backend.v1"
 STATE_VERSION = 'rsiplat.threaded_evaluation_state.v2'
 LIFECYCLE_CAPABILITIES = frozenset({"asynchronous", "cancel_pending", "cancel_running", "resume_running", "resume_completed"})
-_TERMINAL = frozenset({"completed", "failed", "cancelled"})
+#: The attempt states that will not change again. Public because the
+#: loop waits on the same vocabulary and a second copy of the literal
+#: is a second thing to keep in step.
+TERMINAL_STATES = frozenset({"completed", "failed", "cancelled"})
+_TERMINAL = TERMINAL_STATES
 
 
 class EvaluationBackendError(RuntimeError):

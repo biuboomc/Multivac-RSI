@@ -1,0 +1,391 @@
+{
+  "schema_version": 1,
+  "scope": "The eleven eval-role rows that had no platform adapter on 2026-11-04 -- every row whose status was library_locked, image_prepared or adapter_unverified -- and what each one's remaining gate actually is. A gate named here was measured, not guessed: where a block is claimed, the command and its output are recorded. agentbench was added to scope on the empty-entrypoint criterion and is resolved here as a verdict rather than a landing.",
+  "read_carefully": "Two kinds of block appear below and they are not the same kind of problem. A PLATFORM block is a contract of ours that cannot express something true about the library; fixing it is our work. An UPSTREAM or ENVIRONMENT block is outside our code. A DECISION block is neither: it is waiting on a choice only the operator can make. Reading a platform block as an adaptation failure would point the next effort at the wrong place. A recorded reason in this catalog can be false. evalscope's lock note named eval_type 'server', which 1.14.1 does not define -- the row would have stayed blocked on a wrong flag if the reason had been repeated instead of checked. A sibling found the same thing in axolotl's block. For every row below, a reason inherited rather than re-run is unverified, and a falsified reason is worth reporting even when the row stays blocked.",
+  "the_lease_shape_that_generalises": {
+    "what": "CommandEvaluationAdapter.score runs the evaluator with subprocess.run in the calling process, so there is no worker to send anywhere: whatever host calls the adapter must be the host that has the library. For a library whose wheels do not fit the control host's interpreter, the adapter's OWN PROCESS has to be inside the library's image.",
+    "demonstrated_by": "deepeval, job adpsmoke-deepeval-20261104-115903-11aa49",
+    "cost": "one CPU lease, gpu=0, 4 CPU, 16 GiB; 23.7s of scoring after a ~60s image pull",
+    "applies_to": [
+      "evalscope",
+      "lighteval",
+      "opencompass",
+      "ragas",
+      "tau_bench"
+    ],
+    "why": "Each of those five produced its real result against an OpenAI-compatible endpoint rather than against local weights (docs/evidence/2026-10-31-library-locks.json and the measured_in_this_digest records in 2026-10-31-framework-images-pushed.json), so none of them needs a GPU to be driven for real. They need an adapter and this same lease.",
+    "does_not_apply_to": {
+      "lmms_eval": "scores local multimodal weights, so it needed a GPU lease -- which it has now had",
+      "vlmevalkit": "same, and additionally a judge decision",
+      "swebench": "evaluates repository patches by building per-instance containers",
+      "browsergym": "is an environment, not a scorer -- see its row below",
+      "promptfoo": "is blocked before the lease, on our own receipt contract"
+    }
+  },
+  "rows": [
+    {
+      "id": "deepeval",
+      "status_before": "adapter_unverified",
+      "status_after": "smoke_verified",
+      "outcome": "LANDED",
+      "gate_was": "the adapter existed but had never produced a real result. The 66 wheels are cp312 and this control host is Python 3.10, so there is nowhere on it the library can be installed -- and because score() is a local subprocess, the adapter process itself had to go into the image.",
+      "what_was_done": "no adapter code changed. One CPU lease in the pushed deepeval 4.3.2 image, the adapter built the way a run configuration builds one (default_evaluation_registry then evaluation_adapter_from_config).",
+      "job": "adpsmoke-deepeval-20261104-115903-11aa49-44167827",
+      "probe_job": "adpsmoke-deepeval-20261104-115439-4d819a-80248469",
+      "result": {
+        "exit": 0,
+        "wall_s": 23.7,
+        "image_python": "3.12.14",
+        "judge": "deepseek-v4.1-flash over the configured endpoint, max_tokens 8192",
+        "scores": [
+          1.0,
+          0.0
+        ],
+        "metrics": {
+          "answer_relevancy_mean": 0.5,
+          "answer_relevancy_min": 0.0,
+          "answer_relevancy_pass_rate": 0.5,
+          "cases_scored": 2.0
+        }
+      },
+      "not_covered": [
+        "one metric, two cases: it shows the adapter drives the library and the judge, not that any benchmark was measured"
+      ],
+      "evidence": "artifacts/adapter-smoke/deepeval.json"
+    },
+    {
+      "id": "lmms_eval",
+      "status_before": "library_locked",
+      "status_after": "smoke_verified",
+      "outcome": "LANDED",
+      "gate_was": "no adapter, so no run configuration could name it",
+      "what_was_done": "rsiplat.evaluators.lmms_eval:LmmsEvalAdapter, registered as both an evaluation and an evaluation_backend; 35 contract tests against a stub lmms_eval on the worker's PYTHONPATH",
+      "why_not_a_subclass_of_the_text_harness_bridge": [
+        "--model_args and --gen_kwargs are comma-separated key=value, not JSON",
+        "--apply_chat_template is store_true and takes no template name",
+        "there is no --samples; limit and offset select a window",
+        "the aggregated result is <output_path>/<model_name_sanitized>/<datetime>_results.json, so a results*.json glob matches nothing",
+        "the distribution is lmms-eval while the module is lmms_eval"
+      ],
+      "read_from": "the lmms_eval-0.7.4-py3-none-any.whl itself, not inferred from the sibling",
+      "job": "adpsmoke-lmms-eval-20261104-124140-ef93a9-98-5c613",
+      "probe_job": "adpsmoke-lmms-eval-20261104-121254-e3edfc-74-a7f9d (gpu=0, no card)",
+      "result": {
+        "exit": 0,
+        "wall_s": 41.16,
+        "device": "NVIDIA H200",
+        "metrics": {
+          "ai2d_cached.exact_match,flexible-extract": 0.825,
+          "ai2d_cached.exact_match_stderr,flexible-extract": 0.0608434308444476
+        },
+        "samples": {
+          "original": 3088,
+          "effective": 40
+        },
+        "split": "test",
+        "reproduces": "the library lock's own exact_match 0.825 / stderr 0.0608 exactly. The lock ran the CLI by hand; this went through the registry and the adapter, and the score was read out of lmms-eval's own aggregated results file."
+      },
+      "assets": "refetched over the mihomo relay because the platform's egress proxy does not reach huggingface.co: Qwen2.5-VL-3B-Instruct (7,520,919,614 bytes) and the two AI2D test parquet shards at 62,292,686 and 77,173,738 bytes, identical to the lock's record. The offline ai2d_cached task is rebuilt by scripts/lmms_eval_offline_task.py from the wheel's own ai2d.yaml and utils.py, so it is reproducible rather than hand-made and lost again.",
+      "defects_only_a_real_run_could_find": [
+        {
+          "where": "configuration",
+          "found_by": "the gpu=0 probe, before any card was taken",
+          "what": "qwen2_5_vl ends __init__ with assert kwargs == {}, so every model_args key must be one it declares. dtype is not one; max_pixels, min_pixels, attn_implementation, device_map, system_prompt and batch_size are."
+        },
+        {
+          "where": "asset staging",
+          "found_by": "the first H200 lease",
+          "what": "the copied task recorded the build host's shard paths rather than the lease's, and the library failed deep inside its own dataset download as tenacity.RetryError[... FileNotFoundError], which names no path and does not mention the task. scripts/lmms_eval_offline_task.py now takes --shards-as."
+        },
+        {
+          "where": "the adapter itself",
+          "found_by": "the first H200 lease",
+          "what": "the task-source digest was taken over everything under include_path, but lmms-eval imports the task's utils.py from there, so CPython wrote __pycache__ into the directory mid-run and the adapter refused the run it had itself started, reporting task-source drift that had not happened. task_source_digest() now hashes the files a human wrote and skips bytecode."
+        }
+      ],
+      "not_covered": [
+        "40 of 3088 questions on one of the 58 task groups the wheel ships",
+        "the library was installed over the egress proxy, not from the hash-locked wheelhouse; the offline hash-locked install is what the library lock already proved"
+      ]
+    },
+    {
+      "id": "vlmevalkit",
+      "status": "adapter_unverified",
+      "outcome": "ADAPTER LANDED, SMOKE BLOCKED -- AND THE BLOCK IS NOT THE ONE THE ROW RECORDED",
+      "adapter": "rsiplat.evaluators.vlmevalkit:VlmevalkitAdapter",
+      "tests": "tests/test_vlmevalkit_adapter.py, 48 tests against a stub standing where run.py stands",
+      "the_recorded_block_is_now_resolved": "The lock record's stated block was the judge: 'scoring MMBench with it needs a judge model, which is a dependency on another LLM that the platform has not decided to take'. That decision was taken on 2026-11-04 -- a reachable OpenAI-compatible judge, an LLM-judged MMBench number accepted, and the judge carried in the protocol fingerprint. The adapter implements exactly that. So the recorded reason no longer blocks the row.",
+      "the_real_block_is_infrastructure": "This is the only eval row with no pushed image: the 17 images pushed on 2026-10-31 (docs/evidence/2026-10-31-framework-images-pushed.json) do not include it. Beyond the image, nothing the lock run used survives on storage: no 73 locked wheels, no requirements.lock, no Qwen2.5-VL-3B-Instruct checkpoint, no MMBench TSV, and no saved predictions from job libgpu-vlmevalkit-20261101-172322 to re-judge. What does survive is the source tree at source/code/vlmevalkit-e6fcedaf and the two lock INPUT configs, examples/framework_images/srclock_vlmevalkit.json and resolve_vlmevalkit_extra.json. A real smoke therefore costs: re-resolve the lock through the egress proxy, build and push an image, refetch a ~7GB checkpoint over the mihomo relay (the platform proxy does not reach huggingface.co) and the benchmark TSV from a mirror, then one GPU lease. A day, not an hour, and the only GPU row among the eleven.",
+      "which_layer": "our platform's stored artifacts, not upstream packaging and not a user decision",
+      "why_predictions_could_not_be_reused": "run.py takes --mode eval and --reuse, so judging existing predictions needs no GPU at all and would have made this a cheap CPU row. The predictions are gone, so that shortcut is unavailable. It is the first thing to try if this row is picked up: --mode eval against a preserved prediction xlsx is a CPU lease.",
+      "what_the_adapter_encodes": [
+        "run.py is not an installed entry point: setup.py packages only vlmeval* and declares no console_scripts, so there is no vlmeval command and no -m runner. The configuration must say where run.py is, which is why script is required.",
+        "exact_matching is refused outright. On an MCQ benchmark the rule-based extractor writes an empty accuracy table by design -- the lock record measured an 18-byte acc.csv, header only, because only 3 of 300 predictions were a bare option letter -- and no fallback recovers a number from it. It is not a cheaper path to the same score; it is a path to no score.",
+        "A judge that does not answer degrades silently to that same empty table. evaluate_heuristic builds the judge, checks model.working(), and on false emits a warnings.warn and sets model = None. The run still exits 0, and because name_str is computed BEFORE the fallback the artifacts are still named after the judge that never ran. The bridge reads the library's own warning text out of the captured output and refuses, and refuses an accuracy table with no data rows as well. Both are tested.",
+        "The judge key never enters argv. run.py offers --judge-key and this bridge does not use it: run.py sets judge_kwargs['key'] only if args.judge_key, and OpenAIWrapper resolves key is None to os.environ.get('OPENAI_API_KEY'). Omitting the option is what hands the key over through the environment. judge_key in a target is refused. This is the same shape as the evalscope bridge and is a deliberate departure from the --judge-key the decision suggested.",
+        "--judge-base-url is the API ROOT, not the full path: run.py appends /chat/completions itself. A configured value that already ends in it is refused rather than silently doubled.",
+        "The data root is an environment variable, not an option: LMUDataRoot() reads LMUData and falls back to ~/LMUData, so a staged TSV is reached through lmudata.",
+        "The judge is in the protocol fingerprint, computed the way the deepeval bridge computes it. The library agrees: judge_util.warn_if_judge_model_changed exists to warn that a different judge model may change scores."
+      ],
+      "cost_to_finish": "one GPU lease plus an image build and three refetches; a day"
+    },
+    {
+      "id": "promptfoo",
+      "status_before": "library_locked",
+      "status_after": "library_locked",
+      "outcome": "BLOCKED, AND THE BLOCK IS OURS",
+      "layer": "PLATFORM",
+      "not_the_library": "promptfoo works. From a populated cache `npm ci --offline` placed 620 packages in 10s with no network, and it then graded a real eval over the configured endpoint: two cases, its own `contains` assertions, 2 passed, 0 failed, 0 errors, 75 tokens, 1.8s.",
+      "the_defect": "rsiplat identifies a library in an image by its pip distribution version, and promptfoo is an npm tool that has none. Both image specs require it, and the requirement is not cosmetic -- it is what `prepare` reads back to accept an image.",
+      "demonstrated": [
+        {
+          "attempt": "the honest descriptor: a prebuilt image with packages={}",
+          "code": "ExistingFrameworkImageSpec.from_config({...'packages': {}...})",
+          "output": "ValueError: prebuilt framework image identity or package pins are invalid",
+          "why": "framework_images.py requires `packages` to be a nonempty mapping"
+        },
+        {
+          "attempt": "naming promptfoo as its own pip package with npm's version",
+          "code": "ExistingFrameworkImageSpec.from_config({...'packages': {'promptfoo': '0.125.1'}...})",
+          "output": "accepted by from_config; version_package = promptfoo",
+          "then": "prepare() probes the image with `importlib.metadata.version('promptfoo')`, which raises PackageNotFoundError: No package metadata was found for promptfoo, so the probe exits nonzero and prepare refuses the image",
+          "why": "the probe is the acceptance check; there is no way to satisfy it for an npm tool"
+        }
+      ],
+      "also_in_the_way": "ExistingFrameworkImageSpec.from_config restricts `role` to {train, infer, heval}, and `_PACKAGE.fullmatch` is applied to the adapter name as well, so even the role vocabulary assumes a pip-shaped library.",
+      "shape_of_a_fix_not_applied_here": "the spec needs a way to say how a library is identified, not only what its pip version is -- e.g. an identity probe the descriptor names (a command plus the string it must print) with the pip-version probe as its default. That keeps prepare's guarantee (the image is read back before it is accepted) while letting a non-pip library state its own version. It was not implemented here because it changes a contract two sibling efforts are also touching, and it is a platform change rather than an adaptation.",
+      "upstream_facts_that_are_real_but_not_the_blocker": [
+        "Node >= 22.22.0, which this base's distribution does not package (Debian 13 ships 20.19.2); promptfoo 0.120.0 is the newest release that still accepts 20.x",
+        "a C++ toolchain for better-sqlite3, whose prebuilt binary the proxy would not deliver"
+      ],
+      "the_fix_specified_for_handover": {
+        "status": "NOT IMPLEMENTED, deliberately -- it changes a contract two sibling efforts are also touching. This is the specification to hand to one agent afterwards.",
+        "the_shape": "a descriptor may name how its library is identified, instead of the identity always being a pip distribution version. Add one optional field, e.g. `identity_probe`: {argv: [...], expect: \"<string the argv must print>\"}. When it is absent, the current pip-version probe is the default, so every existing descriptor keeps its exact behaviour and no committed configuration changes. When present, `packages` and `version_package` become optional for that image, because the probe is then what `prepare` reads the image back with.",
+        "why_this_shape": "prepare's guarantee is that the image is read back before it is accepted, and that guarantee is worth keeping. The defect is not that rsiplat verifies identity; it is that it hard-codes ONE way of asking. An npm tool can answer `npm ls --json promptfoo` or `promptfoo --version`; it just cannot answer importlib.metadata.",
+        "callers_this_touches": [
+          {
+            "where": "src/rsiplat/framework_images.py FrameworkImageSpec.from_config (~line 113-135)",
+            "what": "`required` set and the `version_package in packages` check; both become conditional on the probe being absent"
+          },
+          {
+            "where": "src/rsiplat/framework_images.py ExistingFrameworkImageSpec.from_config (~175-188)",
+            "what": "same, plus `role not in {train, infer, heval}` -- worth checking whether an eval-role prebuilt image is meant to be expressible at all"
+          },
+          {
+            "where": "src/rsiplat/framework_images.py DockerImageBuilder._probe (~273)",
+            "what": "the acceptance check itself. Called three times, from prepare at ~305, ~315 and ~327 (built-and-pushed, built-local, prebuilt), so all three paths get the new behaviour from one change"
+          },
+          {
+            "where": "src/rsiplat/framework_images.py prepare (~320, ~330)",
+            "what": "writes `version_package` into the receipt; must write the probe's identity instead when one was used"
+          },
+          {
+            "where": "src/rsiplat/framework_images.py verify_run_images (~445-503)",
+            "what": "THE ONE THAT MATTERS MOST. It re-reads the receipt at run admission and cross-checks item['packages'][item['version_package']] against adapter_config['version'] (~482, ~503). So the receipt's identity is consumed by run admission, not only by prepare, and a receipt written by the new path must still satisfy this or a run that selects the library is refused."
+          },
+          {
+            "where": "tests/test_framework_images.py (lines ~20, ~98, ~131)",
+            "what": "three fixtures hard-code version_package/packages; they should keep passing unchanged, which is the regression test for 'absent means the old default'"
+          },
+          {
+            "where": "tests/test_configured_task_setup.py (~455)",
+            "what": "one more fixture of the same shape"
+          },
+          {
+            "where": "examples/framework_images/*.json",
+            "what": "57 descriptors, 5 of them `kind: prebuilt`. None needs editing if absence keeps the current default, which is the point of making the field optional."
+          }
+        ],
+        "what_it_does_not_fix": "promptfoo's two upstream needs, which are real and separate: Node >= 22.22.0 that this base's distribution does not package, and a C++ toolchain for better-sqlite3. The receipt change is what makes the row expressible; those are what make it installable."
+      }
+    },
+    {
+      "id": "evalscope",
+      "status": "smoke_verified",
+      "outcome": "LANDED",
+      "adapter": "rsiplat.evaluators.evalscope:EvalscopeAdapter",
+      "tests": "tests/test_evalscope_adapter.py, 48 tests",
+      "smoke": {
+        "job": "adpsmoke-evalscope-20261104-134027-9643da-28598298",
+        "lease": "gpu=0, 4 CPU, evalscope 1.14.1 image, Python 3.12.14, 5.3s, exit 0",
+        "benchmark": "general_qa over three local rows against the configured endpoint",
+        "score": "Rouge-L recall 0.3333 -- the metric evalscope itself names in primary_metric_identity",
+        "receipt": "artifacts/adapter-smoke/evalscope.json",
+        "tries": 4
+      },
+      "the_recorded_reason_was_false": "The lock recorded eval_type 'server' for this same 1.14.1 and there is no such value. evalscope.constants.EvalType defines llm_ckpt, openai_api, systemone_api, autotrust_api, openai_responses_api, anthropic_api, litellm, mock_llm, text2image, text2speech, image_editing and custom; the endpoint member is openai_api. The half of the lock's note that was true is the half about behaviour -- 1.14.1 does refuse a wrong value loudly and does list the legal ones, and that error is how this was found. The half that was false is the value it wrote down. Landing the row corrected it; the row would have been blocked on a wrong flag otherwise.",
+      "two_defects_this_smoke_found_in_my_own_adapter": [
+        "Thirteen metrics collapsed onto one key. A schema_version 2 report declares metrics[].identity, the categories[].subsets[] beneath each and a primary_metric_identity. One general_qa report carries thirteen metrics whose identity.name is only 'bleu' or 'rouge', differing in identity.dimensions. The adapter's first version walked the report generically and keyed on whatever 'name' it found, so all thirteen landed on general_qa.example and whichever was written last became the score -- it reported 0.4667, Rouge-L F1, by accident. Reading the declared structure and labelling by full identity turns that one key into 18 and makes the headline the library's own primary metric.",
+        "A clean 0.0 that was never computed. general_qa computes BLEU through NLTK, which fetches punkt_tab on first use; in the offline image that raises on every item, and evalscope files the exception under each sample's metric_errors, scores the sample zero, and aggregates a clean 0.0 with nothing in the report distinguishing it from a model that genuinely scored zero. The adapter now reads the per-sample reviews, drops such metrics out of the metrics and records them under metadata.metric_errors with the item count. An auxiliary metric failing this way is recorded and the run still scores; the primary metric failing this way is refused, because then there is no score."
+      ],
+      "the_key_never_enters_argv": "evalscope's openai-compatible model does api_key or os.environ.get('EVALSCOPE_API_KEY'), but TaskConfig.api_key defaults to SecretStr('EMPTY') whose get_secret_value is the truthy string 'EMPTY', which wins the or and makes the environment path dead by default. Passing --api-key with an empty value re-enables it. The bridge always passes an empty --api-key and exports EVALSCOPE_API_KEY into the child environment, so key_in_argv is false in the receipt, the key is never in the target written to the run directory, and api_key in a target is refused.",
+      "not_covered": "3 items of one custom general_qa subset; the shipped benchmark catalogue is untouched. Judged benchmarks, sandbox and agent evaluations are refused. use_cache is refused because it replays a previous output directory instead of asking the model. BLEU cannot be computed on this image at all and the adapter reports that rather than reporting its zero."
+    },
+    {
+      "id": "lighteval",
+      "status": "image_prepared",
+      "outcome": "ASSESSED",
+      "gate": "no adapter. Endpoint-scored, so the deepeval lease shape applies unchanged.",
+      "real_result_it_already_has": "`lighteval endpoint litellm 'model_name=openai/<model>,base_url=<endpoint>' 'gsm8k|0' --max-samples 4`, exit 0, extractive_match 1.0, stderr 0.0 over 4 samples",
+      "cost_to_land": "one CPU lease, no GPU",
+      "note": "task names in 0.13.0 are bare, not suite|task|fewshot|truncate"
+    },
+    {
+      "id": "opencompass",
+      "status": "smoke_verified",
+      "outcome": "LANDED",
+      "adapter": "rsiplat.evaluators.opencompass:OpencompassAdapter",
+      "tests": "tests/test_opencompass_adapter.py, 56 tests",
+      "smoke": {
+        "job": "adpsmoke-opencompass-20261104-142344-92f08e-35707",
+        "lease": "gpu=0, 4 CPU, opencompass 0.5.4 image, Python 3.12.14, 31.9s, exit 0",
+        "benchmark": "a five-item arithmetic jsonl through CustomDataset over the configured endpoint",
+        "score": "100.00, which reproduces the lock record's own score 100.0 / 5 correct of 5",
+        "receipt": "artifacts/adapter-smoke/opencompass.json",
+        "tries": 2
+      },
+      "the_config_is_python_and_mmengine_parses_it": "OpenCompass takes a config MODULE as its positional argument and its only command-line model shortcuts are the Hugging Face ones, which build a local model -- nothing points it at an OpenAI-compatible endpoint. So an endpoint evaluation needs a Python config. Generating one by interpolating configured strings into source would turn configuration into code, so the first version had the config read a JSON sidecar with `with open(...)`. mmengine refused it: Config.fromfile parses the module's AST in lazy-import mode and Config._get_base_modules raises ConfigParsingError saying only the read_base context manager may be used in a config. A config here cannot open a file. The fix is that configured values go in as a single JSON literal: a JSON document of str/int/float/list/dict is also a valid Python literal expression, JSON escaping means no string can close its own quote, and the bridge verifies the embedding on every render by parsing the rendered text and reading the literal back with ast.literal_eval to compare against the spec. A test feeds it a prompt that tries to close the quote and call os.system, and it stays data. bool and None are refused in a spec because JSON writes them true/false/null, which are not Python.",
+      "the_results_are_not_under_the_work_dir": "main.py always does cfg['work_dir'] = osp.join(cfg.work_dir, dir_time_str) with a %Y%m%d_%H%M%S stamp, and DefaultSummarizer then writes summary/summary_<time>.csv inside it, so the path carries two clock-named components and no option suppresses either. This run's summary landed at opencompass_work/20261104_062508/summary/summary_20261104_062508.csv. The summary is therefore found by searching, and two of them is reported rather than one being picked. Same class of hazard as lmms-eval's nested clock-named results file.",
+      "why_debug_is_always_passed": "Without --debug OpenCompass hands each task to a partitioner that spawns it as a separate process and logs the failure to a file instead of failing, so a run whose inference never happened still exits 0.",
+      "the_key_stays_out_of_argv_spec_and_config": "All three are false in the receipt. OpenAISDK's key defaults to the sentinel 'ENV' and this run read the resolution out of the image to confirm it rather than assuming: OpenAI.__init__ does `if key == 'ENV'`, checks OPENAI_API_KEY is in os.environ, and sets self.keys = os.getenv('OPENAI_API_KEY').split(','). The template always passes key='ENV', so the key is in no argv element, no generated config and no spec on disk.",
+      "not_covered": "five arithmetic items and one evaluator; none of OpenCompass's shipped benchmarks was run because they fetch from ModelScope or HuggingFace. The Hugging Face local-model path is refused outright and --reuse is refused because it replays a previous work directory instead of asking the model."
+    },
+    {
+      "id": "ragas",
+      "status": "image_prepared",
+      "outcome": "LANDED",
+      "real_result_it_already_has": "ragas.metrics.collections.Faithfulness with a judge built by ragas.llms.llm_factory over the configured endpoint: a grounded answer 1.0, an answer that invents a date and a city 0.0, 12.7s",
+      "cost_to_land": "one CPU lease, no GPU",
+      "note": "the closest sibling of deepeval in this whole set -- same judge-an-answer contract, so the same three refusals (no api_key in the target, threshold and judge identity in the fingerprint) should carry over",
+      "status_before": "image_prepared",
+      "status_after": "smoke_verified",
+      "job": "adpsmoke-ragas-20261104-130455-5afef8-1354538",
+      "result": {
+        "exit": 0,
+        "wall_s": 16.76,
+        "lease": "one CPU lease, gpu=0, 4 CPU",
+        "image_python": "3.12.14",
+        "ragas": "0.4.3",
+        "langchain_community": "0.3.31",
+        "metrics": {
+          "faithfulness_mean": 0.5,
+          "faithfulness_min": 0.0,
+          "faithfulness_pass_rate": 0.5,
+          "cases_scored": 2.0
+        },
+        "per_case": {
+          "grounded": 1.0,
+          "invented": 0.0
+        },
+        "reproduces": "the library lock's own 1.0 / 0.0 pair",
+        "attempts": "one; no defects found, because the lease shape was already settled by deepeval"
+      },
+      "do_deepevals_three_refusals_carry_over": {
+        "api_key refused in the target": "CARRIES, unchanged",
+        "threshold in the protocol fingerprint": "CARRIES, unchanged",
+        "judge model/base_url in the fingerprint": "CARRIES, and provider is added to it",
+        "retrieval-context metrics refused": "INVERTS. DeepEval refuses them as 'a different input contract'; for Faithfulness that contract IS the metric, so retrieved_contexts is required and a case without a nonempty one is refused. This is the only real contract difference between the two bridges."
+      },
+      "read_from_the_wheel_not_the_sibling": [
+        "Faithfulness.ascore is a coroutine with no sync entry point; the worker uses asyncio.run and reads MetricResult.value",
+        "the judge is ragas.llms.base.llm_factory(model, provider=..., client=AsyncOpenAI(...))",
+        "the judge must produce structured output -- Faithfulness splits the response into atomic statements and runs an NLI check over each -- so a judge that cannot does not score badly, it fails inside the library",
+        "langchain-community must stay below 0.4: at 0.4.2 the install succeeds and `import ragas.evaluation` then raises ModuleNotFoundError on langchain_community.chat_models.vertexai"
+      ],
+      "not_covered": [
+        "one metric, two cases",
+        "no embedding-based metric: the configured endpoint has not been asked for an embedding model. The string-overlap metrics (rouge, bleu, chrf) need no judge and belong to a different contract than this bridge's."
+      ]
+    },
+    {
+      "id": "tau_bench",
+      "status": "smoke_verified",
+      "outcome": "LANDED",
+      "adapter": "rsiplat.evaluators.tau_bench:TauBenchAdapter",
+      "tests": "tests/test_tau_bench_adapter.py, 43 tests",
+      "smoke": {
+        "job": "adpsmoke-tau-bench-20261104-143044-a674a0-45279646",
+        "lease": "gpu=0, 4 CPU, tau-bench 0.1.0 image, Python 3.12.14, 52.4s, exit 0",
+        "benchmark": "retail task 0 of the test split, the served model as both agent and user",
+        "score": "reward 1.0 over a 24-turn trajectory, which reproduces the lock record",
+        "receipt": "artifacts/adapter-smoke/tau_bench.json",
+        "tries": 2
+      },
+      "the_environment_owns_the_score": "The one structural difference from the other endpoint bridges. tau-bench runs a conversation and its own environment compares the agent's database writes against the task's ground truth to produce a reward; nothing on the platform side computes or post-processes it. The receipt says so in a field of its own.",
+      "no_command_line_exists": "The distribution ships no console_scripts, no tau_bench/__main__.py, and the packaged tau_bench/run.py has neither argparse nor a __main__ guard -- the repository's top-level run.py is the CLI and is not in the wheel. What the wheel exposes is run(config: RunConfig). So the bridge runs a fixed driver it owns, which reads the spec as JSON and calls run(); the driver's digest is in every receipt. Same pattern as the opencompass config template and for the same reason: nothing from a target becomes Python source.",
+      "the_bug_that_cost_the_first_try": "tau_bench.run interpolates config.user_model raw into its checkpoint filename while passing config.model through split('/')[-1]. A litellm-style user_model of openai/deepseek-v4.1-flash therefore put a path separator in the filename, the library only makedirs the log_dir itself, and the run died with FileNotFoundError AFTER the conversation had run and been scored. Reading the library settled the right form: agent and user both call litellm.completion(model=self.model, custom_llm_provider=self.provider, ...), so the provider is its own argument and the name must be bare. The adapter now refuses a slash in either name with that reason.",
+      "not_covered": "one task of 115, one trial, one agent strategy and one user strategy; the airline environment is allowed but never driven; the few-shot strategy is refused; agent and user were the same model, so nothing here speaks to a harder or easier simulated user."
+    },
+    {
+      "id": "browsergym",
+      "status": "image_prepared",
+      "outcome": "ASSESSED -- WRONG CONTRACT",
+      "gate": "not an evaluation adapter at all. BrowserGym supplies browser environments with environment-owned scoring, which is rsiplat.adapters.EnvironmentAdapter (reset/observe/act/snapshot/restore/close), not EvaluationAdapter (prepare/score/receipt/project_feedback). Filing it under the eval role is what makes it look like one of these.",
+      "verified_about_the_pushed_base": "the earlier note that it needs a pushed base image rather than only a descriptor is correct and is now satisfied: it is built through the prebuilt (ExistingFrameworkImageSpec) path from examples/framework_images/pjlab_browsergym_existing.json, and the image carries two things no wheel lock can express -- the distribution's chromium package, kept deliberately because purging it takes libgobject-2.0.so.0 with it and playwright's own chrome then exits 127, and playwright's pinned chromium build under /opt/pw/chromium-1117.",
+      "real_result_it_already_has": "a real click measured inside the pushed digest: browsergym 0.14.3, gymnasium 1.4.0, button bid 7, says_clicked flipping false -> true, reward 0, no last_action_error, axtree returned as text",
+      "cost_to_land": "unknown until the role question is settled; it is the only one of the eleven whose gate is which contract it belongs to",
+      "sizing_requested_by_the_coordinator": {
+        "the_contract_it_actually_needs": "rsiplat.adapters.EnvironmentAdapter: six methods, reset(seed, state), observe(), act(action), snapshot(), restore(snapshot), close(). rsiplat.adapters.EnvironmentAdapterBridge validates all six are callable and delegates to them. That is the whole contract -- there is no registry and no entry-point group for it.",
+        "what_browsergym_gives_natively": "a gymnasium environment: reset(seed=...), step(action), close(). So three of the six map almost directly -- act() is step(), close() is close(), and observe() is a re-shape of the observation the last reset/step already returned (its keys include axtree_object, dom_object, chat_messages, active_page_index, measured inside the pushed digest).",
+        "the_hard_two": "snapshot() and restore(). BrowserGym drives a live Playwright browser, and a live browser session plus page state is not serialisable. There are only two honest options and both are decisions rather than code: refuse them (which means this environment cannot be used by anything that rewinds), or reimplement them as replay -- store the task seed plus the action sequence and re-drive it from reset, which is correct only for deterministic tasks and is slow.",
+        "the_finding_that_decides_the_size": "NOTHING IN THE PLATFORM CONSUMES AN EnvironmentAdapter TODAY. The only producer is host.agent_context(evaluation_environment=...), which wraps it into EvaluationRuntimeContext.environment; no evaluation reads that field, and the only code that calls the six methods is EnvironmentAdapterBridge's own pass-through. The only test is tests/test_adapters.py on the bridge. So a browsergym adapter written today would be written-but-never-driven by construction -- the category that does not count -- and the missing piece is a consumer, not an adapter.",
+        "the_size": "the adapter alone: about an hour for the four easy methods against the pushed image, which already carries chromium and playwright's pinned build. A day or more if snapshot/restore have to work, and that part is a design decision first. But neither estimate is the real cost, because there is nothing to drive it: the honest size is 'an hour of adapter plus whatever it costs to give the platform an environment-driving evaluation', and the second term is unscoped.",
+        "recommendation": "do not file this as an eval-role adapter row at all. Either move it to a contract of its own with a consumer specified, or leave it image_prepared and say why -- the image is real and measured, and that is a true statement about it."
+      }
+    },
+    {
+      "id": "swebench",
+      "status": "image_prepared",
+      "outcome": "ASSESSED -- HEAVIEST GATE",
+      "gate": "no adapter, and unlike the other six image_prepared rows it has NO real result of any kind: its pushed-image record carries no measured_in_this_digest and its lock record carries no endpoint_result, so the image was probed for package versions and never exercised.",
+      "why_it_is_the_heaviest": "SWE-bench evaluates a repository patch by building and running a per-instance container per task, so driving it for real needs container-in-container on the lease, not just an endpoint. Nothing else in this set needs that.",
+      "cost_to_land": "not comparable to the others; a lease with a working docker daemon first"
+    },
+    {
+      "id": "agentbench",
+      "status": "descriptor_only",
+      "outcome": "CORRECTLY HAS NO ADAPTER -- a verdict, not a gap",
+      "what_distinguishes_this_from_merely_blocked": "Every other row in this branch drives an installed distribution, or in vlmevalkit's case a single script inside one. THUDM/AgentBench is neither. Its repository root carries no setup.py, no pyproject.toml and no setup.cfg, so there is no distribution to resolve, hash or pin against a base image, and the locking route every other row uses does not apply at all. Its unit of operation is a deployment rather than a call: its README starts a task server with 'python -m src.start_task -a' and then an assigner with 'python -m src.assigner', two co-operating long-lived processes, with Docker images (mysql:8 and a locally built local-os/default), a Redis 7+ server for container allocation, and for the knowledgegraph task a Virtuoso copy of Freebase behind them. In this catalog's own library/instance/bench distinction it is a benchmark suite, and a bench belongs in a receipt rather than in a catalog row carrying an adapter.",
+      "the_trap_that_makes_this_worth_writing_down": "A distribution named agentbench DOES exist on PyPI and it is a different project: geddydukes/agentbench, version 0.0.1, an 18KB wheel described as 'A simple evaluation harness for AI agents', MIT, requires-python >=3.11, with no relationship to THUDM/AgentBench beyond the name. 'pip install agentbench' therefore succeeds, installs something unrelated, and would look like progress on this row. Checked through the site egress proxy against pypi.org/pypi/agentbench/json on 2026-11-04.",
+      "the_honest_counter_argument": "Two precedents in this very branch cut against the verdict and neither reaches this row. tau_bench is also absent from PyPI and was landed anyway by cloning at a commit and building a wheel -- but tau-bench HAS packaging metadata and AgentBench has none, so there is nothing to build. And the vlmevalkit bridge shows a bare repository script can be driven without an entry point -- but that is one script in one process, not a server pair with database and container services beside it. Stating both is the point: the verdict rests on the shape of the project, not on the absence of a PyPI name.",
+      "also_relevant": "Its requirements.txt pins pydantic~=1.10.12, numpy~=1.23.5, transformers~=4.34.0 and fschat~=0.2.31. Pydantic 1.x alone conflicts with the rest of this platform's stack, so even a hypothetical lock would not share a base image with any other row here.",
+      "checked_how": "GitHub API on THUDM/AgentBench: repository metadata, the root listing, src/, configs/, scripts/, requirements.txt and README.md, plus PyPI metadata for agentbench, AgentBench and agent-bench. No clone and no lease.",
+      "note_written_into_the_catalog_row": true
+    }
+  ],
+  "corrections_to_what_was_believed": [
+    {
+      "claim": "the adapter mechanism is the rsiplat.adapters entry-point group in pyproject.toml",
+      "finding": "Half right, and the half I got wrong I had stated too strongly -- CORRECTED HERE. I reported that there is no such group; there is. AdapterRegistry.load_entry_points takes `group: str = \"rsiplat.adapters\"` as its default (src/rsiplat/adapters.py:329-332), and evaluation_execution.py selects that group by name when a worker evaluation names plugins (`metadata.entry_points().select(group='rsiplat.adapters')`, around line 150), so it is read on a real path and docs/REGISTRATIONS.md lists it. What is true is that it declares ZERO entries in this distribution's pyproject.toml, because it is a pure extension point for OTHER distributions to register into -- which is also how an out-of-tree evaluation adapter would reach a worker. The practical conclusion is unchanged and was right: an in-tree evaluation adapter is a class in src/rsiplat/evaluators/ registered in default_evaluation_registry(), so landing one needs no pyproject.toml change and therefore no egg-info regeneration. A fresh worktree still needs egg-info generated before the suite will run at all, for the unrelated reason in docs/KNOWN_ISSUES.md section 3. The lesson for me: 'grep found no section in pyproject.toml' is evidence about pyproject, not about whether a group exists and is read."
+    },
+    {
+      "claim": "a worktree missing src/rsiplat.egg-info fails about 88 tests",
+      "finding": "the number is 107 and the first symptom has changed: the suite now aborts during collection with '2 skipped, 1 error' and zero tests executed. docs/KNOWN_ISSUES.md section 3 already records this, remeasured at c00377ea."
+    },
+    {
+      "claim": "jobs can be observed with rjob list and rjob get",
+      "finding": "only in the namespace the CLI defaults to. rjob list/get/logs/delete/stop have no namespace flag and resolve it from KUBEBRAIN_NAMESPACE, so a job submitted with --namespace is invisible to them and rjob delete answers 'non-existent'. A CPU-pool job needs KUBEBRAIN_NAMESPACE set for every observation. The rjob backend already documents this in _rjob_env."
+    },
+    {
+      "claim": "an rjob name is used as given",
+      "finding": "an underscore is rewritten. adpsmoke-lmms_eval-... was normalized to adpsmoke-lmms-eval-...-74-a7f9d, so a name recorded at submit time will not match the job unless the normalized form is captured from the submit output."
+    },
+    {
+      "claim": "scripts/adapter_smoke_platform.py is the smoke pattern to follow",
+      "finding": "its --kind accepts only inference and training. There is no evaluation kind, and there could not simply be one: CommandEvaluationAdapter.score shells out in the calling process, so an evaluation smoke is 'put the adapter in the image', not 'send a worker to a lease'. artifacts/adapter-smoke/ holds receipts for the three inference/training adapters only."
+    },
+    {
+      "claim": "docker can be used on the control host to run a library image locally",
+      "finding": "the binary is at /usr/bin/docker but the daemon socket is permission denied, so there is no local container path and every library-image smoke needs a lease."
+    },
+    {
+      "claim": "a compute pool or group name can be written into a tracked file as a literal",
+      "finding": "it cannot: pool and group names are site-profile values, and scripts/site_leak_check.py refused this very document for carrying one. Write {site:cpu_charged_group} / {site:gpu_pool_charged_group} and read the value from the profile at run time. This is also a caution about the opposite mistake: an equality test against a remembered literal reported a mismatch here, and the leak check then found that same literal in the profile -- so the test was what was wrong, not the remembered name. Do not report a pool name as changed on the strength of one comparison."
+    },
+    {
+      "claim": "four of six credential_files entries in the site profile are broken and do not resolve",
+      "finding": "RETRACTED -- this was my error and it is not a defect. Four of the six entries are written with a literal '~' prefix and two are absolute, so os.path.exists() on the raw string is False for those four, which is what I measured and over-read. The files are all present: os.path.exists(os.path.expanduser(...)) is True for all six. And every consumer in the platform already expands it -- score_backends/harbor_weights.py read_credentials does Path(path).expanduser().read_text(), task_evaluations/harbor.py validates with Path(str(v)).expanduser().is_absolute(), and scripts/launch_example.py does Path(path).expanduser().read_text(). Those are the only readers; site_profile.py does not validate these paths at all. So nothing is broken and the machine profile should NOT be edited. What remains is a cosmetic inconsistency (two path forms in one map) and a trap for new code that forgets expanduser -- which is exactly the trap I nearly fell into: the submitter used for these smokes happened to call expanduser, so it worked by luck rather than by design."
+    }
+  ],
+  "a_note_on_which_evidence_this_branch_edited": "The 15 pushed-image receipts in docs/evidence/2026-10-31-framework-images-pushed.json are UNTOUCHED by this branch and were only read. They each carry the same blanket 'no platform adapter' line, written once and applied to all fifteen, so that line is not a statement about any particular row and should not be read as one -- each row's own state is in the library lock record and in the catalog. What this branch does edit in docs/evidence is 2026-10-31-library-locks.json, and only two kinds of change: the `status` field of a row whose catalog status moved, which tests/test_library_catalog.py requires to track the catalog, and an added `settled_since` object saying what changed and where the new evidence is. No measurement in that file was altered or removed; where a `not_yet` line had become untrue it was dropped and the reason recorded in `settled_since` rather than silently rewritten."
+}

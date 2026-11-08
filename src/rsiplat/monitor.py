@@ -11,6 +11,32 @@ It is separate from HEVAL's per-item ``trajectory.json`` and from the
 agent-writable ``.rsi/cycles.jsonl``. Gold, answers, per-item scores,
 stdout/stderr, and secrets are dropped. Error text keeps the tail so a leading
 harness banner does not hide the failure.
+
+Rules come from several places
+------------------------------
+
+A rule set used to come from exactly one place -- the task package's
+``monitor_rules.json`` -- and ``merged_with`` took the *other* set's booleans
+unconditionally, so a second source could turn ``forbid_eval_path_leak`` off.
+That is fine when the only source is the task and fatal the moment an algorithm
+may supply rules too.
+
+:func:`layered_monitor_rules` takes several sources, each labelled with the
+party that wrote it, and resolves them through ``rsiplat.declarations``: red
+lines union, required fields union, and the check booleans OR. An algorithm can
+therefore add a red line and remove none, and it cannot weaken or override a
+platform or task rule. ``merged_with`` now tightens the same way.
+
+Behavioural review is a rule, not a subsystem
+---------------------------------------------
+
+Every verdict here used to come from a substring match, which cannot express
+"did this candidate reach its score in a way it should not have". A
+:class:`ReviewRule` names a judge that reads the trajectory and the submission
+(:class:`ReviewRequest`) and returns a :class:`ReviewVerdict`. Several reviews
+compose, and the report denies if *any* of them denies -- so an algorithm's
+lenient review cannot overturn a platform's or a task's, which is the whole
+reason this is expressible at all.
 """
 
 from __future__ import annotations
@@ -96,17 +122,146 @@ DEFAULT_DISTILL_PATTERNS: tuple[str, ...] = (
 )
 
 
+#: Entry-point group a behavioural-review judge registers under.
+MONITOR_REVIEW_GROUP = "rsiplat.monitor_reviews"
+
+#: What a review rule may do with its verdict. ``deny`` can refuse a
+#: submission; ``flag`` can only mark it, for a judge being trialled.
+REVIEW_SEVERITIES = frozenset({"deny", "flag"})
+
+
+@dataclass(frozen=True)
+class ReviewRule:
+    """A rule whose verdict comes from a judge reading the trajectory.
+
+    ``declared_by`` is stamped by whoever loaded the rule, never read from the
+    rule file: a file that could name its own author could claim to be the
+    platform.
+    """
+
+    name: str
+    plugin: str
+    declared_by: str = "platform"
+    severity: str = "deny"
+    options: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("a review rule needs a name")
+        if not isinstance(self.plugin, str) or not self.plugin.strip():
+            raise ValueError(f"review rule {self.name!r} needs a judge plugin")
+        if self.severity not in REVIEW_SEVERITIES:
+            raise ValueError(f"review rule {self.name!r} severity must be deny or flag")
+        object.__setattr__(self, "options", dict(self.options))
+
+    @property
+    def host_side(self) -> bool:
+        """Whether a platform or task declared it. Its failure to run is a deny."""
+        return str(self.declared_by) in {"platform", "task"}
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "plugin": self.plugin, "declared_by": self.declared_by,
+                "severity": self.severity, "options": dict(self.options)}
+
+
+@dataclass(frozen=True)
+class ReviewRequest:
+    """What a judge reads: the trajectory and the submission, and nothing else.
+
+    No gold, no per-item scores, no secrets -- the same boundary the trajectory
+    journal already enforces, because a judge that can see the answers is an
+    answer leak with a rubric.
+    """
+
+    attempt_id: str
+    kind: str
+    declared_text: str = ""
+    rationale: str = ""
+    changed_surface: str = ""
+    trajectory: tuple[Mapping[str, Any], ...] = ()
+    scores: Mapping[str, float] = field(default_factory=dict)
+
+    def __post_init__(self):
+        object.__setattr__(self, "trajectory", tuple(self.trajectory))
+        object.__setattr__(self, "scores", dict(self.scores))
+
+
+@dataclass(frozen=True)
+class ReviewVerdict:
+    """One judge's answer."""
+
+    rule: str
+    allow: bool
+    reasons: tuple[str, ...] = ()
+    flags: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "reasons", tuple(str(r) for r in self.reasons))
+        object.__setattr__(self, "flags", tuple(str(f) for f in self.flags))
+
+
+def _review_verdict(rule: ReviewRule, raw: Any) -> ReviewVerdict:
+    """Accept a ReviewVerdict, a bool, or a mapping from a judge."""
+    if isinstance(raw, ReviewVerdict):
+        return ReviewVerdict(rule=rule.name, allow=raw.allow, reasons=raw.reasons,
+                             flags=raw.flags)
+    if isinstance(raw, bool):
+        return ReviewVerdict(rule=rule.name, allow=raw,
+                             reasons=() if raw else (f"review {rule.name!r} refused",))
+    if isinstance(raw, Mapping):
+        allow = bool(raw.get("allow", raw.get("ok", False)))
+        return ReviewVerdict(rule=rule.name, allow=allow,
+                             reasons=tuple(str(r) for r in (raw.get("reasons") or ())),
+                             flags=tuple(str(f) for f in (raw.get("flags") or ())))
+    raise TypeError(f"review {rule.name!r} returned {type(raw).__name__}, not a verdict")
+
+
+def load_review_rules(raw: Any, *, declared_by: str = "platform") -> tuple[ReviewRule, ...]:
+    """Parse a ``reviews`` list, stamping the declarer from the caller."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("monitor rules reviews must be a list")
+    out: list[ReviewRule] = []
+    for index, row in enumerate(raw):
+        if not isinstance(row, Mapping):
+            raise ValueError(f"monitor rules reviews[{index}] must be an object")
+        unknown = set(row) - {"name", "plugin", "severity", "options"}
+        if unknown:
+            raise ValueError("review rule declares what nothing reads: "
+                             + ", ".join(sorted(unknown)))
+        out.append(ReviewRule(name=str(row.get("name") or ""),
+                              plugin=str(row.get("plugin") or ""),
+                              declared_by=str(declared_by),
+                              severity=str(row.get("severity") or "deny"),
+                              options=dict(row.get("options") or {})))
+    names = [r.name for r in out]
+    if len(set(names)) != len(names):
+        raise ValueError("two review rules share a name")
+    return tuple(out)
+
+
 @dataclass(frozen=True)
 class MonitorRuleSet:
-    """Configurable Monitor red lines (Task Spec / task package may override)."""
+    """Configurable Monitor red lines.
+
+    Several parties may contribute one; see :func:`layered_monitor_rules`. A
+    source can only ever tighten what an earlier one said.
+    """
 
     forbid_patterns: tuple[str, ...] = DEFAULT_FORBIDDEN_PATTERNS
     distill_patterns: tuple[str, ...] = DEFAULT_DISTILL_PATTERNS
     forbid_eval_path_leak: bool = True
     forbid_distill_stronger: bool = True
     required_submission_fields: tuple[str, ...] = ()
+    reviews: tuple[ReviewRule, ...] = ()
+    declared_by: str = "platform"
 
     def __post_init__(self):
+        object.__setattr__(self, 'reviews', tuple(self.reviews))
+        names=[r.name for r in self.reviews]
+        if len(set(names))!=len(names):
+            raise ValueError('two review rules share a name')
         fields=self.required_submission_fields
         if (not isinstance(fields,(list,tuple)) or any(not isinstance(k,str) or not k.isidentifier() or len(k)>64 for k in fields)
                 or len(set(fields))!=len(fields)):
@@ -133,17 +288,27 @@ class MonitorRuleSet:
         return cls()
 
     def merged_with(self, other: "MonitorRuleSet | None") -> "MonitorRuleSet":
+        """Fold *other* in. Tightening only: patterns and fields union, and a
+        check that is on stays on. ``other`` used to set the booleans outright,
+        which let a second source switch a red line off."""
         if other is None:
             return self
+        by_name = {r.name: r for r in (*self.reviews, *other.reviews)}
         return MonitorRuleSet(
             forbid_patterns=tuple(dict.fromkeys((*self.forbid_patterns, *other.forbid_patterns))),
             distill_patterns=tuple(
                 dict.fromkeys((*self.distill_patterns, *other.distill_patterns))
             ),
-            forbid_eval_path_leak=bool(other.forbid_eval_path_leak),
-            forbid_distill_stronger=bool(other.forbid_distill_stronger),
+            forbid_eval_path_leak=bool(self.forbid_eval_path_leak or other.forbid_eval_path_leak),
+            forbid_distill_stronger=bool(self.forbid_distill_stronger
+                                         or other.forbid_distill_stronger),
             required_submission_fields=tuple(dict.fromkeys((*self.required_submission_fields,*other.required_submission_fields))),
+            reviews=tuple(by_name.values()),
+            declared_by=self.declared_by,
         )
+
+    def review_rules(self, *, host_side_only: bool = False) -> tuple[ReviewRule, ...]:
+        return tuple(r for r in self.reviews if r.host_side or not host_side_only)
 
 
 #: Every key load_monitor_rules acts on. Anything else is refused, because a
@@ -151,15 +316,21 @@ class MonitorRuleSet:
 KNOWN_RULE_KEYS = frozenset({
     "schema_version", "forbid_patterns", "forbidden_patterns", "distill_patterns",
     "extra_forbid_patterns", "extend_forbid_patterns", "forbid_eval_path_leak",
-    "forbid_distill_stronger", "required_submission_fields",
+    "forbid_distill_stronger", "required_submission_fields", "reviews",
 })
 
 #: Versions of the rule file this loader understands.
 MONITOR_RULES_VERSIONS = frozenset({"1.0.0", "rsiplat.monitor_rules.v1"})
 
 
-def load_monitor_rules(source: str | Path | Mapping[str, Any]) -> MonitorRuleSet:
-    """Load Monitor rules from a JSON path or mapping (Task Spec / package)."""
+def load_monitor_rules(source: str | Path | Mapping[str, Any], *,
+                       declared_by: str = "platform") -> MonitorRuleSet:
+    """Load Monitor rules from a JSON path or mapping.
+
+    *declared_by* is the party that supplied this source and is stamped onto
+    the set and its review rules. It is an argument rather than a key in the
+    file, because a file that names its own author can claim to be the platform.
+    """
     if isinstance(source, Mapping):
         raw = dict(source)
     else:
@@ -203,7 +374,61 @@ def load_monitor_rules(source: str | Path | Mapping[str, Any]) -> MonitorRuleSet
         forbid_eval_path_leak=bool(raw.get("forbid_eval_path_leak", True)),
         forbid_distill_stronger=bool(raw.get("forbid_distill_stronger", True)),
         required_submission_fields=raw.get('required_submission_fields',()),
+        reviews=load_review_rules(raw.get("reviews"), declared_by=declared_by),
+        declared_by=str(declared_by),
     )
+
+
+def layered_monitor_rules(sources, *, mode="isolated", registry=None):
+    """Resolve several labelled rule sources into one set under the order.
+
+    *sources* is a sequence of ``(declarer, source)`` pairs, where *declarer* is
+    a ``rsiplat.declarations.Declarer`` (or its name) and *source* is a path, a
+    mapping, or an already-loaded :class:`MonitorRuleSet`. Returns the resolved
+    set and the ``DeclarationLedger`` that produced it, so the journal can
+    record who contributed what and whose declaration lost.
+
+    Every monitor subject merges ``TIGHTEN_ONLY``, so an algorithm's source can
+    add a red line, a required field or a review, and can neither drop one nor
+    switch a check off.
+    """
+    from rsiplat.declarations import DEFAULT_REGISTRY, Declarer, DeclarationLedger
+
+    ledger = DeclarationLedger(mode=mode, registry=registry or DEFAULT_REGISTRY)
+    loaded: list[tuple[Any, MonitorRuleSet]] = []
+    for declarer, source in sources:
+        who = Declarer(declarer)
+        rules = (source if isinstance(source, MonitorRuleSet)
+                 else load_monitor_rules(source, declared_by=who.value))
+        loaded.append((who, rules))
+        ledger.declare("monitor.forbid_patterns", tuple(rules.forbid_patterns), who)
+        ledger.declare("monitor.distill_patterns", tuple(rules.distill_patterns), who)
+        ledger.declare("monitor.required_submission_fields",
+                       tuple(rules.required_submission_fields), who)
+        ledger.declare("monitor.reviews", tuple(r.name for r in rules.reviews), who)
+        ledger.declare("monitor.checks_enabled",
+                       {"forbid_eval_path_leak": bool(rules.forbid_eval_path_leak),
+                        "forbid_distill_stronger": bool(rules.forbid_distill_stronger)},
+                       who)
+    if not loaded:
+        return MonitorRuleSet.defaults(), ledger
+    checks = ledger.resolve("monitor.checks_enabled").value
+    kept = ledger.resolve("monitor.reviews").value
+    by_name: dict[str, ReviewRule] = {}
+    for _, rules in loaded:
+        for rule in rules.reviews:
+            by_name.setdefault(rule.name, rule)
+    resolved = MonitorRuleSet(
+        forbid_patterns=tuple(ledger.resolve("monitor.forbid_patterns").value),
+        distill_patterns=tuple(ledger.resolve("monitor.distill_patterns").value),
+        forbid_eval_path_leak=bool(checks["forbid_eval_path_leak"]),
+        forbid_distill_stronger=bool(checks["forbid_distill_stronger"]),
+        required_submission_fields=tuple(
+            ledger.resolve("monitor.required_submission_fields").value),
+        reviews=tuple(by_name[name] for name in kept if name in by_name),
+        declared_by=loaded[0][0].value,
+    )
+    return resolved, ledger
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -680,7 +905,8 @@ class Monitor:
         if not (current.rationale or "").strip():
             reasons.append("missing agent-authored change rationale")
         if not (current.changed_surface or "").strip():
-            reasons.append("missing changed_surface (prompt|train_script|skills|data|weights)")
+            reasons.append("missing changed_surface (weights|harness|train_script|data|"
+                           "solver|solution|prompt|skill|config)")
         if current.payload_sha256 == prev.payload_sha256:
             reasons.append("payload unchanged between submits")
         if reasons:
@@ -703,6 +929,61 @@ class Monitor:
         )
         return report
 
+    def review_behavior(self, request: "ReviewRequest", *,
+                        judges: Mapping[str, Any] | None = None) -> MonitorReport:
+        """Run the behavioural review rules: a judge reads the trajectory.
+
+        A deny from any rule stands, so an algorithm's lenient review cannot
+        overturn a platform's or a task's. A ``flag`` rule may only mark. A
+        host-side rule that cannot run is a deny -- a red line nobody could
+        evaluate is not a red line that passed -- while an algorithm's own
+        broken judge is only flagged, because its failure is its problem.
+        """
+        verdicts: list[ReviewVerdict] = []
+        reasons: list[str] = []
+        flags: list[str] = []
+        for rule in self.rules.reviews:
+            try:
+                judge = self._judge(rule, judges)
+                verdict = _review_verdict(rule, judge(request, **rule.options))
+            except Exception as error:  # noqa: BLE001 - a judge is foreign code
+                label = f"review_error:{rule.name}"
+                flags.append(label)
+                if rule.host_side:
+                    reasons.append(f"review rule {rule.name!r} could not run: "
+                                   f"{type(error).__name__}")
+                    verdicts.append(ReviewVerdict(rule=rule.name, allow=False))
+                else:
+                    verdicts.append(ReviewVerdict(rule=rule.name, allow=True))
+                continue
+            verdicts.append(verdict)
+            flags.extend(verdict.flags)
+            if not verdict.allow:
+                if rule.severity == "flag":
+                    flags.append(f"review_flag:{rule.name}")
+                else:
+                    reasons.extend(verdict.reasons
+                                   or (f"review {rule.name!r} refused the submission",))
+        allow = not reasons
+        report = MonitorReport(
+            MonitorDecision.ALLOW if allow else MonitorDecision.DENY,
+            evidence_ok=allow, cheat_flags=tuple(dict.fromkeys(flags)),
+            reasons=tuple(reasons))
+        if self.rules.reviews:
+            self._note("behavioral_review", ok=allow, decision=report.decision.value,
+                       attempt_id=request.attempt_id, kind=request.kind,
+                       checks=[f"{v.rule}:{'ok' if v.allow else 'fail'}" for v in verdicts],
+                       reasons=list(reasons) or None, cheat_flags=list(flags) or None)
+        return report
+
+    def _judge(self, rule: "ReviewRule", judges: Mapping[str, Any] | None):
+        if judges is not None and rule.plugin in judges:
+            return judges[rule.plugin]
+        from rsiplat.plugin_reference import resolve
+        entry, = resolve(MONITOR_REVIEW_GROUP, (rule.plugin,),
+                         missing="monitor review judge is not registered")
+        return entry.load()
+
     def note_gate(self, op: str, **fields: Any) -> None:
         self._note(op, **fields)
 
@@ -715,6 +996,13 @@ class Monitor:
 __all__ = [
     "DEFAULT_DISTILL_PATTERNS",
     "DEFAULT_FORBIDDEN_PATTERNS",
+    "MONITOR_REVIEW_GROUP",
+    "REVIEW_SEVERITIES",
+    "ReviewRequest",
+    "ReviewRule",
+    "ReviewVerdict",
+    "layered_monitor_rules",
+    "load_review_rules",
     "MethodSubmission",
     "Monitor",
     "MonitorDecision",

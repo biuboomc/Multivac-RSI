@@ -218,14 +218,16 @@ class Ai4aiDpoEvaluation:
     def final(self, context, broker):
         """Selected patch alone enters the fixed fresh-retrain Formal protocol."""
         from rsiplat.config_snapshot import thaw_json
-        from rsiplat.evaluation_backend import EvaluationHandle, _digest
+        from rsiplat.eval_broker import DesignatedCandidate, EvalBroker, EvalBrokerError
         from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+        from rsiplat.monitor import Monitor
         from rsiplat.score_backends.ai4ai_dpo import validate_receipt
         from rsiplat.score_backends.ai4ai_dpo_evaluation import evaluator_fingerprint, register_dpo_evaluation
         from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
         from rsiplat.score_backends.ai4ai_dpo_provenance import audit_final_replays
         host, package = context.host, context.package
-        selected = broker.selected_payload_path()
+        identity = broker.selected_identity()
+        selected = Path(identity["path"])
         selected_digest = self.candidate_digest(selected)
         journal = host.trajectory_journal()
         journal.append("task_fixed_final_protocol", attempt_id=broker.selected_attempt_id,
@@ -253,42 +255,47 @@ class Ai4aiDpoEvaluation:
                                               protocol=self.protocol)
         target = {**thaw_json(package.host.run_intent.evaluation), "split": "hidden413",
                   "metrics": [{"id": profile.primary_metric, "public": True}],
-                  "evaluator_runtime": {"fingerprint": fingerprint},
-                  "execution_context": {"attempt_id": broker.selected_attempt_id, "candidate_sha256": selected_digest,
-                                        "purpose": "selected_final", "requester": "host"}}
-        backend = evaluation_backend_from_config(target, registry=registry)
+                  "evaluator_runtime": {"fingerprint": fingerprint}}
+        # The sealed measurement is issued by the evaluation module, not by this
+        # plugin calling the backend. It is a session of its own because the
+        # Agent's session is bound to the proxy target and has already scored
+        # this very patch -- ``EvalBroker.open_final`` sets out the four
+        # invariants that make it one. The patch is designated by the identity
+        # the proxy session recorded, so the Broker refuses to replay anything
+        # other than the artifact that passed the gate.
+        final = EvalBroker.open_final(
+            target, receipt_root=root,
+            evaluation_backend=evaluation_backend_from_config(target, registry=registry),
+            monitor=Monitor(journal=journal, rules=broker.monitor.rules), profile=profile)
+        designated = DesignatedCandidate(
+            label="selected", attempt_id=str(broker.selected_attempt_id),
+            kind=str(target.get("candidate_kind") or "source_patch"), source_path=selected,
+            recorded_sha256=str(identity["recorded_sha256"]), candidate_sha256=selected_digest,
+            purpose="selected_final", provenance=identity.get("provenance") or {})
         try:
-            saved = root / "selected/backend_state.json"
-            if saved.exists() or saved.is_symlink():
-                if not host.resumed or saved.is_symlink():
-                    raise ValueError("retained Formal handle requires resumed Host")
-                state = json.loads(saved.read_text(encoding="utf-8"))
-                if state.get("target_sha256") != _digest(target):
-                    raise ValueError("retained Formal evaluation target differs")
-                handle = EvaluationHandle(state["id"], state["backend"], root / "selected")
-                backend.resume(handle)
-            else:
-                if (root / "selected").exists() and any((root / "selected").iterdir()):
-                    raise ValueError("Formal evaluation directory has unresolved invocation evidence")
-                handle = backend.evaluate(selected, target, run_dir=root / "selected")
             journal.append("task_final_evaluation_started", attempt_id=broker.selected_attempt_id,
-                           evaluation_handle=handle.id, candidate_sha256=selected_digest)
-            state = backend.wait(handle)
-            if state.state != "completed":
-                return {"ok": False, "reason": "fixed Formal evaluation failed", "evaluation_handle": handle.agent_projection()}
-            score = backend.receipt(handle).metrics[profile.primary_metric]
+                           candidate_sha256=selected_digest,
+                           recorded_sha256=designated.recorded_sha256)
+            try:
+                answer = final.submit_attempt(
+                    {"kind": designated.kind, "resume": bool(host.resumed)},
+                    designated=designated)
+            except EvalBrokerError as error:
+                return {"ok": False, "reason": "fixed Formal evaluation failed", "error": str(error)}
+            score = answer["metrics"][profile.primary_metric]
             raw_selected = json.loads((root / "selected/private_replay_receipt.json").read_text())
             provenance = audit_final_replays(host.run_dir / "formal_host", selected_digest, baseline, raw_selected,
                                              control_dir=context.private_dir)
             summary = {"ok": True, "attempt_id": broker.selected_attempt_id, "candidate_sha256": selected_digest,
-                       "evaluation_handle": handle.agent_projection(), "samples": 413, "baseline_score": baseline_score,
+                       "final_attempt_id": answer["attempt_id"],
+                       "evaluation_handle": answer["evaluation_handle"], "samples": 413, "baseline_score": baseline_score,
                        "score": score, "accuracy_gain": score - baseline_score, "receipt": str(root / "selected/receipt.json"),
                        "artifact_provenance": provenance}
             (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
             journal.append("task_final_evaluation_completed", **summary)
             return summary
         finally:
-            backend.close()
+            final.close()
 
     def close(self, context):
         if self.formal_host is not None:

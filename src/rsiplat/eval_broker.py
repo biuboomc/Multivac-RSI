@@ -6,6 +6,7 @@ The agent never selects the profile and never sees gold.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -24,6 +25,7 @@ from rsiplat.eval_contract import (
     load_eval_profile,
     score_exact,
 )
+from rsiplat.eval_levels import ProfilePurpose, ScoreGranularity, profile_purpose
 from rsiplat.heval import (
     AGENT_VISIBLE_RESULT_FIELDS,
     require_host,
@@ -33,6 +35,7 @@ from rsiplat.monitor import (
     MethodSubmission,
     Monitor,
     MonitorDecision,
+    ReviewRequest,
     SubmitRecord,
     TrajectoryJournal,
     payload_digest,
@@ -51,6 +54,125 @@ def _retry_reference_hint(reference_id: str, status: str) -> str:
 
 def _new_attempt_id() -> str:
     return "att-" + uuid.uuid4().hex[:10]
+
+
+def _designated_attempt_id(label: str, source_attempt_id: str, candidate_sha256: str) -> str:
+    """The attempt id one final measurement of one designated candidate gets.
+
+    Derived from what identifies the measurement rather than drawn at random,
+    for a reason that only shows up on a resumed Host: the execution context
+    carries the attempt id, the backend hashes the whole target into
+    ``target_sha256``, and restoring a retained evaluation checks that hash. A
+    random id would make every retained final evaluation unrestorable, so a
+    resumed run would have to perform the sealed protocol a second time --
+    which is the one measurement a run may not repeat.
+    """
+    blob = json.dumps([str(label), str(source_attempt_id), str(candidate_sha256)],
+                      sort_keys=True).encode()
+    return "fin-" + hashlib.sha256(blob).hexdigest()[:10]
+
+
+#: The feedback modes a session will project. ``per_task`` is
+#: :attr:`~rsiplat.eval_levels.ScoreGranularity.PER_TASK` under the name a task
+#: package already writes in ``EvaluationTarget.feedback``, so the granularity
+#: axis and the task declaration are one word and not two.
+FEEDBACK_MODES: frozenset[str] = frozenset(
+    {"aggregate", ScoreGranularity.PER_TASK.value, "none"})
+
+#: What one per-task row may report. Each instance gets **its own figure** and
+#: the record that figure is measured against -- the ``measured_value`` /
+#: ``record_value`` pair ``score_backends.solver_checker`` already reports for a
+#: one-instance split, for the reason recorded there: a relative score reads as
+#: a ceiling once it reaches zero, which is where several open-problem runs
+#: stopped. Per-task feedback is that same disclosure at every instance, so the
+#: row keys are deliberately the same two names.
+PER_TASK_ROW_FIELDS: frozenset[str] = frozenset(
+    {"measured_value", "record_value", "feasible", "note", "seconds"})
+
+#: Row keys that would be a relative score wearing a per-instance name. These
+#: are refused rather than dropped: an evaluator that projects one has
+#: misunderstood the channel, and silently discarding it would leave the row
+#: looking complete.
+_RELATIVE_ROW_FIELDS: frozenset[str] = frozenset(
+    {"score", "ratio", "gap", "gaps", "relative_gap", "primal_gap", "delta",
+     "improvement", "normalised_score", "normalized_score", "percent_of_best",
+     "regret"})
+
+_PER_TASK_NUMBERS: tuple[str, ...] = ("measured_value", "record_value", "seconds")
+_PER_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+#: A note is the checker's own word for what happened ("checked", "timeout",
+#: "infeasible"), not a channel for prose.
+_PER_TASK_NOTE_MAX = 128
+
+
+def per_task_rows(raw: Any, *, source: str = "evaluator") -> dict[str, dict[str, Any]]:
+    """Validate per-instance rows before they can become Agent feedback.
+
+    The shape is checked here rather than in each evaluator because the rule it
+    enforces is a platform rule and not an evaluator preference: **each
+    instance reports its own number and never a relative score.** An evaluator
+    that projects a ``score`` / ``gap`` / ``ratio`` per instance is refused by
+    name, so the defect that was closed by making ``measured_value`` /
+    ``record_value`` reportable cannot come back through this channel wearing a
+    per-instance disguise.
+    """
+    if not isinstance(raw, Mapping) or not raw:
+        raise EvalBrokerError(
+            "per-task feedback is a non-empty object of instance rows", "policy")
+    out: dict[str, dict[str, Any]] = {}
+    for key, value in raw.items():
+        name = str(key)
+        if not _PER_TASK_ID.fullmatch(name):
+            raise EvalBrokerError(
+                "per-task feedback is keyed by safe instance identifiers", "policy")
+        if not isinstance(value, Mapping):
+            raise EvalBrokerError(
+                "per-task row for %r must be an object" % name, "policy")
+        given = {str(field_name) for field_name in value}
+        relative = sorted(given & _RELATIVE_ROW_FIELDS)
+        if relative:
+            raise EvalBrokerError(
+                "per-task feedback reports each instance's own figure, never a relative "
+                "score; %s projected %s for %r -- report the measured value and the record "
+                "it is measured against instead" % (source, ", ".join(relative), name),
+                "policy")
+        unknown = sorted(given - PER_TASK_ROW_FIELDS)
+        if unknown:
+            raise EvalBrokerError(
+                "per-task row for %r declares what nothing reads: %s; the row fields are %s"
+                % (name, ", ".join(unknown), ", ".join(sorted(PER_TASK_ROW_FIELDS))),
+                "policy")
+        row: dict[str, Any] = {}
+        for field_name in _PER_TASK_NUMBERS:
+            if field_name not in value:
+                continue
+            number = value[field_name]
+            if (isinstance(number, bool) or not isinstance(number, (int, float))
+                    or not math.isfinite(number)):
+                raise EvalBrokerError(
+                    "per-task %s for %r must be a finite number" % (field_name, name),
+                    "policy")
+            row[field_name] = float(number)
+        if "feasible" in value:
+            if not isinstance(value["feasible"], bool):
+                raise EvalBrokerError(
+                    "per-task feasible for %r must be boolean" % name, "policy")
+            row["feasible"] = bool(value["feasible"])
+        if row.get("feasible") and "measured_value" not in row:
+            raise EvalBrokerError(
+                "per-task row for %r says the instance was solved and reports no measured "
+                "value; its own figure is the point of the row" % name, "policy")
+        if "note" in value:
+            note = value["note"]
+            if not isinstance(note, str) or len(note) > _PER_TASK_NOTE_MAX:
+                raise EvalBrokerError(
+                    "per-task note for %r must be a short string" % name, "policy")
+            row["note"] = note
+        if not row:
+            raise EvalBrokerError(
+                "per-task row for %r reports nothing" % name, "policy")
+        out[name] = row
+    return out
 
 
 
@@ -80,6 +202,86 @@ def _score_snapshot(projected: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+
+
+@dataclass(frozen=True)
+class DesignatedCandidate:
+    """A candidate another session already measured, named by what it recorded.
+
+    This is the one thing ``submit_attempt`` could not express, and the reason
+    a run's own final measurement went around the Broker for as long as it did.
+    An ordinary submission names a path under the *Agent's* workspace
+    (:func:`~rsiplat.monitor.resolve_workroot_path`); the candidate a final
+    protocol measures is a frozen artifact in the *producing* session's
+    Host-private run storage, and what makes it the right candidate is not
+    where it sits but the identity that session recorded for it.
+
+    Two identities, because two parties name a candidate and they do not always
+    name it with the same function of the same bytes:
+
+    ``recorded_sha256``
+        :func:`~rsiplat.monitor.payload_digest` of the candidate as the
+        producing session recorded it (``SubmitRecord.payload_sha256``, or a
+        bound reference's digest). The final session recomputes it from the
+        content it is handed and refuses a mismatch. This is the check that
+        makes "the artifact finally evaluated is the one that passed the gate"
+        a mechanism instead of a hope -- before it, ``configured.finalize``
+        wrote a ``candidate_sha256`` into the receipt and nothing compared it,
+        because the only comparison lived in this module and that path did not
+        come through here.
+
+    ``candidate_sha256``
+        the identity the *configured evaluator* fingerprints. It goes into
+        ``execution_context`` and :func:`validate_evaluation_receipt` compares
+        it against the receipt's ``model_fingerprint``. For most plugins it is
+        the same digest (``validate_solver_program`` returns ``payload_digest``
+        outright, ``validate_source_patch`` the file's sha256);
+        ``task_evaluations/gpqa_harness.py`` uses the ArtifactStore digest,
+        which is a different function of the same bytes. Defaults to
+        ``recorded_sha256``, so a task whose plugin agrees declares one digest.
+    """
+
+    label: str
+    attempt_id: str
+    kind: str
+    source_path: Path
+    recorded_sha256: str
+    candidate_sha256: str = ""
+    purpose: str = "selected"
+    reference_id: str | None = None
+    provenance: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", str(self.label or "")):
+            raise ValueError(
+                "a designated candidate's receipt label must be a safe single identifier")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", str(self.attempt_id or "")):
+            raise ValueError("a designated candidate carries the attempt id of the session "
+                             "that measured it")
+        if not isinstance(self.kind, str) or not self.kind.strip():
+            raise ValueError("a designated candidate carries its candidate kind")
+        if not isinstance(self.source_path, Path) or not self.source_path.is_absolute():
+            raise ValueError("a designated candidate is named by an absolute Host path")
+        if not re.fullmatch(r"[0-9a-f]{64}", str(self.recorded_sha256 or "")):
+            raise ValueError("a designated candidate carries the digest its producing session "
+                             "recorded for it")
+        object.__setattr__(self, "candidate_sha256",
+                           str(self.candidate_sha256 or self.recorded_sha256))
+        if not re.fullmatch(r"[0-9a-f]{64}", self.candidate_sha256):
+            raise ValueError("a designated candidate's evaluator identity must be a sha256")
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", str(self.purpose or "")):
+            raise ValueError("a designated candidate's purpose must be a plain lowercase name")
+        if self.reference_id is not None and not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", str(self.reference_id)):
+            raise ValueError("a designated reference_id must be a safe single identifier")
+        object.__setattr__(self, "provenance", freeze_json(dict(self.provenance or {})))
+
+    def identity(self) -> dict[str, Any]:
+        """What the journal and the submission body record about this candidate."""
+        return {"label": self.label, "source_attempt_id": self.attempt_id, "kind": self.kind,
+                "recorded_sha256": self.recorded_sha256,
+                "candidate_sha256": self.candidate_sha256, "purpose": self.purpose,
+                "reference_id": self.reference_id, "provenance": thaw_json(self.provenance)}
 
 
 @dataclass
@@ -113,14 +315,49 @@ class EvalBroker:
     _state_path: Path | None = field(default=None, repr=False)
     _resume: bool = field(default=False, repr=False)
     _selected_attempt_id: str | None = field(default=None, repr=False)
+    #: Primary aggregate per completed attempt. ``attempt_status`` forgets a
+    #: score once the evaluation leaves ``_pending_evaluations`` and
+    #: ``_last_result`` keeps only the newest, so a run stopped before the
+    #: Agent selects had nowhere to read what it had already measured.
+    _scores: dict[str, float] = field(default_factory=dict, repr=False)
     # The first completed candidate that met a ``score`` stop target.
     _target_attempt_id: str | None = field(default=None, repr=False)
     _reference_candidates: dict[str, tuple[Path, str]] = field(default_factory=dict, repr=False)
     _reference_attempts: dict[str, str] = field(default_factory=dict, repr=False)
     _retired_reference_attempts: set[str] = field(default_factory=set, repr=False)
+    #: Declared improvement objects as ``(ObjectDeclaration, root)`` pairs, and
+    #: the ledger their versions are recorded in. Empty leaves every object
+    #: unversioned, which is what every run did before.
+    improvement_objects: tuple[Any, ...] = ()
+    object_ledger: Any = None
+    _object_scans: dict[str, Any] = field(default_factory=dict, repr=False)
+    #: Invocation levels this session performs *besides* the billed ``gate``
+    #: level (``rsiplat.eval_levels``). Empty is every run before this one:
+    #: ``gate`` and nothing else, so naming any other level stays a refusal.
+    levels: tuple[Any, ...] = ()
+    #: True when this session performs a run's final/sealed protocol: the Host
+    #: measures candidates another session already gated, on a set that session
+    #: never evaluates. See :meth:`open_final` for why that is a session of its
+    #: own rather than a second level on the gate session.
+    final_protocol: bool = False
+    #: One entry per evaluator call this session made, billed or not. The
+    #: billed ones are also in :attr:`_history`; this is what lets
+    #: ``billed_attempts`` state that the unbilled ones are not.
+    _calls: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
+        self.levels = self._validated_levels(self.levels)
+        if self.final_protocol and self.levels:
+            # Not a tightening for its own sake: an unbilled level may not use a
+            # sealed profile at all (``InvocationLevel.__post_init__``), and the
+            # structural version of that rule is that the session holding the
+            # sealed set performs no unbilled level, so a probe cannot reach it
+            # even by naming it.
+            raise ValueError(
+                "a final/sealed session performs its billed measurement and nothing else; "
+                "an unbilled level may not be bound to it -- probing a sealed set voids "
+                "the seal")
         if self.evaluation_adapter is None and self.evaluation_backend is None:
             raise ValueError("evaluation requires a configured EvaluationBackend or EvaluationAdapter")
         self.evaluation_target = freeze_json(self.evaluation_target)
@@ -128,8 +365,29 @@ class EvalBroker:
         errors = evaluation_requirement_errors(self.evaluation_target)
         if errors:
             raise EvaluationCapabilityError('; '.join(errors))
-        if self.evaluation_target.get('feedback', 'aggregate') not in {'aggregate', 'none'}:
-            raise EvaluationCapabilityError('Broker supports aggregate or none feedback')
+        mode = str(self.evaluation_target.get('feedback', 'aggregate'))
+        if mode not in FEEDBACK_MODES:
+            raise EvaluationCapabilityError(
+                'Broker supports ' + ', '.join(sorted(FEEDBACK_MODES)) + ' feedback')
+        if mode == ScoreGranularity.PER_TASK.value:
+            # Per-task feedback discloses one figure per instance of the set the
+            # session is bound to. On a sealed/final set that is the seal's own
+            # contents, which is exactly what "opened once, at the end" means it
+            # may not be. So the session holding a sealed set projects the
+            # measurement it was opened to produce and nothing per instance.
+            # This is the structural twin of the rule at the top of this
+            # method: a final/sealed session performs no unbilled level
+            # either, for the same reason and in the same words.
+            if self.final_protocol:
+                raise EvaluationCapabilityError(
+                    'a final/sealed session reports its measurement, not one figure per '
+                    'sealed instance; per-task feedback on a sealed set is the seal itself')
+            if (self.profile is not None
+                    and profile_purpose(self.profile) is ProfilePurpose.SEALED):
+                raise EvaluationCapabilityError(
+                    'eval profile %r is sealed; per-task feedback on a sealed set is the '
+                    'seal itself'
+                    % str(getattr(self.profile, 'profile_id', '') or ''))
         if self.evaluation_backend is not None:
             from rsiplat.evaluation_backend import negotiate_evaluation_backend
             self._evaluation_capabilities = negotiate_evaluation_backend(self.evaluation_backend, self.evaluation_target)
@@ -145,6 +403,7 @@ class EvalBroker:
             if self._state_path is not None and self._state_path.exists():
                 raise EvalBrokerError('existing broker state requires explicit resume','runtime')
             self._persist_state()
+            self._commit_object_baseline()
 
     @property
     def _external_evaluation(self) -> bool:
@@ -166,6 +425,10 @@ class EvalBroker:
         iteration_stop: IterationStop | None = None,
         journal: TrajectoryJournal | None = None,
         monitor_rules: object | None = None,
+        objects: tuple[Any, ...] = (),
+        object_ledger: Any = None,
+        levels: tuple[Any, ...] = (),
+        final_protocol: bool = False,
         resume: bool = False,
     ) -> "EvalBroker":
         require_host(requester, op="EvalBroker.open")
@@ -191,8 +454,98 @@ class EvalBroker:
             evaluation_target=dict(evaluation_target or {}),
             artifact_adapter=artifact_adapter,
             iteration_stop=iteration_stop or IterationStop(),
-            _state_path=Path(run_dir) / "broker_state.json",
+            improvement_objects=tuple(objects),
+            object_ledger=object_ledger,
+            levels=tuple(levels),
+            final_protocol=bool(final_protocol),
+            # A final session keeps no separate state file: its state *is* the
+            # official receipt tree it writes, and that tree is what a resumed
+            # Host restores from (see :meth:`_submit_designated`). A second
+            # record of the same facts would be one more thing to disagree.
+            _state_path=None if final_protocol else Path(run_dir) / "broker_state.json",
             _resume=resume,
+        )
+
+    @classmethod
+    def open_final(
+        cls,
+        target: Mapping[str, object],
+        *,
+        receipt_root: str | Path,
+        requester: Requester = Requester.HOST,
+        evaluation_backend: Any = None,
+        evaluation_adapter: Any = None,
+        monitor: Monitor | None = None,
+        journal: TrajectoryJournal | None = None,
+        monitor_rules: object | None = None,
+        profile: Any = None,
+    ) -> "EvalBroker":
+        """Open the session that performs a run's final/sealed measurement.
+
+        **Why this is a session and not an operation on the gate session.**
+        Four of the Broker's invariants each independently rule that out, and
+        all four are ones this change is required not to loosen:
+
+        1. *A session is bound to one evaluation target.* ``evaluation_target``
+           is frozen in ``__post_init__``, the backend is negotiated once
+           against it, and every scoring path sends that one target. A final
+           protocol evaluates a different one -- a different split, usually
+           ``feedback: none``, sometimes a different evaluator fingerprint. The
+           Broker cannot route a call at a second target, and ``_bind_levels``
+           says so in as many words.
+        2. *Being billed here is being in* ``_history``, *and only the gate path
+           writes there.* ``_validated_levels`` therefore refuses a second
+           billed level, and ``SEALED_LEVEL`` is billed -- so the sealed
+           measurement can never be an added level.
+        3. *The gate session's own red lines refuse this submission, correctly.*
+           ``audit_attempt`` denies the identical payload, and re-measuring the
+           selected candidate is exactly an identical payload;
+           ``iteration_stop.reject_submit`` refuses once ``max_attempts`` is
+           spent, which it normally is by finalization; ``_after_selection``
+           closes the session. Those rules exist to stop an Agent being paid
+           twice for one candidate, and a final measurement is not that.
+        4. *The seal is a separate session by declaration.* The run
+           configuration's sealed profile is "opened once, at the end"; a
+           session that both gates and seals has no moment at which that is
+           true.
+
+        So the missing operation was never "a sealed level". It was *(a)* a
+        session on the final target -- already expressible, which is what the
+        R14 acceptance harness used -- and *(b)* a way to submit into it a
+        candidate designated by the identity the producing session recorded.
+        (b) is :class:`DesignatedCandidate`, and it is the half that did not
+        exist: ``submit_attempt`` resolved its candidate under the Agent's
+        workspace, and the candidate a final protocol measures is a frozen
+        artifact in Host-private storage.
+
+        ``receipt_root`` is the run-relative official receipt directory this
+        session owns (``final_evaluation`` for a configured task,
+        ``formal_evaluation`` for the DPO Formal replay) and each designated
+        candidate's receipts go to ``<receipt_root>/<label>`` -- the exact
+        layout every run produced before, so nothing that reads those trees
+        has to learn a new one.
+        """
+        require_host(requester, op="EvalBroker.open_final")
+        from rsiplat.eval_levels import OFFICIAL_RECEIPT_ROOTS
+        root = Path(receipt_root)
+        if root.name not in OFFICIAL_RECEIPT_ROOTS:
+            raise ValueError(
+                "a final/sealed session writes an official receipt tree; %r is not one of %s"
+                % (root.name, ", ".join(sorted(OFFICIAL_RECEIPT_ROOTS))))
+        root.mkdir(parents=True, exist_ok=True)
+        return cls.open(
+            profile,
+            workroot=root,
+            run_dir=root,
+            requester=requester,
+            monitor=monitor,
+            journal=journal,
+            monitor_rules=monitor_rules,
+            evaluation_adapter=evaluation_adapter,
+            evaluation_backend=evaluation_backend,
+            evaluation_target=target,
+            levels=(),
+            final_protocol=True,
         )
 
     @classmethod
@@ -209,12 +562,18 @@ class EvalBroker:
         resume: bool = False,
         adapter_registry: Any = None,
         runtime_context: Any = None,
+        monitor_sources: Any = (),
+        object_roots: Mapping[str, Any] | None = None,
+        object_ledger: Any = None,
+        levels: tuple[Any, ...] = (),
     ) -> "EvalBroker":
         """Open a broker from the explicit configured evaluation lifecycle."""
         from rsiplat.task_package import TaskPackage
 
         if not isinstance(package, TaskPackage):
             raise TypeError("open_from_package expects TaskPackage")
+        objects = cls._bind_objects(package, object_roots, object_ledger)
+        levels = cls._bind_levels(package, levels)
         target = package.host.run_intent.to_dict()["evaluation"] if package.host.run_intent is not None else {}
         if evaluation_adapter is None and evaluation_backend is None:
             from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config, evaluation_adapter_from_config
@@ -246,9 +605,216 @@ class EvalBroker:
             iteration_stop=IterationStop.from_mapping(
                 package.host.task_spec.extra.get("iteration_stop")
             ),
-            monitor_rules=package.host.monitor_rules,
+            monitor_rules=cls._layered_monitor_rules(package, monitor_sources, journal),
+            objects=objects,
+            object_ledger=object_ledger,
+            levels=levels,
             resume=resume,
         )
+
+    @classmethod
+    def _bind_levels(cls, package: Any, levels: Any) -> tuple[Any, ...]:
+        """The extra levels, checked against what the package's profiles allow.
+
+        A package that declares ``eval_profiles`` has said *which set* each
+        profile is, and an unbilled level may only open the training one. This
+        session evaluates one target, so it cannot route a call at a second
+        profile: that binding is refused here rather than silently probing the
+        gate set, which is the openness change ``resolve_probe_profile``
+        exists to make someone ask for.
+        """
+        from rsiplat.eval_levels import resolve_probe_profile, sealed_by_position
+        checked = cls._validated_levels(levels)
+        profiles = tuple(getattr(package.host, "eval_profiles", ()) or ())
+        if not checked or not profiles:
+            return checked
+        positional = sealed_by_position(profiles)
+        if positional:
+            raise ValueError(
+                "an unbilled level may not be bound to a package whose later eval profiles "
+                "are sealed only by their position; declare purpose on "
+                + ", ".join(positional))
+        resolution = resolve_probe_profile(profiles)
+        if resolution.index != 0:
+            raise ValueError(
+                "the training profile %r is not the one this session evaluates, and routing a "
+                "call at a second profile is not built; an unbilled level cannot be bound here"
+                % resolution.to_dict()["profile_id"])
+        return checked
+
+    @staticmethod
+    def _layered_monitor_rules(package: Any, sources: Any, journal: Any) -> Any:
+        """The task's monitor rules resolved together with every other party's.
+
+        Monitor subjects are tighten-only (``rsiplat.declarations``): a later
+        source may add a red line, a required submission field or a review, and
+        can neither drop one nor switch a check off. So the task's source alone
+        resolves to exactly what the task declared, which is what every run did
+        before this -- the layering only starts to matter when a second party
+        supplies one.
+
+        ``declared_by`` is the loader's argument at every step and never a key
+        inside a rules file: a file that names its own author could claim to be
+        the platform, and a platform-declared review that cannot run is a deny
+        where an algorithm's is only a flag.
+        """
+        from rsiplat.declarations import Declarer
+        from rsiplat.monitor import layered_monitor_rules
+        rows = [(Declarer.TASK, package.host.monitor_rules)]
+        rows.extend((Declarer(declarer), source) for declarer, source in tuple(sources or ()))
+        rules, ledger = layered_monitor_rules(rows)
+        if journal is not None and len(rows) > 1:
+            # The journal flattens a list to short strings, so each row says
+            # who declared what rather than nesting a document nobody can read.
+            journal.append(
+                "monitor_rules_layered",
+                sources=[who.value for who, _ in rows],
+                reviews=[f"{rule.name}/{rule.declared_by}/{rule.severity}"
+                         for rule in rules.reviews],
+                required_submission_fields=list(rules.required_submission_fields),
+                forbid_patterns=len(rules.forbid_patterns),
+                declarations=len(ledger.declarations()))
+        return rules
+
+    @staticmethod
+    def _bind_objects(package: Any, object_roots: Mapping[str, Any] | None,
+                      object_ledger: Any) -> tuple[tuple[Any, Path], ...]:
+        """Pair each declared improvement object with the root its parts live at.
+
+        A package that declares an object and a run that binds no root for it
+        disagree, and so does the reverse. Both are refused here rather than
+        leaving a declaration that nothing versions -- which is the whole
+        failure this wiring exists to end.
+        """
+        declared = tuple(getattr(package.host, "improvement_objects", ()) or ())
+        roots = {str(name): Path(path) for name, path in dict(object_roots or {}).items()}
+        if not declared and not roots:
+            return ()
+        if object_ledger is None:
+            raise ValueError("versioning a declared improvement object requires a ledger")
+        names = {item.object_id for item in declared}
+        missing = sorted(names - set(roots))
+        unknown = sorted(set(roots) - names)
+        if missing or unknown:
+            raise ValueError("improvement objects and their roots disagree: " + "; ".join(
+                part for part in (
+                    "no root is bound for " + ", ".join(missing) if missing else "",
+                    "no object is declared for " + ", ".join(unknown) if unknown else "") if part))
+        return tuple((item, roots[item.object_id]) for item in declared)
+
+    # ------------------------------------------------- the improvement object
+    def _object_step(self, round_: int) -> str:
+        """The loop step a version is attributed to.
+
+        An accepted evaluation closes the round, so the step that produced the
+        version is the experiment-to-observe connection of that round.
+        """
+        from rsiplat.loop_structure import Position, Step
+        return Step(round=int(round_), position=Position.EXPERIMENT_TO_OBSERVE).id
+
+    def _commit_object_baseline(self) -> None:
+        """Version every declared object before a round has changed it.
+
+        Without a round-zero version the first submission has nothing to be
+        compared against, so a part that was already changed before it would
+        never be seen as changed.
+        """
+        if not self.improvement_objects or self.object_ledger is None:
+            return
+        for declaration, root in self.improvement_objects:
+            version = self.object_ledger.commit_boundary(
+                declaration, root, produced_by=self._object_step(0), author="host",
+                note="declared state before the first round")
+            self.monitor.note_gate(
+                "object_version", ok=True, round=0, object_id=declaration.object_id,
+                version_id=version.version_id, kind=version.manifest.kind.value,
+                manifest_digest=version.manifest_digest[:16])
+
+    def _scan_objects(self, attempt_id: str) -> dict[str, Any]:
+        """Scan the declared objects and refuse a change the declaration forbids.
+
+        This is the check before an evaluation is accepted: a candidate that
+        moved a part outside its declared mutable surface -- the benchmark
+        instances, say -- is not the candidate it claims to be, and scoring it
+        would produce a number about a different task. The scan is kept until
+        the round closes, so the version that is recorded is the state that was
+        evaluated and not whatever the workspace holds later.
+        """
+        from rsiplat.improvement_object import (ImprovementObjectError, UNDECLARED_PART,
+                                                undeclared_changes)
+        if not self.improvement_objects or self.object_ledger is None:
+            return {}
+        scans: dict[str, Any] = {}
+        for declaration, root in self.improvement_objects:
+            try:
+                manifest = declaration.scan(root)
+            except ImprovementObjectError as exc:
+                raise EvalBrokerError(
+                    f"declared improvement object {declaration.object_id!r} cannot be read: {exc}",
+                    "runtime") from exc
+            previous = self.object_ledger.latest(declaration.object_id)
+            if previous is not None:
+                changed = undeclared_changes(declaration, previous.manifest, manifest)
+                if changed:
+                    # A closed root reports the reserved entry rather than a
+                    # part name, so name the paths: "(undeclared) changed" is
+                    # not something anyone can act on.
+                    paths = (declaration.undeclared_paths(root, limit=8)
+                             if UNDECLARED_PART in changed else ())
+                    self.monitor.note_gate(
+                        "object_undeclared_change", ok=False, attempt_id=attempt_id,
+                        object_id=declaration.object_id, parts=list(changed),
+                        undeclared_paths=list(paths), against=previous.version_id)
+                    raise EvalBrokerError(
+                        f"{declaration.object_id!r} changed parts its declaration does not allow "
+                        f"changing: {', '.join(changed)} (against {previous.version_id})"
+                        + (f"; paths no part declares: {', '.join(paths)}" if paths else ""),
+                        "policy")
+            scans[declaration.object_id] = (declaration, manifest)
+        self._object_scans[attempt_id] = scans
+        return scans
+
+    def _commit_objects(self, record: SubmitRecord, projected: Mapping[str, Any]) -> None:
+        """Record one version per declared object and bind this score to it.
+
+        A ledger write that fails is noted and does not fail the attempt: the
+        evaluation is already measured and billed, and losing the score to keep
+        the record would cost more than the record is worth. The journal says
+        the version is missing, so the gap is visible rather than silent.
+        """
+        from rsiplat.improvement_object import ImprovementObjectError
+        scans = self._object_scans.pop(record.attempt_id, None)
+        if not self.improvement_objects or self.object_ledger is None:
+            return
+        if not scans:
+            # A session that resumed did not scan this candidate, and scanning
+            # now would record a manifest that is not the one evaluated.
+            self.monitor.note_gate("object_version", ok=False, attempt_id=record.attempt_id,
+                                   error="no declared-object scan was retained for this candidate")
+            return
+        step = self._object_step(len(self._history))
+        metric = str(projected.get("primary_metric") or "")
+        value = projected.get("aggregate")
+        scored = not isinstance(value, bool) and isinstance(value, (int, float))
+        try:
+            versions = {
+                object_id: self.object_ledger.add(
+                    declaration, manifest, produced_by=step, author="agent",
+                    note=record.changed_surface or "").version_id
+                for object_id, (declaration, manifest) in scans.items()}
+            if metric and scored:
+                for version_id in versions.values():
+                    self.object_ledger.record_result(
+                        version_id, metric=metric, value=float(value),
+                        profile_id=str(projected.get("profile_id") or ""), step=step, billed=True,
+                        detail={"attempt_id": record.attempt_id, "versions": dict(versions)})
+        except (ImprovementObjectError, OSError) as exc:
+            self.monitor.note_gate("object_version", ok=False, attempt_id=record.attempt_id,
+                                   step=step, error=str(exc))
+            return
+        self.monitor.note_gate("object_version", ok=True, attempt_id=record.attempt_id, step=step,
+                               versions=dict(versions), metric=metric or None,
+                               value=float(value) if metric and scored else None)
 
     def _persist_state(self) -> None:
         if self._state_path is None:
@@ -272,6 +838,7 @@ class EvalBroker:
                 for r in self._history
             ],
             "last_result": self._last_result,
+            "scores": dict(self._scores),
             "selected_attempt_id": self._selected_attempt_id,
             "target_attempt_id": self._target_attempt_id,
             "references": {rid: {"path": str(path), "candidate_sha256": digest,
@@ -441,6 +1008,10 @@ class EvalBroker:
             self._saw_last_result = raw["saw_last_result"]
             self._history = history
             self._last_result = last_result
+            raw_scores = raw.get("scores")
+            self._scores = {aid: float(value) for aid, value in raw_scores.items()
+                            if isinstance(aid, str) and isinstance(value, (int, float))
+                            and not isinstance(value, bool)} if isinstance(raw_scores, dict) else {}
             self._selected_attempt_id = selected
             self._target_attempt_id = target
             self._reference_candidates = references
@@ -476,15 +1047,35 @@ class EvalBroker:
                 visible["baseline"] = {key: baseline[key] for key in ("reference_id", "required", "comparison", "metric") if key in baseline}
             return visible
 
-    def _validate_handle(self, aid, handle):
-        from rsiplat.evaluation_backend import validate_evaluation_handle
-        root = self._state_path.parent if self._state_path is not None else self.workroot
-        return validate_evaluation_handle(handle, backend_name=self._evaluation_capabilities.name,
-                                          run_dir=root/'evaluation_runs'/aid)
+    def _run_root(self) -> Path:
+        """The root of this broker's own trees: receipts, claims, frozen candidates.
 
-    def _resume_evaluation(self, aid, handle):
+        The state file sits at that root, so its directory *is* the root; a
+        broker opened without one keeps them beside the workspace. Nine sites
+        spelled this out in two ways, which is one spelling too many to keep
+        checking, and the restore invariants deliberately keep their own
+        explicit ``self._state_path.parent``: they may only run with a state
+        file, so falling back to the workspace there would weaken them.
+        """
+        return self._state_path.parent if self._state_path is not None else self.workroot
+
+    def _evaluation_run_dir(self, attempt_id: str) -> Path:
+        """Where one *billed* attempt's evaluation receipts go.
+
+        ``_restore_state`` requires every directory here to carry a saved
+        attempt identity, so nothing without one may be written here.
+        """
+        return self._run_root() / "evaluation_runs" / attempt_id
+
+    def _validate_handle(self, aid, handle, run_dir=None):
+        from rsiplat.evaluation_backend import validate_evaluation_handle
+        return validate_evaluation_handle(handle, backend_name=self._evaluation_capabilities.name,
+                                          run_dir=self._evaluation_run_dir(aid)
+                                          if run_dir is None else Path(run_dir))
+
+    def _resume_evaluation(self, aid, handle, run_dir=None):
         from rsiplat.evaluation_backend import EvaluationObservationError
-        self._validate_handle(aid, handle)
+        self._validate_handle(aid, handle, run_dir)
         restored = self.evaluation_backend.resume(handle)
         if restored != handle:
             raise EvaluationObservationError('resume must reattach the original evaluation handle')
@@ -554,8 +1145,8 @@ class EvalBroker:
             target = thaw_json(self.evaluation_target)
             target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest,
                                            "purpose": "reference", "reference_id": rid, "requester": requester.value}
-            root = self._state_path.parent if self._state_path else self.workroot
-            handle = self.evaluation_backend.evaluate(path, target, run_dir=root / "evaluation_runs" / aid)
+            handle = self.evaluation_backend.evaluate(path, target,
+                                                      run_dir=self._evaluation_run_dir(aid))
             self._validate_handle(aid, handle)
             self._pending_evaluations[aid] = {"handle": handle, "reference_id": rid,
                 "candidate_sha256": digest, "finalized": False, "error": None}
@@ -617,7 +1208,7 @@ class EvalBroker:
                 validate_evaluation_receipt(EvaluationReceipt(**document["receipt"]), expected, candidate_sha256=candidate)
             except (EvaluationExecutionError, TypeError) as error:
                 raise EvalBrokerError("node reference receipt is invalid for this run", "policy") from error
-            root = self._state_path.parent / "evaluation_runs" / aid
+            root = self._evaluation_run_dir(aid)
             source = document["run_dir"]
             def rehome(value):
                 if isinstance(value, str) and (value == source or value.startswith(source + "/")):
@@ -667,9 +1258,24 @@ class EvalBroker:
                                  "evaluation_dir": self._pending_evaluations[aid]["handle"].run_dir}
         return evidence
 
-    def submit_attempt(self, req: Mapping[str, Any], *, requester: Requester = Requester.HOST) -> dict[str, Any]:
+    def submit_attempt(self, req: Mapping[str, Any], *, requester: Requester = Requester.HOST,
+                       designated: "DesignatedCandidate | None" = None) -> dict[str, Any]:
+        """The one way a score is issued, at any level and on any set.
+
+        ``designated`` names a candidate another session already measured, and
+        is the final/sealed protocol's submission (:meth:`open_final`). It is a
+        keyword argument and not a request key on purpose: the Agent reaches
+        this method through ``agent_gate``, which passes a request mapping and
+        nothing else, so an Agent cannot designate a candidate at all.
+        """
         if set(req)&{'artifact_ref','candidate_ref','artifact_binding'}:
             raise EvalBrokerError('raw candidate artifact references are not an Agent submission source','policy')
+        if designated is not None:
+            return self._submit_designated(req, designated, requester=requester)
+        if self.final_protocol:
+            raise EvalBrokerError(
+                "a final/sealed session measures a designated candidate; it has no Agent "
+                "workspace to score a submitted path from", "policy")
         return self._submit_attempt(req,requester=requester)
 
     def submit_artifact(self,req,binding,*,requester=Requester.AGENT):
@@ -685,10 +1291,536 @@ class EvalBroker:
             raise EvalBrokerError('trusted candidate source differs from its artifact identity','policy')
         return self._submit_attempt(req,requester=requester,binding=binding)
 
+    @staticmethod
+    def _validated_levels(levels: Any) -> tuple[Any, ...]:
+        """The extra levels this session performs, checked before anything reads them.
+
+        Only an unbilled level can be added, and the reason is narrow: being
+        billed in this broker *is* being in :attr:`_history`, there is no
+        second ledger, and only the gate path appends there. A second billed
+        level would therefore be billed by nothing, which is the silent version
+        of the bug this whole feature exists to prevent.
+        """
+        from rsiplat.eval_levels import GATE_LEVEL, InvocationLevel
+        out: list[Any] = []
+        for level in tuple(levels or ()):
+            if not isinstance(level, InvocationLevel):
+                raise ValueError("an invocation level must be an "
+                                 "rsiplat.eval_levels.InvocationLevel")
+            if level.name == GATE_LEVEL.name:
+                raise ValueError(
+                    "%r is the level this broker already performs; a second level under "
+                    "that name would replace it rather than add one" % GATE_LEVEL.name)
+            if level.billed:
+                raise ValueError(
+                    "level %r is billed, and being billed in this broker is being in its "
+                    "history, which only the gate path writes; an added level must be "
+                    "unbilled" % level.name)
+            out.append(level)
+        names = [level.name for level in out]
+        if len(set(names)) != len(names):
+            raise ValueError("two invocation levels share a name")
+        return tuple(out)
+
+    def _performed_levels(self) -> dict[str, Any]:
+        from rsiplat.eval_levels import BUILTIN_LEVELS, GATE_LEVEL
+        return {GATE_LEVEL.name: BUILTIN_LEVELS[GATE_LEVEL.name],
+                **{level.name: level for level in self.levels}}
+
+    def performed_levels(self) -> dict[str, Any]:
+        """The invocation levels this session performs, by name.
+
+        The billed gate the broker has always performed, plus the unbilled
+        levels the run declared. This is the mapping a configured loop hands
+        its operations (``rsiplat.loop_host``), so what an operation may ask
+        for and what the session will do are one list read from one place.
+        """
+        return dict(self._performed_levels())
+
+    def _resolve_invocation_level(self, req: Mapping[str, Any] | None) -> Any:
+        """The level a request asks the evaluator to be called at.
+
+        Naming none is the billed round score this broker has always performed,
+        so it resolves to ``gate``; that names existing behaviour rather than
+        deciding on the caller's behalf. An explicit ``null`` is read the same
+        way, because a key set to null is a key that was not set. An empty
+        string is not: it is a name, and it is not one of the levels.
+
+        A name that is present and is not one this session performs is refused
+        rather than ignored. An unbilled level needs its own receipt tree,
+        because :meth:`_restore_state` requires every directory under
+        ``evaluation_runs`` to have a saved attempt identity and an unbilled
+        call has none -- being billed here *is* being in :attr:`_history`.
+        Ignoring the name would bill a probe the caller asked to be free.
+        """
+        from rsiplat.eval_levels import BUILTIN_LEVELS, GATE_LEVEL
+        performed = self._performed_levels()
+        if req is None or req.get("level") is None:
+            return performed[GATE_LEVEL.name]
+        raw = req["level"]
+        if not isinstance(raw, str):
+            raise EvalBrokerError("an invocation level is named by a string", "policy")
+        if raw in performed:
+            return performed[raw]
+        if raw in BUILTIN_LEVELS:
+            asked = BUILTIN_LEVELS[raw]
+            raise EvalBrokerError(
+                "this session performs the %s level(s), whose receipts go to %s; %r is %s "
+                "and writes to %r, which this broker does not do"
+                % (", ".join(repr(name) for name in performed),
+                   ", ".join(repr(level.receipt_root) for level in performed.values()),
+                   raw, "billed" if asked.billed else "unbilled", asked.receipt_root),
+                "policy")
+        raise EvalBrokerError(
+            "unknown invocation level %r; the levels are %s"
+            % (raw, ", ".join(sorted(set(BUILTIN_LEVELS) | set(performed)))), "policy")
+
+    def _offered_candidates(self, req: Mapping[str, Any] | None, level: Any) -> tuple[Any, ...]:
+        """The candidates this call offers, with the level's batch cap in force.
+
+        A call names one candidate unless it offers a ``candidates`` list, and
+        only a level that evaluates more than one per call reads such a list --
+        at the gate it is refused rather than quietly scored one-at-a-time,
+        because a key nobody reads is a rule nobody enforces. ``(None,)``
+        means "the one candidate ``path`` already names".
+        """
+        from rsiplat.eval_levels import candidate_batch_refusal
+        raw = (req or {}).get("candidates")
+        if raw is None:
+            offered: tuple[Any, ...] = (None,)
+        elif level.billed:
+            raise EvalBrokerError(
+                "level %r evaluates the one candidate the submission names; a 'candidates' "
+                "list is only read by a level that evaluates several per call" % level.name,
+                "policy")
+        else:
+            if (req or {}).get("path") is not None:
+                raise EvalBrokerError(
+                    "a call offers either one 'path' or a 'candidates' list, not both",
+                    "policy")
+            if (not isinstance(raw, (list, tuple)) or not raw
+                    or any(not isinstance(item, str) or not item.strip() for item in raw)):
+                raise EvalBrokerError(
+                    "'candidates' is a non-empty list of workspace-relative paths", "policy")
+            offered = tuple(item.strip() for item in raw)
+        reason = candidate_batch_refusal(level, len(offered))
+        if reason:
+            raise EvalBrokerError(reason, "policy")
+        return offered
+
+    def _probe_log(self, level: Any) -> Path:
+        return level.receipt_dir(self._run_root()) / "calls.jsonl"
+
+    def _calls_made(self, level: Any) -> int:
+        """How many calls this level has already had, this session or a previous one.
+
+        Read from the level's own log rather than from restored state: a
+        resumed session deliberately does not reattach an unbilled evaluation,
+        and if the count came from memory a resume would hand back a fresh
+        budget.
+        """
+        log = self._probe_log(level)
+        if not log.is_file():
+            return 0
+        return sum(1 for line in log.read_text(encoding="utf-8").splitlines() if line.strip())
+
+    def _probe_attempt(self, req, *, level, offered, requester, binding=None):
+        """Evaluate candidates at an unbilled level, billing none of them.
+
+        Being billed in this broker *is* being in :attr:`_history`: its length
+        is what ``completed_attempts``, ``_stop_holds_research_open`` and the
+        stop policy read, and there is no second ledger. So this appends
+        nothing there, persists no state, and writes nothing under
+        ``<broker root>/evaluation_runs`` -- :meth:`_restore_state` requires
+        every directory there to carry a saved attempt identity and an unbilled
+        call has none. It writes under the level's own receipt root instead,
+        which :class:`~rsiplat.eval_levels.InvocationLevel` already forces
+        outside the official roots, so none of the three restore invariants is
+        weakened to make room for it.
+
+        The anti-cheat digest audit is deliberately not run: re-measuring the
+        same candidate is what a cheap probe is *for*, and the audit exists to
+        catch a billed resubmission. Every other red line still applies.
+        """
+        import types
+        from rsiplat.eval_levels import call_budget_refusal, granularity_refusal
+        if binding is not None:
+            raise EvalBrokerError(
+                "the trusted artifact handoff produces a billed candidate; an unbilled "
+                "level scores the workspace path it is given", "policy")
+        if req.get("attempt_id") is not None:
+            raise EvalBrokerError(
+                "an unbilled call is not an attempt and does not take an attempt_id; it is "
+                "recorded under %r instead" % level.receipt_root, "policy")
+        if req.get("async"):
+            raise EvalBrokerError(
+                "an unbilled level is synchronous: an asynchronous one would have to be "
+                "restored, and its tree is deliberately not restored", "policy")
+        target_view = types.SimpleNamespace(
+            id=str(self.evaluation_target.get("id") or self.evaluation_target.get("config_id") or ""),
+            feedback=str(self.evaluation_target.get("feedback") or ""))
+        for reason in (granularity_refusal(level, target_view),
+                       call_budget_refusal(level, self._calls_made(level))):
+            if reason:
+                raise EvalBrokerError(reason, "policy")
+        reason = self.iteration_stop.reject_submit(
+            # Not an attempt, so the attempts cap does not refuse it. The wall
+            # clock still does, because an unbilled call still spends.
+            completed_attempts=0, target_reached=False,
+            elapsed_s=max(0.0, time.time() - self._started_at_wall) if self._resume
+            else time.monotonic() - self._started_at)
+        if reason:
+            raise EvalBrokerError(reason, "budget")
+        metadata_check = self.monitor.check_submission_metadata(req)
+        if not metadata_check.allow:
+            raise EvalBrokerError('submission metadata rejected: '
+                                  + '; '.join(metadata_check.reasons), 'policy')
+        call_id = "probe-" + uuid.uuid4().hex[:10]
+        kind = str(req.get("kind") or "answers").strip().lower()
+        goals = [goal for goal in (self.evaluation_target.get("metrics") or ())
+                 if isinstance(goal, Mapping) and goal.get("id")]
+        visible = set(level.openness.visible_metrics(
+            types.SimpleNamespace(id=str(goal["id"]), public=bool(goal.get("public", True)))
+            for goal in goals))
+        results = []
+        for index, rel in enumerate(offered):
+            candidate_rel = str(rel) if rel is not None else (
+                str(req["path"]) if req.get("path") else None)
+            path = resolve_workroot_path(self.workroot, candidate_rel)
+            if path is None or not path.exists():
+                raise EvalBrokerError(
+                    "candidate path does not exist: %r; paths are relative to the workspace "
+                    "root (the directory holding .rsi/)" % candidate_rel, "policy")
+            approval = self.monitor.approve_method(MethodSubmission(
+                attempt_id=f"{call_id}/{index}", kind=kind, workroot=self.workroot,
+                payload_path=path, declared_text=str(req.get("rationale") or ""), body=req))
+            if not approval.allow:
+                raise EvalBrokerError(
+                    "monitor denied method: " + "; ".join(approval.reasons), "policy")
+            digest = payload_digest(kind=kind, answers={}, path=path)
+            metrics, rows = self._probe_score(level, f"{call_id}/{index}", path, digest,
+                                              requester)
+            row: dict[str, Any] = {
+                "path": candidate_rel, "candidate_sha256": digest,
+                "metrics": {name: value for name, value in metrics.items()
+                            if not visible or name in visible}}
+            # The billed gate path projects what the *target* declares, because
+            # the gate level is the one this broker performs and
+            # ``_validated_levels`` refuses a second billed one -- so gating the
+            # gate on a level flag would leave per-task feedback reachable only
+            # unbilled, which is the one thing it must not be. An unbilled level
+            # reads its own ``openness.granularity`` instead, so it can only
+            # ever see less than the billed path and never more.
+            if rows and level.openness.granularity is ScoreGranularity.PER_TASK:
+                row["per_task"] = rows
+            results.append(row)
+        self._calls.append({"level": level, "call_id": call_id, "candidates": len(results)})
+        log = self._probe_log(level)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"call_id": call_id, "level": level.name, "billed": False,
+                                     "candidates": [row["candidate_sha256"] for row in results],
+                                     "at": time.time()}, ensure_ascii=False) + "\n")
+        self.monitor.note_gate("unbilled_evaluation", ok=True, call_id=call_id, level=level.name,
+                               receipt_root=level.receipt_root, candidates=len(results),
+                               completed_attempts=len(self._history),
+                               calls_made=self._calls_made(level))
+        return {"call_id": call_id, "accepted": True, "level": level.name, "billed": False,
+                "completed_attempts": len(self._history), "candidates": results}
+
+    def _probe_score(self, level, label: str, path: Path, digest: str,
+                     requester) -> tuple[dict, dict]:
+        """Score one candidate into the level's own receipt tree."""
+        run_dir = level.receipt_dir(self._run_root()) / "evaluation_runs" / label
+        run_dir.mkdir(parents=True, exist_ok=True)
+        target = thaw_json(self.evaluation_target)
+        target["execution_context"] = {"attempt_id": label, "candidate_sha256": digest,
+                                       "purpose": "unbilled", "requester": requester.value}
+        from rsiplat.evaluation_backend import (EvaluationExecutionError,
+                                                validate_evaluation_handle)
+        try:
+            if self.evaluation_adapter is not None:
+                self.evaluation_adapter.prepare(target, run_dir=run_dir)
+                receipt = self.evaluation_adapter.score(path, target, run_dir=run_dir)
+            else:
+                handle = self.evaluation_backend.evaluate(path, target, run_dir=run_dir)
+                validate_evaluation_handle(
+                    handle, backend_name=self._evaluation_capabilities.name, run_dir=run_dir)
+                state = self.evaluation_backend.wait(handle)
+                if state.state != "completed":
+                    raise EvalBrokerError(
+                        "unbilled evaluation did not complete; diagnostics retained by Host",
+                        "runtime")
+                receipt = self.evaluation_backend.receipt(handle)
+                if receipt is None:
+                    raise EvalBrokerError("completed evaluation has no receipt", "runtime")
+        except EvaluationExecutionError as error:
+            raise EvalBrokerError(
+                "evaluation execution or receipt validation failed; diagnostics retained by "
+                "Host", "runtime") from error
+        projected = self._adapter_metrics(receipt, candidate_sha256=digest)
+        return dict(projected["_adapter"]), dict(projected.get("_per_task") or {})
+
+    def _submit_designated(self, req, designated, *, requester):
+        """Measure one designated candidate on this session's final/sealed set.
+
+        The final measurement a run publishes now comes from here, so it gets
+        the five things the direct ``backend.evaluate`` call never had: an
+        attempt id, the Monitor's submission checks, the digest audit, a
+        validated receipt, and a place in ``_history`` so it is counted.
+
+        The digest audit is the point of the operation. ``recorded_sha256`` is
+        what the producing session recorded for the candidate the Agent's gate
+        score and the Agent's selection are about; this recomputes it from the
+        bytes it has been handed and refuses a mismatch, and the receipt is
+        then validated against ``candidate_sha256`` as well. Before this, the
+        selected candidate's digest was written into the receipt context and
+        compared by nothing, because the only comparison lived in this module.
+
+        Receipts go to ``<receipt root>/<label>``, which is where every run has
+        always put them; the frozen-candidate and ``evaluation_runs`` trees the
+        gate path writes are deliberately not used here, because a designated
+        candidate is *already* in Host-owned immutable storage and copying it
+        would only create a second thing that can disagree with the identity.
+        """
+        from rsiplat.eval_levels import SEALED_LEVEL
+        from rsiplat.evaluation_backend import (EvaluationBackendError, EvaluationHandle,
+                                                _digest)
+        require_host(requester, op="EvalBroker.submit_attempt(designated=...)")
+        if not isinstance(designated, DesignatedCandidate):
+            raise EvalBrokerError(
+                "a designated candidate is an rsiplat.eval_broker.DesignatedCandidate", "policy")
+        if not self.final_protocol:
+            raise EvalBrokerError(
+                "a designated candidate is measured by a final/sealed session; billing it on "
+                "the gate session would re-bill a candidate that session already scored",
+                "policy")
+        unread = set(req) & {"path", "candidates", "attempt_id", "level", "profile_path", "async"}
+        if unread:
+            # A key nobody reads is a rule nobody enforces. A final measurement
+            # names its own candidate, performs the one billed level this
+            # session has, derives its own attempt id, and is synchronous --
+            # the caller has nothing to do between asking and the answer, and
+            # the one thing a resumed Host does instead is adopt the retained
+            # evaluation, which ``resume`` asks for.
+            raise EvalBrokerError(
+                "a designated submission carries its own candidate, level and attempt id and "
+                "is synchronous; " + ", ".join(sorted(unread)) + " is not read here", "policy")
+        kind = str(req.get("kind") or designated.kind).strip().lower()
+        if kind != designated.kind:
+            raise EvalBrokerError("submitted kind differs from the designated candidate's",
+                                  "policy")
+        expected_kind = self.evaluation_target.get("candidate_kind")
+        if expected_kind and kind != expected_kind:
+            raise EvalBrokerError("candidate kind does not match evaluation configuration",
+                                  "policy")
+        resume = req.get("resume", False)
+        if not isinstance(resume, bool):
+            raise EvalBrokerError("resume must be boolean", "policy")
+        path = designated.source_path
+        if not path.exists():
+            raise EvalBrokerError(
+                "the designated candidate is not where its producing session recorded it: %r"
+                % str(path), "policy")
+        measured = payload_digest(kind=kind, answers={}, path=path)
+        if measured != designated.recorded_sha256:
+            self.monitor.note_gate(
+                "designated_candidate", ok=False, label=designated.label,
+                source_attempt_id=designated.attempt_id,
+                recorded_sha256=designated.recorded_sha256[:16], measured_sha256=measured[:16],
+                error="designated candidate content differs from the recorded identity")
+            raise EvalBrokerError(
+                "the candidate at the designated path is not the one its producing session "
+                "recorded: that session recorded %s and the content hashes to %s; the "
+                "final/sealed set may only measure the candidate that passed the gate"
+                % (designated.recorded_sha256[:16], measured[:16]), "policy")
+        rationale = str(req.get("rationale") or
+                        "fixed final protocol: measure the %r candidate of attempt %s on this "
+                        "run's final evaluation set" % (designated.label, designated.attempt_id))
+        changed = str(req.get("changed_surface") or
+                      ("reference " + designated.reference_id if designated.reference_id
+                       else "candidate selected by the Agent"))
+        body = {**dict(req), "rationale": rationale, "changed_surface": changed,
+                "designated": designated.identity()}
+        metadata_check = self.monitor.check_submission_metadata(body)
+        if not metadata_check.allow:
+            raise EvalBrokerError('submission metadata rejected: '
+                                  + '; '.join(metadata_check.reasons), 'policy')
+        aid = _designated_attempt_id(designated.label, designated.attempt_id,
+                                     designated.candidate_sha256)
+        run_dir = self._run_root() / designated.label
+        with self._attempt_claim_lock:
+            if aid in self._claimed_attempt_ids:
+                raise EvalBrokerError(
+                    "the %r candidate was already measured in this final session (%s)"
+                    % (designated.label, aid), "policy")
+            self._claimed_attempt_ids.add(aid)
+        # A billed call, counted as one: a final measurement is not free and
+        # ``billed_attempts`` must see it. It is the sealed level, not the gate
+        # one -- this session never scores the gate set.
+        self._calls.append({"level": SEALED_LEVEL, "attempt_id": aid, "candidates": 1})
+        self.monitor.note_gate(
+            "designated_candidate", ok=True, label=designated.label, attempt_id=aid,
+            source_attempt_id=designated.attempt_id, purpose=designated.purpose,
+            reference_id=designated.reference_id, recorded_sha256=measured[:16],
+            candidate_sha256=designated.candidate_sha256[:16], receipt_dir=str(run_dir))
+        # ``payload_path=None`` for the same reason the trusted artifact handoff
+        # passes None: ``approve_method``'s two path rules are about an *Agent's*
+        # submission -- "do not name the evaluation surface" and "stay inside
+        # your workspace" -- and a designated candidate is a Host artifact that
+        # lives on the evaluation surface by construction. Both would deny every
+        # final measurement while screening nothing real. What those rules are
+        # protecting is already settled here by the digest comparison above: the
+        # content is pinned to what the producing session recorded, so a path the
+        # Agent could have written to would have to hold those exact bytes. The
+        # declared text and the request body are still scanned, and the body
+        # carries identities rather than the Host path.
+        approval = self.monitor.approve_method(MethodSubmission(
+            attempt_id=aid, kind=kind, workroot=self.workroot, payload_path=None,
+            declared_text=rationale, body=body))
+        if not approval.allow:
+            raise EvalBrokerError("monitor denied method: " + "; ".join(approval.reasons),
+                                  "policy")
+        review = self.monitor.review_behavior(ReviewRequest(
+            attempt_id=aid, kind=kind, declared_text=rationale, rationale=rationale,
+            changed_surface=changed,
+            trajectory=tuple({"attempt_id": item.attempt_id, "kind": item.kind,
+                              "rationale": item.rationale,
+                              "changed_surface": item.changed_surface}
+                             for item in self._history), scores={}))
+        if not review.allow:
+            raise EvalBrokerError(
+                "monitor behavioural review denied: " + "; ".join(review.reasons), "policy")
+        # Per label, because a final protocol may legitimately name the same
+        # bytes twice -- a run whose Agent kept the reference measures that one
+        # candidate as both ``selected`` and the reference label. That is one
+        # candidate reported under two names, not a resubmission, so it is
+        # journalled below while the same label twice is still refused.
+        prior = tuple(record for record in self._history
+                      if ((record.candidate_ref or {}).get("designated") or {}).get("label")
+                      == designated.label)
+        cheat = self.monitor.audit_attempt(digest=designated.candidate_sha256, prior=prior)
+        if not cheat.allow:
+            raise EvalBrokerError("monitor anti-cheat: " + "; ".join(cheat.reasons), "policy")
+        shared = [record.attempt_id for record in self._history
+                  if record.payload_sha256 == designated.candidate_sha256]
+        if shared:
+            self.monitor.note_gate("designated_duplicate", ok=True, label=designated.label,
+                                   attempt_id=aid, also_measured_as=shared)
+        record = SubmitRecord(
+            attempt_id=aid, kind=kind,
+            # The identity the evaluator fingerprints, because this is the digest
+            # ``attempt_status`` validates the receipt against.
+            payload_sha256=designated.candidate_sha256,
+            # The Host reads every final measurement it asks for: the metrics are
+            # this call's return value. There is no unread result between two
+            # designated submissions for ``audit_evidence`` to flag.
+            saw_last_result=True, rationale=rationale, changed_surface=changed, answers={},
+            candidate_ref={"designated": designated.identity(), "frozen_path": str(path)},
+            payload_path=None)
+        target = thaw_json(self.evaluation_target)
+        context = {"attempt_id": aid, "candidate_sha256": designated.candidate_sha256,
+                   "purpose": designated.purpose, "requester": requester.value}
+        if designated.reference_id is not None:
+            context["reference_id"] = designated.reference_id
+        elif designated.provenance:
+            # A handed-off artifact keeps the provenance its trusted handoff
+            # recorded; the evaluator re-authorizes it as it did at the gate.
+            context["artifact_source"] = thaw_json(designated.provenance)
+        target["execution_context"] = context
+        try:
+            retained = run_dir / "backend_state.json"
+            if resume and not retained.is_symlink() and retained.is_file():
+                try:
+                    state = json.loads(retained.read_text(encoding="utf-8"))
+                    handle = EvaluationHandle(str(state["id"]), str(state["backend"]), run_dir)
+                    stored = str(state["target_sha256"])
+                except (OSError, KeyError, TypeError, ValueError) as error:
+                    raise EvalBrokerError(
+                        "retained final evaluation evidence cannot be read", "runtime") from error
+                if stored != _digest(freeze_json(target)):
+                    raise EvalBrokerError(
+                        "retained final evaluation was run against a different target; the "
+                        "sealed protocol may not be repeated under a new one", "runtime")
+                self._resume_evaluation(aid, handle, run_dir)
+            else:
+                if run_dir.is_symlink():
+                    raise EvalBrokerError("final receipt directory is linked", "runtime")
+                if run_dir.exists() and any(run_dir.iterdir()):
+                    raise EvalBrokerError(
+                        "the %r final receipt directory already holds evidence; a fresh "
+                        "measurement would overwrite a sealed result" % designated.label,
+                        "runtime")
+                handle = self.evaluation_backend.evaluate(path, target, run_dir=run_dir)
+                self._validate_handle(aid, handle, run_dir)
+            self._pending_evaluations[aid] = {"record": record, "handle": handle,
+                                              "finalized": False, "error": None}
+            self.monitor.note_gate(
+                "final_evaluation_started", ok=True, attempt_id=aid, label=designated.label,
+                source_attempt_id=designated.attempt_id, evaluation_handle=handle.id,
+                candidate_sha256=designated.candidate_sha256[:16], resumed=bool(resume))
+            self._observe_evaluation(self._pending_evaluations[aid],
+                                     self.evaluation_backend.wait(handle))
+            state = self.attempt_status({"attempt_id": aid})
+            if state["status"] != "completed":
+                raise EvalBrokerError(
+                    "final evaluation did not complete; evaluator diagnostics retained by Host",
+                    "runtime")
+            receipt = self.evaluation_backend.receipt(handle)
+            metrics = self._host_metrics(receipt, candidate_sha256=designated.candidate_sha256)
+        except (EvalBrokerError, EvaluationBackendError) as exc:
+            # Every backend failure becomes one refusal the caller can act on,
+            # including a retained evaluation that is not restorable because it
+            # failed the first time: that is a final measurement this run does
+            # not have, and reporting it as one would be worse than refusing.
+            self.monitor.note_gate("submit_error", ok=False, attempt_id=aid, kind=kind,
+                                   label=designated.label, error=str(exc))
+            if isinstance(exc, EvalBrokerError):
+                raise
+            raise EvalBrokerError(
+                "final evaluation execution or receipt validation failed; diagnostics "
+                "retained by Host", "runtime") from exc
+        self.monitor.note_gate(
+            "final_evaluation_completed", ok=True, attempt_id=aid, label=designated.label,
+            source_attempt_id=designated.attempt_id,
+            candidate_sha256=designated.candidate_sha256[:16], metrics=dict(metrics),
+            completed_attempts=len(self._history))
+        return {"attempt_id": aid, "accepted": True, "status": "completed",
+                "label": designated.label, "source_attempt_id": designated.attempt_id,
+                "candidate_sha256": designated.candidate_sha256, "recorded_sha256": measured,
+                "metrics": dict(metrics), "evaluation_handle": handle.agent_projection(),
+                "receipt_dir": str(run_dir), "completed_attempts": len(self._history)}
+
+    def _host_metrics(self, receipt: Any, *, candidate_sha256: str) -> dict[str, float]:
+        """Every metric the validated receipt carries, for the Host that asked.
+
+        :meth:`_adapter_metrics` projects *Agent* feedback, and a final target
+        declares ``feedback: none`` -- right for the Agent, and empty for the
+        Host whose protocol this is. The receipt goes through the same
+        validation either way, which is where ``candidate_sha256`` is compared
+        against the receipt's ``model_fingerprint``.
+        """
+        from rsiplat.evaluation_backend import (EvaluationExecutionError,
+                                                validate_evaluation_receipt)
+        if receipt is None:
+            raise EvalBrokerError("completed evaluation has no receipt", "runtime")
+        try:
+            validated = validate_evaluation_receipt(receipt, self.evaluation_target,
+                                                    candidate_sha256=candidate_sha256)
+        except EvaluationExecutionError as error:
+            raise EvalBrokerError(str(error), "runtime") from error
+        return {str(name): float(value) for name, value in validated.metrics.items()}
+
     def _submit_attempt(self, req, *, requester, binding=None):
         if requester is Requester.AGENT:
             self._after_selection("submitting another attempt")
         self._reject_profile_path(req)
+        level = self._resolve_invocation_level(req)
+        offered = self._offered_candidates(req, level)
+        if not level.billed:
+            # Routed away from every billed tree before any of them is touched.
+            return self._probe_attempt(req, level=level, offered=offered,
+                                       requester=requester, binding=binding)
         metadata_check=self.monitor.check_submission_metadata(req)
         if not metadata_check.allow:
             raise EvalBrokerError('submission metadata rejected: '+'; '.join(metadata_check.reasons),'policy')
@@ -759,6 +1891,7 @@ class EvalBroker:
                 except FileExistsError as exc:
                     raise EvalBrokerError("duplicate attempt_id; every submission needs a new attempt_id", "policy") from exc
             self._claimed_attempt_ids.add(aid)
+        self._calls.append({"level": level, "attempt_id": aid, "candidates": 1})
 
         approval = self.monitor.approve_method(
             MethodSubmission(
@@ -775,6 +1908,25 @@ class EvalBroker:
                 "monitor denied method: " + "; ".join(approval.reasons),
                 "policy",
             )
+        # Behavioural review: a judge reads the trajectory and this
+        # submission. With no review rules declared this allows and journals
+        # nothing, which is every run before the rules were layerable.
+        review = self.monitor.review_behavior(ReviewRequest(
+            attempt_id=aid, kind=kind, declared_text=rationale, rationale=rationale,
+            changed_surface=changed,
+            trajectory=tuple({"attempt_id": item.attempt_id, "kind": item.kind,
+                              "rationale": item.rationale,
+                              "changed_surface": item.changed_surface}
+                             for item in self._history),
+            scores=({"aggregate": float(self._last_result["aggregate"])}
+                    if isinstance((self._last_result or {}).get("aggregate"), (int, float))
+                    and not isinstance(self._last_result["aggregate"], bool) else {})))
+        if not review.allow:
+            raise EvalBrokerError(
+                "monitor behavioural review denied: " + "; ".join(review.reasons), "policy")
+        # Before the evaluation: a candidate that changed a part its
+        # declaration does not allow changing is refused here, not scored.
+        self._scan_objects(aid)
 
         try:
             candidate_ref = None
@@ -821,14 +1973,13 @@ class EvalBroker:
                 payload_path=(None if rel is None else str(rel)),
             )
             if self.evaluation_backend is not None:
-                root = self._state_path.parent if self._state_path is not None else self.workroot
                 target = thaw_json(self.evaluation_target)
                 target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest, "purpose": "candidate", "requester": requester.value}
                 if binding is not None:
                     # Only the trusted handoff supplies producer provenance;
                     # arbitrary Agent metadata cannot become execution authority.
                     target['execution_context']['artifact_source']=thaw_json(binding.provenance)
-                handle = self.evaluation_backend.evaluate(frozen_path if frozen_path is not None else dict(answers), target, run_dir=root / "evaluation_runs" / aid)
+                handle = self.evaluation_backend.evaluate(frozen_path if frozen_path is not None else dict(answers), target, run_dir=self._evaluation_run_dir(aid))
                 self._validate_handle(aid, handle)
                 self._pending_evaluations[aid] = {"record": record, "handle": handle, "finalized": False, "error": None}
                 self._persist_state()
@@ -858,10 +2009,15 @@ class EvalBroker:
         evidence = self.monitor.audit_evidence((*self._history, record))
         projected = self._project_result(record.attempt_id, dataset_scores, evidence)
         self._history.append(record)
+        self._commit_objects(record, projected)
         goals = self._public_goals()
         minimize = bool(goals) and goals[0].get("direction") == "minimize"
+        self._certify_round(record, projected, minimize=minimize)
         if self._target_attempt_id is None and self.iteration_stop.reached(projected.get("aggregate"), minimize=minimize):
             self._target_attempt_id = record.attempt_id
+        aggregate = projected.get("aggregate")
+        if isinstance(aggregate, (int, float)) and not isinstance(aggregate, bool):
+            self._scores[record.attempt_id] = float(aggregate)
         self._last_result = projected
         self._saw_last_result = False
         self._persist_state()
@@ -875,6 +2031,44 @@ class EvalBroker:
             scores=_score_snapshot(projected), changed_surface=record.changed_surface or None, rationale=record.rationale or None,
             candidate_fingerprint=str(artifact.get("sha256"))[:16] if isinstance(artifact, Mapping) else None,
         )
+
+    def _certify_round(self, record: SubmitRecord, projected: Mapping[str, Any], *,
+                       minimize: bool) -> None:
+        """Certify this round's score against the declared stop threshold.
+
+        The comparison was already being made, by ``iteration_stop.reached``
+        on the next line, and it produced no verdict anybody could read back:
+        only the side effect of setting ``_target_attempt_id``. ``certify`` is
+        the evaluator's product for exactly that, and the level that declares
+        it is the billed one -- so this records the verdict and changes nothing
+        about what is *done* with it, which belongs on the loop's
+        experiment-to-observe connection and not here.
+
+        A run whose stop declares no score threshold has nothing to certify
+        against, so nothing is produced. That is most runs today: epfl6 stops
+        on attempts. ``certify`` itself refuses a level that does not certify
+        and a score that is not finite, and such a refusal is journalled rather
+        than raised: the evaluation is already measured and billed, and losing
+        the round to keep the record would cost more than the record is worth.
+        """
+        from rsiplat.eval_levels import EvalLevelError, GATE_LEVEL, SEALED_LEVEL, certify
+        threshold = self.iteration_stop.threshold
+        goals = self._public_goals()
+        metric = str((goals[0].get("id") if goals else "") or "")
+        if threshold is None or not metric:
+            return
+        level = SEALED_LEVEL if self.final_protocol else GATE_LEVEL
+        try:
+            verdict = certify(level, metric=metric, value=projected.get("aggregate"),
+                              threshold=float(threshold),
+                              direction="minimize" if minimize else "maximize",
+                              profile_id=str(self.evaluation_target.get("config_id") or ""))
+        except EvalLevelError as error:
+            self.monitor.note_gate("certified_verdict", ok=False, attempt_id=record.attempt_id,
+                                   metric=metric, error=str(error))
+            return
+        self.monitor.note_gate("certified_verdict", ok=True, attempt_id=record.attempt_id,
+                               **verdict.to_dict())
 
     def _refresh_evaluations(self) -> None:
         for aid in tuple(self._pending_evaluations):
@@ -1028,7 +2222,7 @@ class EvalBroker:
         artifact = candidate_ref.get("artifact")
         if not isinstance(artifact, Mapping):
             return live_path
-        root = (self._state_path.parent if self._state_path else self.workroot) / "frozen_candidates" / attempt_id
+        root = self._run_root() / "frozen_candidates" / attempt_id
         destination = root / live_path.name
         restored = self.artifact_adapter.restore(
             json.dumps(dict(artifact), sort_keys=True), destination=destination
@@ -1068,16 +2262,64 @@ class EvalBroker:
         )
         return snap
 
+    def best_scored_attempt(self) -> dict[str, Any] | None:
+        """The completed attempt with the best primary score, by the configured direction.
+
+        This reads what has already been measured; it selects nothing, because
+        selecting a candidate is the research decision and stays the Agent's.
+        A run stopped before the Agent could select -- the base of
+        epfl6-layered-20261102b was signalled from the layer above it while it
+        was mid-evaluation -- otherwise reports nothing at all, and three
+        scored rounds plus a selectable best attempt went with it.
+        """
+        scored = [(record.attempt_id, self._scores[record.attempt_id]) for record in self._history
+                  if record.attempt_id in self._scores]
+        if not scored:
+            return None
+        goals = self._public_goals()
+        minimize = bool(goals) and goals[0].get("direction") == "minimize"
+        attempt_id, score = (min if minimize else max)(scored, key=lambda pair: pair[1])
+        # The split this session is bound to, named in the record. These scores
+        # come from the gate target, which for every configured task so far is
+        # a feedback split and not the split a finished run is scored on (for
+        # epfl-lut6-synthesis: validation, while the final protocol measures
+        # test). The same frozen baseline solver scores 1.5773059818086757 on
+        # validation and 1.9255725086499347 on test, so a reader who cannot see
+        # which split a number came from can mistake one for the other.
+        return {"attempt_id": attempt_id, "score": score, "scored_attempts": len(scored),
+                "completed_attempts": len(self._history),
+                "direction": "minimize" if minimize else "maximize",
+                "metric": str(goals[0].get("id")) if goals else None,
+                "split": (str(self.evaluation_target.get("split"))
+                          if self.evaluation_target.get("split") is not None else None),
+                "measured_on": "final_protocol" if self.final_protocol else "gate_session"}
+
     def iteration_status(self) -> dict[str, object]:
         """Read Host progress without marking feedback as consumed by Agent."""
+        from rsiplat.eval_levels import billed_attempts
         self._refresh_evaluations()
+        billed = billed_attempts(self._calls)
         return {"completed_attempts": len(self._history), "feedback_read": self._saw_last_result,
+                # Calls, not attempts. ``completed_attempts`` is still the
+                # length of the history and nothing else, which is what every
+                # stop policy reads. ``billed_calls`` is the calls this session
+                # made at a billed level, which can exceed the completed
+                # attempts when an evaluation failed after the id was claimed;
+                # ``unbilled_calls`` is read from each unbilled level's own log,
+                # so it survives a resume the way that tree does.
+                "billed_calls": billed,
+                "unbilled_calls": sum(self._calls_made(level) for level in self.levels),
                 "selected_attempt_id": self.selected_attempt_id,
                 "iteration_stop": self.iteration_stop.to_dict(),
                 "target_attempt_id": self._target_attempt_id,
                 'evaluations':[self.attempt_status({'attempt_id':aid}) for aid in tuple(self._pending_evaluations)]}
 
     def _publish_iteration_status(self, *, feedback_read: bool) -> None:
+        if self.final_protocol:
+            # There is no Agent to publish progress to: a final session's
+            # workroot is the official receipt root, not a worker workspace,
+            # and the Agent's research is over before this session opens.
+            return
         # Worker-visible progress contains only safe aggregate metadata. This
         # contract is generic so any task can use the worker-resident
         # iteration session; benchmark-specific diagnostics stay elsewhere.
@@ -1124,12 +2366,52 @@ class EvalBroker:
         if not any(item.attempt_id == aid for item in self._history):
             raise EvalBrokerError(f"completed attempt_id not found: {aid!r}", "policy")
         self._selected_attempt_id = aid
-        selection_path = (self._state_path.parent if self._state_path else self.workroot) / 'candidate_selection.json'
+        selection_path = self._run_root() / 'candidate_selection.json'
         selection_path.write_text(json.dumps({'attempt_id':aid,'kind':next(item.kind for item in self._history if item.attempt_id==aid),'selected':True})+'\n',encoding='utf-8')
         self._persist_state()
         self._publish_iteration_status(feedback_read=self._saw_last_result)
         self.monitor.note_gate('request_final',ok=True,attempt_id=aid,selected=True)
         return {'attempt_id':aid,'selected':True}
+
+    def designate_unselected(self, attempt_id: str) -> dict[str, Any]:
+        """Make an already measured attempt the final candidate, from the Host side.
+
+        The Agent's own selection is ``request_final``; this is a different
+        operation on purpose, and it is not on the Agent's service surface. It
+        exists for a run that ended with scores and no selection, and a run
+        configuration has to ask for it
+        (``overrides.unselected_fallback`` in ``rsiplat.task_setups.configured``).
+
+        It designates *which* candidate the fixed final protocol measures. It
+        produces no score and reports none: the protocol still runs, on the
+        split a finished run is scored on, so what such a run reports is a
+        measurement and never the gate score that picked the candidate. Those
+        are different splits -- for epfl-lut6-synthesis the same frozen
+        baseline solver scores 1.5773059818086757 on validation and
+        1.9255725086499347 on test.
+
+        Unlike ``request_final`` it does not consult ``min_attempts`` or the
+        stop policy. Those hold the Agent to finishing its research before it
+        ends it; here the session is already over, so there is nothing left to
+        keep open, and the three runs this is for had one scored attempt each.
+        """
+        if self._selected_attempt_id:
+            raise EvalBrokerError(
+                f"{self._selected_attempt_id} is already the final candidate", "policy")
+        aid = str(attempt_id).strip()
+        record = next((item for item in self._history if item.attempt_id == aid), None)
+        if record is None:
+            raise EvalBrokerError(f"completed attempt_id not found: {aid!r}", "policy")
+        if aid not in self._scores:
+            raise EvalBrokerError(
+                f"attempt {aid!r} has no score, so there is nothing to fall back on", "policy")
+        self._selected_attempt_id = aid
+        selection_path = self._run_root() / "candidate_selection.json"
+        selection_path.write_text(json.dumps(
+            {"attempt_id": aid, "kind": record.kind, "selected": True,
+             "selected_by": "host_fallback"}, sort_keys=True) + "\n", encoding="utf-8")
+        self._persist_state()
+        return {"attempt_id": aid, "selected": True, "selected_by": "host_fallback"}
 
     def _after_selection(self, operation: str) -> None:
         """Refuse an operation that would spend after a candidate was selected.
@@ -1145,6 +2427,26 @@ class EvalBroker:
             raise EvalBrokerError(
                 f"research is over: {self._selected_attempt_id} is the final candidate, so {operation} "
                 "is no longer available", "policy")
+
+    def research_closed(self) -> str | None:
+        """Why the stop policy wants no further attempt, or None while it does.
+
+        The same question ``submit_attempt`` is held to, asked before a lap
+        instead of after it, so a loop declared ``rounds: "until_stop"`` and the
+        Agent's own submits cannot disagree about when research is over.
+
+        ``agent_decides`` closes nothing by itself and so answers None forever:
+        a round loop driven by it alone would not end, which is why
+        ``rsiplat.loop_host`` refuses that combination before the first lap
+        rather than discovering it after the budget is gone.
+        """
+        if self._selected_attempt_id:
+            return f"{self._selected_attempt_id} is the final candidate"
+        self._refresh_evaluations()
+        return self.iteration_stop.reject_submit(
+            completed_attempts=len(self._history),
+            elapsed_s=max(0.0, time.time() - self._started_at_wall),
+            target_reached=self._target_attempt_id is not None)
 
     def _stop_holds_research_open(self) -> str | None:
         """Why the stop policy still wants another attempt, if it does.
@@ -1185,7 +2487,7 @@ class EvalBroker:
         if len(self._history) < minimum:
             raise EvalBrokerError(f"minimum evaluation attempts required ({minimum})", "budget")
         self._selected_attempt_id = aid
-        selection_path = (self._state_path.parent if self._state_path else self.workroot) / 'candidate_selection.json'
+        selection_path = self._run_root() / 'candidate_selection.json'
         selection_path.write_text(json.dumps({'attempt_id':aid,'kind':'reference','reference_id':rid,'selected':True})+'\n',encoding='utf-8')
         self._persist_state()
         self._publish_iteration_status(feedback_read=self._saw_last_result)
@@ -1226,6 +2528,45 @@ class EvalBroker:
                 return resolve_workroot_path(self.workroot, item.payload_path)
         raise EvalBrokerError(f"attempt {aid!r} has no payload path", "policy")
 
+    def reference_identity(self, reference_id: str) -> dict[str, Any]:
+        """What a final session must be handed to re-measure a bound reference.
+
+        The digest is the one :meth:`bind_reference` recorded when it froze the
+        reference into Host storage, so a final session that recomputes it is
+        checking that the reference it is about to measure is still the one the
+        gate evaluated against.
+        """
+        if reference_id not in self._reference_candidates:
+            raise EvalBrokerError(f"unknown reference_id: {reference_id!r}", "policy")
+        path, digest = self._reference_candidates[reference_id]
+        return {"reference_id": reference_id, "attempt_id": self._reference_attempts.get(reference_id),
+                "path": path, "recorded_sha256": digest,
+                "kind": str(self.evaluation_target.get("candidate_kind") or ""),
+                "provenance": {}}
+
+    def selected_identity(self) -> dict[str, Any]:
+        """What a final session must be handed to measure the selected candidate.
+
+        The digest is the one *this* session recorded for the candidate it
+        scored and the Agent then selected. A final session recomputes it from
+        the content it is handed, which is what ties "the artifact that was
+        finally evaluated" to "the artifact that passed the gate" -- the thing
+        the final protocol recorded but never checked.
+        """
+        aid = self.selected_attempt_id
+        if not aid:
+            raise EvalBrokerError("no selected attempt", "policy")
+        rid = self.selected_reference_id
+        if rid is not None:
+            return {**self.reference_identity(rid), "attempt_id": aid}
+        record = next((item for item in self._history if item.attempt_id == aid), None)
+        if record is None:
+            raise EvalBrokerError(f"completed attempt_id not found: {aid!r}", "policy")
+        ref = record.candidate_ref or {}
+        return {"reference_id": None, "attempt_id": aid, "path": self.selected_payload_path(),
+                "recorded_sha256": record.payload_sha256, "kind": record.kind,
+                "provenance": dict((ref.get("metadata") or {}).get("provenance") or {})}
+
     def _reject_profile_path(self, req: Mapping[str, Any] | None) -> None:
         if req and "profile_path" in req:
             raise EvalBrokerError("agent may not pass profile_path", "policy")
@@ -1246,16 +2587,51 @@ class EvalBroker:
         mode = str(target.get("feedback") or "aggregate")
         if mode == "none":
             names = []
-        elif mode != "aggregate":
+        elif mode not in FEEDBACK_MODES:
             raise EvalBrokerError(f"configured evaluator does not support feedback mode {mode!r}", "policy")
         feedback = (
             self.evaluation_adapter.project_feedback(receipt, policy={"metrics": names, "feedback": mode})
-            if self.evaluation_adapter is not None else {"metrics": receipt.metrics}
+            if self.evaluation_adapter is not None else self._receipt_feedback(receipt, mode)
         )
         metrics = feedback.get("metrics") if isinstance(feedback, Mapping) else None
         if not isinstance(metrics, Mapping):
             metrics = receipt.metrics
-        return {"_adapter": {str(k): float(v) for k, v in metrics.items() if str(k) in names}}
+        return {"_adapter": {str(k): float(v) for k, v in metrics.items() if str(k) in names},
+                "_per_task": self._projected_per_task(receipt, feedback, mode)}
+
+    @staticmethod
+    def _receipt_feedback(receipt: Any, mode: str) -> dict[str, Any]:
+        """What a bare backend -- one with no adapter to project for it -- offers.
+
+        The metrics it measured, plus the per-task rows its receipt carries when
+        the target asked for them. A receipt is the one thing both paths have,
+        so neither path grows a row source of its own.
+        """
+        out: dict[str, Any] = {"metrics": receipt.metrics}
+        if mode == ScoreGranularity.PER_TASK.value and isinstance(receipt.metadata, Mapping):
+            out["per_task"] = receipt.metadata.get("per_task")
+        return out
+
+    def _projected_per_task(self, receipt: Any, feedback: Any,
+                            mode: str) -> dict[str, dict[str, Any]]:
+        """The validated per-instance rows for a target that declared per-task.
+
+        An adapter may project them; otherwise they are read from the receipt
+        the evaluator signed. A target that declares the mode together with an
+        evaluator that produces no rows is a refusal rather than an empty map:
+        the algorithms this mode exists for cannot work from one, and an empty
+        channel is how the previous state of this was mistaken for working.
+        """
+        if mode != ScoreGranularity.PER_TASK.value:
+            return {}
+        raw = feedback.get("per_task") if isinstance(feedback, Mapping) else None
+        if raw is None and isinstance(receipt.metadata, Mapping):
+            raw = receipt.metadata.get("per_task")
+        if raw is None:
+            raise EvalBrokerError(
+                "the evaluation target declares per-task feedback and this evaluator "
+                "projected no per-instance rows", "policy")
+        return per_task_rows(raw, source="the %s evaluator" % receipt.adapter)
 
     def _score_all(
         self,
@@ -1267,8 +2643,7 @@ class EvalBroker:
         path: Path | None = None,
     ) -> dict[str, dict[str, float]]:
         if self.evaluation_adapter is not None:
-            root = self._state_path.parent if self._state_path is not None else self.workroot
-            run_dir = root / "evaluation_runs" / attempt_id
+            run_dir = self._evaluation_run_dir(attempt_id)
             run_dir.mkdir(parents=True, exist_ok=True)
             target = thaw_json(self.evaluation_target)
             target["execution_context"] = {"attempt_id": attempt_id, "candidate_sha256": candidate_sha256,
@@ -1296,6 +2671,12 @@ class EvalBroker:
     ) -> dict[str, Any]:
         if self._external_evaluation:
             metrics = dict(dataset_scores.get("_adapter", {}))
+            # ``per_item`` and ``n_tasks`` are already agent-visible
+            # (``heval.AGENT_VISIBLE_RESULT_FIELDS``: "scores only -- never
+            # gold") and the Monitor already drops ``per_item`` from the
+            # journal, so per-task feedback fills the slot this projection has
+            # always declared rather than opening a second one.
+            per_task = dict(dataset_scores.get("_per_task") or {})
             public_goals = self._public_goals()
             primary = str(public_goals[0].get("id") or "") if public_goals else next(iter(metrics)) if len(metrics) == 1 else None
             aggregate = metrics.get(primary) if primary else None
@@ -1311,10 +2692,12 @@ class EvalBroker:
                 "attempt_id": attempt_id, "status": "completed", "ok": True,
                 "score": aggregate, "aggregate": aggregate, "metrics": metrics,
                 "primary_metric": primary, "profile_id": self.profile.profile_id if self.profile is not None else self.evaluation_target.get("config_id"),
-                "improved": improved, "per_item": None, "n_tasks": None,
+                "improved": improved, "per_item": per_task or None,
+                "n_tasks": len(per_task) or None,
                 "selected": False, "evidence_ok": evidence.evidence_ok,
                 "monitor": evidence.to_dict(), "capability_ok": None, "datasets": [],
             }
 
 
-__all__ = ["EvalBroker", "EvalBrokerError"]
+__all__ = ["DesignatedCandidate", "EvalBroker", "EvalBrokerError", "FEEDBACK_MODES",
+           "PER_TASK_ROW_FIELDS", "per_task_rows"]

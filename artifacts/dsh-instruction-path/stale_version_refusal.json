@@ -1,0 +1,5 @@
+{
+  "what_this_is": "after the write-back above succeeded, the location the version points at was overwritten and the same write-back attempted again",
+  "version": "dsh-instruction-harness@v0000",
+  "refusal": "WriteBackError: the bytes read for this version are no longer the bytes it records, for: skills; a version is a reference plus a digest manifest, so a location that has been overwritten since cannot be written back. The destination was not touched"
+}

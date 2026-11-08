@@ -1,0 +1,374 @@
+"""Registered agent harness engines: the one place every engine is named.
+
+A harness engine is the platform's glue onto one coding-agent product's
+documented non-interactive CLI or SDK.  A run configuration selects one by
+name (``agent.harness``) and nothing else in the run says which engine it is,
+so the set of names has to be answerable from one place.  It was not: the same
+set was restated in five of them -- two parallel tables at the bottom of
+:mod:`rsiplat.runner.engines`, a snapshot copy in :mod:`rsiplat.runner`, the
+set whose surfaces receive the packaged platform skills, and the set that
+reads a configured harness profile -- and an engine could be in some of them
+and not the others.  A copy taken at import time is also a copy that a later
+registration never reaches, which is how the test double registered for the
+executor was invisible to ``load_harness``.
+
+The engines the platform ships are declared in code, in :data:`BUILTIN_ENGINES`
+below, and the entry-point group ``rsiplat.harness_engines`` is purely
+additive on top of it: the mechanism by which a distribution that is not
+rsiplat installs an engine rsiplat does not ship.  The declaration is in code
+rather than in distribution metadata because the platform runs from source
+trees, not from installs, in both of the places that have to be able to
+resolve ``agent.harness``.  The controller runs against a ``git archive HEAD``
+snapshot on ``PYTHONPATH``, and ``src/rsiplat.egg-info`` is git-ignored, so no
+snapshot carries it.  The worker runs the protected runtime bundle, whose
+members must all be under ``src/rsiplat/`` (:mod:`rsiplat.protected_runtime`,
+:mod:`rsiplat.compute.runtime_install`) -- a scope that cannot contain
+``src/rsiplat.egg-info/`` at all, by design.  A table that is only in metadata
+is therefore a table that never reaches the code that needs it; a table in
+this module travels with the module.  What an engine *needs*
+-- its executable, its install prefix in the image, the gateway settings it
+reads and the environment name it reads its credential from -- stays declared
+on the engine class next to the code that uses it; :class:`HarnessEngine`
+reads those declarations off the class so that one call answers both "which
+engines exist" and "what does each one require".
+
+The engines themselves live in :mod:`rsiplat.runner.engines`.  This module
+imports none of them: the entry points do that on first use, so importing
+rsiplat still costs no engine import and no metadata scan.
+
+    python -m rsiplat.harness_engine            # the whole registry, as JSON
+"""
+
+from __future__ import annotations
+
+import importlib
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Mapping
+
+#: The additive extension point: where a distribution that is not rsiplat
+#: registers an engine rsiplat does not ship.  It may only *add*; a name a
+#: built-in already uses is refused (see :func:`_load_registered`).
+ENTRY_POINT_GROUP = "rsiplat.harness_engines"
+
+#: The one declaration of which engines the platform itself ships, by the name
+#: a run configuration selects with ``agent.harness``.
+#:
+#: ``module:attribute`` strings rather than imported classes, so that
+#: importing rsiplat still imports no engine: they are resolved on the first
+#: read of the registry, which is also when the entry points are read.
+BUILTIN_ENGINES: Mapping[str, str] = MappingProxyType({
+    "claude-code": "rsiplat.runner.engines:ClaudeCodeHarness",
+    "codex": "rsiplat.runner.engines:CodexHarness",
+    "dsh": "rsiplat.runner.engines:DshHarness",
+    "opencode": "rsiplat.runner.engines:OpenCodeHarness",
+    "pi": "rsiplat.runner.engines:PiHarness",
+})
+
+
+@dataclass(frozen=True)
+class HarnessEngine:
+    """One registered engine: the name a config selects, its code, its needs."""
+
+    #: The name a run configuration selects with ``agent.harness``.
+    name: str
+    engine_class: type
+    #: ``module:attribute`` the registration names, when it named one.
+    entry_point: str = ""
+    #: Whether this engine is one the platform ships (:data:`BUILTIN_ENGINES`)
+    #: rather than one an outside distribution registered.
+    builtin: bool = False
+    open_source: bool = True
+    license_note: str = ""
+    #: Executables searched on PATH and under ``install_env``.  Empty for an
+    #: engine that is an in-process SDK rather than a command.
+    binary_candidates: tuple[str, ...] = ()
+    #: Environment name pointing at the engine's install prefix in the image.
+    install_env: str = ""
+    #: Which environment names carry each gateway setting, most specific first.
+    driver_settings: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    #: What a gateway setting is when nothing names it.
+    driver_defaults: Mapping[str, str] = field(default_factory=dict)
+    #: Gateway settings a run must supply once this engine talks to a gateway.
+    driver_required: tuple[str, ...] = ()
+    prompt_delivery: str = "argv"
+    needs_pty: bool = False
+    native_trace_export: bool = False
+    driver_proxy_routed: bool = False
+    #: The engine's surface receives the packaged platform skills.
+    platform_skills: bool = True
+    #: The engine reads a configured ``agent.harness_profile``.
+    harness_profile: bool = False
+
+    @classmethod
+    def describe(cls, name: str, engine_class: type, *, entry_point: str = "",
+                 builtin: bool = False) -> "HarnessEngine":
+        """Read one engine's declaration off its class.
+
+        ``getattr`` with the same default the base adapter declares, because an
+        engine need not derive from it: the test double does not, and neither
+        would an engine installed from another distribution.
+        """
+
+        def declared(attribute: str, default):
+            value = getattr(engine_class, attribute, default)
+            return default if value is None else value
+
+        return cls(
+            name=name,
+            engine_class=engine_class,
+            entry_point=entry_point,
+            builtin=builtin,
+            open_source=bool(declared("open_source", True)),
+            license_note=str(declared("license_note", "")),
+            binary_candidates=tuple(declared("binary_candidates", ())),
+            install_env=str(declared("install_env", "")),
+            driver_settings={key: tuple(value)
+                             for key, value in dict(declared("driver_settings", {})).items()},
+            driver_defaults=dict(declared("driver_defaults", {})),
+            driver_required=tuple(declared("driver_required", ())),
+            prompt_delivery=str(declared("prompt_delivery", "argv")),
+            needs_pty=bool(declared("needs_pty", False)),
+            native_trace_export=bool(declared("native_trace_export", False)),
+            driver_proxy_routed=bool(declared("driver_proxy_routed", False)),
+            platform_skills=bool(declared("platform_skills", True)),
+            harness_profile=bool(declared("harness_profile", False)),
+        )
+
+    @property
+    def credentials(self) -> tuple[str, ...]:
+        """Environment names this engine reads its driver credential from."""
+        return tuple(self.driver_settings.get("api_key", ()))
+
+    def requirements(self) -> dict:
+        """What has to be provided for this engine to run, in one mapping.
+
+        The answer a release has to be able to give about every engine, read
+        off the engine instead of written down a second time in a document.
+        """
+        return {
+            "image": {
+                "binaries": list(self.binary_candidates),
+                "install_env": self.install_env,
+                # DSH is the Python SDK in the image, not a command on PATH.
+                "in_process_sdk": not self.binary_candidates,
+            },
+            "credentials": list(self.credentials),
+            "config": {
+                "required": list(self.driver_required),
+                "settings": {key: list(value) for key, value in sorted(self.driver_settings.items())},
+                "defaults": dict(sorted(self.driver_defaults.items())),
+                "harness_profile": self.harness_profile,
+            },
+            "platform_skills": self.platform_skills,
+            "prompt_delivery": self.prompt_delivery,
+            "needs_pty": self.needs_pty,
+            "native_trace_export": self.native_trace_export,
+            "driver_proxy_routed": self.driver_proxy_routed,
+            "open_source": self.open_source,
+            "license": self.license_note,
+            "builtin": self.builtin,
+        }
+
+
+_CLASSES: dict[str, type] | None = None
+_ENTRY_POINTS: dict[str, str] = {}
+
+
+def _engine_class(reference: str, label: str) -> type:
+    """The class ``module:attribute`` names, imported on first use."""
+    module_name, separator, attribute = reference.partition(":")
+    if not module_name or not separator or not attribute:
+        raise ValueError(label + " must name module:attribute, not " + repr(reference))
+    loaded = getattr(importlib.import_module(module_name), attribute)
+    if not isinstance(loaded, type):
+        raise TypeError(label + " did not load a harness engine class")
+    return loaded
+
+
+def _load_registered() -> dict[str, type]:
+    """The built-in engines, plus whatever the entry-point group adds.
+
+    Built-ins first and from code, because this has to answer on a source tree
+    with no distribution metadata at all -- which is every tree the platform
+    actually runs from.  The group is then read for engines rsiplat does not
+    ship, and may only add to what is already here.
+    """
+    from rsiplat.plugin_reference import installed
+
+    registered: dict[str, type] = {}
+    for name, reference in sorted(BUILTIN_ENGINES.items()):
+        registered[name] = _engine_class(reference, "built-in harness engine " + name)
+        _ENTRY_POINTS[name] = reference
+
+    for entry in sorted(installed(ENTRY_POINT_GROUP), key=lambda item: str(item.name)):
+        name = str(entry.name).strip().lower()
+        value = str(getattr(entry, "value", ""))
+        if not name:
+            raise ValueError(ENTRY_POINT_GROUP + " registers an engine with no name")
+        if name in BUILTIN_ENGINES:
+            # Refused, rather than shadowing the built-in or being dropped.
+            # Which engine a name selects decides what actually researches in
+            # a run, so a disagreement about a name is not something to pick a
+            # winner for quietly; and this is the one message that can tell a
+            # release which install has to be corrected.
+            raise ValueError(
+                ENTRY_POINT_GROUP + " registers " + name + " = " + value + ", but "
+                + name + " is a built-in engine (" + BUILTIN_ENGINES[name] + "): the group"
+                " adds engines the platform does not ship, it never replaces one it does."
+                " Register it under a name no built-in uses, or remove the entry point.")
+        if name in registered:
+            raise ValueError(ENTRY_POINT_GROUP + " registers one name twice: " + name)
+        loaded = entry.load()
+        if not isinstance(loaded, type):
+            raise TypeError(ENTRY_POINT_GROUP + ":" + name + " did not load a harness engine class")
+        registered[name] = loaded
+        _ENTRY_POINTS[name] = value
+    return registered
+
+
+def harness_engine_classes() -> dict[str, type]:
+    """Every registered engine class, by the name a run configuration selects.
+
+    One dict, built once and then handed out: a caller that adds an engine for
+    the length of a process -- a test double, say -- adds it here and every
+    reader sees it.  The copies this replaced could not, so an engine could be
+    registered for the executor and unknown to ``load_harness`` at the same
+    time.
+    """
+    global _CLASSES
+    if _CLASSES is None:
+        _CLASSES = _load_registered()
+    return _CLASSES
+
+
+def harness_engines() -> dict[str, HarnessEngine]:
+    """The registry as declarations: which engines, and what each requires."""
+    return {name: HarnessEngine.describe(name, engine_class,
+                                         entry_point=_ENTRY_POINTS.get(name, ""),
+                                         builtin=name in BUILTIN_ENGINES)
+            for name, engine_class in sorted(harness_engine_classes().items())}
+
+
+def harness_engine_names() -> tuple[str, ...]:
+    """Every registered engine name, in one deterministic order."""
+    return tuple(sorted(harness_engine_classes()))
+
+
+def register_harness_engine(name: str, engine_class: type) -> None:
+    """Register an engine for the length of this process.
+
+    For an engine that is not installed as an entry point: a test double, or
+    one a caller assembles itself.  Installing is still the entry-point group.
+    """
+    key = (name or "").strip().lower()
+    if not key:
+        raise ValueError("a harness adapter id is required")
+    if not isinstance(engine_class, type):
+        raise TypeError("a harness engine registration must be a class")
+    harness_engine_classes()[key] = engine_class
+
+
+def harness_engine_class(name: str) -> type:
+    """The class ``name`` selects, or a ValueError that names the known ones.
+
+    An unregistered name is refused here.  There is no default engine to fall
+    back to: a run whose configuration names an engine the platform does not
+    have must say so rather than quietly research with a different one.
+    """
+    registry = harness_engine_classes()
+    key = (name or "").strip().lower()
+    if not key:
+        raise ValueError("a harness adapter id is required")
+    try:
+        return registry[key]
+    except KeyError as e:
+        raise ValueError(f"unknown harness {name!r}; known open-source adapters: "
+                         f"{known_harness_engines()}") from e
+
+
+def known_harness_engines() -> str:
+    """The known names as an error message says them.
+
+    Empty means the registry itself could not be built -- the built-in table
+    is empty and no entry point added anything -- which is a different fault
+    from a misspelt name, and the message has to tell them apart.
+    """
+    return ", ".join(harness_engine_names()) or (
+        "none registered -- the built-in table rsiplat.harness_engine."
+        "BUILTIN_ENGINES is empty and no " + ENTRY_POINT_GROUP
+        + " entry point added an engine")
+
+
+def fixed_api_protocol(name: str) -> str | None:
+    """The one driver ``api_protocol`` this engine can speak, or None for any.
+
+    An engine whose CLI accepts a single wire protocol cannot be pointed at
+    another, and the driver proxy opens exactly the one operation the declared
+    protocol names (:mod:`rsiplat.driver_proxy`). Declaring the wrong one is
+    therefore not a slow path but a dead one: every turn gets 404
+    ``unsupported_operation``. ``ac001-val-ai4ai-double-20261107a`` and ``-c``
+    each spent 80 turns that way, and ``ac001-val-flashrsi-20261105c`` ran its
+    whole session with a dead engine while its plugin-driven loop scored
+    normally -- which is how the mismatch stayed invisible.
+
+    Returns None when the engine declares nothing, and also when the engine
+    cannot be resolved here at all: this answers a validation question, so
+    being unable to answer it must not stop a run that would otherwise work.
+    """
+    try:
+        return getattr(harness_engine_class(name), "wire_api_protocol", None) or None
+    except Exception:
+        return None
+
+
+def load_harness_engine(name: str):
+    """Instantiate the engine ``name`` selects; never fall back to a default."""
+    return harness_engine_class(name)()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Print the registry: every engine and what it requires."""
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(
+        prog="python -m rsiplat.harness_engine",
+        description="list the registered agent harness engines and what each one requires")
+    parser.add_argument("--name", action="append", default=None,
+                        help="limit the listing to this engine (repeatable)")
+    parser.add_argument("--names-only", action="store_true", help="print the names and nothing else")
+    args = parser.parse_args(argv)
+
+    engines = harness_engines()
+    if args.name:
+        unknown = [name for name in args.name if name.strip().lower() not in engines]
+        if unknown:
+            parser.error(f"unknown harness {unknown[0]!r}; known open-source adapters: "
+                         f"{known_harness_engines()}")
+        engines = {name: engines[name] for name in sorted({n.strip().lower() for n in args.name})}
+    if args.names_only:
+        print(json.dumps({"group": ENTRY_POINT_GROUP, "harnesses": list(engines)}, ensure_ascii=False))
+        return 0
+    print(json.dumps({"group": ENTRY_POINT_GROUP, "harnesses": {
+        name: {"entry_point": engine.entry_point, **engine.requirements()}
+        for name, engine in engines.items()}}, ensure_ascii=False, indent=2, sort_keys=True))
+    return 0
+
+
+__all__ = [
+    "BUILTIN_ENGINES",
+    "ENTRY_POINT_GROUP",
+    "HarnessEngine",
+    "harness_engine_class",
+    "harness_engine_classes",
+    "harness_engine_names",
+    "harness_engines",
+    "known_harness_engines",
+    "load_harness_engine",
+    "register_harness_engine",
+]
+
+
+if __name__ == "__main__":  # pragma: no cover - module CLI
+    raise SystemExit(main())

@@ -1,23 +1,67 @@
 #!/bin/sh
-# Refuse a push whose tracked files carry a value from this deployment's site
-# profile. Site values belong in a git-ignored profile, and a push is the only
-# moment the mistake becomes someone else's.
+# Refuse a push whose tracked files -- or whose commits -- carry a value from
+# this deployment's site profile. Site values belong in a git-ignored profile,
+# and a push is the only moment the mistake becomes someone else's.
 #
 # Install for a checkout:  scripts/install_git_hooks.sh
+# Repository with worktrees:  scripts/install_git_hooks.sh --vendor
 # Deliberate override:     git push --no-verify
 root=$(git rev-parse --show-toplevel) || exit 0
-check="$root/scripts/site_leak_check.py"
-if [ ! -f "$check" ]; then
-    # A branch without the check is exactly the case this guards, so look for
-    # it beside this hook instead of letting the push through unchecked.
-    check="$(cd "$(dirname "$0")" && pwd)/../site_leak_check.py"
-fi
+
+# The check that was installed beside this hook, before the one in the checkout:
+# a hook and its check are one unit, and the branch that happens to be checked
+# out can be older than both. Preferring the checkout's copy made this hook let
+# a push through once: that copy predated --history, read the flag as a path,
+# checked the working tree, and reported it clean.
+check="$(cd "$(dirname "$0")" && pwd)/../site_leak_check.py"
+[ -f "$check" ] || check="$root/scripts/site_leak_check.py"
 [ -f "$check" ] || exit 0
-if ! python3 "$check" "$root"; then
+if ! grep -q -- "--history" "$check"; then
+    echo "push refused: $check predates the history check, so it would only look"
+    echo "at the working tree -- and a clean tip still publishes the commits"
+    echo "under it. Re-install the hook with its own check:"
+    echo "    scripts/install_git_hooks.sh --vendor   (a repository with worktrees)"
+    echo "    scripts/install_git_hooks.sh            (a plain checkout)"
+    echo "To push anyway: git push --no-verify"
+    exit 1
+fi
+
+# What this push would publish. git hands the hook one line per ref on stdin:
+# <local ref> <local sha> <remote ref> <remote sha>. A tip whose own files are
+# clean still publishes its history, so the commits are checked as well as the
+# working tree -- limited to what the remote does not already have.
+pushing=""
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+    case "$local_sha" in
+        ""|*[!0-9a-f]*) continue ;;                 # no sha: nothing to read
+        0000000000000000000000000000000000000000) continue ;;  # a deletion
+    esac
+    pushing="$pushing $local_sha"
+    case "$remote_sha" in
+        0000000000000000000000000000000000000000|"") ;;
+        *) pushing="$pushing ^$remote_sha" ;;
+    esac
+done
+# Commits this remote already has are not this push's doing. Only this remote's
+# refs: another remote having a commit says nothing about this one, and on this
+# control host one of them is a bundle holding the pre-scrub history.
+if [ -n "$pushing" ] && [ -n "$1" ] && git config --get "remote.$1.url" >/dev/null 2>&1; then
+    pushing="$pushing --not --remotes=$1"
+fi
+
+refused=no
+python3 "$check" "$root" || refused=yes
+if [ -n "$pushing" ]; then
+    # shellcheck disable=SC2086
+    python3 "$check" "$root" --quiet --history $pushing || refused=yes
+fi
+if [ "$refused" = yes ]; then
     echo ""
     echo "push refused: name these through {site:NAME} and keep the values in"
     echo "examples/sites/<name>.json, which is git-ignored. If this branch"
-    echo "predates the site-value scrub, rebase it onto the scrubbed history"
-    echo "rather than pushing it. To push anyway: git push --no-verify"
+    echo "predates the site-value scrub, or carries such a commit anywhere in"
+    echo "its history, rebase it onto the scrubbed history rather than pushing"
+    echo "it -- a clean tip still publishes the commits under it. To push"
+    echo "anyway: git push --no-verify"
     exit 1
 fi

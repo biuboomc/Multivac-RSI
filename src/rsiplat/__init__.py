@@ -15,9 +15,29 @@ Two boundaries are enforced in code rather than by convention:
 
 The agent sees exactly one object: ``AgentContext`` (see ``rsiplat.agent``).
 Everything else in this package is host-side.
+
+The product is **Multivac** and this development release is **AC001**; the
+Python package is and stays ``rsiplat``. See :data:`PRODUCT_NAME` and
+:data:`RELEASE_NAME`.
 """
 
-from rsiplat.agent import AgentContext
+#: The product's name. The import name, the distribution name, the
+#: ``src/rsiplat/`` directory and the prefix of the ten entry-point groups all
+#: stay ``rsiplat``; renaming the package is a separate pass and is not this
+#: release.
+PRODUCT_NAME = "Multivac"
+
+#: This development release. Releases are numbered AC001, AC002, ... (the ACs
+#: are Multivac's successors in Asimov). This is **not** a PEP 440 version and
+#: nothing resolves a dependency against it: the distribution version a wheel
+#: reports is ``version`` in ``pyproject.toml``, which stays PEP 440.
+RELEASE_NAME = "AC001"
+
+# These two are declared above the imports on purpose: importing rsiplat pulls
+# in the whole host-side package, and a caller that only wants to print the
+# product's name should not depend on that having succeeded.
+
+from rsiplat.agent import AgentContext  # noqa: E402
 from rsiplat.agent_driver import (
     AgentDriver,
     AgentDriverSpec,
@@ -44,6 +64,15 @@ from rsiplat.eval_config import (
     validate_evaluation_config,
 )
 from rsiplat.run_intent import RunIntent, RunIntentError, load_run_intent
+from rsiplat.improvement_object import (
+    ObjectDeclaration,
+    ObjectKind,
+    ObjectPart,
+    ObjectVersion,
+    PartRole,
+    VersionLedger,
+    VersionManifest,
+)
 from rsiplat.adapters import (
     ADAPTER_METHODS,
     AdapterRegistry,
@@ -94,9 +123,19 @@ from rsiplat.plan_compile import (
     compile_cycle_plan,
 )
 from rsiplat.runner import (
-    load_harness, list_harnesses, HarnessSurface, KNOWN_ENGINES,
+    load_harness, list_harnesses, HarnessSurface,
     HarnessAdapterBridge, HarnessSession,
 )
+
+
+# ``KNOWN_ENGINES`` is the harness registry's own list of names, resolved when
+# it is read: importing rsiplat reads no distribution metadata, as before.
+def __getattr__(name):
+    if name == "KNOWN_ENGINES":
+        from rsiplat.harness_engine import harness_engine_names
+
+        return harness_engine_names()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 from rsiplat.conformance import assert_platform_conformance
 from rsiplat.eval_contract import (
     BOUNDARY_NOTE as EVAL_CONTRACT_BOUNDARY,
@@ -130,6 +169,15 @@ __all__ = [
     "adapter_catalog",
     "load_evaluation_config",
     "validate_evaluation_config",
+    "ObjectDeclaration",
+    "ObjectKind",
+    "ObjectPart",
+    "ObjectVersion",
+    "PRODUCT_NAME",
+    "RELEASE_NAME",
+    "PartRole",
+    "VersionLedger",
+    "VersionManifest",
     "RunIntent",
     "RunIntentError",
     "load_run_intent",

@@ -188,7 +188,7 @@ class AgentGateHandler:
         if not op:
             return _err(ValueError("missing op"), typ="ValueError")
         if self._layer_action is not None and not self._as_host:
-            from rsiplat.layers import LayerError
+            from rsiplat.layer_link import LayerError
             try:
                 self._layer_action.check_round_start(op)
             except LayerError as error:

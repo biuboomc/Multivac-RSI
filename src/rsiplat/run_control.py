@@ -43,22 +43,37 @@ class ControlError(RuntimeError):
     """A launch or a stop that was refused, with the reason a person needs."""
 
 
-def site_profile(path: Path | None = None) -> tuple[Path, dict]:
+def site_profile(path: Path | None = None, repo: Path | None = None) -> tuple[Path, dict]:
     """The site this console acts on, and its profile.
 
-    The same discovery the listing uses: a profile the deployment keeps locally,
-    never the committed template, which carries placeholder values on purpose.
-    """
-    from rsiplat.site_profile import load_site
+    The same discovery the listing uses, and the same one profile per machine
+    (``rsiplat.site_profile.find_profiles``) rather than one per checkout, so a
+    console in any checkout on this host acts on the same values. An explicit
+    path still wins, which is how a run launched against a profile of its own --
+    a frozen snapshot replaying one, say -- keeps working.
 
-    candidates = [path] if path else [p for p in sorted((REPO / "examples" / "sites").glob("*.json"))
-                                      if p.name != "example.json"]
+    ``repo`` is the checkout whose leftover ``examples/sites`` is consulted last,
+    defaulting to this one, and it is an argument for the same reason
+    ``examples`` and ``fragments`` take one. Fixed to ``REPO`` it could not be
+    pointed anywhere, so "there is no profile to be found" was inexpressible: it
+    silently became "this checkout happens to carry no leftover copy", which is
+    a fact about the machine rather than about the code. Two tests asserted the
+    first and got the second, and passed in one worktree while failing in
+    another worktree of the same commit.
+    """
+    from rsiplat.site_profile import find_profiles, load_site, where_to_put_one
+
+    if path:
+        candidates = [Path(path)]
+    else:
+        candidates, _state, _searched = find_profiles(REPO if repo is None else repo)
     for candidate in candidates:
         try:
             return Path(candidate), load_site(candidate)
         except (OSError, ValueError):
             continue
-    raise ControlError("no usable site profile; pass one with --site")
+    raise ControlError("no usable site profile; pass one with --site, or "
+                       + where_to_put_one())
 
 
 def examples(repo: Path | None = None) -> list[str]:

@@ -1,0 +1,290 @@
+"""Reading and staging one part of an improvement object, for an algorithm.
+
+Both adapted algorithms change a part and hand the result to ``evaluate``, and
+both have to deal with the same thing: **a part is often a directory, and the
+candidate the evaluator runs is that whole directory.**  EPFL's solver part is
+``solver/``, and the checker invokes ``sh {solver}/run.sh`` -- so an operation
+that wrote one text file as its candidate would stage something the evaluator
+cannot run, and would learn that only from a failed evaluation.
+
+So the shape is: the operation rewrites **one file inside the part**, named by
+configuration (``options.file``), and stages a copy of the **whole part** as
+the candidate.  Naming the file in configuration rather than inferring it is
+deliberate -- a part with several files has no obvious entry point, and an
+operation that picked one by guessing would silently evolve the wrong thing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+from pathlib import Path
+from typing import Any, Mapping
+
+#: How much of the target file's text the model is shown.  A window, and every
+#: caller reports whether it was one, so a truncated read is never silent.
+TEXT_WINDOW = 12_000
+
+
+class PartEditRefused(RuntimeError):
+    """The part or the target inside it is not something to work on."""
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+#: Where an operation remembers what it has already staged, inside the run's
+#: own ``state`` handle. Laps share it, which is the point: the monitor's
+#: anti-cheat rule compares a submission against **every earlier submission of
+#: the run**, so a within-lap check cannot see what it refuses.
+STAGED_DIGESTS = "staged_digests"
+
+
+def already_staged(call: Mapping[str, Any]) -> tuple[str, ...]:
+    """The digests this run has already staged, in staging order.
+
+    Comparable by construction: every entry was computed by :func:`digest` over
+    the same replacement text, so a match here means the bytes are the same
+    bytes. A part's recorded digest in the version ledger is computed over the
+    **whole part** by ``declaration.scan``, so comparing a file's digest with
+    it can never match -- which is how a ``novelty`` operation came to report a
+    candidate novel while the monitor refused it as *identical payload
+    resubmitted*.
+    """
+    state = call.get("state")
+    if not isinstance(state, dict):
+        return ()
+    return tuple(state.get(STAGED_DIGESTS) or ())
+
+
+def remember_staged(call: Mapping[str, Any], mark: str) -> bool:
+    """Record a staged digest. True when this run had not staged it before.
+
+    It appends **always**, repeats included, because the list is "what this run
+    staged, in order" -- which is what the monitor sees when it refuses an
+    identical payload resubmitted. Skipping the append would make a repeat
+    indistinguishable from a first staging to anything reading the list later,
+    which is exactly how ``novelty`` missed one.
+    """
+    state = call.get("state")
+    if not isinstance(state, dict):
+        return True
+    seen = list(state.get(STAGED_DIGESTS) or ())
+    fresh = mark not in seen
+    seen.append(mark)
+    state[STAGED_DIGESTS] = seen
+    return fresh
+
+
+def require_text(answer: str, what: str) -> str:
+    """An answer with nothing in it, named for what it most likely is.
+
+    ``OpenAICompatibleDriver.complete`` returns the response's text and an
+    empty string is a string, so a model that answered **nothing** reaches the
+    caller as ``""`` and is indistinguishable from one that answered the empty
+    string. On a reasoning model that is the signature of an exhausted
+    allowance: ``complete`` sends ``max_tokens + reasoning_allowance``, and a
+    driver declaring no allowance spends the whole ask on hidden reasoning.
+    Measured on this platform's own endpoint: one request came back
+    ``reasoning_tokens: 32, text_tokens: 0`` with an empty reply.
+
+    Staging that answer produces an empty file, which scores
+    ``infeasible_score`` on any task -- a result that reads as "the model wrote
+    a bad program" when the model wrote no program. So it is refused here, by
+    name, with the setting that governs it.
+    """
+    if (answer or "").strip():
+        return answer
+    raise PartEditRefused(
+        "the model returned no text for " + what + ", so there is nothing to "
+        "stage; on a reasoning model this is an exhausted output allowance -- "
+        "the driver sends max_tokens plus reasoning_allowance, and a driver "
+        "that declares no reasoning_allowance spends the whole ask on hidden "
+        "reasoning. Declare loop.driver.reasoning_allowance")
+
+
+#: How many instance rows an operation puts in front of a model. A suite can
+#: have more instances than a prompt should carry, and a silent cut is what the
+#: trajectory journal already does wrong, so the renderer says what it left out.
+PER_TASK_SHOWN = 24
+
+
+def per_task_lines(rows, *, metric: str = "") -> list[str]:
+    """Instance rows as absolute figures, or [] when there are none.
+
+    Each row is the instance's **own** measured value beside the record it is
+    measured against -- ``measured_value`` and ``record_value``, the two names
+    ``eval_broker.PER_TASK_ROW_FIELDS`` carries. Deliberately not a ratio or a
+    gap: a relative score reads as a ceiling once it reaches zero, which is
+    where several open-problem runs stopped, and an operation trading one
+    instance off against another needs the figures, not the ratios.
+
+    This is what ``feedback: per_task`` was for. The broker has been attaching
+    the rows to each candidate since the level's granularity made them
+    available, and every operation was dropping them.
+    """
+    if not isinstance(rows, Mapping) or not rows:
+        return []
+    out = ["", "--- each instance's own figure"
+           + (" (%s)" % metric if metric else "") + " ---"]
+    for name in sorted(rows)[:PER_TASK_SHOWN]:
+        row = rows[name]
+        if not isinstance(row, Mapping):
+            continue
+        parts = []
+        if row.get("measured_value") is not None:
+            parts.append("measured %s" % row["measured_value"])
+        if row.get("record_value") is not None:
+            parts.append("record %s" % row["record_value"])
+        if row.get("feasible") is not None:
+            parts.append("feasible" if row["feasible"] else "INFEASIBLE")
+        if row.get("note"):
+            parts.append(str(row["note"])[:60])
+        out.append("%s: %s" % (name, ", ".join(parts) if parts else "no figure"))
+    if len(rows) > PER_TASK_SHOWN:
+        out.append("... and %d more instances not shown"
+                   % (len(rows) - PER_TASK_SHOWN))
+    return out
+
+
+def ask_for_text(model, lines, *, max_tokens: int, what: str):
+    """Ask a model for file text, and ask once more if it answers nothing.
+
+    An empty answer is not a refusal and not an opinion.  On a reasoning model
+    it is an exhausted output allowance: the whole ask went to hidden
+    reasoning and the visible reply is the empty string.  The same request
+    often answers on a second ask, so one empty reply should not end a run --
+    which is what it did on epfl6, where round 1 produced 3262 bytes and round
+    2 killed the run outright.
+
+    The retry does not add information; it removes it, down to the one
+    instruction that matters, because the previous ask is what the model spent
+    its allowance thinking about.
+
+    Returns the answer, which may still be empty, and how many calls it took.
+    The refusal stays with :func:`require_text` at the call site, so each
+    caller decides whether an empty answer loses one variant or the lap.
+    """
+    answer = model.complete("\n".join(lines), max_tokens=max_tokens)
+    if (answer or "").strip():
+        return answer, 1
+    retry = list(lines) + [
+        "", "--- your previous reply was empty ---",
+        "Do not reason about this any further. Return only the complete text "
+        "of " + what + ", beginning with its very first character."]
+    return model.complete("\n".join(retry), max_tokens=max_tokens), 2
+
+
+def declaration_of(call: Mapping[str, Any]):
+    found = call.get("declaration")
+    if found is None:
+        raise PartEditRefused(
+            "this run declared no improvement object, so there is no part to "
+            "read or change; declare one in the run's improvement objects")
+    return found
+
+
+def mutable_part(declaration, *, flashrsi_role_wanted: str | None = None):
+    """The part to work on: the mutable one, or the one of the wanted role."""
+    mutable = [part for part in declaration.parts if part.mutable]
+    if not mutable:
+        raise PartEditRefused(
+            f"{declaration.object_id!r} declares no mutable part, so there is "
+            "nothing an operation is allowed to change")
+    if flashrsi_role_wanted is None:
+        return mutable[0]
+    from rsiplat.improvement_object import flashrsi_role
+    for part in mutable:
+        if flashrsi_role(part.role) == flashrsi_role_wanted:
+            return part
+    raise PartEditRefused(
+        f"no mutable part of {declaration.object_id!r} maps onto FlashRSI's "
+        f"{flashrsi_role_wanted!r}; the mutable parts map onto "
+        + ", ".join(sorted({flashrsi_role(part.role) for part in mutable})))
+
+
+def part_path(call: Mapping[str, Any], declaration, part) -> Path:
+    roots = call.get("object_roots") or {}
+    root = roots.get(declaration.object_id)
+    if root is None:
+        raise PartEditRefused(
+            f"the run bound no root for {declaration.object_id!r}, so its parts "
+            "cannot be read")
+    return Path(root) / part.location
+
+
+def target_inside(call: Mapping[str, Any], source: Path) -> str:
+    """The file within the part that an operation rewrites.
+
+    Required when the part is a directory.  For a part that is itself a file,
+    the part *is* the target and configuration need not repeat it.
+    """
+    named = str((call.get("options") or {}).get("file") or "").strip()
+    if source.is_dir():
+        if not named:
+            files = sorted(child.name for child in source.iterdir() if child.is_file())
+            raise PartEditRefused(
+                "this part is a directory, so an operation has to be told which "
+                "file inside it to rewrite; set options.file to one of "
+                + (", ".join(files) if files else "its files"))
+        if ".." in Path(named).parts or Path(named).is_absolute():
+            raise PartEditRefused("options.file stays inside the part")
+        return named
+    if named and named != source.name:
+        raise PartEditRefused(
+            f"this part is the single file {source.name!r}, so options.file "
+            f"{named!r} names something it does not contain")
+    return ""
+
+
+def full_target_text(call: Mapping[str, Any], source: Path, target: str) -> str:
+    """The target's whole text, for staging rather than for a prompt.
+
+    :func:`read_target` cuts at :data:`TEXT_WINDOW` because a prompt has to fit
+    an output allowance. Text that will be *written back* must not be cut:
+    staging a windowed read of a long target writes a program with its tail
+    removed and then measures it as if it were the parent.
+    """
+    path = source / target if target else source
+    if not path.is_file():
+        raise PartEditRefused(
+            f"{path.name!r} is not a file in this part, so there is nothing to read")
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def read_target(call: Mapping[str, Any], source: Path, target: str) -> tuple[str, bool]:
+    """The target's current text, and whether the read was cut short."""
+    text = full_target_text(call, source, target)
+    return (text[:TEXT_WINDOW], True) if len(text) > TEXT_WINDOW else (text, False)
+
+
+def stage_candidate(call: Mapping[str, Any], source: Path, target: str,
+                    text: str, name: str) -> str:
+    """Copy the whole part into the workspace and write *text* into its target.
+
+    The whole part, because that is what the evaluator runs.  Returns the
+    workspace-relative name to hand to ``evaluate``.
+    """
+    workspace = Path(call["workspace"])
+    staged = workspace / name
+    if staged.exists():
+        shutil.rmtree(staged) if staged.is_dir() else staged.unlink()
+    if source.is_dir():
+        shutil.copytree(source, staged)
+        written = staged / target
+        mode = written.stat().st_mode if written.exists() else None
+        written.write_text(text, encoding="utf-8")
+        if mode is not None:
+            written.chmod(mode & 0o7777)
+    else:
+        staged.write_text(text, encoding="utf-8")
+        if source.exists():
+            staged.chmod(source.stat().st_mode & 0o7777)
+    return name
+
+
+__all__ = ["PartEditRefused", "STAGED_DIGESTS", "TEXT_WINDOW", "already_staged",
+           "declaration_of", "digest", "full_target_text", "mutable_part",
+           "part_path", "read_target", "remember_staged", "require_text",
+           "stage_candidate", "target_inside"]

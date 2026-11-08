@@ -381,7 +381,7 @@ def test_fragments_bind_site_values_and_need_the_fields_they_name(tmp_path):
     assert env["HTTPS_PROXY"] == env["http_proxy"] == profile["egress_proxy"]
     # The driver proxy and the agent gate on the control host stay direct.
     assert env["NO_PROXY"].split(",") == env["no_proxy"].split(",") == ["localhost", "127.0.0.1", profile["control_host"]]
-    assert json.loads(env["RSI_CLAUDE_CODE_SETTINGS"])["permissions"]["deny"] == ["WebSearch"]
+    assert json.loads(env["RSI_HARNESS_SETTINGS"])["permissions"]["deny"] == ["WebSearch"]
     assert "REPLACE_WITH" not in json.dumps(config)
     profile.pop("egress_proxy")
     with pytest.raises(ValueError, match="needs the site profile's egress_proxy"):
@@ -415,3 +415,222 @@ def test_a_site_may_record_where_a_browser_reaches_its_ports(tmp_path):
         path.write_text(json.dumps({**site(tmp_path), "web_public_base": bad}), encoding="utf-8")
         with pytest.raises(ValueError):
             module.load_site(path)
+
+
+def _staged_launch(module, monkeypatch, tmp_path, *, check_rc=0, started=None):
+    """main() without a git archive, a plugin check or a controller."""
+    # No storage section: a tmp_path runs root is never above a deployment's floor.
+    profile = {name: value for name, value in site(tmp_path).items() if name != "storage"}
+    (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(module, "load_site", lambda path: profile)
+    monkeypatch.setattr(module, "snapshot", lambda given: (ROOT, "0000000"))
+    monkeypatch.setattr(module, "controller_env", lambda given, snap, run_id: {})
+
+    class _Checked:
+        returncode = check_rc
+
+    class _Started:
+        pid = 4242
+
+    def check(argv, **kwargs):
+        Path(kwargs["cwd"], "check.log")  # the caller opened it; the check writes nothing here
+        return _Checked()
+
+    monkeypatch.setattr(module.subprocess, "run", check)
+    monkeypatch.setattr(module.subprocess, "Popen",
+                        lambda *args, **kwargs: (started.append(kwargs) if started is not None else None)
+                        or _Started())
+    return profile
+
+
+@pytest.mark.parametrize("check_rc,argv,code", [(0, ["--check-only"], 0), (1, [], 1), (1, ["--check-only"], 1)])
+def test_a_check_that_does_not_launch_leaves_the_run_id_free(tmp_path, monkeypatch, check_rc, argv, code):
+    """A pre-check used to claim the record directory before deciding anything.
+
+    --check-only and every failed check consumed the run id: the console's own
+    offer -- check, ask, then launch the same id -- was refused by its second
+    step, and a configuration that failed its check could only be retried under
+    a new name.
+    """
+    module = launcher()
+    profile = _staged_launch(module, monkeypatch, tmp_path, check_rc=check_rc)
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "run-chk"] + argv) == code
+    records = Path(profile["records_root"])
+    assert not (records / "run-chk").exists()
+    # Not even the staging directory: no trace at all.
+    assert list(records.iterdir()) == []
+
+
+def test_a_real_launch_records_the_run_and_still_refuses_a_second_one(tmp_path, monkeypatch):
+    module = launcher()
+    started: list = []
+    profile = _staged_launch(module, monkeypatch, tmp_path, started=started)
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "run-go"]) == 0
+    launch_dir = Path(profile["records_root"]) / "run-go"
+    assert len(started) == 1
+    for name in ("launch.json", "launch_inputs.json", "check.log", "controller.json", "controller.log"):
+        assert (launch_dir / name).is_file(), name
+    assert json.loads((launch_dir / "launch.json").read_text(encoding="utf-8"))["run_dir"].endswith("run-go")
+    # The record directory is the claim, so the name cannot be taken twice.
+    with pytest.raises(SystemExit, match="already exists"):
+        module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "run-go"])
+
+
+def test_a_reused_snapshot_must_still_be_the_commit_it_names(tmp_path, monkeypatch):
+    """A snapshot was reused on its name alone; existence was the whole check.
+
+    platform-snapshot-4e3e3479 had an src/rsiplat.egg-info written into it by
+    hand as a workaround, so every later launch at that commit would have run a
+    tree that is not the commit it reports, and said nothing about it.
+    """
+    import subprocess
+    module = launcher()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "test")
+    (repo / "src").mkdir()
+    (repo / "src/rsiplat.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "src/rsiplat.py")
+    git("-c", "commit.gpgsign=false", "commit", "-qm", "one")
+    commit = git("rev-parse", "--short", "HEAD").stdout.strip()
+    monkeypatch.setattr(module, "REPO", repo)
+    profile = {"snapshots_root": str(tmp_path / "snapshots")}
+
+    target, named = module.snapshot(profile)
+    assert named == commit and (target / "src/rsiplat.py").is_file()
+    assert module.snapshot(profile) == (target, commit)  # an intact snapshot is reused
+
+    subprocess.run(["chmod", "-R", "u+w", str(target)], check=True)
+    (target / "src/rsiplat.egg-info").mkdir()
+    (target / "src/rsiplat.egg-info/entry_points.txt").write_text("[g]\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as refused:
+        module.snapshot(profile)
+    assert "src/rsiplat.egg-info/entry_points.txt" in str(refused.value)
+    assert "1 added" in str(refused.value) and commit in str(refused.value)
+
+    (target / "src/rsiplat.egg-info/entry_points.txt").unlink()
+    (target / "src/rsiplat.egg-info").rmdir()
+    (target / "src/rsiplat.py").write_text("x = 2\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="1 edited"):
+        module.snapshot(profile)
+    (target / "src/rsiplat.py").unlink()
+    with pytest.raises(SystemExit, match="1 missing"):
+        module.snapshot(profile)
+
+
+def _repo_with_a_pyproject(tmp_path, name="snapfixture"):
+    """A git repo whose commit declares a distribution, so a snapshot generates one."""
+    import subprocess
+    repo = tmp_path / "repo"
+    (repo / "src/snapfx").mkdir(parents=True)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "test")
+    (repo / "src/snapfx/__init__.py").write_text("", encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        f'[project]\nname = "{name}"\nversion = "0.3.0"\n'
+        '[project.entry-points."snapfx.task_setups"]\nconfigured = "snapfx:Configured"\n'
+        '[tool.setuptools.packages.find]\nwhere = ["src"]\n', encoding="utf-8")
+    git("add", "pyproject.toml", "src/snapfx/__init__.py")
+    git("-c", "commit.gpgsign=false", "commit", "-qm", "one")
+    return repo, git("rev-parse", "--short", "HEAD").stdout.strip()
+
+
+def test_a_fresh_snapshot_carries_the_metadata_its_own_commit_generates(tmp_path, monkeypatch):
+    """A git archive is not a runnable tree, and this is the missing piece.
+
+    ``src/<name>.egg-info`` is build output and git-ignored, so ``git archive``
+    writes none and ``importlib.metadata`` finds no distribution in the tree
+    the controller is mounted on: every plugin group a configuration selects
+    from resolves to nothing. Of the snapshots under the deployment's snapshots
+    root exactly one carried that metadata, written in by hand, and every run
+    that succeeded recently ran off that one tree. Generating it from the
+    commit's own ``pyproject.toml`` is what makes a fresh snapshot launchable
+    without reopening that hole -- the bytes can be recomputed, so they can be
+    checked, which is the whole difference.
+    """
+    from rsiplat import snapshot_metadata
+    module = launcher()
+    repo, commit = _repo_with_a_pyproject(tmp_path)
+    monkeypatch.setattr(module, "REPO", repo)
+    profile = {"snapshots_root": str(tmp_path / "snapshots")}
+
+    target, named = module.snapshot(profile)
+    assert named == commit
+    assert snapshot_metadata.differences(target) == []
+    assert (target / "src/snapfixture.egg-info/entry_points.txt").read_text(encoding="utf-8") == (
+        "[snapfx.task_setups]\nconfigured = snapfx:Configured\n")
+    # Read-only, like every other file in it, and the generated metadata is not
+    # committed anywhere -- it is not in the repository it was archived from.
+    assert not (repo / "src/snapfixture.egg-info").exists()
+    assert module.snapshot(profile) == (target, commit)  # reuse verifies and adds nothing
+
+
+def test_generated_metadata_is_verified_rather_than_trusted(tmp_path, monkeypatch):
+    """Edited metadata is refused; extra files beside it are refused as additions.
+
+    This is the line between generated and hand-written. The generated paths
+    are allowed because their bytes are recomputed from the snapshot's own
+    ``pyproject.toml``; anything that does not match that is reported, so the
+    hand-doctored snapshot stays refused and metadata that has drifted from the
+    source beside it is now caught as well.
+    """
+    import subprocess
+    module = launcher()
+    repo, commit = _repo_with_a_pyproject(tmp_path)
+    monkeypatch.setattr(module, "REPO", repo)
+    profile = {"snapshots_root": str(tmp_path / "snapshots")}
+    target, _ = module.snapshot(profile)
+    entries = target / "src/snapfixture.egg-info/entry_points.txt"
+
+    subprocess.run(["chmod", "-R", "u+w", str(target)], check=True)
+    entries.write_text(entries.read_text(encoding="utf-8") + "sneaked = snapfx:Other\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as refused:
+        module.snapshot(profile)
+    assert "no longer what pyproject.toml generates" in str(refused.value)
+    assert "src/snapfixture.egg-info/entry_points.txt" in str(refused.value)
+
+    module.write_metadata(target)  # back to the generated bytes
+    (target / "src/snapfixture.egg-info/SOURCES.txt").write_text("src/snapfx/__init__.py\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as refused:
+        module.snapshot(profile)
+    assert "1 added" in str(refused.value) and "SOURCES.txt" in str(refused.value)
+
+
+def test_a_snapshot_archived_before_this_is_completed_rather_than_refused(tmp_path, monkeypatch):
+    """Three hundred and sixty-five snapshots have no metadata; they still launch.
+
+    Refusing them would have moved the blocker rather than removed it: the
+    validation runs start from a snapshot that was archived before this
+    existed. Completing one adds only what its own commit generates, and only
+    after ``verify_snapshot`` has proven every archived path byte-for-byte.
+    """
+    import subprocess
+    from rsiplat import snapshot_metadata
+    module = launcher()
+    repo, commit = _repo_with_a_pyproject(tmp_path)
+    monkeypatch.setattr(module, "REPO", repo)
+    profile = {"snapshots_root": str(tmp_path / "snapshots")}
+    target, _ = module.snapshot(profile)
+
+    subprocess.run(["chmod", "-R", "u+w", str(target)], check=True)
+    for path in list(snapshot_metadata.generated_files(target)):
+        (target / path).unlink()
+    (target / "src/snapfixture.egg-info").rmdir()
+    subprocess.run(["chmod", "-R", "a-w", str(target)], check=True)
+
+    assert module.snapshot(profile) == (target, commit)
+    assert snapshot_metadata.differences(target) == []
+    # Read-only again afterwards, as a snapshot is -- the generated files included.
+    for path in list(snapshot_metadata.generated_files(target)) + ["src/snapfx/__init__.py"]:
+        assert (target / path).stat().st_mode & 0o222 == 0, path

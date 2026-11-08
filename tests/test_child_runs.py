@@ -132,6 +132,23 @@ def parent(tmp_path):
     host.close()
 
 
+@pytest.fixture
+def recorded_parent(monkeypatch):
+    """A parent pid the control server can both validate and observe.
+
+    ``ChildControlServer._watch_parent`` compares ``os.getppid()`` to the pid the
+    child recorded, and ``child_control`` refuses a recorded pid below 2 -- a
+    child reparented to init has no parent left to lose. A pytest started
+    detached is itself reparented to init, so ``os.getppid()`` is 1 there and no
+    value is both valid and observable. These tests exercise the control
+    server's requests, not orphan detection, so they pin the pid they watch
+    instead of reading the process tree.
+    """
+    pid = os.getppid() if os.getppid() >= 2 else os.getpid()
+    monkeypatch.setattr(os, "getppid", lambda: pid)
+    return pid
+
+
 def _service(parent, tmp_path, **kw):
     limits = kw.pop("limits", {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5})
     return ChildRunService(parent, source=_child_source(tmp_path), limits=ChildLimits.from_mapping(limits),
@@ -159,7 +176,7 @@ def test_merge_overlay_merges_objects_and_null_removes():
 def test_run_config_overlay_harness_profile_and_child_control(tmp_path):
     path = _child_source(tmp_path)
     harness = _harness(tmp_path / "h")
-    folder = Path(tempfile.mkdtemp(prefix="rsic-", dir="/tmp"))
+    folder = child_runs._socket_folder()
     try:
         control = {"child_id": "l0-abcdef", "purpose": "layer", "socket": str(folder / "c.sock"),
                    "parent_pid": os.getpid()}
@@ -277,22 +294,21 @@ def test_observe_unit_file_reads_byte_ranges_without_the_lease_lock(parent):
 # ------------------------------------------------------------ control socket
 @pytest.fixture
 def socket_folder():
-    folder = Path(tempfile.mkdtemp(prefix="rsic-", dir="/tmp"))
-    folder.chmod(0o700)
+    folder = child_runs._socket_folder()
     yield folder
     for item in folder.iterdir():
         item.unlink()
     folder.rmdir()
 
 
-def test_child_control_serves_status_and_live_trace(parent, socket_folder):
+def test_child_control_serves_status_and_live_trace(parent, socket_folder, recorded_parent):
     lid = _lease(parent)
     live = parent.gateway._live_of(lid)
     trace = b'{"event":"run_turn"}\n{"event":"partial'
     parent.gateway.backend.exec(live.handle, ["sh", "-c", "mkdir -p workspace/.rsi && printf '%s' \"$1\" > "
                                               "workspace/.rsi/harness_trajectory.jsonl", "x", trace.decode()], {}, 30)
     control = {"child_id": "l0-abcdef", "purpose": "layer", "socket": str(socket_folder / "c.sock"),
-               "parent_pid": os.getppid()}
+               "parent_pid": recorded_parent}
     server = ChildControlServer(parent, control, workdir="/workspace", poll_s=0.05).start()
     try:
         client = ChildControlClient(control["socket"])
@@ -323,13 +339,13 @@ def test_child_control_serves_status_and_live_trace(parent, socket_folder):
         ChildControlServer(parent, control, workdir="/workspace").start()
 
 
-def test_layer_control_grants_and_tunnels_to_its_units(tmp_path, socket_folder):
+def test_layer_control_grants_and_tunnels_to_its_units(tmp_path, socket_folder, recorded_parent):
     home = tmp_path / "unit-home"
     home.mkdir()
     echo = EchoServer()
     host = Host.create(_task(direct_ssh=False), SshLocalBackend(tmp_path / "units", home, echo.port), tmp_path / "run")
     control = {"child_id": "l0-abcdef", "purpose": "layer", "socket": str(socket_folder / "c.sock"),
-               "parent_pid": os.getppid(), "ssh": True}
+               "parent_pid": recorded_parent, "ssh": True}
     server = ChildControlServer(host, control, workdir="/workspace", poll_s=0.05).start()
     try:
         lid = _lease(host)
@@ -477,7 +493,7 @@ class _EchoLayerAction:
 
     def check_round_start(self, op):
         if op == "train.submit":
-            from rsiplat.layers import LayerError
+            from rsiplat.layer_link import LayerError
             raise LayerError("review pending", "layer_review")
 
     def call(self, op, payload):
@@ -545,3 +561,43 @@ def test_layer_cli_builds_requests(monkeypatch, capsys):
                     ("layer.read", {"layer": 0, "path": "data/notes.md", "offset": 0, "limit": 65536}),
                     ("layer.history", {})]
     assert agent_cli.main(["layer", "pass"]) != 0
+
+
+def test_closing_the_parent_waits_for_a_child_past_its_agent_session(parent, tmp_path):
+    """A child in its own finalization is waited for; one still working is stopped.
+
+    ``ac001-val-ai4ai-double-20261105a`` lost 10.3 GPU-hours this way: the
+    parent's transport died, ``close()`` signalled the lower run, and the
+    candidate its Agent had already selected never reached the held-out
+    evaluation.
+    """
+    limits = {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5, "finalize_grace_s": 3}
+    service = _service(parent, tmp_path, limits=limits)
+    working = service.start(purpose="layer", harness=_harness(tmp_path / "working", "SLEEP"))
+    _running(service, working)
+    started = time.time()
+    service.close()
+    assert time.time() - started < 3, "a child still working is not waited for"
+    assert service.get(working).state == "stopped"
+
+    second = tmp_path / "second"
+    second.mkdir()
+    later = _service(parent, second, limits=limits)
+    child = later.start(purpose="layer", harness=_harness(second / "finalizing", "SLEEP"))
+    _running(later, child)
+    report = later.get(child).run_dir / "agent_process" / "report.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps({"ok": True, "stop": "selected", "returncode": 0}), encoding="utf-8")
+    started = time.time()
+    later.close()
+    assert time.time() - started >= 3, "a child past its Agent session was signalled anyway"
+    journal = [json.loads(line) for line
+               in (parent.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
+    awaited = [row for row in journal if row["event"] == "child_run_finalization_awaited"]
+    assert [row["child_id"] for row in awaited] == [child] and awaited[0]["grace_s"] == 3
+
+
+def test_an_unknown_child_limit_is_still_refused_with_the_new_one():
+    with pytest.raises(ValueError, match="must be positive"):
+        ChildLimits.from_mapping({"finalize_grace_s": 0})
+    assert ChildLimits.from_mapping({"finalize_grace_s": 60}).finalize_grace_s == 60

@@ -1,0 +1,161 @@
+"""The gate's configured reference is completed before a candidate is gated.
+
+A task may declare a baseline the gate depends on. epfl6 declares
+``baseline-solver``, the unmodified reference program, and ``EvalBroker``
+refuses a candidate with *request and complete the configured reference
+evaluation first* until it has a completed attempt for it.
+
+In an agent-driven run the Agent does that, because its brief tells it to. In a
+configured loop nobody did -- so a lap ran its whole observe and change block,
+a real model call, a real unbilled probe and a staged candidate, and lost all
+of it at the gate. That is what the first RSIHub run on epfl6 did: six of nine
+operations completed, then ``framework evaluation refused``.
+
+It is not an algorithm's decision. Every run on such a task needs the reference
+whatever algorithm is driving, and the framework already owns the evaluation at
+EXPERIMENT, so it owns the precondition too.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from rsiplat.loop_host import reference_evaluated
+from rsiplat.loop_runner import StopLap
+
+
+class Journal:
+    def __init__(self):
+        self.rows = []
+
+    def append(self, event, **fields):
+        self.rows.append({"event": event, **fields})
+
+
+class Broker:
+    """Answers submit_reference/wait_attempt from a scripted status sequence."""
+
+    def __init__(self, baseline, statuses):
+        self.evaluation_target = {"baseline": baseline} if baseline is not None else {}
+        self.statuses = list(statuses)
+        self.submits = []
+        self.waits = []
+
+    def submit_reference(self, req, *, requester=None):
+        self.submits.append({"req": dict(req), "requester": requester})
+        return self.statuses.pop(0)
+
+    def wait_attempt(self, req):
+        self.waits.append(dict(req))
+        return self.statuses.pop(0)
+
+
+REQUIRED = {"reference_id": "baseline-solver", "required": True}
+
+
+def test_a_task_with_no_required_reference_submits_nothing():
+    broker = Broker({"reference_id": "baseline-solver", "required": False}, [])
+    journal = Journal()
+    assert reference_evaluated(broker, journal, timeout_s=10) is None
+    assert broker.submits == [] and journal.rows == []
+
+
+def test_a_task_with_no_baseline_at_all_submits_nothing():
+    broker = Broker(None, [])
+    journal = Journal()
+    assert reference_evaluated(broker, journal, timeout_s=10) is None
+    assert broker.submits == []
+
+
+def test_an_already_completed_reference_is_left_alone():
+    """submit_reference returns the existing attempt, so nothing is re-spent."""
+    broker = Broker(REQUIRED, [{"attempt_id": "ref-1", "status": "completed"}])
+    journal = Journal()
+    status = reference_evaluated(broker, journal, timeout_s=10)
+    assert status["status"] == "completed"
+    assert broker.waits == [], "a completed reference was waited on anyway"
+    assert journal.rows[-1]["event"] == "loop_reference_evaluation"
+    assert journal.rows[-1]["ok"] is True
+
+
+def test_a_pending_reference_is_waited_for_until_it_completes():
+    broker = Broker(REQUIRED, [
+        {"attempt_id": "ref-1", "status": "queued"},
+        {"attempt_id": "ref-1", "status": "running"},
+        {"attempt_id": "ref-1", "status": "completed"},
+    ])
+    journal = Journal()
+    status = reference_evaluated(broker, journal, timeout_s=10)
+    assert status["status"] == "completed"
+    assert [row["attempt_id"] for row in broker.waits] == ["ref-1", "ref-1"]
+    assert broker.submits[0]["req"] == {"reference_id": "baseline-solver"}
+
+
+def test_the_reference_is_requested_as_the_host_not_the_agent():
+    """The framework owns this submission; an Agent requester would be a lie."""
+    from rsiplat.compute.lease import Requester
+
+    broker = Broker(REQUIRED, [{"attempt_id": "ref-1", "status": "completed"}])
+    reference_evaluated(broker, Journal(), timeout_s=10)
+    assert broker.submits[0]["requester"] is Requester.HOST
+
+
+@pytest.mark.parametrize("ended", ["failed", "cancelled"])
+def test_a_reference_that_ends_badly_stops_the_lap(ended):
+    broker = Broker(REQUIRED, [{"attempt_id": "ref-1", "status": ended}])
+    journal = Journal()
+    with pytest.raises(StopLap, match="must complete before a candidate"):
+        reference_evaluated(broker, journal, timeout_s=10)
+    # Journaled before raising, so the run's record says what happened.
+    assert journal.rows[-1]["status"] == ended
+    assert journal.rows[-1]["ok"] is False
+
+
+def test_the_deadline_is_named_when_it_expires():
+    """A slow reference must not look like a broken one."""
+    broker = Broker(REQUIRED, [{"attempt_id": "ref-1", "status": "queued"}])
+    with pytest.raises(StopLap, match="loop.reference_timeout_s"):
+        reference_evaluated(broker, Journal(), timeout_s=0)
+
+
+def test_a_reference_with_no_attempt_to_wait_on_is_refused():
+    broker = Broker(REQUIRED, [{"status": "queued"}])
+    with pytest.raises(StopLap, match="no attempt to wait on"):
+        reference_evaluated(broker, Journal(), timeout_s=10)
+
+
+def test_the_timeout_is_configuration_with_a_default(tmp_path, monkeypatch):
+    """A deadline shorter than the measurement turns slow into stopped, so a
+    task states its own; an hour is the default, not a cap."""
+    from test_loop_host import launch_config
+
+    noop = {"name": "noop", "plugin": "noop = package:ops.py:noop"}
+    # setup_config creates <root>/package without parents, so each root exists first.
+    for name in ("stated", "unstated"):
+        (tmp_path / name).mkdir()
+    stated = launch_config(tmp_path / "stated", monkeypatch, {"loop": {
+        "schema_version": "rsiplat.loop_structure.v1",
+        "reference_timeout_s": 7200,
+        "positions": {"change": [dict(noop)]}}})
+    assert stated.loop_reference_timeout_s() == 7200.0
+    # It is the loop's configuration, not part of its structure.
+    assert "reference_timeout_s" not in stated.loop_structure().to_dict()
+
+    unstated = launch_config(tmp_path / "unstated", monkeypatch, {"loop": {
+        "schema_version": "rsiplat.loop_structure.v1",
+        "positions": {"change": [dict(noop)]}}})
+    assert unstated.loop_reference_timeout_s() == 3600.0
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, "7200"])
+def test_a_bad_timeout_is_refused_when_the_config_loads(tmp_path, monkeypatch, bad):
+    from test_loop_host import launch_config
+
+    with pytest.raises(ValueError, match="loop.reference_timeout_s"):
+        launch_config(tmp_path, monkeypatch, {"loop": {
+            "schema_version": "rsiplat.loop_structure.v1",
+            "reference_timeout_s": bad,
+            "positions": {"change": [{"name": "noop",
+                                      "plugin": "noop = package:ops.py:noop"}]}}})

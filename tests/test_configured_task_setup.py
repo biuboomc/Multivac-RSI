@@ -155,12 +155,20 @@ def test_final_protocol_carries_the_selected_handoff_provenance(tmp_path, plugin
         host._eval_broker.request_final({"attempt_id": ack["attempt_id"]})
         del contexts[:]
         provenance = {"job_id": "round-1", "artifact_sha256": "0" * 64}
-        monkeypatch.setattr(host._eval_broker, "submission_identity",
-                            lambda attempt_id: {"attempt_id": attempt_id, "provenance": provenance})
+        # The provenance a trusted handoff recorded travels with the designated
+        # candidate: ``selected_identity`` is what the final session is handed.
+        identity = host._eval_broker.selected_identity
+        monkeypatch.setattr(host._eval_broker, "selected_identity",
+                            lambda: {**identity(), "provenance": provenance})
         assert setup.finalize(host, package, {"ok": True})["ok"] is True
         assert [context["purpose"] for context in contexts] == ["reference", "selected"]
         assert contexts[0]["reference_id"] == "initial" and "artifact_source" not in contexts[0]
         assert contexts[1]["artifact_source"] == provenance
+        # Every final measurement now carries the attempt id of the submission
+        # that issued it, and the digest the gate recorded for the candidate.
+        for context in contexts:
+            assert context["attempt_id"].startswith("fin-")
+        assert contexts[1]["candidate_sha256"] == identity()["recorded_sha256"]
     finally:
         host.close()
         setup.close(host)
@@ -225,7 +233,13 @@ def test_gpqa_access_presets_prepare_the_real_package(preset, fragments, service
                for name in fragments]
     stop = {"mode": "attempts", "min_attempts": 20, "max_attempts": 20}
     rounds = {"task_setup": {"options": {"overrides": {"stop": stop}}}}
-    config = RunConfig.load(root / "run_configs/layered_gpqa_base.json", overlay=[*patches, rounds])
+    # The presets are what this test is about, and it binds no site profile: the
+    # example's {site:agent_runner_image} would reach the resolver unbound, which
+    # is refused so a run cannot carry braces into a registry host. Name an image
+    # here instead; which image it is makes no difference to a preset.
+    worker = {"agent": {"worker": {"image": "registry.example/agent@sha256:" + "a" * 64}}}
+    config = RunConfig.load(root / "run_configs/layered_gpqa_base.json",
+                            overlay=[*patches, rounds, worker])
     options = thaw_json(config.task_setup_options)
     if not Path(options["sources"]["model"]["path"]).is_dir():
         pytest.skip("the pinned MiniCPM source exists only on the cluster")
@@ -379,11 +393,91 @@ def test_overrides_replace_package_budget_and_stop_for_this_run(tmp_path, plugin
             assert target.get("stop", stop) == stop
 
 
+def test_the_evaluator_environment_is_settable_per_run(tmp_path, plugin):
+    """`overrides.evaluation.evaluator_env` reaches the evaluator's runtime.
+
+    The case it exists for is outbound network access. A leased unit on a
+    deployment like this one sets no proxy variable of its own, so a library
+    whose work is to reach an endpoint needs the proxy *named in
+    configuration* -- and until this existed the only place to put it was the
+    task package, which every run on that package shares. The value itself is a
+    site value: a fragment writes `REPLACE_WITH_EGRESS_PROXY` and
+    `scripts/launch_example.py` substitutes it.
+
+    It merges with the package's own environment rather than replacing it,
+    because the package's entries are what make the evaluator work at all.
+    """
+    config, package = _package(tmp_path)
+    raw = package.host.run_intent.to_dict()
+    assert "evaluator_runtime" in raw["evaluation"], "the package's own runtime is the base"
+    overrides = {"evaluation": {"evaluator_env": {"HTTPS_PROXY": "http://a-proxy:1",
+                                                  "no_proxy": "localhost,127.0.0.1"}}}
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+    prepared = setup.prepare_package(package)
+    env = prepared.host.run_intent.evaluation["evaluator_runtime"]["env"]
+    assert env["HTTPS_PROXY"] == "http://a-proxy:1"
+    assert env["no_proxy"] == "localhost,127.0.0.1"
+
+
+def test_a_credential_cannot_be_set_as_an_evaluator_environment(tmp_path, plugin):
+    """`evaluator_env` is written in a config fragment, which is a tracked file."""
+    overrides = {"evaluation": {"evaluator_env": {"OPENAI_API_KEY": "sk-whatever"}}}
+    with pytest.raises(ValueError, match="must not carry a credential"):
+        ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+
+
+def test_the_two_waiting_limits_are_settable_per_run(tmp_path, plugin):
+    """Both used to be package-only. The gateway already read
+    `provisioning_timeout_s` off `TaskSpec.extra`, but `overrides` did not
+    accept it, so the only way to set it was to edit the task package every
+    run on that package shares; the outside-step deadline was not reachable
+    from a run configuration at all."""
+    from rsiplat.human_step import OutsidePolicy, Unreturned
+    config, package = _package(tmp_path)
+    overrides = {"provisioning_timeout_s": 240,
+                 "outside_step": {"deadline_s": 3600, "unreturned": "stop"}}
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+    package = setup.prepare_package(package)
+    spec = package.task_spec
+    assert spec.extra["provisioning_timeout_s"] == 240
+    assert spec.extra["outside_step"] == {"deadline_s": 3600, "unreturned": "stop"}
+    policy = OutsidePolicy.from_task(spec)
+    assert policy.deadline_s == 3600.0 and policy.unreturned is Unreturned.STOP
+    host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"),
+                                  config.run_dir, defer_evaluation=True)
+    try:
+        assert host.gateway._provisioning_timeout_s == 240.0
+    finally:
+        host.close()
+
+
+def test_a_run_can_switch_the_provisioning_deadline_off(tmp_path, plugin):
+    """0 disables it, the same convention the inactivity deadline uses, and a
+    run has to be able to say so without the package saying it."""
+    config, package = _package(tmp_path)
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {"provisioning_timeout_s": 0}})
+    package = setup.prepare_package(package)
+    assert package.task_spec.extra["provisioning_timeout_s"] == 0
+    host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"),
+                                  config.run_dir, defer_evaluation=True)
+    try:
+        assert host.gateway._provisioning_timeout_s == 0.0
+    finally:
+        host.close()
+
+
 @pytest.mark.parametrize("overrides, message", [
     ({"budget": {"gpus": 1}}, "unknown fields"),
     ({"budget": {"gpu_s": -1}}, "non-negative"),
     ({"stop": {"mode": "attempts", "min_attempts": 3, "max_attempts": 1}}, "max_attempts"),
     ({"limits": {}}, "unknown fields"),
+    ({"provisioning_timeout_s": -1}, "non-negative"),
+    ({"provisioning_timeout_s": "soon"}, "non-negative"),
+    ({"provisioning_timeout_s": True}, "non-negative"),
+    ({"outside_step": 5}, "must be an object"),
+    ({"outside_step": {"deadline": 60}}, r"overrides\.outside_step has unknown fields"),
+    ({"outside_step": {"unreturned": "ignore"}}, "unreturned must be one of"),
+    ({"outside_step": {"unreturned": "re_ask", "re_asks": 0}}, "carry_forward spelled misleadingly"),
 ])
 def test_invalid_overrides_are_rejected(tmp_path, plugin, overrides, message):
     with pytest.raises(ValueError, match=message):
@@ -445,7 +539,7 @@ def test_access_overrides_reach_the_gateway_and_the_agent_inventory(tmp_path, pl
     ({"roles": {"oracle": {"max_gpu": 1}}}, "oracle"),
     ({"service_only_roles": ["train", "train"]}, "distinct"),
     ({"lease_images": {"infer": "framework:vllm_batch"}}, "framework:<role>/<adapter>"),
-    ({"evaluation": {"feedback": "per_item"}}, "aggregate or none"),
+    ({"evaluation": {"feedback": "per_item"}}, "must be one of aggregate, none, per_task"),
     ({"evaluation": {"metrics": [{"direction": "minimize"}]}}, "with an id"),
 ])
 def test_invalid_access_overrides_are_rejected(tmp_path, plugin, overrides, message):
@@ -479,3 +573,22 @@ def test_configured_brief_can_replace_the_package_brief(tmp_path, plugin):
     finally:
         host.close()
         setup.close(host)
+
+
+def test_the_unselected_fallback_is_a_run_configuration_choice(tmp_path, plugin):
+    """What finalization does without a selection belongs to the run, not the package."""
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path),
+                                   "overrides": {"unselected_fallback": "best_scored"}})
+    assert setup.overrides["unselected_fallback"] == "best_scored"
+    # Omitting it is the platform's previous behaviour.
+    assert "unselected_fallback" not in ConfiguredTaskSetup(**_options(tmp_path)).overrides
+
+
+def test_an_unknown_unselected_fallback_is_refused_before_the_run_starts(tmp_path, plugin):
+    """It is read at the very end of a run, so a typo would surface after the spend."""
+    with pytest.raises(ValueError, match="unselected_fallback must be one of"):
+        ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {"unselected_fallback": "best"}})
+    with pytest.raises(ValueError, match="unselected_fallback must be one of"):
+        ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {"unselected_fallback": True}})
+    configured._check_finalization({"unselected_fallback": "none"})
+    configured._check_finalization({})

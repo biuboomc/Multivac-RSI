@@ -68,8 +68,12 @@
 
 **变体策略（已定：单镜像多 harness 共存）**：
 
-- **B. 单镜像同时打入多个开源 harness 运行时**（DeepSeek Harness + Codex + OpenCode + Pi）：
-  运行时用 `RSI_HARNESS=dsh|codex|opencode|pi` 选择适配器；库与 CLI 共存于同一文件系统。
+- **B. 单镜像同时打入全部五个 harness 运行时**（DeepSeek Harness + Codex + OpenCode + Pi +
+  Claude Code）：运行时用 `RSI_HARNESS=dsh|codex|opencode|pi|claude-code` 选择适配器；库与
+  CLI 共存于同一文件系统。`claude-code` 的二进制现在也在 `:full` 里，所以选引擎不再同时是选
+  镜像；但它**不是开源**，`require_open_source` 仍会拒绝它，除非
+  `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 按精确 id 点名——**镜像里有它和允许用它是两件事**。
+  权威引擎清单由平台自己打印：`python -m rsiplat.harness_engine`。
 - **A. 多 tag 瘦身变体** 仍可作为可选优化（只拉某一 harness 的场景），不是默认。
 
 共存注意：依赖冲突时用分离前缀路径 / 独立 virtualenv 或独立目录（如 `/opt/harness/dsh`、`/opt/harness/codex`），

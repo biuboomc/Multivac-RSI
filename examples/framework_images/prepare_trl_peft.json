@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "train",
+      "adapter": "trl",
+      "base_image": "{site:user_images}@sha256:9fc08af867fa5a36b546ca49dbaa68554c920aceb5d5a19ba6694d17a05ee054",
+      "tag": "{site:user_images}:rsiplat-trl-1171-peft-20261104",
+      "requirements": "resolved/trl-peft/requirements.lock",
+      "wheelhouse": "resolved/trl-peft/wheels",
+      "python": "/usr/local/bin/python",
+      "version_package": "trl",
+      "smoke_command": [
+        "/usr/local/bin/python",
+        "-c",
+        "import trl, peft; print(trl.__version__, peft.__version__)"
+      ],
+      "packages": {
+        "trl": "1.17.1",
+        "peft": "0.21.2",
+        "transformers": "5.22.1",
+        "torch": "2.9.1+cpu",
+        "accelerate": "1.15.0"
+      }
+    }
+  ]
+}

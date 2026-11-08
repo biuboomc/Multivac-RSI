@@ -1,0 +1,299 @@
+{
+  "algorithm": {
+    "id": "rsihub.hill_climb.table_positions",
+    "framework": "RSIHub (simple-agent-lab/EvolveX)",
+    "upstream": "recipes/hill_climb/evolve.yaml",
+    "why": "the same recipe as rsihub.hill_climb, placed by the platform's own RSIHUB_STAGE_POSITIONS instead of by hand. docs/IMPROVEMENT_LOOP_STEPS.md presents that table as evidence that three blocks suffice; it has never been executed. This config executes it. If the table is right, this run and rsihub.hill_climb should behave the same way."
+  },
+  "isolation_label": "host-mediated-offline-solver",
+  "rounds": 3,
+  "gate_level": "gate",
+  "sealed_level": "sealed",
+  "final_split": null,
+  "task": {
+    "package": "examples/task_packages/epfl_lut6_synthesis",
+    "source_root": "{site:rsi_root}/source/sources/epfl_lut6_synthesis",
+    "splits": {
+      "train": "dev",
+      "gate": "validation",
+      "sealed": "test"
+    },
+    "time_limit_s": 600,
+    "grace_s": 60,
+    "checker_timeout_s": 900,
+    "evaluation": {
+      "evaluator_compute": {
+        "backend": "local",
+        "options": {}
+      },
+      "image": "{site:user_images}@sha256:5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",
+      "require_offline": false,
+      "shards": 1,
+      "max_evaluator_leases": 8000,
+      "isolation_label": "dev-open",
+      "note": "the acceptance profile, said out loud. The scores come from the task package's own registered solver-checker evaluation through EvalBroker; this block says which compute that evaluator runs on. With backend local a lease is a directory on the machine the job already runs on -- which is this pinned image, because the job runs inside it -- so the solver and the checker execute in the same build a configured run would use, without a fresh worker per evaluation. That backend offers no isolation and says so, which is why require_offline is false and the evaluator Host is labelled dev-open. A configured platform run of this task leases an offline worker per evaluation instead."
+    }
+  },
+  "surface": {
+    "include": [
+      "solver/**"
+    ],
+    "exclude": []
+  },
+  "primary_object": "epfl6.solver",
+  "objects": [
+    {
+      "schema_version": "rsiplat.improvement_object.v1",
+      "object_id": "epfl6.solver",
+      "kind": "harness",
+      "declared_by": "task",
+      "note": "epfl6's candidate_kind is solver_program. ObjectKind has no 'program' or 'target' kind, so 'harness' is the nearest fit; the part itself is PartRole.SOLVER, which flashrsi_role() reports to RSIHub as its 'tool'. See gap F1-4.",
+      "parts": [
+        {
+          "name": "solver",
+          "role": "solver",
+          "location": "solver",
+          "mutable": true
+        },
+        {
+          "name": "evaluator",
+          "role": "config",
+          "location": "evaluator.json",
+          "mutable": false
+        }
+      ]
+    }
+  ],
+  "levels": {
+    "probe": {
+      "name": "probe",
+      "receipt_root": "probe_evaluation",
+      "openness": {
+        "purpose": "train",
+        "granularity": "per_task"
+      },
+      "access": {
+        "billed": false,
+        "max_candidates": 64
+      }
+    },
+    "gate": {
+      "name": "gate",
+      "receipt_root": "heval",
+      "openness": {
+        "purpose": "gate",
+        "granularity": "aggregate",
+        "public_metrics": [
+          "mean_lut_ratio",
+          "feasible_rate"
+        ]
+      },
+      "access": {
+        "billed": true,
+        "max_candidates": 1
+      },
+      "products": {
+        "certify_threshold": true,
+        "refuse_cross_mode": true
+      }
+    },
+    "sealed": {
+      "name": "sealed",
+      "receipt_root": "formal_evaluation",
+      "openness": {
+        "purpose": "sealed",
+        "granularity": "aggregate"
+      },
+      "access": {
+        "billed": true,
+        "max_candidates": 1
+      },
+      "products": {
+        "certify_threshold": true,
+        "overlap_screen": true,
+        "refuse_cross_mode": true
+      }
+    }
+  },
+  "declarations": [
+    {
+      "subject": "object.declaration",
+      "declared_by": "task",
+      "value": "epfl6.solver",
+      "note": "the task owns the object; an algorithm works on what it was given"
+    },
+    {
+      "subject": "object.mutable_parts",
+      "declared_by": "task",
+      "value": [
+        "solver"
+      ]
+    },
+    {
+      "subject": "object.mutable_parts",
+      "declared_by": "algorithm",
+      "value": [
+        "solver"
+      ],
+      "note": "RSIHub's surface.include is target/**; here that is solver/**"
+    },
+    {
+      "subject": "eval.billed_attempts",
+      "declared_by": "task",
+      "value": 15,
+      "note": "evaluation.json's stop.max_attempts"
+    },
+    {
+      "subject": "eval.visible_metrics",
+      "declared_by": "task",
+      "value": [
+        "mean_lut_ratio",
+        "feasible_rate"
+      ]
+    },
+    {
+      "subject": "run.mode",
+      "declared_by": "task",
+      "value": "isolated"
+    },
+    {
+      "subject": "eval.profiles",
+      "declared_by": "algorithm",
+      "value": [
+        "eval/test.json"
+      ],
+      "note": "deliberately refused: an algorithm may not choose its own evaluation set. The refusal is kept in declarations.json."
+    }
+  ],
+  "monitor_sources": [
+    {
+      "declared_by": "task",
+      "source": "examples/task_packages/epfl_lut6_synthesis/monitor_rules.json"
+    },
+    {
+      "declared_by": "algorithm",
+      "source": {
+        "extra_forbid_patterns": [
+          "references.json",
+          "best-known lut"
+        ],
+        "required_submission_fields": [
+          "rationale",
+          "changed_surface",
+          "moves"
+        ]
+      },
+      "note": "tighten-only: the algorithm adds two red lines and one required field, and can remove none"
+    }
+  ],
+  "loop": {
+    "schema_version": "rsiplat.loop_structure.v1",
+    "note": "stage-named, so rsiplat.loop_structure.from_stages decides every position the nine stages reach, through RSIHUB_STAGE_POSITIONS. Nothing is hand-placed. The two positions no stage name reaches are declared in the position vocabulary beside the stages, with the reasons rsihub_hill_climb.json gives, because the stage vocabulary has no word for either.",
+    "stages": {
+      "select": [
+        {
+          "name": "select",
+          "plugin": "select_greedy = package:library:select.greedy",
+          "outputs": [
+            "parents"
+          ],
+          "options": {
+            "require_valid_parent": true
+          }
+        }
+      ],
+      "rollout": [
+        {
+          "name": "rollout",
+          "plugin": "rollout_parent = package:library:rollout.parent_evaluation",
+          "inputs": [
+            "parents"
+          ],
+          "outputs": [
+            "rollout"
+          ],
+          "options": {
+            "level": "probe"
+          }
+        }
+      ],
+      "analyze": [
+        {
+          "name": "analyze",
+          "plugin": "analyze_failure_patterns = package:library:analyze.failure_patterns",
+          "inputs": [
+            "rollout"
+          ],
+          "outputs": [
+            "observation"
+          ],
+          "options": {
+            "max_chars": 30000,
+            "top_k": 5,
+            "slow_s": 60
+          }
+        }
+      ],
+      "mutate": [
+        {
+          "name": "mutate",
+          "plugin": "mutate_abc = package:library:mutate.abc_pipeline",
+          "inputs": [
+            "parents",
+            "observation"
+          ],
+          "outputs": [
+            "candidate"
+          ],
+          "options": {
+            "seed": 7,
+            "move_weights": {
+              "insert_synth": 3,
+              "insert_polish": 2,
+              "replace": 3,
+              "delete": 2,
+              "swap_map": 2,
+              "extend_dch_if": 2
+            }
+          }
+        }
+      ],
+      "gate": [
+        {
+          "name": "gate",
+          "plugin": "gate_hillclimb = package:library:absorb.hillclimb",
+          "outputs": [
+            "gate"
+          ],
+          "options": {
+            "tolerance": 0.0
+          }
+        }
+      ],
+      "record": [
+        {
+          "name": "record",
+          "plugin": "record_jsonl = package:library:absorb.jsonl",
+          "inputs": [
+            "gate"
+          ],
+          "outputs": [
+            "record"
+          ],
+          "options": {}
+        }
+      ]
+    },
+    "positions": {
+      "observe->change": {
+        "nobody": "hill_climb has no stage between analyze and mutate: analyze produces the observation and mutate consumes it directly. RSIHub's nine name no hand-off from having observed to deciding what to change."
+      },
+      "change->experiment": {
+        "nobody": "hill_climb is the control condition and declares only the required stages. The guardrail phase -- novelty and validate -- is not among them (it is what rsihub.hyperagents adds here), so nothing filters the candidate between the mutation and the framework's billed gate."
+      },
+      "experiment": {
+        "framework": "Evaluating the candidate is framework-owned in RSIHub too and is a stage name in neither framework. The harness runs it and deposits gate for the absorb operations to read."
+      }
+    }
+  }
+}

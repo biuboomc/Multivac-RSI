@@ -91,7 +91,7 @@ class Host:
     _inference_action: object | None = field(default=None, repr=False)
     _storage_guard: object | None = field(default=None, repr=False)
     _layer_action: object | None = field(default=None, repr=False)
-    #: This run's link to the layer above it in a layer stack (``rsiplat.layers``).
+    #: This run's link to the layer above it in a layer stack (``rsiplat.layer_link``).
     layer_link: object | None = field(default=None, repr=False)
     #: The run configuration this Host was started from (``rsiplat.run_config``).
     run_config: object | None = field(default=None, repr=False)
@@ -197,7 +197,8 @@ class Host:
                           agent_driver: AgentDriver | None = None,
                           evaluation_environment: object | None = None,
                           defer_evaluation: bool = False,
-                          resume: bool = False) -> "Host":
+                          resume: bool = False,
+                          invocation_levels: tuple = ()) -> "Host":
         """Assemble configured task, evaluator and Monitor through one entry."""
         from rsiplat.task_package import TaskPackage, load_task_package
         from rsiplat.eval_broker import EvalBroker
@@ -220,7 +221,7 @@ class Host:
                 broker = EvalBroker.open_from_package(
                     package, workroot=host.workspace, run_dir=host.run_dir / "heval",
                     journal=host.trajectory_journal(), adapter_registry=adapter_registry, resume=resume,
-                    runtime_context=runtime_context,
+                    runtime_context=runtime_context, levels=tuple(invocation_levels),
                 )
                 host.bind_eval_session(broker=broker)
             projection = package.host.run_intent.agent_projection()
@@ -372,6 +373,9 @@ class Host:
         on the same path.
         """
         import os
+        from rsiplat.unix_socket import LIMIT as SOCKET_LIMIT
+        from rsiplat.unix_socket import fits as socket_fits
+        from rsiplat.unix_socket import private_folder as socket_folder
 
         # Explicit arguments override ambient settings, including an empty
         # listen address to keep a local gate from opening an ambient TCP port.
@@ -379,7 +383,24 @@ class Host:
         presented = os.environ.get(AGENT_GATE_TOKEN_ENV, "") if token is None else token
         if not unix_socket and not listen:
             raise ValueError("TCP-only Agent gate requires a listen address")
-        path = Path(sock_path) if sock_path else (self.run_dir / "agent.gate.sock")
+        if sock_path:
+            # An explicit path is the caller's decision, including a long one.
+            path = Path(sock_path)
+        else:
+            path = self.run_dir / "agent.gate.sock"
+            if not socket_fits(path):
+                # Reachable without touching any site setting: with this site's
+                # runs root the default is 93 bytes, so a run id about fifteen
+                # characters longer makes it unbindable, and the bind fails with
+                # "AF_UNIX path too long" naming only the socket. child_runs
+                # already moved its own control socket for this reason; this is
+                # the same rule, so the gate opens instead of the run ending
+                # before its first turn.
+                moved = socket_folder("rsig-", "agent.gate.sock") / "agent.gate.sock"
+                self.trajectory_journal().append(
+                    "agent_gate_socket_relocated", declared_bytes=len(str(path)),
+                    limit=SOCKET_LIMIT, socket=str(moved))
+                path = moved
         existing = self._agent_gate
         if existing is not None and getattr(existing, "path", None) == path:
             if getattr(existing, "_thread", None) is not None or getattr(existing, "_tcp_thread", None) is not None:
@@ -484,7 +505,7 @@ class Host:
             self._agent_gate.set_storage_guard(guard)
 
     def bind_layer_action(self, action):
-        """Trusted startup binds this run's place in a layer stack (``rsiplat.layers``)."""
+        """Trusted startup binds this run's place in a layer stack (``rsiplat.layer_link``)."""
         if any(not callable(getattr(action, name, None))
                for name in ("describe", "call", "close", "open_ssh_tunnel", "check_round_start")):
             raise TypeError("layer action must provide describe, call, check_round_start, open_ssh_tunnel and close")
@@ -609,7 +630,7 @@ class Host:
             self.generations.bind_deploy_lease(generation_id, lid)
         return lid
 
-    def launch_vllm_serve(
+    def launch_model_service(
         self,
         lease_id: LeaseId | str,
         *,
@@ -621,7 +642,14 @@ class Host:
         exec_runner: Callable[[Sequence[str]], object] | None = None,
         background: bool = True,
     ) -> str:
-        """Start vLLM on the deploy worker; return the candidate ``serve_url``.
+        """Start a model server on the deploy worker; return its ``serve_url``.
+
+        Nothing here is particular to one serving library: it backgrounds the
+        ``argv`` it is given, records the PID where
+        :func:`rsiplat.serve.serve_pid_path` says, and composes the URL. Only
+        the default ``argv`` -- for callers that pass none -- is vLLM's.
+        :meth:`launch_vllm_serve` is the older name for this method and still
+        works.
 
         Does **not** mark served — callers must ``mark_generation_served`` after
         a successful health check. ``exec_runner`` is injectable for unit tests
@@ -656,6 +684,10 @@ class Host:
             except Exception:
                 host = "127.0.0.1"
         return serve_url_for(host, port)
+
+    def launch_vllm_serve(self, *args, **kwargs) -> str:
+        """The name :meth:`launch_model_service` had when vLLM was the only one."""
+        return self.launch_model_service(*args, **kwargs)
 
     def serve_process_alive(self, lease_id: LeaseId | str, *, port: int) -> bool:
         """Read actual worker process state; a failed observation is not exit."""

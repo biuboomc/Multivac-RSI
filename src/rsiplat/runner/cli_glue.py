@@ -55,6 +55,28 @@ def scrub_cluster_pip_proxy(env: dict[str, str] | None = None) -> tuple[str, ...
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\r")
 
+#: How much of a failing engine's own output a turn error carries.  Enough for
+#: a traceback with its context, short enough to sit in a run's report.
+_ERROR_OUTPUT_CHARS = 4000
+
+
+def _why_it_stopped(spoke: str, returncode: int) -> str:
+    """The exit code, plus the engine's last words when it left any.
+
+    Under a PTY both of a process's streams arrive on the master, so ``stderr``
+    is empty for exactly the engines that require a terminal -- and those were
+    the ones whose failures reported nothing but ``exit N``.  A turn could run
+    for a quarter of an hour, write a candidate, and stop with no record of
+    what it was doing, which is not something a later reader can recover.
+    """
+    label = "exit " + str(returncode)
+    spoke = (spoke or "").strip()
+    if not spoke:
+        return label
+    if len(spoke) > _ERROR_OUTPUT_CHARS:
+        spoke = "...(earlier output dropped)...\n" + spoke[-_ERROR_OUTPUT_CHARS:]
+    return label + ": " + spoke
+
 
 class CliHarnessGlue:
     """Base adapter that binds an engine id to a command and a surface tree."""
@@ -73,6 +95,14 @@ class CliHarnessGlue:
     # Every model request the engine makes goes to the configured driver
     # endpoint with the scoped key, so a Host budget proxy can meter it.
     driver_proxy_routed: bool = False
+    # The packaged platform skills are seeded into this engine's surface,
+    # where the engine discovers them.  Declared rather than a set of engine
+    # names in runner/skills.py, which an added engine was simply missing
+    # from: Claude Code renders a profile instead and reads no surface skills.
+    platform_skills: bool = True
+    # The engine installs a configured ``agent.harness_profile`` as its own
+    # profile.  Declared rather than a set of engine names in self_iteration.
+    harness_profile: bool = False
     # How the turn prompt reaches the engine. A prompt in argv is readable from
     # /proc by every process in the sandbox, the Agent's own among them, so a
     # task prompt naming a command the Agent later kills by matching command
@@ -261,7 +291,10 @@ class CliHarnessGlue:
         files = self._surface.list_files()
         binary = self._binary
         if binary is None:
-            return HarnessTurnResult(messages=(), status="error", error=f"{self.engine_id} engine is not installed")
+            # Classified, because no number of further turns installs a
+            # binary: a caller that retries this is burning the session.
+            return HarnessTurnResult(messages=(), status="error", error_kind="harness_not_installed",
+                                     error=f"{self.engine_id} engine is not installed")
         return self._run_engine(binary, prompt, session_id=session_id, surface_files=files)
 
     def turn_timeout_s(self) -> int | None:
@@ -449,7 +482,9 @@ class CliHarnessGlue:
         if not text:
             text = (proc.stderr or "").strip() or f"[{self.engine_id}] empty output"
         status = "ok" if proc.returncode == 0 else "error"
-        err = None if proc.returncode == 0 else (proc.stderr or f"exit {proc.returncode}")
+        err = None
+        if proc.returncode != 0:
+            err = _why_it_stopped(proc.stderr or proc.stdout, proc.returncode)
         return HarnessTurnResult(
             messages=(
                 HarnessMessage(role="user", content=prompt),
@@ -466,6 +501,33 @@ class CliHarnessGlue:
             status=status,
             error=err,
         )
+
+    def classified_proxy_failure(self, turn: HarnessTurnResult, *spoke: object) -> HarnessTurnResult:
+        """Type a failed turn that carries the driver proxy's own refusal as text.
+
+        A budgeted proxy answers a refusal it owns with ``<code> scope=<id>``,
+        where the scope is the one the Host selected for this worker and
+        exported as ``RSI_DRIVER_PROXY_SCOPE_ID``.  An engine that knows
+        nothing of the proxy forwards that line as ordinary output, so without
+        this the loop sees an untyped error and cannot tell a budget stop from
+        an upstream failure it is allowed to retry.
+
+        Shared rather than written per engine.  Codex and Claude Code each
+        carried their own copy of it, and OpenCode and Pi -- which route every
+        model request through the proxy -- carried none at all, so for those
+        two a typed refusal arrived as plain text.  ``turn.status == "ok"``
+        is left alone: the scope line only appears on a failure.
+        """
+        if turn.status == "ok":
+            return turn
+        from dataclasses import replace
+
+        from rsiplat.runner.driver_errors import proxy_error_kind_from_text
+
+        kind = proxy_error_kind_from_text(
+            " ".join(str(part or "") for part in spoke),
+            self._engine_env().get("RSI_DRIVER_PROXY_SCOPE_ID"))
+        return turn if kind is None else replace(turn, error_kind=kind)
 
     def _run_engine(
         self,

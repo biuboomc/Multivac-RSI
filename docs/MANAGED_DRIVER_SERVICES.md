@@ -1,11 +1,118 @@
-# Managed local Driver services
+# Managed model services
 
-`driver_service` is an optional, trusted deployment plugin in a run configuration.
-It is independent of task setup and Compute backend selection. The service uses
-the same Host Compute gateway, resource ceilings and cumulative budget as the
-research episode. It supplies an endpoint, a registered Host DEPLOY binding and
-fresh request-bound evidence. It cannot return research prompts, change the
-selected model, generation allowance, timeouts, task policy or iteration stop.
+A managed model service is a **library registration**: a serving library
+registered to serve an OpenAI-compatible endpoint for the run's Driver. It is
+not a fourth kind of registration beside device, library and algorithm, and it
+goes through the existing `rsiplat.driver_services` entry-point group.
+
+The contract, in one line: a **weights location** plus a **pinned image** plus
+a **resource declaration** in, an **OpenAI-compatible endpoint** out. It takes
+its compute through the device layer's lease mechanism, is subject to the run's
+budget and to the Host process-identity guard, and is reclaimed on a
+time-to-live. It **does not train, does not evaluate and does not select
+candidates**, and it cannot return research prompts or change the selected
+model, generation allowance, timeouts, task policy or iteration stop.
+
+`driver_service` is optional and independent of task setup and Compute backend
+selection.
+
+## The contract and its implementations
+
+`rsiplat.driver_services.contract.ManagedModelService` is the contract. It
+holds everything true whichever library serves: the DEPLOY lease, the weights
+transfer, the staged platform runtime, the address observation, the readiness
+wait, the process-identity binding, the request-bound probe, the fixed
+one-token settlement and the reviewed receipt. Nothing in it names a serving
+library.
+
+| plugin | library | module |
+| --- | --- | --- |
+| `managed-vllm` | vllm-project/vllm | `rsiplat.driver_services.vllm` |
+| `managed-sglang` | sgl-project/sglang | `rsiplat.driver_services.sglang` |
+
+An implementation supplies only what is genuinely the library's:
+
+* `server_argv(...)` — the command that starts its OpenAI-compatible server.
+* `endpoint_serves(models, driver)` — how its model listing confirms the
+  context it was given. OpenAI's `/v1/models` carries no context field, so the
+  contract asks rather than looking: vLLM and SGLang both answer with
+  `max_model_len`, which is a fact about those two libraries and not a
+  guarantee.
+* `bound_probe_source()` — the probe that proves *this* server enforces the
+  prompt and completion bounds, run inside the deployment.
+* `receipt_schema_version` and `evidence_kind`.
+* Its own constructor keywords, declared in full. An implementation must not
+  take `**kwargs`: the run-configuration layer binds the configured options
+  against that signature, so swallowing them would throw away the check that a
+  configuration names only parameters the service really has.
+
+Registering a third serving library is therefore one more line in
+`pyproject.toml` naming a subclass, and no platform change.
+`tests/test_model_service_contract.py` holds the split in place: it reads the
+contract's own source and signature for library names, drives the contract's
+whole body with an implementation that is neither shipped one, and requires
+that no platform module imports or names `managed-sglang`.
+
+## The four prohibitions
+
+The contract says it does not train, does not evaluate, does not select
+candidates, and cannot hand research policy back. Three of those are enforced
+by withholding the handle, one is enforced on the result, and one residual is
+not enforced at all. Which is which matters, because `host_compute()` is
+documented as the *ungated* client: there is no check further down the device
+layer that would stop a managed service from asking for a TRAIN lease, so the
+guarantee has to be where the handle is given out.
+
+**No training, no evaluation, no candidate selection** — enforced by the
+contract's shape. The only code an implementation contributes is
+`server_argv`, `endpoint_serves` and `bound_probe_source`, and none of the
+three is handed a Host, a Compute client or the budget: they take a driver
+spec, two paths, an environment and a model listing, and they return a list of
+strings, a boolean and a file path. `prepare` is the one method the Host
+reaches, and it belongs to the contract.
+`tests/test_model_service_contract.py` pins those three signatures exactly,
+requires that no registered implementation replaces `prepare` or
+`served_model`, and drives the contract's whole body once against a Host whose
+training, evaluation and candidate-selection handles raise on being touched at
+all. That last test was shown to fail, with the handle named, when one line
+reaching for `bind_training_action` was injected into the contract — a guard
+that cannot fail proves nothing.
+
+**No research policy** — enforced on the result.
+`rsiplat.managed_driver.prepare_managed_driver` requires `prepare` to return
+exactly `base_url`, `service_binding` and `bounds_options`, and applies only
+the endpoint: the selected model, the generation allowance, the timeouts, the
+harness and the task policy are carried over from the spec that existed before
+the service ran. `tests/test_managed_driver.py` holds that, including a service
+that tries to return a prompt.
+
+Which generation the endpoint serves is **reported, not chosen**.
+`served_model()` says which weights are behind the endpoint, and
+`self_iteration.attach_driver` — platform code, not the service — refuses the
+binding unless that path is the generation the run had already declared.
+
+Two residuals, stated rather than claimed shut:
+
+* **`close(host)` may be overridden**, because the interface documents it as
+  where an implementation releases its own non-Compute resources. An override
+  is handed the Host, so an implementation could reach research surface there.
+  Neither shipped implementation overrides it; nothing checks that a third
+  would not.
+* **Nothing at runtime requires a registered `driver_service` to be a
+  `ManagedModelService` at all.** `run_config._load_configured_factory` loads
+  whatever the entry point names and `prepare_managed_driver` duck-types
+  `prepare` and `close`, so a plugin reference could put arbitrary code in this
+  group and the three prohibitions above would not apply to it. That the two
+  registered names are contract subclasses is held by a test, not by the launch
+  path. Tightening the launch path would mean refusing a non-contract `prepare`
+  there, which would also remove the result-shape check above — defence in
+  depth against an untrusted plugin — so it was left alone and written down.
+
+Which of the four is enforced by which mechanism, and what was measured to
+establish it, is in
+`docs/development_records/2026-11-04-r8-managed-service-audit.md`.
+
+## Configuration
 
 ```json
 {
@@ -19,6 +126,7 @@ selected model, generation allowance, timeouts, task policy or iteration stop.
       "output_allowance": 128000,
       "ttl_s": 21600,
       "ready_timeout_s": 7200,
+      "gpu": 1,
       "cpu": 8,
       "mem_gb": 128,
       "identity_profile": "lifecycle",
@@ -29,29 +137,77 @@ selected model, generation allowance, timeouts, task policy or iteration stop.
 }
 ```
 
-The service (`managed-vllm`, `rsiplat.driver_services.vllm`) and its bounds
-plugin (`vllm-reviewed-context`, `rsiplat.driver_services.vllm_bounds`) ship in
-the core package. Select `vllm-reviewed-context` in
-`agent.driver_transport.bounds_plugin`. Set `tool_parser` (for example
-`"minicpm5"`) to serve models whose tool-call format vLLM does not parse
-natively; the parser plugin is staged with the platform runtime. The Agent Driver must select
-`local_serve`, the served model name, Chat Completions and `max_tokens`. The
-configured initial endpoint is a placeholder replaced by the plugin; the
-effective endpoint/evidence is frozen in `control/managed_driver.json`.
+Contract options: `image`, `model_source`, `runtime_source_root`, `context`,
+`output_allowance`, `ttl_s`, `ready_timeout_s`, `gpu`, `cpu`, `mem_gb`,
+`python`, `port`, `identity_profile`, `environment`. `gpu` defaults to 1 and is
+the only resource that may be 0 — a serving library that runs on CPU asks for
+no accelerator. `python` is the interpreter inside the image the platform uses
+for its *own* probes (the process-identity observer and the bound probe); an
+implementation may or may not also start its server with it.
 
-Entry point group: `rsiplat.driver_services`. Factory options come only from
-the explicit run configuration. Contract:
+`server_args` and `tool_parser` are **vLLM's**, not the contract's.
+`server_args` exists on both shipped implementations because both libraries
+take free-form server flags, but each refuses its own reserved set — the
+spellings that would move what the contract fixed. For vLLM that is `--model`,
+`--served-model-name`, `--max-model-len`, `--port`, `--host`, plus the three
+tool-parser flags once `tool_parser` is selected. For SGLang it is
+`--model-path`, `--served-model-name`, `--context-length`, `--port`, `--host`,
+plus `--allow-auto-truncate` (whose default `False` is what makes the
+over-context refusal a bound rather than a silent truncation), `--api-key` (the
+Driver is credential-free) and `--tokenizer-path`.
 
-* `prepare(host, driver)` returns exactly `base_url`, `service_binding`,
-  `bounds_options`. The service binding must belong to this Host and include
-  a live process observer. The normal budgeted proxy remains mandatory.
-* `close(host)` releases plugin-owned non-Compute resources. Host cleanup first
-  drains authorized evaluators and shuts down its managed Compute leases,
-  including failed startup.
+Set `tool_parser` (for example `"minicpm5"`) on `managed-vllm` to serve models
+whose tool-call format vLLM does not parse natively; the parser plugin is
+staged with the platform runtime.
+
+The Agent Driver must select `local_serve`, the served model name, Chat
+Completions and `max_tokens`. The configured initial endpoint is a placeholder
+replaced by the plugin; the effective endpoint/evidence is frozen in
+`control/managed_driver.json`.
+
+`prepare(host, driver)` returns exactly `base_url`, `service_binding`,
+`bounds_options`. The service binding must belong to this Host and include a
+live process observer. The normal budgeted proxy remains mandatory.
+`close(host)` releases plugin-owned non-Compute resources. Host cleanup first
+drains authorized evaluators and shuts down its managed Compute leases,
+including failed startup.
+
+## The bounds plugin
+
+Select `vllm-reviewed-context` in `agent.driver_transport.bounds_plugin`. That
+is still the only registered name, and the decision behind it is worth stating,
+because the question is whether a bound tied to one implementation belongs in a
+general group.
+
+It is not one. Nothing this plugin checks ever was vLLM's: it reads a receipt
+for a reviewed single-sequence OpenAI-compatible chat endpoint and admits the
+subset of the chat API that receipt covers. What was wrong was the name and the
+module path implying otherwise. So the code moved to
+`rsiplat.driver_services.reviewed_bounds`, where its docstring and its error
+messages say what it really does, and `rsiplat.driver_services.vllm_bounds`
+remains as the import path the entry point names.
+
+The name itself was left alone. A neutral synonym, `reviewed-context-bound`,
+was registered alongside it and then removed: `tests/test_plugin_selection.py`
+refuses a registered name that no shipped configuration selects, and a synonym
+for an already-selected plugin is exactly that, while renaming outright would
+break every configuration that selects the old name. One bound, one registered
+name, a neutral module, and this paragraph instead of a second entry point.
+
+Two receipt schemas are accepted. `rsiplat.vllm_context_bound.v1` is what
+`managed-vllm` has always written and still writes: a receipt is evidence an
+operator may already have reviewed and stored, so its bytes are left alone.
+`rsiplat.reviewed_context_bound.v1` is the neutral name an implementation added
+after the split writes, and is what `managed-sglang` writes. So a
+`managed-sglang` run selects `vllm-reviewed-context` and that plugin validates
+a receipt whose schema says nothing about vLLM; the mismatch is in the name
+only, and keeping the name is what the paragraph above chose.
+
+## Budget and identity
 
 Task budget must explicitly accommodate the persistent Driver GPU alongside
-training/evaluation GPU leases. This example uses one GPU, configurable CPU
-and memory; no extra unaccounted Host or external job is created. Its fixed
+training/evaluation GPU leases. The example above uses one GPU, configurable
+CPU and memory; no extra unaccounted Host or external job is created. Its fixed
 one-token inference uses reservation/settlement and is infrastructure usage,
 not an Agent research iteration. Negative tests generate no completions.
 
@@ -65,11 +221,81 @@ Managed-service native continuation currently refuses before allocation. A
 future recovery adapter must provide fresh reviewed identity and bounds; it
 must not reuse receipts from a stopped endpoint.
 
-The startup/binding tests pass. Runtime `0178367` and the independent plugin
-are installed with committed-source byte checks. Expanded Linux checks exposed
-eight AI4AI proxy/Formal grouping failures outside this service implementation;
-they remain recorded and are being corrected through generic phase configuration.
+## How far each implementation has been taken
 
-This interface and example remain under validation until a new real Agent
-episode supplies training, full evaluation, continuation and final-selection
-evidence. Startup or scripted diagnostics alone do not close a reproduction.
+`managed-vllm` is the one with run evidence. Its startup/binding tests pass;
+runtime `0178367` and the independent plugin are installed with
+committed-source byte checks. Its behaviour is unchanged by the contract split:
+the constructor accepts the same keywords, the argv is assembled in the same
+order, and the receipt keeps the schema it has always written.
+
+`managed-sglang` has **never been launched on this cluster**. It is a real
+implementation, not a placeholder: every flag and response field it depends on
+was read out of the SGLang release this project has locked, 0.5.6 — the
+`sglang.launch_server` module, the five CLI flags, the `/v1/models` model card
+carrying `max_model_len`, `/tokenize`'s `{model, prompt}` request and
+`{tokens, count, max_model_len}` reply, and the `allow_auto_truncate`-gated
+`ValueError` that the OpenAI serving base turns into HTTP 400. SGLang 0.5.6
+itself has produced real results here (a 14B Qwen3 checkpoint at 453.9 output
+tokens/s on one H200, and this project's SGLang batch-inference adapter ran end
+to end through the real platform path), but both of those used the in-process
+`Engine` rather than this HTTP entry point.
+
+Two gates stand between it and a run: no digest-pinned image carries SGLang, so
+no configuration can name one for `image`; and the HTTP server, its readiness
+listing and its over-context refusal have not been observed here. See
+`docs/LIBRARY_SUPPORT.md` and
+`docs/development_records/2026-11-04-model-service-contract.md`.
+
+Both gates were re-measured on 2026-11-04 rather than carried over. The first
+holds: six image descriptors in `examples/framework_images/` are `prebuilt`
+with a digest — browsergym, deepspeed, ollama, tgi, three_frameworks and vllm —
+`examples/framework_images/resolve_sglang.json` is a resolve descriptor that
+produces a lock and a wheelhouse rather than a pushed image, and the three
+`infer` images in `docs/evidence/2026-10-31-framework-images-pushed.json` are
+llama_cpp, mlx_lm and ollama. None of them carries SGLang, so `image` still has
+no honest value and `managed-sglang` cannot start. That gate is an image build
+and push, not a code change here.
+
+What was re-verified is everything the registration itself rests on, read out
+of the locked 0.5.6 in `adapter-venvs/sglang` rather than out of the record:
+`launch_server.py` is there; all eight flags the implementation names
+(`--model-path`, `--context-length`, `--served-model-name`, `--port`, `--host`,
+`--allow-auto-truncate`, `--api-key`, `--tokenizer-path`) each appear in
+`srt/server_args.py`; `allow_auto_truncate` is still `bool = False`;
+`TokenizeRequest` still carries `prompt: Union[str, List[str]]` and no
+`messages`; the over-context branch is still gated on `allow_auto_truncate` in
+`srt/managers/tokenizer_manager.py` and `srt/entrypoints/openai/serving_base.py`
+still answers `status_code=400`. `managed-sglang` resolves to
+`rsiplat.driver_services.sglang:ManagedSglangService`, constructs, and builds
+its argv — measured, not read.
+
+One thing the earlier record did not mention, found while re-reading
+`srt/entrypoints/http_server.py`: `/v1/models` can emit a model card with
+`max_model_len=None`. It does so only for loaded LoRA adapters, whose card
+carries the adapter's own name as `id`, and `endpoint_serves` matches on
+`id == driver.model`, so the base model's card — which carries
+`model_config.context_len` — is the one the readiness check reads. No defect,
+but the reason it is safe is the `id` match and not the field.
+
+The attempt to close the second gate cheaply failed again, differently.
+Importing SGLang on the control host with the venv's own interpreter
+(`adapter-venvs/sglang/bin/python`) reports `No module named 'sglang'`, although
+`lib/python3.12/site-packages/sglang` and its `0.5.6.dist-info` are both there:
+that interpreter does not find its own site-packages on this host. The earlier
+record's failure was `ModuleNotFoundError: No module named 'pybase64'` from a
+different entry. Either way SGLang's own `prepare_server_args` could not be
+handed the argv, so the flags are still verified by reading the pinned source
+and not by its parser.
+
+`examples/config_fragments/driver_service_managed_sglang.json` is the shipped
+configuration that selects it. Its options are real: the context, the
+allowances, the resources and the two SGLang server flags are all flags of the
+pinned release. Its `image` is an explicit `REPLACE_WITH_SGLANG_IMAGE_DIGEST`
+placeholder, because the first gate above means there is no honest digest to
+put there. An operator builds that image from the committed SGLang lock and
+fills it in.
+
+This interface remains under validation until a new real Agent episode supplies
+training, full evaluation, continuation and final-selection evidence. Startup
+or scripted diagnostics alone do not close a reproduction.

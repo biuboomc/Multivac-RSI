@@ -1,0 +1,1068 @@
+"""Layering, as one registered loop-operations algorithm object.
+
+A stack is one Agent per layer on **one** trajectory of the base task. L0 is
+the base task run; its Agent works in rounds, and a round is one evaluation of
+a candidate it submitted -- the only evaluation in the stack. Each layer above
+improves the harness (``AGENTS.md`` and ``skills/*.md``) of the layer directly
+below it, at L0's round boundaries, top down.
+
+What this module is, and what it is not
+---------------------------------------
+
+It is **not** a component of the platform. ``rsiplat.loop_structure`` already
+said what a layer is::
+
+    Layering is the same thing one level up. A layer is an operation that
+    covers a whole cycle and whose inside is another cycle (``newloop``),
+    which is why it needs no mechanism of its own.
+
+:func:`declare` is that sentence: it renders a configured stack as a
+:class:`~rsiplat.loop_structure.LoopStructure` in which each upper layer Lk is
+
+* one ``newloop`` operation at the **change** fill, whose nested cycle is
+  L(k-1)'s own cycle and which **covers** change and experiment -- the lower
+  run is what changes and what experiments, one level up; and
+* one operation at **experiment->observe**, selecting this very algorithm
+  object in :data:`~rsiplat.loop_runner.OPERATION_GROUP`. The round boundary
+  *is* the experiment-to-observe connection, which is where a layer acts.
+
+So ``depth`` is the number of layers, ``n`` layers are ``n - 1`` nestings, and
+nothing about a layer is declared, resolved, called, checked or credited
+differently from any other operation. The three connections and the observe
+fill are left free, which is not an omission: freedom is the absence of
+operations, and what the layer Agent does with the run below it -- read its
+trajectory, its trace, its files -- is exactly the observing nobody scheduled.
+
+The recursion is across processes, and that is why it is not one lap
+--------------------------------------------------------------------
+
+The innermost cycle here is :meth:`LoopStructure.empty`, and a nested lap over
+it executes nothing. That is correct rather than a stub: **a layer stack is one
+operating-system process per layer.** L(k-1) is a child run
+(``rsiplat.child_runs``) with its own Agent, its own gate and its own
+evaluation session; Lk's runner cannot walk its positions, because they are
+being walked in another process by another Agent. What Lk gets back across that
+boundary is the lower run's rounds and its result, which arrive as
+``lower_rounds`` and ``lower_result`` -- declared in the structure's
+``available``, because that is what ``available`` is for: a name in hand when a
+lap begins rather than one this lap produced.
+
+The crossing itself -- holding and releasing a boundary over the child-control
+socket, installing a harness into the lower Agent's bound workspace, granting
+ssh into its leases -- stayed in :mod:`rsiplat.layer_link`. It is a device and
+lease concern, not an algorithm one, and moving it here would have made this
+module the platform again.
+
+One lap per boundary
+--------------------
+
+:class:`LayerCoordinator` follows its lower run and, at each held boundary,
+executes **one lap** of its own level through
+:class:`~rsiplat.loop_runner.LoopRunner`: the ``newloop`` step hands over what
+the lower run produced, and the ``experiment->observe`` step is this module's
+:func:`layer`, resolved out of the entry-point group like any operator. Each
+lap lands in ``control/layer/laps.jsonl`` as a
+:class:`~rsiplat.loop_runner.LapOutcome`, so what a boundary did is recorded in
+the same shape every other configured loop records.
+
+Whether layering helps is a separate, open question that this structure does
+not answer and does not presume on.
+"""
+from __future__ import annotations
+
+import difflib
+import json
+import os
+from dataclasses import replace
+from pathlib import Path, PurePosixPath
+import shutil
+import threading
+import time
+from typing import Any, Callable, Mapping, Sequence
+
+from rsiplat.improvement_object import (Decision, DecisionOutcome, ImprovementObjectError,
+                                        VersionLedger)
+from rsiplat.child_runs import ChildRunError, scrub
+from rsiplat.layer_link import (LAYER_SCHEMA, NOTICE_HARNESS_CHARS, LayerError, harness_files,
+                                round_scores)
+from rsiplat.loop_structure import (LoopStructure, Operation, Position, newloop_operation,
+                                     widen_boundary_view)
+
+#: The name this algorithm object is registered and selected under.
+LAYER_OPERATION = "layer"
+
+#: The activation plugins this algorithm resolves beside its two built-ins. It
+#: is **this algorithm's** group, not one of the platform's selection points:
+#: the platform's ``pyproject.toml`` has never declared it and does not now, so
+#: it is read additively for a policy an installed distribution offers, exactly
+#: as ``rsiplat.harness_engine`` reads its own.
+ACTIVATION_GROUP = "rsiplat.layer_activations"
+
+#: What a layer run holds when one of its laps begins: what the run below it
+#: produced while that lap was not running. Declared in the structure's
+#: ``available``, because the lower cycle executes in another process.
+CARRIED: tuple[str, ...] = ("lower_rounds", "lower_result")
+
+#: The per-layer settings a declaration carries in its boundary operation's
+#: ``options``. A layer's own algorithm settings and nothing else: the stack's
+#: wiring (child-run budget, ssh, poll interval) is the run's, not the layer's.
+LAYER_SETTINGS = ("activation", "max_turns_per_activation", "activation_timeout_s")
+
+DEFAULT_MAX_TURNS = 40
+DEFAULT_ACTIVATION_TIMEOUT_S = 21600.0
+_POLL_CAP_S = 50.0
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _atomic_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Unique per writer: the coordinator thread and the Agent's decisions both write history.
+    temporary = path.with_suffix(f"{path.suffix}.{os.getpid()}-{threading.get_ident()}.tmp")
+    temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _append(path: Path, row: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+
+
+# ------------------------------------------------------------ activation
+class ScheduleActivation:
+    """Active at round ``first_round`` and every ``every`` rounds after it."""
+
+    def __init__(self, *, first_round: int = 1, every: int = 1, max_activations: int | None = None):
+        for name, value in (("first_round", first_round), ("every", every)):
+            if type(value) is not int or value < 1:
+                raise ValueError("schedule " + name + " must be a positive integer")
+        if max_activations is not None and (type(max_activations) is not int or max_activations < 1):
+            raise ValueError("schedule max_activations must be a positive integer or null")
+        self.first_round, self.every, self.max_activations = first_round, every, max_activations
+
+    def active(self, view: Mapping[str, Any]) -> bool:
+        round_ = int(view["round"])
+        if round_ < self.first_round or (round_ - self.first_round) % self.every:
+            return False
+        return self.max_activations is None or len(view.get("activations", ())) < self.max_activations
+
+
+class StalledActivation:
+    """Active when the best base score has not improved for ``patience`` rounds.
+
+    ``min_gap`` rounds must pass since this layer's last activation, so its last
+    change is seen for at least that long before it acts again.
+    """
+
+    def __init__(self, *, patience: int = 2, first_round: int = 1, min_gap: int = 1):
+        for name, value in (("patience", patience), ("first_round", first_round), ("min_gap", min_gap)):
+            if type(value) is not int or value < 1:
+                raise ValueError("stalled " + name + " must be a positive integer")
+        self.patience, self.first_round, self.min_gap = patience, first_round, min_gap
+
+    def active(self, view: Mapping[str, Any]) -> bool:
+        round_ = int(view["round"])
+        last = view.get("last_activation_round")
+        if round_ < self.first_round or (last is not None and round_ - last < self.min_gap):
+            return False
+        scores = [row.get("score") for row in view.get("rounds", ())]
+        scores = [float(value) for value in scores if isinstance(value, (int, float)) and not isinstance(value, bool)]
+        if len(scores) <= self.patience:
+            return False
+        return max(scores[-self.patience:]) <= max(scores[:-self.patience])
+
+
+BUILTIN_ACTIVATIONS = {"schedule": ScheduleActivation, "stalled": StalledActivation}
+
+
+def load_activation(spec: Mapping | None):
+    """``{"plugin": name, "options": {...}}``: a built-in policy or a registered one."""
+    spec = dict(spec or {"plugin": "schedule"})
+    if set(spec) - {"plugin", "options"} or not isinstance(spec.get("plugin"), str):
+        raise ValueError("activation selects a plugin and its options")
+    options = dict(spec.get("options") or {})
+    factory = BUILTIN_ACTIVATIONS.get(spec["plugin"])
+    if factory is None:
+        from rsiplat.plugin_reference import resolve
+        entry, = resolve(ACTIVATION_GROUP, (spec["plugin"],),
+                         missing="layer activation plugin is not registered")
+        factory = entry.load()
+    policy = factory(**options)
+    if not callable(getattr(policy, "active", None)):
+        raise TypeError("a layer activation policy provides active(view)")
+    return policy
+
+
+def check_settings(settings: Mapping[str, Any], label: str) -> dict:
+    """One layer's algorithm settings, checked where the layer is declared."""
+    unknown = set(settings) - set(LAYER_SETTINGS)
+    if unknown:
+        raise ValueError(f"{label} has unknown fields: " + ", ".join(sorted(unknown)))
+    load_activation(settings.get("activation"))
+    turns = settings.get("max_turns_per_activation", DEFAULT_MAX_TURNS)
+    if type(turns) is not int or turns < 1:
+        raise ValueError("max_turns_per_activation must be a positive integer")
+    timeout = settings.get("activation_timeout_s", DEFAULT_ACTIVATION_TIMEOUT_S)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ValueError("activation_timeout_s must be positive")
+    return dict(settings)
+
+
+# ------------------------------------------------------- the declaration
+def level(index: int, settings: Mapping[str, Any], below: LoopStructure) -> LoopStructure:
+    """One layer's own cycle: the cycle below it, plus the boundary it acts at.
+
+    ``below`` is L(index - 1)'s structure -- :meth:`LoopStructure.all_free` for
+    the base task run, whose Agent drives every operator position. That is
+    ``all_free`` and not ``empty``: the base run's Agent really does act at
+    those positions, and ``empty`` now means only "nothing is declared here",
+    which is what :func:`own_level` wants and this does not.
+    """
+    nested = newloop_operation(
+        f"L{index - 1}", below, inputs=CARRIED, outputs=CARRIED,
+        covers={Position.CHANGE: ("lower_rounds",), Position.EXPERIMENT: ("lower_result",)},
+        declared_by="algorithm")
+    boundary = Operation(
+        name=f"L{index}", plugin=LAYER_OPERATION, inputs=("lower_rounds",),
+        outputs=("lower_harness",), declared_by="algorithm",
+        options=check_settings(settings, f"layers[{index - 1}] (L{index})"))
+    return LoopStructure(
+        operations={Position.CHANGE: (nested,), Position.EXPERIMENT_TO_OBSERVE: (boundary,)},
+        available=CARRIED,
+        note=(f"L{index} of a layer stack. Its lap is one round boundary of the base task: the "
+              f"cycle of L{index - 1} is the newloop at its change fill, covering change and "
+              "experiment, and the layer itself acts at experiment->observe. L"
+              f"{index - 1} runs in its own process, so what it produced is handed over through "
+              "`available` rather than produced by a step of this lap."))
+
+
+def declare(layers: Sequence[Mapping[str, Any]]) -> LoopStructure:
+    """The structure of the **top** layer of a stack: ``layers`` from L1 up.
+
+    One nesting per upper layer, so ``declare(layers).depth`` is
+    ``len(layers) + 1`` -- three layers is two nestings, which is what
+    ``LoopStructure.depth`` has always meant.
+    """
+    if not isinstance(layers, (list, tuple)) or not layers or not all(
+            isinstance(item, Mapping) for item in layers):
+        raise ValueError("layers lists the upper layers from L1 up, one object each")
+    structure = LoopStructure.all_free()
+    for index, settings in enumerate(layers, 1):
+        structure = level(index, settings, structure)
+    return structure
+
+
+def nested_cycle(structure: LoopStructure) -> LoopStructure:
+    """The cycle of the layer below the one ``structure`` describes."""
+    return _one(structure, Position.CHANGE).newloop
+
+
+def own_level(structure: LoopStructure) -> LoopStructure:
+    """This layer's level alone: the declaration with the cycle below elided.
+
+    The declaration nests every layer, which is what makes ``depth`` the number
+    of layers and is what a run records. A layer **run** executes only its own
+    level: the lap of the layer below is walked in the layer below's own
+    process, by its own Agent, so running the nested cycle here would execute
+    somebody else's lap in the wrong process. It is therefore replaced by
+    :meth:`LoopStructure.empty`, and what the lower run produced arrives
+    through ``available`` -- which is the whole reason ``available`` exists.
+
+    :meth:`LoopStructure.empty` and **not** :meth:`LoopStructure.all_free`, and
+    the difference is the point: the elided cycle is not one whose Agent is
+    free here, it is one this process says nothing about because somebody else
+    is walking it. Declaring it the Agent's would be false rather than merely
+    uninformative. :func:`declare` reaches for ``all_free`` for the base run's
+    cycle for exactly the opposite reason -- that Agent does act there.
+
+    Both come out of :func:`level`, so the declaration and what is executed
+    cannot drift from each other.
+    """
+    nested = _one(structure, Position.CHANGE)
+    return LoopStructure(
+        operations={Position.CHANGE: (replace(nested, newloop=LoopStructure.empty()),),
+                    Position.EXPERIMENT_TO_OBSERVE: (boundary_operation(structure),)},
+        available=structure.available, note=structure.note)
+
+
+def boundary_operation(structure: LoopStructure) -> Operation:
+    """The operation a layer performs at its round boundary."""
+    return _one(structure, Position.EXPERIMENT_TO_OBSERVE)
+
+
+def _one(structure: LoopStructure, position: Position) -> Operation:
+    rows = structure.at(position)
+    if len(rows) != 1:
+        raise ValueError("a layer's cycle holds exactly one operation at " + position.value
+                         + "; build it with rsiplat.loop_operations.layer.declare")
+    if position is Position.CHANGE and rows[0].newloop is None:
+        raise ValueError("a layer's change fill holds the newloop of the cycle below it")
+    return rows[0]
+
+
+# ----------------------------------------------------------- harness versions
+def _read_harness(path: Path) -> dict[str, str]:
+    return {name: (Path(path) / name).read_text(encoding="utf-8") for name in harness_files(path)}
+
+
+def harness_diff(old: Path | None, new: Path, *, limit: int = 20000) -> str:
+    before = _read_harness(old) if old is not None else {}
+    after = _read_harness(new)
+    lines: list[str] = []
+    for name in sorted(set(before) | set(after)):
+        lines += difflib.unified_diff(before.get(name, "").splitlines(), after.get(name, "").splitlines(),
+                                      "a/" + name, "b/" + name, lineterm="")
+    text = "\n".join(lines)
+    return text if len(text) <= limit else text[:limit] + f"\n... [{len(text) - limit} more chars]"
+
+
+class HarnessVersions:
+    """Append-only versions of the harness this layer gives its lower layer."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.log = self.root / "versions.jsonl"
+        self._lock = threading.Lock()
+
+    def records(self) -> list[dict]:
+        if not self.log.is_file():
+            return []
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def path(self, version: str) -> Path:
+        if not isinstance(version, str) or not version.startswith("v") or not version[1:].isdigit():
+            raise LayerError("a version is named like v003", "invalid")
+        path = self.root / version
+        if not path.is_dir():
+            raise LayerError("unknown harness version: " + version, "invalid")
+        return path
+
+    def current(self) -> dict | None:
+        records = self.records()
+        return records[-1] if records else None
+
+    def add(self, source: Path, *, round_: int, kind: str, note: str, author: str, reverts: str | None = None,
+            apply: Callable[[Path, str], Any] | None = None) -> dict:
+        """Record a version; ``apply(path, version)`` must succeed before it is logged."""
+        from rsiplat.artifacts import path_identity
+        harness_files(source)
+        with self._lock:
+            records = self.records()
+            version = f"v{len(records):03d}"
+            target = self.root / version
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                # A version whose application failed earlier keeps its files aside.
+                target.rename(target.with_name(f"{version}.unapplied-{int(_now())}"))
+            shutil.copytree(source, target, ignore=shutil.ignore_patterns(".*"))
+            files = harness_files(target)
+            if apply is not None:
+                apply(target, version)
+            record = {"schema_version": LAYER_SCHEMA, "version": version, "round": round_, "kind": kind,
+                      "note": scrub(str(note))[:4000], "author": author, "files": files,
+                      "sha256": path_identity(target)["sha256"], "parent": records[-1]["version"] if records else None,
+                      "at": _now()}
+            if reverts is not None:
+                record["reverts"] = reverts
+            with self.log.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return record
+
+
+# ------------------------------------------------------------- the engine
+class LayerCoordinator:
+    """One upper layer Lk, driving the declaration :func:`declare` produced.
+
+    It starts the lower layer run once, follows its boundaries, waits for the
+    layer above (when there is one) to release each boundary first, and then
+    executes **one lap of its own level** through
+    :class:`~rsiplat.loop_runner.LoopRunner`. The lap's ``experiment->observe``
+    step is :func:`layer`, resolved from ``rsiplat.loop_operations``, which is
+    where the activation policy is consulted and the Agent is activated. The
+    outcome is applied to the lower layer and the lower layer is released.
+
+    Everything about **this layer** comes out of ``structure``: the cycle below
+    it, whether that cycle is another layer or the agent-driven base run, and
+    its own algorithm settings. What is passed beside it is the run's wiring --
+    the child-run service, the workspace, the Agent's harness profile, the link
+    upwards, whether the lower run is open to ssh and how often to poll it.
+    """
+
+    def __init__(self, host, *, structure: LoopStructure, index: int, service, lower_harness: Path,
+                 workspace: Path, profile, link, propagate_up: bool = True, lower_ssh: bool = True,
+                 final_review: bool = True, poll_s: float = 10.0):
+        self.host, self.index, self.service = host, index, service
+        self.structure = structure
+        self.settings = dict(boundary_operation(structure).options)
+        self.lower_is_layer = not nested_cycle(structure).is_agent_driven
+        self.policy = load_activation(self.settings.get("activation"))
+        self.max_turns = int(self.settings.get("max_turns_per_activation", DEFAULT_MAX_TURNS))
+        self.activation_timeout_s = float(self.settings.get("activation_timeout_s",
+                                                            DEFAULT_ACTIVATION_TIMEOUT_S))
+        self.lower_harness = Path(lower_harness)
+        self.workspace, self.profile, self.link = Path(workspace), profile, link
+        self.propagate_up, self.lower_ssh = propagate_up, lower_ssh
+        self.final_review, self.poll_s = final_review, poll_s
+        # How often an open activation looks up from its deadline to see
+        # whether the run it is reviewing is still there. The lower run is
+        # polled this often anyway, so this adds no work.
+        self._watch_s = min(max(float(poll_s), 0.01), 30.0)
+        self.root = host.run_dir / "control/layer"
+        self.versions = HarnessVersions(self.root / "versions")
+        # A decision is a first-class improvement object, so it is recorded in
+        # the version ledger and not in a side file of its own. One read of
+        # ``objects/decisions.jsonl`` answers whether a decision was actually
+        # made; ``activations.jsonl`` could not, because a stall and a
+        # deliberate pass were identical in it.
+        self.ledger = VersionLedger(self.root / "objects")
+        self.activations: list[dict] = []
+        self.current: dict | None = None
+        self.rounds: list[dict] = []
+        self.handled_round = 0
+        self.lower_id: str | None = None
+        self.lower_result: dict | None = None
+        self.finished = False
+        self.own_updates: list[dict] = []
+        self.runner = None
+        self._seen_propagations: set[str] = set()
+        self._delivered: set[str] = set()
+        self._cond = threading.Condition()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        if link is not None:
+            link.index = index
+            link.rounds_source = lambda: list(self.rounds)
+
+    # ---- lifecycle
+    def start(self) -> "LayerCoordinator":
+        from rsiplat.loop_runner import LoopRunner
+        # Resolved before the lower layer starts: an operation nobody installed
+        # must fail before a stack has spent anything.
+        self.runner = LoopRunner(own_level(self.structure), run_dir=self.host.run_dir,
+                                 services={"layer_engine": self})
+        initial = self.versions.add(self.lower_harness, round_=0, kind="initial", note="initial harness of L"
+                                    + str(self.index - 1), author="config")
+        self._mirror(initial)
+        self.lower_id = self.service.start(purpose="layer", harness=self.versions.path(initial["version"]))
+        self.host.trajectory_journal().append("layer_started", index=self.index, lower=self.lower_id,
+                                              lower_version=initial["version"],
+                                              depth=self.structure.depth,
+                                              operations=sorted(self.runner.operations))
+        self._write_history()
+        self._thread = threading.Thread(target=self._run, daemon=True, name=f"layer-L{self.index}")
+        self._thread.start()
+        return self
+
+    def close(self) -> None:
+        self._stop.set()
+        with self._cond:
+            self._cond.notify_all()
+        self.service.close()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.poll_s):
+            try:
+                child = self.service.get(self.lower_id)
+                if child.state != "running":
+                    self._lower_finished(child.record())
+                    return
+                try:
+                    status = self.service.control(self.lower_id).call("status").get("layer") or {}
+                except ChildRunError:
+                    continue
+                self._observe(status)
+                boundary = status.get("boundary") or {}
+                if boundary.get("state") == "held" and int(boundary.get("round") or 0) > self.handled_round:
+                    self._boundary(int(boundary["round"]))
+            except Exception as error:  # noqa: BLE001 - keep following the lower layer
+                self.host.trajectory_journal().append("layer_coordinator_error", index=self.index,
+                                                      error_type=type(error).__name__)
+
+    def _observe(self, status: Mapping) -> None:
+        rounds = status.get("rounds")
+        if isinstance(rounds, list):
+            self.rounds = rounds
+        if not (self.propagate_up and self.lower_is_layer):
+            return
+        for item in status.get("propagations") or ():
+            key = f"{item.get('origin')}:{item.get('version')}"
+            if key in self._seen_propagations:
+                continue
+            self._seen_propagations.add(key)
+            path = Path(item["path"])
+            # The lower layer already runs this harness: it is the lower harness this layer edits and reverts next.
+            record = self.versions.add(path, round_=self.handled_round, kind="propagated",
+                                       note=item.get("note", ""), author=f"L{item.get('origin')}")
+            self._mirror(record)
+            self._propagate(path, item["version"], item.get("note", ""), origin=item.get("origin"))
+
+    def _propagate(self, path: Path, version: str, note: str, *, origin) -> None:
+        """A layer harness change from below also becomes this layer's harness and moves up."""
+        files = self.profile.install(path, f"{origin}:{version}")
+        self.own_updates.append({"source": f"propagated from L{origin}'s change to L{int(origin) - 1}",
+                                 "version": f"L{origin}:{version}", "note": scrub(str(note))[:4000], "files": files,
+                                 "agents_md": (path / "AGENTS.md").read_text(encoding="utf-8")[:NOTICE_HARNESS_CHARS]})
+        self.host.trajectory_journal().append("layer_harness_installed", version=version, origin=origin,
+                                              files=files, source="propagation")
+        if self.link is not None:
+            self.link.propagations.append({"origin": origin, "version": version, "path": str(path),
+                                           "note": scrub(str(note))[:4000]})
+
+    # ---- boundaries
+    def _lower_running(self) -> bool:
+        """Whether the run this layer is reviewing is still running.
+
+        Unreadable counts as running: a hiccup in the child-run service must
+        not be read as the lower run having died, which would close a live
+        activation as undecidable.
+        """
+        try:
+            return self.service.get(self.lower_id).state == "running"
+        except Exception:  # noqa: BLE001 - the deadline still governs
+            return True
+
+    def _boundary(self, round_: int) -> None:
+        if self.link is not None:
+            self.link.open_boundary(round_)
+            while True:
+                released = self.link.wait_release(round_, 30.0)
+                if released is not None:
+                    break
+                if self._stop.is_set() or self.service.get(self.lower_id).state != "running":
+                    return
+            if released.get("harness"):
+                harness = released["harness"]
+                self.own_updates.append({"source": f"L{self.index + 1} (the layer above you)", **harness})
+            if released.get("notice"):
+                self.own_updates.append({"source": f"L{self.index + 1} notice", "note": released["notice"]})
+        self._lap(round_)
+        try:
+            self.service.control(self.lower_id).call("layer_release", round=round_, notice=None)
+        except ChildRunError as error:
+            # The lower run went away while this boundary was being decided.
+            # Nothing is left to release, and this is not a coordinator fault.
+            self.host.trajectory_journal().append("layer_release_unreachable", index=self.index,
+                                                  round=round_, code=error.code)
+        self.handled_round = round_
+        self._write_history()
+
+    def _lap(self, round_: int) -> None:
+        """One lap of this layer's own cycle, on the platform's loop runner.
+
+        A lap that raises is recorded and the boundary is still released: a
+        layer that cannot decide must not wedge the run below it, which would
+        hold a lease on a stack that has stopped deciding anything.
+        """
+        carried = {"lower_rounds": list(self.rounds), "lower_result": self.lower_result}
+        try:
+            lap = self.runner.lap(round_, path=f"L{self.index}", carried=carried)
+        except Exception as error:  # noqa: BLE001 - the boundary outranks the lap
+            self.host.trajectory_journal().append("layer_lap_error", index=self.index, round=round_,
+                                                  error_type=type(error).__name__)
+            return
+        _append(self.root / "laps.jsonl", lap.to_dict())
+        if lap.stopped:
+            self.host.trajectory_journal().append("layer_lap_stopped", index=self.index, round=round_,
+                                                  reason=lap.stopped)
+
+    def decide(self, *, round_: int, step: str, rounds: Sequence[Mapping[str, Any]],
+               options: Mapping[str, Any]) -> dict:
+        """The layer's work at one boundary: look, then act or decline.
+
+        This is what :func:`layer` is called to do, so it takes the lap's step
+        id and the ``lower_rounds`` the lap handed over rather than reading them
+        off the coordinator: the operation's inputs are the operation's.
+        """
+        if isinstance(rounds, list):
+            self.rounds = rounds
+        # The round boundary *is* the experiment-to-observe connection, so the
+        # view carries the step that names it. Widening is additive: schedule
+        # and stalled read round / rounds / last_activation_round and are
+        # untouched.
+        view = widen_boundary_view(
+            {"layer": self.index, "round": round_, "rounds": list(self.rounds),
+             "activations": [a["round"] for a in self.activations if a["kind"] == "round"],
+             "last_activation_round": next((a["round"] for a in reversed(self.activations)
+                                            if a["kind"] == "round"), None)},
+            cost=self._cost(),
+            last_verdict=next((a.get("decision") for a in reversed(self.activations)
+                               if a.get("decision") is not None), None),
+            step=step)
+        policy = self.policy if options == self.settings else load_activation(dict(options).get("activation"))
+        try:
+            active = bool(policy.active(view))
+        except Exception as error:  # noqa: BLE001 - a broken policy must not stall the stack
+            self.host.trajectory_journal().append("layer_activation_policy_error", index=self.index,
+                                                  error_type=type(error).__name__)
+            active = False
+        if not active:
+            self.host.trajectory_journal().append("layer_inactive", index=self.index, round=round_)
+            return {"lower_harness": None}
+        act = self._activate(round_, "round")
+        return {"lower_harness": (act.get("decision") or {}).get("version")}
+
+    def _cost(self) -> dict:
+        """What the run has left. Absent rather than fatal when unreadable: a
+        boundary must not stall because accounting hiccuped."""
+        try:
+            left = self.host.budget.remaining()
+        except Exception:  # noqa: BLE001 - the boundary outranks the cost reading
+            return {}
+        out = {}
+        for name in ("wall_s", "gpu_s", "llm_tokens", "leases"):
+            value = getattr(left, name, None)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                out[name] = value
+        return out
+
+    def _activate(self, round_: int, kind: str) -> dict:
+        number = len(self.activations) + 1
+        work = PurePosixPath("layer") / f"a{number:03d}" / "lower_harness"
+        current = self.versions.current()
+        if kind == "round":
+            target = self.workspace / work
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.parent.chmod(0o777)
+            shutil.copytree(self.versions.path(current["version"]), target)
+            for path in [target, *target.rglob("*")]:
+                path.chmod(0o777 if path.is_dir() else 0o666)
+        act = {"id": f"a{number:03d}", "round": round_, "kind": kind, "state": "open", "opened_at": _now(),
+               "turns": 0, "answered_turns": 0, "decision": None, "lower_version": current["version"],
+               "workdir": str(work) if kind == "round" else None}
+        updates, self.own_updates = self.own_updates, []
+        act["brief"] = self._brief(act, updates)
+        act["harness_updates"] = [update.get("version") for update in updates if update.get("version")]
+        with self._cond:  # reentrant: history is on disk before the Agent can see the activation
+            self.current = act
+            self._write_history()
+            self._cond.notify_all()
+        self.host.trajectory_journal().append("layer_activation_opened", index=self.index, activation=act["id"],
+                                              round=round_, kind=kind)
+        # The wait watches three things, not one. The deadline is the least
+        # informative of them: in ``epfl6-layered-20261103f`` a review that
+        # could never be answered held a lease for its full six hours because
+        # nothing else was looked at. A **round** activation whose lower run has
+        # gone is undecidable rather than slow -- a commit installs its harness
+        # through that run's own child-control socket -- so it is closed as the
+        # absence of a decision, naming why, as soon as the run ends. A final
+        # review is not checked that way: it is opened *because* the lower run
+        # ended, and only when it completed.
+        #
+        # What is deliberately **not** here is how long to wait for an Agent
+        # that is merely slow to answer. That is a policy number, it changes
+        # every run's behaviour, and it belongs to whoever runs the platform:
+        # ``docs/KNOWN_ISSUES.md``.
+        deadline = time.monotonic() + self.activation_timeout_s
+        gone = ""
+        with self._cond:
+            while act["state"] == "open" and not self._stop.is_set():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                if kind == "round" and not self._lower_running():
+                    gone = ("the lower run ended while this activation was open; no harness change "
+                            "can reach a run that has gone")
+                    break
+                self._cond.wait(min(left, self._watch_s))
+        if act["state"] == "open":
+            self._close(act, self._no_decision(act, gone or "activation timed out without a decision"))
+        return act
+
+    @staticmethod
+    def _no_decision(act: Mapping[str, Any], note: str) -> dict:
+        """The record for an activation the Host closed because nothing was decided.
+
+        In ``epfl6-layered-20261102b`` the layer worker image had no ``claude``
+        binary, so every one of its 40 turns per activation returned
+        "claude-code engine is not installed"; all three activations closed as
+        ``{"kind": "pass", "note": "no decision within 40 turns", "auto":
+        true}``, which is byte for byte what a layer that had read the round
+        and deliberately declined would write. The run looked like three
+        rounds of layering, contained none, and was reported as the mechanism
+        working.
+
+        So this is not a ``pass``. It carries
+        :class:`~rsiplat.improvement_object.DecisionOutcome.NO_DECISION`, the
+        reason there was none and the turn counts behind it, and ``_close``
+        records it in the ledger as the absence of a decision -- which nothing
+        carrying grounds can be mistaken for.
+        """
+        return {"kind": "no_decision", "outcome": DecisionOutcome.NO_DECISION.value,
+                "note": note, "auto": True,
+                "turns": act.get("turns", 0), "answered_turns": act.get("answered_turns", 0)}
+
+    def _decision_record(self, act: Mapping[str, Any], decision: Mapping[str, Any]) -> Decision:
+        """The typed record of what this activation did or did not decide.
+
+        A commit or a revert selected a version; a ``pass`` read the round and
+        declined; anything the Host closed itself decided nothing. The grounds
+        are the note the Agent wrote, and :class:`Decision` cannot be built
+        without them, so a stall cannot borrow the shape of a pass.
+        """
+        kind = str(decision.get("kind") or "")
+        considered = tuple(record["version"] for record in self.versions.records())
+        selected = decision.get("version")
+        if kind == "no_decision":
+            outcome, selected, grounds = DecisionOutcome.NO_DECISION, None, ""
+        elif kind == "pass":
+            outcome, selected, grounds = DecisionOutcome.DECLINED, None, str(decision.get("note") or "")
+        else:
+            outcome, grounds = DecisionOutcome.SELECTED, str(decision.get("note") or "")
+            if selected is not None and str(selected) not in considered:
+                considered = considered + (str(selected),)
+        return Decision(
+            decision_id=f"L{self.index}:{act['id']}", object_id=f"L{self.index}:lower_harness",
+            step=f"L{self.index} activation {act['id']} after round {act.get('round')}",
+            outcome=outcome, considered=considered, selected=selected, grounds=grounds,
+            reason=str(decision.get("note") or "") if outcome is DecisionOutcome.NO_DECISION else "",
+            from_versions=(str(act["lower_version"]),) if act.get("lower_version") else (),
+            author=f"L{self.index}", at=time.time(),
+            detail={"kind": kind, "activation_kind": act.get("kind"),
+                    "turns": act.get("turns"), "answered_turns": act.get("answered_turns"),
+                    "auto": bool(decision.get("auto", False))})
+
+    def _close(self, act: dict, decision: dict) -> None:
+        with self._cond:
+            if act["state"] != "open":
+                return
+            if not decision.get("auto"):
+                # The Agent decided inside a turn that has not ended yet, so
+                # layer.turn_end never ran for it and never credited it. It
+                # plainly answered -- it issued this very gate call -- and
+                # leaving it uncredited made a real decision read
+                # answered_turns 0, which is the signal for an activation
+                # nobody spoke in. Seen live: epfl6-layered-20261102c L1 a001
+                # closed turns 1, answered_turns 0 on a grounded pass.
+                act["turns"] += 1
+                act["answered_turns"] += 1
+            try:
+                record = self._decision_record(act, decision)
+                self.ledger.record_decision(record)
+                decision = {**decision, "decision_id": record.decision_id,
+                            "outcome": record.outcome.value}
+            except (ImprovementObjectError, OSError) as error:
+                # A failed ledger write must not wedge the stack, and must not
+                # read as a recorded decision either.
+                decision = {**decision, "decision_record_error": type(error).__name__}
+            act.update(state="closed", decision=decision, closed_at=_now())
+            self.activations.append({key: value for key, value in act.items() if key != "brief"})
+            self.current = None
+            self._cond.notify_all()
+        with (self.root / "activations.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(self.activations[-1], ensure_ascii=False) + "\n")
+        self.host.trajectory_journal().append("layer_activation_closed", index=self.index, activation=act["id"],
+                                              round=act["round"], decision=decision["kind"],
+                                              version=decision.get("version"), auto=decision.get("auto", False),
+                                              turns=act["turns"], answered_turns=act["answered_turns"],
+                                              outcome=decision.get("outcome"),
+                                              decision_id=decision.get("decision_id"))
+        self._write_history()
+
+    def _lower_finished(self, record: Mapping) -> None:
+        """The lower run has ended. Review it only if a review can still decide.
+
+        Two shapes were seen on record and both are closed here.
+
+        An activation still **open** when the lower run ends cannot be acted
+        on: a commit installs its harness through the lower run's own
+        child-control socket, and that run is gone. It is closed as the absence
+        of a decision, naming why, rather than left to run down its deadline --
+        and rather than being silently overwritten by the final review that
+        follows, which is what opening one on top of it used to do.
+
+        And a lower run that did **not complete** gets no final review at all.
+        In ``epfl6-layered-20261103f`` L0's controller exited with returncode 1
+        at 12:07:11Z; the parent journalled ``layer_lower_finished`` 8 seconds
+        later -- noticing was never the problem -- and then opened a final
+        review it held for exactly ``activation_timeout_s``, 6 hours, while the
+        upper Agent's driver logged 715 upstream failures and never answered.
+        The run ended with no sealed result. A review of a run that failed can
+        change nothing: there is no next round for a harness to reach, and the
+        rounds it would reflect on were cut short by the failure rather than by
+        the harness. **How long to wait for an Agent that is merely slow** is a
+        policy number and is not decided here; it is in
+        ``docs/KNOWN_ISSUES.md``.
+        """
+        state = str(record.get("state") or "")
+        completed = state == "completed"
+        self.lower_result = {key: record.get(key) for key in ("state", "returncode", "result", "usage")}
+        self.host.trajectory_journal().append("layer_lower_finished", index=self.index, state=state,
+                                              ok=(record.get("result") or {}).get("ok"))
+        with self._cond:
+            open_act = self.current
+        if open_act is not None and open_act["state"] == "open":
+            self._close(open_act, self._no_decision(
+                open_act, f"the lower run ended ({state}) while this activation was open; no harness "
+                          "change can reach a run that has gone"))
+        status_path = Path(record["run_dir"])
+        if not self.lower_is_layer:
+            self.rounds = round_scores(status_path)
+        # The base run may stop after a round without holding at its boundary: review up to its last round.
+        last_round = max(self.handled_round, len(self.rounds))
+        # A review needs at least one round to look back on, and a lower run
+        # that can still be acted on at all.
+        if self.final_review and last_round and completed and not self._stop.is_set():
+            self._activate(last_round, "final")
+        elif self.final_review and last_round and not completed:
+            self.host.trajectory_journal().append(
+                "layer_final_review_skipped", index=self.index, round=last_round, lower_state=state,
+                returncode=record.get("returncode"),
+                reason="the lower run did not complete, so a review of it cannot decide anything")
+        with self._cond:
+            self.finished = True
+            self._cond.notify_all()
+        self._write_history()
+
+    # ---- the Agent's view
+    def _brief(self, act: Mapping, updates: list[dict]) -> str:
+        lower = "the base task Agent (L0)" if not self.lower_is_layer else \
+            f"L{self.index - 1}, the layer Agent that improves the harness of L{self.index - 2}"
+        lines = [f"[layer L{self.index}] " + (
+            f"Round {act['round']} of the base task finished and the stack holds before the next round. "
+            f"This is your activation {act['id']}." if act["kind"] == "round" else
+            "The base task run has finished. This is your final review; no harness change can follow.")]
+        lines.append(f"The layer below you is {lower}.")
+        lines.append("Base task rounds so far (round, attempt, score as the base Agent saw it):")
+        for row in self.rounds:
+            lines.append(f"  round {row.get('round')}: {row.get('attempt_id')} score={row.get('score')}")
+        if not self.rounds:
+            lines.append("  (none recorded)")
+        mine = [a for a in self.activations if a.get("decision")]
+        if mine:
+            lines.append("Your earlier activations:")
+            for a in mine[-12:]:
+                d = a["decision"]
+                lines.append(f"  {a['id']} after round {a['round']}: {d['kind']}"
+                             + (f" -> {d['version']}" if d.get("version") else "") + f" ({d.get('note', '')[:300]})")
+        current = self.versions.current()
+        lines.append(f"L{self.index - 1} currently runs harness {current['version']}; all versions and notes are in "
+                     "layer/versions/ and layer/history.json of your workspace.")
+        for update in updates:
+            if update.get("agents_md"):
+                lines.append(f"Your own harness changed ({update['source']}, {update.get('version')}): "
+                             f"{update.get('note', '')}\nIts AGENTS.md now reads:\n\n{update['agents_md']}")
+            elif update.get("note"):
+                lines.append(f"Note from {update['source']}: {update['note']}")
+        if act["kind"] == "round":
+            lines.append(f"Edit {act['workdir']}/ (AGENTS.md and skills/*.md; it holds {current['version']}) and "
+                         "end this activation with `rsiplat layer commit -m \"<what you changed and why>\"`, which "
+                         f"applies it to L{self.index - 1} before its next round, or `rsiplat layer pass -m \"<why>\"`."
+                         " `rsiplat layer revert vNNN -m \"<why>\"` restores an earlier version.")
+        else:
+            lines.append("Review the whole run, write layer/RETROSPECTIVE.md in your workspace, then end with "
+                         "`rsiplat layer pass -m \"<summary>\"`.")
+        lines.append("Observe with `rsiplat layer status|history|trajectory|trace|files|read`"
+                     + (" and `rsiplat layer ssh <lease> -- <cmd>`." if self.lower_ssh else "."))
+        return "\n".join(lines)
+
+    def _mirror(self, record: Mapping) -> None:
+        target = self.workspace / "layer/versions" / record["version"]
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(self.versions.path(record["version"]), target)
+        with (self.workspace / "layer/versions/versions.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def open_activation(self) -> dict | None:
+        """The activation open right now, brief included, or None."""
+        with self._cond:
+            act = self.current
+        return dict(act) if act else None
+
+    def history(self) -> dict:
+        current = self.open_activation()
+        return {"schema_version": LAYER_SCHEMA, "index": self.index, "rounds": list(self.rounds),
+                "activations": list(self.activations),
+                "open_activation": {k: v for k, v in current.items() if k != "brief"} if current else None,
+                "versions": self.versions.records(), "handled_round": self.handled_round,
+                "finished": self.finished, "lower": self.lower_result,
+                "declaration": {"depth": self.structure.depth, "structure": self.structure.to_dict()}}
+
+    def _write_history(self) -> None:
+        value = self.history()
+        _atomic_json(self.root / "history.json", value)
+        try:
+            _atomic_json(self.workspace / "layer/history.json", value)
+        except OSError:
+            pass
+
+    # ---- decisions
+    def _open(self, kind: str | None = None) -> dict:
+        with self._cond:
+            act = self.current
+        if act is None or act["state"] != "open":
+            raise LayerError("no activation is open; you act only when the stack activates you", "policy")
+        if kind is not None and act["kind"] != kind:
+            raise LayerError("the base task has finished; this final review cannot change a harness", "policy")
+        return act
+
+    def commit(self, note: str, *, source: Path | None = None, kind: str = "commit", reverts: str | None = None) -> dict:
+        act = self._open("round")
+        if not isinstance(note, str) or not note.strip():
+            raise LayerError("commit needs -m with what you changed and why", "invalid")
+        source = source or (self.workspace / act["workdir"])
+        note = scrub(note)[:4000]
+
+        def apply(path, version):
+            self.service.control(self.lower_id).call("layer_apply_harness", path=str(path), version=version, note=note)
+        try:
+            record = self.versions.add(source, round_=act["round"], kind=kind, note=note,
+                                       author=f"L{self.index}", reverts=reverts, apply=apply)
+        except (ValueError, OSError) as error:
+            raise LayerError("harness rejected: " + scrub(str(error))[:400], "invalid") from None
+        path = self.versions.path(record["version"])
+        self._mirror(record)
+        if self.propagate_up and self.lower_is_layer:
+            self._propagate(path, record["version"], record["note"], origin=self.index)
+        self._close(act, {"kind": kind, "version": record["version"], "note": record["note"]})
+        return {"committed": record["version"], "files": record["files"],
+                "diff": harness_diff(self.versions.path(record["parent"]) if record["parent"] else None, path)}
+
+    def revert(self, version: str, note: str) -> dict:
+        self._open("round")
+        return self.commit(note, source=self.versions.path(version), kind="revert", reverts=version)
+
+    def pass_(self, note: str) -> dict:
+        """Decline this activation, having looked. The grounds are not optional.
+
+        Declining is a decision, so it carries grounds like any other --
+        :class:`~rsiplat.improvement_object.Decision` refuses one without
+        them. ``commit`` has always required its note; ``pass`` did not, which
+        left the one decision a layer can make most often as the one with no
+        required grounds, and made a pass with nothing to say shaped exactly
+        like an activation nobody answered in.
+        """
+        act = self._open()
+        grounds = scrub(str(note or ""))[:4000]
+        if not grounds.strip():
+            raise LayerError("pass needs -m with why you are not changing anything", "invalid")
+        self._close(act, {"kind": "pass", "note": grounds})
+        return {"passed": act["id"]}
+
+    # ---- runner
+    def await_activation(self, timeout_s: float) -> dict:
+        deadline = time.monotonic() + max(0.0, min(timeout_s, _POLL_CAP_S))
+        with self._cond:
+            while True:
+                act = self.current
+                if act is not None and act["state"] == "open":
+                    # A runner that lost its place in an open activation gets a reminder, not the brief again.
+                    prompt = act["brief"] if act["id"] not in self._delivered else (
+                        f"[platform notice] Your activation {act['id']} (after round {act['round']}) is still "
+                        "open. End it with `rsiplat layer commit -m ...` or `rsiplat layer pass -m ...`.")
+                    self._delivered.add(act["id"])
+                    return {"state": "activation", "activation": act["id"], "round": act["round"],
+                            "kind": act["kind"], "prompt": prompt}
+                if self.finished and act is None:
+                    return {"state": "finished", "lower": self.lower_result}
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return {"state": "waiting"}
+                self._cond.wait(left)
+
+    def _record_turn_failure(self, act: dict, error_kind, error) -> None:
+        """Keep why an unanswered turn failed, once per distinct reason.
+
+        ac001-val-ai4ai-double-20261107a closed two activations as "no decision
+        within 40 turns" with answered_turns 0 and recorded **not one reason**:
+        this operation took a bool, and the engine's own trace -- the only other
+        place a turn error lands -- went with the session's transport. An
+        activation that says the layer never spoke, without saying why, cannot
+        be acted on; the run cost 10 GPU hours and left nothing to diagnose.
+
+        Distinct reasons only, and a bounded number of them, so forty identical
+        failures cost one record instead of forty. The text is redacted and
+        bounded before it is written, because it comes from a provider and a
+        trajectory is a deliverable.
+
+        This is what the session **reported** about its own turn, not something
+        the Host observed -- hence the ``reported_`` names in the journal. The
+        layer's own ledger has been wrong about its own work before.
+        """
+        from rsiplat.provider_errors import redact_provider_text
+
+        kind = str(error_kind)[:80] if error_kind else None
+        text = redact_provider_text(error)[-300:] if error else ""
+        if not kind and not text:
+            return
+        reason = {"error_kind": kind, "error": text or None}
+        seen = act.setdefault("turn_errors", [])
+        if reason in seen or len(seen) >= 5:
+            return
+        seen.append(reason)
+        self.host.trajectory_journal().append(
+            "layer_turn_failed", index=self.index, activation=act["id"],
+            turn=act["turns"], reported_error_kind=kind, reported_error=reason["error"])
+
+    def turn_end(self, answered: bool = True, error_kind=None, error=None) -> dict:
+        """End one turn of the open activation; answered is whether it produced a reply.
+
+        A turn that errored before the model ever spoke is counted but not
+        credited, so an activation that ran out of turns can say whether the
+        layer thought and did not decide, or never got a turn at all. The
+        counts land in the ledger as the ``detail`` of its decision record.
+
+        ``error_kind`` and ``error`` say why an unanswered turn failed; see
+        :meth:`_record_turn_failure` for why they are worth carrying.
+        """
+        with self._cond:
+            act = self.current
+        if act is None or act["state"] != "open":
+            return {"activation_open": False}
+        act["turns"] += 1
+        if answered:
+            act["answered_turns"] += 1
+        else:
+            self._record_turn_failure(act, error_kind, error)
+        if act["turns"] >= self.max_turns:
+            self._close(act, self._no_decision(act, f"no decision within {self.max_turns} turns"))
+            return {"activation_open": False}
+        return {"activation_open": True, "turns": act["turns"]}
+
+
+# ------------------------------------------------- the registered operation
+def layer(call: Mapping[str, Any]) -> dict:
+    """One layer's boundary step: the entry registered in ``rsiplat.loop_operations``.
+
+    The loop-operation contract and nothing beside it: one mapping in, one
+    mapping out, carrying the ``lower_harness`` the operation declared. The
+    stack it drives arrives as the run's ``layer_engine`` handle, the way every
+    other operation is handed the run's registered resources -- a layer run
+    binds it when it starts its lower layer, and there is no other way in.
+    """
+    engine = call.get("layer_engine")
+    if engine is None or not callable(getattr(engine, "decide", None)):
+        raise ValueError(
+            "the layer operation is executed by a layer run, which hands it the stack it drives as "
+            "the 'layer_engine' service; selecting it in a loop that has no layer stack would be a "
+            "layer with nothing below it")
+    return engine.decide(round_=int(call["round"]), step=str(call["step"]),
+                         rounds=list(call["inputs"].get("lower_rounds") or ()),
+                         options=dict(call.get("options") or {}))
+
+
+__all__ = [
+    "ACTIVATION_GROUP",
+    "BUILTIN_ACTIVATIONS",
+    "CARRIED",
+    "DEFAULT_ACTIVATION_TIMEOUT_S",
+    "DEFAULT_MAX_TURNS",
+    "HarnessVersions",
+    "LAYER_OPERATION",
+    "LAYER_SETTINGS",
+    "LayerCoordinator",
+    "ScheduleActivation",
+    "StalledActivation",
+    "boundary_operation",
+    "check_settings",
+    "declare",
+    "harness_diff",
+    "layer",
+    "level",
+    "load_activation",
+    "nested_cycle",
+    "own_level",
+]

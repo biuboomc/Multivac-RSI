@@ -121,7 +121,7 @@
   "agent_requestable": [
     "worker"
   ],
-  "default_image": "rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+  "default_image": "rsiplat-agent-runner@sha256:f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592",
   "isolation_label": "host-mediated-offline-solver",
   "hidden": {
     "heval_ref": "vault://roadef2020-rte-maintenance",
@@ -133,7 +133,7 @@
   },
   "extra": {
     "lease_images": {
-      "worker": "rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
+      "worker": "rsiplat-agent-runner@sha256:f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592"
     },
     "iteration_stop": {
       "mode": "attempts",

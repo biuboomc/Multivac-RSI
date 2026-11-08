@@ -5,10 +5,18 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import time
 
 from rsiplat.runner.trace_evidence import (
-    ARCHIVE_REL, RECEIPT_REL, AgentEvidenceSpec, TraceEvidenceError, validate_native_trace,
+    ARCHIVE_REL, RECEIPT_REL, STREAM_ARCHIVE_REL, STREAM_RECEIPT_REL,
+    AgentEvidenceSpec, TraceEvidenceError, validate_native_trace,
 )
+
+#: What a pulled snapshot is called on the Host, and the record beside it. The
+#: name says it is a prefix of the session and not the session: a reader who
+#: finds only this one must know the session did not get to export its own.
+SNAPSHOT_REL = "session_evidence_snapshot.tar.gz"
+SNAPSHOT_RECORD_REL = "snapshot.json"
 
 
 def _resolve(compute, ref, resolver):
@@ -18,6 +26,87 @@ def _resolve(compute, ref, resolver):
     if not callable(resolver):
         raise TraceEvidenceError("native retention requires a Host artifact resolver")
     return Path(resolver(ref))
+
+
+def pull_native_trace_snapshot(compute, lease, *, workdir: str, destination: Path,
+                               engine: str, session_id: str, spec: AgentEvidenceSpec,
+                               secrets=(), resolver=None) -> dict | None:
+    """Pull the worker's newest native-trace snapshot, or report that none is usable.
+
+    Each snapshot the worker leaves is the whole session so far, so this is a
+    complete archive of a prefix of the session and the same
+    ``validate_native_trace`` reads it. Returns the record it wrote, or None
+    when there is nothing to take yet -- which includes the ordinary race where
+    the receipt is older than the archive beside it, because the worker renames
+    the archive into place first. A None is not a failure; the next pull takes
+    the pair that matches.
+
+    It raises nothing a caller must handle: a snapshot is evidence collected
+    beside a running session, and the session's own end-of-session export is
+    unaffected by whether this succeeded.
+    """
+    if spec.native_trace == "disabled":
+        return None
+    try:
+        receipt_ref = compute.get(lease, str(PurePosixPath(workdir) / STREAM_RECEIPT_REL))
+        receipt_path = _resolve(compute, receipt_ref, resolver)
+        if receipt_path.stat().st_size > 512 * 1024:
+            return None
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        if (receipt.get("engine") != engine or receipt.get("session_id") != session_id
+                or receipt.get("ok") is not True):
+            return None
+        artifact = compute.get(lease, str(PurePosixPath(workdir) / STREAM_ARCHIVE_REL))
+        path = _resolve(compute, artifact, resolver)
+        if path.stat().st_size > spec.max_bytes + 1024 * 1024:
+            return None
+        verified = validate_native_trace(path, engine=engine, session_id=session_id,
+                                         max_bytes=spec.max_bytes, secrets=secrets)
+        if verified["archive_sha256"] != receipt.get("archive_sha256"):
+            # The worker renamed a newer archive in before writing its receipt.
+            return None
+    except Exception:
+        return None
+    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(destination, 0o700)
+    retained = destination / SNAPSHOT_REL
+    staging = retained.with_suffix(retained.suffix + ".partial")
+    with staging.open("wb") as output, path.open("rb") as source:
+        os.chmod(staging, 0o600)
+        shutil.copyfileobj(source, output)
+    os.replace(staging, retained)
+    record = {"schema_version": "rsiplat.native_trace_snapshot.v1", "engine": engine,
+              "session_id": session_id, "archive_sha256": verified["archive_sha256"],
+              "pulled_at": time.time(), "archive": SNAPSHOT_REL,
+              "is_prefix_of_session": True,
+              **{key: verified[key] for key in ("rows", "labels", "bytes") if key in verified}}
+    text = destination / SNAPSHOT_RECORD_REL
+    temporary = text.with_suffix(text.suffix + ".partial")
+    with temporary.open("w", encoding="utf-8") as stream:
+        os.chmod(temporary, 0o600)
+        json.dump(record, stream, sort_keys=True)
+        stream.write("\n")
+    os.replace(temporary, text)
+    return record
+
+
+def accepted_native_trace_snapshot(destination: Path) -> dict | None:
+    """The newest pulled snapshot, when the session's own export did not arrive.
+
+    This is what makes a half-collected trace count: the archive is a complete,
+    validated record of the session up to the moment it was pulled, so a
+    channel that dies at the end costs the tail of a session rather than all of
+    it. The record says so in ``is_prefix_of_session`` -- nothing here claims to
+    be the session's own export.
+    """
+    record = destination / SNAPSHOT_RECORD_REL
+    archive = destination / SNAPSHOT_REL
+    if not record.is_file() or not archive.is_file():
+        return None
+    try:
+        return dict(json.loads(record.read_text(encoding="utf-8")))
+    except Exception:
+        return None
 
 
 def retain_worker_native_trace(compute, lease, *, workdir: str, destination: Path,

@@ -13,6 +13,8 @@ from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
 
 from rsiplat.agent_cpu import (
     WORKER_POLICY_NAIL_KEYS,
+    _live_env_from_stdout,
+    _pull_worker_live_env,
     assert_image_digest_pinned,
     resolve_agent_runner_image,
     run_agent_cpu_worker,
@@ -462,3 +464,45 @@ def test_configured_session_grace_sets_the_runner_deadline(gpu_host, tmp_path: P
     with pytest.raises(ValueError, match="session_grace_s"):
         AgentProcessSpec.from_mapping({"harness": "dsh", "driver": driver, "timeout_s": 1200,
                                        "session_grace_s": 1200})
+
+
+class _DroppedTransport:
+    """A worker whose file pull fails, the way a closed ssh connection leaves it."""
+
+    def get(self, lid, src):
+        raise FileNotFoundError(src)
+
+    def exec(self, *args, **kwargs):
+        raise AssertionError("the diagnostic exec is not reached once stdout proved the nails")
+
+
+def test_a_dropped_transport_proves_its_env_from_the_stdout_line(tmp_path: Path):
+    """A session that printed its live env is no policy breach when the pull fails.
+
+    ``ac001-val-ai4ai-double-20261105a`` died this way: ssh closed by the remote
+    host after the session ended, the pull raised, and the run took its child
+    down -- while the same payload sat in stdout and matched every nail.
+    """
+    nails = {"RSI_TURN_TIMEOUT_S": "1983600", "RSI_CODEX_COMPUTE_HINT": "0"}
+    printed = {"RSI_TURN_TIMEOUT_S": "1983600", "RSI_CODEX_COMPUTE_HINT": "0",
+               "api_key_set": True, "resolved_turn_timeout_s": 1983600}
+    assert _live_env_from_stdout("noise\n" + live_env_stdout_line(printed) + "\ntail")[1] == printed
+    evidence = tmp_path / "agent_process"
+    dest = _pull_worker_live_env(_DroppedTransport(), "lease-1", workdir="/job/workspace",
+                                 evidence_dir=evidence, nails_required=True,
+                                 merged_env=nails, timeout_s=60, stdout_live_env=printed)
+    assert dest == evidence / "worker_live_env.json"
+    assert json.loads(dest.read_text(encoding="utf-8")) == printed
+    source = json.loads((evidence / "worker_live_env_source.json").read_text(encoding="utf-8"))
+    assert source["source"] == "exec_stdout" and source["pull_error_type"] == "FileNotFoundError"
+
+
+def test_the_stdout_line_is_held_to_the_same_nails_as_the_pulled_file(tmp_path: Path):
+    """Reading the line is a second source for one check, not a second check."""
+    nails = {"RSI_TURN_TIMEOUT_S": "1983600", "RSI_CODEX_COMPUTE_HINT": "0"}
+    stale = {"RSI_TURN_TIMEOUT_S": "600", "RSI_CODEX_COMPUTE_HINT": "0"}
+    with pytest.raises(RuntimeError, match="ENV_NAIL"):
+        _pull_worker_live_env(_DroppedTransport(), "lease-1", workdir="/job/workspace",
+                              evidence_dir=tmp_path / "agent_process", nails_required=True,
+                              merged_env=nails, timeout_s=60, stdout_live_env=stale)
+    assert not (tmp_path / "agent_process" / "worker_live_env.json").exists()

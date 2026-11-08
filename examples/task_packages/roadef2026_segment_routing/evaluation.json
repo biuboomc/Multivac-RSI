@@ -17,7 +17,7 @@
       "suite": "ROADEF/EURO 2026 Orange T-Adaptive Segment Routing",
       "split": "validation",
       "candidate_kind": "solver_program",
-      "feedback": "aggregate",
+      "feedback": "per_task",
       "metrics": [
         {
           "id": "mean_mlu_gap",

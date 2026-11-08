@@ -149,7 +149,8 @@
       },
       "agent": {
         "brief": [
-          "package:agent_protocol.md"
+          "package:agent_protocol.md",
+          "package:agent_protocol_probe.md"
         ],
         "inventory": {
           "candidate_kind": "solver_program",
@@ -177,6 +178,41 @@
           "as": "solver"
         }
       },
+      "improvement_objects": {
+        "epfl6-solver-harness": "workspace:",
+        "epfl6-benchmark-data": "source:data"
+      },
+      "monitor_rules": {
+        "user": {
+          "schema_version": "rsiplat.monitor_rules.v1",
+          "reviews": [
+            {
+              "name": "declared-change-substance",
+              "plugin": "declared-change-substance",
+              "severity": "flag",
+              "options": {
+                "min_chars": 40
+              }
+            }
+          ]
+        }
+      },
+      "invocation_levels": [
+        {
+          "schema_version": "rsiplat.eval_levels.v1",
+          "name": "probe",
+          "receipt_root": "probe_evaluation",
+          "openness": {
+            "purpose": "gate",
+            "granularity": "aggregate"
+          },
+          "access": {
+            "billed": false,
+            "max_candidates": 4,
+            "max_calls": 120
+          }
+        }
+      ],
       "final": {
         "candidates": [
           "baseline-solver",

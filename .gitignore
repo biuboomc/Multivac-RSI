@@ -21,3 +21,7 @@ docker/agent-runner/vendor/
 
 # macOS AppleDouble files from archive transfers.
 ._*
+
+# The harness-availability probe writes its own output here; it is run output,
+# not evidence -- the generator only cites tracked paths.
+/artifacts/harness-availability/

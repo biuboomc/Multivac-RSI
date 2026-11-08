@@ -21,6 +21,45 @@ sees (``evaluation``). The effective values are part of the frozen run
 authority and pass the same checks as package values; a plugin that requires
 a package setting (for example service-only training) still rejects the run.
 
+Two waiting limits are overridable here as well, and neither was reachable from
+a run configuration before -- only by editing the task package, which is the
+wrong place for a number that belongs to one run:
+
+``provisioning_timeout_s`` (how long a lease may spend coming up),
+``queue_timeout_s`` (how long it may spend in the scheduler's queue)
+    How long a lease may stay PROVISIONING before it is called unusable
+    (``rsiplat.compute.gateway``). ``0`` disables the deadline. It matters
+    because this is the deadline that ends a lease that never becomes usable:
+    healthy provisioning here takes 52 to 198 seconds, and the arms that
+    produced this setting sat on that condition for 50072.
+
+``outside_step``
+    The policy for a position the platform does not perform
+    (``rsiplat.human_step``): ``deadline_s`` is how long the lap waits for an
+    answer, and ``unreturned`` is what happens when none arrives --
+    ``re_ask`` (``re_asks`` more times), ``carry_forward`` unmeasured, or
+    ``stop``. ``carry_forward`` is the default because it is what the platform
+    already did.
+
+Both land in ``TaskSpec.extra`` under their own key, which is where the gateway
+and ``human_step.OutsidePolicy.from_task`` read them, so they are part of the
+frozen run authority like every other override here.
+
+``unselected_fallback`` says what finalization does when the run ends with
+scores and no selection. ``none`` is the default and is what the platform did
+before: the run reports its best measured attempt as a reason and stops there.
+``best_scored`` designates that attempt as the final candidate and runs the
+fixed final protocol on it. It falls back on *selection* only -- the held-out
+measurement still happens, so a fallback run reports a number measured on the
+split a finished run is scored on, never the gate score that picked the
+candidate. Of 27 runs that had a score and no selection, 24 ended on
+infrastructure after the work was already measured and 3 lost research work.
+
+``improvement_objects`` binds each object the task package declares
+(``rsiplat.improvement_object``) to the root its parts live at, by the same
+path references; the Broker then records a version of each at every round and
+refuses a candidate that changed a part the declaration holds fixed.
+
 Path references inside options use explicit roots:
   package:<rel>    file inside the selected task package
   source:<name>[/<rel>]  a pinned source declared under ``sources``
@@ -42,6 +81,17 @@ from rsiplat.task_evaluation import TaskContext, load_task_evaluation
 
 _ROOTS = ("package", "source", "workspace", "private")
 _ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "evaluation")
+#: Per-run waiting limits. Each is a cap on how long the run waits for
+#: something it does not control, so neither is budget (which is what the run
+#: may spend) nor access policy (which is what it may ask for), and each lands
+#: in ``TaskSpec.extra`` under its own name rather than in a group of its own.
+_LIMITS = ("provisioning_timeout_s", "queue_timeout_s", "outside_step")
+#: What finalization does when the Agent selected nothing. Not a limit and not
+#: access policy: it changes which candidate the fixed final protocol measures,
+#: and it is read by ``finalize`` here rather than landing in ``TaskSpec.extra``,
+#: because the worker never needs to know it.
+_FINALIZATION = ("unselected_fallback",)
+_FALLBACKS = ("none", "best_scored")
 _FRAMEWORK = "framework:"
 BASELINE_RETRIES = 2
 
@@ -73,12 +123,97 @@ def _check_access(overrides):
         if image.startswith(_FRAMEWORK) and image[len(_FRAMEWORK):].count("/") != 1:
             raise ValueError("framework image references are framework:<role>/<adapter>")
     if "evaluation" in overrides:
-        evaluation = _keys(dict(overrides["evaluation"]), ("metrics", "feedback"), "overrides.evaluation")
-        if evaluation.get("feedback", "aggregate") not in ("aggregate", "none"):
-            raise ValueError("overrides.evaluation.feedback must be aggregate or none")
+        evaluation = _keys(dict(overrides["evaluation"]),
+                           ("metrics", "feedback", "evaluator_env"), "overrides.evaluation")
+        _check_evaluator_env(evaluation.get("evaluator_env"))
+        from rsiplat.eval_config import FEEDBACKS
+        if evaluation.get("feedback", "aggregate") not in FEEDBACKS:
+            raise ValueError("overrides.evaluation.feedback must be one of "
+                             + ", ".join(sorted(FEEDBACKS)))
         goals = evaluation.get("metrics", [])
         if not isinstance(goals, (list, tuple)) or any(not isinstance(goal, dict) or not goal.get("id") for goal in goals):
             raise ValueError("overrides.evaluation.metrics must list metric goals with an id")
+
+
+#: Environment names a configuration may not set for an evaluator work unit.
+#: ``evaluator_env`` lives in a config fragment, which is a tracked file, and
+#: the one thing that must never be written into one is a credential. A
+#: credential that an evaluator needs has a declared field for it -- the
+#: evaluators that take one read ``api_key_env``, which names a variable rather
+#: than carrying a value -- so there is no legitimate use for one here.
+_CREDENTIAL_SUBSTRINGS = ("API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
+
+
+def _check_evaluator_env(env):
+    """Refuse an evaluator environment this run cannot mean, before it starts.
+
+    ``overrides.evaluation.evaluator_env`` is how a run configuration gives the
+    evaluator's work unit its environment, and the case it exists for is
+    outbound network access: a leased unit on a deployment like this one sets no
+    proxy variables of its own, so a library that has to reach an endpoint needs
+    the proxy *named in configuration* rather than compiled into an adapter. The
+    value is a site value -- ``examples/config_fragments/evaluation_web_access.json``
+    writes ``REPLACE_WITH_EGRESS_PROXY`` and ``scripts/launch_example.py``
+    substitutes the site profile's ``egress_proxy`` across the bound
+    configuration -- so no deployment's proxy address is in any tracked file,
+    and nothing here knows what software answers at it.
+
+    It is deliberately not restricted to proxy variables. An evaluator's
+    environment is the evaluator's business, and a list of permitted names here
+    would be this function guessing at libraries it has never seen. What it does
+    refuse is a credential, because a tracked file is the wrong place for one.
+    """
+    if env is None:
+        return
+    if not isinstance(env, dict):
+        raise ValueError("overrides.evaluation.evaluator_env must be an object")
+    for name, value in env.items():
+        if not isinstance(name, str) or not name or any(c.isspace() for c in name):
+            raise ValueError("overrides.evaluation.evaluator_env names must be nonempty strings"
+                             " without whitespace")
+        if not isinstance(value, str):
+            raise ValueError("overrides.evaluation.evaluator_env values must be strings")
+        if any(part in name.upper() for part in _CREDENTIAL_SUBSTRINGS):
+            raise ValueError("overrides.evaluation.evaluator_env must not carry a credential ("
+                             + name + "): a config fragment is a tracked file, and an evaluator"
+                             " that needs one names the variable it reads instead")
+
+
+def _check_limits(overrides):
+    """Refuse a waiting limit the run cannot mean, before the run starts.
+
+    Both of these are read far from here -- one by the gateway when a lease is
+    provisioned, one by the outside desk when a lap waits -- and a run that
+    only finds out there is no such key as ``deadline`` when a person has
+    already been asked to deploy something has found out too late.
+    """
+    for name in ("provisioning_timeout_s", "queue_timeout_s"):
+        if name in overrides:
+            value = overrides[name]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                raise ValueError("overrides." + name + " must be a non-negative number"
+                                 " of seconds, or 0 to disable the deadline")
+    if "outside_step" in overrides:
+        from rsiplat.human_step import POLICY_KEYS, OutsidePolicy
+        try:
+            raw = dict(overrides["outside_step"])
+        except (TypeError, ValueError) as error:
+            raise ValueError("overrides.outside_step must be an object") from error
+        OutsidePolicy.from_mapping(_keys(raw, POLICY_KEYS, "overrides.outside_step"))
+
+
+def _check_finalization(overrides):
+    """Refuse a fallback choice the run cannot mean, before the run starts.
+
+    This one is read only at the very end of a run, so a typo in it would
+    otherwise surface after the compute is spent -- which is the same failure
+    the run would have been configured to avoid.
+    """
+    if "unselected_fallback" in overrides:
+        choice = overrides["unselected_fallback"]
+        if choice not in _FALLBACKS:
+            raise ValueError("overrides.unselected_fallback must be one of "
+                             + ", ".join(_FALLBACKS))
 
 
 def _keys(raw, allowed, label):
@@ -129,13 +264,18 @@ class ConfiguredTaskSetup:
 
     def __init__(self, *, evaluation, sources=None, agent=None, workspace=None, references=None,
                  final=None, research_services=(), staging_prefix="/workspace/mount_space", overrides=None,
-                 baseline_before_agent=False):
+                 baseline_before_agent=False, improvement_objects=None,
+                 invocation_levels=None, monitor_rules=None):
         _keys(evaluation, ("plugin", "options"), "evaluation")
         if type(baseline_before_agent) is not bool:
             raise ValueError("baseline_before_agent must be a boolean")
         self.baseline_before_agent = baseline_before_agent
-        self.overrides = _keys(dict(overrides or {}), ("budget", "stop", *_ACCESS), "overrides")
+        self.overrides = _keys(dict(overrides or {}),
+                               ("budget", "stop", *_ACCESS, *_LIMITS, *_FINALIZATION),
+                               "overrides")
         _check_access(self.overrides)
+        _check_limits(self.overrides)
+        _check_finalization(self.overrides)
         self.framework_images = None
         if "budget" in self.overrides:
             from dataclasses import fields
@@ -159,6 +299,31 @@ class ConfiguredTaskSetup:
         self.workspace_config = _keys(dict(workspace or {}), ("seed", "writable"), "workspace")
         self.references_config = {name: _keys(spec, ("from", "as"), "references." + name)
                                   for name, spec in dict(references or {}).items()}
+        # Where each improvement object the package declares has its parts. The
+        # package says what the object is; only the run knows where it landed.
+        self.object_roots = {str(name): ref for name, ref in dict(improvement_objects or {}).items()}
+        for name, ref in self.object_roots.items():
+            _split_ref(ref, "improvement_objects." + name)
+        # Monitor rules this run contributes beside the task package's own.
+        # Only the user and an algorithm may declare one from here: the task's
+        # rules come from its package and the platform's from the platform, so
+        # a run config claiming either would be a file naming its own author.
+        self.monitor_sources = tuple(
+            (name, spec) for name, spec in dict(monitor_rules or {}).items())
+        for name, spec in self.monitor_sources:
+            if name not in {"user", "algorithm"}:
+                raise ValueError("monitor_rules may be declared here by 'user' or 'algorithm'; "
+                                 f"{name!r} cannot -- the task's rules come from its package "
+                                 "and the platform's from the platform")
+            if isinstance(spec, str):
+                _split_ref(spec, "monitor_rules." + name)
+            elif not isinstance(spec, dict):
+                raise ValueError(f"monitor_rules.{name} is a path reference or a rules object")
+        # Invocation levels this run performs besides the billed gate score
+        # (``rsiplat.eval_levels``). Declaring none is every run before this.
+        from rsiplat.eval_levels import load_invocation_level
+        self.invocation_levels = tuple(load_invocation_level(row)
+                                       for row in tuple(invocation_levels or ()))
         self.final_config = _keys(dict(final), ("candidates", "target", "report"), "final") if final is not None else None
         self.required_research_services = tuple(research_services)
         self.staging_prefix = staging_prefix
@@ -328,6 +493,9 @@ class ConfiguredTaskSetup:
             spec = replace(spec, budget=replace(spec.budget, **thaw_json(self.overrides["budget"])))
         if "stop" in self.overrides:
             spec = replace(spec, extra={**spec.extra, "iteration_stop": thaw_json(self.overrides["stop"])})
+        for key in _LIMITS:
+            if key in self.overrides:
+                spec = replace(spec, extra={**spec.extra, key: thaw_json(self.overrides[key])})
         if ("stop" in self.overrides or "evaluation" in self.overrides) and spec.extra.get("evaluation_goals"):
             spec = replace(spec, extra={**spec.extra, "evaluation_goals": self._goals(spec.extra["evaluation_goals"])})
         if any(key in self.overrides for key in _ACCESS[:4]):
@@ -356,6 +524,15 @@ class ConfiguredTaskSetup:
             evaluation["metrics"] = goals
             if "feedback" in self.overrides["evaluation"]:
                 evaluation["feedback"] = self.overrides["evaluation"]["feedback"]
+            extra_env = thaw_json(self.overrides["evaluation"].get("evaluator_env", {}))
+            if extra_env:
+                # Merged into, not over: the package's own environment is what
+                # makes the evaluator work at all (offline flags, interpreter
+                # paths), and a run adds to it. The run wins on a shared name,
+                # because the run is the later decision.
+                runtime = dict(evaluation.get("evaluator_runtime") or {})
+                runtime["env"] = {**dict(runtime.get("env") or {}), **extra_env}
+                evaluation["evaluator_runtime"] = runtime
             intent = from_mapping(raw)
             host = replace(host, run_intent=intent)
             agent = replace(agent, run_intent=intent.agent_projection())
@@ -520,9 +697,20 @@ class ConfiguredTaskSetup:
         from rsiplat.evaluation_runtime import default_evaluation_registry
         self.registry = default_evaluation_registry()
         self.plugin.bind(self.context, self.registry, mount)
+        ledger = None
+        if self.object_roots or package.host.improvement_objects:
+            from rsiplat.improvement_object import VersionLedger
+            ledger = VersionLedger(host.run_dir / "control/objects")
         self.broker = EvalBroker.open_from_package(package, workroot=mount, run_dir=host.run_dir / "heval",
                                                    adapter_registry=self.registry, journal=host.trajectory_journal(),
-                                                   resume=resume)
+                                                   resume=resume, object_ledger=ledger,
+                                                   levels=self.invocation_levels,
+                                                   monitor_sources=tuple(
+                                                       (name, self._resolve(spec)
+                                                        if isinstance(spec, str) else spec)
+                                                       for name, spec in self.monitor_sources),
+                                                   object_roots={name: self._resolve(ref)
+                                                                 for name, ref in self.object_roots.items()})
         for reference_id, spec in self.references_config.items():
             source = self._resolve(spec["from"])
             if "as" in spec:
@@ -596,47 +784,152 @@ class ConfiguredTaskSetup:
             return None
         return self.broker.selected_payload_path()
 
+    def scored_so_far(self) -> dict:
+        """What this run has already measured, for a report that has no selection.
+
+        It selects nothing: choosing the final candidate is the research
+        decision and stays the Agent's. It only stops a run that ended without
+        a selection from reporting nothing at all.
+        """
+        if self.broker is None:
+            return {}
+        best = getattr(self.broker, "best_scored_attempt", None)
+        return {"best_scored_attempt": best() if callable(best) else None}
+
+    def _fall_back_to_best_scored(self, host, report):
+        """Designate the best measured attempt when the Agent selected none.
+
+        Off unless the run configuration asks for it
+        (``overrides.unselected_fallback``), because choosing the final
+        candidate is the research decision and belongs to the Agent.
+
+        It falls back on selection, not on scoring. The fixed final protocol
+        still runs on the designated candidate, so the run reports a
+        measurement on the split a finished run is scored on. A task with no
+        final protocol therefore gets no fallback at all: designating a
+        candidate there would add a selection claim and no measurement.
+        """
+        if self.overrides.get("unselected_fallback", "none") != "best_scored":
+            return None
+        if self.broker is None:
+            return None
+        journal = host.trajectory_journal()
+        if self.final_config is None:
+            journal.append("unselected_fallback_skipped", reason="task declares no final protocol")
+            return None
+        best = self.broker.best_scored_attempt()
+        if best is None:
+            journal.append("unselected_fallback_skipped", reason="no scored attempt")
+            return None
+        attempt_id = str(best["attempt_id"])
+        try:
+            designated = self.broker.designate_unselected(attempt_id)
+        except Exception as error:
+            journal.append("unselected_fallback_refused", attempt_id=attempt_id,
+                           error_type=type(error).__name__, reason=str(error))
+            return None
+        note = {"select": "best_scored", "agent_stop": report.get("stop"),
+                "gate_score": best.get("score"), "gate_metric": best.get("metric"),
+                "gate_split": best.get("split"),
+                "scored_attempts": best.get("scored_attempts"),
+                "completed_attempts": best.get("completed_attempts")}
+        journal.append("unselected_fallback_designated",
+                       attempt_id=designated["attempt_id"], **note)
+        return {**note, "attempt_id": designated["attempt_id"]}
+
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import evaluation_backend_from_config
         if getattr(self.plugin, "selection_free", False) is True:
             # An upper layer of a stack selects no candidate; it reports the stack.
             result = dict(self.plugin.final(self.context, self.broker))
             return {**result, "ok": bool(report.get("ok")) and result.get("ok") is True}
+        fallback = None
         if not report.get("ok") or self.broker is None or not self.broker.selected_attempt_id:
-            return {"ok": False, "reason": "Agent did not finish and select a completed candidate"}
+            # Not selecting for the Agent, but not discarding the measurements
+            # either. The base of epfl6-layered-20261102b had three scored
+            # rounds and a best attempt when the layer above it stopped it, and
+            # finalization returned this bare reason, so the run reported
+            # nothing at all.
+            fallback = self._fall_back_to_best_scored(host, report)
+            if fallback is None:
+                return {"ok": False, "reason": "Agent did not finish and select a completed candidate",
+                        **self.scored_so_far()}
         hook = getattr(self.plugin, "final", None)
         if hook is not None:
-            return hook(self.context, self.broker)
+            outcome = dict(hook(self.context, self.broker))
+            return outcome if fallback is None else {
+                **outcome, "selected_by": "host_fallback", "fallback": fallback}
         selected = self.broker.selected_payload_path()
         result = {"ok": True, "selected_attempt_id": self.broker.selected_attempt_id}
+        if fallback is not None:
+            # The session still reports its own ok False; this says the number
+            # below belongs to a candidate the Host designated, not one the
+            # Agent chose, so no reader can take it for a finished run.
+            result["selected_by"] = "host_fallback"
+            result["fallback"] = fallback
         if self.broker.selected_reference_id is not None:
             result["selected_reference_id"] = self.broker.selected_reference_id
         if self.final_config is None:
             return result
+        from rsiplat.eval_broker import DesignatedCandidate, EvalBroker, EvalBrokerError
+        from rsiplat.monitor import Monitor
         host.trajectory_journal().append("task_fixed_final_protocol", candidate_sha256=self._digest(selected),
             attempt_id=self.broker.selected_attempt_id, initiator="configured_protocol", research_owner="agent")
         target = {**thaw_json(package.host.run_intent.evaluation), **thaw_json(self.final_config.get("target", {})),
                   "feedback": "none"}
-        # A handed-off artifact (a trained checkpoint) keeps the provenance its
-        # trusted handoff recorded; the evaluator re-authorizes it as before.
-        identity = self.broker.submission_identity(self.broker.selected_attempt_id) or {}
-        backend = evaluation_backend_from_config(target, registry=self.registry)
+        # The final measurement goes through the evaluation module like every
+        # other score in the run. It cannot go through the Agent's own session:
+        # that session is bound to the gate target, its anti-cheat refuses the
+        # candidate it already scored, and its attempt budget is spent -- see
+        # ``EvalBroker.open_final``. So this is a second, Host-only session on
+        # the final target, measuring candidates designated by the identity the
+        # gate session recorded for them, with the same Monitor rules in force.
+        final = EvalBroker.open_final(
+            target, receipt_root=host.run_dir / "final_evaluation",
+            evaluation_backend=evaluation_backend_from_config(target, registry=self.registry),
+            monitor=Monitor(journal=host.trajectory_journal(), rules=self.broker.monitor.rules))
         metrics = {}
         try:
             for label in self.final_config.get("candidates", ["selected"]):
-                source = selected if label == "selected" else self.reference_paths[label]
-                context = {"purpose": label, "requester": "host", "candidate_sha256": self._digest(source)}
-                if label != "selected":
-                    context.update(purpose="reference", reference_id=label)
-                elif identity.get("provenance"):
-                    context["artifact_source"] = identity["provenance"]
-                configured = {**target, "execution_context": context}
-                handle = backend.evaluate(source, configured, run_dir=host.run_dir / "final_evaluation" / label)
-                if backend.wait(handle).state != "completed":
-                    return {"ok": False, "reason": "fixed final evaluation failed", "phase": label}
-                metrics[label] = dict(backend.receipt(handle).metrics)
+                identity = (self.broker.selected_identity() if label == "selected"
+                            else self.broker.reference_identity(label))
+                source = Path(identity["path"]).resolve()
+                # The plugin's own candidate screen still runs, and its digest is
+                # what the evaluator fingerprints; a plugin whose digest is the
+                # platform's (most of them) declares one identity, not two.
+                designated = DesignatedCandidate(
+                    label=label, attempt_id=str(identity["attempt_id"] or label),
+                    kind=str(identity["kind"] or target.get("candidate_kind") or ""),
+                    source_path=source, recorded_sha256=str(identity["recorded_sha256"]),
+                    candidate_sha256=self._digest(source),
+                    purpose="selected" if label == "selected" else "reference",
+                    reference_id=None if label == "selected" else label,
+                    # A handed-off artifact (a trained checkpoint) keeps the
+                    # provenance its trusted handoff recorded; the evaluator
+                    # re-authorizes it as it did at the gate.
+                    provenance=identity.get("provenance") or {})
+                try:
+                    answer = final.submit_attempt(
+                        {"kind": designated.kind, "resume": bool(host.resumed)},
+                        designated=designated)
+                except EvalBrokerError as error:
+                    # The labels already measured are kept. In
+                    # self-harness-gpqa-gen0-20261017e the selected candidate's
+                    # own final evaluation completed (accuracy 0.84,
+                    # invalid_answer_rate 0.12) and the *reference* label
+                    # generation_harness failed afterwards; returning here
+                    # discarded the completed measurement with it, so the run
+                    # reported no number at all. This still reports ok False
+                    # and selects nothing: an incomplete protocol is not a
+                    # result.
+                    failure = {"ok": False, "reason": "fixed final evaluation failed",
+                               "phase": label, "error": str(error)}
+                    if metrics:
+                        failure["measured"] = {key: dict(value) for key, value in metrics.items()}
+                    return failure
+                metrics[label] = dict(answer["metrics"])
         finally:
-            backend.close()
+            final.close()
         return {**result, "metrics": metrics, **thaw_json(self.final_config.get("report", {}))}
 
     def close(self, host):

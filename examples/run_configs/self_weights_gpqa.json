@@ -48,7 +48,7 @@
       "RSI_DSH_CONTEXT_WINDOW": "131072"
     },
     "worker": {
-      "image": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+      "image": "{site:agent_runner_image}",
       "resources": {
         "cpu": 2,
         "mem_gb": 8,
@@ -143,8 +143,8 @@
         "lease_images": {
           "train": "{site:project_images}@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
           "infer": "{site:project_images}@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-          "env": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
-          "worker": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
         }
       }
     }

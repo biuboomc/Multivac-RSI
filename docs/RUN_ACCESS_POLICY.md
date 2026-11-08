@@ -14,6 +14,9 @@
 | Agent 看到的评测指标 | `overrides.evaluation.metrics` | 按 `id` 合并到评测目标：已有指标更新字段，新指标追加；`public: true` 的指标进入 `last-result` 与 `task-view`。指标必须是评测器回执里有的 |
 | 反馈粒度 | `overrides.evaluation.feedback` | `aggregate` 或 `none` |
 | 预算、停止条件 | `overrides.budget`、`overrides.stop` | 原有 |
+| 租约停在 PROVISIONING 的上限 | `task_setup.options.overrides.provisioning_timeout_s` | 秒，`0` 关掉这个判定。它结束的是一个**永远不会变得可用**的租约：这里健康的 provisioning 是 52–198 秒，而出问题的那几个臂在这个条件上停了 50072 秒。网关原本只从任务包的 `extra` 读它，所以在此之前只能改任务包——那是把一个属于单次运行的数字写在所有运行共用的地方 |
+| 平台自己不执行的那个位置 | `task_setup.options.overrides.outside_step.deadline_s`、`.unreturned`、`.re_asks` | `deadline_s` 是这一圈等多久（默认一天）。`unreturned` 是**没人回答时怎么办**，这件事在此之前没有任何策略可言：`re_ask`（重新张贴，再等 `re_asks` 个截止期）、`carry_forward`（这一圈不带测量结果地结束，继续往下走）、`stop`（结束整个运行；在把结果写到桌面上之后抛 `OutsideStepStopped`）。默认 `carry_forward`，因为这正是平台原来的行为，换一个默认等于替所有已写好的运行做决定。单个 operation 自己的 `options` 仍然比本次运行优先。见 [DSH_INSTRUCTION_PATH.md](DSH_INSTRUCTION_PATH.md) |
+| 没有选择时怎么收尾 | `task_setup.options.overrides.unselected_fallback` | `none`（默认，即平台原来的行为）或 `best_scored`。运行以**有分数、没有选择**结束时，`best_scored` 把已测得最好的那次尝试指定为最终候选，固定的最终协议照常在它上面跑。它兜底的是**选择**，不是**计分**：最终协议仍然执行，所以这样的运行报的是一个在「一次完成的运行据以计分的那个划分」上测得的数字，**绝不会**是挑中它的那个 gate 分数（epfl-lut6-synthesis 上同一个冻结基线求解器在 validation 是 1.5773059818086757、在 test 是 1.9255725086499347）。没有声明最终协议的任务因此完全不兜底——在那里指定一个候选只会多出一句选择的宣称而没有任何测量。指定这件事记成 Host 做的（`candidate_selection.json`、终结报告和轨迹日志里的 `selected_by: host_fallback`），会话自己的 `ok` 不变。27 次有分数没选择的运行里，24 次是工作已经测完之后倒在基础设施上，3 次真的丢了研究工作 |
 | 分层的介入节奏、最少轮数 | `layer` 插件的 `layers[].activation`、`base_patch` 中的 `overrides.stop` | 见 [MULTILAYER_RSI.md](MULTILAYER_RSI.md) |
 
 ## 规则
@@ -44,7 +47,7 @@
 
 ```bash
 # 单层运行：启动时按顺序合并片段
-python scripts/launch_example.py --site examples/sites/SITE.json layered_gpqa_base <run_id> \
+python scripts/launch_example.py layered_gpqa_base <run_id> \
   --patch framework_images_vllm_minicpm --patch inference_vllm_minicpm --patch gpqa_access_infer_setup
 ```
 
@@ -64,11 +67,11 @@ mihomo）。`NO_PROXY` 含控制节点，driver 代理和 agent gate 的流量�
 片段里的 `REPLACE_WITH_*` 占位符只由 `launch_example.py --patch` 绑定，分层运行的 `base_patch` 不绑定，不要在那里用它。
 
 ```bash
-python scripts/launch_example.py --site examples/sites/SITE.json rsibench_aime26_configured <run_id> \
+python scripts/launch_example.py rsibench_aime26_configured <run_id> \
     --patch agent_claude_code --patch agent_web_access
 ```
 
-Claude Code 的 `settings.json` 来自环境变量 `RSI_CLAUDE_CODE_SETTINGS`（JSON 对象）。`agent_claude_code` 片段用它跳过
+Claude Code 的 `settings.json` 来自环境变量 `RSI_HARNESS_SETTINGS`（JSON 对象）。`agent_claude_code` 片段用它跳过
 WebFetch 的域名预检，并禁用 WebSearch（Anthropic 服务端工具，经其他模型的 Messages 接口不可用）。
 
 **评测沙箱（Harbor + Brainbox）**：环境 kwargs 的 `network` 取 `task`（默认，按任务的 Harbor 网络策略）或 `none`
@@ -83,11 +86,11 @@ WebFetch 的域名预检，并禁用 WebSearch（Anthropic 服务端工具，经
 `agent.driver` 决定 Agent 用哪个模型：`base_url`、`model`、`api_key_env`（控制节点上持有密钥的环境变量名）。
 密钥只在站点 `credential_files` 指向的文件里，启动器读入控制器环境；Agent 工作单元只拿到 driver 代理的令牌。
 片段 `agent_driver_claude_opus` 把驱动换成 New API 渠道上的 `claude-opus-5-5`（Messages 协议，与 `agent_claude_code` 一起用），
-密钥变量 `RSI_CLAUDE_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/claude_driver_key`。
-gpt 模型（`agent_driver_gpt6_sol` 和 `agent_driver_gpt6_sol_model_only` 里的 `gpt-6.1-sol`）用密钥变量 `RSI_GPT_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/gpt_driver_key`。
+密钥变量 `RSI_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/claude_driver_key`。
+gpt 模型（`agent_driver_gpt6_sol` 和 `agent_driver_gpt6_sol_model_only` 里的 `gpt-6.1-sol`）用密钥变量 `RSI_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/gpt_driver_key`。
 
 ```bash
-python scripts/launch_example.py --site examples/sites/SITE.json rsibench_aime26_configured <run_id> \
+python scripts/launch_example.py rsibench_aime26_configured <run_id> \
     --patch agent_claude_code --patch agent_web_access --patch agent_driver_claude_opus
 ```
 
@@ -97,7 +100,7 @@ python scripts/launch_example.py --site examples/sites/SITE.json rsibench_aime26
 vLLM 生成、直连 train 单元、Agent 自产 checkpoint 提交评测、反馈指标）：
 
 ```bash
-python scripts/launch_example.py --site examples/sites/SITE.json layered_gpqa_base <run_id> \
+python scripts/launch_example.py layered_gpqa_base <run_id> \
     --patch framework_images_vllm_minicpm --patch inference_vllm_minicpm \
     --patch gpqa_access_open_setup --patch agent_without_harness_profile --patch gpqa_access_smoke_setup
 ```

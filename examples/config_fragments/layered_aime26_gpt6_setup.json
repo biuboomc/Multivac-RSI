@@ -57,7 +57,7 @@
                   "RSI_CODEX_STREAM_MAX_RETRIES": "12"
                 },
                 "worker": {
-                  "image": "{site:registry}/rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
+                  "image": "{site:agent_runner_image}"
                 }
               }
             },
@@ -65,7 +65,7 @@
               "agent": {
                 "driver": {
                   "model": "gpt-6.1-sol",
-                  "api_key_env": "RSI_GPT_DRIVER_KEY"
+                  "api_key_env": "RSI_DRIVER_KEY"
                 },
                 "env": {
                   "RSI_SCORE_STOP_RETRIES": "100"

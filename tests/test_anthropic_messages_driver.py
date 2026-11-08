@@ -147,15 +147,15 @@ def test_claude_code_pins_every_model_alias_and_resumes_its_session(tmp_path, mo
 def test_claude_code_settings_come_from_configuration(tmp_path, monkeypatch):
     monkeypatch.setenv("RSI_DRIVER_KEY", "scoped")
     monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
-    monkeypatch.setenv("RSI_CLAUDE_CODE_SETTINGS", json.dumps({"skipWebFetchPreflight": True,
+    monkeypatch.setenv("RSI_HARNESS_SETTINGS", json.dumps({"skipWebFetchPreflight": True,
                                                                "permissions": {"deny": ["WebSearch"]}}))
     ClaudeCodeHarness().start(workdir=tmp_path / "a", config={"agent_driver": spec().to_dict()})
     settings = json.loads((tmp_path / "a/.home/.claude/settings.json").read_text())
     assert settings == {"skipWebFetchPreflight": True, "permissions": {"deny": ["WebSearch"]}}
-    monkeypatch.delenv("RSI_CLAUDE_CODE_SETTINGS")
+    monkeypatch.delenv("RSI_HARNESS_SETTINGS")
     ClaudeCodeHarness().start(workdir=tmp_path / "b", config={"agent_driver": spec().to_dict()})
     assert not (tmp_path / "b/.home/.claude/settings.json").exists()
-    monkeypatch.setenv("RSI_CLAUDE_CODE_SETTINGS", "[]")
+    monkeypatch.setenv("RSI_HARNESS_SETTINGS", "[]")
     with pytest.raises(ValueError, match="JSON object"):
         ClaudeCodeHarness().start(workdir=tmp_path / "c", config={"agent_driver": spec().to_dict()})
 
@@ -178,7 +178,12 @@ def test_claude_code_declares_its_licence_trace_export_and_proxy_routing(tmp_pat
     with pytest.raises(ValueError, match="not open source"):
         ClaudeCodeHarness().start(workdir=tmp_path, config={})
     assert routes_driver_proxy("claude-code") and routes_driver_proxy("dsh") and routes_driver_proxy("codex")
-    assert not routes_driver_proxy("opencode") and not routes_driver_proxy("unknown")
+    # ``opencode`` stood here as a routed=False example until 2026-11-05, when it
+    # and ``pi`` became routed: a leased worker cannot reach the configured
+    # gateway directly, so an unrouted engine could not reach a model at all.
+    # A name the registry does not have is the case this line is really about.
+    assert routes_driver_proxy("opencode") and routes_driver_proxy("pi")
+    assert not routes_driver_proxy("unknown")
 
 
 def test_claude_code_turn_ending_on_a_scoped_proxy_failure_is_retryable(tmp_path, monkeypatch):

@@ -8,8 +8,13 @@
 
 部署过程中任何时候都不能违反：
 
-1. **站点值不进仓库。** 存储根目录、主机地址、网关、镜像仓库、项目或计费组名称只写在
-   `examples/sites/<站点>.json`（已被 git 忽略）。提交的运行配置和配置片段只用 `{site:NAME}` 引用。
+1. **站点值不进仓库，也不进任何 checkout。** 存储根目录、主机地址、网关、镜像仓库、项目或
+   计费组名称只写在**每台机器一份**的站点配置
+   `$XDG_CONFIG_HOME/rsiplat/site.json`（默认 `~/.config/rsiplat/site.json`，与
+   `credential_files` 指向的凭据文件放在一起）。提交的运行配置和配置片段只用 `{site:NAME}` 引用。
+   放在 checkout 里曾经是默认做法，但 checkout 是一次性的（新 worktree、`git clean -xdf`、
+   冻结快照），于是一份配置变成了每个 checkout 一份并各自漂移；`rsiplat.site_profile.find_profiles`
+   仍会读 checkout 里遗留的 `examples/sites/*.json`，但优先用机器那一份。
 2. **凭据不进仓库、不进命令行参数、不进日志。** 凭据文件的路径写在站点配置的 `credential_files` 里，
    启动器只把文件内容读进控制器进程的环境变量。不要 `echo` 凭据，不要把它们传给子命令的 argv。
 3. **不写任务专用代码。** 新任务写任务包和运行配置；新的评测种类写成可复用的注册插件。
@@ -29,7 +34,7 @@
 | 控制器用哪个 Python？ | 站点 `python` |
 | 临时目录放哪？（Unix socket 路径要短） | 站点 `tmp_root` |
 | 算力从哪里来：本机进程、本机 Docker、某个调度器（Slurm、K8s、rjob、云 API）、实验设备？ | 运行配置 `compute.backend` + 后端插件（第 4 节） |
-| worker 需要哪些镜像？镜像仓库地址是什么？是否支持 digest 引用？ | 站点 `values`（如 `registry`、`user_images`），运行配置里写 `{site:user_images}@sha256:…` |
+| worker 需要哪些镜像？镜像仓库地址是什么？是否支持 digest 引用？ | 站点 `values`：agent-runner 整条引用写在 `agent_runner_image`，任务自己的镜像写 `{site:user_images}@sha256:…` |
 | 有没有 GPU？什么型号？单个租约最多几张？能否保证独占？ | 后端 `capabilities()`；运行配置 `budget` |
 | worker 能否完全断网？能否只开回环？是否需要经代理出网？ | 后端 `capabilities().network_modes`；站点 `egress_proxy`、`no_proxy` |
 | Agent 的模型服务在哪里？协议是 Chat Completions、Responses 还是 Anthropic Messages？ | 站点 `values.llm_gateway`；运行配置 `driver` |
@@ -45,9 +50,31 @@
 git clone <repo> && cd <repo>
 python -m venv .venv && . .venv/bin/activate
 pip install -e .[dev]
-python -m pytest -q
+PYTHONPATH=src python3 -m rsiplat.snapshot_metadata   # 生成 src/rsiplat.egg-info
+python -m pytest
 rsiplat-run examples/run_configs/library_arc_cpu.json --check
 ```
+
+**那一行 `snapshot_metadata` 不能省。** 一个刚 clone 出来的工作区没有
+`src/rsiplat.egg-info`（它是构建产物，而且在 `.gitignore` 里），缺了它平台一个
+entry point 都解析不出来，整条测试套件在收集阶段就中断、一个测试都跑不了（跳过中断
+那一个文件继续跑是 107 个失败），中断的样子像是代码坏了。它只读 `pyproject.toml`，
+不跑 setuptools，所以这台机器上 59.6.0 的 `setuptools` 不构成问题。两件事别做错：
+
+- 不要改用 `pip install -e .` 生成它，也不要 `pip install .`——非 editable 的那一份
+  会把源码复制进 site-packages，之后在任何目录 `import rsiplat` 都先命中它。
+- 不要再用 `pip wheel --no-deps --no-build-isolation .`：这台机器的 `setuptools`
+  是 59.6.0，读不到 `pyproject.toml` 的 `[project]` 段，会**静默**构建出
+  `UNKNOWN-0.0.0`、不生成 egg-info、退出码 0。带着构建隔离的 `pip wheel` 本身是能
+  成功的（内网 index 提供新版 setuptools），只是它联网、要几分钟、还会落下
+  `build/`；生成元数据不需要这些。
+
+控制器跑的快照也需要这份元数据，那里是启动时自动生成的（见
+[三类注册](REGISTRATIONS.md#快照里的发行版元数据是生成的不是写进去的)），
+部署时不需要手工做什么。
+
+跑 `pytest` 时不要加 `-q`：配置里的 `addopts` 已经不带它，自己再加一个会变成 `-qq`，
+那样连最后那行 `N passed in Xs` 都不打印。详见[已知问题](KNOWN_ISSUES.md)第 3 条。
 
 测试只用本地替身和 mock 后端，不访问集群、不调用模型。测试规则见 [TEST_SAFETY.md](TEST_SAFETY.md)。
 
@@ -56,10 +83,13 @@ rsiplat-run examples/run_configs/library_arc_cpu.json --check
 ## 3. 写站点配置
 
 ```bash
-cp examples/sites/example.json examples/sites/my-site.json
+mkdir -p ~/.config/rsiplat
+cp examples/sites/example.json ~/.config/rsiplat/site.json
+chmod 600 ~/.config/rsiplat/site.json
 ```
 
-`examples/sites/*.json` 除模板外都被 git 忽略。按第 1 节的答案填写：
+每台机器一份，放在所有 checkout 之外；`examples/sites/*.json` 除模板外仍被 git 忽略且仍会被读到，
+但那是迁移前的位置，不要再新建。按第 1 节的答案填写：
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
@@ -77,16 +107,27 @@ cp examples/sites/example.json examples/sites/my-site.json
 | `values` | 按需 | 配置里 `{site:NAME}` 的取值，名字为 lower_snake_case，值为非空字符串 |
 | `rjob_*` | 仅 rjob | rjob 后端的计费组、镜像、ssh 网关等，只在使用 rjob 时需要 |
 
-示例配置目前引用的 `values`：`rsi_root`（存储根目录）、`llm_gateway`（模型网关 base URL）、
-`registry`、`user_images`、`project_images`（镜像仓库前缀）、`brainbox_project`。新配置需要新的
-站点值时，在本地站点配置和 `example.json`（填假值）里同时加上这个名字。
+示例配置目前引用的 `values`：`agent_runner_image`（agent-runner 的**整条** digest 引用，
+平台唯一按名字认识的站点值）、`rsi_root`（存储根目录）、`llm_gateway`（模型网关 base URL）、
+`registry`、`user_images`、`project_images`（镜像仓库前缀）、`brainbox_project`、
+`gpu_base`（解析框架镜像与 adapter 冒烟用的 GPU 基础镜像）、`cpu_namespace` 与
+`cpu_charged_group`（CPU 共享池的命名空间与计费组）、`gpu_pool_charged_group`（评测
+GPU 池的计费组）。新配置需要新的站点值时，在本地站点配置和 `example.json`（填假值）里
+同时加上这个名字，`tests/test_site_values_stay_local.py` 会检查这两边不脱节。
 
 **完成标准**：
 
 ```bash
-python -c "from rsiplat.site_profile import load_site; load_site('examples/sites/my-site.json')"
-git status --short examples/sites/   # 不应出现 my-site.json
+python -c "from rsiplat.site_profile import load_site, machine_profile; load_site(machine_profile())"
+python -c "from rsiplat.site_profile import find_profiles; print(find_profiles('.')[1])"  # found
+git status --short examples/sites/   # 应该没有输出
+python3 scripts/site_leak_check.py   # 必须给出结论，不能说找不到配置
 ```
+
+没有站点值的机器（比如外部用户刚 clone 下来跑测试）不需要做任何事：`~/.config/rsiplat`
+不存在就说明这台机器不是部署机，检查会通过。已经是部署机、但配置找不到了，检查会**拒绝**
+而不是放行——这两种情况的区别就是那个目录在不在，而 checkout 做什么都改不了它。
+确实没有站点值却又有这个目录的机器，用 `touch ~/.config/rsiplat/no-site-profile` 明说。
 
 ### 3.1 装上推送前的防护
 
@@ -106,6 +147,31 @@ python3 scripts/site_leak_check.py /path/to/checkout
 
 它读那份 checkout 里（git 忽略的）站点档案，在 git 跟踪的文件里找那些档案自己的值，
 所以它不需要知道任何具体的站点值。确实要推时，`git push --no-verify` 是 git 自己的出口。
+
+一份有 worktree 的仓库要用 `--vendor`：
+
+```bash
+scripts/install_git_hooks.sh --vendor
+```
+
+`core.hooksPath` 写在所有 worktree 共用的那份 config 里，而相对值是在每个 worktree
+自己的根目录下解析的——于是一个 checkout 在"钩子还不存在"的分支上时它根本没有钩子，
+而那恰恰是最需要钩子的分支。`--vendor` 把钩子和它调用的检查脚本复制到 common git dir
+下的 `site-hooks/`（不属于任何分支），并用绝对路径指过去，这样每个 worktree 不管签出
+什么都会跑它。复制就是复制：改了钩子或检查脚本之后要重新跑一次，
+`<git-common-dir>/site-hooks/SOURCE` 记着它是从哪个提交复制来的。
+
+钩子查两样东西，因为推送发布的是提交而不是工作区：工作区里 git 跟踪的文件，以及这次
+推送真正会发布的那些提交（`--history`，范围取自 git 交给钩子的 stdin，减去远端已有的）。
+一个干净的 tip 底下仍然可以压着一个带值的提交。钩子跑的是**和它一起装的**那份检查脚本（钩子旁边的那份），而不是当前签出分支里的那份：
+分支可以比钩子旧，而一份旧的检查脚本不认识 `--history`，会把这个参数当成路径、只看工作区、
+并报告"干净"——这正是它要拦的那种放行。真遇到旧脚本时它直接拒掉并让你重装。
+
+同一个检查也可以手动对一段历史跑：
+
+```bash
+python3 scripts/site_leak_check.py /path/to/checkout --history <rev> --not --remotes
+```
 
 **这条 hook 救不了没有本地站点档案的 checkout**：没有可比对的东西，它就只能放行并把这件事说出来。
 那样的 checkout 可以指一份：
@@ -197,7 +263,7 @@ my-cluster = "my_package.compute:backend_factory"
 |---|---|
 | `openai_compatible` | 远程或自建的模型服务（vLLM、SGLang、LiteLLM、NewAPI、云厂商 API） |
 | `local_serve` | 本机的 serve，显式声明，不从地址推断 |
-| 托管 vLLM（`driver_service: managed-vllm`） | 平台在租约里部署 Agent 自己的模型（自我迭代权重时使用） |
+| 托管模型服务（`driver_service`） | 平台在租约里部署 Agent 自己的模型（自我迭代权重时使用）。后端不钉死在 vLLM 上：`managed-vllm` 和 `managed-sglang` 都是同一个合约的实现，换一个库只换 `plugin` 这一个字符串，见[托管模型服务](MANAGED_DRIVER_SERVICES.md) |
 
 - `driver.api_protocol` 选 `chat_completions`、`responses` 或 `messages`（Anthropic Messages），
   `output_limit_parameter` 给出对应的输出上限字段；`driver.api_key_env` 只写**变量名**，值来自站点
@@ -211,22 +277,33 @@ my-cluster = "my_package.compute:backend_factory"
 | harness id | 配置片段 | 说明 |
 |---|---|---|
 | `dsh` | 默认 | DeepSeek Harness SDK；Landlock ABI 1 的内核上设 `RSI_DSH_FILE_TOOLS=shell` |
-| `claude-code` | `agent_claude_code` | 需要含 Claude Code 的 worker 镜像（`docker/agent-runner/Dockerfile.claude-code`） |
+| `claude-code` | `agent_claude_code` | `{site:agent_runner_image}` 自带 Claude Code（`:full` 里就有），片段不必再钉第二个摘要；若要跑在**任务自己的** solver 镜像上，那个 base 得先过 `docker/agent-runner/Dockerfile.claude-code`。镜像装得上 ≠ 允许用，仍须 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 点名 |
 | `codex` | `agent_codex` | Responses 协议；托管 web search 默认关闭 |
-| `opencode` / `pi` | — | 开源 harness |
+| `opencode` / `pi` | — | 开源 harness。**适配了、注册了、探针能起，零次运行、零个示例配置**，见 [AC001 发布说明](RELEASE_NOTES.md)第 3 条 |
 
 换 harness 或模型只叠加配置片段，不改任务：
 
 ```bash
-python scripts/launch_example.py --site examples/sites/my-site.json \
-    rsibench_aime26_configured my-run --patch agent_codex --check-only
+python scripts/launch_example.py rsibench_aime26_configured my-run \
+    --patch agent_codex --check-only
 ```
 
 ### 5.3 Worker 镜像
 
-按 [AGENT_RUNNER_IMAGE.md](AGENT_RUNNER_IMAGE.md) 构建镜像并推到你的仓库，运行配置里用 digest 引用：
-`"image": "{site:user_images}@sha256:<digest>"`。Gate 的 TCP 连接没有 TLS，worker 与控制器之间
-应是受信网络，或由部署环境提供加密通道。
+**没有预构建镜像可拉。** 镜像要你自己构建、推到你自己的仓库，再把**你自己的**整条引用
+（含摘要）写进站点配置的 `values.agent_runner_image`；运行配置里写的是
+`{site:agent_runner_image}`，所以示例一份都不用改。
+
+构建输入全部公开：基础镜像在 Docker Hub，平台 wheel 已跟踪在
+`docker/agent-runner/wheels/`，四个 harness 引擎与 Claude Code 都在公开 npm / PyPI 上。
+逐项的"外部可得／不可得"清单、确切版本、取法，以及我们没有提供什么，见
+[AGENT_RUNNER_IMAGE.md 的"外部获取路径"一节](AGENT_RUNNER_IMAGE.md#外部获取路径本仓库不发布镜像)。
+
+你需要自备：一个算力后端能拉到的可写 registry、一次能访问公开 npm/PyPI 的机会（只有 `:full`
+需要），以及你自己的模型凭据。镜像引用一律 digest pin，平台拒绝浮动 tag：agent-runner 用
+`"image": "{site:agent_runner_image}"`，任务自己的镜像用
+`"image": "{site:user_images}@sha256:<digest>"`。Gate 的 TCP 连接没有 TLS，
+worker 与控制器之间应是受信网络，或由部署环境提供加密通道。
 
 **完成标准**：`--check-only` 通过；一次短运行里 Agent 完成至少一个模型回合，账本里有对应的
 计量记录。
@@ -287,7 +364,7 @@ python scripts/launch_example.py --site examples/sites/my-site.json \
 4. 数据准备脚本只在本地读写，不在任务包里写站点路径；生成的数据用 `SHA256SUMS` 固定，运行配置只 pin
    这份摘要。
 
-**完成标准**：`python -m pytest -q tests/test_launch_example.py` 通过（其中
+**完成标准**：`python -m pytest tests/test_launch_example.py` 通过（其中
 `test_committed_examples_carry_no_site_values` 检查提交的配置里没有站点值）；`--check-only` 通过。
 
 ## 8. 启动、观察、回收
@@ -303,8 +380,9 @@ python -m rsiplat.storage status --runs-root RUNS_ROOT --store STORE
 启动：
 
 ```bash
-python scripts/launch_example.py --site examples/sites/my-site.json <example> <run_id> --check-only
-python scripts/launch_example.py --site examples/sites/my-site.json <example> <run_id> [--patch FRAGMENT ...]
+python scripts/launch_example.py <example> <run_id> --check-only
+python scripts/launch_example.py <example> <run_id> [--patch FRAGMENT ...]
+# 默认用本机 ~/.config/rsiplat/site.json；要指定别的才加 --site <路径>
 ```
 
 启动器把已提交的 HEAD 归档为只读快照（未提交的改动不会生效），绑定站点值，先做插件检查，再启动控制器。

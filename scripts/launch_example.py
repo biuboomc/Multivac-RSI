@@ -41,16 +41,21 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from rsiplat.site_profile import bind_values, load_site, rjob_options  # noqa: E402
+from rsiplat.snapshot_metadata import differences as metadata_differences  # noqa: E402
+from rsiplat.snapshot_metadata import generated_files as metadata_files  # noqa: E402
+from rsiplat.snapshot_metadata import write as write_metadata  # noqa: E402
 
 # Placeholder -> site field it is bound to (None: the run id).
 PLACEHOLDERS = {"REPLACE_WITH_CONTROL_HOST": "control_host", "REPLACE_WITH_EGRESS_PROXY": "egress_proxy",
@@ -58,7 +63,26 @@ PLACEHOLDERS = {"REPLACE_WITH_CONTROL_HOST": "control_host", "REPLACE_WITH_EGRES
 
 
 def snapshot(site: dict) -> tuple[Path, str]:
-    """Archive committed HEAD once per commit and make it read-only."""
+    """Archive committed HEAD once per commit, make it read-only, and prove a reuse.
+
+    The archive alone is not a runnable tree. ``src/rsiplat.egg-info`` is build
+    output and is git-ignored, so ``git archive`` never writes one, so
+    ``importlib.metadata`` finds no ``rsiplat`` distribution in the tree the
+    controller is mounted on and every entry-point group a configuration
+    selects from resolves to nothing -- the launch stops at its first check
+    with ``plugin selection requires exactly one rsiplat.task_setups:configured;
+    found 0``, before there is a run directory to look in. Of the snapshots
+    under this site's snapshots root, exactly one carried that metadata, put
+    there by hand, and every run that succeeded recently ran off that one tree;
+    ``verify_snapshot`` was then taught to refuse it, correctly, and nothing
+    replaced it, so a freshly archived snapshot could launch nothing at all.
+
+    So the metadata is generated here instead, from the snapshot's own
+    committed ``pyproject.toml`` (:mod:`rsiplat.snapshot_metadata`), while the
+    tree is still writable. Generated is not the same thing as hand-written:
+    these bytes are a function of the commit, so ``verify_snapshot`` recomputes
+    and compares them, which the workaround could never allow.
+    """
     commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],
                             check=True, capture_output=True, text=True).stdout.strip()
     target = Path(site["snapshots_root"]) / f"platform-snapshot-{commit}"
@@ -68,8 +92,138 @@ def snapshot(site: dict) -> tuple[Path, str]:
         subprocess.run(["tar", "-x", "-C", str(target)], stdin=archive.stdout, check=True)
         if archive.wait() != 0:
             raise RuntimeError("git archive failed")
+        write_metadata(target)
         subprocess.run(["chmod", "-R", "a-w", str(target)], check=True)
+    else:
+        verify_snapshot(target, commit)
+        complete_metadata(target)
     return target, commit
+
+
+def complete_metadata(target: Path) -> list[str]:
+    """Add the generated distribution metadata a snapshot made earlier still lacks.
+
+    Every snapshot archived before this existed has none, and refusing to
+    launch at those commits would make this fix a different kind of blocker:
+    the five validation runs start from a snapshot that was already archived.
+    What is written is only what the snapshot's own ``pyproject.toml``
+    generates, and ``verify_snapshot`` has already run, so the rest of the tree
+    is proven byte-for-byte to be the commit it names before anything is added
+    to it. A generated file that is present but *differs* is never rewritten --
+    ``verify_snapshot`` refuses that snapshot instead, because silently
+    replacing it is how a hand-written file would get blessed.
+
+    The whole tree goes writable and read-only again rather than the three
+    paths involved: that is the state a fresh snapshot ends in anyway, and it
+    is the same pair of commands ``verify_snapshot``'s own refusal tells an
+    operator to run by hand.
+    """
+    if not metadata_differences(target):
+        return []
+    try:
+        subprocess.run(["chmod", "-R", "u+w", str(target)], check=True)
+        try:
+            written = write_metadata(target)
+        finally:
+            subprocess.run(["chmod", "-R", "a-w", str(target)], check=True)
+    except (subprocess.CalledProcessError, OSError) as reason:
+        raise SystemExit(
+            f"snapshot {target} carries no distribution metadata and it could not be generated there "
+            f"({type(reason).__name__}), so the controller would find no plugin entry points and this "
+            "launch would stop at its first check with nothing to act on. Generate it from a place "
+            "that can write the snapshot:\n"
+            f"  python3 -m rsiplat.snapshot_metadata {target}") from None
+    return written
+
+
+def _archived_blobs(commit: str) -> dict[str, tuple[str, str]]:
+    """path -> (mode, blob id) for every file ``git archive`` writes for a commit."""
+    listing = subprocess.run(["git", "-C", str(REPO), "ls-tree", "-r", "-z", commit],
+                             check=True, capture_output=True, text=True).stdout
+    archived: dict[str, tuple[str, str]] = {}
+    for record in listing.split("\0"):
+        if not record:
+            continue
+        meta, path = record.split("\t", 1)
+        mode, kind, oid = meta.split()
+        if kind != "blob":
+            raise RuntimeError(f"a snapshot of this commit cannot be verified: {kind} entry {path}")
+        archived[path] = (mode, oid)
+    return archived
+
+
+def _blob_id(path: Path, mode: str) -> str:
+    """Git's own object id for a file, so it compares directly with ls-tree."""
+    data = os.readlink(path).encode("utf-8") if mode == "120000" else path.read_bytes()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def verify_snapshot(target: Path, commit: str) -> None:
+    """Refuse a snapshot that is no longer a ``git archive`` of the commit it names.
+
+    A snapshot is the source of record for every run launched at its commit, and
+    it was reused on nothing but its name: existence was the whole check. One of
+    them had an ``src/rsiplat.egg-info`` written into it by hand as a workaround,
+    which no launch would have mentioned -- the controller would simply have run
+    a tree that is not the commit it reports. Added files matter as much as
+    edited ones, so the comparison is both ways.
+
+    One directory is generated rather than archived, and is allowed here only
+    on the terms that make it checkable. ``src/<name>.egg-info`` is what
+    ``importlib.metadata`` needs to see a distribution in the tree at all, and
+    ``git archive`` cannot carry it. Its bytes are recomputed from the
+    snapshot's own ``pyproject.toml`` by :mod:`rsiplat.snapshot_metadata` and
+    compared, so a file under that directory which is not what the commit
+    generates -- the hand-written workaround, or metadata that has drifted from
+    the source beside it -- is reported like any other addition. A generated
+    file that is merely *absent* is not: a snapshot archived before this
+    existed is completed in place by ``complete_metadata`` rather than refused.
+
+    The expectation is computed by this launcher's generator, not by the copy
+    inside the snapshot, so one implementation answers for every commit
+    including those that predate the module. The cost is that changing the
+    generator's output changes what every existing snapshot is expected to
+    carry; such a snapshot is refused with its metadata named as no longer
+    generated, which is the loud failure rather than the silent one.
+    """
+    archived = _archived_blobs(commit)
+    generated = metadata_files(target)
+    missing, changed = [], []
+    for path, (mode, oid) in archived.items():
+        here = target / path
+        if not (here.is_symlink() or here.is_file()):
+            missing.append(path)
+        elif _blob_id(here, mode) != oid:
+            changed.append(path)
+    present: set[str] = set()
+    folders = [target]
+    while folders:
+        for entry in os.scandir(folders.pop()):
+            if entry.is_dir(follow_symlinks=False):
+                folders.append(Path(entry.path))
+            else:
+                present.add(str(Path(entry.path).relative_to(target)))
+    added = sorted(present - set(archived) - set(generated))
+    stale = sorted(path for path in sorted(set(generated) & present)
+                   if (target / path).read_bytes() != generated[path])
+    if not (added or changed or missing or stale):
+        return
+
+    def report(label: str, paths: list[str]) -> str:
+        if not paths:
+            return ""
+        shown = ", ".join(sorted(paths)[:5]) + (", ..." if len(paths) > 5 else "")
+        return f"{len(paths)} {label} ({shown})"
+
+    differences = "; ".join(part for part in (report("added", added), report("edited", changed),
+                                              report("missing", missing),
+                                              report("no longer what pyproject.toml generates", stale)) if part)
+    raise SystemExit(
+        f"snapshot {target} is not a git archive of {commit}: {differences}. It is the source of "
+        "record for the runs launched from it, so this launch is refused rather than started "
+        "against an edited tree. Check which runs point at it before touching it; to launch this "
+        "commit again, move the directory aside so it is archived afresh:\n"
+        f"  chmod -R u+w {target} && mv {target} {target}.edited")
 
 
 def _bind_rjob(section: dict, site: dict) -> None:
@@ -253,9 +407,32 @@ def controller_env(site: dict, snap: Path, run_id: str) -> dict:
     return env
 
 
+def resolve_site(explicit: Path | None, repo: Path | None = None) -> Path:
+    """The profile a launch acts on: the one named, else this machine's.
+
+    ``repo`` is the checkout whose leftover ``examples/sites`` is consulted last
+    (see ``rsiplat.site_profile.find_profiles``). It is an argument rather than
+    this file's own location so a caller can point the search at a root it
+    controls -- without that seam a test of "no profile anywhere" is really a
+    test of whether this particular checkout still carries a leftover copy.
+    """
+    if explicit is not None:
+        return explicit
+    from rsiplat.site_profile import find_profiles, where_to_put_one
+    profiles, _state, _searched = find_profiles(REPO if repo is None else repo)
+    if not profiles:
+        raise ValueError("no site profile for this machine, and --site names none. "
+                         + where_to_put_one())
+    return profiles[0]
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--site", type=Path, required=True)
+    parser.add_argument("--site", type=Path,
+                        help="site profile; by default this machine's own "
+                             "($XDG_CONFIG_HOME/rsiplat/site.json). A fresh worktree could not "
+                             "launch anything while this was required and the profile lived in "
+                             "the checkout: there was nothing to name until a copy was pasted in.")
     parser.add_argument("example")
     parser.add_argument("run_id")
     parser.add_argument("--check-only", action="store_true",
@@ -266,37 +443,65 @@ def main(argv=None) -> int:
                              "{config_dir} in a fragment is the example's folder")
     parser.add_argument("--from-node", help="SOURCE_RUN_ID[:NODE]: start from a recorded node of that run")
     args = parser.parse_args(argv)
+    try:
+        args.site = resolve_site(args.site)
+    except ValueError as reason:
+        parser.error(str(reason))
     site = load_site(args.site)
     storage = storage_check(site)
     snap, commit = snapshot(site)
     config = derive_launch(site, snap, args.example, args.run_id, args.parent_run, args.patch, args.from_node)
     launch_dir = Path(site["records_root"]) / args.run_id
-    launch_dir.mkdir(parents=True, exist_ok=False)
-    (launch_dir / "launch.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n",
-                                            encoding="utf-8")
-    # What this launch was given, so the run can be repeated. The bound config
-    # beside it is the result, not the inputs: until this was written down, the
-    # example name and fragments went to stdout and a finished run could not say
-    # what produced it.
-    (launch_dir / "launch_inputs.json").write_text(json.dumps({
-        "schema_version": "rsiplat.launch_inputs.v1", "run_id": args.run_id,
-        "example": args.example, "patches": list(args.patch), "parent_run": args.parent_run,
-        "from_node": args.from_node, "commit": commit, "snapshot": str(snap),
-        "site": str(args.site),
-    }, indent=2) + "\n", encoding="utf-8")
+    if launch_dir.exists():
+        raise SystemExit(f"a launch record of that run id already exists: {launch_dir}")
+    records = Path(site["records_root"])
+    records.mkdir(parents=True, exist_ok=True)
     env = controller_env(site, snap, args.run_id)
     profile = site.get("controller_profile") or "/dev/null"
     shell = ['bash', '-c', 'source "$1" >/dev/null 2>&1 || true; shift; exec "$@"', '_', profile]
     command = [site["python"], "-m", "rsiplat.run_config", "launch.json"]
-    with (launch_dir / "check.log").open("w", encoding="utf-8") as log:
-        checked = subprocess.run(shell + command + ["--check-plugins"], cwd=launch_dir, env=env,
-                                 stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-    summary = {"run_id": args.run_id, "example": args.example, "commit": commit, "snapshot": str(snap),
-               "launch": str(launch_dir / "launch.json"), "check_ok": checked.returncode == 0,
-               "parent_run": args.parent_run, "patches": args.patch, "from_node": args.from_node, **storage}
-    if checked.returncode != 0 or args.check_only:
-        print(json.dumps(summary))
-        return 0 if checked.returncode == 0 else 1
+    # The pre-check runs in a staging directory beside the records, not in the
+    # run's own. A run id names a run for good, and the record directory was
+    # claimed before anything had decided there would be a run: --check-only and
+    # every failed check consumed the name, so the console's own offer -- check,
+    # then ask, then launch the same id -- was refused by its second step, and a
+    # rejected configuration could only be retried under a new name. A check
+    # that does not launch now leaves nothing behind. The record directory is
+    # still created once, with exist_ok=False, at the moment a controller is
+    # about to start, so two launches racing for one id still cannot share it.
+    with tempfile.TemporaryDirectory(prefix=f".checking-{args.run_id}-", dir=records) as staging:
+        stage = Path(staging)
+        (stage / "launch.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n",
+                                           encoding="utf-8")
+        # What this launch was given, so the run can be repeated. The bound config
+        # beside it is the result, not the inputs: until this was written down, the
+        # example name and fragments went to stdout and a finished run could not say
+        # what produced it.
+        (stage / "launch_inputs.json").write_text(json.dumps({
+            "schema_version": "rsiplat.launch_inputs.v1", "run_id": args.run_id,
+            "example": args.example, "patches": list(args.patch), "parent_run": args.parent_run,
+            "from_node": args.from_node, "commit": commit, "snapshot": str(snap),
+            "site": str(args.site),
+        }, indent=2) + "\n", encoding="utf-8")
+        with (stage / "check.log").open("w", encoding="utf-8") as log:
+            checked = subprocess.run(shell + command + ["--check-plugins"], cwd=stage, env=env,
+                                     stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        summary = {"run_id": args.run_id, "example": args.example, "commit": commit, "snapshot": str(snap),
+                   "launch": str(launch_dir / "launch.json"), "check_ok": checked.returncode == 0,
+                   "parent_run": args.parent_run, "patches": args.patch, "from_node": args.from_node,
+                   "recorded": False, **storage}
+        if checked.returncode != 0 or args.check_only:
+            # Nothing is kept, so the run id is still free -- which is also why a
+            # failed check reports its own last lines here: its log goes with it.
+            if checked.returncode != 0:
+                lines = (stage / "check.log").read_text(encoding="utf-8", errors="replace").splitlines()
+                summary["check_tail"] = [line for line in lines if line.strip()][-5:]
+            print(json.dumps(summary))
+            return 0 if checked.returncode == 0 else 1
+        launch_dir.mkdir(parents=True, exist_ok=False)
+        for item in sorted(stage.iterdir()):
+            item.replace(launch_dir / item.name)
+    summary["recorded"] = True
     with (launch_dir / "controller.log").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(shell + command, cwd=launch_dir, env=env, stdout=log,
                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)

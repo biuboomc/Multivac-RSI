@@ -115,10 +115,13 @@ class FakeTransport:
     def __init__(self, get_body: str | None = None):
         self.calls: list[list[str]] = []
         self.wire_calls: list[list[str]] = []
+        # One entry per entry of ``calls``, same index.
+        self.envs: list[dict[str, str] | None] = []
         self._get_body = get_body
 
     def run(self, argv, timeout_s=120, env=None, cwd=None):
         self.wire_calls.append(list(argv))
+        self.envs.append(dict(env) if env else None)
         if len(argv) > 3 and argv[1] == "-c" and "automountServiceAccountToken" in argv[2]:
             argv = ["rjob", *argv[3:]]  # Simulate the SDK wrapper's CLI parser.
         self.calls.append(list(argv))
@@ -590,3 +593,162 @@ def test_worker_still_creates_new_child(backend):
     assert kids1[0] in kids2
     b.destroy(h1)
     b.destroy(h2)
+
+
+def test_a_failed_artifact_stream_names_the_exit_code_and_the_reason():
+    """The exit code separates an ssh failure (255) from a failure in the unit.
+
+    Three runs died together on 2026-11-01 reporting only "control-plane
+    diagnostics required", and the 255 that identified the transport as the
+    cause had to be recovered from compute_device.jsonl afterwards.
+    """
+    from rsiplat.compute.backend import BackendError
+    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+
+    result = ExecResult(exit_code=255, stdout="", stderr="ssh: connect to host ... broken pipe",
+                        duration_s=0.4)
+    with pytest.raises(BackendError) as caught:
+        RjobRlaunchBackend._stream_result(result)
+    message = str(caught.value)
+    assert "255" in message
+    assert "broken pipe" in message
+
+
+def test_an_artifact_stream_refused_by_the_boundary_keeps_its_own_type():
+    """The reason tail must not swallow the cases that have a specific type."""
+    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from rsiplat.compute.lease import LeaseRejected
+
+    refused = ExecResult(exit_code=1, stdout="", stderr="permission denied", duration_s=0.1)
+    with pytest.raises(LeaseRejected):
+        RjobRlaunchBackend._stream_result(refused)
+
+    missing = ExecResult(exit_code=1, stdout="", stderr="no such file or directory",
+                         duration_s=0.1)
+    with pytest.raises(FileNotFoundError):
+        RjobRlaunchBackend._stream_result(missing)
+
+
+def test_the_submit_asks_for_the_groups_private_machines_by_default(backend):
+    """The default is a real scheduling constraint, not a formality.
+
+    When the charged group's private pool is empty the scheduler answers
+    "0/1936 nodes are unavailable ... node selector does not match node labels"
+    and the pod queues indefinitely. That makes this flag's presence worth
+    asserting: it is the whole reason such a pod never starts.
+    """
+    b, tr = backend
+    h = b.provision(_req(gpu=1))
+    submit = next(c for c in tr.calls if c[1] == "submit")
+    assert "--private-machine=group" in submit
+    b.destroy(h)
+
+
+def test_a_configured_namespace_reaches_the_submit_and_every_observation(
+        identity, tmp_path, monkeypatch):
+    """Both halves, because either one alone is a silent hang.
+
+    Only ``submit`` takes ``--namespace``; ``get``/``logs``/``stop`` resolve the
+    namespace from ``KUBEBRAIN_NAMESPACE``. Submitting into a namespace while
+    observing in the default one creates a job the adapter cannot see, which
+    looks exactly like a pod that never starts.
+    """
+    tr = FakeTransport()
+    root = tmp_path / "rsi"
+    root.mkdir()
+    b = RjobRlaunchBackend(**rjob_site(
+        transport=tr,
+        identity_file=identity,
+        ready_timeout_s=5,
+        poll_interval_s=0.05,
+        rsi_host_root=root,
+        namespace="fixture-other-namespace",
+    ))
+    monkeypatch.setattr(b, "_channel_for", lambda _: SimpleNamespace(
+        run=lambda *args, **kwargs: ExecResult(0, "", "", 0), close=lambda: None))
+    h = b.provision(_req(gpu=1))
+    b.destroy(h)
+
+    submit = next(c for c in tr.calls if c[1] == "submit")
+    assert "--namespace=fixture-other-namespace" in submit
+
+    seen = set()
+    for call, env in zip(tr.calls, tr.envs):
+        if len(call) < 2 or call[0] != "rjob":
+            continue
+        seen.add(call[1])
+        assert env is not None and env.get("KUBEBRAIN_NAMESPACE") == \
+            "fixture-other-namespace", f"rjob {call[1]} observed without a namespace"
+    # The lease really did read and release the job, not only create it.
+    assert {"submit", "get"} <= seen
+    assert seen & {"stop", "delete"}
+
+
+def test_an_empty_namespace_emits_no_flag_and_sets_no_variable(
+        identity, tmp_path, monkeypatch):
+    """The default has to leave existing deployments byte-identical.
+
+    Empty is the same escape ``private_machine`` uses: no flag on submit, and
+    no ``KUBEBRAIN_NAMESPACE`` in the environment either, so the CLI keeps
+    resolving the workspace's own namespace.
+    """
+    tr = FakeTransport()
+    root = tmp_path / "rsi"
+    root.mkdir()
+    b = RjobRlaunchBackend(**rjob_site(
+        transport=tr,
+        identity_file=identity,
+        ready_timeout_s=5,
+        poll_interval_s=0.05,
+        rsi_host_root=root,
+    ))
+    monkeypatch.setattr(b, "_channel_for", lambda _: SimpleNamespace(
+        run=lambda *args, **kwargs: ExecResult(0, "", "", 0), close=lambda: None))
+    h = b.provision(_req(gpu=1))
+    b.destroy(h)
+
+    submit = next(c for c in tr.calls if c[1] == "submit")
+    assert not [part for part in submit if part.startswith("--namespace")]
+    for env in tr.envs:
+        assert env is None or "KUBEBRAIN_NAMESPACE" not in env
+
+
+def test_a_namespace_that_would_be_mangled_on_the_wire_is_refused(
+        identity, tmp_path):
+    """A padded or split namespace reaches the CLI as something else."""
+    root = tmp_path / "rsi"
+    root.mkdir()
+    for bad in (" fixture-ns", "fixture ns"):
+        with pytest.raises(ValueError, match="whitespace"):
+            RjobRlaunchBackend(**rjob_site(
+                transport=FakeTransport(),
+                identity_file=identity,
+                rsi_host_root=root,
+                namespace=bad,
+            ))
+
+
+def test_an_empty_private_machine_sends_no_node_constraint_at_all(
+        identity, tmp_path, monkeypatch):
+    """Empty is the escape: no flag, so the pod queues against every node.
+
+    A gpu=0 solver job does not need a dedicated node, so this is how such a
+    run keeps going while the private pool is unavailable.
+    """
+    tr = FakeTransport()
+    root = tmp_path / "rsi"
+    root.mkdir()
+    b = RjobRlaunchBackend(**rjob_site(
+        transport=tr,
+        identity_file=identity,
+        ready_timeout_s=5,
+        poll_interval_s=0.05,
+        rsi_host_root=root,
+        private_machine="",
+    ))
+    monkeypatch.setattr(b, "_channel_for", lambda _: SimpleNamespace(
+        run=lambda *args, **kwargs: ExecResult(0, "", "", 0), close=lambda: None))
+    h = b.provision(_req(gpu=1))
+    submit = next(c for c in tr.calls if c[1] == "submit")
+    assert not [part for part in submit if part.startswith("--private-machine")]
+    b.destroy(h)

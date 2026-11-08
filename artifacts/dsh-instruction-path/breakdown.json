@@ -1,0 +1,65 @@
+{
+  "schema_version": "rsiplat.instruction_breakdown.v1",
+  "instruction": "Our LUT-6 mapper is leaving too many LUTs on the EPFL circuits. Get it under the baseline on instances we have not tuned on, four CPUs at a time, and when something works put the mapping skill into the harness we actually ship. The numbers have to come off the real fleet, not a simulator.",
+  "task_package": "../../examples/task_packages/epfl_lut6_synthesis",
+  "metric": "mean_lut_ratio",
+  "objective": "minimize",
+  "counts_as_improvement": {
+    "compared_to": "baseline-solver",
+    "margin": 0.0,
+    "split": "test"
+  },
+  "budget": {
+    "max_cpu_per_lease": 4
+  },
+  "evidence_kind": "real_deployment",
+  "faithfulness": "unchecked",
+  "faithfulness_note": "Nothing compares this breakdown against the instruction it came from. The task, the metric and its direction, the budget and what counts as an improvement are the agent's reading of a sentence, and a wrong reading produces a run that is internally consistent and answers a different question.",
+  "loop_structure": {
+    "schema_version": "rsiplat.loop_structure.v1",
+    "positions": {
+      "change->experiment": [
+        {
+          "name": "deploy_on_the_real_fleet",
+          "performer": "human",
+          "inputs": [
+            "candidate"
+          ],
+          "declared_by": "agent",
+          "options": {
+            "asks": "Map the production netlists with the solver at the path handed over, and report the mean LUT-6 ratio against baseline-solver. Decline if there is no maintenance window.",
+            "metric": "mean_lut_ratio",
+            "objective": "minimize",
+            "evidence_kind": "real_deployment",
+            "deadline_s": 3.0
+          }
+        }
+      ]
+    },
+    "available": [
+      "candidate"
+    ],
+    "note": "the result of this loop is reported by the human"
+  },
+  "outside_step": {
+    "asks": "Map the production netlists with the solver at the path handed over, and report the mean LUT-6 ratio against baseline-solver. Decline if there is no maintenance window.",
+    "position": "change->experiment",
+    "name": "deploy_on_the_real_fleet",
+    "deadline_s": 3.0,
+    "inputs": [
+      "candidate"
+    ]
+  },
+  "write_back": [
+    {
+      "object_id": "dsh-instruction-harness",
+      "destination": "harness-we-ship",
+      "mode": "copy",
+      "parts": [
+        "skills"
+      ],
+      "declared_by": "agent"
+    }
+  ],
+  "note": "The instruction says 'under the baseline' without a margin, so the margin is 0.0 rather than a number nobody asked for."
+}

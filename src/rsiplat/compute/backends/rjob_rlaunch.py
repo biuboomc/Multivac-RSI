@@ -12,6 +12,16 @@ are required options, and the GPFS location of ``rsi_host_root`` comes from
 ``scripts/launch_example.py`` fills them from the site profile's ``rjob_*``
 fields; a missing value raises ``ValueError`` at construction.
 
+``namespace`` is the Kubernetes namespace jobs are created in. It defaults
+to empty, meaning "say nothing and let the CLI use the workspace's own
+namespace", so existing deployments are unchanged. Only ``rjob submit``
+has a ``--namespace`` flag; ``get``/``logs``/``stop``/``delete`` read
+``KUBEBRAIN_NAMESPACE`` instead (``brainpp/rjob/client.py``), so the
+option has to reach both the submit argv and every observation call's
+environment. A backend that submitted into one namespace and observed in
+another would create a job it cannot see, and the lease would wait out its
+timeout against a pod that is really running.
+
 Authorized smoke red-lines (Dean, 2026-09-18 GPU=1 phase)
 ----------------------------------------------------------
 * ``--charged-group`` from the site profile
@@ -50,7 +60,7 @@ import time
 import tempfile
 import tarfile
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Iterator, Mapping, Sequence
 
@@ -278,7 +288,13 @@ class RjobRlaunchBackend:
         worker_bootstrap_capabilities: Sequence[str] = (),
         process_boundary_policy: Mapping[str, object] | None = None,
         proc_runtime_writes: bool = False,
+        pseudo_terminal_devices: bool = False,
         charged_group: str | None = None,
+        namespace: str = "",
+        gpu_charged_group: str = "",
+        gpu_namespace: str | None = None,
+        gpu_private_machine: str | None = None,
+        gpu_ssh_namespace: str | None = None,
         image: str | None = None,
         max_gpu_per_lease: int = 1,
         enable_sshd: bool = True,
@@ -356,6 +372,21 @@ class RjobRlaunchBackend:
             raise ValueError("proc_runtime_writes must be boolean")
         if proc_runtime_writes:
             self._process_boundary_policy['proc_runtime_writes'] = True
+        if not isinstance(pseudo_terminal_devices, bool):
+            raise ValueError('pseudo_terminal_devices must be boolean')
+        if pseudo_terminal_devices:
+            # A Harness that drives its CLI through a terminal opens
+            # /dev/ptmx read-write.  The read grant every public path
+            # already carries is not enough, and the denial surfaces as
+            # pty.openpty's fallback message 'out of pty devices', which
+            # names neither the device nor the boundary.  Granting the two
+            # devices is the whole permission: no new writable root, and
+            # the kernel -- not research code -- creates the slave node.
+            devices = list(self._process_boundary_policy.get('writable_devices', []))
+            for device in ('/dev/ptmx', '/dev/pts'):
+                if device not in devices:
+                    devices.append(device)
+            self._process_boundary_policy['writable_devices'] = devices
         if worker_python is not None and any(PurePosixPath(worker_python).is_relative_to(PurePosixPath(root))
                 for root in self._process_boundary_policy['writable_roots']):
             raise ValueError("worker_python must be outside research writable roots")
@@ -365,16 +396,46 @@ class RjobRlaunchBackend:
             raise ValueError('worker_python_by_image must be outside research writable roots')
         self._process_boundary_source = Path(__file__).parents[1].joinpath('process_boundary.py').read_text(encoding='utf-8')
         self._charged_group = _required_option("charged_group", charged_group)
+        # Empty means "emit no flag and set no variable", the same escape
+        # private_machine has. A namespace with whitespace in it would be
+        # silently mangled on the way to the CLI, so refuse it here.
+        self._namespace = str(namespace or "").strip()
+        if self._namespace != str(namespace or ""):
+            raise ValueError("namespace must not be padded with whitespace")
+        if any(ch.isspace() for ch in self._namespace):
+            raise ValueError("namespace must not contain whitespace")
         self._default_image = _required_option("image", image)
         self._max_gpu = max(0, int(max_gpu_per_lease))
         self._enable_sshd = bool(enable_sshd)
         self._private_machine = private_machine
+        # The carded side of a split quota, if this deployment has one -- and
+        # most do not need one; see _quota_target. The namespace and
+        # private-machine fall back to the 0-card ones when the profile names
+        # only the group: one cluster, two quota groups.
+        self._gpu_charged_group = str(gpu_charged_group or "").strip()
+        if self._gpu_charged_group != str(gpu_charged_group or ""):
+            raise ValueError("gpu_charged_group must not be padded with whitespace")
+        if any(ch.isspace() for ch in self._gpu_charged_group):
+            raise ValueError("gpu_charged_group must not contain whitespace")
+        self._gpu_namespace = (self._namespace if gpu_namespace is None
+                               else str(gpu_namespace).strip())
+        self._gpu_private_machine = (private_machine if gpu_private_machine is None
+                                     else gpu_private_machine)
         self._preemptible = preemptible
         self._auto_restart = auto_restart
         self._default_cpu = float(default_cpu)
         self._default_memory_mb = int(default_memory_mb)
         self._ssh_gateway = _required_option("ssh_gateway", ssh_gateway)
         self._ssh_namespace = _required_option("ssh_namespace", ssh_namespace)
+        # A pod's ssh principal carries the namespace it runs in. Where a
+        # split quota puts the carded lease in a different namespace, the
+        # principal has to follow it or the channel cannot open -- which is
+        # what ended ac001-val-inferlibs-20261105b, a run I had moved onto a
+        # split it did not need. Defaulting to the 0-card namespace keeps
+        # every existing deployment byte-identical, and a deployment billing
+        # both sides to one group never reaches the other branch.
+        self._gpu_ssh_namespace = (self._ssh_namespace if gpu_ssh_namespace is None
+                                   else str(gpu_ssh_namespace).strip())
         self._ssh_cluster_user = _required_option("ssh_cluster_user", ssh_cluster_user)
         self._ssh_container_user = ssh_container_user
         if direct_ssh_port is not None and (type(direct_ssh_port) is not int or not 0 < direct_ssh_port < 65536):
@@ -460,6 +521,7 @@ class RjobRlaunchBackend:
             env_injection=True,
             sessions=self._enable_sshd,
             direct_ssh=self._enable_sshd and self._direct_ssh_port is not None,
+            exec_inactivity_bound=self._enable_sshd,
             exclusive=True,
             measures_gpu_time=False,
             measures_gpu_idle=False,
@@ -477,6 +539,19 @@ class RjobRlaunchBackend:
         )
 
     # ---------------------------------------------------------------- helpers
+    def _rjob_env(self) -> dict[str, str] | None:
+        """Namespace environment for *every* rjob call, not just submit.
+
+        ``rjob list``/``get``/``events``/``logs``/``delete``/``stop`` have no
+        namespace flag at all. They resolve it from ``KUBEBRAIN_NAMESPACE``
+        (``brainpp/rjob/client.py``), so a job created elsewhere is simply
+        invisible to them and ``rjob delete`` answers "non-existent".
+        Observation has to carry the same namespace the submit used.
+        """
+        if not self._namespace:
+            return None
+        return {"KUBEBRAIN_NAMESPACE": self._namespace}
+
     def _run_rjob(self, args: list[str], *, timeout_s: float, offline_loopback: bool = False) -> tuple[str, str]:
         argv = [self._rjob, *args]
         if args and args[0] == "submit" and not self._automount_service_account_token:
@@ -488,7 +563,7 @@ class RjobRlaunchBackend:
             program = program.replace('BOOTSTRAP_CAPABILITIES = []',
                 'BOOTSTRAP_CAPABILITIES = '+json.dumps(list(self._worker_bootstrap_capabilities)), 1)
             argv = [self._control_python, "-c", program, *args]
-        res = self._transport.run(argv, timeout_s=timeout_s)
+        res = self._transport.run(argv, timeout_s=timeout_s, env=self._rjob_env())
         if res.timed_out:
             raise BackendError(f"rjob timed out: {' '.join(args[:4])}...")
         if res.exit_code != 0:
@@ -694,10 +769,12 @@ class RjobRlaunchBackend:
             return BackendState.PREEMPTED
         return BackendState.PENDING
 
-    def _ssh_user_for(self, replica: str) -> str:
+    def _ssh_user_for(self, replica: str, gpu: int = 0) -> str:
+        """The pod's ssh principal, in the namespace this lease runs in."""
+        namespace = self._gpu_ssh_namespace if gpu > 0 else self._ssh_namespace
         return (
             f"{replica}.{self._ssh_cluster_user}+"
-            f"{self._ssh_container_user}.{self._ssh_namespace}.pod"
+            f"{self._ssh_container_user}.{namespace}.pod"
         )
 
     def _refresh(self, job: _Job) -> BackendState:
@@ -708,7 +785,7 @@ class RjobRlaunchBackend:
         with job.lock:
             if replica:
                 job.replica = replica
-                job.ssh_user = self._ssh_user_for(replica)
+                job.ssh_user = self._ssh_user_for(replica, job.gpu)
             job.state = st
             self._log(job, f"[rjob get] job={job_state} replica={replica}:{replica_state}")
         return st
@@ -891,6 +968,33 @@ class RjobRlaunchBackend:
                 channel.close()
             return result
 
+    def _quota_target(self, gpu: int) -> tuple[str, str, object]:
+        """The quota group, namespace and private-machine for one lease.
+
+        This exists for a deployment that *requires* its carded and 0-card
+        jobs to bill different quota groups. A run's first lease is the agent
+        worker and is always 0-card -- ``agent_cpu_lease_spec`` accepts no gpu
+        field at all -- while a training or inference lease carries a card. So
+        where the group that takes the carded job refuses a 0-card one, one
+        group cannot serve a whole run and both sides have to be named.
+
+        **It is not true that carded leases never worked.** I wrote that here
+        and it was wrong: 15 runs on record obtained training and inference
+        compute leases -- ``rsibench-aime26-20261021e`` alone requested 15
+        training and 25 inference leases -- all of them under a single quota
+        group that served the 0-card worker and the carded leases together.
+        Where one group is permitted for both, no split is needed and
+        declaring none is the right configuration.
+
+        The split belongs to the deployment, so the profile names both sides
+        and nothing here is hard-coded. With no gpu group declared this
+        returns exactly what it always returned.
+        """
+        if gpu > 0 and self._gpu_charged_group:
+            return (self._gpu_charged_group, self._gpu_namespace,
+                    self._gpu_private_machine)
+        return self._charged_group, self._namespace, self._private_machine
+
     def provision(self, req: ResolvedLease) -> Handle:
         self._reject_mounts(tuple(req.policy.mounts))
         if req.spec.gpu > self._max_gpu:
@@ -921,28 +1025,36 @@ class RjobRlaunchBackend:
         if req.spec.mem_gb is None:
             mem = max(mem, self._default_memory_mb)
 
+        # Which quota group this lease bills to. A deployment may split them by
+        # card count; one that does not declares no gpu group and every lease
+        # bills where it always did.
+        group, namespace, private_machine = self._quota_target(int(req.spec.gpu))
+
         args: list[str] = [
             "submit",
             f"--name={job_name}",
             f"--gpu={int(req.spec.gpu)}",
             f"--cpu={cpu}",
             f"--memory={mem}",
-            f"--charged-group={self._charged_group}",
+            f"--charged-group={group}",
             f"--image={image}",
             f"--preemptible={self._preemptible}",
             f"--auto-restart={self._auto_restart}",
         ]
-        if self._private_machine:
-            args.append(f"--private-machine={self._private_machine}")
+        if namespace:
+            args.append(f"--namespace={namespace}")
+        if private_machine:
+            args.append(f"--private-machine={private_machine}")
         if self._enable_sshd:
             args.append("--enable-sshd")
         if req.policy.gpu_pool:
             pool = str(req.policy.gpu_pool)
-            if pool not in (self._charged_group, "default", ""):
-                if pool.replace("-", "_") != self._charged_group.replace("-", "_"):
+            if pool not in (group, "default", ""):
+                if pool.replace("-", "_") != group.replace("-", "_"):
                     raise BackendError(
-                        f"gpu_pool={pool!r} != charged_group={self._charged_group!r}; "
-                        "refuse (no silent pool remap)"
+                        f"gpu_pool={pool!r} != charged_group={group!r} for a "
+                        f"{int(req.spec.gpu)}-card lease; refuse (no silent "
+                        "pool remap)"
                     )
         args.extend(self._extra_submit_args)
         # Platform RSI directory. Not from the lease command, not from the agent.
@@ -1012,7 +1124,8 @@ class RjobRlaunchBackend:
                 # as destroy: stop unless delete_job_on_destroy; skip if hold.
                 if not self._keep_job_on_destroy:
                     self._transport.run(
-                        self._cluster_teardown_argv(job.job_name), timeout_s=60
+                        self._cluster_teardown_argv(job.job_name), timeout_s=60,
+                        env=self._rjob_env(),
                     )
             except Exception:
                 pass
@@ -1050,11 +1163,23 @@ class RjobRlaunchBackend:
             raise BackendObservationError("scheduler status query unavailable; existing handle retained") from error
 
     def exec(
-        self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int
+        self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int,
+        *, inactivity_timeout_s: int = 0
     ) -> ExecResult:
+        # Before the handle is resolved: a deadline this backend cannot honour is
+        # refused whatever the handle is, so the refusal cannot be masked by an
+        # unrelated lookup failure.
+        if int(inactivity_timeout_s or 0) and not self._enable_sshd:
+            raise BackendError("an inactivity bound needs the session channel (enable_sshd=False)")
         job = self._job(h)
         self._wait_running(job)
         ch = self._channel_for(job)
+        quiet = max(0, int(inactivity_timeout_s or 0))
+        if quiet:
+            # On the channel this execution obtained, not on the factory: the
+            # deadline belongs to the one command whose bytes are being read,
+            # and a channel is built per execution here.
+            ch.target = replace(ch.target, inactivity_timeout_s=quiet)
         try:
             if env:
                 export = " ".join(
@@ -1157,7 +1282,12 @@ class RjobRlaunchBackend:
                 raise LeaseRejected('artifact transfer refused by filesystem boundary','authz')
             if 'no such file' in result.stderr.lower():
                 raise FileNotFoundError('artifact source is missing')
-            raise BackendError('artifact stream failed; control-plane diagnostics required')
+            # ssh reports its own failures as 255 rather than passing through a
+            # remote status, so the code says whether the transport or the unit
+            # failed and the tail says why. Without them this is undiagnosable.
+            raise BackendError('artifact stream failed with exit '
+                               + str(result.exit_code) + ': '
+                               + (result.stderr or result.stdout or '')[-800:])
 
     def _confined_copy_in(self, job: _Job, source: Path, destination: str, control=None) -> None:
         self._stream_path(destination)
@@ -1251,7 +1381,7 @@ class RjobRlaunchBackend:
         usage = self.usage(h)
         if not self._keep_job_on_destroy and not job.destroyed:
             argv = self._cluster_teardown_argv(job.job_name)
-            res = self._transport.run(argv, timeout_s=120)
+            res = self._transport.run(argv, timeout_s=120, env=self._rjob_env())
             self._log(job, f"[rjob {argv[1]}] rc={res.exit_code}")
         with job.lock:
             job.destroyed = True

@@ -79,10 +79,10 @@ fork 自身也记录 `startup` 节点（`parent` 指向源节点，用量与阶�
 
 ```bash
 # 源运行：记录启动节点
-python scripts/launch_example.py --site examples/sites/SITE.json \
+python scripts/launch_example.py \
     rsibench_aime26_configured RUN_A --patch startup_node
 # 新运行：从 RUN_A 的启动节点开始
-python scripts/launch_example.py --site examples/sites/SITE.json \
+python scripts/launch_example.py \
     rsibench_aime26_configured RUN_B --patch startup_node --from-node RUN_A
 ```
 

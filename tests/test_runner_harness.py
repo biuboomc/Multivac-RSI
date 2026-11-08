@@ -826,10 +826,15 @@ def test_every_harness_declares_the_whole_gateway_so_none_is_half_configured(nam
     engine = harness(name)
     declared = set(engine.driver_settings)
     # The three every gateway needs.  A provider is declared by the four CLIs
-    # that name one, an api_protocol by the three that read a wire dialect, and
-    # nothing else is a gateway setting.
+    # that name one, an api_protocol by the three that read a wire dialect, an
+    # output_limit_parameter by the two whose output allowance the run has to
+    # reach -- Pi, which picks the field name itself and whose own default is
+    # the field the metered driver refuses, and OpenCode, which can only ask
+    # by one name and so refuses any other -- and nothing else is a gateway
+    # setting.
     assert {"base_url", "model", "api_key"} <= declared
-    assert declared <= {"base_url", "model", "api_key", "provider", "api_protocol"}
+    assert declared <= {"base_url", "model", "api_key", "provider", "api_protocol",
+                        "output_limit_parameter"}
     # Each setting names at least one environment variable, most specific first.
     assert all(names for names in engine.driver_settings.values())
     # What a run must supply, and what it may leave out, both come from the
@@ -964,6 +969,125 @@ def test_opencode_asks_for_the_model_its_own_document_configures(tmp_path: Path,
     assert "fixture-key" not in engine.gateway_config_path().read_text(encoding="utf-8")
 
 
+def _opencode_gateway(monkeypatch, tmp_path, **env):
+    """A started OpenCode adapter with a configured gateway, and nothing running."""
+    from rsiplat.runner.engines import OpenCodeHarness
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("RSI_OPENCODE_BASE_URL", "http://gateway.test/v1")
+    monkeypatch.setenv("RSI_OPENCODE_MODEL", "newapi/gemini-3.8-flash")
+    monkeypatch.setenv("OPENAI_API_KEY", "placeholder-not-a-credential")
+    monkeypatch.delenv("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", raising=False)
+    for name in ("DSH_MAX_TOKENS", "RSI_PI_MAX_TOKENS", "RSI_MAX_TOKENS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    engine = OpenCodeHarness()
+    engine.start(workdir=tmp_path, config={})
+    return engine
+
+
+def test_opencode_asks_for_the_allowance_the_run_configured(tmp_path: Path, monkeypatch):
+    """It was not sending no allowance -- it was sending OpenCode's own 32000.
+
+    ``ProviderTransform.maxOutputTokens`` is ``Math.min(model.limit.output,
+    outputTokenMax) || outputTokenMax`` and reaches the wire as ``max_tokens``,
+    so with nothing configured the ``0`` a config-only provider merges to fell
+    through to the built-in ``OUTPUT_TOKEN_MAX`` -- a number no run chose, and
+    one a bound declared below it refuses outright.  The ceiling is the lever
+    that has no second effect: the per-model ``limit`` is the slot the
+    models.dev catalogue fills and needs a ``context`` beside it.
+    """
+    engine = _opencode_gateway(monkeypatch, tmp_path, RSI_MAX_TOKENS="65536")
+    assert engine._engine_env()["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] == "65536"
+    model = engine.gateway_document().body["provider"]["newapi"]["models"]["gemini-3.8-flash"]
+    assert "limit" not in model, "a written limit would also rewrite the context window"
+
+
+def test_opencode_takes_the_platform_allowance_when_a_run_names_none(tmp_path: Path, monkeypatch):
+    from rsiplat.generation_limits import DEFAULT_MAX_TOKENS
+
+    engine = _opencode_gateway(monkeypatch, tmp_path)
+    # Larger than OpenCode's own ceiling, which is the whole reason the
+    # ceiling has to be named at all.
+    assert DEFAULT_MAX_TOKENS > 32_000
+    assert engine._engine_env()["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] == str(DEFAULT_MAX_TOKENS)
+
+
+def test_opencode_names_the_same_allowance_the_metered_driver_counts(tmp_path: Path, monkeypatch):
+    """The two halves agree: what OpenCode asks for, and what the bound admits."""
+    from rsiplat.declared_driver_bounds import _CHAT_FIELDS
+    from rsiplat.runner.engines import OUTPUT_LIMIT_FIELD
+
+    engine = _opencode_gateway(monkeypatch, tmp_path, RSI_MAX_TOKENS="4096")
+    assert OUTPUT_LIMIT_FIELD in _CHAT_FIELDS
+    assert engine.driver_setting("output_limit_parameter") == OUTPUT_LIMIT_FIELD
+    assert engine._engine_env()["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] == "4096"
+
+
+def test_opencode_refuses_an_allowance_field_it_cannot_send(tmp_path: Path, monkeypatch):
+    """The field name is not configurable in this build, so it is refused by name.
+
+    ``@ai-sdk/openai-compatible`` serializes ``maxOutputTokens`` as
+    ``max_tokens`` and carries no ``max_completion_tokens`` at all, and
+    ``opencode-ai@1.18.31``'s provider configuration schema has no field
+    selector -- the ``compatibility.maxTokensField`` key belongs to a later
+    schema.  So a run that configures the other field has selected a harness
+    that cannot satisfy its own metered driver, and this says so instead of
+    writing a document OpenCode would ignore.
+    """
+    from rsiplat.runner.engines import OUTPUT_LIMIT_FIELD
+
+    assert OUTPUT_LIMIT_FIELD == "max_tokens"
+    engine = _opencode_gateway(monkeypatch, tmp_path,
+                               RSI_AGENT_OUTPUT_LIMIT_PARAMETER="max_completion_tokens")
+    with pytest.raises(ValueError) as raised:
+        engine.gateway_document()
+    assert "max_completion_tokens" in str(raised.value)
+    assert "max_tokens" in str(raised.value)
+    # The configured field is what the run asked for; the engine does not
+    # quietly rewrite the driver's own declaration to the one it can send.
+    assert engine.driver_setting("output_limit_parameter") == "max_completion_tokens"
+
+
+@pytest.mark.parametrize("name", ["opencode", "pi"])
+def test_the_pty_engines_type_the_proxys_scoped_refusal(name, tmp_path: Path, monkeypatch):
+    """A proxy refusal reached these two as plain text and nothing else.
+
+    DSH, Codex and Claude Code classified it; OpenCode and Pi did not, so the
+    loop could not tell a budget stop from an upstream failure it may retry.
+    Pi had been recorded as already doing this -- it had not.
+    """
+    import subprocess
+
+    scope = "ab" * 16
+    engine = harness(name)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("RSI_DRIVER_PROXY_SCOPE_ID", scope)
+    for key in ("RSI_OPENCODE_BASE_URL", "RSI_PI_BASE_URL", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(engine.driver_settings["model"][0], "gemini-3.8-flash")
+    monkeypatch.setattr(type(engine), "resolve_binary", lambda self: f"/bin/{name}")
+    # Under a PTY both streams arrive on stdout, which is where the proxy's
+    # line is and why stdout has to be read for it.
+    refusal = f"stream error: budget_exhausted scope={scope}\n"
+    monkeypatch.setattr(type(engine), "invoke",
+                        lambda self, argv, **kw: subprocess.CompletedProcess(argv, 1, refusal, ""))
+    engine.start(workdir=tmp_path, config={})
+    turn = engine.run_turn("go")
+    assert turn.status == "error"
+    assert turn.error_kind == "budget_exhausted"
+
+    # Another scope's refusal is not this run's, and an untyped failure stays
+    # untyped rather than being guessed at.
+    monkeypatch.setenv("RSI_DRIVER_PROXY_SCOPE_ID", "cd" * 16)
+    assert engine.run_turn("go").error_kind is None
+    monkeypatch.setattr(type(engine), "invoke",
+                        lambda self, argv, **kw: subprocess.CompletedProcess(argv, 1, "exit\n", ""))
+    monkeypatch.setenv("RSI_DRIVER_PROXY_SCOPE_ID", scope)
+    assert engine.run_turn("go").error_kind is None
+
+
 def test_dsh_takes_the_shared_gateway_names_like_the_other_four(tmp_path: Path, monkeypatch):
     """DSH read a chain of its own, and DSH_MODEL alone.
 
@@ -1044,3 +1168,26 @@ def test_claude_code_refuses_a_driver_that_does_not_speak_its_protocol(tmp_path:
         engine._engine_env()
     assert harness("claude-code").driver_defaults["api_protocol"] == "messages"
     assert harness("pi").driver_defaults["api_protocol"] == "chat_completions"
+
+
+def test_a_malformed_harness_settings_value_is_reported_as_a_configuration_error():
+    """A quoteless settings value must not read as an engine defect.
+
+    ac001-val-ai4ai-single-20261105b died seconds after start with a bare
+    json.decoder.JSONDecodeError whose traceback named json/decoder.py. The
+    value had lost its quotes in transit, so the fault was in the run's own
+    configuration; nothing in the failure said which setting to look at.
+    """
+    import os
+    import pytest
+    from rsiplat.runner.engines import ClaudeCodeHarness
+    previous = os.environ.get("RSI_HARNESS_SETTINGS")
+    os.environ["RSI_HARNESS_SETTINGS"] = "{skipWebFetchPreflight:true}"
+    try:
+        with pytest.raises(ValueError, match="RSI_HARNESS_SETTINGS is not valid JSON"):
+            ClaudeCodeHarness()._write_settings()
+    finally:
+        if previous is None:
+            os.environ.pop("RSI_HARNESS_SETTINGS", None)
+        else:
+            os.environ["RSI_HARNESS_SETTINGS"] = previous

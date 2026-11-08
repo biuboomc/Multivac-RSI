@@ -1,0 +1,124 @@
+{
+ "started": "2026-11-04T05:41:26+0000",
+ "ok": true,
+ "image_python": "3.12.14",
+ "evalscope": "1.14.1",
+ "registered_evaluations": [
+  "command",
+  "deepeval",
+  "evalscope",
+  "evaluation_group",
+  "inspect_ai",
+  "lighteval",
+  "lm_eval_harness",
+  "lmms_eval",
+  "ragas"
+ ],
+ "adapter_class": "EvalscopeAdapter",
+ "argv": [
+  "/usr/local/bin/python",
+  "-m",
+  "evalscope.cli.cli",
+  "eval",
+  "--model",
+  "deepseek-v4.1-flash",
+  "--api-url",
+  "[redacted: site llm_gateway]/chat/completions",
+  "--api-key",
+  "",
+  "--eval-type",
+  "openai_api",
+  "--datasets",
+  "general_qa",
+  "--work-dir",
+  "{results_dir}",
+  "--no-timestamp",
+  "--dataset-args",
+  "{\"general_qa\": {\"local_path\": \"/workspace/shared/rsi/adapter-smoke-runs/evalscope-eval/run/general_qa\", \"subset_list\": [\"example\"]}}",
+  "--generation-config",
+  "max_tokens=2048",
+  "--limit",
+  "3",
+  "--seed",
+  "42"
+ ],
+ "key_in_argv": false,
+ "wall_s": 5.26,
+ "metrics": {
+  "general_qa.rouge/mean/ngram=1,statistic=recall": 0.3333,
+  "general_qa.example.rouge/mean/ngram=1,statistic=recall": 0.3333,
+  "general_qa.rouge/mean/ngram=1,statistic=precision": 0.3333,
+  "general_qa.example.rouge/mean/ngram=1,statistic=precision": 0.3333,
+  "general_qa.rouge/mean/ngram=1,statistic=f1": 0.3333,
+  "general_qa.example.rouge/mean/ngram=1,statistic=f1": 0.3333,
+  "general_qa.rouge/mean/ngram=2,statistic=recall": 0.0,
+  "general_qa.example.rouge/mean/ngram=2,statistic=recall": 0.0,
+  "general_qa.rouge/mean/ngram=2,statistic=precision": 0.0,
+  "general_qa.example.rouge/mean/ngram=2,statistic=precision": 0.0,
+  "general_qa.rouge/mean/ngram=2,statistic=f1": 0.0,
+  "general_qa.example.rouge/mean/ngram=2,statistic=f1": 0.0,
+  "general_qa.rouge/mean/statistic=recall,variant=l": 0.3333,
+  "general_qa.example.rouge/mean/statistic=recall,variant=l": 0.3333,
+  "general_qa.rouge/mean/statistic=precision,variant=l": 0.3333,
+  "general_qa.example.rouge/mean/statistic=precision,variant=l": 0.3333,
+  "general_qa.rouge/mean/statistic=f1,variant=l": 0.3333,
+  "general_qa.example.rouge/mean/statistic=f1,variant=l": 0.3333
+ },
+ "metadata": {
+  "library": "evalscope",
+  "returncode": 0,
+  "served_model": {
+   "model": "deepseek-v4.1-flash",
+   "api_url": "[redacted: site llm_gateway]/chat/completions",
+   "model_id": null
+  },
+  "benchmarks_requested": [
+   "general_qa"
+  ],
+  "reports": [
+   {
+    "report": "general_qa.json",
+    "dataset_name": "general_qa"
+   }
+  ],
+  "primary_metrics": {
+   "general_qa": "general_qa.rouge/mean/statistic=recall,variant=l"
+  },
+  "metric_errors": {
+   "BLEU": {
+    "error": "LookupError: ********************************************************************** Resource 'punkt_tab' not found. Please use the NLTK Downloader to obtain the resource: >>> import nltk >>> nltk.down",
+    "items": 3
+   }
+  },
+  "dependency_versions": {
+   "evalscope": "1.14.1"
+  }
+ },
+ "feedback": {
+  "metrics": {
+   "general_qa.rouge/mean/ngram=1,statistic=recall": 0.3333
+  }
+ },
+ "job": "adpsmoke-evalscope-20261104-134027-9643da-28598298",
+ "lease": {
+  "gpu": 0,
+  "cpu": 4,
+  "memory_mb": 16384,
+  "charged_group": "{site:cpu_charged_group}",
+  "namespace": "{site:cpu_namespace}",
+  "private_machine": "group"
+ },
+ "image": "{site:user_images}:rsiplat-evalscope-1141-20261031",
+ "what_this_is": "rsiplat's evalscope adapter driven against a real served model from inside the library's own pushed image, built by default_evaluation_registry()/evaluation_adapter_from_config. The score is evalscope's own general_qa report, and the headline number is the metric evalscope itself names in primary_metric_identity rather than one the adapter picked.",
+ "does_it_reproduce_the_lock": "NO, AND IT CORRECTS IT IN TWO PLACES. The lock recorded eval_type 'server' for this same 1.14.1; there is no such value. evalscope.constants.EvalType offers llm_ckpt, openai_api, systemone_api, autotrust_api, openai_responses_api, anthropic_api, litellm, mock_llm, text2image, text2speech, image_editing and custom, and the endpoint member is openai_api. The lock was right that 1.14.1 refuses a wrong value loudly and lists the alternatives -- that error is how this was found -- and wrong about which value to use. On the number: the lock timed three general_qa rows without recording a score, and this run scored three rows at Rouge-L recall 0.3333. Three items is noise, not a measurement: an earlier run of the same configuration read 0.6667 on the same three questions, because the served model is a reasoning model answering open-ended questions and Rouge is scoring its wording. What this smoke establishes is that the adapter drives the library and gets the library's own metric out of it, not that the number is stable.",
+ "the_silent_zero_this_smoke_found": "general_qa computes BLEU through NLTK, and NLTK fetches its punkt_tab tokenizer on first use. Inside the offline image that lookup raises on every item; evalscope files the exception under each sample's metric_errors, scores the sample zero, and the aggregate reads a clean 0.0 with nothing in the report to distinguish it from a model that genuinely scored zero. The adapter now reads the per-sample reviews, drops those four BLEU metrics out of the metrics and records them under metadata.metric_errors with the item count. An auxiliary metric failing this way is recorded and the run still scores; the primary metric failing this way is refused, because then there is no score. That is why this receipt has 18 metrics and no bleu among them.",
+ "the_metric_collapse_this_smoke_found": "A schema_version 2 report declares metrics[].identity, the categories[].subsets[] beneath each, and a primary_metric_identity. One general_qa report carries thirteen metrics whose identity.name is only 'bleu' or 'rouge', differing in identity.dimensions. The first version of this adapter walked the report generically and keyed on whatever 'name' it found, so all thirteen landed on one key, general_qa.example, and whichever was written last became the score -- it reported 0.4667, Rouge-L F1, by accident. Reading the declared structure and labelling each metric by its full identity turns that one key into 18 and makes the headline the library's own primary metric, Rouge-L recall.",
+ "the_key_stays_out_of_argv": "key_in_argv is false in this receipt and that is the point of the design. evalscope's openai-compatible model does api_key or os.environ.get('EVALSCOPE_API_KEY'), but TaskConfig.api_key defaults to SecretStr('EMPTY') whose get_secret_value is the truthy string 'EMPTY', which wins the or and makes the environment path dead. Passing --api-key with an empty value is what re-enables it. So the adapter always passes an empty --api-key and exports EVALSCOPE_API_KEY into the child environment: the key is never an argv element, never in the target written to the run directory, and api_key in the target is refused outright.",
+ "not_covered": [
+  "3 items of one custom general_qa subset; the benchmark catalogue evalscope ships is untouched",
+  "judged benchmarks are refused: configuring one is a dependency on another model that nothing here has measured",
+  "use_cache is refused because it replays a previous output directory instead of asking the model, so a run would report a number without measuring anything",
+  "sandbox and agent evaluations are refused outright",
+  "BLEU on this image: it cannot be computed offline, and the adapter reports that rather than reporting its zero"
+ ]
+}

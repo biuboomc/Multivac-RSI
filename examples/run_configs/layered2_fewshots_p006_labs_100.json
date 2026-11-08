@@ -50,7 +50,7 @@
       "RSI_DSH_CONTEXT_WINDOW": "262144"
     },
     "worker": {
-      "image": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
+      "image": "{site:agent_runner_image}",
       "resources": {
         "cpu": 2,
         "mem_gb": 8,
@@ -108,7 +108,7 @@
                   "RSI_CODEX_STREAM_MAX_RETRIES": "12"
                 },
                 "worker": {
-                  "image": "{site:registry}/rsiplat-agent-runner@sha256:5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
+                  "image": "{site:agent_runner_image}"
                 }
               }
             },
@@ -117,7 +117,7 @@
                 "driver": {
                   "base_url": "{site:llm_gateway}",
                   "model": "gpt-6-astra",
-                  "api_key_env": "RSI_ASTRA_DRIVER_KEY"
+                  "api_key_env": "RSI_DRIVER_KEY"
                 }
               }
             },
@@ -190,8 +190,8 @@
           "max_cpu_per_lease": 4
         },
         "lease_images": {
-          "env": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d",
-          "worker": "{site:registry}/rsiplat-agent-runner@sha256:e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
         }
       }
     }

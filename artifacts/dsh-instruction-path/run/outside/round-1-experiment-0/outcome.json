@@ -1,0 +1,27 @@
+{
+  "schema_version": "rsiplat.human_step.v1",
+  "outcome": "returned",
+  "request": {
+    "schema_version": "rsiplat.human_step.v1",
+    "step": "round/1/experiment/0",
+    "operation": "score_with_my_own_measure",
+    "performer": "agent",
+    "asks": "state the measure you are using and apply it to the candidate, then report the number",
+    "metric": "mean_lut_ratio",
+    "objective": "minimize",
+    "evidence_kind": "agent_set",
+    "inputs": [
+      "candidate"
+    ],
+    "deadline_s": 2.0,
+    "opened_at": 1793604780.7168162,
+    "expires_at": 1793604782.7168162,
+    "note": ""
+  },
+  "value": 1.38,
+  "waited_s": 0.35152745246887207,
+  "reported_by": "agent",
+  "reported_at": 1793604781.0683436,
+  "note": "my own measure: mean ratio over the 12 instances I kept back",
+  "evidence_kind": "agent_set"
+}

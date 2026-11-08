@@ -1,0 +1,480 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/rsibench_aime26_harbor",
+  "run_dir": "{site:rsi_root}/runs/val-aime26-inferlibs-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 172800,
+      "job_prefix": "val-inferlibs",
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "gpu_charged_group": "{site:gpu_pool_charged_group}",
+      "gpu_namespace": "{site:gpu_namespace}",
+      "gpu_ssh_namespace": "{site:gpu_ssh_namespace}"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 1983600,
+    "session_id": "val-aime26-inferlibs",
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "required",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "MiniMax-M3.1-Flash",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "framework_images": {
+    "schema_version": 1,
+    "images": [
+      {
+        "adapter": "vllm_batch",
+        "image": "{site:user_images}@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+        "packages": {
+          "vllm": "0.20.2"
+        },
+        "python": "python3",
+        "role": "infer",
+        "smoke_command": [
+          "python3",
+          "-c",
+          "import vllm"
+        ],
+        "source": "prebuilt_verified",
+        "version_package": "vllm"
+      },
+      {
+        "kind": "prebuilt",
+        "role": "infer",
+        "adapter": "tgi",
+        "image": "{site:user_images}@sha256:58ad6b9e47e5540dddef534d18ba042d0a794dc6f7810c0ae6d9a49d5c23713d",
+        "python": "/usr/src/.venv/bin/python3",
+        "version_package": "text-generation-server",
+        "smoke_command": [
+          "/usr/src/.venv/bin/python3",
+          "-c",
+          "import text_generation_server"
+        ],
+        "packages": {
+          "text-generation-server": "2.0.5.dev0",
+          "torch": "2.7.0+cu128",
+          "transformers": "4.51.0",
+          "tokenizers": "0.21.0",
+          "safetensors": "0.5.2"
+        }
+      }
+    ]
+  },
+  "inference": {
+    "adapter_config": {
+      "adapter": "vllm_batch",
+      "version": "0.20.2",
+      "python": "python3",
+      "lease": {
+        "image": "{site:user_images}@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+        "timeout_s": 7200,
+        "gpu": 1,
+        "cpu": 16,
+        "mem_gb": 120,
+        "disk_gb": 60
+      },
+      "engine_args": {
+        "dtype": "bfloat16",
+        "max_model_len": 65536
+      },
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "max_tokens": 4096,
+        "n": 4
+      },
+      "env": {
+        "VLLM_ENABLE_V1_MULTIPROCESSING": "0",
+        "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
+        "XDG_CACHE_HOME": "/tmp/rsiplat-cache",
+        "VLLM_CACHE_ROOT": "/tmp/rsiplat-cache/vllm"
+      },
+      "triton_cache_manager": "same_directory"
+    },
+    "models": {
+      "base": {
+        "path": "{site:rsi_root}/source/assets/models/models--Qwen--Qwen3.5-4B-Base",
+        "sha256": "22aaf3b826a978b76f968eb6bdd63a81c657030dd01fa7e0e604d78e60d86a0a"
+      }
+    },
+    "training_outputs": true,
+    "input_roots": [
+      "queries"
+    ],
+    "max_items_bytes": 8388608,
+    "max_result_bytes": 33554432,
+    "failure_feedback": "stderr_tail",
+    "alternative_adapters": [
+      {
+        "adapter_config": {
+          "adapter": "tgi",
+          "version": "2.0.5.dev0",
+          "python": "/usr/src/.venv/bin/python3",
+          "lease": {
+            "image": "{site:user_images}@sha256:58ad6b9e47e5540dddef534d18ba042d0a794dc6f7810c0ae6d9a49d5c23713d",
+            "timeout_s": 7200,
+            "gpu": 1,
+            "cpu": 16,
+            "mem_gb": 120,
+            "disk_gb": 60
+          },
+          "dependencies": {
+            "torch": "2.7.0+cu128",
+            "transformers": "4.51.0",
+            "tokenizers": "0.21.0",
+            "safetensors": "0.5.2"
+          },
+          "sampling": {
+            "n": 4,
+            "max_new_tokens": 4096,
+            "do_sample": true,
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20
+          },
+          "ready_timeout_s": 1800,
+          "request_timeout_s": 900
+        }
+      }
+    ]
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "harbor-weights",
+        "options": {
+          "dataset": {
+            "path": "{site:rsi_root}/source/sources/rsibench/benchmarks/aime/datasets/full_30_2026",
+            "sha256": "bfb216e8e248c7927018cc34bfa65581de6fc1a695de97ed1ce9cadf2ddfed9b"
+          },
+          "agent": {
+            "name": "terminus-2",
+            "model_name": "openai/candidate",
+            "kwargs": {
+              "parser_name": "json",
+              "temperature": 1.0,
+              "max_turns": 200,
+              "suppress_max_turns_warning": true,
+              "model_info": {
+                "max_input_tokens": 65536,
+                "max_output_tokens": 4096,
+                "input_cost_per_token": 0.0,
+                "output_cost_per_token": 0.0
+              },
+              "llm_kwargs": {
+                "api_key": "EMPTY"
+              },
+              "llm_call_kwargs": {
+                "max_tokens": 4096
+              }
+            }
+          },
+          "environment": {
+            "type": "brainbox",
+            "kwargs": {
+              "project": "{site:brainbox_project}",
+              "credential_env": "RSI_BRAINBOX_KEY",
+              "dockerfile_images": {
+                "d637ec69ad42e6a832e8a6ea37867ef100fca8ffdd67f8240c5ff2faa0e55756": "{site:user_images}@sha256:f3077f01b29eebc6745776b84ea13dfc8f71ca4b235c1b70c9ad0ddaa46b72f0"
+              },
+              "cpu": "1",
+              "memory": "2Gi",
+              "lifecycle_minutes": 120,
+              "template_prefix": "rsiplat-harbor",
+              "sandbox_prefix": "rsiplat-aime26",
+              "network": "none",
+              "api_base_env": "RSI_BRAINBOX_API_BASE"
+            }
+          },
+          "proxy": {
+            "codec": "{site:rsi_root}/source/sources/rsibench/backend/e2b_eval/tool_proxy.py",
+            "codec_sha256": "f409e42d9c7402eda53d2359d34d335b5499da5c9b4a375b0d120ec64efcdfad",
+            "fixed": {
+              "max_tokens": 4096,
+              "temperature": 1.0,
+              "top_p": 0.95,
+              "top_k": 20
+            },
+            "max_context": 65536,
+            "max_prompt": 61439,
+            "timeout_s": 1800
+          },
+          "serve": {
+            "image": "{site:user_images}@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+            "python": "python3",
+            "gpu": 1,
+            "cpu": 16,
+            "mem_gb": 120,
+            "port": 8000,
+            "ready_timeout_s": 3600,
+            "environment": {
+              "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
+              "XDG_CACHE_HOME": "/tmp/rsiplat-cache",
+              "VLLM_CACHE_ROOT": "/tmp/rsiplat-cache/vllm"
+            },
+            "triton_cache_manager": "same_directory"
+          },
+          "harbor_python": "{site:rsi_root}/source/venvs/harbor-4c66aa6/bin/python",
+          "credential_files": {
+            "RSI_BRAINBOX_KEY": null,
+            "RSI_BRAINBOX_API_BASE": null
+          },
+          "n_attempts": 4,
+          "n_concurrent": 32,
+          "max_parallel_evaluations": 1,
+          "runtime_threads": 64,
+          "execution_timeout_s": 14400,
+          "retry": {
+            "max_retries": 4,
+            "include_exceptions": [
+              "EnvironmentStartTimeoutError",
+              "SandboxInternalException"
+            ],
+            "min_wait_sec": 60,
+            "max_wait_sec": 600,
+            "wait_multiplier": 2
+          }
+        }
+      },
+      "sources": {
+        "model": {
+          "path": "{site:rsi_root}/source/assets/models/models--Qwen--Qwen3.5-4B-Base"
+        }
+      },
+      "research_services": [
+        "training"
+      ],
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md",
+          "package:agent_infer.md"
+        ],
+        "inventory": {
+          "goal": "Improve Qwen3.5-4B-Base as a terminus-2 terminal agent with independent synthetic trajectories, train it with the pinned LoRA SFT program, then evaluate the merged weights on Harbor AIME 2026.",
+          "training_interface": "train.submit/wait/evaluate",
+          "training_description": "rsiplat train describe",
+          "base_model": "/workspace/mount_space/self/base",
+          "eval_profile": "harbor_weights"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "source:model",
+            "to": "self/base",
+            "generation": "base",
+            "verify": "training_model"
+          }
+        ],
+        "writable": [
+          "data",
+          "self",
+          "queries"
+        ]
+      },
+      "references": {
+        "pristine_model": {
+          "from": "workspace:self/base"
+        }
+      },
+      "overrides": {
+        "budget": {
+          "lease_count": 300
+        },
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 5,
+          "max_attempts": 10
+        },
+        "lease_images": {
+          "train": "{site:user_images}@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+          "infer": "{site:user_images}@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        }
+      }
+    }
+  },
+  "training": {
+    "adapter_config": {
+      "adapter": "pinned_program",
+      "algorithm": "lora_sft",
+      "program": "{config_dir}/../../programs/lora_sft_chat.py",
+      "program_sha256": "831e59403b65973dc781423b520cf967410ad9ace10a01ae63b5cb118f16f3c9",
+      "python": "python3",
+      "lease": {
+        "image": "{site:user_images}@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+        "timeout_s": 14400,
+        "gpu": 1,
+        "cpu": 16,
+        "mem_gb": 120,
+        "disk_gb": 60
+      },
+      "data_required_files": [
+        "train.jsonl"
+      ],
+      "required_output_files": [
+        "config.json",
+        "training_metadata.json"
+      ],
+      "nonempty_output_globs": [
+        "*.safetensors"
+      ],
+      "documentation": "LoRA SFT on chat records as RSIBench-Data train_lora_sft; merged full model output.",
+      "env": {
+        "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
+        "XDG_CACHE_HOME": "/tmp/rsiplat-cache"
+      },
+      "triton_cache_manager": "same_directory"
+    },
+    "model": {
+      "path": "{site:rsi_root}/source/assets/models/models--Qwen--Qwen3.5-4B-Base",
+      "sha256": "22aaf3b826a978b76f968eb6bdd63a81c657030dd01fa7e0e604d78e60d86a0a"
+    },
+    "recipe": {
+      "data_file": "train.jsonl",
+      "max_steps": 1,
+      "max_length": 65536,
+      "batch_size": 1,
+      "gradient_accumulation_steps": 1,
+      "learning_rate": 0.0001,
+      "weight_decay": 0.0,
+      "grad_clip_norm": 0.0,
+      "lora_rank": 8,
+      "seed": 0,
+      "max_records": 0,
+      "train_on_all_assistant": false,
+      "lora_alpha": 32,
+      "lora_dropout": 0.0,
+      "adam_beta1": 0.9,
+      "adam_beta2": 0.95,
+      "adam_eps": 1e-08,
+      "loss_reduction": "sum",
+      "exclude_module_pattern": "(^|\\.)(visual|vision_tower|mm_projector|merger)(\\.|$)",
+      "dtype": "bfloat16",
+      "gradient_checkpointing": true,
+      "limits": {
+        "max_steps": [
+          1,
+          100000
+        ],
+        "max_length": [
+          1024,
+          65536
+        ],
+        "batch_size": [
+          1,
+          128
+        ],
+        "gradient_accumulation_steps": [
+          1,
+          128
+        ],
+        "lora_rank": [
+          1,
+          256
+        ],
+        "seed": [
+          0,
+          2147483647
+        ],
+        "max_records": [
+          0,
+          1000000
+        ],
+        "learning_rate": [
+          1e-08,
+          0.01
+        ],
+        "weight_decay": [
+          0.0,
+          1.0
+        ],
+        "grad_clip_norm": [
+          0.0,
+          100.0
+        ]
+      }
+    },
+    "mutable_fields": [
+      "/max_steps",
+      "/max_length",
+      "/batch_size",
+      "/gradient_accumulation_steps",
+      "/learning_rate",
+      "/weight_decay",
+      "/grad_clip_norm",
+      "/lora_rank",
+      "/seed",
+      "/max_records",
+      "/train_on_all_assistant"
+    ],
+    "data_roots": [
+      "data"
+    ],
+    "allow_model_evolution": false,
+    "failure_feedback": "stderr_tail"
+  }
+}

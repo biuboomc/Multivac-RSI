@@ -11,8 +11,10 @@ from pathlib import Path
 from rsiplat import library_catalog
 
 DOC = Path(__file__).parents[1] / "docs/DELIVERY_STATE.md"
-#: The three contracts the report counts. `perf` and `base` are not contracts.
-CONTRACTS = ("train", "infer", "eval")
+#: What the report counts. Neither `perf` nor `base` is a contract, but one
+#: `perf` row is driven through the evaluation contract, so the report counts it
+#: and this holds it to that.
+CONTRACTS = ("train", "infer", "eval", "perf")
 #: What the report means by "adapted": a run configuration can select it.
 ADAPTED = library_catalog.CLAIMS_CODE
 
@@ -41,10 +43,11 @@ def table_rows(heading: str) -> list[list[str]]:
 def test_the_adapted_count_per_contract_matches_the_catalog():
     by_role = counts()
     stated = {}
-    for cells in table_rows("## 一、三个契约里适配的库的数量"):
+    for cells in table_rows("## 一、各契约里适配的库的数量"):
         label, adapted, total = cells[0], cells[1], cells[2]
         stated[label] = (int(adapted), int(total))
-    names = {"train": "训练", "infer": "推理", "eval": "评测"}
+    names = {"train": "训练", "infer": "推理", "eval": "评测",
+             "perf": "性能（走评测契约）"}
     expected_adapted = expected_total = 0
     for role in CONTRACTS:
         adapted = sum(count for status, count in by_role[role].items() if status in ADAPTED)

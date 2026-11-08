@@ -1,0 +1,8 @@
+{
+  "schema_version": "rsiplat.human_step.v1",
+  "step": "round/1/change->experiment/0",
+  "reported_by": "fleet-operator",
+  "note": "two racks, 48 production netlists",
+  "reported_at": 1793604777.6636682,
+  "value": 1.401
+}

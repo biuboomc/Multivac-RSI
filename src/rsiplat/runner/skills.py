@@ -20,7 +20,19 @@ PLATFORM_SKILLS: tuple[str, ...] = (
 )
 PLATFORM_COMPUTE_SKILL = PLATFORM_SKILLS[0]
 PLATFORM_STARTUP_SKILL = "rsiplat-startup.md"
-_SKILL_ENGINES = frozenset({"dsh", "codex", "opencode", "pi"})
+
+
+def _skill_engines() -> frozenset[str]:
+    """Engines whose surface the packaged platform skills are seeded into.
+
+    Off the one harness registry: this was a set of engine names here, which
+    an added engine was silently missing from.  Resolved on use, because the
+    engines import this module and would otherwise import it in a cycle.
+    """
+    from rsiplat.harness_engine import harness_engines
+
+    return frozenset(name for name, engine in harness_engines().items() if engine.platform_skills)
+
 _SKILLS_DIR = Path(__file__).resolve().parent / "skills_data"
 
 
@@ -42,10 +54,10 @@ def load_platform_compute_skill() -> str:
 def seed_platform_skills(surface: HarnessSurface, *, force: bool = False) -> list[Path]:
     """Seed platform skills into ``harness/<engine>/skills/``.
 
-    Seeds operation skills for dsh / codex / opencode / pi.
+    Seeds operation skills for every engine that declares ``platform_skills``.
     Returns paths written or already present. Idempotent unless ``force``.
     """
-    if surface.engine not in _SKILL_ENGINES:
+    if surface.engine not in _skill_engines():
         return []
     surface.ensure()
     written: list[Path] = []

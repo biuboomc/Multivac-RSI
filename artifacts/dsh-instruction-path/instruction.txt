@@ -1,0 +1,1 @@
+Our LUT-6 mapper is leaving too many LUTs on the EPFL circuits. Get it under the baseline on instances we have not tuned on, four CPUs at a time, and when something works put the mapping skill into the harness we actually ship. The numbers have to come off the real fleet, not a simulator.

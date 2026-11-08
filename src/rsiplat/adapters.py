@@ -282,6 +282,24 @@ class AdapterRegistration:
 T = TypeVar("T")
 
 
+def permitted_adapters(default,adapters,*,kind):
+    """The libraries a run permits for one role, by adapter name.
+
+    ``adapters`` is None for a run that configured a single library, which is
+    the one-element case of the same rule: the configured default is always
+    permitted, and every key is its adapter's own capability identity.
+    """
+    name=default.capabilities().name
+    if adapters is None:return {name:default}
+    permitted=dict(adapters)
+    if permitted.get(name) is not default:
+        raise ValueError('the configured default '+kind+' library must be among the permitted adapters')
+    for key,adapter in permitted.items():
+        if adapter.capabilities().name!=key:
+            raise ValueError('permitted '+kind+' adapter name differs from its capability identity: '+str(key))
+    return permitted
+
+
 class AdapterRegistry:
     """Small explicit registry; task packages select names, not Python imports."""
 

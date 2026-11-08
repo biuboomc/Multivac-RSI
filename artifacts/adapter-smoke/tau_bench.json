@@ -1,0 +1,128 @@
+{
+ "started": "2026-11-04T06:31:25+0000",
+ "ok": true,
+ "image_python": "3.12.14",
+ "tau-bench": "0.1.0",
+ "litellm": "1.106.6",
+ "mcp": "2.3.0",
+ "retail": {
+  "test_tasks": 115,
+  "users": 500,
+  "products": 50
+ },
+ "registered_evaluations": [
+  "command",
+  "deepeval",
+  "evalscope",
+  "evaluation_group",
+  "inspect_ai",
+  "lighteval",
+  "lm_eval_harness",
+  "lmms_eval",
+  "opencompass",
+  "ragas",
+  "tau_bench",
+  "vlmevalkit"
+ ],
+ "adapter_class": "TauBenchAdapter",
+ "argv": [
+  "/usr/local/bin/python",
+  "{driver}",
+  "{spec}",
+  "{results}"
+ ],
+ "driver_sha256": "c7c69b202dac90ee9dd209f832034df5b1e7ed5949da91a5604777b4d93f5edc",
+ "key_in_argv": false,
+ "wall_s": 52.4,
+ "metrics": {
+  "retail.task0.trial0.reward": 1.0,
+  "retail.task0.trial0.turns": 24.0,
+  "retail.reward_mean": 1.0,
+  "retail.reward_min": 1.0,
+  "retail.tasks_scored": 1.0,
+  "retail.pass_rate": 1.0
+ },
+ "metadata": {
+  "library": "tau_bench",
+  "returncode": 0,
+  "agent_model": {
+   "model": "deepseek-v4.1-flash",
+   "provider": "openai"
+  },
+  "user_model": {
+   "model": "deepseek-v4.1-flash",
+   "provider": "openai",
+   "strategy": "llm"
+  },
+  "api_base": "[redacted: site llm_gateway]",
+  "run_config": {
+   "model": "deepseek-v4.1-flash",
+   "model_provider": "openai",
+   "user_model": "deepseek-v4.1-flash",
+   "user_model_provider": "openai",
+   "env": "retail",
+   "agent_strategy": "tool-calling",
+   "user_strategy": "llm",
+   "task_split": "test",
+   "num_trials": 1,
+   "temperature": 0.0,
+   "seed": 10,
+   "max_concurrency": 1,
+   "start_index": 0,
+   "end_index": 1
+  },
+  "driver_sha256": "c7c69b202dac90ee9dd209f832034df5b1e7ed5949da91a5604777b4d93f5edc",
+  "scored_by": "the tau-bench environment itself; this bridge does not compute or post-process the reward",
+  "results": "tau_bench_output.json",
+  "target": "/workspace/shared/rsi/adapter-smoke-runs/tau-bench-eval/run/evaluation_target.json",
+  "dependency_versions": {
+   "litellm": "1.106.6",
+   "mcp": "2.3.0",
+   "tau-bench": "0.1.0"
+  }
+ },
+ "feedback": {
+  "metrics": {
+   "retail.reward_mean": 1.0
+  }
+ },
+ "key_in_spec": false,
+ "spec": {
+  "model": "deepseek-v4.1-flash",
+  "model_provider": "openai",
+  "user_model": "deepseek-v4.1-flash",
+  "user_model_provider": "openai",
+  "env": "retail",
+  "agent_strategy": "tool-calling",
+  "user_strategy": "llm",
+  "task_split": "test",
+  "num_trials": 1,
+  "temperature": 0.0,
+  "seed": 10,
+  "max_concurrency": 1,
+  "start_index": 0,
+  "end_index": 1,
+  "log_dir": "/workspace/shared/rsi/adapter-smoke-runs/tau-bench-eval/run/tau_bench_results"
+ },
+ "job": "adpsmoke-tau-bench-20261104-143044-a674a0-45279646",
+ "lease": {
+  "gpu": 0,
+  "cpu": 4,
+  "memory_mb": 16384,
+  "charged_group": "{site:cpu_charged_group}",
+  "namespace": "{site:cpu_namespace}",
+  "private_machine": "group"
+ },
+ "image": "{site:user_images}:rsiplat-tau-bench-010-20261101",
+ "what_this_is": "rsiplat's tau-bench adapter driven against a real served model from inside the library's own pushed image, built by default_evaluation_registry()/evaluation_adapter_from_config. The served model played both the agent and the simulated user, and the retail environment scored the trajectory.",
+ "the_environment_owns_the_score": "This is the one thing that makes this bridge a different shape from the other endpoint ones. The others ask a library to grade an answer. tau-bench runs a conversation and then its own environment compares the database writes the agent made against the task's ground truth and returns a reward. Nothing on the platform side computes, rescales or post-processes that number; the receipt's metadata says so in a field of its own, and the metrics are the environment's reward plus the aggregates over it.",
+ "does_it_reproduce_the_lock": "YES. The lock recorded retail task 0 at reward 1.0 with r_actions 1.0 over a 24-turn trajectory with five actions matching ground truth exactly; this run read reward 1.0 over a 24-turn trajectory on the same task through the platform adapter, in 52.4s. One task of the 115 in retail test is a pipeline proof, not a measurement of the benchmark.",
+ "the_bug_that_cost_the_first_try": "tau_bench.run builds its checkpoint path as f\"{config.log_dir}/{config.agent_strategy}-{config.model.split('/')[-1]}-...\" and then \"..._user-{config.user_model}-{config.user_strategy}_{time_str}.json\". The agent model is passed through split('/')[-1]; the user model is interpolated raw. The first smoke used the litellm-style name openai/deepseek-v4.1-flash for both, so the user model put a path separator inside the filename -- and because the library only does os.makedirs(config.log_dir), that directory did not exist. The conversation ran, the environment scored it, and then the save raised FileNotFoundError and the whole run was lost. Reading the library then settled it: both the agent and the simulated user call litellm.completion(model=self.model, custom_llm_provider=self.provider, ...), so the provider travels in its own argument and the name must be bare. The adapter now refuses a slash in either model name, with that reason, rather than discovering it after paying for a trajectory.",
+ "why_a_task_range_is_required": "RunConfig.end_index defaults to -1, which is every task in the split: 115 multi-turn conversations for retail test, each with two model calls per turn. The adapter refuses a missing range so that an accidental configuration cannot become enormously expensive, and refuses shuffle because it would make start_index and end_index stop identifying which tasks were run.",
+ "not_covered": [
+  "one task of the 115 in retail test, one trial, one agent strategy (tool-calling) and one user strategy (llm)",
+  "the airline environment is allowed by the adapter but has never been driven here",
+  "the few-shot agent strategy and its displays file are refused",
+  "both the agent and the simulated user were the same served model, so this says nothing about a harder or easier simulated user"
+ ]
+}

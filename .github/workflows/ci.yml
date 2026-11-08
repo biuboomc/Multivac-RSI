@@ -20,3 +20,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e .[dev]
       - run: python -m pytest
+      # A committed site profile is the one leak the repository can catch on its
+      # own: the check reads every profile under examples/sites that is not the
+      # template and looks for its values in the tracked files, so a profile that
+      # should have stayed git-ignored fails here. With no profile present -- the
+      # normal case on a runner -- it says so and passes.
+      - run: python scripts/site_leak_check.py .
