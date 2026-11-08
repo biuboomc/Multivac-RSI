@@ -220,6 +220,27 @@ def evaluation_adapter_from_config(target: Mapping[str, object], *, registry: Ad
     return registry.validate("evaluation", adapter)
 
 
+def evaluator_for_target(target: Mapping[str, object], *, registry: AdapterRegistry | None = None,
+                         runtime_context=None) -> tuple[object | None, object | None]:
+    """``(adapter, backend)`` for one evaluation target: exactly one is set.
+
+    The choice was written out at the single site that opened a session from a
+    package. A second session on a second set has to make the identical
+    choice, and a target scored through a backend in one session and an
+    adapter in the other is two different measurements of the same set, so
+    the decision lives here rather than in each caller.
+    """
+    registry = registry if registry is not None else default_evaluation_registry()
+    lifecycle = bool(target.get("backend_api_version")
+                     or target.get("execution_mode") == "async"
+                     or target.get("required_capabilities"))
+    if not lifecycle and target.get("adapter") in registry.names("evaluation"):
+        return (evaluation_adapter_from_config(target, registry=registry,
+                                               runtime_context=runtime_context), None)
+    return (None, evaluation_backend_from_config(target, registry=registry,
+                                                 runtime_context=runtime_context))
+
+
 def evaluation_backend_from_config(target: Mapping[str, object], *, registry: AdapterRegistry | None = None,
                                    runtime_context: EvaluationRuntimeContext | None = None) -> object:
     from rsiplat.evaluation_backend import evaluation_requirement_errors, negotiate_evaluation_backend, EvaluationCapabilityError

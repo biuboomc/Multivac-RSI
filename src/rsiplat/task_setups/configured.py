@@ -263,7 +263,8 @@ class ConfiguredTaskSetup:
     finalization_phases = ("final",)
 
     def __init__(self, *, evaluation, sources=None, agent=None, workspace=None, references=None,
-                 final=None, research_services=(), staging_prefix="/workspace/mount_space", overrides=None,
+                 final=None, probe=None, research_services=(),
+                 staging_prefix="/workspace/mount_space", overrides=None,
                  baseline_before_agent=False, improvement_objects=None,
                  invocation_levels=None, monitor_rules=None):
         _keys(evaluation, ("plugin", "options"), "evaluation")
@@ -325,6 +326,25 @@ class ConfiguredTaskSetup:
         self.invocation_levels = tuple(load_invocation_level(row)
                                        for row in tuple(invocation_levels or ()))
         self.final_config = _keys(dict(final), ("candidates", "target", "report"), "final") if final is not None else None
+        # A second, unbilled set for the levels that name it. Shaped exactly
+        # like ``final``: an overlay on the run's own evaluation target, which
+        # is how the one other second-set session in this file is configured.
+        # ``set`` is the name a level puts in ``evaluates``.
+        self.probe_config = _keys(dict(probe), ("set", "target"), "probe") if probe is not None else None
+        if self.probe_config is not None:
+            if not str(self.probe_config.get("set") or "").strip():
+                raise ValueError("probe.set names the set a level's 'evaluates' refers to")
+            if not dict(self.probe_config.get("target") or {}):
+                raise ValueError(
+                    "probe.target selects the second set; an empty overlay would open a "
+                    "second session on the set this run already evaluates")
+            named = {level.evaluates for level in self.invocation_levels if level.evaluates}
+            if named != {str(self.probe_config["set"]).strip()}:
+                raise ValueError(
+                    "probe.set is %r but the invocation levels are scored on %s; a set "
+                    "nothing names is a session nothing calls"
+                    % (str(self.probe_config["set"]).strip(),
+                       ", ".join(sorted(repr(one) for one in named)) or "this run's own set"))
         self.required_research_services = tuple(research_services)
         self.staging_prefix = staging_prefix
         for item in self.agent_config.get("brief", ()):
@@ -691,6 +711,32 @@ class ConfiguredTaskSetup:
         self._bind_evaluation(host, package, mount, resume=False)
         (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount)}) + "\n", encoding="utf-8")
 
+    def _open_probe_set(self, host, package, mount):
+        """The session that measures the levels naming a second set, if any.
+
+        A Broker session is bound to one evaluation target, so a level scored
+        on a set this run does not evaluate is measured by a second session on
+        that set -- the same answer ``_final_protocol`` already gives for the
+        sealed set, and for the same reason. This one is unbilled, holds no
+        levels of its own (the Agent still arrives at the gate session, which
+        still decides which levels exist) and writes its receipts under its
+        own root.
+        """
+        if self.probe_config is None:
+            return None
+        from rsiplat.eval_broker import EvalBroker
+        from rsiplat.evaluation_runtime import evaluator_for_target
+        name = str(self.probe_config["set"]).strip()
+        target = {**thaw_json(package.host.run_intent.evaluation),
+                  **thaw_json(self.probe_config.get("target", {}))}
+        adapter, backend = evaluator_for_target(target, registry=self.registry,
+                                                runtime_context=self.context)
+        return {name: EvalBroker.open(
+            None, workroot=mount, run_dir=host.run_dir / ("probe_set/" + name),
+            journal=host.trajectory_journal(),
+            evaluation_adapter=adapter, evaluation_backend=backend,
+            evaluation_target=target)}
+
     def _bind_evaluation(self, host, package, mount, *, resume):
         from rsiplat.artifacts import share_private_copy
         from rsiplat.eval_broker import EvalBroker
@@ -701,7 +747,9 @@ class ConfiguredTaskSetup:
         if self.object_roots or package.host.improvement_objects:
             from rsiplat.improvement_object import VersionLedger
             ledger = VersionLedger(host.run_dir / "control/objects")
+        self.probe_session = self._open_probe_set(host, package, mount)
         self.broker = EvalBroker.open_from_package(package, workroot=mount, run_dir=host.run_dir / "heval",
+                                                   level_sessions=self.probe_session,
                                                    adapter_registry=self.registry, journal=host.trajectory_journal(),
                                                    resume=resume, object_ledger=ledger,
                                                    levels=self.invocation_levels,

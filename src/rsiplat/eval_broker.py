@@ -340,6 +340,14 @@ class EvalBroker:
     #: never evaluates. See :meth:`open_final` for why that is a session of its
     #: own rather than a second level on the gate session.
     final_protocol: bool = False
+    #: ``profile_id`` -> the sibling session that performs the levels naming
+    #: it in ``InvocationLevel.evaluates``. A session is bound to one
+    #: evaluation target (frozen below, backend negotiated once against it),
+    #: so a level scored on a second set is performed by a second session on
+    #: that set and never by re-targeting this one. One hop only: a sibling
+    #: holds no siblings of its own, so a lookup always ends at the session
+    #: that does the scoring itself.
+    level_sessions: Mapping[str, Any] = field(default_factory=dict)
     #: One entry per evaluator call this session made, billed or not. The
     #: billed ones are also in :attr:`_history`; this is what lets
     #: ``billed_attempts`` state that the unbilled ones are not.
@@ -358,6 +366,7 @@ class EvalBroker:
                 "a final/sealed session performs its billed measurement and nothing else; "
                 "an unbilled level may not be bound to it -- probing a sealed set voids "
                 "the seal")
+        self.level_sessions = self._validated_level_sessions(self.level_sessions)
         if self.evaluation_adapter is None and self.evaluation_backend is None:
             raise ValueError("evaluation requires a configured EvaluationBackend or EvaluationAdapter")
         self.evaluation_target = freeze_json(self.evaluation_target)
@@ -428,6 +437,7 @@ class EvalBroker:
         objects: tuple[Any, ...] = (),
         object_ledger: Any = None,
         levels: tuple[Any, ...] = (),
+        level_sessions: Mapping[str, Any] | None = None,
         final_protocol: bool = False,
         resume: bool = False,
     ) -> "EvalBroker":
@@ -457,6 +467,7 @@ class EvalBroker:
             improvement_objects=tuple(objects),
             object_ledger=object_ledger,
             levels=tuple(levels),
+            level_sessions=dict(level_sessions or {}),
             final_protocol=bool(final_protocol),
             # A final session keeps no separate state file: its state *is* the
             # official receipt tree it writes, and that tree is what a resumed
@@ -566,6 +577,7 @@ class EvalBroker:
         object_roots: Mapping[str, Any] | None = None,
         object_ledger: Any = None,
         levels: tuple[Any, ...] = (),
+        level_sessions: Mapping[str, Any] | None = None,
     ) -> "EvalBroker":
         """Open a broker from the explicit configured evaluation lifecycle."""
         from rsiplat.task_package import TaskPackage
@@ -576,13 +588,9 @@ class EvalBroker:
         levels = cls._bind_levels(package, levels)
         target = package.host.run_intent.to_dict()["evaluation"] if package.host.run_intent is not None else {}
         if evaluation_adapter is None and evaluation_backend is None:
-            from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config, evaluation_adapter_from_config
-            registry=adapter_registry if adapter_registry is not None else default_evaluation_registry()
-            lifecycle=bool(target.get('backend_api_version') or target.get('execution_mode')=='async' or target.get('required_capabilities'))
-            if not lifecycle and target.get('adapter') in registry.names('evaluation'):
-                evaluation_adapter=evaluation_adapter_from_config(target,registry=registry,runtime_context=runtime_context)
-            else:
-                evaluation_backend=evaluation_backend_from_config(target,registry=registry,runtime_context=runtime_context)
+            from rsiplat.evaluation_runtime import evaluator_for_target
+            evaluation_adapter, evaluation_backend = evaluator_for_target(
+                target, registry=adapter_registry, runtime_context=runtime_context)
         profile = package.host.eval_profiles[0] if package.host.eval_profiles else None
         artifact_adapter = None
         eval_config = getattr(package.host, "evaluation_config", None)
@@ -609,8 +617,66 @@ class EvalBroker:
             objects=objects,
             object_ledger=object_ledger,
             levels=levels,
+            level_sessions=level_sessions,
             resume=resume,
         )
+
+    def _validated_level_sessions(self, sessions: Any) -> Mapping[str, Any]:
+        """The sibling sessions, checked against the levels that name them.
+
+        ``InvocationLevel.evaluates`` names *which set* scores a level; this
+        mapping says *who* measures it. Three checks are what make that naming
+        honest rather than decorative:
+
+        * A level may not name a set nobody opened a session on. Without this
+          the declaration reads "scored on the training set" while the call
+          lands on this session's own set -- the silent openness change
+          ``_bind_levels`` already refuses in its own words.
+        * A sibling is neither this session nor a holder of siblings, so one
+          lookup always ends at a session that performs the call against its
+          own frozen target.
+        * A final/sealed session holds none, for the reason stated where it
+          refuses unbilled levels outright: it performs its billed
+          measurement and nothing else.
+        """
+        rows = dict(sessions or {})
+        named = {str(getattr(level, "evaluates", "") or "")
+                 for level in self.levels} - {""}
+        unopened = sorted(named - set(rows))
+        if unopened:
+            raise ValueError(
+                "level(s) are scored on " + ", ".join(repr(one) for one in unopened)
+                + " but no session was opened on that set; open one and pass it as "
+                  "level_sessions, or drop 'evaluates' so the level is scored on the set "
+                  "this session evaluates")
+        if rows and self.final_protocol:
+            raise ValueError(
+                "a final/sealed session performs its billed measurement and nothing else, "
+                "so it holds no sibling session for an unbilled level")
+        for key, session in rows.items():
+            if session is self:
+                raise ValueError("a session is not its own sibling: " + repr(key))
+            if not isinstance(session, EvalBroker):
+                raise TypeError("level_sessions[%r] is not an EvalBroker" % key)
+            if getattr(session, "level_sessions", None):
+                raise ValueError(
+                    "the sibling session for %r holds siblings of its own; one hop only, "
+                    "so that the session a level reaches is the one measuring it" % key)
+        return rows
+
+    def _session_for(self, level: Any) -> "EvalBroker":
+        """The session that performs ``level``: this one, or the named set's."""
+        named = str(getattr(level, "evaluates", "") or "")
+        if not named:
+            return self
+        session = self.level_sessions.get(named)
+        if session is None:
+            # __post_init__ refuses this binding, so reaching here means the
+            # mapping was replaced after the session opened.
+            raise ValueError(
+                "level %r is scored on %r and this session holds no session on that set"
+                % (str(getattr(level, "name", "?")), named))
+        return session
 
     @classmethod
     def _bind_levels(cls, package: Any, levels: Any) -> tuple[Any, ...]:
@@ -619,11 +685,23 @@ class EvalBroker:
         A package that declares ``eval_profiles`` has said *which set* each
         profile is, and an unbilled level may only open the training one. This
         session evaluates one target, so it cannot route a call at a second
-        profile: that binding is refused here rather than silently probing the
-        gate set, which is the openness change ``resolve_probe_profile``
-        exists to make someone ask for.
+        profile -- and there are two honest answers to a level whose set is not
+        the session's, not one:
+
+        * The level says nothing about its set. Then it is scored on this
+          session's set whatever the profiles say, so the binding is refused
+          rather than silently probing the gate set, which is the openness
+          change ``resolve_probe_profile`` exists to make someone ask for.
+          This is the original rule and it is unchanged.
+        * The level names its set in ``evaluates``. Then it is measured by the
+          session opened on that set (``_session_for``), this session's target
+          is untouched, and what is checked here is that the name is real: a
+          profile this package declares, and the training one. That a session
+          was actually opened on it is checked in ``__post_init__``, which is
+          where the sessions are known.
         """
-        from rsiplat.eval_levels import resolve_probe_profile, sealed_by_position
+        from rsiplat.eval_levels import (ProfilePurpose, profile_purpose,
+                                         resolve_probe_profile, sealed_by_position)
         checked = cls._validated_levels(levels)
         profiles = tuple(getattr(package.host, "eval_profiles", ()) or ())
         if not checked or not profiles:
@@ -634,12 +712,36 @@ class EvalBroker:
                 "an unbilled level may not be bound to a package whose later eval profiles "
                 "are sealed only by their position; declare purpose on "
                 + ", ".join(positional))
+        declared = {str(getattr(one, "profile_id", "") or ""): one for one in profiles}
+        for level in checked:
+            want = str(getattr(level, "evaluates", "") or "")
+            if not want:
+                continue
+            if want not in declared:
+                raise ValueError(
+                    "level %r is scored on %r, which this package does not declare; it "
+                    "declares %s" % (level.name, want,
+                                     ", ".join(sorted(key for key in declared if key))
+                                     or "no named profile"))
+            purpose = profile_purpose(declared[want])
+            if purpose is not ProfilePurpose.TRAIN:
+                raise ValueError(
+                    "level %r is scored on %r, whose purpose is %r; an unbilled level may "
+                    "only open the training set -- probing the gate set is an openness "
+                    "change and probing a sealed one voids the seal"
+                    % (level.name, want, getattr(purpose, "value", purpose)))
+        if all(str(getattr(level, "evaluates", "") or "") for level in checked):
+            # Every level says which set scores it, so none is scored on this
+            # session's set and the question the refusal below asks of the
+            # profile order does not arise.
+            return checked
         resolution = resolve_probe_profile(profiles)
         if resolution.index != 0:
             raise ValueError(
-                "the training profile %r is not the one this session evaluates, and routing a "
-                "call at a second profile is not built; an unbilled level cannot be bound here"
-                % resolution.to_dict()["profile_id"])
+                "the training profile %r is not the one this session evaluates, and the "
+                "level does not say it is scored elsewhere; name that profile in the "
+                "level's 'evaluates' and open a session on it, or bind no unbilled level "
+                "here" % resolution.to_dict()["profile_id"])
         return checked
 
     @staticmethod
@@ -1530,7 +1632,23 @@ class EvalBroker:
 
     def _probe_score(self, level, label: str, path: Path, digest: str,
                      requester) -> tuple[dict, dict]:
-        """Score one candidate into the level's own receipt tree."""
+        """Score one candidate into the level's own receipt tree.
+
+        A level naming a second set is measured by that set's own session: it
+        holds the set's frozen target, the backend negotiated against it and
+        its own receipt tree, so it scores the candidate the way it scores any
+        other and nothing here re-targets this session.
+
+        The hop is structural rather than promised: the lookup lives here and
+        :meth:`_probe_score_here` does not do it, so the session a level
+        reaches is always the one that measures it, and a mapping cannot chain.
+        """
+        return self._session_for(level)._probe_score_here(
+            level, label, path, digest, requester)
+
+    def _probe_score_here(self, level, label: str, path: Path, digest: str,
+                          requester) -> tuple[dict, dict]:
+        """Score one candidate on *this* session's set, with no further lookup."""
         run_dir = level.receipt_dir(self._run_root()) / "evaluation_runs" / label
         run_dir.mkdir(parents=True, exist_ok=True)
         target = thaw_json(self.evaluation_target)

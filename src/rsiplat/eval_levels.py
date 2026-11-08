@@ -286,6 +286,15 @@ class InvocationLevel:
     access: AccessVolume = field(default_factory=AccessVolume)
     products: EvaluatorProducts = field(default_factory=EvaluatorProducts)
     receipt_root: str = "heval"
+    #: The ``profile_id`` whose instance set scores this level, when that is
+    #: not the set this session evaluates. Empty means the session's own set,
+    #: which is what every level did before this field existed. A session is
+    #: bound to one evaluation target (``EvalBroker.__post_init__`` freezes it
+    #: and the backend is negotiated once against it), so naming a second set
+    #: here does not re-target anything: it says *another session* performs
+    #: this level, and the Broker refuses the binding when no such session was
+    #: opened.
+    evaluates: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -294,6 +303,12 @@ class InvocationLevel:
         if not root or ".." in PurePosixPath(root).parts:
             raise EvalLevelError("a level's receipt root must be a plain run-relative path")
         object.__setattr__(self, "receipt_root", root)
+        evaluated = str(self.evaluates or "").strip()
+        object.__setattr__(self, "evaluates", evaluated)
+        if evaluated and self.access.billed:
+            raise EvalLevelError(
+                "a billed level is scored on the set its own session evaluates; "
+                "'evaluates' names a second set, so it is for unbilled levels only")
         if not self.access.billed:
             _reject_official_root(root)
             if self.openness.purpose is ProfilePurpose.SEALED:
@@ -313,9 +328,15 @@ class InvocationLevel:
         return base / label if label else base
 
     def to_dict(self) -> dict[str, Any]:
-        return {"schema_version": SCHEMA_VERSION, "name": self.name,
-                "openness": self.openness.to_dict(), "access": self.access.to_dict(),
-                "products": self.products.to_dict(), "receipt_root": self.receipt_root}
+        row = {"schema_version": SCHEMA_VERSION, "name": self.name,
+               "openness": self.openness.to_dict(), "access": self.access.to_dict(),
+               "products": self.products.to_dict(), "receipt_root": self.receipt_root}
+        # Only when named: every receipt already written records a level
+        # without this key, and a key that appears on all of them would make
+        # the old ones look like they had declared the default.
+        if self.evaluates:
+            row["evaluates"] = self.evaluates
+        return row
 
 
 #: A cheap probe: the training set, unbilled, many candidates, its own receipts.
@@ -355,7 +376,8 @@ BUILTIN_LEVELS: Mapping[str, InvocationLevel] = {
 #: Keys :func:`load_invocation_level` acts on. Anything else is refused,
 #: because a level setting nobody reads is a setting that is not in force.
 KNOWN_LEVEL_KEYS = frozenset({
-    "schema_version", "name", "receipt_root", "openness", "access", "products"})
+    "schema_version", "name", "receipt_root", "openness", "access", "products",
+    "evaluates"})
 
 
 def load_invocation_level(raw: Mapping[str, Any]) -> InvocationLevel:
@@ -397,7 +419,8 @@ def load_invocation_level(raw: Mapping[str, Any]) -> InvocationLevel:
             certify_threshold=bool(products_raw.get("certify_threshold", False)),
             overlap_screen=bool(products_raw.get("overlap_screen", False)),
             refuse_cross_mode=bool(products_raw.get("refuse_cross_mode", False))),
-        receipt_root=str(raw.get("receipt_root") or "heval"))
+        receipt_root=str(raw.get("receipt_root") or "heval"),
+        evaluates=str(raw.get("evaluates") or ""))
 
 
 # ------------------------------------------------------------- access volume
