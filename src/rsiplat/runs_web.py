@@ -35,8 +35,8 @@ from urllib.parse import unquote, urlparse
 
 from rsiplat import storage
 from rsiplat.run_compare import compare, rollup
-from rsiplat.run_facts import (budget, chart, counts, human, leases, list_facts, live_runs,
-                               highlights, narrative, read_facts, spend)
+from rsiplat.run_facts import (budget, chart, counts, cycle, human, leases, list_facts,
+                               live_runs, highlights, narrative, read_facts, receipts, spend)
 
 #: A run directory name, as the only thing a request may name.  Anything else
 #: cannot reach the filesystem: no request builds a path from request text.
@@ -439,6 +439,16 @@ def _handler(service: Service):
                         "highlights": [list(pair) for pair in highlights(entry)],
                     } for entry in narrative(
                         facts.path / "monitor_trajectory.jsonl", TRAJECTORY_ENTRIES)],
+                    # Where the run is in the three blocks and the three
+                    # connections between them, and every atomic operation it
+                    # has performed. The shape is decided in run_facts so this
+                    # panel and the terminal console's screen read one run the
+                    # same way; the page below only lays it out.
+                    "cycle": cycle(facts.path),
+                    # What was measured, on what, at what scale. A score is
+                    # carried beside its split, its instance count and its kind
+                    # because none of the three is optional for reporting it.
+                    "receipts": receipts(facts.path),
                     # The totals said what a run charged; these say what for.
                     # A lease is only in the ledger: control/compute_leases is
                     # empty once a run ends, and what a running run holds is in
@@ -704,6 +714,10 @@ tbody tr:hover { background: var(--grid); }
 tbody tr[aria-selected="true"] { background: var(--grid); outline: 1px solid var(--accent); }
 tr.group td { color: var(--soft); padding-top: 14px; cursor: default; }
 tr.group:hover { background: none; }
+/* The position the loop is in. The row also carries a glyph and its own words,
+   so this colour repeats a distinction rather than being the only one. */
+tr.at td { color: var(--accent); }
+td.wrap { white-space: normal; min-width: 22ch; }
 .pill {
   display: inline-block; min-width: 68px; text-align: center; padding: 0 6px;
   border-radius: 999px; border: 1px solid var(--line); color: var(--soft); font-size: 11px;
@@ -1010,6 +1024,85 @@ function curve(chart) {
    + (decisions ? ` ${decisions} upper-layer decision(s).` : "") + `</p>`;
 }
 
+// --- where the run is in its loop -------------------------------------------
+
+// The six positions and the steps taken, laid out. What a position or a step
+// is made of is run_facts.cycle's decision, so that this panel and the
+// terminal console's screen read one run the same way; nothing here names a
+// field of either.
+function loopPanel(loop) {
+  if (!loop || !loop.configured) {
+    return `<p class="note">${esc((loop && loop.reason)
+      || "this run's trajectory records no loop")}</p>`;
+  }
+  const head = [
+    typeof loop.rounds_declared === "number"
+      ? loop.rounds_declared + " rounds declared"
+      : "rounds " + String(loop.rounds_declared),
+    loop.rounds_run == null ? loop.laps_seen + " started" : loop.rounds_run + " run",
+    "depth " + loop.depth,
+    loop.finished ? "finished" : "still looping",
+    loop.stopped ? "stopped " + loop.stopped : "",
+  ].filter(Boolean).join(" · ");
+  // "now at" would be a claim about a run that stopped two days ago.
+  return `<p class="note">${esc(head)}${loop.at
+      ? ` · <b>▶ ${loop.finished ? "ended at" : "now at"}
+          ${esc(loop.at)}</b> — step ${loop.at_step}
+          of ${loop.of} in round ${loop.at_round}`
+      : ` · no step recorded yet`}</p>
+    ${loop.unreached.length ? `<p class="note">declared but not yet run:
+      ${loop.unreached.map(esc).join(", ")}</p>` : ""}
+    ${loop.replacements.map(r => `<p class="note">round ${r.round}: a layer replaced the
+      structure (${esc(r.version || "no version")})</p>`).join("")}
+    <table><thead><tr>
+      <th class="num">#</th><th>position</th><th>what it is</th>
+      <th class="clip">operations</th><th>by</th>
+      <th class="num">steps</th><th class="num">laps</th>
+    </tr></thead><tbody>${loop.positions.map(p => `<tr${p.current ? ` class="at"` : ""}>
+      <td class="num">${p.order}</td>
+      <td>${p.current ? "▶ " : (p.steps ? "● " : "○ ")}${esc(p.position)}</td>
+      <td class="wrap${p.steps ? "" : " dim"}">${esc(p.says)}${p.reason
+        ? `<br><span class="dim">${esc(p.reason)}</span>` : ""}</td>
+      <td class="clip" title="${esc(p.operations.join(", "))}">
+        ${esc(p.operations.join(", ")) || "-"}</td>
+      <td>${esc(p.performers.join(", ")) || "-"}</td>
+      <td class="num">${p.steps}</td>
+      <td class="num">${p.laps}</td></tr>`).join("")}</tbody></table>
+    ${loop.accounted ? "" : `<p class="note">This run recorded no reason for a position it
+      left empty: the reasons were added to the loop's opening record after it was launched,
+      so an empty position above means no operation of the algorithm's sat there, and not
+      that the declaration said why.</p>`}
+    <h3>every atomic operation</h3>
+    <ol class="traj">${loop.steps.length ? loop.steps.map(s => `
+      <li class="${s.framework ? "wait" : "said"}">
+        <span class="when">${esc(s.when)}</span>
+        <span class="what">${esc(s.operation)}</span>
+        <span class="field">r${s.round} ${esc(s.position)}</span>
+        ${s.nested ? `<span class="field">nested ${s.nested} deep</span>` : ""}
+        ${s.about.map(([name, text]) => `
+          <span class="field"><b>${esc(name)}</b> ${esc(text)}</span>`).join("")}
+      </li>`).join("") : '<li class="dim">no step recorded yet</li>'}</ol>`;
+}
+
+// Every receipt beside the scale its number is on. A score without its split,
+// its instance count and its kind is not reportable, so the three travel with
+// the metric and the page never shows one without the others.
+function measuredPanel(rows) {
+  if (!rows || !rows.length) {
+    return `<p class="note">this run has produced no receipt</p>`;
+  }
+  return `<ol class="traj">${rows.map(r => `
+    <li class="said">
+      <span class="when">${esc(r.final ? "final" : (r.probe ? "probe" : "attempt"))}</span>
+      <span class="what">${esc(r.label)}</span>
+      ${Object.keys(r.metrics).map(name => `
+        <span class="field"><b>${esc(name)}</b> ${esc(String(r.metrics[name]))}</span>`).join("")}
+      <span class="field ${r.scale.length ? "" : "error"}">${r.scale.length
+        ? "measured on " + r.scale.map(pair => esc(pair[0]) + " " + esc(pair[1])).join(", ")
+        : "on no recorded scale, so this number is not reportable"}</span>
+    </li>`).join("")}</ol>`;
+}
+
 // --- the run panel ----------------------------------------------------------
 
 function drawDetail(data) {
@@ -1026,6 +1119,10 @@ function drawDetail(data) {
       ${f.pinned ? "· pinned" : ""}${f.released ? "· released" : ""}</p>
     <h3>curve</h3>
     ${curve(data.chart)}
+    <h3>where it is in the loop</h3>
+    ${loopPanel(data.cycle)}
+    <h3>what it measured</h3>
+    ${measuredPanel(data.receipts)}
     <h3>what it charged</h3>
     <dl>
       <dt>wall</dt><dd>${b.wall_s ? (b.wall_s / 3600).toFixed(1) + " h" : "-"}</dd>

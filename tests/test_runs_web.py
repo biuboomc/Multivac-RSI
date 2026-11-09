@@ -432,10 +432,21 @@ def test_waiting_arrives_collapsed_so_a_decision_is_not_pushed_out_of_view(tmp_p
 
 
 def test_the_page_asks_the_host_what_a_row_is_about(service):
-    """The field names live in run_facts.NOTABLE, so the page must not list any."""
+    """The field names live in run_facts.NOTABLE, so the page must not label any.
+
+    Checked as a label and as a property read rather than as a bare substring
+    anywhere in the page. ``declared`` is also an ordinary English word, and
+    the loop panel has every right to it -- a loop declares its rounds and its
+    positions -- so a plain ``in PAGE`` search read ``rounds_declared`` as the
+    NOTABLE field of the same name and failed on a page that was doing nothing
+    wrong. What the rule is actually about is the page never naming a field of
+    a trajectory row, which is what these three forms cover.
+    """
     assert "entry.highlights" in PAGE
     for name in ("declared", "rationale", "stop_reason", "changed_surface"):
-        assert name not in PAGE
+        assert f"<b>{name}</b>" not in PAGE, f"the page labels the field {name!r}"
+        assert f'"{name}"' not in PAGE and f"'{name}'" not in PAGE
+        assert f".{name}" not in PAGE, f"the page reads the field {name!r} itself"
 
 
 def test_the_detail_carries_every_charge_and_the_leases_the_ledger_records(service):
@@ -446,3 +457,123 @@ def test_the_detail_carries_every_charge_and_the_leases_the_ledger_records(servi
     assert detail["leases"] == []
     assert "every charge" in PAGE and "leases it held" in PAGE
 
+
+
+# --- the loop, and what the run measured ------------------------------------
+
+SCHEMA = "rsiplat.monitor.trajectory.v1"
+
+
+def with_a_loop(root: Path, name: str = "web-loop") -> Path:
+    """A run whose trajectory records one lap over all six positions."""
+    run = a_run(root, name)
+
+    def step(ts, step_id, operation):
+        return {"ts": ts, "event": "loop_step_started", "schema": SCHEMA, "step": step_id,
+                "operation": operation, "position": step_id.split("/")[2],
+                "performer": "plugin"}
+
+    rows = [
+        {"ts": "2026-11-06T03:00:00Z", "event": "loop_started", "schema": SCHEMA,
+         "rounds": 2, "depth": 1, "free_positions": ["observe->change"],
+         "agent_positions": [], "operations": ["check", "edit", "look", "record"],
+         "unoccupied": {"observe->change": "this algorithm observes and mutates in one step"}},
+        step("2026-11-06T03:00:01Z", "round/1/observe/0", "look"),
+        step("2026-11-06T03:00:02Z", "round/1/change/0", "edit"),
+        step("2026-11-06T03:00:03Z", "round/1/change->experiment/0", "check"),
+        {"ts": "2026-11-06T03:05:00Z", "event": "loop_framework_evaluation", "schema": SCHEMA,
+         "ok": True, "step": "round/1/experiment/0", "attempt_id": "att-cc81ab80dc"},
+    ]
+    (run / "monitor_trajectory.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    (run / "final_evaluation/selected").mkdir(parents=True)
+    (run / "final_evaluation/selected/receipt.json").write_text(json.dumps({
+        "adapter": "solver-checker", "evaluator_fingerprint": "sha256:abc",
+        "metadata": {"split": "test", "instances": 7, "score": "ratio"},
+        "metrics": {"feasible_rate": 1.0, "mean_lut_ratio": 1.9255725086499347},
+    }), encoding="utf-8")
+    return run
+
+
+def serving(tmp_path):
+    """One console over a runs root the caller has already filled."""
+    (tmp_path / "store").mkdir(exist_ok=True)
+    return serve(tmp_path / "runs", tmp_path / "store", cache=tmp_path / "sizes.json")
+
+
+def test_the_detail_says_which_of_the_six_positions_the_loop_is_in(tmp_path):
+    with_a_loop(tmp_path / "runs")
+    running = serving(tmp_path)
+    try:
+        _status, detail = fetch(running.url + "api/run/web-loop")
+    finally:
+        running.stop()
+    loop = detail["cycle"]
+    assert loop["configured"] is True
+    assert [row["position"] for row in loop["positions"]] == [
+        "observe", "observe->change", "change", "change->experiment",
+        "experiment", "experiment->observe"]
+    assert [row["state"] for row in loop["positions"]] == [
+        "ran", "empty", "ran", "ran", "framework", "unreached"]
+    assert loop["positions"][1]["reason"].startswith("this algorithm observes")
+    # Mid-lap: the last step was the framework evaluation at position five.
+    assert loop["at"] == "experiment" and loop["at_step"] == 5 and loop["of"] == 6
+    assert loop["rounds_declared"] == 2 and loop["rounds_run"] is None
+    assert loop["finished"] is False and loop["unreached"] == ["record"]
+    assert [step["operation"] for step in loop["steps"]][:3] == ["look", "edit", "check"]
+    assert loop["steps"][3]["framework"] is True
+    assert loop["steps"][0]["when"] and loop["steps"][0]["when"] != "-"
+
+
+def test_a_run_with_no_loop_reaches_the_page_as_having_none(tmp_path):
+    """A layered run decides its own order, so it declares no loop and must not error."""
+    run = a_run(tmp_path / "runs", "web-noloop")
+    rows = [{"ts": "2026-11-07T14:00:01Z", "event": "layer.await", "ok": True,
+             "schema": SCHEMA} for _ in range(40)]
+    (run / "monitor_trajectory.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    running = serving(tmp_path)
+    try:
+        status, detail = fetch(running.url + "api/run/web-noloop")
+    finally:
+        running.stop()
+    assert status == 200
+    assert detail["cycle"]["configured"] is False
+    assert detail["cycle"]["positions"] == []
+    assert "no loop was configured for it" in detail["cycle"]["reason"]
+    assert detail["receipts"] == []
+
+
+def test_the_detail_carries_every_receipt_beside_the_scale_it_was_measured_on(tmp_path):
+    """A score alone is not reportable, so the split and the count travel with it."""
+    with_a_loop(tmp_path / "runs", "web-receipts")
+    running = serving(tmp_path)
+    try:
+        _status, detail = fetch(running.url + "api/run/web-receipts")
+    finally:
+        running.stop()
+    assert len(detail["receipts"]) == 1
+    row = detail["receipts"][0]
+    assert row["final"] is True and row["label"] == "selected"
+    assert row["metrics"]["mean_lut_ratio"] == 1.9255725086499347
+    assert row["scale"] == [["split", "test"], ["instances", "7"], ["score", "ratio"]]
+    assert "what it measured" in PAGE and "where it is in the loop" in PAGE
+
+
+def test_the_loop_and_receipt_panels_ask_the_host_what_a_field_is(service):
+    """These names live in run_facts' constants, so no panel may label one itself.
+
+    The rule the trajectory panel already follows: if the page named the
+    fields, the terminal console and the web console would each hold an opinion
+    about what a step or a receipt is, and one run would read two ways. Checked
+    over the two new panels rather than the whole page, because ``score`` and
+    ``attempt_id`` are legitimately written out elsewhere -- by the curve's
+    axis label and by the attempts list -- and a blanket search would pass only
+    by accident of which names happen to collide.
+    """
+    from rsiplat.run_facts import SCALE, STEPPED
+    panels = PAGE.split("function loopPanel(")[1].split("function drawDetail(")[0]
+    assert "s.about" in panels and "r.scale" in panels
+    for name in STEPPED + SCALE:
+        assert f"<b>{name}</b>" not in panels, f"a panel labels {name!r} itself"
+        assert f'"{name}"' not in panels and f"'{name}'" not in panels

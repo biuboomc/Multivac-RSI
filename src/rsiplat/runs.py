@@ -43,9 +43,9 @@ from pathlib import Path
 from rsiplat import storage
 from rsiplat.runs_web import DEFAULT_PORT, ssh_session
 from rsiplat.run_chart import area, axis, sparkline, step_samples, ticks
-from rsiplat.run_facts import (RunFacts, ago, budget, chart, clock, counts, highlights, human,
-                               leases, list_facts, live_runs, narrative, read_facts, spend,
-                               tail_lines)
+from rsiplat.run_facts import (RunFacts, ago, budget, chart, clock, counts, cycle, highlights,
+                               human, leases, list_facts, live_runs, narrative, read_facts,
+                               receipts, spend, tail_lines)
 
 #: How many trajectory entries the trail screen reads. Waiting collapses, so
 #: this counts things that happened rather than rows that were written.
@@ -55,6 +55,13 @@ CHARGE_ENTRIES = 400
 #: How a collapsed run of quiet rows is marked. The palette signals nothing by
 #: colour alone, so waiting carries this and the word as well as a dim attribute.
 WAITED = "\u22ef"
+#: How the cycle screen marks the position the loop is in, one that operations
+#: have run at, and one that holds nothing. Each is a glyph *and* a word on the
+#: same line, because the palette signals nothing by colour alone; they are
+#: module constants because a 3.10 f-string expression may not hold an escape.
+HERE = "\u25b6"
+RUNG = "\u25cf"
+VACANT = "\u25cb"
 
 REFRESH_MS = 1000
 #: Sort orders the list cycles through; "size" only once sizes are measured.
@@ -717,6 +724,110 @@ class Console:
                 out.append((f"{'':<14}{chunk}", "muted"))
         return out
 
+    def cycle_display(self, facts, width: int) -> list:
+        """Where the loop stands in its six positions, then every step it took.
+
+        Two readings of one thing. The cycle as a standing shape says what each
+        of the three blocks and the three connections between them is declared
+        to be and who carries it out; the steps in the order they happened say
+        how far round the run actually got. Which fields either of those is
+        made of is ``run_facts.cycle``'s decision, so that the web console's
+        panel reads the same run the same way.
+        """
+        out = []
+        loop = cycle(facts.path)
+        if not loop["configured"]:
+            out.append(("this run has no configured loop", "accent"))
+            for chunk in textwrap.wrap(loop["reason"], max(20, width - 6)):
+                out.append((f"  {chunk}", "muted"))
+            return out
+        declared = loop["rounds_declared"]
+        out.append(("   ".join(filter(None, (
+            f"{declared} rounds declared" if isinstance(declared, int)
+            else f"rounds {declared}",
+            f"{loop['rounds_run']} run" if loop["rounds_run"] is not None
+            else f"{loop['laps_seen']} started",
+            f"depth {loop['depth']}",
+            "finished" if loop["finished"] else "still looping",
+            f"stopped {loop['stopped']}" if loop["stopped"] else ""))), "accent"))
+        if loop["at"]:
+            # "now at" would be a claim about a run that stopped two days ago.
+            out.append((f"{HERE} {'ended at' if loop['finished'] else 'now at'}"
+                        f" {loop['at']} — step {loop['at_step']}"
+                        f" of {loop['of']} in round {loop['at_round']}", "good"))
+        else:
+            out.append(("no step recorded yet", "warn"))
+        if loop["unreached"]:
+            out.append((f"declared but not yet run: {', '.join(loop['unreached'])}", "warn"))
+        for row in loop["replacements"]:
+            out.append((f"round {row['round']}: a layer replaced the structure"
+                        f" ({row['version'] or 'no version'})", "warn"))
+
+        out.append(("", ""))
+        out.append(("one lap, in order", "accent"))
+        for row in loop["positions"]:
+            mark = HERE if row["current"] else (RUNG if row["steps"] else VACANT)
+            kind = row["block"] if row["fill"] else "connection"
+            out.append((f"  {mark} {row['order']} {row['position']:<21}{kind:<12}"
+                        f"{row['says']}", "good" if row["current"] else ""))
+            for label, text in (("ran", ", ".join(row["operations"])),
+                                ("by", ", ".join(row["performers"])),
+                                ("reached", f"{row['steps']} steps over {row['laps']}"
+                                            f" lap{'' if row['laps'] == 1 else 's'}"
+                                 if row["steps"] else ""),
+                                ("because", row["reason"])):
+                if not text:
+                    continue
+                for chunk in textwrap.wrap(text, max(20, width - 26)) or [""]:
+                    out.append((f"{'':<8}{label:<15}{chunk}", "muted"))
+                    label = ""
+        if not loop["accounted"]:
+            out.append(("", ""))
+            for chunk in textwrap.wrap(
+                    "This run recorded no reason for a position it left empty: the reasons "
+                    "were added to loop_started after it was launched, so an empty position "
+                    "above means no operation of the algorithm's sat there, and not that "
+                    "the declaration said why.", max(20, width - 6)):
+                out.append((f"  {chunk}", "muted"))
+
+        out.append(("", ""))
+        out.append((f"every atomic operation ({len(loop['steps'])})", "accent"))
+        for step in loop["steps"]:
+            body = "   ".join(filter(None, (
+                *(f"{name} {text}" for name, text in step["about"]),
+                f"nested {step['nested']} deep" if step["nested"] else "")))
+            out.append((f"  {step['when']:<16}r{step['round']:<3}"
+                        f"{step['position']:<21}{step['operation']:<22}{body}",
+                        "muted" if step["framework"] else ""))
+        return out
+
+    def measured_display(self, facts, width: int) -> list:
+        """Every receipt the run produced, each beside the scale it was measured on.
+
+        A score alone is not reportable: ``1.9255725086499347`` is that number
+        on the *test* split, over *7* instances, as a *ratio*, and the same run
+        reports 1.41 on a five-instance validation split. Neither console could
+        show any of the three before, so neither could be read without opening
+        the receipt files by hand.
+        """
+        out = []
+        rows = receipts(facts.path)
+        if not rows:
+            out.append(("this run has produced no receipt", "accent"))
+            return out
+        for row in rows:
+            label = "final" if row["final"] else ("probe" if row["probe"] else "attempt")
+            out.append((f"{label:<9}{row['label']}", "accent"))
+            scale = "   ".join(f"{name} {text}" for name, text in row["scale"])
+            out.append((f"{'':<9}measured on {scale}" if scale else
+                        f"{'':<9}on no recorded scale, so this number is not reportable",
+                        "" if scale else "bad"))
+            for name, value in row["metrics"].items():
+                out.append((f"{'':<11}{name:<24}{value}", ""))
+            for chunk in textwrap.wrap(row["where"], max(20, width - 14)):
+                out.append((f"{'':<11}{chunk}", "muted"))
+        return out
+
     def charges(self, facts) -> list:
         """The ledger entries the charges screen shows; split out so it is read once."""
         return spend(facts.path, CHARGE_ENTRIES)
@@ -781,6 +892,21 @@ class Console:
         """What the run charged, entry by entry, and the leases it held."""
         self.scroll_screen(window, f"{facts.name} \u00b7 what it charged",
                            lambda width: self.spend_display(facts, width))
+
+    def cycle_screen(self, window, facts) -> None:
+        """How far round the loop the run has got, and every step of every lap.
+
+        A screen rather than a pane for the same reason the trail is one: a
+        four-lap run writes two dozen steps and a long one writes hundreds, and
+        the six positions above them have to stay on screen while those scroll.
+        """
+        self.scroll_screen(window, f"{facts.name} \u00b7 the loop",
+                           lambda width: self.cycle_display(facts, width))
+
+    def measured_screen(self, window, facts) -> None:
+        """Every receipt, each with the split, the instance count and the kind of number."""
+        self.scroll_screen(window, f"{facts.name} \u00b7 what it measured",
+                           lambda width: self.measured_display(facts, width))
 
     @property
     def orders(self) -> tuple:
@@ -1103,6 +1229,7 @@ class Console:
                     break
 
         footer = self.message or ("v what happened \u00b7 b what it charged"
+                                  " \u00b7 l the loop \u00b7 m what it measured"
                                   " \u00b7 d release \u00b7 p pin \u00b7 r reload \u00b7 q back")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
@@ -1306,11 +1433,17 @@ class Console:
                     self.stop_run(window, watching)
                 elif key == ord("y"):
                     self.clone_run(window, watching)
-                elif key in (ord("v"), ord("b")):
+                elif key in (ord("v"), ord("b"), ord("l"), ord("m")):
+                    # Four long readings of one run, one scrolling screen: a
+                    # scroll fixed in scroll_screen is fixed in all of them.
                     if key == ord("v"):
                         self.trail(window, watching)
-                    else:
+                    elif key == ord("b"):
                         self.charges_screen(window, watching)
+                    elif key == ord("l"):
+                        self.cycle_screen(window, watching)
+                    else:
+                        self.measured_screen(window, watching)
                     window.nodelay(True)
                     window.timeout(REFRESH_MS)
                 elif key == ord("r"):

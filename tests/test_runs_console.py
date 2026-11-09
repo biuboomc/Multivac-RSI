@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 
 from rsiplat import runs_web, storage
-from rsiplat.runs import (Console, GROUPS, SizeScan, cache_path, load_sizes, operator_ssh,
+from rsiplat.runs import (Console, GROUPS, HERE, SizeScan, cache_path, load_sizes, operator_ssh,
                           score_text, site_roots, web_public_base)
-from rsiplat.run_facts import list_facts, read_facts
+from rsiplat.run_facts import FRAMEWORK_STEP, cycle, list_facts, read_facts, receipts
 
 
 def write(path: Path, payload) -> None:
@@ -709,15 +709,39 @@ def test_a_run_with_no_trajectory_yet_reads_as_nothing_rather_than_failing(tmp_p
     assert console.trail_display(read_facts(run), 120) == []
 
 
-def test_the_watch_screen_advertises_the_trail_screen(tmp_path):
-    """A screen nothing points at is a screen nobody opens."""
-    import inspect
+def module_source(module) -> str:
+    """A module's own text, read from its file.
 
+    Not ``inspect.getsource``: that slices the file *on disk* using the line
+    numbers recorded when the module was imported, so once the file has been
+    edited since -- which is every run of this suite against a working tree --
+    it returns whatever now sits at those lines. It handed this suite the body
+    of ``draw_curve`` when asked for ``draw_run``, and the assertion then
+    passes or fails depending on how many lines someone added above.
+    """
+    return Path(module.__file__).read_text(encoding="utf-8")
+
+
+def method_body(source: str, name: str) -> str:
+    """One method's text, located by its name rather than by a line number."""
+    head = f"\n    def {name}("
+    start = source.index(head) + 1
+    rest = source.find("\n    def ", start + 1)
+    return source[start:rest if rest != -1 else len(source)]
+
+
+def test_the_watch_screen_advertises_every_reading_it_can_open(tmp_path):
+    """A screen nothing points at is a screen nobody opens."""
     from rsiplat import runs as module
-    source = inspect.getsource(module.Console.draw_run)
-    assert "v what happened" in source
-    dispatch = inspect.getsource(module.Console.loop)
-    assert 'key == ord("v")' in dispatch and "self.trail(window, watching)" in dispatch
+    source = module_source(module)
+    for label in ("v what happened", "b what it charged",
+                  "l the loop", "m what it measured"):
+        assert label in source, f"the watch footer does not advertise {label!r}"
+    for call in ("self.trail(window, watching)",
+                 "self.charges_screen(window, watching)",
+                 "self.cycle_screen(window, watching)",
+                 "self.measured_screen(window, watching)"):
+        assert call in method_body(source, "loop"), f"{call} is not wired to a key"
 
 
 def test_the_charges_screen_shows_the_lease_and_every_entry(tmp_path):
@@ -756,14 +780,292 @@ def test_the_charges_screen_says_so_when_no_lease_was_recorded(tmp_path):
     assert "the ledger records no lease for this run" in text
 
 
-def test_both_long_readings_of_a_run_share_one_scrolling_screen(tmp_path):
-    """Two screens, one loop: a scroll fixed in one must not need fixing twice."""
-    import inspect
-
+def test_every_long_reading_of_a_run_shares_one_scrolling_screen(tmp_path):
+    """Four screens, one loop: a scroll fixed in one must not need fixing four times."""
     from rsiplat import runs as module
-    for name in ("trail", "charges_screen"):
-        assert "self.scroll_screen(" in inspect.getsource(getattr(module.Console, name))
-    dispatch = inspect.getsource(module.Console.loop)
-    assert 'key in (ord("v"), ord("b"))' in dispatch
-    assert "b what it charged" in inspect.getsource(module.Console.draw_run)
+    source = module_source(module)
+    for name in ("trail", "charges_screen", "cycle_screen", "measured_screen"):
+        assert "self.scroll_screen(" in method_body(source, name), \
+            f"{name} does not scroll through the shared screen"
+    assert 'key in (ord("v"), ord("b"), ord("l"), ord("m"))' in method_body(source, "loop")
 
+
+
+# --- the loop: which of the six positions a run is in, and every step taken ---
+
+SCHEMA = "rsiplat.monitor.trajectory.v1"
+
+
+def step_row(ts: str, step_id: str, operation: str, performer: str = "plugin") -> dict:
+    """One ``loop_step_started``, shaped as loop_host writes it."""
+    return {"ts": ts, "event": "loop_step_started", "schema": SCHEMA, "step": step_id,
+            "operation": operation, "position": step_id.split("/")[2],
+            "performer": performer}
+
+
+def loop_run(root: Path, name: str, rows) -> Path:
+    """A run whose trajectory records a declared loop and nothing else of note."""
+    run = root / name
+    write(run / "control/run_config.json",
+          {"package": "/somewhere/examples/task_packages/rsibench_iea37_windfarm",
+           "agent": {"harness": "dsh", "driver": {"model": "deepseek-v4.1-flash"}}})
+    journal(run / "ledger.jsonl", [{"ts": 1000.0, "kind": "note", "wall_s": 0.0}])
+    journal(run / "monitor_trajectory.jsonl", rows)
+    return run
+
+
+def whole_lap(**started) -> list:
+    """One lap that touched all six positions, five declared and one framework-owned."""
+    opening = {"ts": "2026-11-06T03:00:00Z", "event": "loop_started", "schema": SCHEMA,
+               "rounds": 2, "depth": 1, "free_positions": [], "agent_positions": [],
+               "operations": ["check", "edit", "frame", "look", "record"]}
+    opening.update(started)
+    return [
+        opening,
+        step_row("2026-11-06T03:00:01Z", "round/1/observe/0", "look"),
+        step_row("2026-11-06T03:00:02Z", "round/1/observe->change/0", "frame"),
+        step_row("2026-11-06T03:00:03Z", "round/1/change/0", "edit"),
+        step_row("2026-11-06T03:00:04Z", "round/1/change->experiment/0", "check"),
+        # The position no operator fills leaves this behind instead.
+        {"ts": "2026-11-06T03:05:00Z", "event": "loop_framework_evaluation", "schema": SCHEMA,
+         "ok": True, "step": "round/1/experiment/0", "attempt_id": "att-cc81ab80dc"},
+        step_row("2026-11-06T03:05:01Z", "round/1/experiment->observe/0", "record"),
+        {"ts": "2026-11-06T03:05:02Z", "event": "loop_finished", "schema": SCHEMA,
+         "rounds_run": 1, "stopped": "score_reached"},
+    ]
+
+
+def test_one_lap_reads_as_all_six_positions_in_cycle_order(tmp_path):
+    """Three fills and the three connections between them, in the order of a lap."""
+    loop = cycle(loop_run(tmp_path, "loop-full", whole_lap()))
+    assert loop["configured"] is True and loop["reason"] == ""
+    assert [row["position"] for row in loop["positions"]] == [
+        "observe", "observe->change", "change", "change->experiment",
+        "experiment", "experiment->observe"]
+    assert [row["order"] for row in loop["positions"]] == [1, 2, 3, 4, 5, 6]
+    assert [row["fill"] for row in loop["positions"]] == [True, False, True, False, True, False]
+    assert [row["block"] for row in loop["positions"]] == [
+        "observe", "", "change", "", "experiment", ""]
+    # Every position has a step, and the one at experiment came from the
+    # framework event: a reader of loop_step_started alone sees five of six.
+    assert [row["steps"] for row in loop["positions"]] == [1, 1, 1, 1, 1, 1]
+    assert [row["state"] for row in loop["positions"]] == [
+        "ran", "ran", "ran", "ran", "framework", "ran"]
+    assert loop["positions"][4]["operations"] == []
+    assert loop["steps"][4]["framework"] is True
+    assert loop["steps"][4]["operation"] == FRAMEWORK_STEP
+    assert ("attempt_id", "att-cc81ab80dc") in loop["steps"][4]["about"]
+    # A lap that came all the way round ends on the connection that closes it.
+    assert loop["at"] == "experiment->observe"
+    assert (loop["at_step"], loop["of"]) == (6, 6)
+    assert loop["at_round"] == 1 and loop["positions"][5]["current"] is True
+    assert loop["rounds_declared"] == 2 and loop["rounds_run"] == 1
+    assert loop["finished"] is True and loop["stopped"] == "score_reached"
+    assert loop["unreached"] == []
+    assert [step["operation"] for step in loop["steps"]] == [
+        "look", "frame", "edit", "check", FRAMEWORK_STEP, "record"]
+    assert [("performer", "plugin")] == loop["steps"][0]["about"]
+
+
+def test_a_run_with_no_loop_says_so_instead_of_showing_six_empty_positions(tmp_path):
+    """The shape of a real layered run: it decides its own order, so it declares none."""
+    rows = [{"ts": "2026-11-07T14:00:00Z", "event": "layer_activation_opened", "ok": True,
+             "round": 1}]
+    rows += [{"ts": "2026-11-07T14:00:01Z", "event": "layer.await", "ok": True,
+              "schema": SCHEMA} for _ in range(50)]
+    loop = cycle(loop_run(tmp_path, "loop-none", rows))
+    assert loop["configured"] is False
+    assert loop["positions"] == [] and loop["steps"] == []
+    assert "no loop was configured for it" in loop["reason"]
+    # Not an error and not a zero: the fields a view reads are all answerable.
+    assert loop["at"] is None and loop["at_step"] is None and loop["of"] == 6
+    assert loop["rounds_run"] is None and loop["laps_seen"] == 0
+
+
+def test_a_position_declared_but_not_reached_is_not_a_position_left_empty(tmp_path):
+    """Four silences, and the view must not spell them all "nothing here"."""
+    rows = [
+        {"ts": "2026-11-06T03:00:00Z", "event": "loop_started", "schema": SCHEMA,
+         "rounds": "until_stop", "depth": 2,
+         "operations": ["check", "edit", "look", "record"],
+         "free_positions": ["observe->change"],
+         "agent_positions": ["experiment->observe"],
+         "unoccupied": {"observe->change": "this algorithm observes and mutates in one step"}},
+        step_row("2026-11-06T03:00:01Z", "round/1/observe/0", "look"),
+        step_row("2026-11-06T03:00:02Z", "round/1/change/0", "edit", performer="human"),
+    ]
+    loop = cycle(loop_run(tmp_path, "loop-part", rows))
+    by_name = {row["position"]: row for row in loop["positions"]}
+    assert by_name["observe"]["state"] == "ran"
+    assert by_name["change"]["state"] == "ran"
+    assert by_name["change"]["performers"] == ["human"]
+    # Declared nobody, with the reason the declaration recorded.
+    assert by_name["observe->change"]["state"] == "empty"
+    assert by_name["observe->change"]["reason"].startswith("this algorithm observes")
+    # Declared, and the run simply has not got there yet.
+    assert by_name["change->experiment"]["state"] == "unreached"
+    assert by_name["change->experiment"]["steps"] == 0
+    # The harness owns this one however it is declared.
+    assert by_name["experiment"]["state"] == "framework"
+    # The Agent's, which is neither an operation nor an absence.
+    assert by_name["experiment->observe"]["state"] == "agent"
+    # Each of the five reads as different words, not as five blanks.
+    assert len({row["says"] for row in loop["positions"]}) == 5
+    assert loop["unreached"] == ["check", "record"]
+    assert loop["at"] == "change" and loop["at_step"] == 3
+    assert loop["rounds_declared"] == "until_stop"
+    assert loop["rounds_run"] is None and loop["laps_seen"] == 1
+    assert loop["finished"] is False and loop["depth"] == 2
+    assert loop["accounted"] is True
+
+
+def test_a_run_that_recorded_no_reasons_does_not_claim_the_declaration_gave_none(tmp_path):
+    """free_positions has carried two meanings; only what both agree on is shown.
+
+    Until da6bf738 it meant "no operation is accountable for this position" and
+    after it means "declared nobody, with a reason". ac001-val-gepa-20261106a
+    was launched before that commit landed the same day, so its own record has
+    free positions and no reasons at all.
+    """
+    loop = cycle(loop_run(tmp_path, "loop-old", whole_lap(
+        free_positions=["observe->change", "experiment"],
+        operations=["check", "edit", "look", "record"])))
+    assert loop["accounted"] is False
+    assert all(row["reason"] == "" for row in loop["positions"])
+    # experiment is in free_positions here, and is still the harness's.
+    assert loop["positions"][4]["state"] == "framework"
+
+
+def test_a_nested_loops_step_keeps_its_own_place_and_is_not_counted_above(tmp_path):
+    """A step id can carry the step it ran inside: round/1/change/0/round/1/observe/0."""
+    rows = [
+        {"ts": "2026-11-06T03:00:00Z", "event": "loop_started", "schema": SCHEMA,
+         "rounds": 1, "depth": 2, "operations": ["edit", "inner"],
+         "free_positions": [], "agent_positions": []},
+        step_row("2026-11-06T03:00:01Z", "round/1/change/0", "edit"),
+        {"ts": "2026-11-06T03:00:02Z", "event": "loop_step_started", "schema": SCHEMA,
+         "step": "round/1/change/0/round/1/observe/0", "operation": "inner",
+         "position": "observe", "performer": "agent"},
+    ]
+    loop = cycle(loop_run(tmp_path, "loop-nested", rows))
+    assert [step["nested"] for step in loop["steps"]] == [0, 1]
+    assert loop["steps"][1]["position"] == "observe" and loop["steps"][1]["round"] == 1
+    by_name = {row["position"]: row for row in loop["positions"]}
+    # The inner step belongs to the lower loop, so this loop's observe is untouched.
+    assert by_name["observe"]["steps"] == 0 and by_name["observe"]["state"] == "unreached"
+    assert by_name["change"]["steps"] == 1
+    # And "where it is" is a position of this loop, not of the one inside it.
+    assert loop["at"] == "change"
+    assert loop["unreached"] == []
+
+
+def test_the_loop_is_read_from_the_top_of_a_journal_and_not_its_tail(tmp_path):
+    """loop_started is written before the first lap, so a tail reader loses the shape."""
+    rows = whole_lap()
+    rows[1:1] = [{"ts": "x", "event": "eval.wait", "ok": True, "schema": SCHEMA}
+                 for _ in range(6000)]
+    run = loop_run(tmp_path, "loop-long", rows)
+    assert (run / "monitor_trajectory.jsonl").stat().st_size > 256 * 1024
+    loop = cycle(run)
+    assert loop["configured"] is True and loop["depth"] == 1
+    assert len(loop["steps"]) == 6
+
+
+def test_the_loop_screen_shows_the_six_positions_and_every_atomic_operation(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = loop_run(runs, "loop-screen", whole_lap())
+    console = Console(runs, store, quiet_s=0.0)
+    lines = console.cycle_display(read_facts(run), 120)
+    text = "\n".join(line for line, _ink in lines)
+    assert "2 rounds declared" in text and "1 run" in text and "depth 1" in text
+    # This run finished, so it is not "now" anywhere.
+    assert "ended at experiment->observe" in text and "step 6 of 6" in text
+    assert "now at" not in text
+    for position in ("observe", "observe->change", "change", "change->experiment",
+                     "experiment", "experiment->observe"):
+        assert position in text
+    for operation in ("look", "frame", "edit", "check", "record"):
+        assert operation in text
+    assert FRAMEWORK_STEP in text
+    assert "att-cc81ab80dc" in text
+    assert "every atomic operation (6)" in text
+    # The position the loop is in is marked by a glyph and by words, so the
+    # palette's "nothing by colour alone" holds.
+    marked = [line for line, _ink in lines if HERE in line]
+    assert len(marked) == 2 and any("experiment->observe" in line for line in marked)
+    assert any(ink == "good" for _line, ink in lines)
+
+
+def test_the_loop_screen_on_a_run_with_no_loop_reads_as_having_none(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = loop_run(runs, "loop-screen-none",
+                   [{"ts": "2026-11-07T14:00:01Z", "event": "layer.await", "ok": True}])
+    console = Console(runs, store, quiet_s=0.0)
+    lines = console.cycle_display(read_facts(run), 120)
+    text = "\n".join(line for line, _ink in lines)
+    assert "this run has no configured loop" in text
+    assert "no loop was configured for it" in text
+    # No table of six empty rows, and no crash reading one.
+    assert "observe->change" not in text
+
+
+def test_the_measured_screen_never_shows_a_score_without_its_scale(tmp_path):
+    """1.9255725086499347 is that number on test, over 7 instances, as a ratio."""
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = loop_run(runs, "loop-receipts", whole_lap())
+    write(run / "final_evaluation/baseline-solver/receipt.json",
+          {"adapter": "solver-checker", "evaluator_fingerprint": "sha256:abc",
+           "metadata": {"split": "test", "instances": 7, "score": "ratio"},
+           "metrics": {"feasible_rate": 1.0, "mean_lut_ratio": 1.9255725086499347}})
+    write(run / "heval/evaluation_runs/att-cc81ab80dc/receipt.json",
+          {"adapter": "solver-checker",
+           "metadata": {"split": "validation", "instances": 5, "score": "ratio"},
+           "metrics": {"mean_lut_ratio": 1.4728758176399233}})
+    # A receipt whose metadata recorded no scale at all.
+    write(run / "heval/evaluation_runs/att-nothing/receipt.json",
+          {"adapter": "solver-checker", "metadata": {}, "metrics": {"mean_lut_ratio": 2.0}})
+    console = Console(runs, store, quiet_s=0.0)
+    lines = console.measured_display(read_facts(run), 120)
+    text = "\n".join(line for line, _ink in lines)
+    assert "1.9255725086499347" in text
+    assert "split test" in text and "instances 7" in text and "score ratio" in text
+    # The same run's attempt was measured on a different split, which is the
+    # whole reason a bare number cannot be reported.
+    assert "1.4728758176399233" in text
+    assert "split validation" in text and "instances 5" in text
+    assert "final" in text and "attempt" in text
+    assert "not reportable" in text
+    assert any(ink == "bad" for _line, ink in lines)
+
+
+def test_the_measured_screen_says_so_when_a_run_produced_no_receipt(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = loop_run(runs, "loop-no-receipts", whole_lap())
+    console = Console(runs, store, quiet_s=0.0)
+    lines = console.measured_display(read_facts(run), 120)
+    assert [line for line, _ink in lines] == ["this run has produced no receipt"]
+
+
+def test_a_probes_numbered_arm_is_named_by_the_probe_and_not_by_its_index(tmp_path):
+    """Found on real data: all seven probe receipts of one run read as "0".
+
+    A probe fans out and numbers its arms, so the directory a receipt sits in
+    is a bare index. Labelling by that directory made the list of receipts
+    seven identical rows with the ids only in the paths underneath them.
+    """
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = loop_run(runs, "probe-labels", whole_lap())
+    for probe in ("probe-144be3969e", "probe-3e4f13333f"):
+        write(run / f"heval/probe_evaluation/evaluation_runs/{probe}/0/receipt.json",
+              {"metadata": {"split": "validation", "instances": 5, "score": "ratio"},
+               "metrics": {"mean_lut_ratio": 1.3}})
+    rows = receipts(run)
+    assert [row["label"] for row in rows] == ["probe-144be3969e", "probe-3e4f13333f"]
+    assert all(row["probe"] is True and row["final"] is False for row in rows)
+    # The full path is still there for a reader who wants the arm.
+    assert rows[0]["where"].endswith("probe-144be3969e/0")

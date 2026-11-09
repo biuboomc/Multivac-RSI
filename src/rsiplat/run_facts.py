@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from rsiplat.loop_structure import CYCLE_ORDER, FRAMEWORK_OWNED_POSITION, Position
+
 #: Journals whose mtime says a run is still doing something.
 ACTIVITY = ("ledger.jsonl", "monitor_trajectory.jsonl", "gate_audit.jsonl")
 #: How much of a journal's end the recent-events pane reads.
@@ -492,11 +494,16 @@ def receipts(run: Path) -> list:
             meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
             metrics = payload.get("metrics") if isinstance(payload.get("metrics"), dict) else {}
             where = path.parent.relative_to(run)
+            # The directory a receipt sits in is what it was for: a label under
+            # final_evaluation, an attempt id under heval. A probe fans out and
+            # numbers its arms, so its own directory is a bare index -- on
+            # ac001-val-gepa-20261106a that made all seven probe receipts read
+            # "0" and the list unusable, so a numbered arm is named by the
+            # probe above it instead.
+            named = [part for part in where.parts if not part.isdigit()]
             out.append({
                 "where": str(where),
-                # The directory a receipt sits in is what it was for: a label
-                # under final_evaluation, an attempt id under heval.
-                "label": where.name,
+                "label": named[-1] if named else where.name,
                 "final": base == "final_evaluation",
                 "probe": "probe_evaluation" in where.parts,
                 "adapter": str(payload.get("adapter") or ""),
@@ -516,6 +523,217 @@ def leases(run: Path) -> list:
     child-control channel, so no reader of files can answer that.
     """
     return [entry for entry in spend(run, limit=0) if entry["kind"] == "lease"]
+
+
+#: Trajectory events that each record one atomic operation of a lap.
+#:
+#: Two, not one. The declared operations announce themselves as
+#: ``loop_step_started``; the one position no operator fills --
+#: :data:`loop_structure.FRAMEWORK_OWNED_POSITION`, where the harness evaluates
+#: the candidate -- leaves ``loop_framework_evaluation`` behind instead. A
+#: reader of only the first sees five of the six positions and reports the
+#: sixth as never reached, which on ac001-val-gepa-20261106a would have hidden
+#: all four of its evaluations.
+STEP_EVENTS = ("loop_step_started", "loop_framework_evaluation")
+#: What one atomic operation says about itself beyond where in the cycle it ran.
+#: Measured on recorded trajectories: a declared step carries ``performer`` and
+#: a framework evaluation carries the ``attempt_id`` it scored.
+STEPPED = ("performer", "attempt_id")
+#: What a view calls the step at :data:`loop_structure.FRAMEWORK_OWNED_POSITION`.
+#: Not an operation name -- no operator declares one there, which is what that
+#: position means -- but both consoles must call it the same thing.
+FRAMEWORK_STEP = "(harness evaluates)"
+#: How many positions one lap passes through, named so a view can say "4 of 6"
+#: without counting.
+CYCLE_LENGTH = len(CYCLE_ORDER)
+#: Why a position holds no step, in the words a view may use for it.
+#:
+#: ``ran`` and ``framework`` are read off the steps and off a module constant.
+#: The other three are read off ``loop_started``, and ``empty`` deliberately
+#: claims less than that event's ``free_positions`` field does, because that
+#: field has carried two different meanings: until da6bf738 (2026-11-06 23:47)
+#: it meant "no operation is accountable for this position" and after it means
+#: "declared nobody, with a reason". Both agree that no operation of the
+#: algorithm's sits there and nothing else, so that is all this says; the
+#: reason, when ``loop_started`` recorded one, travels beside it.
+VACANCIES = {
+    "ran": "operations ran here",
+    "framework": "the harness evaluates the candidate here",
+    "agent": "the Agent acts here",
+    "empty": "no operation of the algorithm's is here",
+    "unreached": "declared, but no step recorded yet",
+}
+
+
+def _place(step_id):
+    """The lap, position, index and nesting depth a step id names, or None.
+
+    ``loop_structure.Step.id`` is ``round/N/position/index``, optionally
+    prefixed by the id of the step it ran inside, so
+    ``round/1/change/0/round/1/observe/0`` is one nesting. The place is read
+    from the *last* ``round`` segment, and the segments before it are how deep
+    in a nested loop the step sat.
+    """
+    parts = str(step_id or "").split("/")
+    marks = [index for index, part in enumerate(parts) if part == "round"]
+    if not marks or len(parts) - marks[-1] < 4:
+        return None
+    head = marks[-1]
+    try:
+        return (int(parts[head + 1]), Position(parts[head + 2]),
+                int(parts[head + 3]), len(marks) - 1)
+    except ValueError:
+        return None
+
+
+def cycle(run: Path) -> dict:
+    """Where this run's loop has got to in the six positions, and every step taken.
+
+    The two consoles were able to say what a run charged and what it said, and
+    not what it was *doing*: an improvement loop is three blocks and the three
+    connections between them (:data:`loop_structure.CYCLE_ORDER`), and a reader
+    had no way to see which of the six a run was in, what was declared to
+    happen at each, who carries it out, or which atomic operations have run.
+
+    Nothing new is recorded for this. ``loop_started`` declares the shape,
+    ``loop_step_started`` and ``loop_framework_evaluation`` each record one
+    atomic operation and where in the cycle it sat, and ``loop_finished``
+    closes it. Read from the start of the journal and not its tail, because
+    ``loop_started`` is written before the first lap and is the only row that
+    says what the structure was.
+
+    A run with no loop at all answers ``configured`` false with the reason, and
+    not an error or an empty table of six: an agent-driven run and a layered
+    run both decide their own order, so "this run has no configured loop" is a
+    true description of them rather than a failure to read one.
+    Positions count only the steps of *this* loop; a step from a nested loop
+    keeps its own place in the list, where its ``nested`` depth says so.
+    """
+
+    def compute():
+        started = finished = None
+        replacements: list = []
+        steps: list = []
+        for row in stream_lines(run / "monitor_trajectory.jsonl"):
+            event = str(row.get("event") or "")
+            if event == "loop_started":
+                started = started if started is not None else row
+            elif event == "loop_finished":
+                finished = row
+            elif event == "loop_structure_replaced":
+                replacements.append({
+                    "round": _number(row.get("round")),
+                    "version": str(row.get("version") or ""),
+                    "depth": _number(row.get("depth")),
+                    "when": clock(row.get("ts"), "%m-%d %H:%M:%S"),
+                    "operations": [str(name) for name in (row.get("operations") or ())]})
+            elif event in STEP_EVENTS:
+                place = _place(row.get("step"))
+                if place is None:
+                    continue
+                lap, position, index, nested = place
+                framework = event == "loop_framework_evaluation"
+                steps.append({
+                    "ts": row.get("ts"),
+                    "when": clock(row.get("ts"), "%m-%d %H:%M:%S"),
+                    "step": str(row.get("step") or ""),
+                    "round": lap,
+                    "position": position.value,
+                    "index": index,
+                    "nested": nested,
+                    "operation": FRAMEWORK_STEP if framework
+                                 else str(row.get("operation") or ""),
+                    "framework": framework,
+                    "ok": row.get("ok") is not False,
+                    "about": [(name, _render(row[name])) for name in STEPPED
+                              if name in row and _render(row[name])]})
+
+        if started is None:
+            return {"configured": False, "steps": [], "positions": [],
+                    "reason": "this run's trajectory records no loop_started, so no "
+                              "loop was configured for it: an agent-driven run and a "
+                              "layer above one both choose their own order",
+                    "depth": 0, "rounds_declared": None, "rounds_run": None,
+                    "laps_seen": 0, "stopped": "", "finished": False,
+                    "at": None, "at_round": None, "at_step": None, "of": CYCLE_LENGTH,
+                    "operations": [], "unreached": [], "accounted": False,
+                    "replacements": []}
+
+        own = [step for step in steps if not step["nested"]]
+        free = {str(name) for name in (started.get("free_positions") or ())}
+        agent = {str(name) for name in (started.get("agent_positions") or ())}
+        reasons = started.get("unoccupied")
+        reasons = reasons if isinstance(reasons, dict) else {}
+        declared = [str(name) for name in (started.get("operations") or ())]
+        last = own[-1] if own else None
+
+        positions = []
+        for order, position in enumerate(CYCLE_ORDER, start=1):
+            here = [step for step in own if step["position"] == position.value]
+            named = _unique(step["operation"] for step in here if not step["framework"])
+            if named:
+                state = "ran"
+            elif position is FRAMEWORK_OWNED_POSITION:
+                state = "framework"
+            elif position.value in agent:
+                state = "agent"
+            elif position.value in free:
+                state = "empty"
+            else:
+                state = "unreached"
+            positions.append({
+                "position": position.value,
+                "order": order,
+                "block": position.block.value if position.is_fill else "",
+                "fill": position.is_fill,
+                "state": state,
+                "says": VACANCIES[state],
+                "operations": named,
+                "performers": _unique(name for step in here
+                                      for key, name in step["about"] if key == "performer"),
+                "reason": str(reasons.get(position.value) or ""),
+                "steps": len(here),
+                "laps": len({step["round"] for step in here}),
+                "current": bool(last and last["position"] == position.value)})
+
+        ran = {step["operation"] for step in steps}
+        return {
+            "configured": True, "reason": "",
+            "depth": int(_number(started.get("depth")) or 1),
+            "rounds_declared": started.get("rounds"),
+            "rounds_run": None if finished is None
+                          else _number(finished.get("rounds_run")),
+            "laps_seen": max((step["round"] for step in own), default=0),
+            "stopped": str((finished or {}).get("stopped") or ""),
+            "finished": finished is not None,
+            "at": last["position"] if last else None,
+            "at_round": last["round"] if last else None,
+            "at_step": CYCLE_ORDER.index(Position(last["position"])) + 1 if last else None,
+            "of": CYCLE_LENGTH,
+            "operations": declared,
+            "unreached": [name for name in declared if name not in ran],
+            # Whether loop_started said *why* a position holds nothing. Runs
+            # launched before da6bf738 record no reasons at all, and a view
+            # that showed an empty reason as "no reason given" would be making
+            # a claim about the declaration that the journal cannot support.
+            "accounted": bool(reasons),
+            # A layer above a running loop may hand it a different structure at
+            # a round boundary, so the positions above are not necessarily the
+            # ones the configuration asked for. These rows are what says so.
+            "replacements": replacements,
+            "positions": positions,
+            "steps": steps}
+
+    return _cached(run / "monitor_trajectory.jsonl", "cycle", compute)
+
+
+def _unique(values) -> list:
+    """The values in first-seen order, without repeats and without blanks."""
+    out: list = []
+    for value in values:
+        if value and value not in out:
+            out.append(value)
+    return out
 
 
 def chart(run: Path) -> dict:
@@ -582,7 +800,8 @@ def ago(seconds: float) -> str:
     return f"{seconds / 86400:.1f}d"
 
 
-__all__ = ["ACTIVITY", "ENVELOPE", "FIELD_CHARS", "NOTABLE", "RECEIPT_ROOTS", "RunFacts",
-           "SCALE", "SPENT", "ago", "budget", "chart", "clock", "counts", "highlights", "human",
+__all__ = ["ACTIVITY", "CYCLE_LENGTH", "ENVELOPE", "FIELD_CHARS", "FRAMEWORK_STEP", "NOTABLE",
+           "RECEIPT_ROOTS", "RunFacts", "SCALE", "SPENT", "STEPPED", "STEP_EVENTS", "VACANCIES",
+           "ago", "budget", "chart", "clock", "counts", "cycle", "highlights", "human",
            "leases", "list_facts", "live_runs", "narrative", "quiet_row", "read_facts",
            "receipts", "spend", "stream_lines", "tail_lines"]
