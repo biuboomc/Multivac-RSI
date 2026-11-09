@@ -79,3 +79,28 @@ def test_an_empty_string_is_not_reported_as_content():
 
 def test_the_notable_names_are_unique_so_no_field_is_reported_twice():
     assert len(NOTABLE) == len(set(NOTABLE))
+
+
+def test_a_loop_step_reaches_the_reader_with_its_four_fields():
+    """A row whose whole content is the loop position was rendered blank.
+
+    Measured on two real runs: of 198 rows in ac001-val-gepa-20261106a, 24
+    reached the narrative with no highlight at all, 20 of them
+    ``loop_step_started`` -- whose only fields are these four. Every reader
+    shares `highlights`, so the fix is one tuple, not three displays.
+    """
+    row = {"event": "loop_step_started", "ts": "2026-11-06T00:00:00Z",
+           "step": "round/1/observe/0", "operation": "pareto_select",
+           "position": "observe", "performer": "plugin"}
+    shown = dict(highlights(row))
+    assert shown == {"step": "round/1/observe/0", "operation": "pareto_select",
+                     "position": "observe", "performer": "plugin"}
+
+
+def test_appending_the_four_reordered_no_existing_line():
+    """A row that already said something keeps saying it first."""
+    row = {"event": "submit", "aggregate": 1.4728758176399233,
+           "changed_surface": "solver", "position": "act", "performer": "agent"}
+    shown = highlights(row)
+    assert [name for name, _ in shown] == [
+        "aggregate", "changed_surface", "position", "performer"]

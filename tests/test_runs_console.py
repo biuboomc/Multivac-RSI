@@ -1085,30 +1085,34 @@ def test_a_probes_numbered_arm_is_named_by_the_probe_and_not_by_its_index(tmp_pa
 
 
 def test_the_journal_screen_shows_every_field_a_row_carries(tmp_path):
-    """A real ``loop_step_started`` row, from ac001-val-gepa-20261106a.
+    """A real ``monitor_rules_layered`` row, from ac001-val-gepa-20261106a.
 
-    ``run_facts.NOTABLE`` lists none of its four fields, so the trail shows it
-    as a bare event name -- on that run, twenty times out of 198 rows. The
-    journal screen is where what the loop actually did can be read.
+    This example used to be that run's ``loop_step_started`` rows, until
+    ``NOTABLE`` gained the four fields a loop step is. Re-measured on the same
+    run afterwards: 69 of its 198 rows still carry no field ``NOTABLE`` names,
+    and this is one of them -- its six fields are the whole of what the monitor
+    was told to enforce, and the trail shows it as a bare event name. The
+    journal screen is where such a row can be read.
     """
     runs, store = tmp_path / "runs", tmp_path / "store"
     store.mkdir(parents=True, exist_ok=True)
     run = runs / "journal-demo"
     journal(run / "monitor_trajectory.jsonl", [
-        {"ts": "2026-11-06T03:07:44Z", "event": "loop_step_started",
-         "schema": "rsiplat.monitor.trajectory.v1", "step": "round/1/observe/0",
-         "operation": "pareto_select", "position": "observe", "performer": "plugin"},
+        {"ts": "2026-11-06T03:07:44Z", "event": "monitor_rules_layered",
+         "schema": "rsiplat.monitor.trajectory.v1", "declarations": 10,
+         "forbid_patterns": 9, "sources": ["task", "user"],
+         "required_submission_fields": ["rationale", "changed_surface"]},
         {"ts": "2026-11-06T03:20:04Z", "event": "submit", "ok": True,
          "attempt_id": "att-cc81ab80dc", "aggregate": 1.4728758176399233},
     ])
     console = Console(runs, store, quiet_s=0.0)
     facts = read_facts(run)
     trail = "\n".join(line for line, _ink in console.trail_display(facts, 120))
-    assert "pareto_select" not in trail, "the trail has no name for that row's fields"
+    assert "forbid_patterns" not in trail, "the trail has no name for that row's fields"
     text = "\n".join(line for line, _ink in console.journal_display(facts, 120))
-    assert "loop_step_started" in text
-    assert "pareto_select" in text and "round/1/observe/0" in text
-    assert "performer" in text and "plugin" in text
+    assert "monitor_rules_layered" in text
+    assert "forbid_patterns" in text and "declarations" in text
+    assert "required_submission_fields" in text and "changed_surface" in text
     # Numbered by place in the file, so a reader can say which row they mean.
     assert "#0" in text and "#1" in text
 

@@ -687,15 +687,20 @@ def test_the_journal_names_a_run_and_never_a_path(service):
 
 
 def test_the_journal_shows_a_row_whose_fields_the_narrative_has_no_name_for(tmp_path):
-    """A real ``loop_step_started`` row, from ac001-val-gepa-20261106a: of the
-    four fields it carries, ``run_facts.NOTABLE`` lists none, so the narrative
-    shows all twenty of that run's such rows as a bare event name and nothing
-    else. The raw journal is where what the loop actually did can be read."""
+    """A real ``monitor_rules_layered`` row, from ac001-val-gepa-20261106a.
+
+    This example used to be that run's ``loop_step_started`` rows, until
+    ``NOTABLE`` gained the four fields a loop step is. Re-measured on the same
+    run afterwards: 69 of its 198 rows still carry no field ``NOTABLE`` names
+    -- 45 ``eval.wait``, 12 ``eval.status``, and this one, whose six fields are
+    the whole of what the monitor was told to enforce. The raw journal is where
+    rows the narrative has no name for can be read."""
     run = a_run(tmp_path / "runs", "web-steps")
     (run / "monitor_trajectory.jsonl").write_text(json.dumps(
-        {"ts": "2026-11-06T03:07:44Z", "event": "loop_step_started",
-         "schema": "rsiplat.monitor.trajectory.v1", "step": "round/1/observe/0",
-         "operation": "pareto_select", "position": "observe", "performer": "plugin"}) + "\n",
+        {"ts": "2026-11-06T03:07:44Z", "event": "monitor_rules_layered",
+         "schema": "rsiplat.monitor.trajectory.v1", "declarations": 10,
+         "forbid_patterns": 9, "sources": ["task", "user"],
+         "required_submission_fields": ["rationale", "changed_surface"]}) + "\n",
         encoding="utf-8")
     (tmp_path / "store").mkdir()
     running = serve(tmp_path / "runs", tmp_path / "store", cache=tmp_path / "sizes.json")
@@ -706,8 +711,9 @@ def test_the_journal_shows_a_row_whose_fields_the_narrative_has_no_name_for(tmp_
     finally:
         running.stop()
     row = raw["rows"][0]["row"]
-    assert row["operation"] == "pareto_select" and row["step"] == "round/1/observe/0"
-    assert row["performer"] == "plugin" and row["position"] == "observe"
+    assert row["declarations"] == 10 and row["forbid_patterns"] == 9
+    assert row["sources"] == ["task", "user"]
+    assert row["required_submission_fields"] == ["rationale", "changed_surface"]
 
 
 def test_the_journal_narrows_to_one_event_and_pages_from_either_end(tmp_path):

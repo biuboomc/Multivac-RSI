@@ -157,6 +157,12 @@ NOTABLE = (
     "label", "kind", "changed_surface", "path", "level", "state",
     "object_id", "version_id", "round", "index", "turns", "answered_turns",
     "attempt_id", "child_id", "session_id",
+    # The four a loop step is: measured on two real runs, 24 of one run's 198
+    # rows reached every reader with no field at all, 20 of them
+    # ``loop_step_started``, whose whole content is these four. Appended rather
+    # than inserted because a summary line renders every match in this order,
+    # so appending adds to rows that had nothing and reorders nothing.
+    "step", "operation", "position", "performer",
 )
 #: How much of one field a summary line carries before it is cut.
 FIELD_CHARS = 220
