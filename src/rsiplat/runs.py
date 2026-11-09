@@ -307,9 +307,24 @@ def put(window, y: int, x: int, text: str, attr: int = 0) -> None:
 #: The census bar's glyph; an f-string expression may not hold an escape, so
 #: the character is named here rather than written inside the format string.
 BLOCK = "\u2588"
+#: The separator between the parts of one line, for the same reason: an
+#: f-string expression may not hold an escape.
+DOT = "\u00b7"
 #: The envelope every trajectory row carries. The journal screen prints it
 #: once, at the head of the row, rather than again among the row's own fields.
 JOURNAL_ENVELOPE = ("ts", "event", "schema", "ok")
+
+
+def figure(value) -> str:
+    """A measured number as a column, or a dash where there is none.
+
+    A comparison's columns are all optional -- a run with no reference has no
+    gain, a run that never beat its start has no candidate of its own -- and a
+    zero in such a column would be a claim nobody measured.
+    """
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return "-"
+    return f"{value:.6g}"
 
 
 def field_text(value) -> str:
@@ -408,6 +423,9 @@ class Console:
         self.order = "activity"
         self.group = "none"
         self.filter = ""
+        #: The runs picked for comparison, by name. Names and not facts, because
+        #: a reload replaces every RunFacts object this console holds.
+        self.picked: set = set()
         self.cursor = 0
         self.offset = 0
         self.message = ""
@@ -430,6 +448,10 @@ class Console:
         if self.show_sizes and (self.scan is None or self.scan.finished):
             self.scan = SizeScan(self.runs_root, self.store, cache=self.cache)
             self.scan.start()
+        # A pick of a run that is gone is not a pick. list_facts is a directory
+        # walk, so a name missing from it means the run directory is missing --
+        # released with `delete`, most likely from this console a moment ago.
+        self.picked &= {item.name for item in self.facts}
         self.resort()
 
     def measure(self, on: bool) -> None:
@@ -909,6 +931,59 @@ class Console:
                 out.append((f"{'':<11}{chunk}", "muted"))
         return out
 
+    def compare_display(self, width: int) -> list:
+        """The picked runs on one axis, with what makes them incomparable named.
+
+        :func:`rsiplat.run_compare.compare` decides both of those, and it is the
+        same call the page's compare view makes, so the two consoles cannot come
+        to different conclusions about whether two runs may be read against each
+        other. This lays the answer out and decides nothing.
+        """
+        from rsiplat.run_compare import compare
+
+        chosen = [item for item in self.facts if item.name in self.picked]
+        if not chosen:
+            return [("nothing picked", "accent"), ("", "muted"),
+                    ("  press c on a run to pick it, C to come back here.", "muted"),
+                    ("  One run is not a comparison; two on different tasks are not"
+                     " one either, and this says so when they are not.", "muted")]
+        reading = compare([item.path for item in chosen],
+                          {item.name: item for item in chosen})
+        out = [(f"{reading['scored']} of {reading['asked']} picked runs have a curve"
+                f"  {DOT}  {reading.get('metric') or 'mixed metrics'}"
+                f"  {DOT}  {reading.get('direction') or 'mixed directions'}", "accent")]
+        if reading["comparable"]:
+            out.append((f"  comparable: one task ({reading['task']}), one metric,"
+                        " one reference", "good"))
+        else:
+            out.append(("  not comparable", "warn"))
+            if reading["scored"] < 2:
+                out.append(("    fewer than two curves, so there is nothing to compare"
+                            " against", "warn"))
+            for reason in reading["reasons"]:
+                for chunk in textwrap.wrap(reason, max(20, width - 6)) or [""]:
+                    out.append((f"    {chunk}", "warn"))
+        out.append(("", "muted"))
+        out.append((f"{'run':<34}{'L':>2} {'driver':<24}{'from':>10}{'best':>10}"
+                    f"{'its own':>10}{'gained':>9}{'tries':>6}{'up':>4}  trend", "muted"))
+        for line in reading["series"]:
+            # Built here rather than read from the series, because run_compare
+            # sets "driver" only on a run that has a curve and the column would
+            # otherwise be spaced one way for a scored run and another for a
+            # run with no scores -- which is what it looked like on
+            # layered2-loop-epfl6-20261109b.
+            driver = f"{line['harness']} / {line['model']}"[:23]
+            if line["status"] != "ok":
+                out.append((f"{line['run'][:33]:<34}{line['layers']:>2} {driver:<24}"
+                            f"no curve {DOT} {line.get('reason') or line['status']}", "dim"))
+                continue
+            out.append((f"{line['run'][:33]:<34}{line['layers']:>2} {driver:<24}"
+                        f"{figure(line['reference']):>10}{figure(line['best']):>10}"
+                        f"{figure(line['best_candidate']):>10}{figure(line['gained']):>9}"
+                        f"{line['attempts']:>6}{line['improved']:>4}  "
+                        + sparkline([point["best"] for point in line["points"]], 12), ""))
+        return out
+
     def charges(self, facts) -> list:
         """The ledger entries the charges screen shows; split out so it is read once."""
         return spend(facts.path, CHARGE_ENTRIES)
@@ -973,6 +1048,13 @@ class Console:
         """Every row of the trajectory as it was written, and the census of them."""
         self.scroll_screen(window, f"{facts.name} \u00b7 the journal itself",
                            lambda width: self.journal_display(facts, width))
+
+    def compare_screen(self, window) -> None:
+        """The picked runs read against each other, through run_compare."""
+        self.scroll_screen(window,
+                           f"comparing {len(self.picked)} picked"
+                           f" run{'' if len(self.picked) == 1 else 's'}",
+                           self.compare_display)
 
     def charges_screen(self, window, facts) -> None:
         """What the run charged, entry by entry, and the leases it held."""
@@ -1119,7 +1201,8 @@ class Console:
             state = "running" if self.is_live(item) else item.state
             marks = ("P" if item.pinned else "") + ("R" if item.released else "")
             hours = f"{item.hours:.1f}" if item.hours is not None else "-"
-            text = (f"{item.name[:33]:<34}{item.task[:21]:<22}"
+            picked = "\u25cf" if item.name in self.picked else " "
+            text = (f"{picked}{item.name[:32]:<33}{item.task[:21]:<22}"
                     f"{(item.harness + '/' + item.model)[:25]:<26}{item.layers:>2} "
                     f"{(state + marks)[:8]:<9}{clock(item.started):<13}{hours:>5} "
                     f"{score_text(item)[:15]:<16}{sparkline(item.scores, 9):<10}")
@@ -1143,6 +1226,9 @@ class Console:
                                   + " · / filter · z sizes:"
                                   + ("on" if self.show_sizes else "off")
                                   + " · n new · x stop · y clone · T tasks"
+                                  + (f" · c/C compare:{len(self.picked)}"
+                                     if self.picked else " · c pick")
+                                  + " · P keep · G restore"
                                   + " · w web · ? connection help · r reload · q quit")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
@@ -1316,7 +1402,8 @@ class Console:
 
         footer = self.message or ("v what happened \u00b7 J the journal itself"
                                   " \u00b7 b what it charged \u00b7 l the loop"
-                                  " \u00b7 m what it measured \u00b7 d release \u00b7 p pin"
+                                  " \u00b7 m what it measured \u00b7 d release"
+                                  " \u00b7 p pin \u00b7 P keep a node"
                                   " \u00b7 r reload \u00b7 q back")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
@@ -1422,6 +1509,80 @@ class Console:
                         + (f"; refused: {'; '.join(failed)[:100]}" if failed else ""))
         self.reload()
 
+    def toggle_pick(self, facts: RunFacts) -> None:
+        """Pick or unpick a run for the comparison screen."""
+        if facts.name in self.picked:
+            self.picked.discard(facts.name)
+            verb = "unpicked"
+        else:
+            self.picked.add(facts.name)
+            verb = "picked"
+        self.message = (f"{verb} {facts.name} {DOT} {len(self.picked)} picked"
+                        f" {DOT} C to compare them")
+
+    def restore(self, window) -> None:
+        """Put one object back: the undo for a collect, and it removes nothing.
+
+        ``storage.restore`` globs the trash with whatever it is handed, so the
+        digest is checked against the store's own rule first -- the one
+        ``artifacts.ObjectStore.lookup`` enforces -- and that check lives in
+        ``runs_web`` so the page and this screen apply one rule and not two.
+        """
+        from rsiplat.runs_web import OBJECT_ID
+
+        digest = self.ask(window, "object digest to restore from trash:").strip()
+        if not digest:
+            self.message = "cancelled"
+            return
+        if not OBJECT_ID.fullmatch(digest):
+            self.message = ("sha256 must be 64 lowercase hex digits, as the collect"
+                            " plan lists them")
+            return
+        try:
+            storage.restore(self.store, digest)
+        except (storage.StorageError, OSError) as error:
+            self.message = f"refused: {error}"
+            return
+        self.message = f"restored {digest[:12]}... into the store"
+        self.reload()
+
+    def pin_node(self, window, facts: RunFacts) -> None:
+        """Keep the run, or one node of it, with a reason: ``pin --node --reason``.
+
+        ``p`` is the toggle that asks nothing and records nothing. This is the
+        rest of the command line's pin. A node of a run is a different object
+        from the run -- pinning one does not pin the other -- so an empty answer
+        means the run itself, a named one means that node, and whether it is
+        already kept is read from its own marker rather than from the run's facts.
+        """
+        from rsiplat.run_nodes import NODES_DIR, PIN
+        from rsiplat.runs_web import RUN_NAME, recorded_nodes
+
+        found = recorded_nodes(facts.path)
+        offer = ", ".join(item["node_id"] for item in found) or "none recorded"
+        node = self.ask(window, f"node to keep ({offer}), empty for the whole run:").strip()
+        if node and not RUN_NAME.fullmatch(node):
+            # Without this a typed ../.. would write a marker outside the run.
+            self.message = "a node id is letters, digits, dot, dash or underscore"
+            return
+        marker = ((facts.path / NODES_DIR / node / PIN) if node
+                  else (facts.path / storage.PIN_FILE))
+        kept = marker.is_file()
+        reason = ""
+        if not kept:
+            reason = self.ask(window, "why keep it (empty for no reason):").strip()
+        try:
+            storage.pin(facts.path, node=node or None, reason=reason, remove=kept)
+        except (storage.StorageError, OSError) as error:
+            self.message = f"refused: {error}"
+            return
+        what = node or facts.name
+        self.message = (f"{what} is no longer kept" if kept
+                        else f"keeping {what}" + (f": {reason}" if reason else ""))
+        if not node:
+            facts.pinned = not kept
+        self.reload()
+
     def pin(self, facts: RunFacts) -> None:
         try:
             storage.pin(facts.path, remove=facts.pinned)
@@ -1516,6 +1677,8 @@ class Console:
                         watching = None
                 elif key == ord("p"):
                     self.pin(watching)
+                elif key == ord("P"):
+                    self.pin_node(window, watching)
                 elif key == ord("x"):
                     self.stop_run(window, watching)
                 elif key == ord("y"):
@@ -1582,6 +1745,16 @@ class Console:
                 self.collect(window)
             elif key == ord("p") and self.selected_run:
                 self.pin(self.selected_run)
+            elif key == ord("P") and self.selected_run:
+                self.pin_node(window, self.selected_run)
+            elif key == ord("c") and self.selected_run:
+                self.toggle_pick(self.selected_run)
+            elif key == ord("C"):
+                self.compare_screen(window)
+                window.nodelay(True)
+                window.timeout(REFRESH_MS)
+            elif key == ord("G"):
+                self.restore(window)
             elif key == ord("d"):
                 chosen = self.selected
                 if isinstance(chosen, RunFacts):
