@@ -309,6 +309,52 @@ def candidate_evaluated(broker: Any, journal: Any, submission: Mapping[str, Any]
     return gate
 
 
+def await_the_layer_above(host: Any, journal: Any, round_: int) -> bool:
+    """Hold a finished round until the layer above this run releases it.
+
+    A base task's Agent already does this: ``BaseLayerAction.turn_end``
+    answers ``hold`` once a round is complete, and ``check_round_start``
+    refuses the operations that would start another one until the layer above
+    releases it. A configured loop passes through none of that -- its
+    evaluation is the framework's own ``broker.submit_attempt`` with
+    ``Requester.HOST`` and never reaches the Agent Gate -- so nothing opened
+    the boundary, and a layer placed over a configured loop would wait at a
+    review it was never asked for while the loop below ran every round past
+    it.
+
+    Held at the *top* of the round loop for the round just finished, which is
+    the same rule in the same words: a new round does not start while a
+    completed one waits. The last round is not held, because no round follows
+    it to be stopped -- the layer's own ``final_review`` is what asks for that
+    one.
+
+    The wait is bounded the way the layer's own wait is
+    (``LayerCoordinator._boundary``): by the release, or by this controller
+    being asked to stop. Not by a deadline -- the layer above is an agent, and
+    how long it thinks is not this loop's to cap. Returns False when the stop
+    came first, so the caller ends the run rather than starting a round the
+    layer above has not seen.
+    """
+    link = getattr(host, "layer_link", None)
+    if link is None:
+        return True
+    from rsiplat.controller_stop import stop_requested
+    link.open_boundary(round_)
+    journal.append("loop_boundary_held", round=round_)
+    while True:
+        released = link.wait_release(round_, 30.0)
+        if released is not None:
+            harness = released.get("harness") or {}
+            journal.append("loop_boundary_released", round=round_,
+                           harness_version=harness.get("version"),
+                           notice=bool(released.get("notice")))
+            return True
+        if stop_requested():
+            journal.append("loop_boundary_abandoned", round=round_,
+                           reason="controller_stop")
+            return False
+
+
 def driver_answers(services: Mapping[str, Any]) -> Any:
     """Answer an Agent-declared position with the loop's own declared driver.
 
@@ -752,6 +798,9 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 journal.append("loop_stop_policy_closed", round=index, reason=closed)
                 break
         elif index > rounds:
+            break
+        if index > 1 and not await_the_layer_above(host, journal, index - 1):
+            ended = "controller_stop"
             break
         current.update(round=index, candidate=None, evaluated=False, invalid=None)
         lap = runner.lap(index, carried=carried)
