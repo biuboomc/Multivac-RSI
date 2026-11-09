@@ -36,13 +36,16 @@ from urllib.parse import unquote, urlparse
 from rsiplat import storage
 from rsiplat.run_compare import compare, rollup
 from rsiplat.run_facts import (budget, chart, counts, human, list_facts, live_runs,
-                               read_facts, tail_lines)
+                               highlights, narrative, read_facts)
 
 #: A run directory name, as the only thing a request may name.  Anything else
 #: cannot reach the filesystem: no request builds a path from request text.
 RUN_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
 #: How stale a listing may be before a request pays for a fresh one.
 MIN_REFRESH_S = 1.5
+#: How many trajectory entries a run's detail carries. Waiting collapses,
+#: so this counts things that happened rather than rows that were written.
+TRAJECTORY_ENTRIES = 200
 #: A stable port lets an ordinary SSH LocalForward work across console sessions.
 DEFAULT_PORT = 8765
 
@@ -423,7 +426,17 @@ def _handler(service: Service):
                     "can_launch": service.allow_launch,
                     "rounds": [dict(item) for item in facts.rounds],
                     "activations": [dict(item) for item in facts.activations],
-                    "tail": tail_lines(facts.path / "monitor_trajectory.jsonl", 60),
+                    # The narrative, not the tail: of one layered run's 712
+                    # rows 619 were layer.await, and a 60-row tail of it held
+                    # 55 of those and neither row carrying a layer decision.
+                    # highlights() runs here so the page does not hold a second
+                    # opinion about what a row is about.
+                    "trajectory": [{
+                        "ts": entry.get("ts"), "event": entry.get("event"),
+                        "quiet": bool(entry.get("quiet")),
+                        "highlights": [list(pair) for pair in highlights(entry)],
+                    } for entry in narrative(
+                        facts.path / "monitor_trajectory.jsonl", TRAJECTORY_ENTRIES)],
                     "can_release": service.allow_release,
                 })
                 return
@@ -717,10 +730,17 @@ svg { width: 100%; height: auto; display: block; }
 ol.attempts { list-style: none; margin: 0; padding: 0; }
 ol.attempts li { padding: 4px 0; border-bottom: 1px solid var(--grid); }
 ol.attempts .label { color: var(--soft); white-space: normal; }
-pre.tail {
-  margin: 0; max-height: 240px; overflow: auto; white-space: pre-wrap;
-  color: var(--soft); font-size: 11px;
+ol.traj {
+  margin: 0; padding: 0; list-style: none; max-height: 420px; overflow: auto;
+  font-size: 11px;
 }
+ol.traj li { padding: 3px 0 4px; border-bottom: 1px solid var(--grid); white-space: normal; }
+ol.traj li.wait { color: var(--faint); border-bottom-style: dashed; }
+ol.traj .when { color: var(--faint); margin-right: 6px; }
+ol.traj .what { color: var(--accent); margin-right: 8px; }
+ol.traj li.wait .what { color: var(--faint); }
+ol.traj .field { color: var(--soft); margin-right: 10px; }
+ol.traj .field b { color: var(--faint); font-weight: normal; }
 .note { color: var(--soft); white-space: normal; margin: 6px 0; }
 .error { color: var(--bad); white-space: normal; }
 .ok { color: var(--accent); white-space: normal; }
@@ -1039,10 +1059,14 @@ function drawDetail(data) {
       : '<span class="dim">reclaim is read-only</span>'}
     </div>
     <div id="plan"></div>
-    <h3>last trajectory entries</h3>
-    <pre class="tail">${esc(data.tail.map(row =>
-      `${row.ts || ""} ${row.event || row.kind || ""} ${row.attempt_id || ""}`
-      + (row.aggregate != null ? ` = ${row.aggregate}` : "")).join("\n")) || "nothing yet"}</pre>`;
+    <h3>what happened</h3>
+    <ol class="traj">${data.trajectory.length ? data.trajectory.map(entry => `
+      <li class="${entry.quiet ? "wait" : "said"}">
+        <span class="when">${esc(entry.quiet ? "\u22ef" : (entry.ts || "").slice(11, 19))}</span>
+        <span class="what">${esc(entry.quiet ? "waiting" : (entry.event || ""))}</span>
+        ${entry.highlights.map(([name, text]) => `
+          <span class="field"><b>${esc(name)}</b> ${esc(text)}</span>`).join("")}
+      </li>`).join("") : '<li class="dim">nothing yet</li>'}</ol>`;
   aside.querySelectorAll("#actions button").forEach(button =>
     button.addEventListener("click", () => act(button.dataset.act, f.name)));
 }

@@ -394,3 +394,45 @@ def test_ssh_config_host_pattern_does_not_include_the_login_user(service, monkey
     assert "Host control.example" in text
     assert "Host operator@control.example" not in text
     assert "Then reconnect: ssh operator@control.example" in text
+
+
+def test_the_detail_carries_what_happened_and_not_the_raw_tail(service):
+    _status, detail = fetch(service.url + "api/run/web-demo")
+    assert "tail" not in detail
+    entries = detail["trajectory"]
+    assert [entry["event"] for entry in entries] == [
+        "reference_completed", "eval.last_result", "submit", "eval.last_result"]
+    submit = entries[2]
+    assert submit["quiet"] is False
+    assert ["aggregate", "0.42"] in submit["highlights"]
+
+
+def test_waiting_arrives_collapsed_so_a_decision_is_not_pushed_out_of_view(tmp_path):
+    """The shape of a real layered run: 619 of its 712 rows were layer.await."""
+    run = a_run(tmp_path / "runs", "web-waits")
+    rows = [{"ts": "2026-11-07T14:00:00Z", "event": "layer_activation_closed", "ok": True,
+             "decision": "apply", "round": 1}]
+    rows += [{"ts": "2026-11-07T14:00:01Z", "event": "layer.await", "ok": True,
+              "schema": "rsiplat.monitor.trajectory.v1"} for _ in range(400)]
+    rows += [{"ts": "2026-11-07T23:00:00Z", "event": "child_run_finished", "ok": True,
+              "returncode": 0, "state": "completed"}]
+    (run / "monitor_trajectory.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", cache=tmp_path / "sizes.json")
+    try:
+        _status, detail = fetch(running.url + "api/run/web-waits")
+    finally:
+        running.stop()
+    entries = detail["trajectory"]
+    assert [entry["quiet"] for entry in entries] == [False, True, False]
+    assert entries[0]["highlights"][0] == ["decision", "apply"]
+    assert ["waited", "400x"] in entries[1]["highlights"]
+    assert entries[2]["event"] == "child_run_finished"
+
+
+def test_the_page_asks_the_host_what_a_row_is_about(service):
+    """The field names live in run_facts.NOTABLE, so the page must not list any."""
+    assert "entry.highlights" in PAGE
+    for name in ("declared", "rationale", "stop_reason", "changed_surface"):
+        assert name not in PAGE
