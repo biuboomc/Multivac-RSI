@@ -436,18 +436,50 @@ def perform_selection(host: Any, config: Any, journal: Any, *, services: Mapping
     looked at. It is also why no lap is handed a way to select: only the
     declared selection is asked, and only once, after the laps.
 
-    Declaring nothing is ``{"performer": "agent"}`` -- the Agent choosing in the
-    session that follows, which is what every run does today. The loop choosing
-    instead is a real change to what comes after it: once a candidate is
-    selected the broker refuses anything that would spend
-    (``EvalBroker._after_selection``), so the Agent session that follows these
-    laps can read but not submit. That is recorded rather than left to be
-    discovered.
+    Four cases, and the first two are the ones that used to be one. An
+    **undeclared** selection leaves the choice exactly where it is today -- the
+    Agent calls ``eval.request_final`` in the session that follows these laps
+    -- but it is recorded as undeclared, because that is what it is.
+    ``loop_selection()`` used to answer ``{"performer": "agent"}`` for a missing
+    key and this function journalled it as ``loop_selection_declared``, so the
+    record asserted a choice nobody had made and a reader could not tell a
+    default from a decision. A **declared** ``{"performer": "agent"}`` is the
+    same behaviour, decided.
+
+    ``{"nobody": "<reason>"}`` is the structural zero and it infers nothing: no
+    one chooses, so ``request_final`` is not called and the reason is on the
+    record. It exists because that case is real and was unsayable -- a
+    ``selection_free`` evaluation (``LayerEvaluation.selection_free``, which
+    ``ConfiguredTaskSetup.finalize`` reads) reports a stack rather than
+    selecting from it, so an upper layer's run genuinely ends with no final
+    candidate. Note what is *not* done here: the loop's selection is not
+    inferred from the evaluation's ``selection_free``, and ``selection_free`` is
+    not checked against it. They are statements about two different things --
+    what kind of thing the task's evaluation is, versus who chooses among the
+    loop's candidates -- and deriving either from the other would be exactly the
+    inference this change removes, in a new place. What the change does buy
+    there is the absence of a lie: an undeclared selection on a
+    ``selection_free`` task no longer claims that the Agent will finalize
+    something the task never scores.
+
+    An operation here is the loop choosing instead, which is a real change to
+    what comes after it: once a candidate is selected the broker refuses
+    anything that would spend (``EvalBroker._after_selection``), so the Agent
+    session that follows these laps can read but not submit. That is recorded
+    rather than left to be discovered.
     """
     declared = dict(config.loop_selection())
+    if not declared:
+        journal.append("loop_selection_undeclared", performer="agent", selected=False)
+        return {"performer": "agent", "declared": False, "selected": False}
+    if set(declared) == {"nobody"}:
+        reason = str(declared["nobody"])
+        journal.append("loop_selection_nobody", reason=reason, selected=False)
+        return {"performer": "nobody", "declared": True, "selected": False,
+                "reason": reason}
     if "plugin" not in declared and declared.get("performer") == "agent":
         journal.append("loop_selection_declared", performer="agent", selected=False)
-        return {"performer": "agent", "selected": False}
+        return {"performer": "agent", "declared": True, "selected": False}
     chooser = Operation.from_dict(declared)
     journal.append("loop_selection_declared", performer="plugin",
                    operation=chooser.name, selects=chooser.plugin)
@@ -477,8 +509,8 @@ def perform_selection(host: Any, config: Any, journal: Any, *, services: Mapping
     if attempt is None and reference is None:
         journal.append("loop_selection_declined", operation=chooser.name,
                        note=str(said.get("note") or ""), selected=False)
-        return {"performer": "plugin", "operation": chooser.name, "selected": False,
-                "note": str(said.get("note") or "")}
+        return {"performer": "plugin", "declared": True, "operation": chooser.name,
+                "selected": False, "note": str(said.get("note") or "")}
     req = {"attempt_id": attempt} if attempt is not None else {"reference_id": reference}
     answer = broker.request_final(req)
     journal.append("loop_selection_made", operation=chooser.name,
@@ -487,8 +519,9 @@ def perform_selection(host: Any, config: Any, journal: Any, *, services: Mapping
     journal.append("agent_session_cannot_spend",
                    reason="a candidate is selected, so the Agent session that follows "
                           "these laps may read but not submit")
-    return {"performer": "plugin", "operation": chooser.name, "selected": True,
-            **{k: v for k, v in req.items()}, "answer": dict(answer)}
+    return {"performer": "plugin", "declared": True, "operation": chooser.name,
+            "selected": True, **{k: v for k, v in req.items()},
+            "answer": dict(answer)}
 
 
 def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,

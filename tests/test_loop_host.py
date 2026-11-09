@@ -361,14 +361,36 @@ def selecting_loop(tmp_path, monkeypatch, selection):
         'available': ['gate']}})
 
 
-def test_the_selection_defaults_to_the_agent_and_says_so(tmp_path):
-    """An undeclared selection is the Agent's, as an answer and not an absence."""
+def test_an_undeclared_selection_reads_back_as_nothing_said(tmp_path):
+    """Who selects comes from the declaration or from nowhere.
+
+    This answered ``{"performer": "agent"}`` for a missing key, which put a
+    positive claim where nothing had been said -- and ``perform_selection``
+    then journalled it as ``loop_selection_declared``, so the record asserted a
+    choice nobody made. The three forms each read back as themselves, and an
+    absence reads back as an absence; what an undeclared selection *does* is
+    the host's to say, and it still leaves the choice with the Agent.
+    """
     path, raw = setup_config(tmp_path)
     raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
                    'positions': total({'change': [
                        {'name': 'noop', 'plugin': 'noop = package:ops.py:noop'}]})}
     path.write_text(json.dumps(raw), encoding='utf-8')
-    assert RunConfig.load(path).loop_selection() == {'performer': 'agent'}
+    assert RunConfig.load(path).loop_selection() == {}
+    # The structural zero: no one chooses, and why. A reason is required,
+    # because an empty one is the silence the form exists to break.
+    raw['loop']['selection'] = {'nobody': 'an upper layer reports the stack'}
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    config = RunConfig.load(path)
+    assert config.loop_selection() == {'nobody': 'an upper layer reports the stack'}
+    path.write_text(json.dumps(config.to_dict()), encoding='utf-8')
+    assert RunConfig.load(path).loop_selection() == {
+        'nobody': 'an upper layer reports the stack'}
+    for bad in ({}, {'nobody': ''}, {'nobody': '   '}):
+        raw['loop']['selection'] = bad
+        path.write_text(json.dumps(raw), encoding='utf-8')
+        with pytest.raises(ValueError, match='loop.selection'):
+            RunConfig.load(path)
     raw['loop']['selection'] = {'performer': 'agent'}
     path.write_text(json.dumps(raw), encoding='utf-8')
     config = RunConfig.load(path)
@@ -389,6 +411,59 @@ def test_the_selection_defaults_to_the_agent_and_says_so(tmp_path):
         path.write_text(json.dumps(raw), encoding='utf-8')
         with pytest.raises(ValueError, match=message):
             RunConfig.load(path)
+
+
+def test_the_host_records_an_undeclared_selection_as_undeclared(tmp_path, monkeypatch):
+    """Same behaviour as today, and the record no longer calls it a decision.
+
+    The laps run, nobody is asked to choose, and the Agent session that follows
+    still finalizes. What changed is the row: ``loop_selection_undeclared``
+    rather than ``loop_selection_declared``, and ``declared: False`` in the
+    report, so a reader can tell a default from a choice. A declared
+    ``{"performer": "agent"}`` is the same behaviour with ``declared: True``.
+    """
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'positions': {
+            'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
+                        'outputs': ['candidate']}]}}})
+    report = run_from_config(config)
+    assert report['ok'] is True
+    assert report['loop']['selection'] == {'performer': 'agent', 'declared': False,
+                                           'selected': False}
+    events = [json.loads(line)['event'] for line in
+              (config.run_dir / 'monitor_trajectory.jsonl')
+              .read_text(encoding='utf-8').splitlines()]
+    assert 'loop_selection_undeclared' in events
+    assert 'loop_selection_declared' not in events, (
+        'nothing was declared, so the record must not say one was')
+    assert not (config.run_dir / 'heval/candidate_selection.json').exists()
+
+
+def test_a_selection_of_nobody_selects_nothing_and_says_why(tmp_path, monkeypatch):
+    """The structural zero runs the laps and never calls request_final.
+
+    Not the same as a chooser that abstains: declining is something an
+    operation discovers in a lap, ``nobody`` is something the configuration
+    knew before the first one, and only the second can be read off the run
+    without executing it.
+    """
+    config = selecting_loop(tmp_path, monkeypatch,
+                            {'nobody': 'an upper layer reports the stack'})
+    report = run_from_config(config)
+    assert report['ok'] is True
+    assert report['loop']['selection'] == {
+        'performer': 'nobody', 'declared': True, 'selected': False,
+        'reason': 'an upper layer reports the stack'}
+    assert not (config.run_dir / 'heval/candidate_selection.json').exists()
+    events = [json.loads(line)['event'] for line in
+              (config.run_dir / 'monitor_trajectory.jsonl')
+              .read_text(encoding='utf-8').splitlines()]
+    assert 'loop_selection_nobody' in events
+    assert 'loop_selection_declared' not in events
+    assert 'agent_session_cannot_spend' not in events, (
+        'nothing was selected, so the Agent session is not read-only'
+    )
 
 
 def test_a_declared_selection_chooses_and_the_host_makes_the_call(tmp_path, monkeypatch):

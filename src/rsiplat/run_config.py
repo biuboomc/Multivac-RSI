@@ -339,12 +339,40 @@ class RunConfig:
             if loop_selection is not None:
                 loop_selection = _object(loop_selection, "loop.selection")
                 from rsiplat.loop_structure import Operation, Performer
-                if set(loop_selection) == {"performer"}:
+                if not loop_selection:
+                    # An empty object is the absence written out, which is the
+                    # one thing this key cannot mean: it used to collapse into
+                    # {"performer": "agent"} through `declared or ...` in
+                    # loop_selection(), so declaring nothing and declaring
+                    # emptiness said the same thing.
+                    raise ValueError(
+                        "loop.selection is declared empty, which is the absence it "
+                        "exists to replace. The forms are an operation (a plugin "
+                        'chooses), {"performer": "agent"} (the Agent chooses in the '
+                        'session after the laps), or {"nobody": "<reason>"} (no one '
+                        "chooses, and why)")
+                if set(loop_selection) == {"nobody"}:
+                    # The structural zero, and the reason it is a form rather
+                    # than an absence: a run can end with no final candidate on
+                    # purpose -- a selection_free evaluation reports a stack
+                    # instead of choosing from it -- and before this that was
+                    # unsayable. The nearest thing was a chooser that returned
+                    # no attempt_id, which is a different fact: declining is
+                    # something an operation discovers in a lap, "nobody" is
+                    # something the configuration knows before the first one.
+                    if not str(loop_selection["nobody"] or "").strip():
+                        raise ValueError(
+                            'loop.selection {"nobody": ...} carries the reason no '
+                            "one chooses; an empty reason is the silence this form "
+                            "exists to break")
+                elif set(loop_selection) == {"performer"}:
                     if str(loop_selection["performer"]) != "agent":
                         raise ValueError(
                             'loop.selection naming only a performer must be '
-                            '{"performer": "agent"}: the Agent choosing in its own '
-                            "session, which is what an undeclared selection is")
+                            '{"performer": "agent"}: the Agent choosing in the '
+                            "session that follows the laps, which is today's "
+                            "behaviour said out loud rather than inferred from an "
+                            "absent key")
                 else:
                     chooser = Operation.from_dict(loop_selection)
                     if chooser.performer is not Performer.PLUGIN:
@@ -532,13 +560,24 @@ class RunConfig:
     def loop_selection(self) -> dict:
         """Who chooses the final candidate, as a declaration rather than a default.
 
-        Absent is ``{"performer": "agent"}``, which is what every run does
-        today: the Agent calls ``eval.request_final`` in the session that
-        follows the laps. An operation here is the loop choosing instead -- and
-        the host, not the operation, makes the irreversible call.
+        The declaration verbatim, or an **empty mapping** when the loop
+        declared none. The forms are an operation (a plugin chooses -- and the
+        host, not the operation, makes the irreversible call),
+        ``{"performer": "agent"}`` (the Agent calls ``eval.request_final`` in
+        the session that follows the laps, which is what every run does today)
+        and ``{"nobody": "<reason>"}`` (no one chooses, and why).
+
+        This used to answer ``{"performer": "agent"}`` for an absence, which
+        put a positive claim where nothing had been said: ``perform_selection``
+        then journalled it as ``loop_selection_declared``, so the record
+        asserted that a run had chosen to let the Agent choose when it had
+        merely omitted the key. Who selects is now read from the declaration or
+        from nowhere; what an *undeclared* selection does is the host's to say,
+        and it says so as ``loop_selection_undeclared``.
         """
-        declared = dict(thaw_json(self.loop.get("selection") or {})) if self.loop else {}
-        return declared or {"performer": "agent"}
+        if not self.loop:
+            return {}
+        return dict(thaw_json(self.loop.get("selection") or {}))
 
     def loop_reference_timeout_s(self) -> float:
         """How long the loop waits for the gate's configured reference.
