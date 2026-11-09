@@ -44,11 +44,14 @@ from rsiplat import storage
 from rsiplat.runs_web import DEFAULT_PORT, ssh_session
 from rsiplat.run_chart import area, axis, sparkline, step_samples, ticks
 from rsiplat.run_facts import (RunFacts, ago, budget, chart, clock, counts, highlights, human,
-                               list_facts, live_runs, narrative, read_facts, tail_lines)
+                               leases, list_facts, live_runs, narrative, read_facts, spend,
+                               tail_lines)
 
 #: How many trajectory entries the trail screen reads. Waiting collapses, so
 #: this counts things that happened rather than rows that were written.
 TRAIL_ENTRIES = 400
+#: How many ledger entries the charges screen reads, newest last.
+CHARGE_ENTRIES = 400
 #: How a collapsed run of quiet rows is marked. The palette signals nothing by
 #: colour alone, so waiting carries this and the word as well as a dim attribute.
 WAITED = "\u22ef"
@@ -677,28 +680,67 @@ class Console:
                     label = ""
         return out
 
-    def trail(self, window, facts) -> None:
-        """What the run did, with its waiting collapsed into how long it waited.
+    def spend_display(self, facts, width: int) -> list:
+        """A run's ledger as display lines: the leases it held, then every charge.
 
-        A separate screen rather than another pane on the watch screen: the
-        trajectory is the longest thing a run writes, and it is the thing a
-        reader scrolls. Of one layered run's 712 rows, 619 were ``layer.await``,
-        so a pane showing the last few lines of it would show only waiting.
+        The watch screen showed three totals and a tail carrying a timestamp, a
+        kind and a note. An entry's ``ref`` says which budget it was charged
+        against and its ``data`` says what happened, and the lease entries are
+        the only record a finished run keeps of the compute it held.
+        """
+        out = []
+        held = leases(facts.path)
+        out.append(("leases it held" if held else
+                    "the ledger records no lease for this run", "accent"))
+        for row in held:
+            out.append((f"  {clock(row['ts'], '%m-%d %H:%M:%S'):<19}{row['ref']:<24}"
+                        f"{row['note']}", ""))
+            out.append((f"{'':<21}wall {row['wall_s'] / 3600:.2f}h   "
+                        f"gpu {row['gpu_s'] / 3600:.2f}h", "muted"))
+            for name, text in row["about"]:
+                for chunk in textwrap.wrap(text, max(20, width - 40)) or [""]:
+                    out.append((f"{'':<21}{name:<16}{chunk}", "muted"))
+                    name = ""
+        out.append(("", ""))
+        out.append(("every charge", "accent"))
+        for row in self.charges(facts):
+            cost = "   ".join(filter(None, (
+                f"tokens {row['tokens']:,.0f}" if row["tokens"] else "",
+                f"gpu {row['gpu_s'] / 3600:.2f}h" if row["gpu_s"] else "",
+                "" if row["charged"] else "not charged")))
+            ref = row["ref"] if len(row["ref"]) <= 30 else row["ref"][:29] + WAITED
+            out.append((f"  {clock(row['ts'], '%H:%M:%S'):<10}{row['kind']:<13}{ref:<32}{cost}",
+                        "" if row["charged"] else "muted"))
+            trailing = "   ".join(filter(None, (
+                row["note"], *(f"{name} {text}" for name, text in row["about"]))))
+            for chunk in textwrap.wrap(trailing, max(20, width - 26)):
+                out.append((f"{'':<14}{chunk}", "muted"))
+        return out
+
+    def charges(self, facts) -> list:
+        """The ledger entries the charges screen shows; split out so it is read once."""
+        return spend(facts.path, CHARGE_ENTRIES)
+
+    def scroll_screen(self, window, title: str, make_lines) -> None:
+        """A screen that is a list too long for a pane, with the end shown first.
+
+        Shared by the two readings of a run that are longer than the watch
+        screen: what it did and what it charged.
         """
         offset = None
         while True:
             window.erase()
             height, width = window.getmaxyx()
-            lines = self.trail_display(facts, width)
+            lines = make_lines(width)
             room = max(1, height - 3)
             bottom = max(0, len(lines) - room)
             if offset is None:
                 offset = bottom
             offset = max(0, min(offset, bottom))
-            put(window, 0, 0, f" {facts.name} \u00b7 what happened ".ljust(width - 1),
+            put(window, 0, 0, f" {title} ".ljust(width - 1),
                 self.ink("head", curses.A_REVERSE | curses.A_BOLD))
             if not lines:
-                put(window, 2, 2, "this run has written no trajectory yet", self.ink("muted"))
+                put(window, 2, 2, "nothing written yet", self.ink("muted"))
             for y, (text, ink) in enumerate(lines[offset:offset + room], 1):
                 put(window, y, 0, text[:width - 1],
                     self.ink("muted", curses.A_DIM) if ink == "dim" else self.ink(ink))
@@ -723,6 +765,22 @@ class Console:
                 offset = 0
             elif key in (curses.KEY_END, ord("r")):
                 offset = None
+
+    def trail(self, window, facts) -> None:
+        """What the run did, with its waiting collapsed into how long it waited.
+
+        A separate screen rather than another pane on the watch screen: the
+        trajectory is the longest thing a run writes, and it is the thing a
+        reader scrolls. Of one layered run's 712 rows, 619 were ``layer.await``,
+        so a pane showing the last few lines of it would show only waiting.
+        """
+        self.scroll_screen(window, f"{facts.name} \u00b7 what happened",
+                           lambda width: self.trail_display(facts, width))
+
+    def charges_screen(self, window, facts) -> None:
+        """What the run charged, entry by entry, and the leases it held."""
+        self.scroll_screen(window, f"{facts.name} \u00b7 what it charged",
+                           lambda width: self.spend_display(facts, width))
 
     @property
     def orders(self) -> tuple:
@@ -1044,8 +1102,8 @@ class Console:
                 if line >= height - 1:
                     break
 
-        footer = self.message or ("v what happened \u00b7 d release \u00b7 p pin"
-                                  " \u00b7 r reload \u00b7 q back")
+        footer = self.message or ("v what happened \u00b7 b what it charged"
+                                  " \u00b7 d release \u00b7 p pin \u00b7 r reload \u00b7 q back")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
         window.noutrefresh()
@@ -1248,8 +1306,11 @@ class Console:
                     self.stop_run(window, watching)
                 elif key == ord("y"):
                     self.clone_run(window, watching)
-                elif key == ord("v"):
-                    self.trail(window, watching)
+                elif key in (ord("v"), ord("b")):
+                    if key == ord("v"):
+                        self.trail(window, watching)
+                    else:
+                        self.charges_screen(window, watching)
                     window.nodelay(True)
                     window.timeout(REFRESH_MS)
                 elif key == ord("r"):

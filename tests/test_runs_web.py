@@ -436,3 +436,13 @@ def test_the_page_asks_the_host_what_a_row_is_about(service):
     assert "entry.highlights" in PAGE
     for name in ("declared", "rationale", "stop_reason", "changed_surface"):
         assert name not in PAGE
+
+
+def test_the_detail_carries_every_charge_and_the_leases_the_ledger_records(service):
+    _status, detail = fetch(service.url + "api/run/web-demo")
+    assert [row["kind"] for row in detail["spend"]] == ["note", "llm"]
+    assert detail["spend"][1]["tokens"] == 2048
+    assert detail["spend"][1]["when"] and detail["spend"][1]["when"] != "-"
+    assert detail["leases"] == []
+    assert "every charge" in PAGE and "leases it held" in PAGE
+

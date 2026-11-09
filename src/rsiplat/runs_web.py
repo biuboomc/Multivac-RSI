@@ -35,8 +35,8 @@ from urllib.parse import unquote, urlparse
 
 from rsiplat import storage
 from rsiplat.run_compare import compare, rollup
-from rsiplat.run_facts import (budget, chart, counts, human, list_facts, live_runs,
-                               highlights, narrative, read_facts)
+from rsiplat.run_facts import (budget, chart, counts, human, leases, list_facts, live_runs,
+                               highlights, narrative, read_facts, spend)
 
 #: A run directory name, as the only thing a request may name.  Anything else
 #: cannot reach the filesystem: no request builds a path from request text.
@@ -46,6 +46,8 @@ MIN_REFRESH_S = 1.5
 #: How many trajectory entries a run's detail carries. Waiting collapses,
 #: so this counts things that happened rather than rows that were written.
 TRAJECTORY_ENTRIES = 200
+#: How many ledger entries a run's detail carries, newest last.
+LEDGER_ENTRIES = 200
 #: A stable port lets an ordinary SSH LocalForward work across console sessions.
 DEFAULT_PORT = 8765
 
@@ -437,6 +439,12 @@ def _handler(service: Service):
                         "highlights": [list(pair) for pair in highlights(entry)],
                     } for entry in narrative(
                         facts.path / "monitor_trajectory.jsonl", TRAJECTORY_ENTRIES)],
+                    # The totals said what a run charged; these say what for.
+                    # A lease is only in the ledger: control/compute_leases is
+                    # empty once a run ends, and what a running run holds is in
+                    # its host's gateway, not in any file.
+                    "spend": spend(facts.path, LEDGER_ENTRIES),
+                    "leases": leases(facts.path),
                     "can_release": service.allow_release,
                 })
                 return
@@ -1059,6 +1067,30 @@ function drawDetail(data) {
       : '<span class="dim">reclaim is read-only</span>'}
     </div>
     <div id="plan"></div>
+    <h3>leases it held</h3>
+    ${data.leases.length ? `<ol class="traj">${data.leases.map(row => `
+      <li class="said"><span class="when">${esc(row.when)}</span>
+        <span class="what">${esc(row.ref)}</span>
+        <span class="field">${esc(row.note)}</span>
+        <span class="field"><b>wall</b> ${(row.wall_s / 3600).toFixed(2)} h</span>
+        <span class="field"><b>gpu</b> ${(row.gpu_s / 3600).toFixed(2)} h</span>
+        ${row.about.map(([name, text]) => `
+          <span class="field"><b>${esc(name)}</b> ${esc(text)}</span>`).join("")}
+      </li>`).join("")}</ol>`
+      : '<p class="note">the ledger records no lease for this run</p>'}
+    <h3>every charge</h3>
+    <ol class="traj">${data.spend.length ? data.spend.map(row => `
+      <li class="${row.charged ? "said" : "wait"}">
+        <span class="when">${esc(row.when)}</span>
+        <span class="what">${esc(row.kind)}</span>
+        <span class="field">${esc(row.ref)}</span>
+        ${row.note ? `<span class="field">${esc(row.note)}</span>` : ""}
+        ${row.tokens ? `<span class="field"><b>tokens</b> ${big(row.tokens)}</span>` : ""}
+        ${row.gpu_s ? `<span class="field"><b>gpu</b> ${(row.gpu_s / 3600).toFixed(2)} h</span>` : ""}
+        ${row.charged ? "" : '<span class="field">not charged</span>'}
+        ${row.about.map(([name, text]) => `
+          <span class="field"><b>${esc(name)}</b> ${esc(text)}</span>`).join("")}
+      </li>`).join("") : '<li class="dim">nothing yet</li>'}</ol>
     <h3>what happened</h3>
     <ol class="traj">${data.trajectory.length ? data.trajectory.map(entry => `
       <li class="${entry.quiet ? "wait" : "said"}">

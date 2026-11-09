@@ -718,3 +718,52 @@ def test_the_watch_screen_advertises_the_trail_screen(tmp_path):
     assert "v what happened" in source
     dispatch = inspect.getsource(module.Console.loop)
     assert 'key == ord("v")' in dispatch and "self.trail(window, watching)" in dispatch
+
+
+def test_the_charges_screen_shows_the_lease_and_every_entry(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = runs / "charge-demo"
+    journal(run / "ledger.jsonl", [
+        {"ts": 1000.0, "kind": "lease", "ref": "lease-9e2d201ad062", "charged": True,
+         "note": "role=agent state=RELEASED", "wall_s": 8264.2, "gpu_s": 0.0, "tokens": 0,
+         "data": {"role": "agent", "state": "RELEASED", "provisioning_s": 42.36}},
+        {"ts": 1002.0, "kind": "llm_request", "ref": "driver-request:abc", "charged": False,
+         "note": "", "wall_s": 0.0, "gpu_s": 0.0, "tokens": 0, "data": {"state": "reserved"}},
+        {"ts": 1004.0, "kind": "llm", "ref": "driver-request:abc", "charged": True,
+         "note": "", "wall_s": 2.0, "gpu_s": 0.0, "tokens": 129762,
+         "data": {"state": "settled"}},
+    ])
+    console = Console(runs, store, quiet_s=0.0)
+    text = "\n".join(line for line, _ink in console.spend_display(read_facts(run), 110))
+    assert "leases it held" in text
+    assert "lease-9e2d201ad062" in text and "state=RELEASED" in text
+    assert "wall 2.30h" in text
+    assert "every charge" in text
+    assert "129,762" in text
+    assert "not charged" in text
+
+
+def test_the_charges_screen_says_so_when_no_lease_was_recorded(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = runs / "charge-none"
+    journal(run / "ledger.jsonl", [
+        {"ts": 1000.0, "kind": "llm", "ref": "driver-request:abc", "charged": True,
+         "note": "", "wall_s": 1.0, "gpu_s": 0.0, "tokens": 5, "data": {}}])
+    console = Console(runs, store, quiet_s=0.0)
+    text = "\n".join(line for line, _ink in console.spend_display(read_facts(run), 110))
+    assert "the ledger records no lease for this run" in text
+
+
+def test_both_long_readings_of_a_run_share_one_scrolling_screen(tmp_path):
+    """Two screens, one loop: a scroll fixed in one must not need fixing twice."""
+    import inspect
+
+    from rsiplat import runs as module
+    for name in ("trail", "charges_screen"):
+        assert "self.scroll_screen(" in inspect.getsource(getattr(module.Console, name))
+    dispatch = inspect.getsource(module.Console.loop)
+    assert 'key in (ord("v"), ord("b"))' in dispatch
+    assert "b what it charged" in inspect.getsource(module.Console.draw_run)
+
