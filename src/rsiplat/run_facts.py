@@ -414,6 +414,68 @@ def budget(run: Path) -> dict:
     return _cached(run / "ledger.jsonl", "budget", compute)
 
 
+#: What a ledger entry's own ``data`` is worth saying, in reading order.
+#:
+#: A lease entry carries how long it waited and what it used, and those are the
+#: only record of a lease a finished run keeps: ``control/compute_leases`` is an
+#: empty directory once the run is over, and the live holdings live in the
+#: running host's gateway rather than in any file.
+SPENT = ("state", "role", "model", "reason", "error", "status",
+         "queued_s", "provisioning_s", "usage", "exit_code", "run_id", "task_id")
+
+
+def spend(run: Path, limit: int = 200) -> list:
+    """The ledger as entries, newest last, each with what it charged for.
+
+    The consoles showed a run's spending as three totals, or as a tail carrying
+    only a timestamp, a kind and a note. An entry's ``ref`` says which budget
+    it was charged against and its ``data`` says what happened, and a reader
+    with neither cannot tell a released lease from a refused request.
+    """
+    path = run / "ledger.jsonl"
+    # tail_lines reads the last 256 KiB only, and a lease is granted at the top
+    # of a run whose ledger can be megabytes, so a whole-journal read is what
+    # leases() needs -- the same reason budget() sums from the whole file.
+    rows = tail_lines(path, limit) if limit and limit > 0 else list(stream_lines(path))
+    out = []
+    for row in rows:
+        data = row.get("data") if isinstance(row.get("data"), dict) else {}
+        about = []
+        for name in SPENT:
+            if name not in data:
+                continue
+            text = _render(data[name])
+            if text:
+                about.append((name, text[:FIELD_CHARS] + "\u2026"
+                              if len(text) > FIELD_CHARS else text))
+        out.append({
+            "ts": row.get("ts"),
+            # Formatted here because clock() is the one formatter every console
+            # shares; a page writing its own would show a different time.
+            "when": clock(row.get("ts"), "%m-%d %H:%M:%S"),
+            "kind": str(row.get("kind") or ""),
+            "ref": str(row.get("ref") or ""),
+            "note": str(row.get("note") or "").strip(),
+            "charged": bool(row.get("charged")),
+            "wall_s": _number(row.get("wall_s")) or 0.0,
+            "gpu_s": _number(row.get("gpu_s")) or 0.0,
+            "tokens": _number(row.get("tokens")) or 0.0,
+            "about": about,
+        })
+    return out
+
+
+def leases(run: Path) -> list:
+    """Every lease this run is recorded as having held, oldest first.
+
+    Read from the ledger because that is where a lease is written down. A
+    finished run's ``control/compute_leases`` is empty, and what a *running*
+    run holds right now is in its host's gateway, reachable only over the
+    child-control channel, so no reader of files can answer that.
+    """
+    return [entry for entry in spend(run, limit=0) if entry["kind"] == "lease"]
+
+
 def chart(run: Path) -> dict:
     """The Monitor's step chart for this run: attempts, effort, best-so-far, rationales.
 
@@ -478,6 +540,7 @@ def ago(seconds: float) -> str:
     return f"{seconds / 86400:.1f}d"
 
 
-__all__ = ["ACTIVITY", "ENVELOPE", "FIELD_CHARS", "NOTABLE", "RunFacts", "ago", "budget",
-           "chart", "clock", "counts", "highlights", "human", "list_facts", "live_runs",
-           "narrative", "quiet_row", "read_facts", "stream_lines", "tail_lines"]
+__all__ = ["ACTIVITY", "ENVELOPE", "FIELD_CHARS", "NOTABLE", "RunFacts", "SPENT", "ago",
+           "budget", "chart", "clock", "counts", "highlights", "human", "leases", "list_facts",
+           "live_runs", "narrative", "quiet_row", "read_facts", "spend", "stream_lines",
+           "tail_lines"]
