@@ -326,6 +326,74 @@ def test_a_position_declared_the_agents_is_answered_by_the_loops_own_driver(
     assert agent[0]['performed'] is True
 
 
+HUMAN_POSITION = {'name': 'measure', 'performer': 'human', 'outputs': ['hunch'],
+                  'options': {'asks': 'how long does one real deployment take?',
+                              'metric': 'hours'}}
+
+
+def test_a_position_declared_a_persons_is_not_answered_by_the_loops_model(
+        tmp_path, monkeypatch):
+    """The desk's one answerer is a model, so it answers only the Agent's.
+
+    ``execute_outside_step`` calls ``answer`` for every outside performer, and
+    the host passed the driver answerer unconditionally -- so a
+    ``performer: "human"`` position was answered by the loop's own model within
+    milliseconds, the person was never asked, and the desk's deadline and
+    ``unreturned`` policy never fired because nothing was ever outstanding.
+    ``Performer.HUMAN`` was not dead, it was impersonated.
+
+    The deadline here also proves the second half: the request carries the
+    run's own ``OutsidePolicy``, which the host path passed nothing for, so
+    every request took the module default of a day whatever the run said.
+    """
+    from rsiplat.human_step import OutsidePolicy
+
+    monkeypatch.setattr('rsiplat.loop_host.outside_policy',
+                        lambda host: OutsidePolicy(deadline_s=0.05))
+    # A driver that *would* answer, so that what is asserted below is the
+    # impersonation itself and not the absence of a model: without the guard
+    # this reports 7.0 for the person, as 'loop.driver'.
+    monkeypatch.setattr('rsiplat.loop_host._model_handle',
+                        lambda host, declared=None: SimpleNamespace(
+                            complete=lambda prompt, max_tokens=None: '7'))
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'positions': {
+            'observe': [dict(HUMAN_POSITION)],
+            'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
+                        'outputs': ['candidate']}]}}})
+    report = run_from_config(config)
+    assert report['ok'] is True
+    files = desk_files(config.run_dir)
+    assert files['request.json']['performer'] == 'human'
+    assert 'result.json' not in files, (
+        "the loop's model answered a position declared a person's")
+    assert files['request.json']['deadline_s'] == 0.05, (
+        "the request took the module default instead of the run's own policy")
+    assert files['outcome.json']['outcome'] == 'unreturned'
+    lap = report['loop']['laps'][0]
+    assert 'hunch' not in lap['carried'], 'an unanswered position fills nothing'
+    rows = [json.loads(line) for line in
+            (config.run_dir / 'loop/steps.jsonl').read_text(encoding='utf-8').splitlines()]
+    human = [row for row in rows if row.get('performer') == 'human']
+    assert [row['step'] for row in human] == ['round/1/observe/0']
+    assert human[0]['performed'] is False
+
+
+def test_the_outside_step_policy_comes_from_the_runs_own_authority():
+    """One place states it, and it is the run's frozen spec -- not this caller."""
+    from rsiplat.human_step import DEFAULT_DEADLINE_S, OutsidePolicy
+    from rsiplat.loop_host import outside_policy
+
+    assert outside_policy(SimpleNamespace()) == OutsidePolicy()
+    said_nothing = SimpleNamespace(task=SimpleNamespace(extra={}))
+    assert outside_policy(said_nothing).deadline_s == DEFAULT_DEADLINE_S
+    held = SimpleNamespace(task=SimpleNamespace(
+        extra={'outside_step': {'deadline_s': 90.0, 'unreturned': 'stop'}}))
+    policy = outside_policy(held)
+    assert policy.deadline_s == 90.0 and policy.unreturned.value == 'stop'
+
+
 def test_a_driver_that_answers_in_prose_declines_rather_than_inventing_a_number(
         tmp_path, monkeypatch):
     """A desk result is a number somebody reported, so prose is a decline.

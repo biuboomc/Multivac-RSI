@@ -111,6 +111,7 @@ from rsiplat.loop_structure import (
     FRAMEWORK_OWNED_POSITION,
     LoopStructure,
     Operation,
+    Performer,
     Position,
 )
 
@@ -383,6 +384,21 @@ def driver_answers(services: Mapping[str, Any]) -> Any:
     def answer(request: Any, desk: Any) -> None:
         from rsiplat.human_step import report
 
+        if getattr(request, "performer", None) is not Performer.AGENT:
+            # The desk takes one answerer for the whole runner, and this one is
+            # a model. A position declared a **person's** must not be answered
+            # by it: ``execute_outside_step`` calls ``answer`` for every
+            # outside performer, so passing this unconditionally meant a
+            # ``performer: "human"`` position was answered by the loop's driver
+            # within milliseconds and the person was never asked. The record
+            # said ``reported_by: "loop.driver"``, so it was at least traceable
+            # -- but a number attributed to a model standing where a person's
+            # measurement belongs is worse than an unreturned step, and the
+            # desk's whole deadline-and-``unreturned`` apparatus never fired
+            # because nothing was ever outstanding. Returning leaves the
+            # request on the desk for whoever it is addressed to, which is what
+            # ``execute_outside_step`` is built to wait for.
+            return
         model = services.get("model")
         complete = getattr(model, "complete", None)
         if complete is None:
@@ -420,6 +436,31 @@ def driver_answers(services: Mapping[str, Any]) -> Any:
         report(desk.root, request.step, value=float(numbers[0]),
                reported_by=DRIVER_ANSWERER, note=f"answered {text[:120]!r}")
     return answer
+
+
+def outside_policy(host: Any) -> Any:
+    """The outside-step policy this run's own authority states.
+
+    How long a position performed outside the platform is held open, what to do
+    about silence, and how many times to re-ask are a *run's* settings --
+    ``rsiplat.human_step.OutsidePolicy`` exists for them and
+    :meth:`OutsidePolicy.from_task` reads them off the frozen ``TaskSpec``, at
+    ``extra["outside_step"]``, which is the same place ``iteration_stop`` is
+    read from (``eval_broker``). Nothing called it. The host path passed no
+    policy at all, so every request on the desk took the module default of a
+    day no matter what the run said, and a mechanism built so that "what is
+    honoured is what the run authority holds rather than what a caller happened
+    to pass" was honouring the caller's absence.
+
+    A host with no task spec, and a run that states nothing, both get the
+    defaults -- so this changes nothing for a run that never spoke.
+    """
+    from rsiplat.human_step import OutsidePolicy
+
+    extra = getattr(getattr(host, "task", None), "extra", None)
+    if not isinstance(extra, Mapping) or extra.get("outside_step") is None:
+        return OutsidePolicy()
+    return OutsidePolicy.from_task(extra)
 
 
 #: What the declared selection is called with, beside the run's services.
@@ -840,7 +881,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                           run_dir=host.run_dir, services=services,
                           before_step=before_step, after_step=after_step,
                           outside_desk=OutsideDesk(loop_dir / "desk"),
-                          outside_options={"answer": driver_answers(services)})
+                          outside_options={"answer": driver_answers(services),
+                                           "policy": outside_policy(host)})
 
     runner = build_runner(structure)
     rounds = config.loop_rounds()
@@ -975,6 +1017,7 @@ __all__ = [
     "LOOP_DIR",
     "SCHEMA_VERSION",
     "evaluation_triggers",
+    "outside_policy",
     "NoModelConfigured",
     "reference_evaluated",
     "loop_services",
