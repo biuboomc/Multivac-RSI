@@ -35,6 +35,7 @@ import json
 import os
 import shutil
 import sys
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -42,8 +43,15 @@ from pathlib import Path
 from rsiplat import storage
 from rsiplat.runs_web import DEFAULT_PORT, ssh_session
 from rsiplat.run_chart import area, axis, sparkline, step_samples, ticks
-from rsiplat.run_facts import (RunFacts, ago, budget, chart, clock, counts, human, list_facts,
-                               live_runs, read_facts, tail_lines)
+from rsiplat.run_facts import (RunFacts, ago, budget, chart, clock, counts, highlights, human,
+                               list_facts, live_runs, narrative, read_facts, tail_lines)
+
+#: How many trajectory entries the trail screen reads. Waiting collapses, so
+#: this counts things that happened rather than rows that were written.
+TRAIL_ENTRIES = 400
+#: How a collapsed run of quiet rows is marked. The palette signals nothing by
+#: colour alone, so waiting carries this and the word as well as a dim attribute.
+WAITED = "\u22ef"
 
 REFRESH_MS = 1000
 #: Sort orders the list cycles through; "size" only once sizes are measured.
@@ -646,6 +654,76 @@ class Console:
             elif key in (curses.KEY_UP, ord("k")):
                 offset = max(0, offset - 1)
 
+    def trail_display(self, facts, width: int) -> list:
+        """A trajectory as display lines, oldest first, newest last.
+
+        Flattened before it is windowed so that scrolling is a slice and a
+        wrapped field cannot be cut in half by the viewport.
+        """
+        out = []
+        for entry in narrative(facts.path / "monitor_trajectory.jsonl", TRAIL_ENTRIES):
+            pairs = highlights(entry)
+            if entry.get("quiet"):
+                body = "   ".join(f"{name} {text}" for name, text in pairs)
+                out.append((f"{WAITED:<10}{'waiting':<18}{body}", "dim"))
+                continue
+            ink = "bad" if entry.get("ok") is False else "accent"
+            out.append((f"{clock(entry.get('ts'), '%H:%M:%S'):<10}"
+                        f"{str(entry.get('event') or '')}", ink))
+            for name, text in pairs:
+                label = name
+                for chunk in textwrap.wrap(text, max(20, width - 32)) or [""]:
+                    out.append((f"{'':<12}{label:<17}{chunk}", "muted"))
+                    label = ""
+        return out
+
+    def trail(self, window, facts) -> None:
+        """What the run did, with its waiting collapsed into how long it waited.
+
+        A separate screen rather than another pane on the watch screen: the
+        trajectory is the longest thing a run writes, and it is the thing a
+        reader scrolls. Of one layered run's 712 rows, 619 were ``layer.await``,
+        so a pane showing the last few lines of it would show only waiting.
+        """
+        offset = None
+        while True:
+            window.erase()
+            height, width = window.getmaxyx()
+            lines = self.trail_display(facts, width)
+            room = max(1, height - 3)
+            bottom = max(0, len(lines) - room)
+            if offset is None:
+                offset = bottom
+            offset = max(0, min(offset, bottom))
+            put(window, 0, 0, f" {facts.name} \u00b7 what happened ".ljust(width - 1),
+                self.ink("head", curses.A_REVERSE | curses.A_BOLD))
+            if not lines:
+                put(window, 2, 2, "this run has written no trajectory yet", self.ink("muted"))
+            for y, (text, ink) in enumerate(lines[offset:offset + room], 1):
+                put(window, y, 0, text[:width - 1],
+                    self.ink("muted", curses.A_DIM) if ink == "dim" else self.ink(ink))
+            put(window, height - 1, 0,
+                (f"{offset + 1}-{min(len(lines), offset + room)} of {len(lines)}"
+                 "   j/k arrows scroll \u00b7 PgUp/PgDn \u00b7 Home/End"
+                 " \u00b7 r reload \u00b7 q back")[:width - 1].ljust(width - 1),
+                self.ink("head", curses.A_REVERSE))
+            window.refresh()
+            key = window.getch()
+            if key in (ord("q"), 27):
+                return
+            if key in (curses.KEY_DOWN, ord("j")):
+                offset += 1
+            elif key in (curses.KEY_UP, ord("k")):
+                offset -= 1
+            elif key == curses.KEY_NPAGE:
+                offset += room
+            elif key == curses.KEY_PPAGE:
+                offset -= room
+            elif key == curses.KEY_HOME:
+                offset = 0
+            elif key in (curses.KEY_END, ord("r")):
+                offset = None
+
     @property
     def orders(self) -> tuple:
         """Sorting by size means nothing until something has measured it."""
@@ -966,7 +1044,8 @@ class Console:
                 if line >= height - 1:
                     break
 
-        footer = self.message or "d release \u00b7 p pin \u00b7 r reload \u00b7 q back"
+        footer = self.message or ("v what happened \u00b7 d release \u00b7 p pin"
+                                  " \u00b7 r reload \u00b7 q back")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
         window.noutrefresh()
@@ -1169,6 +1248,10 @@ class Console:
                     self.stop_run(window, watching)
                 elif key == ord("y"):
                     self.clone_run(window, watching)
+                elif key == ord("v"):
+                    self.trail(window, watching)
+                    window.nodelay(True)
+                    window.timeout(REFRESH_MS)
                 elif key == ord("r"):
                     self.reload()
                 continue

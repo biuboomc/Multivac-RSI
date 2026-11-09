@@ -646,3 +646,75 @@ def test_remote_browser_is_not_opened_on_the_control_host(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     module.open_browser("http://127.0.0.1:8765/test/")
     assert opened == ["http://127.0.0.1:8765/test/"]
+
+
+def test_the_trail_screen_reads_a_run_as_what_happened(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = runs / "trail-demo"
+    journal(run / "monitor_trajectory.jsonl", [
+        {"ts": "2026-11-06T03:07:44Z", "event": "method", "ok": True, "decision": "allow",
+         "declared": "GEPA rollout: the parent's own figure on each instance"},
+        {"ts": "2026-11-06T03:20:04Z", "event": "submit", "ok": True,
+         "aggregate": 1.4728758176399233, "changed_surface": "solver"},
+    ])
+    console = Console(runs, store, quiet_s=0.0)
+    lines = console.trail_display(read_facts(run), 120)
+    text = "\n".join(line for line, _ink in lines)
+    assert "method" in text and "submit" in text
+    assert "GEPA rollout" in text
+    assert "1.4728758176399233" in text
+    assert "03:07:44" in text or "11:07:44" in text  # local time of the stamp
+
+
+def test_the_trail_screen_shows_waiting_as_waiting_and_not_as_content(tmp_path):
+    """The shape of a real layered run: 619 of its 712 rows were layer.await."""
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = runs / "trail-waits"
+    rows = [{"ts": "2026-11-07T14:00:00Z", "event": "layer_activation_closed", "ok": True,
+             "decision": "no_decision", "turns": 40, "answered_turns": 40}]
+    rows += [{"ts": "2026-11-07T14:00:01Z", "event": "layer.await", "ok": True,
+              "schema": "rsiplat.monitor.trajectory.v1"} for _ in range(300)]
+    journal(run / "monitor_trajectory.jsonl", rows)
+    console = Console(runs, store, quiet_s=0.0)
+    lines = console.trail_display(read_facts(run), 120)
+    assert len(lines) < 20, "300 rows of waiting must not become 300 lines"
+    waiting = [line for line, ink in lines if ink == "dim"]
+    assert len(waiting) == 1
+    assert "waiting" in waiting[0] and "300x" in waiting[0]
+    assert "layer.await" in waiting[0]
+    assert any("no_decision" in line for line, _ink in lines)
+
+
+def test_a_failed_row_is_inked_as_bad_rather_than_read_as_ordinary(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = runs / "trail-bad"
+    journal(run / "monitor_trajectory.jsonl", [
+        {"ts": "2026-11-07T23:03:29Z", "event": "agent_session_end", "ok": False,
+         "stop_reason": "missing_session_report"}])
+    console = Console(runs, store, quiet_s=0.0)
+    lines = console.trail_display(read_facts(run), 120)
+    assert lines[0][1] == "bad"
+    assert any("missing_session_report" in line for line, _ink in lines)
+
+
+def test_a_run_with_no_trajectory_yet_reads_as_nothing_rather_than_failing(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = runs / "trail-empty"
+    journal(run / "ledger.jsonl", [{"ts": 1000.0, "kind": "note"}])
+    console = Console(runs, store, quiet_s=0.0)
+    assert console.trail_display(read_facts(run), 120) == []
+
+
+def test_the_watch_screen_advertises_the_trail_screen(tmp_path):
+    """A screen nothing points at is a screen nobody opens."""
+    import inspect
+
+    from rsiplat import runs as module
+    source = inspect.getsource(module.Console.draw_run)
+    assert "v what happened" in source
+    dispatch = inspect.getsource(module.Console.loop)
+    assert 'key == ord("v")' in dispatch and "self.trail(window, watching)" in dispatch
