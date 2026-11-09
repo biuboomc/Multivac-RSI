@@ -465,6 +465,48 @@ def spend(run: Path, limit: int = 200) -> list:
     return out
 
 
+#: Where a run keeps its receipts. Two bounded subtrees rather than a walk of
+#: the whole run, which also holds the Agent's workspace.
+RECEIPT_ROOTS = ("final_evaluation", "heval")
+#: What a receipt's metadata says about the scale of the number it carries.
+SCALE = ("split", "instances", "score")
+
+
+def receipts(run: Path) -> list:
+    """Every receipt the run produced: what was measured, on what, at what scale.
+
+    A score without its scale is not reportable. A receipt carries the split it
+    was measured on, how many instances that split holds and what kind of
+    number it is, and those three travel with the metric here so that no
+    console can show the figure alone.
+    """
+    out = []
+    for base in RECEIPT_ROOTS:
+        root = run / base
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("receipt.json")):
+            payload = _load(path)
+            if not isinstance(payload, dict):
+                continue
+            meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+            metrics = payload.get("metrics") if isinstance(payload.get("metrics"), dict) else {}
+            where = path.parent.relative_to(run)
+            out.append({
+                "where": str(where),
+                # The directory a receipt sits in is what it was for: a label
+                # under final_evaluation, an attempt id under heval.
+                "label": where.name,
+                "final": base == "final_evaluation",
+                "probe": "probe_evaluation" in where.parts,
+                "adapter": str(payload.get("adapter") or ""),
+                "evaluator": str(payload.get("evaluator_fingerprint") or ""),
+                "metrics": {name: value for name, value in metrics.items()},
+                "scale": [(name, _render(meta[name])) for name in SCALE if name in meta],
+            })
+    return out
+
+
 def leases(run: Path) -> list:
     """Every lease this run is recorded as having held, oldest first.
 
@@ -540,7 +582,7 @@ def ago(seconds: float) -> str:
     return f"{seconds / 86400:.1f}d"
 
 
-__all__ = ["ACTIVITY", "ENVELOPE", "FIELD_CHARS", "NOTABLE", "RunFacts", "SPENT", "ago",
-           "budget", "chart", "clock", "counts", "highlights", "human", "leases", "list_facts",
-           "live_runs", "narrative", "quiet_row", "read_facts", "spend", "stream_lines",
-           "tail_lines"]
+__all__ = ["ACTIVITY", "ENVELOPE", "FIELD_CHARS", "NOTABLE", "RECEIPT_ROOTS", "RunFacts",
+           "SCALE", "SPENT", "ago", "budget", "chart", "clock", "counts", "highlights", "human",
+           "leases", "list_facts", "live_runs", "narrative", "quiet_row", "read_facts",
+           "receipts", "spend", "stream_lines", "tail_lines"]
