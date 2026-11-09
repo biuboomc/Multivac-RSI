@@ -77,6 +77,154 @@ def tail_lines(path: Path, limit: int = 400) -> list:
     return rows[-limit:]
 
 
+#: Every trajectory row carries these; a row with nothing else to say said nothing.
+ENVELOPE = ("event", "schema", "ts", "ok")
+
+
+def quiet_row(row: dict) -> bool:
+    """Whether a trajectory row reports an event without reporting anything about it.
+
+    This is computed from the row rather than matched against a list of event
+    names, because the names that poll are not fixed: ``eval.wait`` and
+    ``layer.await`` are two of them today, and a reader that listed names would
+    stop collapsing the next one. A row that carries only the envelope said
+    "I called, it was fine" and nothing more. A row whose ``ok`` is false is
+    never quiet however little it carries, because a call that failed is news.
+    """
+    if row.get("ok") is False:
+        return False
+    return not [key for key in row if key not in ENVELOPE]
+
+
+def narrative(path: Path, limit: int = 200) -> list:
+    """A trajectory read as what happened, with runs of quiet rows collapsed.
+
+    Read from the start of the journal and not its tail, because the rows that
+    say what a run decided are outnumbered: of one layered run's 712 rows, 619
+    were ``layer.await`` and the two rows carrying its layer decisions sat above
+    any tail window. Each collapsed run becomes a single entry with
+    ``quiet=True``, the number of rows it stands for and the seconds it spanned,
+    so the waiting stays visible as waiting instead of as content.
+    """
+
+    def compute():
+        out: list = []
+        run: list = []
+
+        def flush():
+            if not run:
+                return
+            kinds: dict = {}
+            for row in run:
+                name = str(row.get("event") or "")
+                kinds[name] = kinds.get(name, 0) + 1
+            out.append({
+                "quiet": True,
+                "count": len(run),
+                "kinds": kinds,
+                "ts": run[0].get("ts"),
+                "until": run[-1].get("ts"),
+                "span_s": _span_seconds(run[0].get("ts"), run[-1].get("ts")),
+            })
+            run.clear()
+
+        for row in stream_lines(path):
+            if quiet_row(row):
+                run.append(row)
+                continue
+            flush()
+            out.append(dict(row, quiet=False))
+        flush()
+        return out
+
+    rows = _cached(path, "narrative", compute)
+    return rows[-limit:] if limit and limit > 0 else list(rows)
+
+
+#: What a trajectory entry is about, in the order a reader wants to be told.
+#:
+#: Ordered so that the entry's own words come before its numbers and its numbers
+#: before its identifiers: an Agent's ``declared`` reason is why the row exists,
+#: and ``attempt_id`` only says which row it was. Every name here was measured
+#: on recorded trajectories rather than guessed, so a field that no event emits
+#: is not listed and no event's own content is dropped into an identifier slot.
+NOTABLE = (
+    "declared", "rationale", "reason", "stop_reason", "decision", "outcome",
+    "error", "reasons", "aggregate", "metrics", "returncode", "gpu_s",
+    "label", "kind", "changed_surface", "path", "level", "state",
+    "object_id", "version_id", "round", "index", "turns", "answered_turns",
+    "attempt_id", "child_id", "session_id",
+)
+#: How much of one field a summary line carries before it is cut.
+FIELD_CHARS = 220
+
+
+def _render(value) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool) or value is None:
+        return json.dumps(value)
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, dict):
+        return ", ".join(f"{key}={_render(item)}" for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return ", ".join(_render(item) for item in value)
+    return str(value)
+
+
+def highlights(entry: dict) -> list:
+    """The (name, text) pairs that say what one trajectory entry was about.
+
+    Shared rather than written once per console: the CLI, the terminal console
+    and the web console must not each decide what a row is about, or the same
+    run reads differently depending on where it is read. A collapsed run of
+    quiet rows answers with how long the wait was, which is the only thing it
+    knows.
+    """
+    if entry.get("quiet"):
+        pairs = [("waited", f"{int(entry.get('count') or 0)}x")]
+        span = entry.get("span_s")
+        if isinstance(span, (int, float)) and not isinstance(span, bool):
+            pairs.append(("over", ago(float(span))))
+        kinds = entry.get("kinds")
+        if isinstance(kinds, dict) and kinds:
+            pairs.append(("on", ", ".join(sorted(kinds))))
+        return pairs
+    out = []
+    for name in NOTABLE:
+        if name not in entry:
+            continue
+        text = _render(entry[name])
+        if not text:
+            continue
+        out.append((name, text[:FIELD_CHARS] + "…" if len(text) > FIELD_CHARS else text))
+    if entry.get("ok") is False and not any(name in ("error", "reasons") for name, _ in out):
+        out.insert(0, ("ok", "false"))
+    return out
+
+
+def _span_seconds(first, last):
+    start, end = _stamp(first), _stamp(last)
+    if start is None or end is None:
+        return None
+    return max(0.0, end - start)
+
+
+def _stamp(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if not isinstance(value, str) or not value:
+        return None
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        from datetime import datetime
+
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
+
+
 def _cached(path: Path, label: str, compute):
     """Recompute a whole-journal pass only when that journal changed."""
     try:
@@ -308,7 +456,14 @@ def human(value) -> str:
 
 
 def clock(ts, fmt: str = "%m-%d %H:%M") -> str:
-    return time.strftime(fmt, time.localtime(ts)) if ts else "-"
+    """A stamp as local time, whether it arrived as seconds or as ISO text.
+
+    The ledger writes seconds and the trajectory writes ``2026-11-06T03:07:44Z``,
+    and one reader shows both, so the conversion belongs here rather than in
+    each console.
+    """
+    stamp = _stamp(ts) if isinstance(ts, str) else ts
+    return time.strftime(fmt, time.localtime(stamp)) if stamp else "-"
 
 
 def ago(seconds: float) -> str:
@@ -323,5 +478,6 @@ def ago(seconds: float) -> str:
     return f"{seconds / 86400:.1f}d"
 
 
-__all__ = ["ACTIVITY", "RunFacts", "ago", "budget", "chart", "clock", "counts", "human",
-           "list_facts", "live_runs", "read_facts", "stream_lines", "tail_lines"]
+__all__ = ["ACTIVITY", "ENVELOPE", "FIELD_CHARS", "NOTABLE", "RunFacts", "ago", "budget",
+           "chart", "clock", "counts", "highlights", "human", "list_facts", "live_runs",
+           "narrative", "quiet_row", "read_facts", "stream_lines", "tail_lines"]
