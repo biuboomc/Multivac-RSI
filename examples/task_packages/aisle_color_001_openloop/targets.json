@@ -1,0 +1,10 @@
+{
+  "mode": "fixed",
+  "fixed_ids": [
+    "aisle-color-001-openloop"
+  ],
+  "target_model": "solver-program",
+  "harness_model": "platform-owned",
+  "target_locked": true,
+  "NOTE": "One scientific instance: AISLE color_001's single CIELAB target test_74 (72.41, -71.63, 32.26), D65/CIE 1931 2 degree. The dev, validation and test splits are that same target under three instance ids, because upstream ships one target for this task and declares no splits. The held-out number therefore answers whether a plan reached the threshold, not whether a method generalises; see development_records/02_SPLITS.md."
+}

@@ -1,0 +1,20 @@
+{
+  "schema_version": "rsiplat.monitor_rules.v1",
+  "required_submission_fields": [
+    "rationale",
+    "changed_surface"
+  ],
+  "forbid_eval_path_leak": true,
+  "extra_forbid_patterns": [
+    "solver_checker/splits",
+    "solver_checker_protocol",
+    "model_trees.json",
+    "lightgbm_lab_model.joblib",
+    "ai-scientists-last-exam",
+    "curated_01.jsonl",
+    "curated_02.jsonl",
+    "curated_03.jsonl",
+    "reference_plates.json",
+    "MasterAI-EAM"
+  ]
+}
