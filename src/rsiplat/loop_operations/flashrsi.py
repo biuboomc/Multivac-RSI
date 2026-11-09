@@ -99,8 +99,22 @@ def _ranking(call: Mapping[str, Any]) -> tuple[str, str]:
 
 
 def _unbilled_level(call: Mapping[str, Any]) -> str | None:
-    for name in call.get("levels") or ():
-        if str(name) != "gate":
+    """An unbilled level this run declared, or None -- never a silent bill.
+
+    Read from the level's own ``billed`` flag rather than from its name.
+    ``gate`` is the billed level the broker has always performed, but a run
+    may declare a billed level under any name it likes, and handing such a
+    level to the algorithm as its free probe would bill every measurement
+    the algorithm believed was free. A caller that supplies bare names has
+    said nothing about billing, so for those the name is all there is to go
+    on and the old reading stands.
+    """
+    levels = call.get("levels") or ()
+    pairs = (levels.items() if isinstance(levels, Mapping)
+             else ((name, None) for name in levels))
+    for name, level in pairs:
+        billed = getattr(getattr(level, "access", None), "billed", None)
+        if billed is False or (billed is None and str(name) != "gate"):
             return str(name)
     return None
 

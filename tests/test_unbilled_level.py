@@ -349,3 +349,41 @@ def test_a_stop_with_no_score_threshold_has_nothing_to_certify(tmp_path):
     broker.submit_attempt({"kind": "solver_program", "path": "solver",
                            "rationale": "map through a smaller cut", "changed_surface": "solver"})
     assert verdicts(journal) == []
+
+
+@pytest.mark.parametrize("module", ["rsihub", "flashrsi", "gepa", "panel"])
+def test_a_billed_level_is_not_handed_over_as_the_free_probe(module):
+    """_unbilled_level is not read from the name, in any of the four copies.
+
+    Each adapted algorithm asks the session which level it may measure at for
+    free. ``gate`` is the billed level the broker has always performed, but a
+    run may declare a billed level under any name, and four copies of this
+    function returned the first level *not called* ``gate`` -- so such a level
+    would be handed over as the free probe and every measurement the algorithm
+    believed was free would be billed against its candidate budget.
+    """
+    import importlib
+
+    from rsiplat.eval_levels import BUILTIN_LEVELS, GATE_LEVEL
+
+    operations = importlib.import_module(f"rsiplat.loop_operations.{module}")
+    gate = BUILTIN_LEVELS[GATE_LEVEL.name]
+
+    def level(billed: bool) -> InvocationLevel:
+        return InvocationLevel(
+            name="rehearsal",
+            openness=Openness(purpose=ProfilePurpose.TRAIN,
+                              granularity=ScoreGranularity.AGGREGATE),
+            access=AccessVolume(billed=billed, max_candidates=4),
+            receipt_root="rehearsal_evaluation")
+
+    billed_elsewhere = {GATE_LEVEL.name: gate, "rehearsal": level(True)}
+    assert operations._unbilled_level({"levels": billed_elsewhere}) is None
+    free = {GATE_LEVEL.name: gate, "rehearsal": level(False)}
+    assert operations._unbilled_level({"levels": free}) == "rehearsal"
+
+    # A caller that supplies bare names has said nothing about billing, so the
+    # name is all there is to go on and the older reading stands.
+    assert operations._unbilled_level({"levels": ["gate", "probe"]}) == "probe"
+    assert operations._unbilled_level({"levels": {}}) is None
+    assert operations._unbilled_level({}) is None
