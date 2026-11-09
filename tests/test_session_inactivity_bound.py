@@ -124,6 +124,39 @@ def test_the_channel_target_receives_the_number():
     assert SshTarget(host="h", user="root", inactivity_timeout_s=600).inactivity_timeout_s == 600
 
 
+def test_the_bound_reaches_the_target_through_the_confinement_wrapper(monkeypatch):
+    """The channel ``exec`` obtains is confined, and a ConfinedSshChannel has
+    no target of its own.
+
+    Every stub of ``_channel_for`` in this suite returns a bare
+    SshSessionChannel, which has one -- so the suite stayed green while every
+    real run raised AttributeError reading ``ch.target``. The deadline has to
+    be set on the channel that owns the target, not on the one returned.
+    """
+    from rjob_site import rjob_site
+    from rsiplat.compute.backend import ExecResult
+    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from rsiplat.compute.ssh_channel import ConfinedSshChannel, SshSessionChannel, SshTarget
+
+    inner = SshSessionChannel(SshTarget(host="h", user="root"))
+    ran = []
+    monkeypatch.setattr(inner, "run",
+                        lambda argv, timeout_s, **kw: (ran.append(list(argv)), ExecResult(0, "", "", 0.0))[1])
+    monkeypatch.setattr(inner, "close", lambda: None)
+    confined = ConfinedSshChannel(inner, "/usr/bin/python3", {}, "pass")
+    assert not hasattr(confined, "target"), "the wrapper is what makes the unwrapping necessary"
+
+    backend = RjobRlaunchBackend(**rjob_site(enable_sshd=True))
+    monkeypatch.setattr(backend, "_job", lambda h: object())
+    monkeypatch.setattr(backend, "_wait_running", lambda job: None)
+    monkeypatch.setattr(backend, "_channel_for", lambda job: confined)
+    result = backend.exec("rjob-x", ["true"], {}, 10, inactivity_timeout_s=600)
+
+    assert result.exit_code == 0
+    assert inner.target.inactivity_timeout_s == 600
+    assert ran, "the command still ran on the confined channel"
+
+
 def test_rjob_declares_the_capability_only_with_a_session_channel():
     """Without sshd there is no channel whose bytes could be observed, so the
     capability must follow enable_sshd rather than being asserted flatly."""

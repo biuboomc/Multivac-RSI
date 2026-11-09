@@ -886,7 +886,7 @@ class RjobRlaunchBackend:
             job.relay_python = found
         return python or job.relay_python
 
-    def _channel_for(self, job: _Job) -> SshSessionChannel:
+    def _channel_for(self, job: _Job) -> SshSessionChannel | ConfinedSshChannel:
         if not self._enable_sshd:
             raise BackendError("sessions disabled (enable_sshd=False)")
         if not job.ssh_user or not job.replica:
@@ -1178,8 +1178,13 @@ class RjobRlaunchBackend:
         if quiet:
             # On the channel this execution obtained, not on the factory: the
             # deadline belongs to the one command whose bytes are being read,
-            # and a channel is built per execution here.
-            ch.target = replace(ch.target, inactivity_timeout_s=quiet)
+            # and a channel is built per execution here. That channel is
+            # confined unless the service-account token is mounted, and a
+            # ConfinedSshChannel has no target of its own -- it delegates the
+            # bytes to the ssh channel that owns one, so unwrap it exactly as
+            # install_platform_runtime does.
+            owner = ch.inner if isinstance(ch, ConfinedSshChannel) else ch
+            owner.target = replace(owner.target, inactivity_timeout_s=quiet)
         try:
             if env:
                 export = " ".join(
