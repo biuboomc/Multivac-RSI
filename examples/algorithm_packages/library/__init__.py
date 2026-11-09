@@ -30,7 +30,8 @@ submodules so ``getattr`` can walk to them. That is gap **F2-8**, and this
 paragraph is the workaround.
 """
 
-from . import abc_recipe, absorb, analyze, guardrail, mutate, opro, rollout, select
+from . import (abc_recipe, absorb, agentverse, analyze, guardrail, mutate, opro,
+               rollout, select)
 
-__all__ = ["abc_recipe", "absorb", "analyze", "guardrail", "mutate", "opro",
-           "rollout", "select"]
+__all__ = ["abc_recipe", "absorb", "agentverse", "analyze", "guardrail",
+           "mutate", "opro", "rollout", "select"]
