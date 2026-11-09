@@ -422,8 +422,18 @@ def budget(run: Path) -> dict:
 #: only record of a lease a finished run keeps: ``control/compute_leases`` is an
 #: empty directory once the run is over, and the live holdings live in the
 #: running host's gateway rather than in any file.
+#:
+#: ``scheduler_queue_s`` and ``boot_s`` are here because they are what says
+#: *which* deadline ended a lease, and the pair above them does not.
+#: ``queued_s``/``provisioning_s`` are the aggregate: a job the cluster never
+#: placed reports a queue of almost nothing and the whole wait as provisioning,
+#: so the aggregate alone reads as a machine that failed to boot. The split
+#: says the truth -- 5s in the scheduler's queue against 3600s "coming up" --
+#: and without it an operator cannot tell a slow boot from a job that was never
+#: scheduled at all.
 SPENT = ("state", "role", "model", "reason", "error", "status",
-         "queued_s", "provisioning_s", "usage", "exit_code", "run_id", "task_id")
+         "queued_s", "provisioning_s", "scheduler_queue_s", "boot_s",
+         "usage", "exit_code", "run_id", "task_id")
 
 
 def spend(run: Path, limit: int = 200) -> list:

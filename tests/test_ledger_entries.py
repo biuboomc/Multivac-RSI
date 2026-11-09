@@ -141,3 +141,32 @@ def test_an_entry_that_is_not_about_a_lease_is_not_reported_as_one(tmp_path):
     assert leases(run) == []
     assert LEASE_KINDS == ("lease", "infra_failure")
 
+
+def test_the_phase_split_that_says_which_deadline_fired_is_reported(tmp_path):
+    """Measured from lease-5eba9eb2fa64: queue 5s, "coming up" 3600s.
+
+    The aggregate pair reads as a machine that failed to boot. The split says
+    the cluster never placed the job, which is a different problem with a
+    different fix, so both travel.
+    """
+    run = ledger(tmp_path / "r", [
+        entry("note", 4606.0, "lease-5eba9eb2fa64", charged=False,
+              note="lease provisioning phases",
+              data={"scheduler_queue_s": 5.001, "boot_s": 3599.985,
+                    "provisioning_s": 3606.056})])
+    about = dict(spend(run)[0]["about"])
+    assert about["scheduler_queue_s"] == "5.001"
+    assert about["boot_s"] == "3599.985"
+    assert about["provisioning_s"] == "3606.056"
+
+
+def test_a_failed_lease_reports_the_aggregate_pair_as_well(tmp_path):
+    run = ledger(tmp_path / "r", [
+        entry("infra_failure", 4606.0, "lease-5eba9eb2fa64",
+              note="role=agent state=FAILED",
+              data={"queued_s": 1.953914761543274e-06,
+                    "provisioning_s": 3606.055515859043})])
+    about = dict(leases(run)[0]["about"])
+    assert about["queued_s"] == "1.953914761543274e-06"
+    assert about["provisioning_s"] == "3606.055515859043"
+
