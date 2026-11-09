@@ -43,8 +43,10 @@ CONFIG = REPO / "examples" / "run_configs" / "val_epfl6_gepa.json"
 RUN_SH = "#!/bin/sh\nexec yosys-abc -c \"read $1; if -K 6; write_blif $2\"\n"
 HELPER = "# a second file in the part, which a candidate must keep\n"
 
-#: Five instances, because epfl6's validation split has five. A frontier over
-#: one instance is an argmax and would assert nothing about Pareto.
+#: Five instances: a frontier over one instance is an argmax and would assert
+#: nothing about Pareto, and the count is all this needs -- the rows GEPA reads
+#: come from the unbilled level, which on epfl6 is the dev split's seven, while
+#: the five names here are the gate split's and stand only for "several".
 INSTANCES = ("i2c", "max", "priority", "sin", "square")
 
 
