@@ -514,15 +514,31 @@ def receipts(run: Path) -> list:
     return out
 
 
+#: The kinds under which a lease's outcome is written down.
+#:
+#: A lease that was held and released is ``lease``; one that never became ready
+#: is ``infra_failure``. Both name the lease in ``ref``, and a reader that knew
+#: only the first reported that a run which never got a machine had held no
+#: lease at all -- which is the one case an operator most needs to see.
+LEASE_KINDS = ("lease", "infra_failure")
+
+
 def leases(run: Path) -> list:
-    """Every lease this run is recorded as having held, oldest first.
+    """Every lease outcome this run recorded, oldest first.
 
     Read from the ledger because that is where a lease is written down. A
     finished run's ``control/compute_leases`` is empty, and what a *running*
     run holds right now is in its host's gateway, reachable only over the
     child-control channel, so no reader of files can answer that.
+
+    Both a held lease and a failed one are reported. ``queued_s`` against
+    ``provisioning_s`` in a failed row says which deadline ended it: a job the
+    cluster never gave a machine to reads as nearly no queue time and an hour
+    of "coming up", because the gateway counts an unscheduled job as
+    provisioning rather than as queueing.
     """
-    return [entry for entry in spend(run, limit=0) if entry["kind"] == "lease"]
+    return [entry for entry in spend(run, limit=0)
+            if entry["kind"] in LEASE_KINDS and entry["ref"].startswith("lease-")]
 
 
 #: Trajectory events that each record one atomic operation of a lap.
@@ -803,5 +819,5 @@ def ago(seconds: float) -> str:
 __all__ = ["ACTIVITY", "CYCLE_LENGTH", "ENVELOPE", "FIELD_CHARS", "FRAMEWORK_STEP", "NOTABLE",
            "RECEIPT_ROOTS", "RunFacts", "SCALE", "SPENT", "STEPPED", "STEP_EVENTS", "VACANCIES",
            "ago", "budget", "chart", "clock", "counts", "cycle", "highlights", "human",
-           "leases", "list_facts", "live_runs", "narrative", "quiet_row", "read_facts",
+           "leases", "LEASE_KINDS", "list_facts", "live_runs", "narrative", "quiet_row", "read_facts",
            "receipts", "spend", "stream_lines", "tail_lines"]

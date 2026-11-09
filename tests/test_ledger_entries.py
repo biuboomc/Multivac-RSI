@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from rsiplat.run_facts import SPENT, leases, spend
+from rsiplat.run_facts import LEASE_KINDS, SPENT, leases, spend
 
 
 def ledger(run, rows):
@@ -100,3 +100,44 @@ def test_the_newest_entries_are_the_ones_a_limit_keeps(tmp_path):
         entry("llm", 1000.0 + n, f"driver-request:{n}", tokens=n) for n in range(10)])
     assert [row["tokens"] for row in spend(run, 3)] == [7, 8, 9]
     assert len(spend(run, 0)) == 10
+
+
+def test_a_lease_that_never_became_ready_is_still_a_lease(tmp_path):
+    """Measured from layered2-loop-epfl6-20261108a, which never got a machine.
+
+    The gateway writes a failed lease under ``infra_failure``, not ``lease``.
+    A reader that knew only the second reported that this run had held no lease
+    at all, which is the one case an operator most needs to see.
+    """
+    run = ledger(tmp_path / "r", [
+        entry("note", 1000.0, "budget.start", charged=False),
+        entry("infra_failure", 4606.0, "lease-5eba9eb2fa64",
+              note="role=agent state=FAILED",
+              data={"role": "agent", "state": "FAILED", "queued_s": 1.953914761543274e-06,
+                    "provisioning_s": 3606.055515859043}),
+        entry("note", 4606.0, "lease-5eba9eb2fa64", charged=False,
+              note="lease provisioning phases", data={"provisioning_s": 3606.056}),
+        entry("infra_failure", 4606.0, "lease-5eba9eb2fa64",
+              note="role=agent never became ready: 3600s coming up is up"),
+    ])
+    held = leases(run)
+    assert [row["kind"] for row in held] == ["infra_failure", "infra_failure"]
+    about = dict(held[0]["about"])
+    assert about["state"] == "FAILED"
+    assert about["provisioning_s"] == "3606.055515859043"
+    assert "never became ready" in held[1]["note"]
+
+
+def test_the_phases_note_is_detail_and_not_counted_as_an_outcome(tmp_path):
+    run = ledger(tmp_path / "r", [
+        entry("note", 1000.0, "lease-abc", charged=False, note="lease provisioning phases",
+              data={"provisioning_s": 12.0})])
+    assert leases(run) == []
+
+
+def test_an_entry_that_is_not_about_a_lease_is_not_reported_as_one(tmp_path):
+    run = ledger(tmp_path / "r", [
+        entry("infra_failure", 1000.0, "driver-request:abc", note="upstream refused")])
+    assert leases(run) == []
+    assert LEASE_KINDS == ("lease", "infra_failure")
+
