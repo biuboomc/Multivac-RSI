@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from rsiplat.eval_levels import OFFICIAL_RECEIPT_ROOTS
 from rsiplat.loop_structure import CYCLE_ORDER, FRAMEWORK_OWNED_POSITION, Position
 
 #: Journals whose mtime says a run is still doing something.
@@ -477,11 +478,74 @@ def spend(run: Path, limit: int = 200) -> list:
     return out
 
 
-#: Where a run keeps its receipts. Two bounded subtrees rather than a walk of
-#: the whole run, which also holds the Agent's workspace.
-RECEIPT_ROOTS = ("final_evaluation", "heval")
-#: What a receipt's metadata says about the scale of the number it carries.
-SCALE = ("split", "instances", "score")
+#: Where a run keeps its receipts: the roots :mod:`rsiplat.eval_levels` declares
+#: official, not a copy of them. Bounded subtrees rather than a walk of the whole
+#: run, which also holds the Agent's workspace.
+#:
+#: A hand-written copy here had already drifted. It named ``final_evaluation``
+#: and ``heval`` but not ``formal_evaluation``, which is where ai4ai writes its
+#: held-out receipt -- so both consoles showed every ai4ai run's gate numbers
+#: and never the number its acceptance rested on. On
+#: ac001-val-ai4ai-single-20261105c, the run that passed R20's fifth item, this
+#: reader reported three gate receipts and omitted
+#: ``formal_evaluation/selected/`` entirely.
+RECEIPT_ROOTS = OFFICIAL_RECEIPT_ROOTS
+
+#: What a receipt records about the set its number was measured on. **Two
+#: vocabularies**, because two adapters write it and neither is wrong:
+#: ``solver_checker`` says ``split`` / ``instances`` / ``score`` (a *kind*, e.g.
+#: ``"ratio"``), ai4ai says ``phase`` / ``samples``. A reader that knew only the
+#: first showed ai4ai's metrics with no scale at all, which is the one thing
+#: this function exists to prevent.
+SCALE = ("split", "instances", "score", "phase", "samples")
+
+#: What the evaluator's own receipt says about the measurement, at top level
+#: rather than under ``metadata``. ``direction`` is here because a metric
+#: without it cannot be read at all: 0.397 beats 0.385 only if higher is
+#: better, and half this platform's targets minimize.
+MEASURED = ("metric", "direction", "n", "stderr", "stderr_kind")
+
+#: The evaluator writes the substantive half of a receipt *beside* the
+#: platform's. They are one measurement in two files: the platform's names the
+#: adapter and the evaluator fingerprint, the evaluator's carries the number's
+#: direction, sample count and error. ai4ai's own ``receipt.json`` has six keys
+#: and **no score at all** -- the 0.39709443099273606 that R20's fifth item
+#: turns on is in the file next to it.
+EVALUATOR_RECEIPT = "private_replay_receipt.json"
+
+#: The roots whose receipts are held out rather than billed. ``heval`` is the
+#: gate; these two are what a result is reported on.
+HELD_OUT_ROOTS = ("final_evaluation", "formal_evaluation")
+
+
+def _scale_text(value) -> str:
+    """A scale says the shape of the set, not a second copy of every number.
+
+    ai4ai's ``split`` nests a whole sub-receipt under each of ``final``,
+    ``proxy`` and ``held_out``, repeating the figures the scalars beside them
+    already give. Rendered whole it put two thousand characters on one console
+    line, so only the scalar leaves are kept -- which for that receipt is
+    exactly the useful part: the three scores, the three row counts, the
+    overlap fraction and the overfitting gap.
+    """
+    if isinstance(value, dict):
+        flat = {key: item for key, item in value.items()
+                if not isinstance(item, (dict, list, tuple))}
+        if flat:
+            # Stop at a field, never inside one: slicing the joined text cut
+            # ``score_held_out=0.3684210526315789`` down to ``=0.3``, which
+            # reads as a different number rather than as a missing one.
+            kept, used = [], 0
+            for key, item in flat.items():
+                piece = key + "=" + _render(item)
+                if kept and used + len(piece) > FIELD_CHARS:
+                    kept.append("...")
+                    break
+                kept.append(piece)
+                used += len(piece) + 2
+            return ", ".join(kept)
+        return _render(value)[:FIELD_CHARS]
+    return _render(value)[:FIELD_CHARS]
 
 
 def receipts(run: Path) -> list:
@@ -497,12 +561,26 @@ def receipts(run: Path) -> list:
         root = run / base
         if not root.is_dir():
             continue
-        for path in sorted(root.rglob("receipt.json")):
+        for path in sorted(root.rglob("*receipt*.json")):
+            # The evaluator's half is merged into the platform's below, so it is
+            # not a row of its own -- unless it stands alone, as a run's
+            # re-measured baseline does.
+            if path.name == EVALUATOR_RECEIPT and (path.parent / "receipt.json").is_file():
+                continue
             payload = _load(path)
             if not isinstance(payload, dict):
                 continue
+            # One measurement, two files. When the platform's receipt is the
+            # thin one, the number's direction and sample count are beside it.
+            rich = payload
+            if path.name == "receipt.json":
+                beside = _load(path.parent / EVALUATOR_RECEIPT)
+                if isinstance(beside, dict):
+                    rich = beside
             meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
             metrics = payload.get("metrics") if isinstance(payload.get("metrics"), dict) else {}
+            if not metrics and isinstance(rich.get("metrics"), dict):
+                metrics = rich["metrics"]
             where = path.parent.relative_to(run)
             # The directory a receipt sits in is what it was for: a label under
             # final_evaluation, an attempt id under heval. A probe fans out and
@@ -511,15 +589,27 @@ def receipts(run: Path) -> list:
             # "0" and the list unusable, so a numbered arm is named by the
             # probe above it instead.
             named = [part for part in where.parts if not part.isdigit()]
+            # A receipt the adapter named itself (``baseline_receipt.json``) is
+            # its own measurement and sits directly in the root, where the
+            # directory name would say only which root it was -- so it is named
+            # and located by its file.
+            stem = path.name[: -len("_receipt.json")] if path.name.endswith("_receipt.json") else ""
+            # An adapter may record the set under metadata or at top level; the
+            # kind under ``score`` is metadata's alone, because the evaluator's
+            # top-level ``score`` is the value and would read as a scale.
+            spot = {name: rich[name] for name in SCALE
+                    if name != "score" and name in rich}
+            spot.update(meta)
             out.append({
-                "where": str(where),
-                "label": named[-1] if named else where.name,
-                "final": base == "final_evaluation",
+                "where": str(path.relative_to(run)) if stem else str(where),
+                "label": stem or (named[-1] if named else where.name),
+                "final": base in HELD_OUT_ROOTS,
                 "probe": "probe_evaluation" in where.parts,
                 "adapter": str(payload.get("adapter") or ""),
                 "evaluator": str(payload.get("evaluator_fingerprint") or ""),
                 "metrics": {name: value for name, value in metrics.items()},
-                "scale": [(name, _render(meta[name])) for name in SCALE if name in meta],
+                "scale": ([(name, _scale_text(spot[name])) for name in SCALE if name in spot]
+                          + [(name, _scale_text(rich[name])) for name in MEASURED if name in rich]),
             })
     return out
 
@@ -827,7 +917,8 @@ def ago(seconds: float) -> str:
 
 
 __all__ = ["ACTIVITY", "CYCLE_LENGTH", "ENVELOPE", "FIELD_CHARS", "FRAMEWORK_STEP", "NOTABLE",
-           "RECEIPT_ROOTS", "RunFacts", "SCALE", "SPENT", "STEPPED", "STEP_EVENTS", "VACANCIES",
+           "EVALUATOR_RECEIPT", "HELD_OUT_ROOTS", "MEASURED", "RECEIPT_ROOTS", "RunFacts",
+           "SCALE", "SPENT", "STEPPED", "STEP_EVENTS", "VACANCIES",
            "ago", "budget", "chart", "clock", "counts", "cycle", "highlights", "human",
            "leases", "LEASE_KINDS", "list_facts", "live_runs", "narrative", "quiet_row", "read_facts",
            "receipts", "spend", "stream_lines", "tail_lines"]
