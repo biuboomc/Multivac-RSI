@@ -678,15 +678,21 @@ class LoopRunner:
         :mod:`rsiplat.human_step` -- the module that already executes this case
         and had no caller that found the step by walking the loop.
 
-        ``outside_desk`` is passed by nothing on the host path today, so an
-        Agent-declared position records ``performed=False`` in every real run.
-        What changed is what that row **means**. It used to be unreadable:
-        every unfilled position was "the agent's" by inference, so a
+        **``outside_desk`` is wired on the host path.** ``aa992ca3`` made
+        ``loop_host`` pass one, so an Agent-declared position is executed in a
+        real run, answered by the loop's own driver -- these laps run before the
+        run's Agent session exists, which is why ``loop.driver`` exists at all.
+        This paragraph said the opposite for as long as the gap it described was
+        already closed, and a brief written from it sent someone to re-wire what
+        was wired; a docstring that records a gap has to be deleted with it.
+
+        ``performed=False`` here now means what it says: no desk reached this
+        runner. What that row means also changed earlier, and still holds:
+        every unfilled position used to be "the agent's" by inference, so a
         not-performed row said neither that the Agent had been asked and no
-        desk existed nor that nobody had ever declared the position at all. Now
-        a step exists here only because a configuration declared the position
-        the Agent's, so the row says one thing -- the position is the Agent's
-        and the desk is not wired yet -- and the note says it.
+        desk existed nor that nobody had ever declared the position at all. A
+        step exists here only because a configuration declared the position,
+        so the row says one thing and the note says which.
         """
         if self.outside_desk is None:
             whose = ("this position is the Agent's and no desk was passed to this runner"
