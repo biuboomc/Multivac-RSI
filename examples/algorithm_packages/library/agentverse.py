@@ -110,6 +110,17 @@ def _last_map(pipeline) -> int:
     return len(pipeline)
 
 
+def _feasible(row) -> bool:
+    """Whether the executor's measurement of this proposal says it ran at all.
+
+    ``feasible_rate`` is the platform's, from the same ``SplitResult`` the probe
+    score comes from. A proposal that solved nothing has a score too -- the
+    objective's infeasible penalty -- so ranking by score alone cannot tell
+    "expensive" from "did not run", which is why this reads the rate instead.
+    """
+    return float(row.get("feasible_rate") or 0.0) > 0.0
+
+
 def _known_pipelines(state) -> set[tuple[str, ...]]:
     """Every pipeline anything in this run has already measured.
 
@@ -526,8 +537,24 @@ def chair(ctx):
     """The chair: the group's one decision, from what the executor measured.
 
     * **vertical** -- the designated solver's measured proposal is taken if it
-      exists; only if the solver abstained or was vetoed without a revision does
-      the chair fall back to the best-measured reviewer proposal, and it says so.
+      exists and the executor's measurement did not refute it. The chair falls
+      back to the best-measured reviewer proposal when the solver abstained, was
+      vetoed without a revision, or proposed something the executor measured as
+      infeasible -- and it says which of the three happened.
+
+      The third case is the one that had to be added after a run. In round 11 of
+      the seed-23 run the group went vertical under the architect, the executor
+      measured the architect's proposal infeasible on the whole training split
+      while two reviewers' proposals measured 1.73 and 1.79, and the chair took
+      the architect's anyway, because "the solver decides and the reviewers only
+      gate" is what upstream's vertical structure says. It spent one of twelve
+      billed gate attempts on a candidate the group had already measured as
+      infeasible. The reviewers could not stop it: their veto is cast at
+      ``critic``, before anything is measured, so nobody was left to object once
+      measurement refuted the solver. Measurement therefore stands in for the
+      veto the critic could not cast, and only for that: a solver proposal that
+      is merely *worse* than a reviewer's still wins, which is the whole point
+      of the vertical structure and is asserted separately.
     * **horizontal** -- the best-measured proposal wins, ties broken by the
       role's own accumulated credit and then by name, so the decision is
       reproducible.
@@ -575,10 +602,19 @@ def chair(ctx):
     best = min(measured, key=rank)
     solver = roster.get("solver") or ""
     fallback = "none"
+    refuted: list = []
     if roster.get("structure") == "vertical" and solver:
         own = [row for row in measured if row["role"] == solver]
+        refuted = [row for row in own if not _feasible(row)]
+        own = [row for row in own if _feasible(row)]
         if own:
             chosen = own[0]
+        elif refuted:
+            chosen, fallback = best, (
+                "the solver %s proposed a candidate the executor measured as "
+                "infeasible (feasible_rate %.3f), so the measurement stands in for "
+                "the veto the critic could not cast before anything was measured"
+                % (solver, float(refuted[0].get("feasible_rate") or 0.0)))
         else:
             chosen, fallback = best, ("the solver %s had no measured proposal" % solver)
     else:
@@ -590,6 +626,7 @@ def chair(ctx):
         "structure": roster.get("structure"), "solver": solver,
         "group": list(roster.get("group") or ()),
         "chosen": chosen["role"], "fallback": fallback, "forced": False,
+        "solver_refuted": [row["role"] for row in refuted],
         "measured": [{"role": row["role"], "probe_score": row["probe_score"],
                       "feasible_rate": row["feasible_rate"], "origin": row["origin"]}
                      for row in sorted(measured, key=rank)],

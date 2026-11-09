@@ -401,10 +401,11 @@ def test_a_vetoed_proposal_is_measured_only_through_the_reviewers_revision(tmp_p
 
 
 # ------------------------------------------------- 5. the chair's decision
-def _measured(role, score, pipeline=None):
+def _measured(role, score, pipeline=None, feasible_rate=1.0):
     return {"role": role, "pipeline": list(pipeline or PARENT), "moves": [role],
             "origin": "accepted", "executed": True, "genid": "g-" + role,
-            "version_id": "v-" + role, "probe_score": score, "feasible_rate": 1.0}
+            "version_id": "v-" + role, "probe_score": score,
+            "feasible_rate": feasible_rate}
 
 
 def test_the_chair_decides_on_what_was_measured_not_on_the_proposal_order(tmp_path):
@@ -460,6 +461,67 @@ def test_the_vertical_structure_hands_the_decision_to_the_designated_solver(tmp_
                        inputs={**call, "execution": execution}))
     assert out["decision"]["chosen"] == "architect"
     assert "solver mapper" in out["decision"]["fallback"]
+
+
+def test_vertical_mode_drops_a_solver_proposal_the_executor_refuted(tmp_path):
+    """The defect round 11 of the seed-23 run found, and the rule that closes it.
+
+    The reviewers' veto is cast before anything is measured, so when measurement
+    is what refutes the solver there is nobody left to object. One of twelve
+    billed gate attempts went on a candidate the group had already measured as
+    infeasible on the whole training split. Measurement now stands in for that
+    veto -- and only for that: a solver proposal that is merely worse than a
+    reviewer's still wins, which the test above asserts.
+    """
+    world = World(tmp_path)
+    group = roster(["architect", "polisher"], structure="vertical", solver="architect")
+    critiques = {"reviews": [], "accepted": ["architect", "polisher"], "vetoed": [],
+                 "abstained": [], "revised": [], "consensus": True,
+                 "reviewers": ["polisher"], "structure": "vertical",
+                 "reason": "2 accepted, 0 vetoed (0 with a revision), 2 abstained"}
+    # The shape round 11 actually had: the solver's proposal solved nothing, so
+    # it carries the objective's infeasible penalty as its score and a
+    # feasible_rate of 0, while a reviewer's beat the parent.
+    execution = {"level": "probe", "billed": False, "split": "dev", "probes": 2,
+                 "parent_probe_score": 1.728483, "reason": "two",
+                 "results": [_measured("architect", 3.0, feasible_rate=0.0),
+                             _measured("polisher", 1.728483,
+                                       list(PARENT) + ["mfs2"])]}
+    out = av.chair(ctx(world, options={"seed": 7},
+                       inputs={"parents": ["0"], "roster": group,
+                               "critiques": critiques, "execution": execution}))
+    decision = out["decision"]
+    assert decision["chosen"] == "polisher", \
+        "the chair billed a candidate the executor had measured as infeasible"
+    assert decision["solver_refuted"] == ["architect"]
+    assert "infeasible" in decision["fallback"]
+    assert out["candidate"]["moves"][0] == "by:polisher"
+    assert out["candidate"]["pipeline"] == list(PARENT) + ["mfs2"]
+
+    # Ranking by score alone cannot tell "did not run" from "expensive", so the
+    # rate is what is read: a solver proposal that is feasible but scores *worse*
+    # than the infeasible one's penalty still keeps the decision.
+    execution = {**execution,
+                 "results": [_measured("architect", 2.5, feasible_rate=0.4),
+                             _measured("polisher", 1.728483)]}
+    out = av.chair(ctx(world, options={"seed": 7},
+                       inputs={"parents": ["0"], "roster": group,
+                               "critiques": critiques, "execution": execution}))
+    assert out["decision"]["chosen"] == "architect", \
+        "a partly feasible solver proposal was treated as refuted"
+    assert out["decision"]["solver_refuted"] == []
+    assert out["decision"]["fallback"] == "none"
+
+    # And when every measured proposal is infeasible there is no reviewer to
+    # fall back to either; the chair says so rather than reporting a decision.
+    execution = {**execution,
+                 "results": [_measured("architect", 3.0, feasible_rate=0.0),
+                             _measured("polisher", 3.0, feasible_rate=0.0)]}
+    out = av.chair(ctx(world, options={"seed": 7},
+                       inputs={"parents": ["0"], "roster": group,
+                               "critiques": critiques, "execution": execution}))
+    assert "infeasible" in out["decision"]["fallback"]
+    assert out["decision"]["solver_refuted"] == ["architect"]
 
 
 # ---------------------------------------------------- 6. the evaluator's credit

@@ -102,7 +102,7 @@
      "note": "hyperagents wants solver AND policy mutable. NARROW_ONLY intersects, so asking for both against the task's ['solver'] yields ['solver'] and the policy object is governed by nothing. Declaring ['solver'] here is the honest narrowing; see gap F4-2."},
     {"subject": "eval.billed_attempts", "declared_by": "task", "value": 15},
     {"subject": "eval.billed_attempts", "declared_by": "algorithm", "value": 400,
-     "note": "MIN_WINS: 15 stands"},
+     "note": "this said \"MIN_WINS: 15 stands\", which described a merge that never runs. The ledger refuses the row outright -- 'algorithm' may not declare 'eval.billed_attempts'; it is declared by platform, task, user -- so eval.billed_attempts resolves with contributors ['task'] and winner 'task', and the 400 contributes nothing to compare 15 against. Both runs on record say so in their own declarations.json (algopkg-rsihub-hyperagents-20261102a and r14-hyperagents-20261103a, under refused). The row is kept because asking and being refused is what it demonstrates; what it does not demonstrate is MIN_WINS."},
     {"subject": "eval.visible_metrics", "declared_by": "task",
      "value": ["mean_lut_ratio", "feasible_rate"]},
     {"subject": "run.mode", "declared_by": "task", "value": "isolated"},
