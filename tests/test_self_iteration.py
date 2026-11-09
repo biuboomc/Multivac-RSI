@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -217,6 +216,20 @@ def test_target_harness_runtime_is_evaluator_owned_not_platform_whitelisted(tmp_
     state = self_iteration.resolve_generation(section)
     assert self_iteration.validate_harness(target, runtime="osworld", scope="target_agent") == []
     assert self_iteration.placeholders(state)["{self_harness_runtime}"] == "osworld"
+    target = tmp_path / "codex-target"
+    target.mkdir()
+    # This is intentionally not an outer profile: a Codex target evaluator
+    # owns its file layout, image, and mount contract.
+    (target / "config.toml").write_text("approval_policy = 'never'\n")
+    section = self_iteration.parse_section({
+        "subject": "harness",
+        "initial": {"driver": dict(EXTERNAL),
+                    "harness": {"path": "codex-target", "scope": "target_agent", "runtime": "codex"}},
+        "promotion": {"mode": "always"},
+    }, tmp_path)
+    state = self_iteration.resolve_generation(section)
+    assert self_iteration.validate_harness(target, runtime="codex", scope="target_agent") == []
+    assert self_iteration.placeholders(state)["{self_harness_runtime}"] == "codex"
     assert self_iteration.seed_harness(state, tmp_path / "outer-mount", "dsh") == []
 
 

@@ -135,6 +135,7 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
 |---|---|---|
 | `driver_weights` | 驱动本 Agent 的模型权重 | 托管 vLLM Driver（`driver_service: managed-vllm`）在启动时加载本代模型并接入 harness；Agent 训练该模型，选中的 checkpoint 可成为下一代 Driver |
 | `harness` | Agent 的行为制品 | `initial.harness.scope` 区分 `outer_rsi_agent` 与 `target_agent`。前者由平台安装为 DSH/Codex/Claude Code 的 `AGENTS.md + skills/*.md` profile；后者由任务评测器消费，`runtime` 是评测器能力 ID，不是新的 RSI subject |
+| `harness` | Agent 的行为制品 | `initial.harness.scope` 区分 `outer_rsi_agent` 与 `target_agent`。前者由平台安装为 DSH/Codex/Claude Code 的 `AGENTS.md + skills/*.md` profile；后者由任务评测器消费，`runtime` 只是评测器能力 ID（例如 `openclaw`、`codex`、`claude-code`），不是新的 RSI subject |
 
 ```json
 "self_iteration": {
@@ -157,11 +158,16 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
   harness 必须显式写成 `{"path": "...", "scope": "target_agent", "runtime": "<evaluator runtime>"}`。
   平台记录并校验该制品的代际摘要，但其布局、镜像、挂载和启动命令由选定 benchmark 的 evaluator
   负责验证；例如 OSWorld 的 target runtime 是 `osworld`。
+  旧式字符串 `harness: "..."` 是 `outer_rsi_agent` / `dsh` 的简写。目标 Agent 的 harness
+  必须显式写成 `{"path": "...", "scope": "target_agent", "runtime": "<evaluator runtime>"}`。
+  平台不枚举或解释 target runtime 的布局；所选 task evaluator 必须验证它的制品格式、镜像、挂载
+  与启动命令，且应把 `{self_harness_runtime}` 绑定为自己的 `target_runtime` 配置。
 * `generations`：一次运行内自动迭代的代数上限（默认 1）。大于 1 时控制器在
   `<run_dir>/generations/gen<k>` 依次运行各代，每代是完整的 Agent 会话（各自的 final 评测与
   晋升）；第 k+1 代以第 k 代为 `parent` 重新载入同一份配置，因此托管 Driver 部署的就是晋升的
   checkpoint（上一代的部署租约随上一代结束释放），或沿用晋升的 harness。只有
   `outer_rsi_agent` harness 会写入新 Agent 的 profile；`target_agent` harness 交给任务评测器。
+  `outer_rsi_agent` harness 写入新 Agent 的 profile；`target_agent` harness 由任务评测器消费。
   某代未晋升或达到上限即停止，`<run_dir>/control/self_iteration/chain.json` 记录各代结果与
   停止原因。需要晋升策略（`never` 不能多代）；多代运行不支持 `--resume`。
 * `parent`：上一代 run 目录。其 `control/self_iteration/promotion.json` 决定本代：
@@ -198,6 +204,23 @@ proxy，会话只拿到随评测关闭失效的 proxy 凭据（经文件传入�
 增量。OSWorld 包当前固定 `target_agent/osworld`；其内层 RSI 改目标 Agent 的视觉策略，外层 RSI 则
 改 DSH 如何指导一个新鲜的下游 builder 产出该视觉策略。两者都是 harness RSI，而不是独立的
 workspace RSI subject。
+`self_harness_gpqa.json`（外部 Driver）和
+`self_openclaw_wildclawbench_smoke.json`（OpenClaw target-Agent harness），说明见
+`examples/self_iteration/README.md`。
+
+### Target harness 的可切换边界
+
+一次 WildClawBench 运行固定一个 **target harness condition**：相同任务、相同评分协议下，
+由对应的镜像和适配器启动 OpenClaw、Codex CLI、Claude Code 或 Hermes Agent。这样比较的是同一
+任务套件上的不同 Agent scaffolding；若让候选在一次 run 内随意更换 runtime，则它是“target-Agent
+架构搜索”，需要把每个 runtime 的镜像、模型协议、预算和评分条件一并冻结，不能把结果当成同一
+harness workspace 的简单增量比较。
+
+当前仓库中的 `wildclawbench_openclaw` 包只实现并验证了 OpenClaw 适配器；它明确拒绝
+`target_runtime != openclaw`。上游 WildClawBench 另有 Codex CLI、Claude Code、Hermes Agent
+镜像；接入它们应新增各自的 task-evaluator adapter（或同一通用 adapter 的 runtime 分支），而不应
+把 OpenClaw workspace 伪装成其他 runtime。平台层会保留其 runtime 身份和代际摘要，但不会把
+OpenClaw 设成独立的 RSI 维度。
 
 ### 同会话的 harness 面拾取
 

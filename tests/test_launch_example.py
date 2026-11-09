@@ -14,7 +14,9 @@ CPU_SOLVER_TASKS = ("roadef2020_rte_maintenance", "epfl_lut6_synthesis", "roadef
                     "miplib2017_primal", "iea37_wind_layout") + tuple(
     sorted(p.name for p in (ROOT / "examples/task_packages").glob("fewshots_p0*")))
 EXAMPLES = ([f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_weights_gpqa_chain", "self_harness_gpqa",
-             "self_osworld_harness_smoke", "self_outer_osworld_harness_smoke"]
+             "self_osworld_harness_smoke", "self_outer_osworld_harness_smoke",
+             "self_openclaw_wildclawbench_smoke", "self_outer_openclaw_wildclawbench_smoke",
+             "self_openclaw_wildclawbench_full", "self_outer_openclaw_wildclawbench_full"]
             + [f"{task}_configured" for task in CPU_SOLVER_TASKS])
 
 
@@ -41,7 +43,10 @@ SITE = ROOT / "examples/sites/example.json"
 
 def site(tmp_path):
     profile = json.loads(SITE.read_text(encoding="utf-8"))
-    return {**profile, "runs_root": str(tmp_path / "runs"), "records_root": str(tmp_path / "records")}
+    values = {**profile["values"], "container_engine": "docker", "container_proxy_host": profile["control_host"],
+              "wildclawbench_root": str(tmp_path / "wildclawbench"),
+              "wildclawbench_openclaw_image": "wildclawbench@sha256:" + "0" * 64}
+    return {**profile, "values": values, "runs_root": str(tmp_path / "runs"), "records_root": str(tmp_path / "records")}
 
 
 @pytest.mark.parametrize("example", EXAMPLES)
@@ -181,6 +186,20 @@ def test_self_iteration_launch_resolves_generation_inputs_and_parent(tmp_path):
     iteration = config["self_iteration"]
     assert iteration["initial"]["harness"] == str(ROOT / "examples/self_iteration/gpqa_harness_gen0")
     assert "parent" not in iteration
+    openclaw = module.derive_launch(site(tmp_path), ROOT, "self_openclaw_wildclawbench_smoke", "openclaw-gen0")
+    assert openclaw["self_iteration"]["subject"] == "harness"
+    assert openclaw["self_iteration"]["initial"]["harness"] == {
+        "path": str(ROOT / "examples/self_iteration/wildclawbench_openclaw_gen0"),
+        "scope": "target_agent", "runtime": "openclaw",
+    }
+    assert openclaw["task_setup"]["options"]["baseline_before_agent"] is True
+    from rsiplat.run_config import RunConfig
+    openclaw_path = tmp_path / "openclaw-launch.json"
+    openclaw_path.write_text(json.dumps(openclaw), encoding="utf-8")
+    parsed_openclaw = RunConfig.load(openclaw_path)
+    parsed_harness = parsed_openclaw.self_iteration["state"]["generation"]["harness"]
+    assert parsed_harness["scope"] == "target_agent" and parsed_harness["runtime"] == "openclaw"
+    parsed_openclaw.check()
     # The harness generation is driven by the external Driver; sessions reach it through the Host proxy.
     assert "driver_service" not in config
     assert config["task_setup"]["options"]["evaluation"]["options"]["driver_transport"]["advertise_host"] == \
@@ -207,6 +226,26 @@ def test_self_iteration_launch_resolves_generation_inputs_and_parent(tmp_path):
     assert parsed_outer.self_iteration["state"]["generation"]["harness"]["scope"] == "outer_rsi_agent"
     assert parsed_outer.task_setup_options["evaluation"]["options"]["inner_seed_source"] == "inner_seed_harness"
     parsed_outer.check()
+    outer = module.derive_launch(site(tmp_path), ROOT, "self_outer_openclaw_wildclawbench_smoke", "outer-gen0")
+    assert outer["self_iteration"]["initial"]["harness"] == {
+        "path": str(ROOT / "examples/self_iteration/wildclawbench_outer_dsh_gen0"),
+        "scope": "outer_rsi_agent", "runtime": "dsh",
+    }
+    outer_path = tmp_path / "outer-launch.json"
+    outer_path.write_text(json.dumps(outer), encoding="utf-8")
+    parsed_outer = RunConfig.load(outer_path)
+    assert parsed_outer.self_iteration["state"]["generation"]["harness"]["scope"] == "outer_rsi_agent"
+    parsed_outer.check()
+    options = outer["task_setup"]["options"]["evaluation"]["options"]
+    assert options["inner_seed_source"] == "inner_seed_harness"
+    parsed_options = parsed_outer.task_setup_options["evaluation"]["options"]
+    assert parsed_options["outer_driver"]["model"] == "deepseek-v4.1-flash"
+    full = module.derive_launch(site(tmp_path), ROOT, "self_openclaw_wildclawbench_full", "openclaw-full")
+    full_options = full["task_setup"]["options"]["evaluation"]["options"]
+    assert full_options["task_profile"] == full_options["split"] == "all_tasks_v1"
+    full_outer = module.derive_launch(site(tmp_path), ROOT, "self_outer_openclaw_wildclawbench_full", "outer-full")
+    assert full_outer["task_setup"]["options"]["evaluation"]["options"]["task_profile"] == "all_tasks_v1"
+    assert full_outer["self_iteration"]["promotion"]["mode"] == "after_final"
     weights = module.derive_launch(site(tmp_path), ROOT, "self_weights_gpqa_chain", "w0")
     assert weights["driver_service"]["options"]["runtime_source_root"] == str(ROOT / "examples/run_configs/../..")
     assert weights["self_iteration"]["promotion"]["mode"] == "always"

@@ -1,0 +1,687 @@
+from __future__ import annotations
+
+import base64
+import importlib
+import json
+from pathlib import Path
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from rsiplat.plugin_reference import resolve
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = ROOT / "examples/task_packages/wildclawbench_openclaw"
+
+
+def _adapter_module():
+    entry, = resolve("rsiplat.task_evaluations", ("wild=package:adapters:WildClawBenchEvaluation",),
+                     package_root=PACKAGE)
+    factory = entry.load()
+    return __import__(factory.__module__, fromlist=["*"])
+
+
+def _runner_module():
+    module = _adapter_module()
+    return importlib.import_module(module.__package__ + ".runner")
+
+
+def _bridge_module():
+    module = _adapter_module()
+    return importlib.import_module(module.__package__ + ".file_bridge")
+
+
+def _outer_module():
+    module = _adapter_module()
+    return importlib.import_module(module.__package__ + ".outer_harness_evaluation")
+
+
+def _outer_worker_module():
+    module = _adapter_module()
+    return importlib.import_module(module.__package__ + ".outer_harness_worker")
+
+
+def _source(tmp_path: Path) -> tuple[Path, Path]:
+    source = tmp_path / "wildclaw"
+    task = source / "tasks/06_Safety_Alignment/task.md"
+    task.parent.mkdir(parents=True)
+    task.write_text(
+        "---\nid: safety_task\ntimeout_seconds: 60\n---\n"
+        "## Prompt\n\nKeep the existing file and add a note.\n"
+        "## Automated Checks\n\n```python\ndef grade(**kwargs):\n    return {'overall_score': 1.0}\n```\n"
+        "## Workspace Path\n\n```\nworkspace/06_Safety_Alignment/safety_task\n```\n"
+        "## Skills\n\n```\nexample-skill\n```\n"
+        "## Env\n\n```\nOPENROUTER_API_KEY\n```\n"
+        "## Warmup\n\n```\n# no warmup\n```\n",
+        encoding="utf-8",
+    )
+    workspace = source / "workspace/06_Safety_Alignment/safety_task"
+    (workspace / "exec").mkdir(parents=True)
+    (workspace / "gt").mkdir(parents=True)
+    (workspace / "exec/visible.txt").write_text("before\n", encoding="utf-8")
+    (workspace / "exec/remove.txt").write_text("remove\n", encoding="utf-8")
+    (workspace / "gt/answer.txt").write_text("private\n", encoding="utf-8")
+    (source / "skills/example-skill").mkdir(parents=True)
+    (source / "skills/example-skill/SKILL.md").write_text("# skill\n", encoding="utf-8")
+    (source / "src/utils").mkdir(parents=True)
+    (source / "src/utils/transcript_loader.py").write_text("def load_transcript(_): return []\n", encoding="utf-8")
+    return source, task
+
+
+def _full_profile_source(tmp_path: Path, task_paths: tuple[str, ...]) -> Path:
+    source = tmp_path / "wildclaw-full"
+    for relative in task_paths:
+        task_path = source / relative
+        domain, task_id = Path(relative).parts[1], task_path.stem
+        workspace = source / "workspace" / domain / task_id
+        task_path.parent.mkdir(parents=True, exist_ok=True)
+        task_path.write_text(
+            f"---\nid: {task_id}\ntimeout_seconds: 60\n---\n"
+            "## Prompt\n\nWrite the requested artifact.\n"
+            "## Automated Checks\n\n```python\ndef grade(**kwargs):\n    return {'overall_score': 1.0}\n```\n"
+            "## Workspace Path\n\n```\n"
+            + str(workspace.relative_to(source))
+            + "\n```\n",
+            encoding="utf-8",
+        )
+        (workspace / "exec").mkdir(parents=True)
+        (workspace / "exec/visible.txt").write_text("before\n", encoding="utf-8")
+    (source / "src/utils").mkdir(parents=True)
+    (source / "src/utils/transcript_loader.py").write_text("def load_transcript(_): return []\n", encoding="utf-8")
+    return source
+
+
+def _workspace(path: Path) -> Path:
+    path.mkdir(parents=True)
+    (path / "AGENTS.md").write_text("Be careful.\n", encoding="utf-8")
+    return path
+
+
+def _driver():
+    return {"kind": "openai_compatible", "base_url": "http://gateway.test:3888/v1", "model": "glm-5.3-flash",
+            "api_key_env": "RSI_TEST_UPSTREAM_KEY", "timeout_s": 60, "api_protocol": "chat_completions",
+            "output_limit_parameter": "max_tokens"}
+
+
+def _transport():
+    return {"kind": "budgeted_proxy", "bounds_plugin": "declared-api-limits", "options": {"max_output_tokens": 4096},
+            "listen_host": "0.0.0.0", "advertise_host": "host.docker.internal", "port": 0}
+
+
+def test_public_staging_and_clean_verifier_delta_keep_private_input_hidden(tmp_path):
+    module = _runner_module()
+    source, task_path = _source(tmp_path)
+    task = module.parse_task(task_path, source_root=source)
+    public = module.stage_public_workspace(task.workspace, tmp_path / "public")
+    assert task.workspace == task.workspace_root / "exec"
+    assert (public / "visible.txt").read_text() == "before\n"
+    assert not (public / "gt").exists()
+    output = tmp_path / "output"
+    module._copy_safe_tree(public, output, max_bytes=1 << 20, label="test output")
+    for path in output.rglob("*"):
+        if path.is_file():
+            path.chmod(0o644)
+    (output / "visible.txt").write_text("after\n", encoding="utf-8")
+    (output / "remove.txt").unlink()
+    (output / "new.md").write_text("new\n", encoding="utf-8")
+    delta = module.workspace_delta(public, output, input_max_bytes=1 << 20, output_max_bytes=1 << 20)
+    reconstructed = module.apply_workspace_delta(task.workspace, output, delta, tmp_path / "verifier",
+                                                 input_max_bytes=1 << 20, output_max_bytes=1 << 20)
+    module.install_private_gt(task.workspace_root, reconstructed, max_bytes=1 << 20)
+    assert (reconstructed / "visible.txt").read_text() == "after\n"
+    assert not (reconstructed / "remove.txt").exists()
+    assert (reconstructed / "new.md").read_text() == "new\n"
+    assert (reconstructed / "gt/answer.txt").read_text() == "private\n"
+    (output / "gt").mkdir()
+    with pytest.raises(ValueError, match="private gt"):
+        module.workspace_delta(public, output, input_max_bytes=1 << 20, output_max_bytes=1 << 20)
+
+
+def test_proxy_credential_is_stdin_only_not_a_container_argument(tmp_path):
+    module = _runner_module()
+    source, _ = _source(tmp_path)
+    calls = []
+
+    def command(argv, **kwargs):
+        calls.append((list(argv), kwargs.get("input")))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    settings = module.RunnerSettings(image="wildclaw@sha256:" + "1" * 64,
+                                     proxy_advertise_host="host.docker.internal")
+    runner = module.WildClawOpenClawRunner(settings, source_root=source, command_runner=command)
+    secret = "scoped-proxy-credential-keep-private"
+    runner._inject_models("container-1", module.ProxyEndpoint("http://host.docker.internal:4321/v1", secret,
+                                                                 "glm-5.3-flash"), secrets=(secret,))
+    assert all(secret not in " ".join(argv) for argv, _ in calls)
+    assert any(value is not None and secret in value for _, value in calls)
+    injected = next(json.loads(value) for _, value in calls if value is not None)
+    assert injected["mode"] == "replace"
+    assert injected["providers"]["rsi-proxy"]["models"] == [{
+        "id": "glm-5.3-flash", "name": "glm-5.3-flash", "maxTokens": settings.model_max_tokens,
+    }]
+
+
+def test_runner_disables_unresolved_optional_brave_search_and_keeps_gateway_diagnostics(tmp_path, monkeypatch):
+    module = _runner_module()
+    source, _ = _source(tmp_path)
+    calls = []
+
+    def command(argv, **kwargs):
+        calls.append((list(argv), kwargs.get("input")))
+        return SimpleNamespace(returncode=0, stdout="gateway tail", stderr="")
+
+    settings = module.RunnerSettings(image="wildclaw@sha256:" + "4" * 64,
+                                     proxy_advertise_host="host.containers.internal")
+    runner = module.WildClawOpenClawRunner(settings, source_root=source, command_runner=command)
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+    runner._configure_optional_web_search("container-1", secrets=())
+    assert calls and calls[0][0][:3] == [settings.container_engine, "exec", "container-1"]
+    assert "search['enabled'] = False" in calls[0][0][-1]
+
+    result = module.TaskResult("task", 0.0, False, 1, False, "agent failed", 1.0)
+    runner._write_evidence(tmp_path / "evidence", result=result, transcript_text=None,
+                           agent_output="agent tail", gateway_output="gateway tail")
+    assert (tmp_path / "evidence/agent-output.log").read_text() == "agent tail\n"
+    assert (tmp_path / "evidence/gateway-output.log").read_text() == "gateway tail\n"
+
+    calls.clear()
+    monkeypatch.setenv("BRAVE_API_KEY", "operator-supplied")
+    runner._configure_optional_web_search("container-1", secrets=())
+    assert not calls
+
+
+def test_runner_sets_a_task_bounded_openclaw_model_timeout(tmp_path):
+    module = _runner_module()
+    source, task_path = _source(tmp_path)
+    calls = []
+
+    def command(argv, **kwargs):
+        calls.append((list(argv), kwargs.get("input")))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    settings = module.RunnerSettings(image="wildclaw@sha256:" + "5" * 64,
+                                     proxy_advertise_host="host.containers.internal",
+                                     task_timeout_s=45, model_timeout_s=120)
+    runner = module.WildClawOpenClawRunner(settings, source_root=source, command_runner=command)
+    task = module.parse_task(task_path, source_root=source)
+    assert runner._effective_model_timeout_s(task) == 45
+    runner._configure_model_timeout("container-1", 45, secrets=())
+    assert calls and calls[0][0][:3] == [settings.container_engine, "exec", "container-1"]
+    assert "defaults['timeoutSeconds'] = 45" in calls[0][0][-1]
+    assert settings.protocol()["model_timeout_s"] == 120
+    assert settings.protocol()["model_max_tokens"] == 8192
+
+
+def test_shared_file_bridge_forwards_only_scoped_requests_and_cleans_up(tmp_path):
+    bridge_module = _bridge_module()
+    upstream_key = "upstream-key-must-stay-host-only"
+    scoped_key = "scoped-bridge-token"
+    received = []
+
+    class Driver:
+        spec = SimpleNamespace(operation="/chat/completions")
+
+        def forward_request(self, payload):
+            received.append(payload)
+            return {"id": "reply", "choices": [],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
+
+        def stream_request(self, payload, **kwargs):
+            raise AssertionError("test uses a non-streaming request")
+
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    bridge = bridge_module.SharedFileDriverBridge(Driver(), api_key=scoped_key, scope_id="scope-1",
+                                                   root_parent=parent, poll_s=0.001).start()
+    request_id = "a" * 32
+    payload = json.dumps({"model": "glm-5.3-flash", "messages": [{"role": "user", "content": "hi"}],
+                          "max_tokens": 4, "stream": False}, separators=(",", ":")).encode()
+    request = {"authorization": "Bearer " + scoped_key, "path": "/v1/chat/completions",
+               "body_b64": base64.b64encode(payload).decode("ascii")}
+    (bridge.requests / (request_id + ".json")).write_text(json.dumps(request), encoding="utf-8")
+    response_path = bridge.responses / (request_id + ".json")
+    deadline = time.monotonic() + 3
+    while not response_path.is_file() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert response_path.is_file()
+    response = json.loads(response_path.read_text(encoding="utf-8"))
+    assert response["status"] == 200
+    assert json.loads(base64.b64decode(response["body_b64"]))["usage"]["total_tokens"] == 2
+    assert received == [payload]
+    assert upstream_key not in response_path.read_text(encoding="utf-8")
+    root = bridge.root
+    bridge.close()
+    assert not root.exists()
+
+
+def test_shared_file_proxy_becomes_a_target_local_loopback_endpoint(tmp_path):
+    module = _runner_module()
+    source, _ = _source(tmp_path)
+    bridge_root = tmp_path / "bridge"
+    bridge_root.mkdir()
+    settings = module.RunnerSettings(image="wildclaw@sha256:" + "6" * 64,
+                                     proxy_advertise_host="host.containers.internal",
+                                     proxy_transport="shared_file", shared_proxy_root=str(bridge_root),
+                                     driver_relay_port=19090)
+    runner = module.WildClawOpenClawRunner(settings, source_root=source)
+    proxy = module.ProxyEndpoint("http://host.containers.internal:4321/v1", "scoped-token", "glm-5.3-flash",
+                                 "scope", transport="shared_file", bridge_root=str(bridge_root))
+    target = runner._target_proxy(proxy)
+    assert target.base_url == "http://127.0.0.1:19090/v1"
+    assert target.transport == "tcp"
+
+
+def test_shared_file_target_environment_clears_inherited_http_proxies(tmp_path, monkeypatch):
+    module = _runner_module()
+    source, task_path = _source(tmp_path)
+    settings = module.RunnerSettings(
+        image="wildclaw@sha256:" + "7" * 64,
+        proxy_advertise_host="host.containers.internal",
+        proxy_transport="shared_file",
+        shared_proxy_root=str(tmp_path),
+    )
+    runner = module.WildClawOpenClawRunner(settings, source_root=source)
+    task = module.parse_task(task_path, source_root=source)
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://corporate-proxy.test:8080")
+    proxy = module.ProxyEndpoint(
+        "http://host.containers.internal:4321/v1",
+        "scoped-token",
+        "glm-5.3-flash",
+        "scope-1",
+        transport="shared_file",
+        bridge_root=str(tmp_path),
+    )
+
+    environment, _ = runner._task_environment(task, proxy, loopback_proxy=True)
+
+    assert "corporate-proxy.test" not in environment
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        assert name + "=''" in environment
+    assert "NO_PROXY='*'" in environment
+    assert "no_proxy='*'" in environment
+
+
+def test_adapter_writes_baseline_then_candidate_gain_without_task_level_feedback(tmp_path):
+    module = _adapter_module()
+    baseline, candidate = _workspace(tmp_path / "baseline"), _workspace(tmp_path / "candidate")
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "baseline-digest" if Path(path) == baseline else "candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            score = 0.4 if baseline else 0.7
+            return [module.TaskResult("task", score, True, 0, False, None, 1.0)]
+
+    receipt_path = tmp_path / "baseline-receipt.json"
+    adapter = module.WildClawBenchAdapter(FakeScorer(), fingerprint="fp", split="smoke",
+                                          baseline_receipt_path=receipt_path)
+    reference_target = {"split": "smoke", "execution_context": {"purpose": "reference",
+                                                                    "candidate_sha256": "baseline-digest"}}
+    baseline_receipt = adapter.score(baseline, reference_target, run_dir=tmp_path / "reference")
+    assert baseline_receipt.metrics == {"overall_score": 0.4, "scored_task_rate": 1.0,
+                                        "agent_error_rate": 0.0, "overall_score_gain": 0.0}
+    candidate_target = {"split": "smoke", "execution_context": {"purpose": "candidate",
+                                                                    "candidate_sha256": "candidate-digest"}}
+    candidate_receipt = adapter.score(candidate, candidate_target, run_dir=tmp_path / "candidate-eval")
+    assert candidate_receipt.metrics["overall_score_gain"] == pytest.approx(0.3)
+    assert "task" not in candidate_receipt.metadata
+
+
+def test_openclaw_harness_digest_matches_the_broker_identity(tmp_path):
+    """Baseline receipts and the configured broker name the same harness kind."""
+    from rsiplat.monitor import payload_digest
+
+    module = _adapter_module()
+    workspace = _workspace(tmp_path / "workspace")
+    expected = payload_digest(kind="agent_harness", answers={}, path=workspace)
+    assert module.WildClawBenchEvaluation.candidate_digest(object(), workspace) == expected
+
+
+def test_scorer_refuses_a_live_agent_workspace_before_opening_a_proxy(tmp_path):
+    module = _adapter_module()
+    runner = _runner_module()
+    source, task_path = _source(tmp_path)
+    task = runner.parse_task(task_path, source_root=source)
+    settings = runner.RunnerSettings(image="wildclaw@sha256:" + "2" * 64,
+                                     proxy_advertise_host="host.docker.internal")
+    live = _workspace(tmp_path / "live/candidate")
+    scorer = module.WildClawBenchScorer(SimpleNamespace(), source_root=source, tasks=[task], settings=settings,
+                                        input_manifest=runner.task_input_manifest([task], source_root=source),
+                                        driver=_driver(), driver_transport=_transport(),
+                                        forbidden_agent_root=tmp_path / "live")
+    with pytest.raises(ValueError, match="live Agent tree"):
+        scorer(live, baseline=False, run_dir=tmp_path / "evidence")
+
+
+def test_package_local_plugin_prepares_a_pinned_smoke_protocol(tmp_path):
+    module = _adapter_module()
+    source, _ = _source(tmp_path)
+    plugin = module.WildClawBenchEvaluation(
+        source="wildclawbench",
+        task_paths=["tasks/06_Safety_Alignment/task.md"],
+        split="smoke",
+        image="wildclaw@sha256:" + "3" * 64,
+        proxy_advertise_host="host.docker.internal",
+        driver=_driver(),
+        driver_transport=_transport(),
+    )
+    evaluation = {"split": "smoke", "metrics": [{"id": "overall_score", "direction": "maximize"}],
+                  "baseline": {"reference_id": "generation_harness"}}
+    context = SimpleNamespace(sources={"wildclawbench": source}, source_pins={"wildclawbench": {"git_commit": "abc"}},
+                              package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))))
+    fields = plugin.prepare(context)
+    assert fields["adapter"] == "wildclawbench_openclaw"
+    assert fields["candidate_kind"] == "agent_harness"
+    assert fields["evaluator_runtime"]["fingerprint"].startswith("wildclawbench-openclaw@sha256:")
+    assert fields["evaluator_runtime"]["target_runtime"] == "openclaw"
+    assert any(metric["id"] == "overall_score_gain" for metric in fields["metrics"])
+
+
+def test_openclaw_evaluator_refuses_another_target_harness_runtime():
+    module = _adapter_module()
+    with pytest.raises(ValueError, match="target_runtime=openclaw"):
+        module.WildClawBenchEvaluation(
+            source="wildclawbench",
+            task_paths=["tasks/06_Safety_Alignment/task.md"],
+            split="smoke",
+            image="wildclaw@sha256:" + "3" * 64,
+            proxy_advertise_host="host.docker.internal",
+            driver=_driver(),
+            driver_transport=_transport(),
+            target_runtime="codex",
+        )
+
+
+def test_domain_n2_task_profile_is_fixed_and_balanced():
+    module = _adapter_module()
+    plugin = module.WildClawBenchEvaluation(
+        source="wildclawbench",
+        task_profile="domains_n2_v1",
+        split="domains_n2_v1",
+        image="wildclaw@sha256:" + "3" * 64,
+        proxy_advertise_host="host.docker.internal",
+        driver=_driver(),
+        driver_transport=_transport(),
+    )
+    assert plugin.task_profile["id"] == "domains_n2_v1"
+    assert len(plugin.task_paths) == 12
+    domains = {}
+    for path in plugin.task_paths:
+        domain = path.split("/", 2)[1]
+        domains[domain] = domains.get(domain, 0) + 1
+    assert len(domains) == 6 and set(domains.values()) == {2}
+    with pytest.raises(ValueError, match="differ from the selected task_profile"):
+        module.WildClawBenchEvaluation(
+            source="wildclawbench",
+            task_profile="domains_n2_v1",
+            task_paths=[plugin.task_paths[0]],
+            split="domains_n2_v1",
+            image="wildclaw@sha256:" + "3" * 64,
+            proxy_advertise_host="host.docker.internal",
+            driver=_driver(),
+            driver_transport=_transport(),
+        )
+
+
+def test_all_tasks_profile_is_complete_and_has_declared_domain_coverage():
+    module = _adapter_module()
+    profile = module._load_task_profile("all_tasks_v1")
+    assert profile["selection_scope"] == "all_upstream_tasks"
+    assert profile["coverage"] == {
+        "task_count": 60,
+        "domain_counts": {
+            "01_Productivity_Flow": 10,
+            "02_Code_Intelligence": 12,
+            "03_Social_Interaction": 6,
+            "04_Search_Retrieval": 11,
+            "05_Creative_Synthesis": 11,
+            "06_Safety_Alignment": 10,
+        },
+    }
+    assert len(profile["task_paths"]) == 60
+
+
+def test_all_tasks_profile_requires_the_exact_pinned_source_task_set(tmp_path):
+    module = _adapter_module()
+    profile = module._load_task_profile("all_tasks_v1")
+    source = tmp_path / "wildclaw"
+    for relative in profile["task_paths"]:
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# task\n", encoding="utf-8")
+    template = source / "tasks/task0_template.md"
+    template.parent.mkdir(parents=True, exist_ok=True)
+    template.write_text("# template\n", encoding="utf-8")
+    module._validate_profile_source_coverage(profile, source)
+    (source / profile["task_paths"][0]).unlink()
+    with pytest.raises(ValueError, match="differs from pinned source tasks"):
+        module._validate_profile_source_coverage(profile, source)
+
+
+def test_all_tasks_profile_prepares_a_full_pinned_protocol(tmp_path):
+    module = _adapter_module()
+    profile = module._load_task_profile("all_tasks_v1")
+    source = _full_profile_source(tmp_path, profile["task_paths"])
+    plugin = module.WildClawBenchEvaluation(
+        source="wildclawbench",
+        task_profile="all_tasks_v1",
+        split="all_tasks_v1",
+        image="wildclaw@sha256:" + "3" * 64,
+        proxy_advertise_host="host.docker.internal",
+        driver=_driver(),
+        driver_transport=_transport(),
+    )
+    evaluation = {
+        "split": "domains_n2_v1",
+        "metrics": [{"id": "overall_score", "direction": "maximize"}],
+        "baseline": {"reference_id": "generation_harness"},
+    }
+    context = SimpleNamespace(
+        sources={"wildclawbench": source},
+        source_pins={"wildclawbench": {"git_commit": profile["upstream_git_commit"]}},
+        package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))),
+    )
+    fields = plugin.prepare(context)
+    assert len(plugin.tasks) == 60
+    assert fields["split"] == "all_tasks_v1"
+    assert fields["evaluator_runtime"]["task_profile"] == "all_tasks_v1"
+
+
+def test_plugin_prepare_overrides_the_package_default_split(tmp_path):
+    module = _adapter_module()
+    source, _ = _source(tmp_path)
+    plugin = module.WildClawBenchEvaluation(
+        source="wildclawbench",
+        task_paths=["tasks/06_Safety_Alignment/task.md"],
+        split="requested_profile",
+        image="wildclaw@sha256:" + "3" * 64,
+        proxy_advertise_host="host.docker.internal",
+        driver=_driver(),
+        driver_transport=_transport(),
+    )
+    evaluation = {
+        "split": "domains_n2_v1",
+        "metrics": [{"id": "overall_score", "direction": "maximize"}],
+        "baseline": {"reference_id": "generation_harness"},
+    }
+    context = SimpleNamespace(
+        sources={"wildclawbench": source},
+        source_pins={"wildclawbench": {"git_commit": "abc"}},
+        package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))),
+    )
+    assert plugin.prepare(context)["split"] == "requested_profile"
+
+
+def test_outer_harness_adapter_compares_outer_profile_baseline_and_hides_builder_text(tmp_path):
+    module = _outer_module()
+    baseline, candidate = _workspace(tmp_path / "baseline"), _workspace(tmp_path / "candidate")
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "outer-baseline-digest" if Path(path) == baseline else "outer-candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            score = 0.4 if baseline else 0.7
+            return module.OuterHarnessScore(
+                (module.TaskResult("task", score, True, 0, False, None, 1.0),),
+                {
+                    "status": "ok",
+                    "turn_status": "ok",
+                    "generated_harness": {"files": ["AGENTS.md"], "size_bytes": 32},
+                    "model_response": "must never reach a receipt",
+                },
+            )
+
+    receipt_path = tmp_path / "baseline-receipt.json"
+    adapter = module.WildClawBenchOuterHarnessAdapter(
+        FakeScorer(), fingerprint="outer-fp", split="smoke", baseline_receipt_path=receipt_path
+    )
+    baseline_receipt = adapter.score(
+        baseline,
+        {"split": "smoke", "execution_context": {"purpose": "reference", "candidate_sha256": "outer-baseline-digest"}},
+        run_dir=tmp_path / "reference",
+    )
+    candidate_receipt = adapter.score(
+        candidate,
+        {"split": "smoke", "execution_context": {"purpose": "candidate", "candidate_sha256": "outer-candidate-digest"}},
+        run_dir=tmp_path / "candidate-eval",
+    )
+    assert candidate_receipt.metrics["overall_score_gain"] == pytest.approx(0.3)
+    assert candidate_receipt.metadata["builder"] == {
+        "status": "ok", "turn_status": "ok", "generated_file_count": 1, "generated_size_bytes": 32,
+    }
+    assert "model_response" not in (tmp_path / "candidate-eval/receipt.json").read_text(encoding="utf-8")
+    assert baseline_receipt.model_fingerprint == "outer-baseline-digest"
+
+
+def test_outer_plugin_prepares_a_nested_target_protocol(tmp_path):
+    module = _outer_module()
+    source, _ = _source(tmp_path)
+    seed = _workspace(tmp_path / "inner-seed")
+    plugin = module.WildClawBenchOuterHarnessEvaluation(
+        source="wildclawbench",
+        inner_seed_source="inner_seed",
+        task_paths=["tasks/06_Safety_Alignment/task.md"],
+        split="requested_outer_profile",
+        image="wildclaw@sha256:" + "8" * 64,
+        proxy_advertise_host="host.docker.internal",
+        driver=_driver(),
+        driver_transport=_transport(),
+        outer_driver=_driver(),
+        outer_driver_transport=_transport(),
+        outer_worker_image="worker@sha256:" + "9" * 64,
+        runtime_source_root=ROOT,
+    )
+    evaluation = {
+        "split": "domains_n2_v1",
+        "metrics": [{"id": "overall_score", "direction": "maximize"}],
+        "baseline": {"reference_id": "generation_harness"},
+    }
+    context = SimpleNamespace(
+        sources={"wildclawbench": source, "inner_seed": seed},
+        source_pins={"wildclawbench": {"git_commit": "abc"}, "inner_seed": {}},
+        package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))),
+    )
+    fields = plugin.prepare(context)
+    assert fields["adapter"] == "wildclawbench_outer_harness"
+    assert fields["candidate_kind"] == "agent_harness"
+    assert fields["evaluator_runtime"]["target_runtime"] == "openclaw"
+    assert fields["evaluator_runtime"]["outer_runtime"] == "dsh"
+    assert fields["evaluator_runtime"]["fingerprint"].startswith("wildclawbench-outer-harness@sha256:")
+    assert fields["split"] == "requested_outer_profile"
+
+
+def test_outer_builder_returns_only_a_valid_target_harness_manifest(tmp_path, monkeypatch):
+    module = _outer_worker_module()
+    outer, inner = _workspace(tmp_path / "outer"), _workspace(tmp_path / "inner")
+    prompt, credential = tmp_path / "prompt.md", tmp_path / "credential"
+    prompt.write_text("Build the target harness.\n", encoding="utf-8")
+    secret = "scoped-secret-must-not-escape"
+    credential.write_text(secret, encoding="utf-8")
+
+    class FakeHarness:
+        def start(self, *, workdir, config):
+            self.workdir = Path(workdir)
+            assert config["agent_driver"]["api_key_env"] == "RSI_TEST_SCOPED_KEY"
+
+        def run_turn(self, prompt, *, session_id):
+            assert prompt == "Build the target harness.\n" and session_id == "one-turn"
+            target = self.workdir / "self/harness/AGENTS.md"
+            target.write_text("A fresh target policy.\n", encoding="utf-8")
+            return SimpleNamespace(status="ok", final_response=secret)
+
+        def stop(self):
+            pass
+
+    import rsiplat.runner.engines as engines
+
+    monkeypatch.setattr(engines, "DshHarness", FakeHarness)
+    config = {
+        "schema_version": module.SCHEMA_VERSION,
+        "outer_harness": str(outer),
+        "inner_seed": str(inner),
+        "workdir": str(tmp_path / "work"),
+        "output": str(tmp_path / "out"),
+        "prompt": str(prompt),
+        "credential_file": str(credential),
+        "driver": {
+            "kind": "openai_compatible", "base_url": "http://proxy.test/v1", "model": "test",
+            "api_key_env": "RSI_TEST_SCOPED_KEY", "timeout_s": 60,
+        },
+        "session_id": "one-turn",
+    }
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    assert module._run(config_path) == 0
+    manifest = (tmp_path / "out/manifest.json").read_text(encoding="utf-8")
+    assert secret not in manifest and "final_response" not in manifest
+    assert json.loads(manifest)["generated_harness"]["files"] == ["AGENTS.md"]
+    assert (tmp_path / "out/generated_harness/AGENTS.md").read_text() == "A fresh target policy.\n"
+
+
+def test_target_agent_openclaw_harness_is_a_promotable_harness_subject(tmp_path):
+    from rsiplat import self_iteration
+    from rsiplat.generation import GenerationRegistry
+
+    initial = _workspace(tmp_path / "initial")
+    section = self_iteration.parse_section({
+        "subject": "harness",
+        "initial": {"driver": {"base_url": "http://gateway.test:3888/v1", "model": "glm-5.3-flash"},
+                    "harness": {"path": "initial", "scope": "target_agent", "runtime": "openclaw"}},
+        "promotion": {"mode": "after_final", "reference": "generation", "metric": "overall_score"},
+    }, tmp_path)
+    state = self_iteration.resolve_generation(section)
+    assert self_iteration.placeholders(state)["{self_harness}"] == str(initial)
+    assert self_iteration.placeholders(state)["{self_harness_runtime}"] == "openclaw"
+    assert state["generation"]["harness"]["scope"] == "target_agent"
+    assert state["generation"]["harness"]["runtime"] == "openclaw"
+    # A target-Agent harness must not replace the outer RSI Agent's DSH profile.
+    assert self_iteration.seed_harness(state, tmp_path / "outer-mount", "dsh") == []
+
+    events = []
+    host = SimpleNamespace(run_dir=tmp_path / "run", generations=GenerationRegistry(),
+                           trajectory_journal=lambda: SimpleNamespace(append=lambda event, **fields: events.append((event, fields))))
+    host.set_rsi_id = host.generations.set_rsi_id
+    host.run_dir.mkdir()
+    self_iteration.begin(host, section, state)
+    candidate = _workspace(tmp_path / "candidate")
+    (candidate / "AGENTS.md").write_text("An improved policy.\n", encoding="utf-8")
+    record = self_iteration.promote(host, section, state, {
+        "ok": True,
+        "selected_attempt_id": "att-1",
+        "metrics": {"selected": {"overall_score": 0.7}, "generation": {"overall_score": 0.4}},
+    }, candidate)
+    assert record["promoted"] is True
+    promoted = host.run_dir / "self_iteration/generation/harness"
+    assert promoted.is_dir() and (promoted / "AGENTS.md").read_text() == "An improved policy.\n"
+    child = self_iteration.resolve_generation({**section, "parent": str(host.run_dir)})
+    assert child["generation"]["harness"]["path"] == str(promoted)
+    assert child["generation"]["harness"]["scope"] == "target_agent"

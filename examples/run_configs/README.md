@@ -153,6 +153,21 @@ target Agent。`self_outer_osworld_harness_smoke.json` 则声明 `outer_rsi_agen
 两份示例均使用 `deepseek-v4.1-flash`，并要求站点配置提供固定 OSWorld source、Ubuntu VM/provider
 及可从 worker 访问的 Host proxy 地址。Docker provider 默认要求 KVM；在没有 KVM 的 Apple-Silicon
 Docker/Podman 上，配置检查和受计量的视觉 API 探针可以运行，但不能把它视作真实 benchmark 结果。
+`self_openclaw_wildclawbench_smoke.json` 也使用 `subject: harness`：它的
+`initial.harness` 显式声明 `scope: target_agent` 与 `runtime: openclaw`。因此候选仍是
+`agent_harness`，但不会覆盖外层 RSI Agent 的 DSH/Codex profile；只有 WildClawBench
+评测器会把它装入新的目标 Agent 容器。该配置还把
+`{self_harness_runtime}` 传给 evaluator 的 `target_runtime`；当前包只接受 `openclaw`。
+WildClawBench 上游也提供 Codex CLI、Claude Code、Hermes Agent 条件，但每一种都需要自己的
+镜像与 evaluator adapter，而不是把 OpenClaw workspace 当成通用 harness 制品。
+
+`self_openclaw_wildclawbench_full.json` 与
+`self_outer_openclaw_wildclawbench_full.json` 分别是内层与外层 harness 的全量模板；它们选择
+`all_tasks_v1` 的 60 个任务，而不是 `domains_n2_v1` 的 12-task smoke 条件。启动前，
+`{site:wildclawbench_root}` 必须拼合固定 Git commit 和完整的固定 dataset workspace；评测器会
+拒绝与 pin 不完全一致的任务 markdown 集或缺失的 workspace。两份全量模板以串行 900 秒/task
+上限为依据，将 wall budget 设为 72 小时；outer 全量模板采用基于 `overall_score` 的
+`after_final` 晋升，不沿用 smoke 模板仅为链路测试设置的 `always`。
 
 ## 多层 RSI 配置
 

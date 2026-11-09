@@ -1,0 +1,11 @@
+{
+  "mode": "fixed",
+  "fixed_ids": [
+    "agent_harness",
+    "wildclawbench_openclaw_domains_n2_v1"
+  ],
+  "target_model": "OpenClaw target-Agent harness",
+  "harness_model": "deepseek-v4.1-flash",
+  "target_locked": true,
+  "NOTE": "The outer RSI Agent edits only the target Agent harness; the Host owns task input staging, model transport, container lifecycle, and scoring."
+}
