@@ -642,7 +642,6 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     loop_dir = Path(host.run_dir) / LOOP_DIR
     steps_log = loop_dir / "steps.jsonl"
     laps_log = loop_dir / "laps.jsonl"
-    triggers = evaluation_triggers(structure)
     current: dict[str, Any] = {"round": 0, "candidate": None, "evaluated": False,
                                # What an operation of this lap said about the
                                # staged candidate's validity, if one said
@@ -668,7 +667,35 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         if (not outcome.nested and isinstance(validation, Mapping)
                 and validation.get("ok") is False):
             current["invalid"] = dict(validation)
-        if (outcome.position, outcome.operation) not in triggers:
+        # Derived from the structure the runner is *walking*, every time,
+        # rather than computed once from the declared one before the round
+        # loop. A layer above replaces the structure at a round boundary
+        # and ``build_runner`` is called again for it, so the live
+        # structure is ``runner.structure`` and nothing else -- and a
+        # precomputed set describes a loop that is no longer running.
+        #
+        # That is not hypothetical. In layered2-loop-epfl6-20261109d round
+        # 1 ran FlashRSI's ``evolve`` at CHANGE and billed its gate; the
+        # layer then handed down a GEPA structure whose operations are
+        # accept_child, pareto_select, pool_update, reflect_mutate and
+        # rollout. The precomputed trigger still named (change, "evolve"),
+        # which that structure contains at neither position nor name, so
+        # round 2 walked all four of its positions and produced no
+        # submission, no object version and no score at all -- the round
+        # cost its full inference budget and bought the run nothing.
+        # Round 3's layer worked around it by keeping the operation *name*
+        # ``evolve`` while pointing its plugin elsewhere, which is the
+        # tell: the gate was keyed to the declaration instead of to the
+        # loop being run, so a replacement billed only by coincidence.
+        #
+        # Recomputing at each assignment would work and would be the
+        # smaller diff, but it is the same shape as the defect: one more
+        # place that has to remember. ``evaluation_triggers`` is pure and
+        # walks six positions, so asking the live structure per step costs
+        # nothing beside an operation that calls a model, and there is no
+        # second copy of the answer left to go stale.
+        if (outcome.position, outcome.operation) not in evaluation_triggers(
+                runner.structure):
             return None
         candidate = current["candidate"]
         if candidate is None or current["evaluated"]:

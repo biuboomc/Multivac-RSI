@@ -28,6 +28,16 @@ def mutate(call):
     return {"candidate": "cand.txt"}
 
 
+def restage(call):
+    """A candidate from a different operation, at a different position.
+
+    What a replaced loop looks like: the structure a layer hands down names
+    neither the position nor the operation the configuration declared.
+    """
+    (call["workspace"] / "other.txt").write_text("replaced", encoding="utf-8")
+    return {"candidate": "other.txt"}
+
+
 def record(call):
     gate = call["inputs"]["gate"]
     return {"verdict": "keep" if gate.get("accepted") else "discard"}
@@ -151,6 +161,65 @@ def test_a_declared_structure_executes_through_the_platform_runner(tmp_path, mon
     assert len(list((config.run_dir / 'heval/evaluation_runs').iterdir())) == 1
     assert not (config.run_dir / 'heval/probe_evaluation').exists()
     assert (config.run_dir / 'loop/summary.json').is_file()
+
+
+#: What a layer above hands down at a round boundary: a structure that stages
+#: its candidate at OBSERVE_TO_CHANGE under the name ``restage``, where the
+#: declared loop stages one at CHANGE under the name ``mutate``. Both differ,
+#: because matching either one alone is what the defect below did by accident.
+REPLACEMENT = {'schema_version': 'rsiplat.loop_structure.v1',
+               'positions': {'observe->change': [
+                   {'name': 'restage',
+                    'plugin': 'restage = package:ops.py:restage',
+                    'outputs': ['candidate']}]}}
+
+
+def test_a_replaced_loop_bills_the_gate_at_its_own_candidate_position(
+        tmp_path, monkeypatch):
+    """The framework-owned evaluation follows the structure being run.
+
+    A layer above replaces the structure at a round boundary and the runner is
+    rebuilt for it. The trigger the host matches each step against has to come
+    from that structure too: it was computed once from the *declared* one
+    before the round loop, so a replacement billed its gate only if it happened
+    to keep both the declared candidate position and the declared operation
+    name. In layered2-loop-epfl6-20261109d it kept neither -- round 2's GEPA
+    structure walked every one of its positions and produced no submission, no
+    object version and no score -- and round 3 only worked because its layer
+    reused the name ``evolve`` on a different plugin.
+
+    Two billed attempts and two framework steps are the whole claim: round 1
+    from the declaration, round 2 from the replacement.
+    """
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'rsiplat.loop_structure.v1',
+        'rounds': 2,
+        'positions': {
+            'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
+                        'outputs': ['candidate']}]}}})
+    boundaries = []
+
+    def hand_down(host, journal, round_):
+        boundaries.append(round_)
+        return {'loop': {'loop': REPLACEMENT, 'version': 'gepa-1',
+                         'note': 'the layer above swapped the algorithm'}}
+
+    monkeypatch.setattr('rsiplat.loop_host.await_the_layer_above', hand_down)
+    report = run_from_config(config)
+    assert report['ok'] is True
+    assert boundaries == [1], 'one boundary, held for the round that finished'
+    loop = report['loop']
+    assert loop['rounds_run'] == 2 and loop['stopped'] == ''
+    assert [row['round'] for row in loop['structure_replacements']] == [2]
+    # The last lap ran the replacement, and nothing the configuration declared.
+    assert loop['resolved_operations'] == ['restage']
+    assert loop['laps'][1]['steps'] == ['round/2/observe->change/0']
+    rows = [json.loads(line) for line in
+            (config.run_dir / 'loop/steps.jsonl').read_text(encoding='utf-8').splitlines()]
+    framework = [row['step'] for row in rows if row.get('performer') == 'framework']
+    assert framework == ['round/1/experiment/0', 'round/2/experiment/0'], (
+        'the replacement round billed no gate, so its work bought nothing')
+    assert len(list((config.run_dir / 'heval/evaluation_runs').iterdir())) == 2
 
 
 def test_loop_rounds_are_declared_with_the_loop_and_survive_the_round_trip(tmp_path):
