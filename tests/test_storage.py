@@ -237,6 +237,30 @@ def test_reclaim_applies_and_takes_the_strays_when_told_to(fixture):
     assert plan["free_bytes"] >= plan["free_bytes_before"]
 
 
+def test_reclaim_refuses_a_live_host_before_releasing_anything(fixture):
+    """The refusal is a precondition, not an error to recover from.
+
+    `gc` refuses a live host too, but reclaim reached it only after every
+    quiet run had been released -- so an apply on a host with one live run
+    did all of that work, raised at the collect, and returned no summary of
+    what it had already done. Nothing on this fixture may be touched.
+    """
+    before = (fixture.run / "artifacts/art-1/model.bin").read_bytes()
+    with pytest.raises(storage.StorageError) as refusal:
+        storage.reclaim(fixture.runs, fixture.store, apply=True,
+                        active=lambda run: False, controllers_alive=True)
+    # The behaviour first, the wording second: with the refusal in the wrong
+    # place this call also raises, so a test that checks the message first
+    # would pass its only real assertion by never reaching it.
+    assert (fixture.run / "artifacts/art-1/model.bin").read_bytes() == before
+    assert not (fixture.run / storage.RELEASE_FILE).exists()
+    assert "nothing was released" in str(refusal.value)
+    # A dry run asks nothing of the host and is never refused.
+    plan = storage.reclaim(fixture.runs, fixture.store, active=lambda run: False,
+                           controllers_alive=True)
+    assert plan["apply"] is False and [item["run"] for item in plan["runs"]] == ["run-a"]
+
+
 def test_compact_relinks_copies_without_losing_anything(fixture):
     run = fixture.run
     _release(fixture, "compact", apply=True)

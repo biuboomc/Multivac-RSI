@@ -487,10 +487,28 @@ def reclaim(runs_root, store, *, keep="trajectories", apply=False, quiet_s=3600.
     ``strays`` removes directories under the root that are not runs at all (no
     ``control/``): leftovers of a smoke test, which the release levels decline
     to touch because they are not runs.
+
+    A live controller refuses the whole call **before** a single run is
+    released. :func:`gc` refuses one too, but it used to be reached only after
+    every quiet run had already been released, so an apply on a host with one
+    live run did all that work and then raised -- partially done, and the
+    summary that would have said which runs it had released was never
+    returned. Refusing first is the same rule the configuration check states
+    for itself: what cannot possibly finish must fail before anything is
+    spent.
     """
     if keep not in KEEPS:
         raise StorageError("keep must be one of " + ", ".join(KEEPS))
     runs_root, store = Path(runs_root), Path(store)
+    alive = False
+    if apply:
+        alive = (controllers_alive if controllers_alive is not None
+                 else _any_controller_alive())
+        if alive:
+            raise StorageError(
+                "run controllers are alive; nothing was released. Older "
+                "platform versions link payloads without the store lock, so "
+                "the store cannot be collected while a run holds it")
     level = KEEPS[keep]
     index, hashes = _store_files(store), {}
     free_before = shutil.disk_usage(store).free
@@ -514,9 +532,8 @@ def reclaim(runs_root, store, *, keep="trajectories", apply=False, quiet_s=3600.
             continue
         done.append(plan)
     grace = 0.0 if now else DAY
-    alive = controllers_alive if controllers_alive is not None else _any_controller_alive()
     collected = gc(store, apply=apply, grace_s=grace, trash_grace_s=grace,
-                   controllers_alive=alive if apply else False)
+                   controllers_alive=alive)
     return {"keep": keep, "level": level, "apply": apply,
             "runs": done, "refused": refused, "strays": stray,
             "dropped_bytes": sum(plan.get("dropped", {}).get("bytes", 0) for plan in done),
