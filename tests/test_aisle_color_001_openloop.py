@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import math
 from pathlib import Path
 import subprocess
@@ -461,6 +462,70 @@ def test_the_run_configuration_selects_this_package_and_the_solver_checker_plugi
     assert (PACKAGE / "checker/score.py").is_file() and (PACKAGE / "baseline/run.sh").is_file()
 
 
+#: One object's worth of text. A recipe is the four reagents given amounts
+#: close enough together to be one mapping rather than four unrelated mentions.
+RECIPE_WINDOW = 200
+
+#: A number, not an ellipsis: ``{"Red": ...}`` is a schema, not a recipe.
+_AMOUNT = r'-?(?:\d+(?:\.\d+)?|\.\d+)'
+_ASSIGNED = {name: re.compile('"%s"\\s*:\\s*(%s)' % (name, _AMOUNT))
+             for name in COMPONENTS}
+
+
+def recipes_quoted(text):
+    """Every four-reagent recipe the text writes down, as tuples of amounts.
+
+    Written out rather than as one regular expression because the first attempt
+    built its pattern by ``.replace()`` on a concatenation, which bound to the
+    right-hand literal alone -- so the pattern kept a literal ``""``, matched
+    nothing, and the guard would have passed with the answer key back in place.
+    A test that cannot fail is worse than no test, so this one is checked
+    against the exact text that leaked.
+    """
+    found = {}
+    for name in COMPONENTS:
+        found[name] = [(m.start(), float(m.group(1)))
+                       for m in _ASSIGNED[name].finditer(text)]
+        if not found[name]:
+            return []
+    recipes = []
+    for anchor, first in found[COMPONENTS[0]]:
+        amounts = [first]
+        for name in COMPONENTS[1:]:
+            near = [value for place, value in found[name]
+                    if abs(place - anchor) < RECIPE_WINDOW]
+            if not near:
+                break
+            amounts.append(near[0])
+        if len(amounts) == len(COMPONENTS):
+            recipes.append(tuple(amounts))
+    return recipes
+
+
+def carries_no_information(recipe):
+    """A recipe that cannot be an answer to any target: all four equal.
+
+    The package needs *a* recipe as a format example -- the Agent is told to
+    write JSON and has to be shown the shape. A uniform split is that shape
+    without being a hint: equal parts of three dyes and water is the one recipe
+    that says nothing about which colour is being matched.
+    """
+    return len(set(recipe)) == 1
+
+
+def test_the_recipe_guard_fails_on_the_text_that_actually_leaked():
+    """The exact line that was in agent_protocol.md, and the lines that are fine."""
+    leaked = ('{"experiments": [{"recipe": {"Red": 0, "Green": 90, "Blue": 75, '
+              '"water": 35}, "reasoning": "..."}]}')
+    assert [r for r in recipes_quoted(leaked) if not carries_no_information(r)]
+    uniform = '{"Red": 50, "Green": 50, "Blue": 50, "water": 50}'
+    assert recipes_quoted(uniform) and all(map(carries_no_information,
+                                               recipes_quoted(uniform)))
+    assert not recipes_quoted('the agent mixes Red, Green, Blue and water to 200 uL')
+    assert not recipes_quoted('{"components": ["Red", "Green", "Blue", "water"]}')
+    assert not recipes_quoted('{"Red": 0, "Green": 90}')
+
+
 def test_the_package_commits_no_recipe_to_colour_map():
     """That map is the answer key, and a conversion check wants exactly it.
 
@@ -482,6 +547,21 @@ def test_the_package_commits_no_recipe_to_colour_map():
     for path in sorted(PACKAGE.rglob("*.json")):
         found = list(recipes_in(json.loads(path.read_text(encoding="utf-8")), path.name))
         assert not found, f"{path.relative_to(PACKAGE)} commits recipes at {found[:3]}"
+
+    # Every file, not only the JSON. The first version of this guard walked
+    # *.json alone, and the published winning recipe was sitting in
+    # agent_protocol.md as a format example -- in the one document the run
+    # configuration hands the Agent (``package:agent_protocol.md``). A guard
+    # against an answer key has to read wherever prose can carry one.
+    for path in sorted(PACKAGE.rglob("*")):
+        if not path.is_file() or path.suffix == ".pyc":
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for recipe in recipes_quoted(text):
+            assert carries_no_information(recipe), (
+                f"{path.relative_to(PACKAGE)} quotes the recipe {recipe}, which "
+                f"is not a uniform split, so it carries information about the "
+                f"target the Agent is supposed to find")
     fixture = json.loads((PACKAGE / "fixtures/ciede2000_reference_pairs.json").read_text(encoding="utf-8"))
     for row in fixture["vectors"]:
         assert set(row) == {"lab", "target_lab", "delta_e_2000"}

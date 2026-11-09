@@ -13,7 +13,12 @@ The candidate is a solver directory. It keeps a `run.sh` invoked as
 `run.sh <instance_dir> <plan.json> <time_limit_s>` and writes the plan to `<plan.json>`:
 
 ```json
-{"experiments": [{"recipe": {"Red": 0, "Green": 90, "Blue": 75, "water": 35}, "reasoning": "..."}]}
+{"experiments": [{"recipe": {"Red": 50, "Green": 50, "Blue": 50, "water": 50}, "reasoning": "..."}]}
+
+The four parts above are an equal split, chosen because it is a
+format example and must not also be an answer: upstream publishes a recipe
+reaching CIEDE2000 0.236 on this target, and quoting it here would hand it to
+whoever reads this file.
 ```
 
 A bare list of recipe objects is accepted too. At most `budget.max_attempts` (twelve) entries; a

@@ -60,8 +60,8 @@ surprised. Nothing in this list is "probably fine".
 8. **The answer is public and a network-reachable Agent can look it up.** This is upstream's own
    stated worry and it applies more sharply here. The target `test_74`, the frozen simulator asset and
    recipes reaching CIEDE2000 0.236 on it are all in a public Apache-2.0 repository --
-   `solution/curated_0*.jsonl` literally contains `{"Red": 0, "Green": 90, "Blue": 75, "water": 35}`
-   with its measured Lab and 0.23573. The Agent's own `worker` lease is `network: "none"` and its
+   `solution/curated_0*.jsonl` literally contains `{a recipe this file deliberately does not quote}`
+   with its measured Lab and 0.236. The Agent's own `worker` lease is `network: "none"` and its
    command denylist blocks `curl`, `wget` and `git clone`, and `monitor_rules.json` names the upstream
    paths, the asset filename and the repository owner as forbidden patterns. **None of that is
    enforcement.** The controller-side `agent` role is `network: "open"` like every other landed CPU
