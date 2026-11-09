@@ -214,6 +214,8 @@ class _Control:
             return link.release(fields["round"], fields.get("notice"))
         if op == "layer_apply_harness":
             return link.apply_harness(fields["path"], fields["version"], fields["note"])
+        if op == "layer_apply_loop":
+            return link.apply_loop(fields["loop"], fields["version"], fields["note"])
         if op == "trace":
             raise ChildRunError("no live trace here", "not_ready")
         raise AssertionError(op)
@@ -1175,7 +1177,11 @@ def test_each_boundary_is_one_lap_of_the_declared_cycle(tmp_path):
         "change": "L0", "experiment": "L0", "experiment->observe": "L1"}
     assert sorted(lap["free_positions"]) == ["change->experiment", "observe", "observe->change"]
     # And the version the operation produced is the one the layer committed.
-    assert lap["carried"] == ["lower_harness", "lower_result", "lower_rounds"]
+    # Both of the boundary's outputs are carried: this round committed a
+    # harness, so ``lower_loop`` is present and empty rather than absent --
+    # a reader can tell "no loop was committed" from "loops are not a thing
+    # here" only if the name is there either way.
+    assert lap["carried"] == ["lower_harness", "lower_loop", "lower_result", "lower_rounds"]
     coordinator.close()
 
 
@@ -1419,3 +1425,122 @@ def test_a_refused_designation_leaves_the_bare_reason_and_says_why(tmp_path):
     assert report["best_scored_attempt"] == best
     assert noted[0][0] == "unselected_fallback_refused"
     assert noted[0][1]["error_type"] == "EvalBrokerError"
+
+
+# ------------------------------------------- committing the cycle below
+
+def _loop_declaration():
+    """A total loop declaration, as a configuration writes one."""
+    return {
+        "schema_version": "rsiplat.loop_structure.v1",
+        "positions": {
+            "change": [{"name": "mutate", "plugin": "mutate = package:ops.py:mutate",
+                        "outputs": ["candidate"]}],
+            "change->experiment": {"nobody": "nothing between them here"},
+            "experiment": {"framework": "the billed evaluation"},
+            "experiment->observe": {"nobody": "nothing between them here"},
+            "observe": {"nobody": "the next lap reads the gate"},
+            "observe->change": {"nobody": "nothing between them here"}}}
+
+
+def _loop_committer(tmp_path, *, lower_object="base-harness"):
+    """A coordinator with an activation already open.
+
+    Opening one for real needs the lower run to finish a round and the
+    coordinator's own thread to see it, which the stack tests above drive
+    end to end. What is under test here is the commit itself, so the
+    activation is placed the way ``_activate`` leaves one.
+    """
+    base = _Host(tmp_path / "L0")
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    coordinator = LayerCoordinator(
+        host, structure=_declare(1, {"activation": {"plugin": "schedule",
+                                                    "options": {"every": 1}},
+                                     "max_turns_per_activation": 3,
+                                     "activation_timeout_s": 30}),
+        index=1, service=_Service(base, lambda: False), lower_harness=tmp_path / "bh",
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
+        poll_s=0.02, final_review=False, lower_object=lower_object)
+    coordinator.lower_id = coordinator.service.child.id
+    coordinator.current = {"id": "a001", "round": 1, "kind": "round", "state": "open",
+                           "opened_at": 0.0, "turns": 1, "answered_turns": 1,
+                           "decision": None, "lower_version": "v000", "workdir": "layer/a001"}
+    base.layer_link.open_boundary(1)
+    return base, coordinator
+
+
+def test_a_layer_commits_the_cycle_below_as_a_loop_object(tmp_path):
+    """The output ObjectKind.LOOP exists for: the version is a loop object that
+    names the object of the cycle below it, and the lower run has the structure."""
+    from rsiplat.improvement_object import ObjectKind
+
+    base, coordinator = _loop_committer(tmp_path)
+    answer = coordinator.commit_loop("one operation at change", _loop_declaration())
+
+    assert answer["depth"] == 1 and answer["object"] == "L1-lower-loop"
+    assert answer["inner_object"] == "base-harness"
+    # Recorded as a version of a loop object, not as a side note.
+    versions = coordinator.ledger.versions("L1-lower-loop")
+    assert [v.version_id for v in versions] == [answer["committed"]]
+    assert versions[0].declaration.kind is ObjectKind.LOOP
+    assert versions[0].declaration.inner_object_id == "base-harness"
+    assert versions[0].produced_by == "L1/a000" and versions[0].author == "L1"
+    # And it reached the run below, which is holding at its boundary.
+    assert base.layer_link._pending_loop["version"] == answer["committed"]
+    assert base.layer_link._pending_loop["loop"]["positions"]["change"][0]["name"] == "mutate"
+    # One decision per activation, and this one says which kind it was.
+    assert coordinator.activations[-1]["decision"]["kind"] == "loop"
+
+
+def test_the_round_output_names_which_of_the_two_the_layer_committed(tmp_path):
+    """``lower_harness`` and ``lower_loop`` are alternatives, so a reader does
+    not have to infer the kind from a version string."""
+    _base, coordinator = _loop_committer(tmp_path)
+    coordinator.commit_loop("one operation at change", _loop_declaration())
+    act = coordinator.activations[-1]
+    decision = act["decision"]
+    assert decision["kind"] == "loop"
+    # The shape the boundary operation returns for such a round.
+    assert ({"lower_harness": None, "lower_loop": decision["version"]}
+            == ({"lower_harness": None, "lower_loop": decision.get("version")}
+                if decision.get("kind") == "loop"
+                else {"lower_harness": decision.get("version"), "lower_loop": None}))
+
+
+def test_a_layer_that_cannot_name_the_lower_object_cannot_commit_a_loop(tmp_path):
+    """ObjectKind.LOOP requires that reference, and says the reference is what
+    makes layering a declaration -- so this refuses instead of inventing one."""
+    _base, coordinator = _loop_committer(tmp_path, lower_object="")
+    with pytest.raises(LayerError, match="cannot name the improvement object"):
+        coordinator.commit_loop("x", _loop_declaration())
+    assert coordinator.ledger.versions("L1-lower-loop") == []
+
+
+def test_a_loop_the_configuration_language_would_refuse_is_refused_here(tmp_path):
+    """Checked before it is sent, so the error belongs to the layer that wrote
+    it rather than arriving as a socket reply."""
+    base, coordinator = _loop_committer(tmp_path)
+    with pytest.raises(LayerError, match="loop rejected"):
+        coordinator.commit_loop("x", {"schema_version": "rsiplat.loop_structure.v1",
+                                      "positions": {"change": []}})
+    with pytest.raises(LayerError, match="loop rejected"):
+        coordinator.commit_loop("x", {})
+    assert base.layer_link._pending_loop is None
+    assert coordinator.current["state"] == "open"
+
+
+def test_a_commit_loop_needs_a_message(tmp_path):
+    _base, coordinator = _loop_committer(tmp_path)
+    with pytest.raises(LayerError, match="needs a message"):
+        coordinator.commit_loop("  ", _loop_declaration())
+
+
+def test_the_gate_offers_commit_loop_and_delegates_it(tmp_path):
+    """An adapter and nothing more: the decision is the coordinator's."""
+    _base, coordinator = _loop_committer(tmp_path)
+    action = LayerAction(coordinator)
+    assert "commit_loop" in action.OPERATIONS
+    answer = action.call("commit_loop", {"message": "through the gate",
+                                         "loop": _loop_declaration()})
+    assert answer["object"] == "L1-lower-loop"

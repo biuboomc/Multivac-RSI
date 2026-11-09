@@ -349,7 +349,8 @@ class LayerAction:
     are child-run and lease concerns.
     """
 
-    OPERATIONS = ("describe", "status", "history", "trajectory", "trace", "files", "read", "commit", "pass",
+    OPERATIONS = ("describe", "status", "history", "trajectory", "trace", "files", "read", "commit",
+                  "commit_loop", "pass",
                   "revert", "ssh_grant", "ssh_revoke", "await", "turn_end")
 
     def __init__(self, coordinator):
@@ -384,6 +385,8 @@ class LayerAction:
             return self._status()
         if op == "commit":
             return c.commit(str(payload.get("message") or ""))
+        if op == "commit_loop":
+            return c.commit_loop(str(payload.get("message") or ""), payload.get("loop") or {})
         if op == "pass":
             return c.pass_(str(payload.get("message") or ""))
         if op == "revert":

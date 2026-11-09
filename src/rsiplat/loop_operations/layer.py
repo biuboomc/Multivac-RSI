@@ -81,6 +81,7 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 
 from rsiplat.improvement_object import (Decision, DecisionOutcome, ImprovementObjectError,
+                                        ObjectDeclaration, ObjectKind, ObjectPart, PartRole,
                                         VersionLedger)
 from rsiplat.child_runs import ChildRunError, scrub
 from rsiplat.layer_link import (LAYER_SCHEMA, NOTICE_HARNESS_CHARS, LayerError, harness_files,
@@ -106,7 +107,8 @@ CARRIED: tuple[str, ...] = ("lower_rounds", "lower_result")
 #: The per-layer settings a declaration carries in its boundary operation's
 #: ``options``. A layer's own algorithm settings and nothing else: the stack's
 #: wiring (child-run budget, ssh, poll interval) is the run's, not the layer's.
-LAYER_SETTINGS = ("activation", "max_turns_per_activation", "activation_timeout_s")
+LAYER_SETTINGS = ("activation", "max_turns_per_activation", "activation_timeout_s",
+                  "lower_object")
 
 DEFAULT_MAX_TURNS = 40
 DEFAULT_ACTIVATION_TIMEOUT_S = 21600.0
@@ -208,6 +210,14 @@ def check_settings(settings: Mapping[str, Any], label: str) -> dict:
     timeout = settings.get("activation_timeout_s", DEFAULT_ACTIVATION_TIMEOUT_S)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ValueError("activation_timeout_s must be positive")
+    if "lower_object" in settings:
+        # The layer naming the object of the cycle below it is the declaration
+        # ``ObjectKind.LOOP`` asks of it; an empty one would be the mechanism
+        # that kind exists to replace.
+        name = settings.get("lower_object")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("lower_object names the improvement object of the cycle below "
+                             "this layer, so it is a non-empty name")
     return dict(settings)
 
 
@@ -227,7 +237,10 @@ def level(index: int, settings: Mapping[str, Any], below: LoopStructure) -> Loop
         declared_by="algorithm")
     boundary = Operation(
         name=f"L{index}", plugin=LAYER_OPERATION, inputs=("lower_rounds",),
-        outputs=("lower_harness",), declared_by="algorithm",
+        # Two, because a layer's improvement object is the cycle below it and a
+        # cycle is not only its harness. One decision per activation, so each
+        # round produces one of them and names which.
+        outputs=("lower_harness", "lower_loop"), declared_by="algorithm",
         options=check_settings(settings, f"layers[{index - 1}] (L{index})"))
     return LoopStructure(
         operations={Position.CHANGE: (nested,), Position.EXPERIMENT_TO_OBSERVE: (boundary,)},
@@ -393,10 +406,17 @@ class LayerCoordinator:
 
     def __init__(self, host, *, structure: LoopStructure, index: int, service, lower_harness: Path,
                  workspace: Path, profile, link, propagate_up: bool = True, lower_ssh: bool = True,
-                 final_review: bool = True, poll_s: float = 10.0):
+                 final_review: bool = True, poll_s: float = 10.0, lower_object: str = ""):
         self.host, self.index, self.service = host, index, service
         self.structure = structure
         self.settings = dict(boundary_operation(structure).options)
+        #: The improvement object of the cycle below, which ``ObjectKind.LOOP``
+        #: requires in order to be a declaration rather than a mechanism. The
+        #: layer's own settings are asked first, because naming it is the
+        #: layer's statement about what it improves; the argument is what the
+        #: task plugin could work out on its behalf. Empty when neither says,
+        #: and then a loop cannot be committed at all.
+        self.lower_object = str(self.settings.get("lower_object") or lower_object or "")
         self.lower_is_layer = not nested_cycle(structure).is_agent_driven
         self.policy = load_activation(self.settings.get("activation"))
         self.max_turns = int(self.settings.get("max_turns_per_activation", DEFAULT_MAX_TURNS))
@@ -600,9 +620,16 @@ class LayerCoordinator:
             active = False
         if not active:
             self.host.trajectory_journal().append("layer_inactive", index=self.index, round=round_)
-            return {"lower_harness": None}
+            return {"lower_harness": None, "lower_loop": None}
         act = self._activate(round_, "round")
-        return {"lower_harness": (act.get("decision") or {}).get("version")}
+        decision = act.get("decision") or {}
+        version = decision.get("version")
+        # One decision closes one activation, so a loop commit and a harness
+        # commit are alternatives: the round says which it was rather than
+        # leaving a reader to infer it from the version alone.
+        if decision.get("kind") == "loop":
+            return {"lower_harness": None, "lower_loop": version}
+        return {"lower_harness": version, "lower_loop": None}
 
     def _cost(self) -> dict:
         """What the run has left. Absent rather than fatal when unreadable: a
@@ -920,6 +947,61 @@ class LayerCoordinator:
         self._close(act, {"kind": kind, "version": record["version"], "note": record["note"]})
         return {"committed": record["version"], "files": record["files"],
                 "diff": harness_diff(self.versions.path(record["parent"]) if record["parent"] else None, path)}
+
+    def commit_loop(self, note: str, loop: Mapping) -> dict:
+        """Commit the cycle below, as the layer above declares it.
+
+        This is the output ``ObjectKind.LOOP`` was added for: "a layer is a
+        whole three-block cycle whose improvement object is the cycle below
+        it". That kind requires ``inner_object_id`` -- the object of the cycle
+        below -- and says why in as many words: the reference is what makes
+        layering a declaration rather than a mechanism. So a layer that cannot
+        name it does not get to commit a loop, and is told what to declare
+        instead of being given a guess.
+
+        The structure is checked here as well as on arrival, with the same two
+        calls a run configuration goes through at launch. The error for a loop
+        the configuration language would not accept belongs to the layer that
+        wrote it, in its own gate reply, not in a socket error after the fact.
+        """
+        from rsiplat.loop_structure import parse_declared_loop, require_total
+        act = self._open("round")
+        if not isinstance(note, str) or not note.strip():
+            raise LayerError("commit_loop needs a message with what you changed and why",
+                             "invalid")
+        if not self.lower_object:
+            raise LayerError(
+                "this layer cannot name the improvement object of the cycle below it, so it "
+                "cannot commit a loop: declare primary_object in the lower run's "
+                "configuration, or improvement_objects with exactly one entry", "policy")
+        try:
+            structure = require_total(parse_declared_loop(dict(loop or {})),
+                                      where=f"the loop L{self.index} commits")
+        except (ValueError, TypeError) as error:
+            raise LayerError("loop rejected: " + scrub(str(error))[:400], "invalid") from None
+        note = scrub(note)[:4000]
+        number = len(self.activations)
+        root = Path(self.workspace) / "layer" / f"a{number:03d}" / "lower_loop"
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "loop.json").write_text(
+            json.dumps(structure.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        declaration = ObjectDeclaration(
+            object_id=f"L{self.index}-lower-loop", kind=ObjectKind.LOOP,
+            inner_object_id=self.lower_object, declared_by="algorithm",
+            note=f"the cycle L{self.index - 1} runs, as L{self.index} declares it",
+            parts=(ObjectPart(name="declaration", role=PartRole.CONFIG,
+                              location="loop.json", mutable=True),))
+        try:
+            version = self.ledger.commit_boundary(
+                declaration, root, produced_by=f"L{self.index}/a{number:03d}",
+                author=f"L{self.index}", note=note)
+        except ImprovementObjectError as error:
+            raise LayerError("loop rejected: " + scrub(str(error))[:400], "invalid") from None
+        self.service.control(self.lower_id).call(
+            "layer_apply_loop", loop=structure.to_dict(), version=version.version_id, note=note)
+        self._close(act, {"kind": "loop", "version": version.version_id, "note": note})
+        return {"committed": version.version_id, "depth": structure.depth,
+                "object": declaration.object_id, "inner_object": self.lower_object}
 
     def revert(self, version: str, note: str) -> dict:
         self._open("round")

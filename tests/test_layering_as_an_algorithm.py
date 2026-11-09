@@ -64,7 +64,11 @@ def test_a_layer_is_a_newloop_operation_and_the_boundary_it_acts_at():
         "change": ["lower_rounds"], "experiment": ["lower_result"]}
     boundary = boundary_operation(structure)
     assert boundary.name == "L1" and boundary.plugin == LAYER_OPERATION
-    assert boundary.inputs == ("lower_rounds",) and boundary.outputs == ("lower_harness",)
+    # Two outputs: a layer's improvement object is the cycle below it, and a
+    # cycle is not only its harness. One decision per activation, so a round
+    # produces one of them and the other is None.
+    assert boundary.inputs == ("lower_rounds",)
+    assert boundary.outputs == ("lower_harness", "lower_loop")
     # Nothing is scheduled at these three, and `declare` builds the structure
     # in code rather than reading a configuration, so they are unspoken rather
     # than declared free -- freedom is now something a declaration states.
@@ -124,7 +128,13 @@ def test_a_declaration_refuses_a_layer_setting_nothing_reads():
         declare([{"nap": 1}])
     with pytest.raises(ValueError, match="layers lists the upper layers"):
         declare([])
-    assert set(LAYER_SETTINGS) == {"activation", "max_turns_per_activation", "activation_timeout_s"}
+    assert set(LAYER_SETTINGS) == {"activation", "max_turns_per_activation",
+                                   "activation_timeout_s", "lower_object"}
+    # Read, and refused when it says nothing: ``ObjectKind.LOOP`` requires the
+    # object of the cycle below, so an empty name is the mechanism that kind
+    # exists to replace.
+    with pytest.raises(ValueError, match="lower_object names the improvement object"):
+        declare([{"lower_object": ""}])
 
 
 # ------------------------------------------------- the configurations on record

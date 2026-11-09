@@ -159,6 +159,37 @@ class LayerEvaluation:
                           "operation": LAYER_OPERATION, "depth": self.structure.depth,
                           "structure": self.structure.to_dict()}}
 
+    def _lower_object(self, host) -> str:
+        """The improvement object of the cycle below, when this plugin can tell.
+
+        A loop object names the object of the cycle below it, and that
+        reference is what makes layering a declaration rather than a
+        mechanism. Above L1 the cycle below is itself a layer, so its object is
+        its own loop object -- the same rule applied once more, and derivable.
+        At L1 the cycle below is the base task; which of its objects its cycle
+        improves is a statement only its configuration can make, so this
+        answers only the unambiguous case of exactly one declared improvement
+        object. Anything else is the layer's own ``lower_object`` to declare,
+        and ``commit_loop`` says so rather than choosing.
+        """
+        if self.index > 1:
+            return f"L{self.index - 1}-lower-loop"
+        from rsiplat.child_runs import apply_overlays
+        raw = self.base_config
+        if not isinstance(raw, dict):
+            try:
+                raw = json.loads(Path(str(raw)).read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                return ""
+        try:
+            merged = apply_overlays(raw, self.base_patch)
+        except Exception:  # noqa: BLE001 - a naming convenience never fails a launch
+            return ""
+        options = dict((merged.get("task_setup") or {}).get("options") or {})
+        objects = options.get("improvement_objects") or {}
+        names = sorted(objects) if isinstance(objects, dict) else []
+        return names[0] if len(names) == 1 else ""
+
     def _lower(self, host):
         """(source, patches, initial harness, lower is a layer) of this run's lower layer."""
         from rsiplat.run_config import RunConfig
@@ -215,7 +246,8 @@ class LayerEvaluation:
             host, structure=self.structure, index=self.index, service=service, lower_harness=harness,
             workspace=Path(workspace), profile=profile, link=link,
             propagate_up=self.propagate_up, lower_ssh=self.lower_ssh,
-            final_review=self.final_review, poll_s=self.poll_s)
+            final_review=self.final_review, poll_s=self.poll_s,
+            lower_object=self._lower_object(host))
         host.bind_layer_action(LayerAction(self.coordinator))
         self.coordinator.start()
 
