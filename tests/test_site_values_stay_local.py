@@ -437,3 +437,43 @@ def test_the_template_binds_every_tracked_example_configuration():
             raise AssertionError("%s: %s" % (path.relative_to(ROOT), reason)) from None
         assert "{site:" not in bound, "%s keeps a placeholder bind_values does not match" % (
             path.relative_to(ROOT),)
+
+
+def _git(*argv) -> int:
+    return subprocess.run(("git", "-C", str(ROOT)) + argv,
+                          capture_output=True).returncode
+
+
+def test_every_local_site_profile_is_ignored_whatever_it_is_called():
+    """A site profile is ignored by where it lives, not by what it is named.
+
+    The pattern was ``/examples/sites/*.json``, and a profile backed up as
+    ``<profile>.json.pre-<fix>-<date>`` was then untracked **and unignored**:
+    a file of site values sitting in the checkout, where ``git add -A`` would
+    take it and where the leak check -- which reads tracked files -- would
+    never look. It is now ``/examples/sites/*`` with the template negated.
+
+    The rule is checked directly rather than by walking the directory, because
+    on a machine that happens to hold no stray profile a walk passes by
+    absence, and a guard that passes by absence is not guarding anything.
+    """
+    ignored = ("examples/sites/pjlab_h_cluster.json",
+               "examples/sites/pjlab_h_cluster.json.pre-gateway-fix-20261109",
+               "examples/sites/pjlab_h_cluster.json.bak",
+               "examples/sites/anything_at_all",
+               "examples/sites/profile.yaml",
+               "examples/sites/notes.txt")
+    for path in ignored:
+        assert _git("check-ignore", "-q", path) == 0, f"{path} is not ignored"
+    # And the one profile that is meant to be in the repository still is.
+    assert _git("check-ignore", "-q", "examples/sites/example.json") != 0
+    assert _git("ls-files", "--error-unmatch", "examples/sites/example.json") == 0
+    # Whatever this machine holds, every file there is either the template or
+    # ignored -- the directory listing is the second half, not the first.
+    for entry in sorted((ROOT / "examples/sites").iterdir()):
+        if not entry.is_file():
+            continue
+        relative = f"examples/sites/{entry.name}"
+        if entry.name == "example.json":
+            continue
+        assert _git("check-ignore", "-q", relative) == 0, relative
