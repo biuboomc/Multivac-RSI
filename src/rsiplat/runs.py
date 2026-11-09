@@ -746,11 +746,14 @@ class Console:
         ``trail_display`` above is a *reading* of the trajectory: the waiting is
         collapsed and each row is reduced to the fields
         :func:`rsiplat.run_facts.highlights` knows how to name. That is the
-        right default and it is not the whole row. ``run_facts.NOTABLE`` lists
-        none of the four fields a ``loop_step_started`` row carries, so on
-        ac001-val-gepa-20261106a 24 of 198 rows reach the trail as a bare event
-        name -- twenty of them that one event -- and what the loop did at each
-        of those steps is in the file and nowhere on any screen.
+        right default and it is not the whole row. Measured on
+        ac001-val-gepa-20261106a, 69 of its 198 rows carry no field
+        ``run_facts.NOTABLE`` names -- 45 ``eval.wait`` and 12 ``eval.status``
+        lead, and rows like ``monitor_rules_layered`` whose whole content is
+        what the monitor was told to enforce reach the trail as a bare event
+        name, with what they say in the file and nowhere on any screen.
+        (``loop_step_started`` was the twenty this was first written about,
+        until ``NOTABLE`` gained the four fields a loop step is.)
 
         The census comes first because on a layered run it is the single most
         informative line there is: 619 of ac001-val-ai4ai-double-20261107d's 712

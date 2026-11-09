@@ -175,10 +175,15 @@ def journal(path: Path, *, start: int = 0, limit: int = JOURNAL_ROWS, event: str
     A run's detail carries a *reading* of the trajectory -- waiting collapsed,
     and each row reduced to the fields :func:`rsiplat.run_facts.highlights`
     knows how to name. That is the right default and it is not the whole row.
-    ``run_facts.NOTABLE`` lists none of the four fields a ``loop_step_started``
-    row carries, so on ac001-val-gepa-20261106a twenty of 198 rows reach the
-    page as a bare event name with nothing beside it, and what the loop did at
-    each of those twenty steps is in the file and nowhere on the screen.
+    Measured on ac001-val-gepa-20261106a, 69 of its 198 rows carry no field
+    ``run_facts.NOTABLE`` names -- 45 ``eval.wait``, 12 ``eval.status``, 4
+    ``eval.last_result``, 2 ``eval.task_view``, and one each of
+    ``monitor_rules_layered``, ``reference_bound``, ``loop_started``,
+    ``loop_finished``, ``describe`` and ``eval.request_final``. Those rows
+    reach the page as a bare event name with nothing beside them, and what
+    they say is in the file and nowhere on the screen. (``loop_step_started``
+    was the twenty of them this was first written about, until ``NOTABLE``
+    gained the four fields a loop step is; the rest did not go away.)
 
     So this answers with the rows, not a reading of them, and it answers three
     questions a reader of a real journal has:
