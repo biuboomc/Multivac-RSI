@@ -252,6 +252,23 @@ def test_loop_rounds_are_declared_with_the_loop_and_survive_the_round_trip(tmp_p
     path.write_text(json.dumps(raw), encoding='utf-8')
     with pytest.raises(ValueError, match='positive integer or "until_stop"'):
         RunConfig.load(path)
+    # An absence and a declaration must not store the same way. `rounds: 1` is
+    # the default said out loud, and writing the key only when it differed from
+    # 1 erased exactly that statement -- the frozen config came back with no
+    # `rounds`, which is what an unset `rounds` stores, so a reader could not
+    # tell a run that chose one lap from one that never said.
+    raw['loop']['rounds'] = 1
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    config = RunConfig.load(path)
+    assert config.loop_rounds() == 1
+    assert config.to_dict()['loop']['rounds'] == 1, 'the declaration survives'
+    raw['loop'].pop('rounds')
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    unsaid = RunConfig.load(path)
+    assert unsaid.loop_rounds() == 1, 'unset is still one lap'
+    assert 'rounds' not in unsaid.to_dict()['loop'], (
+        'an absence stays an absence; storing it as a choice is the same '
+        'collapse from the other side')
 
 
 AGENT_POSITION = {'name': 'hunch', 'performer': 'agent', 'outputs': ['hunch'],

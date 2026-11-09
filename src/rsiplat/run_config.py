@@ -308,6 +308,11 @@ class RunConfig:
             # A number runs exactly that many laps whatever the run thinks;
             # LOOP_UNTIL_STOP hands the count to the run's own stop policy,
             # which is already the thing that decides when research is over.
+            # Whether it was *said* is a separate fact from what it is, and
+            # both are needed below: an absence and a declaration must not
+            # round-trip to the same stored shape, or a reader of the frozen
+            # configuration cannot tell a default from a choice.
+            rounds_said = "rounds" in declared_loop
             loop_rounds = declared_loop.pop("rounds", 1)
             if loop_rounds != LOOP_UNTIL_STOP and (
                     isinstance(loop_rounds, bool) or not isinstance(loop_rounds, int)
@@ -354,7 +359,17 @@ class RunConfig:
                 from rsiplat.agent_driver import AgentDriverSpec
                 AgentDriverSpec(**{str(k): v for k, v in loop_driver.items()})
             loop = parse_declared_loop(declared_loop).to_dict()
-            if loop_rounds != 1:
+            # Written whenever the loop said it, not only when it differed
+            # from the default. Keyed on ``!= 1`` this erased an explicit
+            # ``rounds: 1``: the frozen configuration came back with no
+            # ``rounds`` at all, which is the same shape an unset ``rounds``
+            # stores, so "one lap, chosen" and "nothing was said about laps"
+            # were indistinguishable afterwards. Same clause as
+            # ``loop.positions``, where an unspoken position used to mean three
+            # things at once. ``loop_rounds()`` still answers 1 for an absence,
+            # so no behaviour changes -- only whether the record keeps the
+            # statement.
+            if rounds_said:
                 loop["rounds"] = loop_rounds
             if loop_driver is not None:
                 loop["driver"] = loop_driver
