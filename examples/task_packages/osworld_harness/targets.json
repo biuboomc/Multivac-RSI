@@ -1,0 +1,8 @@
+{
+  "mode": "fixed",
+  "fixed_ids": ["agent_harness", "osworld_harness_domains_n3_v1"],
+  "target_model": "OSWorld visual target-Agent harness",
+  "harness_model": "deepseek-v4.1-flash",
+  "target_locked": true,
+  "NOTE": "The outer RSI Agent edits only the target Agent harness. The Host owns the OSWorld VM provider, task JSON, screenshots, model transport, action validation, and scoring."
+}

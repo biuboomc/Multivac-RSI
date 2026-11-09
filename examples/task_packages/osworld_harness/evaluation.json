@@ -1,0 +1,34 @@
+{
+  "schema_version": "rsiplat.evaluation_config.v1",
+  "config_id": "osworld-harness-domains-n3-v1",
+  "benchmark": "OSWorld visual target harness",
+  "ownership": "agent_owned",
+  "baseline": {
+    "required": true,
+    "reference_id": "generation_harness",
+    "comparison": "generation_harness",
+    "metric": "overall_score"
+  },
+  "targets": [
+    {
+      "id": "domains_n3_v1",
+      "modality": "agent",
+      "adapter": "osworld_harness",
+      "suite": "OSWorld",
+      "split": "domains_n3_v1",
+      "candidate_kind": "agent_harness",
+      "feedback": "aggregate",
+      "metrics": [
+        {"id": "overall_score", "direction": "maximize", "minimum_delta": 0.0, "public": true},
+        {"id": "overall_score_gain", "direction": "maximize", "public": true},
+        {"id": "scored_task_rate", "direction": "maximize", "public": true},
+        {"id": "agent_error_rate", "direction": "minimize", "public": true}
+      ],
+      "backend_api_version": "rsiplat.evaluation_backend.v1",
+      "execution_mode": "async",
+      "required_capabilities": ["asynchronous"],
+      "stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 1},
+      "resources": {"max_gpu_per_lease": 0, "max_concurrent_gpus": 0}
+    }
+  ]
+}

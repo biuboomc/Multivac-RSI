@@ -746,40 +746,16 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " given, which is a design question for whoever writes it"),
     LibraryEntry("infer", "triton_server", "triton-inference-server/server",
                  "general serving layer hosting several execution backends",
-                 notes="this row carried no note at all until 2026-11-04, so the only statement of what it"
-                       " waits for lived in docs/LIBRARY_SUPPORT.md's prose and the generated table showed"
-                       " it blank. What it waits for is a server that is not on any Python index. The"
-                       " distribution called tritonserver is the in-process Python API's bindings and"
-                       " nothing else: checked from the control host on 2026-11-04 without installing"
-                       " anything, the current release is 2.74.0, its own summary is \"Triton Inference"
-                       " Server In-Process Python API\", it depends only on numpy with cupy as an extra,"
-                       " and its two wheels are 275,970 bytes for x86_64 and 245,288 for aarch64 -- which"
-                       " is a binding layer, not a server, and corroborates the recorded"
-                       " ImportError: libtritonserver.so from the 2.73.0 attempt without repeating it. The"
-                       " server itself is a C++ library inside NVIDIA's container, so the route that"
-                       " carried deepspeed, browsergym, ollama and tgi applies in principle --"
-                       " ExistingFrameworkImageSpec takes a digest someone else built. It does not apply"
-                       " in practice yet, and that was measured too: nvcr.io refuses anonymous manifest"
-                       " reads from here, 401 Unauthorized on six of seven attempts across six tags with"
-                       " one SSL EOF, and the single 200 the first attempt returned for"
-                       " nvidia/tritonserver:24.12-py3 did not reproduce in five further tries, so it is"
-                       " not evidence of anything. This row therefore needs a registry credential before"
-                       " it needs any code, and that is a decision rather than work: the site profile"
-                       " holds credential files and has no NGC entry. descriptor_only is not its finished"
-                       " state -- the artifact exists and is published, it is just behind a login this"
-                       " deployment has not been given. It is also one rung further back than every other"
-                       " row here: the three prebuilt ones had produced a real result before their images"
-                       " were pushed, and this one cannot yet import. Deferred by decision on 2026-11-04,"
-                       " which is a different thing from blocked and the part of this row least likely to"
-                       " expire: the registry question went to the platform owner, who decided not to"
-                       " adapt this library for now -- so no NGC account, no credential, and not built"
-                       " from source either. Nobody is working this row. What would reopen it is that"
-                       " decision changing, not new evidence"
-                       " . Which machine measured that 401 is worth naming, because the tgi row shows the"
-                       " conflation it invites: it was the control host, which has the site egress proxy, and"
-                       " a credential that satisfied it would still leave the second gate tgi ran into -- the"
-                       " cluster node does the pull, has no route of its own to a public registry, and a"
-                       " digest it cannot reach is not usable however it was authenticated"),
+                 notes="Availability is NOT the blocker, which was checked here rather than "
+                       "assumed: nvcr.io/nvidia/tritonserver:25.09-py3 is anonymously "
+                       "pullable from this network. The registry answers 401 on /v2/ as "
+                       "usual, grants an anonymous token for "
+                       "repository:nvidia/tritonserver:pull, and then serves the manifest "
+                       "list at digest "
+                       "sha256:05b001c591ca8c48630e17d90e2248fa7fa503428e245cfa1ba00be76bef0403 "
+                       "for amd64 and arm64 -- no NGC credentials involved. What is missing "
+                       "is that nobody has derived and pushed a digest-pinned image from it, "
+                       "which is the image-push lane, the same one tensorrt_llm waits on"),
     LibraryEntry("infer", "ray_serve", "ray-project/ray",
                  "distributed serving: composition, scaling, inference pipelines",
                  status="library_locked",
@@ -1328,7 +1304,12 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " this one. tau-bench has packaging metadata and AgentBench has none, and"
                        " vlmevalkit is one script in one process rather than a server pair with"
                        " database and container services beside it"
-                       " (docs/evidence/2026-11-04-adapters-eval.json)"),
+                       " (docs/evidence/2026-11-04-adapters-eval.json)."
+                       " At HEAD d1e4a10d the repo serves requirements.txt and returns 404"
+                       " for setup.py, pyproject.toml and setup.cfg alike, so the honest next"
+                       " step is the pattern the dare row uses: pin the commit, lock whatever"
+                       " of its requirements the base contradicts, and run the checkout on"
+                       " PYTHONPATH"),
     LibraryEntry("eval", "browsergym", "ServiceNow/BrowserGym",
                  "browser environments with environment-owned scoring",
                  status="image_prepared",

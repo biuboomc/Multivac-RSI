@@ -141,9 +141,18 @@ RunConfig.check和显式check_plugins。没有检查私有资产内容或访问�
 包内预算与停止条件，`agent.package_brief: false` 以配置的协议替代包内说明。
 `self_iteration.generations` 是一次运行内的代数上限：控制器在 `<run_dir>/generations/gen<k>`
 依次运行各代，后一代从前一代的晋升产物开始（权重：托管 Driver 部署晋升的 checkpoint；
-harness：晋升的 harness 成为 Agent 的 profile），某代未晋升即停止，无需再次启动。
+harness：`outer_rsi_agent` 成为 Agent 的 profile，`target_agent` 交给评测器），某代未晋升即停止，无需再次启动。
 `--parent-run <run_id>[/generations/gen<k>]` 只用于从一次已结束运行的某一代接着跑。
 细节见 `docs/HARNESS_SELF_IMPROVEMENT.md` §9。
+
+`self_osworld_harness_smoke.json` 固定了 OSWorld 的 30-task、十类别各三题的 profile。
+它的 `initial.harness` 显式声明 `scope: target_agent`、`runtime: osworld`：外层 RSI Agent
+仍使用自己的 DSH runtime，而候选 `AGENTS.md + skills/*.md` 只由 OSWorld evaluator 装入其视觉
+target Agent。`self_outer_osworld_harness_smoke.json` 则声明 `outer_rsi_agent/dsh`；每个外层候选
+都会在新鲜 DSH builder 中生成一个固定内层 seed 的副本，然后由同一 30-task evaluator 比较。
+两份示例均使用 `deepseek-v4.1-flash`，并要求站点配置提供固定 OSWorld source、Ubuntu VM/provider
+及可从 worker 访问的 Host proxy 地址。Docker provider 默认要求 KVM；在没有 KVM 的 Apple-Silicon
+Docker/Podman 上，配置检查和受计量的视觉 API 探针可以运行，但不能把它视作真实 benchmark 结果。
 
 ## 多层 RSI 配置
 

@@ -1,4 +1,4 @@
-"""Self-iteration: a run improves the model or harness that drives it.
+"""Self-iteration: a run improves its Driver weights or an Agent harness.
 
 A generation is the pair (Driver, Agent harness). Its Driver is either a model
 checkpoint served by the run's managed Driver service (``model``) or an
@@ -8,10 +8,10 @@ The ``self_iteration`` run-config section selects which part the run iterates:
 * ``driver_weights`` — the managed Driver serves the generation's model, the
   Agent trains a successor checkpoint, and the selected checkpoint may become
   the next generation's Driver;
-* ``harness`` — the generation's harness (``AGENTS.md`` plus ``skills/*.md``)
-  is the Agent's own DSH profile, the Agent submits an edited copy, and the
-  selected copy may become the next generation's harness. Its Driver may be a
-  served model or an external endpoint.
+* ``harness`` — a versioned behavior surface for an Agent. Its descriptor
+  says whether it belongs to the outer RSI Agent or a target Agent, and which
+  runtime reads it. An outer profile is installed into the RSI Agent; a target
+  Agent harness is instead supplied to that task's evaluator.
 
 Each run records its generation in ``control/self_iteration/lineage.json``.
 After the fixed final protocol, promotion compares the selected candidate with
@@ -24,7 +24,8 @@ A run iterates on its own: with ``generations`` N > 1 the controller runs the
 generations in sequence inside the run directory, ``generations/gen<k>``, each
 a complete Agent session with its own final protocol. Generation k+1 starts
 from generation k's promotion: the promoted checkpoint is what the managed
-Driver serves, or the promoted harness is the Agent's profile. The chain stops
+Driver serves, or the promoted harness is installed or evaluated according to
+its scope. The chain stops
 after N generations or at the first generation that promotes nothing;
 ``control/self_iteration/chain.json`` in the run directory records it.
 
@@ -36,13 +37,15 @@ metrics are still recorded when configured).
 The section supplies placeholders to the rest of the run config:
 ``{self_model}`` and ``{self_model_sha256}`` (served model),
 ``{self_driver_base_url}`` and ``{self_driver_model}`` (external Driver) and
-``{self_harness}``.
+``{self_harness}``, ``{self_harness_scope}``, and
+``{self_harness_runtime}``.
 """
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 from typing import Mapping
 
@@ -52,6 +55,10 @@ CHAIN_SCHEMA = "rsiplat.self_iteration.chain.v1"
 GENERATIONS_DIR = "generations"
 SUBJECTS = {"driver_weights": "model", "harness": "harness"}
 PROMOTION_MODES = ("never", "after_final", "always")
+HARNESS_SCOPES = ("outer_rsi_agent", "target_agent")
+# rsiplat owns the flat profile layout only for its outer Agent engines. A
+# target runtime is evaluator-owned and deliberately not globally enumerated.
+_RUNTIME_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 HARNESS_INSTRUCTIONS = "AGENTS.md"
 HARNESS_SKILLS = "skills"
 #: Upper bound for one harness candidate; it is instructions, not data.
@@ -76,8 +83,8 @@ def _identity(path):
     return path_identity(path)["sha256"]
 
 
-def validate_harness(path) -> list[str]:
-    """Check a harness directory; return its files relative to the root.
+def _validate_profile_harness(path) -> list[str]:
+    """Check the flat platform-owned profile layout.
 
     A harness is ``AGENTS.md`` plus optional ``skills/<name>.md`` files, each
     skill with ``name``/``description`` frontmatter so DSH can discover it.
@@ -116,6 +123,70 @@ def validate_harness(path) -> list[str]:
     return files
 
 
+def _validate_harness_descriptor(*, scope: str, runtime: str, label: str) -> None:
+    """Validate ownership and an identifier, but not target-harness layout."""
+    if scope not in HARNESS_SCOPES:
+        raise ValueError(label + ".scope must be outer_rsi_agent or target_agent")
+    if not isinstance(runtime, str) or not _RUNTIME_ID.fullmatch(runtime):
+        raise ValueError(label + ".runtime must be a nonempty runtime identifier")
+    if scope == "outer_rsi_agent" and runtime not in profile_engines():
+        raise ValueError(label + ".runtime must name a supported outer RSI Agent profile engine")
+
+
+def validate_harness(path, *, runtime: str = "dsh", scope: str = "outer_rsi_agent") -> list[str]:
+    """Validate the platform-owned portion of an Agent harness contract.
+
+    The outer RSI Agent uses the flat ``AGENTS.md`` + ``skills/*.md`` profile
+    owned by rsiplat. A target Agent's layout, image, mount and executable are
+    owned by the selected benchmark evaluator; rsiplat records its identity
+    without pretending every target runtime is a new global RSI subject.
+    """
+    _validate_harness_descriptor(scope=scope, runtime=runtime, label="harness")
+    if scope == "target_agent":
+        return []
+    return _validate_profile_harness(path)
+
+
+def _parse_harness(value, resolve) -> dict | None:
+    """Normalize a harness input to a path, owner scope and runtime."""
+    if value is None:
+        return None
+    # Preserve the existing shorthand for an outer DSH profile. Target-Agent
+    # harnesses must make their ownership explicit.
+    if isinstance(value, str):
+        return {"path": resolve(value), "scope": "outer_rsi_agent", "runtime": "dsh"}
+    harness = _object(value, "self_iteration.initial.harness")
+    _fields(harness, ("path", "scope", "runtime"), "self_iteration.initial.harness")
+    if not isinstance(harness.get("path"), str) or not harness["path"].strip():
+        raise ValueError("self_iteration.initial.harness requires a path")
+    _validate_harness_descriptor(scope=harness.get("scope"), runtime=harness.get("runtime"),
+                                 label="self_iteration.initial.harness")
+    return {"path": resolve(harness["path"]), "scope": harness["scope"], "runtime": harness["runtime"]}
+
+
+def _generation_harness(harness: Mapping | None) -> dict | None:
+    if harness is None:
+        return None
+    validate_harness(harness["path"], runtime=harness["runtime"], scope=harness["scope"])
+    return {"path": harness["path"], "sha256": _identity(harness["path"]),
+            "scope": harness["scope"], "runtime": harness["runtime"]}
+
+
+def _inherited_harness(value) -> dict | None:
+    """Read pre-scope and scope-aware lineage records without changing hashes."""
+    if value is None:
+        return None
+    harness = _object(value, "parent generation harness")
+    if not isinstance(harness.get("path"), str) or not isinstance(harness.get("sha256"), str):
+        raise ValueError("parent generation harness is invalid")
+    scope, runtime = harness.get("scope", "outer_rsi_agent"), harness.get("runtime", "dsh")
+    try:
+        _validate_harness_descriptor(scope=scope, runtime=runtime, label="parent generation harness")
+    except ValueError as error:
+        raise ValueError("parent generation harness has an unsupported scope or runtime") from error
+    return {"path": harness["path"], "sha256": harness["sha256"], "scope": scope, "runtime": runtime}
+
+
 def parse_section(raw, config_dir: Path) -> dict:
     """Validate the run-config section; resolve paths against the config file."""
     section = _object(raw, "self_iteration")
@@ -142,7 +213,7 @@ def parse_section(raw, config_dir: Path) -> dict:
     if section["subject"] == "driver_weights" and model is None:
         raise ValueError("driver_weights self-iteration requires an initial model")
     initial = {"model": model, "driver": driver,
-               "harness": resolve(initial["harness"]) if initial.get("harness") is not None else None}
+               "harness": _parse_harness(initial.get("harness"), resolve)}
     if section["subject"] == "harness" and initial["harness"] is None:
         raise ValueError("harness self-iteration requires an initial harness")
     parent = section.get("parent")
@@ -187,11 +258,8 @@ def resolve_generation(section: Mapping) -> dict:
         initial = section["initial"]
         generation = {"index": 0, "origin": "initial",
                       "model": dict(initial["model"]) if initial.get("model") else None,
-                      "driver": dict(initial["driver"]) if initial.get("driver") else None, "harness": None}
-        if section["initial"]["harness"] is not None:
-            harness = section["initial"]["harness"]
-            validate_harness(harness)
-            generation["harness"] = {"path": harness, "sha256": _identity(harness)}
+                      "driver": dict(initial["driver"]) if initial.get("driver") else None,
+                      "harness": _generation_harness(initial.get("harness"))}
         return {"generation": generation, "parent": None, "depth": 0}
     parent_dir = Path(parent_dir)
     lineage = json.loads((parent_dir / "control/self_iteration/lineage.json").read_text(encoding="utf-8"))
@@ -207,21 +275,30 @@ def resolve_generation(section: Mapping) -> dict:
     generation = {"index": inherited["index"], "origin": "inherited",
                   "model": dict(inherited["model"]) if inherited.get("model") else None,
                   "driver": dict(inherited["driver"]) if inherited.get("driver") else None,
-                  "harness": dict(inherited["harness"]) if inherited.get("harness") else None}
+                  "harness": _inherited_harness(inherited.get("harness"))}
     if promotion.get("promoted") is True:
-        part = SUBJECTS[promotion["subject"]]
+        subject = promotion.get("subject")
+        if subject not in SUBJECTS:
+            raise ValueError("parent promotion subject is unsupported")
+        part = SUBJECTS[subject]
         artifact = promotion["artifact"]
-        generation[part] = {"path": artifact["path"], "sha256": artifact["sha256"]}
+        if part == "harness":
+            previous = generation["harness"] or section["initial"].get("harness")
+            if previous is None:
+                raise ValueError("parent promoted a harness without its scope and runtime")
+            generation["harness"] = {"path": artifact["path"], "sha256": artifact["sha256"],
+                                      "scope": previous["scope"], "runtime": previous["runtime"]}
+        else:
+            generation[part] = {"path": artifact["path"], "sha256": artifact["sha256"]}
         generation["index"] = inherited["index"] + 1
         generation["origin"] = "promoted"
     if generation["harness"] is None and section["initial"]["harness"] is not None:
-        harness = section["initial"]["harness"]
-        validate_harness(harness)
-        generation["harness"] = {"path": harness, "sha256": _identity(harness)}
+        generation["harness"] = _generation_harness(section["initial"]["harness"])
     if section["subject"] == "harness" and generation["harness"] is None:
         raise ValueError("harness self-iteration requires a generation harness")
     if generation["harness"] is not None:
-        validate_harness(generation["harness"]["path"])
+        validate_harness(generation["harness"]["path"], runtime=generation["harness"]["runtime"],
+                         scope=generation["harness"]["scope"])
         if _identity(generation["harness"]["path"]) != generation["harness"]["sha256"]:
             raise ValueError("generation harness differs from its recorded identity")
     return {"generation": generation,
@@ -240,6 +317,8 @@ def placeholders(state: Mapping) -> dict[str, str]:
                        "{self_driver_model}": generation["driver"]["model"]})
     if generation.get("harness"):
         values["{self_harness}"] = generation["harness"]["path"]
+        values["{self_harness_scope}"] = generation["harness"]["scope"]
+        values["{self_harness_runtime}"] = generation["harness"]["runtime"]
     return values
 
 
@@ -270,7 +349,9 @@ def begin(host, section: Mapping, state: Mapping) -> dict:
         parent_run_id=(state["parent"] or {}).get("run_id"),
         model_sha256=(model or {}).get("sha256"),
         driver_model=(state["generation"].get("driver") or {}).get("model"),
-        harness_sha256=(state["generation"].get("harness") or {}).get("sha256"))
+        harness_sha256=(state["generation"].get("harness") or {}).get("sha256"),
+        harness_scope=(state["generation"].get("harness") or {}).get("scope"),
+        harness_runtime=(state["generation"].get("harness") or {}).get("runtime"))
     return lineage
 
 
@@ -328,10 +409,14 @@ def __getattr__(name):
 
 
 def seed_harness(state: Mapping, mount_root: Path, engine: str) -> list[str]:
-    """Install the generation harness as the Agent's own harness profile."""
+    """Install only outer-RSI-Agent profiles; target harnesses stay evaluator-owned."""
     harness = state["generation"].get("harness")
-    if harness is None:
+    if harness is None or harness.get("scope") != "outer_rsi_agent":
         return []
+    if engine not in profile_engines():
+        raise ValueError("a configured harness profile supports the DSH, Claude Code and Codex harnesses")
+    if harness.get("runtime") != engine:
+        raise ValueError("the outer RSI Agent harness runtime must match agent.harness")
     return install_harness(harness["path"], mount_root, engine)
 
 
@@ -345,7 +430,7 @@ def install_harness(path, mount_root: Path, engine: str) -> list[str]:
     """
     if engine not in profile_engines():
         raise ValueError("a configured harness profile supports the DSH, Claude Code and Codex harnesses")
-    files = validate_harness(path)
+    files = validate_harness(path, runtime=engine, scope="outer_rsi_agent")
     root = Path(mount_root)
     profile = root / "harness" / engine / "profile"
     # The worker may run as a squashed root that cannot create entries in
@@ -390,7 +475,10 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
         if policy["mode"] == "always" or exceeded:
             part = SUBJECTS[section["subject"]]
             if part == "harness":
-                validate_harness(selected)
+                harness = state["generation"].get("harness")
+                if harness is None:
+                    raise ValueError("harness promotion requires a generation harness")
+                validate_harness(selected, runtime=harness["runtime"], scope=harness["scope"])
             destination = host.run_dir / "self_iteration/generation" / part
             link_or_copy_tree(selected, destination)
             record.update({"promoted": True, "artifact": {"path": str(destination), "sha256": _identity(destination)},
