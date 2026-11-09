@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver, driver_env
+import pytest
+
+from rsiplat.agent_driver import (BILLED, COULD_NOT_BILL, NOT_PROBED, PROBE_TIMEOUT_S,
+                                  AgentDriverSpec, DriverProbe, OpenAICompatibleDriver, driver_env)
 from rsiplat.runner.engines import PiHarness
 
 
@@ -164,3 +169,216 @@ def test_harness_keeps_complete_driver_contract_over_conflicting_ambient_default
     assert env["RSI_AGENT_API_PROTOCOL"] == "responses"
     assert env["RSI_AGENT_OUTPUT_LIMIT_PARAMETER"] == "max_output_tokens"
     assert env["RSI_AGENT_TIMEOUT_S"] == "7200"
+
+
+# --- the driver pre-flight ---------------------------------------------------
+#
+# The injected-opener doubles above cannot express what the pre-flight reads. A
+# refusal's *body* is what tells a spent key from a wrong one, and that body
+# only exists once urllib has raised an ``HTTPError`` over a real socket, with
+# a real status line and real headers. So these answer on a loopback port.
+
+#: A key that exists only here. It must never appear in a reading.
+PROBE_KEY = "test-only-not-a-credential"
+
+#: new-api, direct: the signature is in ``type``; ``code`` is absent.
+NEW_API_401 = {"type": "new_api_error", "message": "Invalid token"}
+#: tensoris, proxied: the signature is in ``code``; ``type`` is absent.
+TENSORIS_401 = {"code": "invalid_api_key", "message": "Invalid API key"}
+#: A quota refusal stating the balance in a field of its own...
+QUOTA_403_FIELD = {"error": {"message": "insufficient user quota", "type": "new_api_error",
+                             "code": "insufficient_user_quota", "user_quota": 0.0}}
+#: ...and one stating it only in prose, which is the harder of the two to read.
+QUOTA_403_PROSE = {"error": {"message": "insufficient user quota: balance 0.41 remaining",
+                             "code": "insufficient_user_quota"}}
+#: What a listing path answers. A completion path answering this bills nothing.
+LISTING = {"data": [{"id": "listed-model"}]}
+
+
+class _Gateway:
+    """Answers a listing path and a completion path with whatever it was given."""
+
+    def __init__(self, *, completion, listing=(200, LISTING)):
+        self.listing, self.completion = listing, completion
+        self.sent: list[dict] = []
+        gateway = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):  # keep pytest output clean
+                pass
+
+            def _answer(self, pair, body=b""):
+                status, payload = pair
+                raw = json.dumps(payload).encode("utf-8")
+                gateway.sent.append({
+                    "method": self.command, "path": self.path, "request": body,
+                    "authorized": self.headers.get("Authorization") == f"Bearer {PROBE_KEY}",
+                })
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                self._answer(gateway.listing)
+
+            def do_POST(self):
+                self._answer(gateway.completion,
+                             self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.worker.start()
+        return self
+
+    def __exit__(self, *args):
+        self.server.shutdown()
+        self.server.server_close()
+        self.worker.join(timeout=10)
+        return False
+
+    @property
+    def base_url(self) -> str:
+        host, port = self.server.server_address[:2]
+        return f"http://{host}:{port}/v1"
+
+
+def _probe_spec(base_url: str, **extra) -> AgentDriverSpec:
+    """A driver shaped like the shipped examples: a remote gateway, a named key
+    variable, and the two-hour inference deadline every one of them carries."""
+    return AgentDriverSpec(kind="openai_compatible", base_url=base_url, model="probe-model",
+                           api_key_env="PROBE_KEY_ENV", timeout_s=7200.0, **extra)
+
+
+@pytest.mark.parametrize("body,balance", [(QUOTA_403_FIELD, "0.0"), (QUOTA_403_PROSE, "0.41")])
+def test_a_listing_answering_200_is_never_the_key_working(body, balance):
+    """The measured case: /models says 200 for a key a completion refuses.
+
+    ``health()`` returns True here, which is why it could never have closed
+    this gap, and why the pre-flight bills a call instead of listing models.
+    """
+    with _Gateway(completion=(403, body)) as gateway:
+        driver = OpenAICompatibleDriver(_probe_spec(gateway.base_url), api_key=PROBE_KEY)
+        assert driver.health() is True  # the old bool, on this very endpoint
+        reading = driver.probe()
+        sent = list(gateway.sent)
+    assert reading.outcome == COULD_NOT_BILL and reading.billed is False
+    assert reading.established is True
+    assert reading.status == 403
+    assert reading.error_code == "insufficient_user_quota"
+    assert reading.balance == balance
+    assert reading.base_url == gateway.base_url and reading.path == "/chat/completions"
+    assert reading.api_key_env == "PROBE_KEY_ENV"
+    assert "insufficient user quota" in (reading.message or "")
+    assert balance in reading.summary()
+    # The credential was offered, and is in none of what comes back out.
+    assert (sent[-1]["method"], sent[-1]["path"], sent[-1]["authorized"]) == (
+        "POST", "/v1/chat/completions", True)
+    assert PROBE_KEY not in json.dumps(reading.to_dict()) + reading.summary()
+
+
+def test_a_working_key_bills_even_when_it_answers_no_text():
+    """Billing is read off the answer's shape and usage, not off its text.
+
+    A reasoning model given one token produces none, and an empty completion is
+    still a completion that was charged for; ``complete()`` would have raised.
+    """
+    answered = (200, {"choices": [{"message": {"content": ""}}],
+                      "usage": {"prompt_tokens": 4, "completion_tokens": 1}})
+    with _Gateway(completion=answered) as gateway:
+        driver = OpenAICompatibleDriver(_probe_spec(gateway.base_url), api_key=PROBE_KEY)
+        reading = driver.probe()
+        spent, sent = driver.usage.to_dict(), list(gateway.sent)
+    assert reading.outcome == BILLED and reading.billed is True
+    assert reading.status == 200 and reading.completion_shaped is True
+    assert reading.usage == {"prompt_tokens": 4, "completion_tokens": 1}
+    assert reading.base_url == gateway.base_url
+    assert reading.error_code is None and reading.balance is None
+    # One minimal request, and the spend is visible rather than hidden.
+    assert spent == {"requests": 1, "prompt_tokens": 4, "completion_tokens": 1, "failures": 0}
+    assert json.loads(sent[-1]["request"]) == {
+        "model": "probe-model", "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1}
+
+
+def test_a_completion_path_answering_a_listing_cannot_be_billed():
+    """200 is not the question, and a ``data`` array is not a completion."""
+    with _Gateway(completion=(200, LISTING)) as gateway:
+        reading = OpenAICompatibleDriver(_probe_spec(gateway.base_url), api_key=PROBE_KEY).probe()
+    assert reading.outcome == COULD_NOT_BILL and reading.billed is False
+    assert reading.status == 200 and reading.completion_shaped is False
+    assert "listing" in reading.reason and "not evidence" in reading.reason
+
+
+@pytest.mark.parametrize("body,code,kind", [
+    (NEW_API_401, None, "new_api_error"),
+    (TENSORIS_401, "invalid_api_key", None),
+])
+def test_both_gateway_401_signatures_are_reported_distinctly(body, code, kind):
+    """Two gateways serve these credentials and sign a 401 differently.
+
+    A bare status code identifies none of the three readings a 401 has, so the
+    reading keeps ``code`` and ``type`` apart, as written, beside the endpoint.
+    """
+    with _Gateway(completion=(401, body)) as gateway:
+        reading = OpenAICompatibleDriver(_probe_spec(gateway.base_url), api_key=PROBE_KEY).probe()
+    assert reading.outcome == COULD_NOT_BILL and reading.status == 401
+    assert (reading.error_code, reading.error_type) == (code, kind)
+    assert reading.base_url == gateway.base_url
+    assert gateway.base_url in reading.summary()
+    # The refusal says what would have to change rather than just "401".
+    for named in ("three readings", "spent", "wrong", "PROBE_KEY_ENV"):
+        assert named in reading.reason, named
+
+
+def test_an_unreachable_endpoint_establishes_nothing_either_way():
+    """A control host with no route to the gateway has not condemned the key.
+
+    Workers reach it through the configured driver proxy, so this must not read
+    as a refusal -- and a launch must not be blocked by it.
+    """
+    with _Gateway(completion=(200, LISTING)) as gateway:
+        closed = gateway.base_url  # that port stops answering when the block ends
+    reading = OpenAICompatibleDriver(_probe_spec(closed), api_key=PROBE_KEY).probe(timeout_s=5)
+    assert reading.outcome == NOT_PROBED
+    assert reading.billed is False and reading.established is False
+    assert reading.status is None and reading.base_url == closed
+    assert "nothing answered" in reading.reason
+
+
+def test_a_driver_whose_key_never_arrived_sends_nothing_at_all():
+    """An unset variable is not a wrong key, and must not be offered as one."""
+    with _Gateway(completion=(200, LISTING)) as gateway:
+        reading = OpenAICompatibleDriver(_probe_spec(gateway.base_url), api_key=None).probe()
+        assert gateway.sent == []
+    assert reading.outcome == NOT_PROBED and reading.billed is False
+    assert "PROBE_KEY_ENV" in reading.reason and "credential_files" in reading.reason
+
+
+def test_the_pre_flight_does_not_inherit_the_two_hour_inference_deadline():
+    """Every shipped example sets timeout_s 7200. A pre-flight on that deadline
+    is not a pre-flight; it is a two-hour hang in front of a launch."""
+    seen = []
+
+    def opener(req, timeout):
+        seen.append(timeout)
+        return _Response({"choices": [{"message": {"content": "ok"}}]})
+
+    spec = _probe_spec("http://provider/v1")
+    assert spec.timeout_s == 7200.0
+    driver = OpenAICompatibleDriver(spec, api_key=PROBE_KEY, opener=opener)
+    assert driver.probe().billed is True
+    assert seen == [PROBE_TIMEOUT_S] and PROBE_TIMEOUT_S <= 60
+    assert driver.complete("hello") == "ok"  # inference still gets its own deadline
+    assert seen[1] == 7200.0
+
+
+def test_three_outcomes_are_named_and_a_fourth_cannot_be_constructed():
+    """Anything reading ``!= COULD_NOT_BILL`` as a pass must not meet a fourth."""
+    assert sorted({BILLED, COULD_NOT_BILL, NOT_PROBED}) == ["billed", "could_not_bill", "not_probed"]
+    with pytest.raises(ValueError, match="outcome"):
+        DriverProbe("ok")
