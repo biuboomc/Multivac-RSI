@@ -384,6 +384,57 @@ def test_each_seat_probes_its_own_candidate_and_names_itself_in_it(world):
     assert {row["changed_surface"] for row in evaluator.calls} == {"solver"}
 
 
+class Journal:
+    def __init__(self):
+        self.rows = []
+
+    def append(self, event, **fields):
+        self.rows.append({"event": event, **fields})
+
+
+def test_a_seats_rationale_becomes_that_seats_own_method_row(world):
+    """The last link, through the real Monitor rather than by reading it.
+
+    ``EvalBroker.submit_attempt`` passes the submission's rationale to
+    ``approve_method`` as ``declared_text``, and the trajectory row it writes
+    carries that as ``declared``. So N separate probes are N ``method`` rows,
+    one naming each seat -- which is what makes "which session contributed
+    this" answerable after the run, and what one batched submission would
+    reduce to a single row saying only "the panel".
+    """
+    from rsiplat.monitor import MethodSubmission, Monitor
+
+    _, _, evaluator = three_seat_run(world)
+    journal = Journal()
+    monitor = Monitor(journal=journal)
+    for index, probe in enumerate(evaluator.calls):
+        monitor.approve_method(MethodSubmission(
+            attempt_id="panel-%03d" % index, kind="solver_program",
+            workroot=world["workspace"],
+            payload_path=world["workspace"] / probe["candidates"][0],
+            declared_text=probe["rationale"], body=dict(probe)))
+    rows = [row for row in journal.rows if row["event"] == "method"]
+    assert len(rows) == 1 + len(SEATS)
+    assert all(row["ok"] is True for row in rows), (
+        "a rationale that tripped the monitor would deny the probe itself")
+    declared = [row["declared"] for row in rows]
+    assert all(text for text in declared)
+    for seat in SEATS:
+        assert sum(seat["name"] in text for text in declared) == 1, (
+            "exactly one method row should name this seat")
+
+
+def test_every_rationale_clears_the_published_configs_substance_rule(world):
+    """epfl6's own monitor rule flags a declaration shorter than min_chars."""
+    raw = json.loads(CONFIG.read_text(encoding="utf-8"))
+    rules = raw["task_setup"]["options"]["monitor_rules"]["user"]["reviews"]
+    floor = next(rule["options"]["min_chars"] for rule in rules
+                 if rule["plugin"] == "declared-change-substance")
+    _, _, evaluator = three_seat_run(world)
+    assert floor > 0
+    assert all(len(probe["rationale"]) >= floor for probe in evaluator.calls)
+
+
 def test_nothing_here_submits_at_the_billed_gate(world):
     """The candidate is handed forward; the verdict stays the framework's."""
     said, _, evaluator = three_seat_run(world)
