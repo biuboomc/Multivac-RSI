@@ -43,6 +43,11 @@ from rsiplat.run_facts import (budget, chart, counts, cycle, human, leases, list
 #: A run directory name, as the only thing a request may name.  Anything else
 #: cannot reach the filesystem: no request builds a path from request text.
 RUN_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
+#: A store object's identity. ``storage.restore`` globs the trash with whatever
+#: it is handed, so the digest is checked here against the store's own rule --
+#: the one ``artifacts.ObjectStore.lookup`` enforces, 64 lowercase hex digits --
+#: before any of it reaches the filesystem.
+OBJECT_ID = re.compile(r"[0-9a-f]{64}")
 #: How stale a listing may be before a request pays for a fresh one.
 MIN_REFRESH_S = 1.5
 #: How many trajectory entries a run's detail carries. Waiting collapses,
@@ -142,6 +147,26 @@ def storage_report(runs_root: Path, store: Path) -> dict:
                            for name, value in storage.STORAGE_DEFAULTS.items()},
         "levels": list(storage.LEVELS),
     }
+
+
+def recorded_nodes(run_dir: Path) -> list:
+    """The nodes a run sealed: an id, what kind, how big, whether it is pinned.
+
+    ``run_nodes.list_nodes`` answers with the node's path as well, and a path
+    under the runs root is the site's, so it is dropped here rather than in each
+    caller. A node matters to a reader for two reasons and this carries both: it
+    is a point a new run can be started from (``--from-node``), and it can be
+    pinned so that releasing the run keeps it.
+    """
+    from rsiplat.run_nodes import list_nodes
+
+    try:
+        found = list_nodes(Path(run_dir))
+    except (OSError, ValueError, KeyError):
+        return []
+    return [{"node_id": str(item.get("node_id") or ""), "kind": item.get("kind"),
+             "bytes": item.get("bytes"), "pinned": bool(item.get("pinned"))}
+            for item in found]
 
 
 def journal(path: Path, *, start: int = 0, limit: int = JOURNAL_ROWS, event: str = "") -> dict:
@@ -539,16 +564,12 @@ def _handler(service: Service):
                 # nodes were sealed. The page cannot offer --from-node unless it
                 # is told, which is why the browser could not start a run the
                 # launch script has always been able to start.
-                from rsiplat.run_nodes import list_nodes
                 self.catalog.refresh()
                 with self.catalog.lock:
                     found = list(self.catalog.facts)
                 nodes = {}
                 for item in found:
-                    try:
-                        recorded = [str(node["node_id"]) for node in list_nodes(item.path)]
-                    except (OSError, ValueError, KeyError):
-                        continue
+                    recorded = [node["node_id"] for node in recorded_nodes(item.path)]
                     if recorded:
                         nodes[item.name] = recorded
                 self._json(200, {"examples": examples(), "fragments": fragments(),
@@ -603,6 +624,10 @@ def _handler(service: Service):
                         "parent_run": inputs.get("parent_run"), "from_node": inputs.get("from_node"),
                         "commit": inputs.get("commit")},
                     "can_launch": service.allow_launch,
+                    # A point this run can be started again from, and a thing
+                    # that can be kept when the run is released. Both of those
+                    # are now reachable from the page, so what they are has to be.
+                    "nodes": recorded_nodes(facts.path),
                     "rounds": [dict(item) for item in facts.rounds],
                     "activations": [dict(item) for item in facts.activations],
                     # The narrative, not the tail: of one layered run's 712
@@ -657,13 +682,33 @@ def _handler(service: Service):
                 if facts is None:
                     self._json(404, {"error": "no such run"})
                     return
+                # ``storage pin --node`` pins one recorded node rather than the
+                # run, which are different objects: pinning one does not pin the
+                # other, and whether a node is pinned is read from its own marker
+                # and not from the run's facts.
+                node = str(payload.get("node") or "")
+                if node and not RUN_NAME.fullmatch(node):
+                    self._json(400, {"error": "a node id is letters, digits, dot,"
+                                              " dash or underscore"})
+                    return
+                reason = str(payload.get("reason") or "")[:500]
+                if node:
+                    from rsiplat.run_nodes import NODES_DIR, PIN
+                    was = (facts.path / NODES_DIR / node / PIN).is_file()
+                    try:
+                        storage.pin(facts.path, node=node, reason=reason, remove=was)
+                    except (storage.StorageError, OSError) as error:
+                        self._json(409, {"error": str(error)})
+                        return
+                    self._json(200, {"ok": True, "pinned": not was, "node": node})
+                    return
                 try:
-                    storage.pin(facts.path, remove=facts.pinned)
+                    storage.pin(facts.path, reason=reason, remove=facts.pinned)
                 except (storage.StorageError, OSError) as error:
                     self._json(409, {"error": str(error)})
                     return
                 facts.pinned = not facts.pinned
-                self._json(200, {"ok": True, "pinned": facts.pinned})
+                self._json(200, {"ok": True, "pinned": facts.pinned, "node": ""})
                 return
             if route == "/api/compare":
                 names = [str(name) for name in (payload.get("runs") or [])][:16]
@@ -682,8 +727,8 @@ def _handler(service: Service):
             if route in ("/api/launch", "/api/stop", "/api/clone"):
                 self._lifecycle(route, payload)
                 return
-            if route in ("/api/release", "/api/release-group",
-                         "/api/collect") and not service.allow_release:
+            if route in ("/api/release", "/api/release-group", "/api/collect",
+                         "/api/restore") and not service.allow_release:
                 self._json(403, {"error": "this console was opened read-only;"
                                           " start it with --web-allow-release to reclaim from here"})
                 return
@@ -692,6 +737,26 @@ def _handler(service: Service):
                 return
             if route == "/api/release-group":
                 self._release_group(payload)
+                return
+            if route == "/api/restore":
+                # The undo for a collect, and the only storage operation here
+                # that removes nothing: it moves one object back out of trash.
+                # Gated with the rest anyway -- it writes into the store, and a
+                # read-only page writes nothing.
+                digest = str(payload.get("sha256") or "")
+                if not OBJECT_ID.fullmatch(digest):
+                    self._json(400, {"error": "sha256 must be 64 lowercase hex digits,"
+                                              " as the collect plan lists them"})
+                    return
+                try:
+                    restored = storage.restore(self.catalog.store, digest)
+                except (storage.StorageError, OSError) as error:
+                    self._json(409, {"error": str(error)})
+                    return
+                self.catalog.refresh(force=True)
+                # The path is the site's, so what comes back is the identity.
+                self._json(200, {"ok": True, "sha256": digest,
+                                 "restored": restored.name})
                 return
             if route == "/api/collect":
                 apply = bool(payload.get("apply"))
@@ -1036,6 +1101,11 @@ ul.census { list-style: none; margin: 4px 0 10px; padding: 0; font-size: 11px; }
 ul.census li { display: grid; grid-template-columns: minmax(0, 18ch) 1fr 6ch; gap: 10px;
                align-items: center; padding: 1px 0; }
 ul.census .count { color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
+ul.nodes { list-style: none; margin: 4px 0 6px; padding: 0; font-size: 11px; }
+ul.nodes li { padding: 2px 0; border-bottom: 1px solid var(--grid); white-space: normal; }
+ul.nodes button.link { margin-right: 8px; }
+ul.nodes button.link[aria-pressed="true"]::before { content: "\u25c6 "; }
+input.digest { font-family: inherit; min-width: 0; flex: 1 1 32ch; }
 button.link { background: none; border: none; padding: 0; font: inherit; cursor: pointer;
               color: var(--accent); text-align: left; overflow: hidden;
               text-overflow: ellipsis; white-space: nowrap; }
@@ -1432,6 +1502,18 @@ function drawDetail(data) {
       : '<span class="dim">reclaim is read-only</span>'}
     </div>
     <div id="plan"></div>
+    ${data.nodes.length ? `<h3>recorded nodes</h3>
+    <ul class="nodes">${data.nodes.map(n => `<li>
+      <button class="link" data-node="${esc(n.node_id)}"
+        aria-pressed="${String(!!n.pinned)}">${esc(n.node_id)}</button>
+      <span class="dim">${esc(n.kind || "")}${n.bytes ? " \u00b7 " + esc(bytes(n.bytes)) : ""}
+        ${n.pinned ? "\u00b7 kept" : ""}</span></li>`).join("")}</ul>
+    <div class="row">
+      <input id="node-reason" size="26" placeholder="why keep it (optional)"
+        autocomplete="off"></div>
+    <p class="note">A node is a point a new run can be started from \u2014 the launcher
+      offers these \u2014 and pinning one keeps it when the run is released. Clicking a node
+      pins it, or unpins one already kept. Pinning a node does not pin the run.</p>` : ""}
     <h3>leases it held</h3>
     ${data.leases.length ? `<ol class="traj">${data.leases.map(row => `
       <li class="said"><span class="when">${esc(row.when)}</span>
@@ -1468,6 +1550,9 @@ function drawDetail(data) {
     <div id="journal"></div>`;
   aside.querySelectorAll("#actions button").forEach(button =>
     button.addEventListener("click", () => act(button.dataset.act, f.name)));
+  aside.querySelectorAll("button[data-node]").forEach(button =>
+    button.addEventListener("click", () => pinNode(f.name, button.dataset.node,
+      button.getAttribute("aria-pressed") === "true")));
   // "What happened" above is a reading of the trajectory: the waiting is
   // collapsed and each row is reduced to the fields the host knows how to name.
   // The journal is the rows themselves. It is opened on request rather than
@@ -1561,6 +1646,20 @@ async function drawJournal(name, change) {
       start: { first: 0, back: Math.max(0, data.start - JOURNAL_WINDOW),
                on: data.start + JOURNAL_WINDOW, last: -1 }[button.dataset.page],
     }));
+  }
+}
+
+async function pinNode(name, node, kept) {
+  const plan = document.getElementById("plan");
+  const field = document.getElementById("node-reason");
+  try {
+    const result = await api("api/pin",
+      { run: name, node, reason: kept ? "" : (field ? field.value : "") });
+    plan.innerHTML = `<p class="ok">${esc(node)} is ${result.pinned ? "kept" : "no longer kept"}
+      \u2014 releasing this run ${result.pinned ? "will leave it" : "may take it"}.</p>`;
+    await openRun(name);
+  } catch (error) {
+    plan.innerHTML = `<p class="error">${esc(error.message)}</p>`;
   }
 }
 
@@ -1885,9 +1984,38 @@ async function drawStorage() {
            <div id="collect-out"></div>`
         : `<p class="dim">this console was opened read-only, so it cannot collect; start it
              with <code>--web-allow-release</code></p>`}
-    </div>`;
+    </div>
+    ${data.can_release ? `<div class="card">
+      <h2>put one back</h2>
+      <p class="note">The undo for a collect, and the only storage operation here that
+        removes nothing: it moves one object out of trash and back into the store. It needs
+        the object's digest, which the collect plan above lists. Once trash expires there
+        is nothing to put back.</p>
+      <div class="row">
+        <input id="restore-id" class="digest" placeholder="64 hex digits" autocomplete="off"
+          spellcheck="false">
+        <button id="restore-go">restore</button>
+      </div>
+      <div id="restore-out"></div>
+    </div>` : ""}`;
   const plan = document.getElementById("collect-plan");
   if (plan) plan.addEventListener("click", () => collect(false));
+  const put = document.getElementById("restore-go");
+  if (put) put.addEventListener("click", () => restore());
+}
+
+async function restore() {
+  const out = document.getElementById("restore-out");
+  const digest = document.getElementById("restore-id").value.trim();
+  out.innerHTML = `<p class="dim">restoring\u2026</p>`;
+  try {
+    const result = await api("api/restore", { sha256: digest });
+    out.innerHTML = `<p class="ok">${esc(result.sha256)} is back in the store.</p>`;
+    state.storage = null;
+    await drawStorage();
+  } catch (error) {
+    out.innerHTML = `<p class="error">${esc(error.message)}</p>`;
+  }
 }
 
 async function collect(apply) {
@@ -1912,6 +2040,11 @@ async function collect(apply) {
     out.innerHTML = `<p class="note">${p.to_trash.length} objects
       (<b>${esc(bytes(p.to_trash_bytes))}</b>) would move to trash, ${p.staging.length} staging
       entries with them, and ${p.deleted.length} trash entries would be deleted for good.</p>
+      ${p.to_trash.length ? `<ul class="nodes">${p.to_trash.slice(0, 12).map(o => `<li>
+        <code>${esc(o.object)}</code> <span class="dim">${esc(bytes(o.bytes))}</span></li>`)
+        .join("")}${p.to_trash.length > 12
+          ? `<li class="dim">and ${p.to_trash.length - 12} more</li>` : ""}</ul>
+        <p class="note">Those are the digests a restore takes.</p>` : ""}
       <div class="row"><button class="danger" id="collect-go">collect</button></div>`;
     document.getElementById("collect-go").addEventListener("click", () => collect(true));
   } catch (error) {

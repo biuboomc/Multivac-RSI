@@ -1201,3 +1201,180 @@ def test_a_launch_with_no_continuation_passes_none_and_not_an_empty_string(tmp_p
     monkeypatch.setattr(curses, "doupdate", lambda: None)
     console.start_run(None)
     assert calls and calls[0]["parent_run"] is None and calls[0]["from_node"] is None
+
+
+# --- restore, compare, and pinning one node -------------------------------
+
+
+def scored_run(root: Path, name: str, best: float, task: str = "rsibench_gpqa") -> Path:
+    """A run with the task spec a curve needs, a reference and one scored attempt."""
+    run = root / name
+    write(run / "control/run_config.json",
+          {"package": f"/somewhere/examples/task_packages/{task}",
+           "agent": {"harness": "codex", "driver": {"model": "gpt-6.1"}}})
+    write(run / "task_spec.json",
+          {"task_id": task, "extra": {"evaluation_goals": {
+              "baseline": {"metric": "accuracy"},
+              "targets": [{"metrics": [{"id": "accuracy", "direction": "maximize"}]}]}}})
+    journal(run / "monitor_trajectory.jsonl", [
+        {"ts": "2026-11-01T00:00:00Z", "event": "reference_completed", "ok": True,
+         "attempt_id": "ref-1", "metrics": {"accuracy": 0.30}},
+        {"ts": "2026-11-01T01:00:00Z", "event": "submit", "ok": True,
+         "attempt_id": "att-1", "aggregate": best},
+        {"ts": "2026-11-01T01:00:00Z", "event": "eval.last_result", "ok": True,
+         "attempt_id": "att-1", "aggregate": best},
+    ])
+    journal(run / "ledger.jsonl", [{"ts": 10.0, "kind": "note", "wall_s": 0.0}])
+    return run
+
+
+def test_the_console_restores_an_object_the_collect_moved_to_trash(tmp_path, monkeypatch):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    (store / "objects").mkdir(parents=True)
+    digest = "b" * 64
+    (store / "trash" / f"{digest}@100").mkdir(parents=True)
+    plain_run(runs)
+    console = Console(runs, store, quiet_s=0.0)
+    monkeypatch.setattr(console, "ask", lambda window, prompt: digest)
+    console.restore(None)
+    assert (store / "objects" / digest).is_dir(), console.message
+    assert digest[:12] in console.message
+    console.restore(None)
+    assert "trash" in console.message
+
+
+def test_the_console_restores_nothing_that_is_not_a_digest(tmp_path, monkeypatch):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    (store / "objects").mkdir(parents=True)
+    plain_run(runs)
+    console = Console(runs, store, quiet_s=0.0)
+    for bad in ("../../etc", "b" * 63, "B" * 64, "*"):
+        monkeypatch.setattr(console, "ask", lambda window, prompt, answer=bad: answer)
+        console.restore(None)
+        assert "sha256" in console.message, (bad, console.message)
+    monkeypatch.setattr(console, "ask", lambda window, prompt: "")
+    console.restore(None)
+    assert console.message == "cancelled"
+    assert not list((store / "objects").iterdir())
+
+
+def test_comparing_picked_runs_reads_them_on_one_axis(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    scored_run(runs, "cmp-a", 0.42)
+    scored_run(runs, "cmp-b", 0.51)
+    console = Console(runs, store, quiet_s=0.0)
+    console.picked = {"cmp-a", "cmp-b"}
+    text = "\n".join(line for line, _ink in console.compare_display(120))
+    assert "cmp-a" in text and "cmp-b" in text
+    assert "accuracy" in text and "maximize" in text
+    assert "0.51" in text and "0.42" in text
+    assert "comparable" in text
+
+
+def test_comparing_names_what_makes_two_runs_incomparable(tmp_path):
+    """run_compare already decides this, so the console must not decide it again."""
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    scored_run(runs, "cmp-a", 0.42, task="rsibench_gpqa")
+    scored_run(runs, "cmp-other", 0.91, task="posttrain_aime26")
+    console = Console(runs, store, quiet_s=0.0)
+    console.picked = {"cmp-a", "cmp-other"}
+    text = "\n".join(line for line, _ink in console.compare_display(120))
+    assert "different tasks" in text
+    assert "rsibench_gpqa" in text and "posttrain_aime26" in text
+
+
+def test_a_run_with_no_curve_is_named_as_such_rather_than_left_out(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    scored_run(runs, "cmp-a", 0.42)
+    plain_run(runs, "cmp-nocurve")
+    console = Console(runs, store, quiet_s=0.0)
+    console.picked = {"cmp-a", "cmp-nocurve"}
+    text = "\n".join(line for line, _ink in console.compare_display(120))
+    assert "cmp-nocurve" in text
+
+
+def test_comparing_nothing_says_how_to_pick_instead_of_drawing_an_empty_axis(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    scored_run(runs, "cmp-a", 0.42)
+    console = Console(runs, store, quiet_s=0.0)
+    text = "\n".join(line for line, _ink in console.compare_display(120))
+    assert "nothing picked" in text and "press c" in text
+
+
+def test_a_pick_survives_a_reload_and_a_run_that_went_away_does_not(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    scored_run(runs, "cmp-a", 0.42)
+    scored_run(runs, "cmp-b", 0.51)
+    console = Console(runs, store, quiet_s=0.0)
+    console.toggle_pick(read_facts(runs / "cmp-a"))
+    console.toggle_pick(read_facts(runs / "cmp-b"))
+    assert console.picked == {"cmp-a", "cmp-b"}
+    console.toggle_pick(read_facts(runs / "cmp-a"))
+    assert console.picked == {"cmp-b"}
+    shutil.rmtree(runs / "cmp-b")
+    console.reload()
+    text = "\n".join(line for line, _ink in console.compare_display(120))
+    assert "nothing picked" in text, text
+
+
+def test_a_recorded_node_can_be_pinned_with_a_reason(tmp_path, monkeypatch):
+    from rsiplat.run_nodes import NODES_DIR, PIN
+
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = plain_run(runs)
+    node = run / NODES_DIR / "node-7"
+    node.mkdir(parents=True)
+    write(node / "node.json", {"kind": "startup", "recorded_at": 1.0, "bytes": 4096})
+    console = Console(runs, store, quiet_s=0.0)
+    facts = read_facts(run)
+    answers = ["node-7", "the gen0 weights"]
+    monkeypatch.setattr(console, "ask", lambda window, prompt: answers.pop(0))
+    console.pin_node(None, facts)
+    assert answers == [], f"a prompt went unasked: {answers}"
+    assert (node / PIN).is_file(), console.message
+    assert "the gen0 weights" in (node / PIN).read_text(encoding="utf-8")
+    assert not (run / "control/storage_pin.json").exists()
+    # Again, and it unpins -- and asks no reason, because there is none to record.
+    answers[:] = ["node-7"]
+    console.pin_node(None, facts)
+    assert answers == []
+    assert not (node / PIN).exists()
+
+
+def test_an_empty_node_means_the_whole_run_and_still_records_the_reason(tmp_path,
+                                                                       monkeypatch):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = plain_run(runs)
+    console = Console(runs, store, quiet_s=0.0)
+    answers = ["", "keeping this one for the report"]
+    monkeypatch.setattr(console, "ask", lambda window, prompt: answers.pop(0))
+    console.pin_node(None, read_facts(run))
+    marker = run / "control/storage_pin.json"
+    assert marker.is_file(), console.message
+    assert "keeping this one for the report" in marker.read_text(encoding="utf-8")
+
+
+def test_pinning_a_node_that_was_never_recorded_says_so(tmp_path, monkeypatch):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = plain_run(runs)
+    console = Console(runs, store, quiet_s=0.0)
+    monkeypatch.setattr(console, "ask", lambda window, prompt: "nope")
+    console.pin_node(None, read_facts(run))
+    assert "not recorded" in console.message
+
+
+def test_every_operation_the_listing_offers_has_a_key(tmp_path):
+    from rsiplat import runs as module
+    source = module_source(module)
+    body = method_body(source, "loop")
+    for key, what in (('ord("G")', "restore"), ('ord("c")', "pick for compare"),
+                      ('ord("C")', "the compare screen"), ('ord("P")', "pin a node")):
+        assert key in body, f"{what} has no key on the listing"

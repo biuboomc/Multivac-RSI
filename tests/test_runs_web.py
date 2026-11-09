@@ -787,3 +787,134 @@ def test_the_launcher_is_told_which_runs_have_a_node_to_start_from(tmp_path):
     finally:
         running.stop()
     assert options["nodes"] == {"web-demo": ["node-7"]}
+
+
+# --- restoring an object, and pinning one node of a run --------------------
+#
+# ``storage gc --restore SHA256`` is the undo for everything a collect does and
+# neither console had it. ``storage pin --node`` pins one recorded node, which
+# matters now that a launch can start from one: a reader could start from a node
+# they could not keep.
+
+
+def a_node(run: Path, node_id: str = "node-7", **extra) -> Path:
+    from rsiplat.run_nodes import NODES_DIR
+
+    node = run / NODES_DIR / node_id
+    node.mkdir(parents=True)
+    (node / "node.json").write_text(json.dumps(
+        {"kind": "startup", "recorded_at": 1.0, "bytes": 2048, **extra}), encoding="utf-8")
+    return node
+
+
+def test_an_object_the_collect_moved_to_trash_can_be_restored(tmp_path):
+    a_run(tmp_path / "runs")
+    store = tmp_path / "store"
+    (store / "objects").mkdir(parents=True)
+    digest = "a" * 64
+    (store / "trash" / f"{digest}@100").mkdir(parents=True)
+    running = serve(tmp_path / "runs", store, allow_release=True)
+    try:
+        status, body = fetch(running.url + "api/restore", {"sha256": digest})
+        assert status == 200, body
+        assert body["ok"] is True and body["sha256"] == digest
+        assert (store / "objects" / digest).is_dir()
+        assert not list((store / "trash").glob(digest + "@*"))
+        # Asked again it says there is nothing there rather than pretending.
+        status, body = fetch(running.url + "api/restore", {"sha256": digest})
+        assert status == 409 and "trash" in body["error"]
+    finally:
+        running.stop()
+
+
+def test_restoring_takes_a_digest_and_nothing_else(tmp_path):
+    """``restore`` globs the trash with whatever it is handed, so the identity
+    is checked against the store's own rule -- ObjectStore.lookup's -- before
+    anything reaches the filesystem."""
+    a_run(tmp_path / "runs")
+    store = tmp_path / "store"
+    (store / "objects").mkdir(parents=True)
+    running = serve(tmp_path / "runs", store, allow_release=True)
+    try:
+        for bad in ("", "a" * 63, "a" * 65, "../../etc", "A" * 64, "z" * 64,
+                    "a" * 64 + "@1", "*"):
+            status, body = fetch(running.url + "api/restore", {"sha256": bad})
+            assert status == 400 and "sha256" in body["error"], bad
+    finally:
+        running.stop()
+
+
+def test_a_read_only_console_restores_nothing(service):
+    status, body = fetch(service.url + "api/restore", {"sha256": "a" * 64})
+    assert status == 403 and "read-only" in body["error"]
+
+
+def test_the_detail_lists_the_nodes_a_run_recorded(tmp_path):
+    run = a_run(tmp_path / "runs")
+    a_node(run)
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store")
+    try:
+        _status, detail = fetch(running.url + "api/run/web-demo")
+    finally:
+        running.stop()
+    assert detail["nodes"] == [
+        {"node_id": "node-7", "kind": "startup", "bytes": 2048, "pinned": False}]
+    # list_nodes answers with the node's path too, and that is the site's.
+    assert "path" not in detail["nodes"][0]
+    assert str(tmp_path) not in json.dumps(detail["nodes"])
+
+
+def test_a_recorded_node_is_pinned_and_unpinned_through_the_same_route(tmp_path):
+    from rsiplat.run_nodes import PIN
+
+    run = a_run(tmp_path / "runs")
+    node = a_node(run)
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store")
+    try:
+        status, body = fetch(running.url + "api/pin",
+                             {"run": "web-demo", "node": "node-7",
+                              "reason": "the gen0 weights"})
+        assert status == 200, body
+        assert body["pinned"] is True and body["node"] == "node-7"
+        assert (node / PIN).is_file()
+        assert "the gen0 weights" in (node / PIN).read_text(encoding="utf-8")
+        # A node of a run is a different object from the run: pinning one does
+        # not pin the other, and whether it is pinned is read from its own marker.
+        assert not (run / "control/storage_pin.json").exists()
+        _status, detail = fetch(running.url + "api/run/web-demo")
+        assert detail["nodes"][0]["pinned"] is True
+        assert detail["facts"]["pinned"] is False
+        status, body = fetch(running.url + "api/pin", {"run": "web-demo", "node": "node-7"})
+        assert status == 200 and body["pinned"] is False
+        assert not (node / PIN).exists()
+    finally:
+        running.stop()
+
+
+def test_pinning_a_node_that_was_never_recorded_is_refused_not_created(tmp_path):
+    run = a_run(tmp_path / "runs")
+    a_node(run)
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store")
+    try:
+        status, body = fetch(running.url + "api/pin", {"run": "web-demo", "node": "nope"})
+        assert status == 409 and "not recorded" in body["error"]
+        for bad in ("../../etc", "a/b"):
+            status, body = fetch(running.url + "api/pin", {"run": "web-demo", "node": bad})
+            assert status == 400 and "node id" in body["error"], bad
+    finally:
+        running.stop()
+
+
+def test_the_run_pin_still_toggles_with_no_node_named(service):
+    status, body = fetch(service.url + "api/pin", {"run": "web-demo"})
+    assert status == 200 and body["pinned"] is True and body["node"] == ""
+    status, body = fetch(service.url + "api/pin", {"run": "web-demo"})
+    assert status == 200 and body["pinned"] is False
+
+
+def test_the_page_offers_the_two_new_operations_it_has_routes_for(service):
+    for marker in ("api/restore", "data-node"):
+        assert marker in PAGE, marker
