@@ -149,6 +149,7 @@ class LayerLink:
         self.propagations: list[dict] = []
         self.finished: dict | None = None
         self._pending_harness: dict | None = None
+        self._pending_loop: dict | None = None
         self._cond = threading.Condition()
 
     # -- status for the layer above
@@ -184,14 +185,16 @@ class LayerLink:
         with self._cond:
             if self.boundary is None or self.boundary["round"] != round_ or self.boundary["state"] != "held":
                 raise LayerError("no held boundary for that round", "invalid")
-            harness = self._pending_harness
-            self._pending_harness = None
+            harness, loop = self._pending_harness, self._pending_loop
+            self._pending_harness = self._pending_loop = None
             self.boundary = {**self.boundary, "state": "released", "released_at": _now(),
-                             "notice": scrub(str(notice or ""))[:20000], "harness": harness}
+                             "notice": scrub(str(notice or ""))[:20000], "harness": harness,
+                             "loop": loop}
             self.released_round = round_
             self._cond.notify_all()
         self.host.trajectory_journal().append("layer_boundary_released", round=round_,
-                                              harness_version=(harness or {}).get("version"))
+                                              harness_version=(harness or {}).get("version"),
+                                              loop_version=(loop or {}).get("version"))
         return {"released": round_}
 
     def apply_harness(self, path: str, version: str, note: str) -> dict:
@@ -212,6 +215,41 @@ class LayerLink:
         self.host.trajectory_journal().append("layer_harness_installed", version=version, files=files,
                                               source="layer_above")
         return {"installed": version, "files": files}
+
+    def apply_loop(self, raw: Mapping, version: str, note: str) -> dict:
+        """The loop the layer above gives this run for the round after this one.
+
+        Checked exactly as a run configuration's own loop is checked at launch
+        -- ``parse_declared_loop`` then ``require_total`` -- because the
+        standard for a loop handed down at a boundary is the standard for a
+        loop declared at launch, neither looser nor stricter. That already
+        refuses the things that would matter here: a structure that leaves any
+        of the six positions unspoken, one that declares the framework's own
+        evaluation position the Agent's, and one that says nothing happens
+        where the billed evaluation happens.
+
+        Installed only while this layer holds at a boundary -- the same rule
+        and the same words as :meth:`apply_harness`, for a sharper reason: a
+        loop replaced under a running lap would leave that lap's accounting
+        describing a structure that no longer exists.
+        """
+        from rsiplat.loop_structure import parse_declared_loop, require_total
+        with self._cond:
+            if self.boundary is None or self.boundary["state"] != "held":
+                raise LayerError(
+                    "a loop is installed only while this layer holds at a boundary", "policy")
+        try:
+            structure = require_total(parse_declared_loop(dict(raw or {})),
+                                      where="the loop from the layer above")
+        except (ValueError, TypeError) as error:
+            raise LayerError("loop rejected: " + str(error), "invalid") from None
+        record = {"version": str(version), "note": scrub(str(note))[:4000],
+                  "loop": structure.to_dict()}
+        with self._cond:
+            self._pending_loop = record
+        self.host.trajectory_journal().append("layer_loop_installed", version=str(version),
+                                              depth=structure.depth, source="layer_above")
+        return {"installed": str(version), "depth": structure.depth}
 
     def finish(self, result: Mapping) -> None:
         with self._cond:

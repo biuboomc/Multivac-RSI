@@ -331,13 +331,16 @@ def await_the_layer_above(host: Any, journal: Any, round_: int) -> bool:
     The wait is bounded the way the layer's own wait is
     (``LayerCoordinator._boundary``): by the release, or by this controller
     being asked to stop. Not by a deadline -- the layer above is an agent, and
-    how long it thinks is not this loop's to cap. Returns False when the stop
-    came first, so the caller ends the run rather than starting a round the
-    layer above has not seen.
+    how long it thinks is not this loop's to cap.
+
+    Returns the released boundary, which carries what the layer decided; an
+    empty mapping when there is no layer above; and ``None`` when the stop came
+    first, so the caller ends the run rather than starting a round the layer
+    above has not seen.
     """
     link = getattr(host, "layer_link", None)
     if link is None:
-        return True
+        return {}
     from rsiplat.controller_stop import stop_requested
     link.open_boundary(round_)
     journal.append("loop_boundary_held", round=round_)
@@ -347,12 +350,13 @@ def await_the_layer_above(host: Any, journal: Any, round_: int) -> bool:
             harness = released.get("harness") or {}
             journal.append("loop_boundary_released", round=round_,
                            harness_version=harness.get("version"),
+                           loop_version=(released.get("loop") or {}).get("version"),
                            notice=bool(released.get("notice")))
-            return True
+            return released
         if stop_requested():
             journal.append("loop_boundary_abandoned", round=round_,
                            reason="controller_stop")
-            return False
+            return None
 
 
 def driver_answers(services: Mapping[str, Any]) -> Any:
@@ -755,11 +759,21 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
 
     # A position declared the Agent's is executed, not recorded as skipped: the
     # request goes on a desk under the run and the loop's own driver answers it.
-    runner = LoopRunner(structure, package_root=config.package,
-                        run_dir=host.run_dir, services=services,
-                        before_step=before_step, after_step=after_step,
-                        outside_desk=OutsideDesk(loop_dir / "desk"),
-                        outside_options={"answer": driver_answers(services)})
+    def build_runner(current: LoopStructure) -> LoopRunner:
+        """One spelling, because a replaced loop is run by the same wiring.
+
+        A loop handed down at a boundary differs from the declared one in its
+        structure and in nothing else: the same package, run directory,
+        services, desk and driver answer it, or the replacement would quietly
+        be a different kind of run.
+        """
+        return LoopRunner(current, package_root=config.package,
+                          run_dir=host.run_dir, services=services,
+                          before_step=before_step, after_step=after_step,
+                          outside_desk=OutsideDesk(loop_dir / "desk"),
+                          outside_options={"answer": driver_answers(services)})
+
+    runner = build_runner(structure)
     rounds = config.loop_rounds()
     if rounds is None:
         # Declared "until_stop": the lap count is the stop policy's. Both ways
@@ -786,6 +800,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                    unoccupied={p.value: row.reason
                                for p, row in structure.unoccupied.items()})
     laps = []
+    replacements: list[dict[str, Any]] = []
     ended = ""
     closed = ""
     carried: dict[str, Any] = {}
@@ -799,9 +814,26 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 break
         elif index > rounds:
             break
-        if index > 1 and not await_the_layer_above(host, journal, index - 1):
-            ended = "controller_stop"
-            break
+        if index > 1:
+            released = await_the_layer_above(host, journal, index - 1)
+            if released is None:
+                ended = "controller_stop"
+                break
+            handed = released.get("loop") or {}
+            if handed:
+                # ``apply_loop`` validated this and stored the structure's own
+                # serialisation, so reading it back is ``from_dict`` and not a
+                # second parse of a configuration form.
+                structure = LoopStructure.from_dict(dict(handed["loop"]))
+                replacements.append({"round": index, "version": handed.get("version"),
+                                     "depth": structure.depth,
+                                     "note": handed.get("note") or ""})
+                journal.append("loop_structure_replaced", round=index,
+                               version=handed.get("version"), depth=structure.depth,
+                               operations=sorted(
+                                   op.name for _p, ops in structure.operations.items()
+                                   for op in ops))
+                runner = build_runner(structure)
         current.update(round=index, candidate=None, evaluated=False, invalid=None)
         lap = runner.lap(index, carried=carried)
         laps.append(lap)
@@ -828,6 +860,11 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                "structure": structure.to_dict(),
                "depth": structure.depth,
                "rounds_configured": rounds_declared, "rounds_run": len(laps),
+               # ``structure`` above is the one the last lap ran. When a layer
+               # replaced it this is not the configuration's own, and these
+               # rows are what say so rather than leaving a reader to find the
+               # difference.
+               "structure_replacements": replacements,
                "resolved_operations": sorted(runner.operations),
                "coverage": {position.value: {"operations": list(row["operations"]),
                                              "anchor": row["anchor"].value,
@@ -848,6 +885,10 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     journal.append("loop_finished", rounds_run=len(laps), stopped=stopped)
     return {"schema_version": SCHEMA_VERSION,
             "rounds_configured": rounds_declared, "rounds_run": len(laps),
+            # Both the file and the report carry this: a reader of the run
+            # report is the one most likely to compare the operations below
+            # against the configuration and find them different.
+            "structure_replacements": replacements,
             "resolved_operations": sorted(runner.operations),
             "free_positions": [p.value for p in structure.free_positions()],
             "agent_positions": [p.value for p in structure.agent_positions],
