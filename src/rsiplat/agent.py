@@ -47,9 +47,20 @@ class LLMClient(Protocol):
 
 
 class _MeteredLLM:
-    def __init__(self, inner: LLMClient, budget: Budget):
+    """A model handle metered on one budget, and named so charges can be told apart.
+
+    ``ref`` is what the ledger records against each charge. It was the literal
+    ``"llm"`` for every call, which is enough while a run has one caller and
+    not enough the moment it has several: a multi-agent algorithm's whole claim
+    is about what its sessions each did, and a ledger that says ``"llm"`` four
+    hundred times cannot answer it. :meth:`session` is how a second name is
+    taken, and sharing ``budget`` is what keeps the sessions honest.
+    """
+
+    def __init__(self, inner: LLMClient, budget: Budget, ref: str = "llm"):
         self._inner = inner
         self._budget = budget
+        self._ref = str(ref or "llm")
         owner = getattr(inner, 'request_budget_owner', None)
         if owner is not None and owner is not budget:
             raise ValueError('driver request budget belongs to a different Agent context')
@@ -68,7 +79,7 @@ class _MeteredLLM:
             failure = classify_provider_error(exc)
             self._budget.ledger.record(
                 LedgerKind.PROVIDER_ERROR,
-                ref="llm",
+                ref=self._ref,
                 charged=False,
                 note=failure.category,
                 data=failure.to_dict(),
@@ -76,8 +87,39 @@ class _MeteredLLM:
             raise
         # crude token estimate; a real proxy reports exact usage
         if not self._request_metered:
-            self._budget.charge_tokens((len(prompt) + len(system or "") + len(out)) // 4, ref="llm")
+            self._budget.charge_tokens(
+                (len(prompt) + len(system or "") + len(out)) // 4, ref=self._ref)
         return out
+
+    def session(self, name: str) -> "_MeteredLLM":
+        """A second handle on this same budget, whose charges say ``name``.
+
+        Several model sessions in one run is what a multi-agent algorithm is,
+        and the thing that must stay true of it is that they share one budget:
+        this is the same wrapping an Agent's own handle gets, so opening more
+        sessions buys no more inference than opening none. What this adds is
+        only that the ledger can tell them apart.
+
+        When the driver owns the request budget the tokens are charged there
+        and not here, so a name on this side would head a column with nothing
+        under it. That is recorded once, as the session opens, rather than left
+        as an absence for a reader to interpret as "this session spent
+        nothing".
+        """
+        label = str(name or "").strip()
+        if not label or "/" in label:
+            raise ValueError(
+                "a model session is named, and the name carries no '/': the ledger ref is "
+                + repr(self._ref + "/<name>") + " and a second separator would make two "
+                "sessions' refs ambiguous")
+        ref = self._ref + "/" + label
+        if self._request_metered:
+            self._budget.ledger.record(
+                LedgerKind.NOTE, ref=ref, charged=False,
+                note="model session opened; its tokens are charged by the driver's own "
+                     "request budget and are not attributed to this name",
+                data={"session": label, "attributed_here": False})
+        return _MeteredLLM(self._inner, self._budget, ref)
 
 
 @dataclass(frozen=True)
