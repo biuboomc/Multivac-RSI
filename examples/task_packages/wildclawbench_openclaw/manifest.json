@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.0.0",
+  "package_id": "wildclawbench-openclaw",
+  "package_kind": "task",
+  "task_spec": "task_spec.json",
+  "eval_profiles": [
+    "eval/profile_domains_n2_eval_v1.json",
+    "eval/profile_all_tasks_eval_v1.json"
+  ],
+  "opening_brief": "opening_brief.md",
+  "target_scope": "targets.json",
+  "score_backend": "wildclawbench_openclaw",
+  "evaluation_config": "evaluation.json",
+  "monitor_rules": "monitor_rules.json",
+  "readable_files": [
+    ".rsi/inventory.json"
+  ],
+  "harness_model": "deepseek-v4.1-flash",
+  "target_model": "OpenClaw target-Agent harness"
+}

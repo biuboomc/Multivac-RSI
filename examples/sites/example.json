@@ -42,6 +42,13 @@
     "cpu_charged_group": "example_cpu",
     "gpu_pool_charged_group": "example_gpu_pool",
     "gpu_namespace": "example-gpu-namespace",
-    "gpu_ssh_namespace": "example-gpu-ssh-namespace"
+    "gpu_ssh_namespace": "example-gpu-ssh-namespace",
+    "container_proxy_host": "10.0.0.10",
+    "osworld_root": "/srv/storage/rsi/source/sources/OSWorld",
+    "osworld_vm_path": "/srv/storage/rsi/osworld/Ubuntu.qcow2",
+    "osworld_provider": "docker",
+    "container_engine": "docker",
+    "wildclawbench_root": "/srv/storage/rsi/source/sources/WildClawBench",
+    "wildclawbench_openclaw_image": "registry.example.org/project/wildclawbench-ubuntu@sha256:0000000000000000000000000000000000000000000000000000000000000000"
   }
 }

@@ -14,6 +14,29 @@ BOUND_VERSION='rsiplat.driver_bound.v1'
 SCOPE_ENV='RSI_DRIVER_PROXY_SCOPE_ID'
 
 
+def _worker_proxy_bypass_env(env,host_name):
+    """Make a worker's Host-owned model proxy bypass its inherited egress proxy.
+
+    Agent runner images commonly retain lowercase ``http_proxy`` settings.
+    Python's proxy discovery gives lowercase ``no_proxy`` precedence, so merely
+    carrying a caller's uppercase ``NO_PROXY`` is not sufficient.  The Host
+    proxy is a local control-plane endpoint, not an Internet destination: make
+    both spellings agree and retain every explicitly configured exclusion.
+    """
+    values=[]
+    seen=set()
+    for key in ('NO_PROXY','no_proxy'):
+        for value in str(env.get(key,'')).split(','):
+            value=value.strip()
+            if value and value.lower() not in seen:
+                values.append(value)
+                seen.add(value.lower())
+    if host_name.lower() not in seen:
+        values.append(host_name)
+    joined=','.join(values)
+    return {**dict(env),'NO_PROXY':joined,'no_proxy':joined}
+
+
 def validate_transport(value):
     if not value:return {}
     if not isinstance(value,Mapping) or set(value)-{'kind','bounds_plugin','options','listen_host','advertise_host','port','service_binding','service_identity','request_identity_header','request_identity_namespace'}:
@@ -124,8 +147,11 @@ def configured_driver_transport(host,spec,*,worker=None):
             host_part='['+host_name+']' if ':' in host_name else host_name
             endpoint=f'http://{host_part}:{proxy.server.server_port}/v1'
             from rsiplat.agent_process import DRIVER_CREDENTIAL_ENV
+            transient_env={**dict(spec.env),SCOPE_ENV:proxy.scope_id}
+            if worker is not None:
+                transient_env=_worker_proxy_bypass_env(transient_env,host_name)
             transient=replace(spec,driver=replace(spec.driver,base_url=endpoint,api_key_env=DRIVER_CREDENTIAL_ENV),
-                env={**dict(spec.env),SCOPE_ENV:proxy.scope_id},driver_transport={})
+                env=transient_env,driver_transport={})
             yield DriverTransportBinding(transient,proxy.api_key,spec.driver.api_key_env)
         finally:
             if proxy is not None:proxy.close()

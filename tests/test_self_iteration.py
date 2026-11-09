@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -204,6 +203,36 @@ def test_generation_harness_is_the_agents_own_dsh_profile(tmp_path):
         self_iteration.seed_harness(state, mount, "opencode")
 
 
+def test_target_harness_runtime_is_evaluator_owned_not_platform_whitelisted(tmp_path):
+    target = tmp_path / "osworld-target"
+    target.mkdir()
+    (target / "AGENTS.md").write_text("Use visual observations carefully.\n")
+    section = self_iteration.parse_section({
+        "subject": "harness",
+        "initial": {"driver": dict(EXTERNAL), "harness": {
+            "path": "osworld-target", "scope": "target_agent", "runtime": "osworld"}},
+        "promotion": {"mode": "always"},
+    }, tmp_path)
+    state = self_iteration.resolve_generation(section)
+    assert self_iteration.validate_harness(target, runtime="osworld", scope="target_agent") == []
+    assert self_iteration.placeholders(state)["{self_harness_runtime}"] == "osworld"
+    target = tmp_path / "codex-target"
+    target.mkdir()
+    # This is intentionally not an outer profile: a Codex target evaluator
+    # owns its file layout, image, and mount contract.
+    (target / "config.toml").write_text("approval_policy = 'never'\n")
+    section = self_iteration.parse_section({
+        "subject": "harness",
+        "initial": {"driver": dict(EXTERNAL),
+                    "harness": {"path": "codex-target", "scope": "target_agent", "runtime": "codex"}},
+        "promotion": {"mode": "always"},
+    }, tmp_path)
+    state = self_iteration.resolve_generation(section)
+    assert self_iteration.validate_harness(target, runtime="codex", scope="target_agent") == []
+    assert self_iteration.placeholders(state)["{self_harness_runtime}"] == "codex"
+    assert self_iteration.seed_harness(state, tmp_path / "outer-mount", "dsh") == []
+
+
 def test_managed_driver_must_serve_the_generation_model(tmp_path):
     section = _section(tmp_path, subject="driver_weights")
     state = self_iteration.resolve_generation(section)
@@ -272,7 +301,8 @@ def test_external_driver_generation_drives_harness_iteration(tmp_path):
     state = self_iteration.resolve_generation(section)
     assert state["generation"]["model"] is None and state["generation"]["driver"] == EXTERNAL
     assert self_iteration.placeholders(state) == {"{self_driver_base_url}": EXTERNAL["base_url"],
-        "{self_driver_model}": EXTERNAL["model"], "{self_harness}": str(tmp_path / "harness0")}
+        "{self_driver_model}": EXTERNAL["model"], "{self_harness}": str(tmp_path / "harness0"),
+        "{self_harness_scope}": "outer_rsi_agent", "{self_harness_runtime}": "dsh"}
     host = _host(tmp_path / "runs/r0")
     lineage = self_iteration.begin(host, section, state)
     assert lineage["generation"]["driver"] == EXTERNAL and host.generations.get("gen0").weight_dir is None

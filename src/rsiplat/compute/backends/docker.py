@@ -32,7 +32,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterator, Mapping, Sequence
 
 from rsiplat.compute.backend import (
@@ -53,6 +53,8 @@ DEFAULT_RUNNER_IMAGE = "rsiplat-agent-runner:full"
 """Fallback image when neither LeaseSpec.image nor RSI_RUNNER_IMAGE is useful."""
 
 _ENV_RUNNER_IMAGE = "RSI_RUNNER_IMAGE"
+DEFAULT_WORKSPACE_MOUNT = "/workspace/mount_space"
+"""Agent-visible destination for an optional Host-owned submission workspace."""
 
 
 def default_runner_image() -> str:
@@ -246,6 +248,29 @@ def _is_host_path_mount(src: str) -> bool:
     return src.startswith("/") or Path(src).exists()
 
 
+def _validate_workspace_mount(value: str) -> str:
+    """Validate the fixed in-container path for a Host-owned workspace bind."""
+    if not isinstance(value, str) or not value:
+        raise ValueError("workspace_mount must be a nonempty absolute POSIX path")
+    path = PurePosixPath(value)
+    if (
+        not path.is_absolute()
+        or value == "/"
+        or value.startswith("//")
+        or value != path.as_posix()
+        or ".." in path.parts
+        or any(char in value for char in ("\\", "\x00", "\n", "\r", ":", ","))
+    ):
+        raise ValueError("workspace_mount must be a canonical non-root absolute POSIX path")
+    return value
+
+
+def _mount_destinations_overlap(left: str, right: str) -> bool:
+    """Whether two canonical container mount destinations overlap."""
+    a, b = PurePosixPath(left), PurePosixPath(right)
+    return a == b or a in b.parents or b in a.parents
+
+
 def resolve_lease_image(spec_image: str, default: str | None = None) -> str:
     """Pick the container image for a lease.
 
@@ -265,6 +290,7 @@ class _Unit:
     created: float
     state: BackendState = BackendState.STARTING
     policy_env: dict[str, str] = field(default_factory=dict)
+    workspace: Path | None = None
     logs: list[tuple[float, str]] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -288,6 +314,8 @@ class DockerSiblingBackend:
         gpu_types: frozenset[str] = frozenset({"A100-80G"}),
         max_gpu: int = 8,
         workdir: str = "/workspace",
+        workspace_root: str | Path | None = None,
+        workspace_mount: str = DEFAULT_WORKSPACE_MOUNT,
         detect: bool = True,
     ):
         """
@@ -299,6 +327,16 @@ class DockerSiblingBackend:
         default_image:
             Used when LeaseSpec.image is empty. Defaults to ``RSI_RUNNER_IMAGE``
             or ``rsiplat-agent-runner:full``.
+        workspace_root:
+            Optional Host directory under which the backend creates one direct,
+            retained child per worker lease.  That child is bound read-write at
+            ``workspace_mount`` and is exposed through ``host_mount_path`` /
+            ``agent_mount_path`` for configured task setups.  Set it to the
+            run directory when the Host must seed and later freeze an Agent
+            submission workspace.
+        workspace_mount:
+            Fixed absolute destination of the optional Host-owned workspace in
+            a worker container.  It is not chosen by the Agent.
         detect:
             If False and docker_bin is None, provision/exec will fail until
             docker_bin is set — useful for pure argv unit tests that never call
@@ -310,6 +348,15 @@ class DockerSiblingBackend:
         self._gpu_types = gpu_types
         self._max_gpu = max_gpu
         self._workdir = workdir
+        if workspace_root is not None:
+            root = Path(workspace_root)
+            if not root.is_absolute():
+                raise ValueError("workspace_root must be an absolute Host path")
+            self._workspace_root: Path | None = root
+            self._workspace_mount = _validate_workspace_mount(workspace_mount)
+        else:
+            self._workspace_root = None
+            self._workspace_mount = _validate_workspace_mount(workspace_mount)
         self._units: dict[Handle, _Unit] = {}
         self._lock = threading.Lock()
 
@@ -399,12 +446,57 @@ class DockerSiblingBackend:
         with u.lock:
             u.logs.append((time.time(), line))
 
+    def _allocate_workspace(self, short: str) -> Path | None:
+        """Create the Host side of an optional per-lease workspace mapping.
+
+        The directory deliberately survives ``destroy``: task setup and
+        evaluation retain Host-owned evidence under the run directory after
+        the worker has gone away.  The caller owns whole-run cleanup.
+        """
+        if self._workspace_root is None:
+            return None
+        root = self._workspace_root
+        try:
+            root.mkdir(mode=0o777, parents=True, exist_ok=True)
+            if root.is_symlink() or not root.is_dir():
+                raise BackendError("workspace_root must be a real directory")
+            root = root.resolve(strict=True)
+            workspace = root / f"worker-{short}"
+            workspace.mkdir(mode=0o777)
+            # The Podman VM may map its container user differently from this
+            # macOS Host user.  Make the explicitly configured shared surface
+            # writable; all other Host state remains unmounted.
+            workspace.chmod(0o777)
+        except FileExistsError as error:
+            raise BackendError("workspace allocation collided with an existing lease") from error
+        except OSError as error:
+            raise BackendError(f"cannot create worker workspace: {error}") from error
+        return workspace
+
+    def _workspace_mounts(self, req: ResolvedLease, workspace: Path | None) -> tuple[Mount, ...]:
+        mounts = tuple(req.policy.mounts)
+        if workspace is None:
+            return mounts
+        if any(_mount_destinations_overlap(mount.dst, self._workspace_mount) for mount in mounts):
+            raise BackendError("policy mount overlaps the configured submission workspace mount")
+        if req.policy.read_only_root and not any(
+            PurePosixPath(self._workspace_mount) == PurePosixPath(root)
+            or PurePosixPath(root) in PurePosixPath(self._workspace_mount).parents
+            for root in req.policy.writable_paths
+        ):
+            raise BackendError(
+                "configured submission workspace must be inside policy writable_paths "
+                "when read_only_root is enabled"
+            )
+        return (*mounts, Mount(str(workspace), self._workspace_mount, False))
+
     # ---- ComputeBackend --------------------------------------------------
     def provision(self, req: ResolvedLease) -> Handle:
         image = resolve_lease_image(req.spec.image, self._default_image)
         short = uuid.uuid4().hex[:10]
         name = f"rsiplat-{short}"
         handle = Handle(f"docker-{short}")
+        workspace = self._allocate_workspace(short)
         argv = build_run_argv(
             docker_bin=self._bin(),
             name=name,
@@ -413,7 +505,7 @@ class DockerSiblingBackend:
             cpu=req.spec.cpu,
             network=req.policy.network,
             env=req.policy.env,
-            mounts=req.policy.mounts,
+            mounts=self._workspace_mounts(req, workspace),
             gpu=req.spec.gpu,
             workdir=self._workdir,
             read_only_root=req.policy.read_only_root,
@@ -433,6 +525,7 @@ class DockerSiblingBackend:
             created=time.monotonic(),
             state=BackendState.RUNNING,
             policy_env=dict(req.policy.env),
+            workspace=workspace,
         )
         self._append_log(unit, f"$ {shlex.join(argv)}")
         self._append_log(unit, f"provisioned {cid[:12]} image={image}")
@@ -610,6 +703,18 @@ class DockerSiblingBackend:
         u.state = BackendState.GONE
         return DestroyReport(handle=h, usage=usage, final_state=BackendState.GONE)
 
+    def host_mount_path(self, h: Handle) -> Path:
+        """Return the retained Host workspace bound for this worker lease."""
+        workspace = self._unit(h).workspace
+        if workspace is None:
+            raise BackendError("docker backend has no shared workspace; configure workspace_root")
+        return workspace
+
+    def agent_mount_path(self, h: Handle) -> str:
+        """Return the fixed in-worker view of :meth:`host_mount_path`."""
+        self.host_mount_path(h)
+        return self._workspace_mount
+
     def open_channel(self, h: Handle) -> SessionChannel:
         u = self._unit(h)
         backend = self
@@ -625,6 +730,7 @@ class DockerSiblingBackend:
 
 
 __all__ = [
+    "DEFAULT_WORKSPACE_MOUNT",
     "DEFAULT_RUNNER_IMAGE",
     "DockerSiblingBackend",
     "build_cp_in_argv",

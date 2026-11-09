@@ -11,6 +11,7 @@ from rsiplat.agent_cpu import run_agent_cpu_worker
 from rsiplat.compute.lease import ExecResult
 from rsiplat.runner.harness import HarnessCapabilities
 from rsiplat.runner.native_checkpoint import ARCHIVE_REL, RECEIPT_REL, export_native_checkpoint, install_native_checkpoint, validate_native_checkpoint
+from rsiplat.runner import trace_evidence
 from rsiplat.runner.trace_evidence import AgentEvidenceSpec, TraceEvidenceError, TraceSource
 from rsiplat.trace_retention import retain_worker_native_checkpoint
 
@@ -95,3 +96,19 @@ def test_optional_checkpoint_failure_is_separate_from_trace_policy(tmp_path):
     result=retain_worker_native_checkpoint(Missing(),None,workdir='/workspace',destination=tmp_path/'retained',
         engine='dsh',session_id='one',spec=spec,resolver=lambda path:path)
     assert not result['retained'] and result['mode']=='optional'
+
+
+def test_zstd_loader_accepts_platform_discovery(monkeypatch):
+    sentinel = object()
+    calls = []
+    monkeypatch.setattr(trace_evidence.ctypes.util, 'find_library', lambda name: 'platform-zstd')
+
+    def load(name):
+        calls.append(name)
+        if name == 'platform-zstd':
+            return sentinel
+        raise AssertionError('platform discovery should be tried before fallback sonames')
+
+    monkeypatch.setattr(trace_evidence.ctypes, 'CDLL', load)
+    assert trace_evidence._zstd_library() is sentinel
+    assert calls == ['platform-zstd']
