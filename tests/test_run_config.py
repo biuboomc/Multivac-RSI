@@ -199,6 +199,82 @@ def test_initial_runtime_failure_retains_value_free_diagnostics(tmp_path, monkey
     assert diagnostic_path.read_text() == text
 
 
+def test_a_structural_failure_names_what_was_missing_without_a_message(tmp_path, monkeypatch):
+    """What failed, from the exception's structure rather than from its message.
+
+    ``error_type`` plus a line number is not enough to act on:
+    ac001-val-ai4ai-double-20261109a died with ``AttributeError`` at
+    ``rjob_rlaunch.exec:1182`` and a class name at a line separates a misspelled
+    field from a frozen-dataclass assignment from a missing import not at all.
+    The interpreter sets ``name`` and ``obj`` on this exception from the code
+    that raised, so the two facts that identify it are available without
+    reading ``str(error)`` at all -- which is why the value-free property
+    survives rather than being traded away for readability.
+    """
+    path, _ = setup_config(tmp_path)
+
+    class ConfinedSshChannel:
+        pass
+
+    def failed_launch(host, spec):
+        ConfinedSshChannel().target
+
+    monkeypatch.setattr('rsiplat.run_config.run_agent_process', failed_launch)
+    with pytest.raises(AttributeError):
+        run_from_config(RunConfig.load(path))
+    diagnostic = json.loads((tmp_path / 'run/control/runtime_failure.json')
+                            .read_text())
+    assert diagnostic['error_type'] == 'AttributeError'
+    assert diagnostic['failed_name'] == 'target'
+    assert diagnostic['failed_name_on'] == 'ConfinedSshChannel', (
+        "the two facts that say which attribute on what, which is the whole "
+        "diagnosis the frames alone could not give")
+
+
+def test_a_hand_raised_message_contributes_nothing_to_the_diagnostics(tmp_path, monkeypatch):
+    """The structure is read, never the message -- so a raised secret is absent.
+
+    ``AttributeError('<secret>')`` leaves ``name`` and ``obj`` as None, because
+    the interpreter sets them and this one was not raised by a lookup. The same
+    exception class that carries a diagnosis when the interpreter raised it
+    carries nothing when the message is the only thing in it, which is the
+    property: a message the platform cannot vouch for is not recorded whatever
+    class it arrives in.
+    """
+    path, _ = setup_config(tmp_path)
+    secret = 'credential-value-that-must-never-be-exported'
+
+    def failed_launch(host, spec):
+        raise AttributeError(secret)
+
+    monkeypatch.setattr('rsiplat.run_config.run_agent_process', failed_launch)
+    with pytest.raises(AttributeError, match=secret):
+        run_from_config(RunConfig.load(path))
+    text = (tmp_path / 'run/control/runtime_failure.json').read_text()
+    assert secret not in text
+    diagnostic = json.loads(text)
+    assert diagnostic['error_type'] == 'AttributeError'
+    assert 'failed_name' not in diagnostic and 'failed_name_on' not in diagnostic
+
+
+def test_a_structural_name_that_is_not_an_identifier_is_dropped():
+    """``name`` is an identifier out of the source, or it is not recorded.
+
+    An ``ImportError`` is the one whose ``name`` a caller can set freely, and
+    ``path`` is deliberately never read at all: a filesystem path is the
+    deployment's own layout, which is exactly a site value.
+    """
+    from rsiplat.run_config import _failure_detail
+
+    assert _failure_detail(ValueError('anything at all')) == {}
+    assert _failure_detail(ImportError('x', name='rsiplat.compute')) == {}
+    assert _failure_detail(ImportError('x', name='gateway')) == {'failed_name': 'gateway'}
+    assert _failure_detail(ImportError('x', name='g' * 65)) == {}
+    assert _failure_detail(
+        ImportError('x', name='gateway', path='/mnt/site/path/mod.py')
+    ) == {'failed_name': 'gateway'}
+
+
 def test_diagnostic_write_failure_preserves_primary_error_and_cleanup(tmp_path, monkeypatch):
     from rsiplat.host import Host
     path, _ = setup_config(tmp_path)

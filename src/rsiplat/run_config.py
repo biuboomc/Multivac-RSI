@@ -807,6 +807,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     failure_type = None
     failure_frames = []
     failure_status = None
+    failure_detail = {}
     try:
         # A package-local task-evaluation plugin must be imported before its
         # setup's backend hook can inspect it. The package root is already
@@ -1013,6 +1014,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         failed=True;failure_type=type(error).__name__
         failure_frames=_failure_frames(error)
         failure_status=_failure_status(error)
+        failure_detail=_failure_detail(error)
         if isinstance(error, ControllerStop):
             from rsiplat.compute.gateway import abort_active_leases
             request_stop()
@@ -1055,6 +1057,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     'worker_ready': (config.run_dir/'control/agent_lease_ready.json').is_file(),
                     'failure_frames': failure_frames,
                     'http_status': failure_status,
+                    **failure_detail,
                 }
                 try:
                     with (config.run_dir/'control/runtime_failure.json').open('x', encoding='utf-8') as output:
@@ -1086,7 +1089,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 ready=(episode/'agent_lease_ready.json').is_file()
                 outcome={'terminal':True,'phase':'failed_before_worker_ready' if failed and not ready else 'runtime_entered' if ready else 'finished',
                     'controller_pid':os.getpid(),'error_type':failure_type,'worker_ready':ready,
-                    'failure_frames':failure_frames,'http_status':failure_status}
+                    'failure_frames':failure_frames,'http_status':failure_status,
+                    **failure_detail}
                 with (episode/'outcome.json').open('x',encoding='utf-8') as output:
                     json.dump(outcome,output,indent=2);output.write('\n')
 
@@ -1149,6 +1153,80 @@ def _failure_status(error):
     """
     code = getattr(error, "code", None)
     return int(code) if isinstance(code, int) and not isinstance(code, bool) else None
+
+
+#: Exception classes whose *structure* says what went wrong. The value is the
+#: attributes to read off the instance, which the interpreter sets from the
+#: code that raised: an attribute or module identifier, and -- for the one that
+#: has it -- the object whose class is named. None of these is a message and
+#: none is read from ``str(error)``.
+_STRUCTURED_FAILURES: tuple[tuple[type, tuple[str, ...]], ...] = (
+    (AttributeError, ("name", "obj")),
+    (NameError, ("name",)),
+    (ImportError, ("name",)),
+)
+#: An attribute, module or name identifier, and nothing longer than one.
+_IDENTIFIER_LIMIT = 64
+
+
+def _failure_detail(error):
+    """What went wrong, from the exception's structure rather than its message.
+
+    ``error_type`` plus a line number is not enough to act on. Run
+    ac001-val-ai4ai-double-20261109a died 63 seconds in with ``AttributeError``
+    at ``rjob_rlaunch.exec:1182``, and a class name at a line separates a
+    misspelled field from an assignment to a frozen dataclass from a missing
+    import not at all -- the diagnosis took reading the function to its end,
+    and was guessed wrong twice first.
+
+    The message is still not recorded, and this is deliberately **not** a
+    scrubbed one. ``str(error)`` is arbitrary text from arbitrary code: a
+    scrubber can only redact the values it was given, and the thing the
+    existing property protects against is the value nobody thought to list --
+    which is exactly what ``test_initial_runtime_failure_retains_value_free_diagnostics``
+    pins by raising a secret the controller has no copy of. Redacting by real
+    values would not catch it, and redacting by prefixes or key names (what
+    ``provider_errors.redact_provider_text`` does, for a different job) both
+    misses a renamed key and flags innocent hex.
+
+    So nothing here comes from the message. The interpreter sets ``name`` on
+    ``AttributeError``, ``NameError`` and ``ImportError`` from the *code* that
+    raised -- the attribute that was looked up, the name that was unbound, the
+    module that was imported -- and sets ``obj`` to the object an attribute was
+    sought on, of which only its class is named. An identifier out of the
+    platform's own source and a class name can carry neither a configuration
+    value nor a credential, which is the same argument :func:`_failure_status`
+    makes for the status integer. ``ImportError.path`` is **not** read: a
+    filesystem path is a deployment's own layout, which is precisely a site
+    value.
+
+    Three guards keep it to that. ``name`` is recorded only when it is a Python
+    identifier, so a path, a URL, a dashed key or a token is dropped rather
+    than reported; only when it is at most
+    :data:`_IDENTIFIER_LIMIT` characters; and only when the interpreter set it
+    at all, which a hand-raised ``AttributeError("...")`` does not -- its
+    ``name`` is ``None``, so a deliberately-raised message contributes nothing
+    and the value-free property holds for every exception the platform raises
+    itself.
+
+    Returns the keys to merge into the failure record, empty for an exception
+    whose structure says nothing.
+    """
+    out = {}
+    for kind, fields in _STRUCTURED_FAILURES:
+        if not isinstance(error, kind):
+            continue
+        if "name" in fields:
+            name = getattr(error, "name", None)
+            if (isinstance(name, str) and name.isidentifier()
+                    and len(name) <= _IDENTIFIER_LIMIT):
+                out["failed_name"] = name
+        if "obj" in fields:
+            held = getattr(error, "obj", None)
+            if held is not None:
+                out["failed_name_on"] = type(held).__name__
+        break
+    return out
 
 
 def _failure_frames(error, limit=8):
@@ -1232,6 +1310,7 @@ def main(argv=None):
         print(json.dumps({"ok": False, "error_type": type(error).__name__,
                           "failure_frames": _failure_frames(error),
                           "http_status": _failure_status(error),
+                          **_failure_detail(error),
                           "message": "configuration or run startup failed; inspect the selected configuration and retained run evidence"}))
         return 2
 
