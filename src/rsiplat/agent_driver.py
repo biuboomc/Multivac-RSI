@@ -55,12 +55,24 @@ COULD_NOT_BILL = "could_not_bill"
 NOT_PROBED = "not_probed"
 
 #: Body fields that have carried a remaining balance, innermost first.
+#: Measured against the real new-api gateway on 2026-11-09: **none of these
+#: appear**. Its 403 body is ``{"error": {"code", "message", "param",
+#: "type"}}`` and the balance exists only inside the prose message, so on that
+#: gateway :data:`_BALANCE_IN_TEXT` is the only path that fires. They are kept
+#: because a gateway that states a balance in a field of its own is the easier
+#: case, not because one has been seen doing it.
 _BALANCE_FIELDS = ("balance", "user_quota", "remaining_quota", "quota_remaining",
                    "remaining", "credit", "credits", "quota")
 #: A balance stated in prose rather than in a field of its own. new-api writes
 #: its quota refusals in Chinese, so both spellings are matched.
+#:
+#: The gap is **lazy**. Greedy, ``\D{0,24}`` eats the minus sign of a negative
+#: balance before the capture is tried, and the real reading this was built
+#: from is ``remaining quota: ＄-0.033030`` -- an overdrawn account that was
+#: reported as ``0.033030 remaining``, which reads as money in hand. A sign is
+#: the one character in a balance that must not be dropped.
 _BALANCE_IN_TEXT = re.compile(
-    r"(?:balance|quota|credit|余额|额度)\D{0,24}(-?\d+(?:\.\d+)?)", re.IGNORECASE)
+    r"(?:balance|quota|credit|余额|额度)\D{0,24}?(-?\d+(?:\.\d+)?)", re.IGNORECASE)
 #: How long a pre-flight waits. Deliberately not ``spec.timeout_s``: that is an
 #: inference deadline (7200s in every shipped example) and a pre-flight that
 #: inherits it stops being a pre-flight -- it becomes a two-hour hang in front

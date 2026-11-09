@@ -382,3 +382,45 @@ def test_three_outcomes_are_named_and_a_fourth_cannot_be_constructed():
     assert sorted({BILLED, COULD_NOT_BILL, NOT_PROBED}) == ["billed", "could_not_bill", "not_probed"]
     with pytest.raises(ValueError, match="outcome"):
         DriverProbe("ok")
+
+
+#: The body a real new-api gateway returned for a spent key, 2026-11-09, with
+#: the request id shortened. Captured rather than invented, because the eight
+#: field names `_BALANCE_FIELDS` guesses at are none of the ones it uses.
+SPENT_KEY_BODY = {
+    "error": {
+        "code": "insufficient_user_quota",
+        "message": ("Insufficient user quota, remaining quota: \uff04-0.033030 "
+                    "(request id: 2026110917534308498)"),
+        "param": "",
+        "type": "new_api_error",
+    },
+}
+
+
+def test_a_negative_balance_keeps_its_sign(monkeypatch):
+    """An overdrawn account must not be reported as money in hand.
+
+    Measured: this gateway states the balance only in the prose message, and
+    with a greedy gap the minus sign was eaten before the capture was tried,
+    so ``\uff04-0.033030`` was read as ``0.033030`` and the reason read "it
+    reports 0.033030 remaining".
+    """
+    from rsiplat.agent_driver import _BALANCE_IN_TEXT, _BALANCE_FIELDS
+
+    message = SPENT_KEY_BODY["error"]["message"]
+    found = _BALANCE_IN_TEXT.search(message)
+    assert found and found.group(1) == "-0.033030"
+    # And the fields are not why it was found: this body uses none of them as
+    # a key. Checked as keys, not as substrings -- `user_quota`, `remaining`
+    # and `quota` all occur inside "insufficient_user_quota" and "remaining
+    # quota", so a substring test here passes for the wrong reason.
+    def keys(value):
+        if isinstance(value, dict):
+            return set(value) | set().union(*(keys(item) for item in value.values())) \
+                if value else set(value)
+        if isinstance(value, list):
+            return set().union(*(keys(item) for item in value)) if value else set()
+        return set()
+
+    assert not keys(SPENT_KEY_BODY) & set(_BALANCE_FIELDS)
