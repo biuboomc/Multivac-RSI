@@ -27,16 +27,18 @@ import json
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from rsiplat import storage
 from rsiplat.run_compare import compare, rollup
 from rsiplat.run_facts import (budget, chart, counts, cycle, human, leases, list_facts,
-                               live_runs, highlights, narrative, read_facts, receipts, spend)
+                               live_runs, highlights, narrative, read_facts, receipts, spend,
+                               stream_lines)
 
 #: A run directory name, as the only thing a request may name.  Anything else
 #: cannot reach the filesystem: no request builds a path from request text.
@@ -50,6 +52,10 @@ TRAJECTORY_ENTRIES = 200
 LEDGER_ENTRIES = 200
 #: A stable port lets an ordinary SSH LocalForward work across console sessions.
 DEFAULT_PORT = 8765
+#: How many raw journal rows one request may carry. A window, not a tail: the
+#: rows that say what a run decided are outnumbered by its waiting, so a reader
+#: needs to move through the file rather than be handed the end of it.
+JOURNAL_ROWS = 400
 
 
 def ssh_session() -> bool:
@@ -90,6 +96,111 @@ def describe(facts, live: set) -> dict:
     }
 
 
+
+def storage_report(runs_root: Path, store: Path) -> dict:
+    """What the volume holds, read without walking it.
+
+    Deliberately not :func:`rsiplat.storage.status`, which attributes every byte
+    to a run and therefore reads every file under the runs root -- minutes on a
+    site's volume, and that is what "measure volume" is for. The one number an
+    operator reclaims against is the volume's free space, and it must not be
+    behind a walk: everything here is one ``statvfs`` and three directory
+    listings.
+
+    ``defaults`` is :data:`rsiplat.storage.STORAGE_DEFAULTS`, the limits a run's
+    :class:`~rsiplat.storage.StorageGuard` is given unless its own configuration
+    overrides them. It is reported because free space below that floor is not a
+    number but an event: a launch is refused and a running Agent's submissions
+    are refused with it, and an operator reading this page is the person who
+    then frees space.
+    """
+    runs_root, store = Path(runs_root), Path(store)
+    volume: dict = {"unreadable": ""}
+    try:
+        usage = shutil.disk_usage(store)
+    except OSError as problem:
+        # A shared network volume can refuse a statvfs outright. Saying so is
+        # not the same as reporting a volume with no free space on it.
+        volume["unreadable"] = type(problem).__name__
+    else:
+        volume.update(total_bytes=usage.total, used_bytes=usage.used, free_bytes=usage.free,
+                      total_human=human(usage.total), used_human=human(usage.used),
+                      free_human=human(usage.free))
+
+    def count(path: Path) -> int:
+        try:
+            return sum(1 for _entry in path.iterdir())
+        except OSError:
+            return 0
+
+    return {
+        "volume": volume,
+        "store": {"objects": count(store / "objects"), "staging": count(store / "staging"),
+                  "trash": count(store / "trash")},
+        "defaults": dict(storage.STORAGE_DEFAULTS),
+        "defaults_human": {name: human(value)
+                           for name, value in storage.STORAGE_DEFAULTS.items()},
+        "levels": list(storage.LEVELS),
+    }
+
+
+def journal(path: Path, *, start: int = 0, limit: int = JOURNAL_ROWS, event: str = "") -> dict:
+    """The raw trajectory: every row as it was written, numbered and censused.
+
+    A run's detail carries a *reading* of the trajectory -- waiting collapsed,
+    and each row reduced to the fields :func:`rsiplat.run_facts.highlights`
+    knows how to name. That is the right default and it is not the whole row.
+    ``run_facts.NOTABLE`` lists none of the four fields a ``loop_step_started``
+    row carries, so on ac001-val-gepa-20261106a twenty of 198 rows reach the
+    page as a bare event name with nothing beside it, and what the loop did at
+    each of those twenty steps is in the file and nowhere on the screen.
+
+    So this answers with the rows, not a reading of them, and it answers three
+    questions a reader of a real journal has:
+
+    ``census``
+        what the file is made of, every event with its count, commonest first.
+        On a layered run this is the single most informative line there is:
+        619 of 712 rows were ``layer.await``.
+    ``event``
+        one event's rows only, so the 93 rows that are not the waiting can be
+        read as a sequence.
+    ``start``
+        where in the file to read from, numbered from the beginning. Negative
+        means the newest window, because a live run is read from its end.
+
+    ``n`` is a row's place in the whole file and does not change when the window
+    or the event filter does: it is the only stable way to say which row.
+    """
+    path = Path(path)
+    census: dict = {}
+    total, matched = 0, 0
+    rows: list = []
+    width = max(1, min(int(limit), JOURNAL_ROWS))
+    newest = int(start) < 0
+    begin = 0 if newest else max(0, int(start))
+    for index, row in enumerate(stream_lines(path)):
+        total = index + 1
+        name = str(row.get("event") or "")
+        census[name] = census.get(name, 0) + 1
+        if event and name != event:
+            continue
+        place = matched
+        matched += 1
+        if newest:
+            rows.append({"n": index, "row": row})
+            if len(rows) > width:
+                rows.pop(0)
+        elif begin <= place < begin + width:
+            rows.append({"n": index, "row": row})
+    return {
+        "rows": rows, "total": total, "matched": matched, "event": event, "limit": width,
+        "start": max(0, matched - len(rows)) if newest else begin,
+        "census": [{"event": name, "count": count}
+                   for name, count in sorted(census.items(), key=lambda pair: (-pair[1], pair[0]))],
+    }
+
+
 class Catalog:
     """The listing the page reads, refreshed on demand and shared by its requests.
 
@@ -100,6 +211,9 @@ class Catalog:
 
     #: Set by the service that owns this catalog; the page shows what it may do.
     can_launch = False
+    #: Likewise for reclaiming: the listing draws group headings, and whether a
+    #: heading may be reclaimed as one is a fact the listing has to carry.
+    can_release = False
 
     def __init__(self, runs_root: Path, store: Path, *, quiet_s: float = 3600.0,
                  cache: Path | None = None, sizes: bool = False):
@@ -175,6 +289,7 @@ class Catalog:
                           "store": self.scan.summary() if self.scan else {}},
                 "quiet_s": self.quiet_s,
                 "can_launch": self.can_launch,
+                "can_release": self.can_release,
             }
 
     def find(self, name: str):
@@ -219,6 +334,7 @@ class Service:
         # progress, so it is its own permission and not part of reclaiming.
         self.allow_launch = bool(allow_launch)
         catalog.can_launch = self.allow_launch
+        catalog.can_release = self.allow_release
         self.server = Quiet((host, port), _handler(self))
         self.host, self.port = self.server.server_address[:2]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -389,6 +505,26 @@ def _handler(service: Service):
             if route == "/api/runs":
                 self._json(200, self.catalog.listing())
                 return
+            if route == "/api/storage":
+                # Counted from this catalog's own runs and not from live_runs()
+                # whole: that set is every controller on the host, including
+                # ones under another runs root, and this panel is about this one.
+                self.catalog.refresh()
+                with self.catalog.lock:
+                    found = list(self.catalog.facts)
+                self._json(200, {
+                    **storage_report(self.catalog.runs_root, self.catalog.store),
+                    "runs": {"count": len(found),
+                             "live": sum(1 for item in found
+                                         if item.path.resolve() in self.catalog.live),
+                             "pinned": sum(1 for item in found if item.pinned),
+                             "released": sum(1 for item in found if item.released)},
+                    "roots": {"runs": str(self.catalog.runs_root),
+                              "store": str(self.catalog.store)},
+                    "quiet_s": self.catalog.quiet_s,
+                    "can_release": service.allow_release,
+                })
+                return
             if route == "/api/tasks":
                 self.catalog.refresh()
                 self._json(200, {"tasks": rollup(self.catalog.facts)})
@@ -398,7 +534,48 @@ def _handler(service: Service):
                     self._json(403, {"error": "this console was opened without launch rights"})
                     return
                 from rsiplat.run_control import examples, fragments
-                self._json(200, {"examples": examples(), "fragments": fragments()})
+                # A recorded node is what makes "start from where that run got
+                # to" possible, and only the run directory knows which of its
+                # nodes were sealed. The page cannot offer --from-node unless it
+                # is told, which is why the browser could not start a run the
+                # launch script has always been able to start.
+                from rsiplat.run_nodes import list_nodes
+                self.catalog.refresh()
+                with self.catalog.lock:
+                    found = list(self.catalog.facts)
+                nodes = {}
+                for item in found:
+                    try:
+                        recorded = [str(node["node_id"]) for node in list_nodes(item.path)]
+                    except (OSError, ValueError, KeyError):
+                        continue
+                    if recorded:
+                        nodes[item.name] = recorded
+                self._json(200, {"examples": examples(), "fragments": fragments(),
+                                 "nodes": nodes})
+                return
+            if route.startswith("/api/journal/"):
+                name = unquote(route[len("/api/journal/"):])
+                facts = self.catalog.find(name) if RUN_NAME.fullmatch(name) else None
+                if facts is None:
+                    self._json(404, {"error": "no such run"})
+                    return
+                query = parse_qs(urlparse(self.path).query)
+
+                def asked(field: str, fallback: str = "") -> str:
+                    values = query.get(field) or []
+                    return values[0] if values else fallback
+
+                def number(field: str, fallback: int) -> int:
+                    try:
+                        return int(asked(field) or fallback)
+                    except ValueError:
+                        return fallback
+
+                self._json(200, journal(facts.path / "monitor_trajectory.jsonl",
+                                        start=number("start", 0),
+                                        limit=number("limit", JOURNAL_ROWS),
+                                        event=asked("event")))
                 return
             if route.startswith("/api/run/"):
                 name = unquote(route[len("/api/run/"):])
@@ -505,12 +682,16 @@ def _handler(service: Service):
             if route in ("/api/launch", "/api/stop", "/api/clone"):
                 self._lifecycle(route, payload)
                 return
-            if route in ("/api/release", "/api/collect") and not service.allow_release:
+            if route in ("/api/release", "/api/release-group",
+                         "/api/collect") and not service.allow_release:
                 self._json(403, {"error": "this console was opened read-only;"
                                           " start it with --web-allow-release to reclaim from here"})
                 return
             if route == "/api/release":
                 self._release(payload)
+                return
+            if route == "/api/release-group":
+                self._release_group(payload)
                 return
             if route == "/api/collect":
                 apply = bool(payload.get("apply"))
@@ -539,9 +720,16 @@ def _handler(service: Service):
                 return
             try:
                 if route == "/api/launch":
+                    # parent_run and from_node are what launch_example.py takes
+                    # as --parent-run and --from-node, and run_control.launch has
+                    # always passed both through. Only the page was not sending
+                    # them, so a continuation could be started from a terminal
+                    # and not from a browser.
                     result = launch(site_path, site, str(payload.get("example") or ""),
                                     str(payload.get("run_id") or ""),
                                     patches=tuple(str(p) for p in (payload.get("patches") or [])),
+                                    parent_run=str(payload.get("parent_run") or "") or None,
+                                    from_node=str(payload.get("from_node") or "") or None,
                                     check_only=bool(payload.get("check_only")))
                 elif route == "/api/clone":
                     result = clone(site_path, site, str(payload.get("run") or ""),
@@ -587,6 +775,55 @@ def _handler(service: Service):
                              "freed_human": human(plan.get("bytes")
                                                   or plan.get("relinked", {}).get("bytes", 0)
                                                   + plan.get("dropped", {}).get("bytes", 0))})
+
+        def _release_group(self, payload: dict) -> None:
+            """Reclaim a whole heading at once, as the terminal console's ``d`` does.
+
+            What a group *is* stays the page's business -- it is the heading the
+            listing already draws, and the grouping vocabulary lives in
+            ``rsiplat.runs.GROUPS`` -- so the request names its members and the
+            server never has a second opinion about what a group contains. What
+            may be released stays the server's business: every member goes
+            through :func:`rsiplat.storage.release` on its own, and a refusal is
+            reported beside the run it refused rather than ending the batch.
+
+            Confirmed by typing the heading, not a run's name: the heading is
+            what the summary in front of the reader says, and a run's name
+            confirming a batch of forty would be the wrong promise.
+            """
+            level = str(payload.get("level") or "")
+            if level not in storage.LEVELS:
+                self._json(400, {"error": f"level must be one of {', '.join(storage.LEVELS)}"})
+                return
+            names = [str(name) for name in (payload.get("runs") or [])][:512]
+            chosen = [facts for facts in (self.catalog.find(name) for name in names)
+                      if facts is not None]
+            if not chosen:
+                self._json(404, {"error": "no such run"})
+                return
+            heading = str(payload.get("name") or "")
+            apply = bool(payload.get("apply"))
+            if apply and (not heading or str(payload.get("confirm") or "") != heading):
+                self._json(400, {"error": "type the group's name to confirm"})
+                return
+            released, refused, freed = [], [], 0
+            for facts in chosen:
+                try:
+                    plan = storage.release(facts.path, level, runs_root=self.catalog.runs_root,
+                                           store=self.catalog.store, apply=apply,
+                                           quiet_s=self.catalog.quiet_s)
+                except (storage.StorageError, OSError) as error:
+                    refused.append({"run": facts.name, "error": str(error)})
+                    continue
+                freed += ((plan.get("bytes") or 0)
+                          + plan.get("relinked", {}).get("bytes", 0)
+                          + plan.get("dropped", {}).get("bytes", 0))
+                released.append({"run": facts.name, "plan": plan})
+            if apply:
+                self.catalog.refresh(force=True)
+            self._json(200, {"ok": bool(released), "applied": apply, "level": level,
+                             "name": heading, "released": released, "refused": refused,
+                             "freed_bytes": freed, "freed_human": human(freed)})
 
     return Handler
 
@@ -780,6 +1017,29 @@ legend { color: var(--soft); padding: 0 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; max-height: 108px; overflow: auto; }
 .chips label { border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; cursor: pointer; }
 .chips input { margin-right: 4px; }
+/* The raw journal. One row per line, its own fields under it, numbered by its
+   place in the file so a reader can say which row they mean. */
+ol.raw { list-style: none; margin: 0; padding: 0; max-height: 540px; overflow: auto;
+         font-size: 11px; }
+ol.raw li { padding: 5px 0 6px; border-bottom: 1px solid var(--grid); white-space: normal; }
+ol.raw li.failed { border-left: 2px solid var(--bad); padding-left: 7px; }
+ol.raw .n { color: var(--faint); margin-right: 6px; font-variant-numeric: tabular-nums; }
+ol.raw .when { color: var(--faint); margin-right: 6px; }
+ol.raw .what { color: var(--accent); margin-right: 8px; }
+ol.raw li.failed .what { color: var(--bad); }
+dl.fields { grid-template-columns: max-content minmax(0, 1fr); margin: 3px 0 0; gap: 0 12px; }
+dl.fields dt { color: var(--faint); }
+dl.fields dd { color: var(--soft); overflow-wrap: anywhere; }
+/* What the journal is made of. On a layered run this one list is the most
+   informative thing on the page: 619 of 712 rows were the same wait. */
+ul.census { list-style: none; margin: 4px 0 10px; padding: 0; font-size: 11px; }
+ul.census li { display: grid; grid-template-columns: minmax(0, 18ch) 1fr 6ch; gap: 10px;
+               align-items: center; padding: 1px 0; }
+ul.census .count { color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
+button.link { background: none; border: none; padding: 0; font: inherit; cursor: pointer;
+              color: var(--accent); text-align: left; overflow: hidden;
+              text-overflow: ellipsis; white-space: nowrap; }
+button.link[aria-pressed="true"] { color: var(--ink); text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -789,6 +1049,7 @@ legend { color: var(--soft); padding: 0 4px; }
     <button data-view="runs" aria-current="true">runs</button>
     <button data-view="tasks">tasks</button>
     <button data-view="compare">compare</button>
+    <button data-view="storage">storage</button>
   </nav>
   <span class="meta" id="summary"></span>
   <span class="grow"></span>
@@ -806,6 +1067,7 @@ legend { color: var(--soft); padding: 0 4px; }
 <main id="main">
   <section id="view-runs">
     <div id="launcher"></div>
+    <div id="bulk"></div>
     <table>
       <thead><tr id="head"></tr></thead>
       <tbody id="rows"></tbody>
@@ -814,6 +1076,7 @@ legend { color: var(--soft); padding: 0 4px; }
   </section>
   <section id="view-tasks" hidden></section>
   <section id="view-compare" hidden></section>
+  <section id="view-storage" hidden></section>
   <aside id="detail" hidden></aside>
 </main>
 <script>
@@ -842,7 +1105,9 @@ const COLUMNS = [
 const state = { runs: [], sort: "started", desc: true, group: "none", filter: "",
                 selected: null, sizes: false, detail: null, busy: false, view: "runs",
                 picked: new Set(), tasks: null, comparison: null, canLaunch: false,
-                options: null };
+                canRelease: false, options: null, storage: null, bulk: null,
+                journal: { name: "", start: -1, only: "", open: false } };
+const JOURNAL_WINDOW = 60;
 
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
   c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -923,7 +1188,10 @@ function drawRows() {
         + ` <span class="dim">${row.members.length} runs`
         + (best.length ? `, best ${fmt(Math.max(...best))}` : "")
         + (state.sizes && free ? `, ${esc(bytes(free))} reclaimable` : "")
-        + `</span></td></tr>`;
+        + `</span>`
+        + (state.canRelease
+            ? ` <button class="link" data-group="${esc(row.heading)}">reclaim all</button>` : "")
+        + `</td></tr>`;
     }
     const run = row.run;
     return `<tr data-run="${esc(run.name)}" aria-selected="${state.selected === run.name}">`
@@ -1195,9 +1463,105 @@ function drawDetail(data) {
         <span class="what">${esc(entry.quiet ? "waiting" : (entry.event || ""))}</span>
         ${entry.highlights.map(([name, text]) => `
           <span class="field"><b>${esc(name)}</b> ${esc(text)}</span>`).join("")}
-      </li>`).join("") : '<li class="dim">nothing yet</li>'}</ol>`;
+      </li>`).join("") : '<li class="dim">nothing yet</li>'}</ol>
+    <h3>the journal itself</h3>
+    <div id="journal"></div>`;
   aside.querySelectorAll("#actions button").forEach(button =>
     button.addEventListener("click", () => act(button.dataset.act, f.name)));
+  // "What happened" above is a reading of the trajectory: the waiting is
+  // collapsed and each row is reduced to the fields the host knows how to name.
+  // The journal is the rows themselves. It is opened on request rather than
+  // drawn with the panel, because the panel is redrawn every few seconds and a
+  // reader scrolling through four hundred rows should not be interrupted by it.
+  if (state.journal.name !== f.name) {
+    state.journal = { name: f.name, start: -1, only: "", open: false };
+  }
+  if (state.journal.open) {
+    drawJournal(f.name);
+  } else {
+    const box = document.getElementById("journal");
+    box.innerHTML = `<div class="row">
+      <button id="journal-open">every row, as it was written</button></div>`;
+    document.getElementById("journal-open").addEventListener("click", () => {
+      state.journal.open = true;
+      drawJournal(f.name);
+    });
+  }
+}
+
+// --- the raw trajectory -----------------------------------------------------
+
+// The envelope every row carries. Shown once, at the head of the row, rather
+// than again among its own fields.
+const ENVELOPE = ["ts", "event", "schema", "ok"];
+
+function shown(value) {
+  if (value === null || value === undefined) return String(value);
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function rawRow(item) {
+  const row = item.row;
+  const failed = row.ok === false;
+  const fields = Object.entries(row).filter(([key]) => !ENVELOPE.includes(key));
+  return `<li class="${failed ? "failed" : ""}">
+    <span class="n">#${item.n}</span>
+    <span class="when">${esc(String(row.ts || "").slice(11, 19) || "-")}</span>
+    <span class="what">${esc(String(row.event || "?"))}</span>
+    ${failed ? '<span class="pill">failed</span>' : ""}
+    ${fields.length ? `<dl class="fields">${fields.map(([key, value]) =>
+      `<dt>${esc(key)}</dt><dd>${esc(shown(value))}</dd>`).join("")}</dl>`
+      : '<span class="dim">no fields of its own</span>'}</li>`;
+}
+
+async function drawJournal(name, change) {
+  const box = document.getElementById("journal");
+  if (!box) return;
+  const at = state.journal;
+  if (change) Object.assign(at, change);
+  box.innerHTML = `<p class="dim">reading the journal\u2026</p>`;
+  let data;
+  try {
+    data = await api(`api/journal/${encodeURIComponent(name)}?start=${at.start}`
+      + `&limit=${JOURNAL_WINDOW}&event=${encodeURIComponent(at.only)}`);
+  } catch (error) {
+    box.innerHTML = `<p class="error">${esc(error.message)}</p>`;
+    return;
+  }
+  if (state.journal !== at || state.selected !== name) return;
+  const top = Math.max(...data.census.map(c => c.count), 1);
+  const span = data.rows.length
+    ? `#${data.rows[0].n}\u2013#${data.rows[data.rows.length - 1].n}` : "none";
+  const last = data.start + data.rows.length >= data.matched;
+  box.innerHTML = `
+    <p class="note">${big(data.total)} rows recorded${data.event
+      ? `, ${big(data.matched)} of them <b>${esc(data.event)}</b>` : ""};
+      showing ${esc(span)}.</p>
+    <ul class="census">${data.census.map(c => `<li>
+      <button class="link" data-only="${esc(c.event)}"
+        aria-pressed="${String(c.event === data.event)}">${esc(c.event)}</button>
+      <span class="bar"><i style="width:${(100 * c.count / top).toFixed(1)}%"></i></span>
+      <span class="count">${big(c.count)}</span></li>`).join("")}</ul>
+    <div class="row">
+      <button data-page="first"${data.start <= 0 ? " disabled" : ""}>oldest</button>
+      <button data-page="back"${data.start <= 0 ? " disabled" : ""}>earlier</button>
+      <button data-page="on"${last ? " disabled" : ""}>later</button>
+      <button data-page="last">newest</button>
+      ${data.event ? '<button data-only="">every event</button>' : ""}
+    </div>
+    <ol class="raw">${data.rows.length ? data.rows.map(rawRow).join("")
+      : '<li class="dim">nothing recorded</li>'}</ol>`;
+  for (const button of box.querySelectorAll("button[data-only]")) {
+    button.addEventListener("click", () =>
+      drawJournal(name, { only: button.dataset.only, start: 0 }));
+  }
+  for (const button of box.querySelectorAll("button[data-page]")) {
+    button.addEventListener("click", () => drawJournal(name, {
+      start: { first: 0, back: Math.max(0, data.start - JOURNAL_WINDOW),
+               on: data.start + JOURNAL_WINDOW, last: -1 }[button.dataset.page],
+    }));
+  }
 }
 
 async function act(what, name) {
@@ -1412,13 +1776,23 @@ async function drawLauncher(open) {
     return;
   }
   if (!state.options) state.options = await api("api/launch/options");
-  const { examples, fragments } = state.options;
+  const { examples, fragments, nodes } = state.options;
+  const recorded = Object.entries(nodes || {}).flatMap(
+    ([run, ids]) => ids.map(id => run + ":" + id));
   box.innerHTML = `<fieldset><legend>new run</legend>
     <div class="row">
       <select id="example">${examples.map(n => `<option>${esc(n)}</option>`).join("")}</select>
       <input id="run-id" size="30" placeholder="run id" autocomplete="off">
       <button id="launch-check">check</button>
       <button id="launch-cancel">cancel</button>
+    </div>
+    <div class="row">
+      <label class="dim">continue a finished generation
+        <select id="parent-run"><option value="">nothing</option>${state.runs.map(r =>
+          `<option>${esc(r.name)}</option>`).join("")}</select></label>
+      <label class="dim">start from a recorded node
+        <select id="from-node"><option value="">the beginning</option>${recorded.map(n =>
+          `<option>${esc(n)}</option>`).join("")}</select></label>
     </div>
     <div class="chips">${fragments.map(n =>
       `<label><input type="checkbox" value="${esc(n)}">${esc(n)}</label>`).join("")}</div>
@@ -1432,6 +1806,8 @@ function launchArgs() {
     example: document.getElementById("example").value,
     run_id: document.getElementById("run-id").value.trim(),
     patches: [...document.querySelectorAll(".chips input:checked")].map(i => i.value),
+    parent_run: document.getElementById("parent-run").value,
+    from_node: document.getElementById("from-node").value,
   };
 }
 
@@ -1459,6 +1835,150 @@ async function doLaunch(checkOnly) {
   }
 }
 
+// --- storage -----------------------------------------------------------------
+
+async function drawStorage() {
+  const view = document.getElementById("view-storage");
+  if (!state.storage) view.innerHTML = `<p class="dim">reading the volume\u2026</p>`;
+  let data;
+  try { data = state.storage = await api("api/storage"); }
+  catch (error) { view.innerHTML = `<p class="error">${esc(error.message)}</p>`; return; }
+  if (state.view !== "storage") return;
+  const v = data.volume;
+  const floor = data.defaults.min_free_bytes;
+  // Below the floor is not a number but an event: a launch is refused and a
+  // running Agent's submissions are refused with it.
+  const low = !v.unreadable && floor != null && v.free_bytes < floor;
+  const used = v.total_bytes ? 100 * v.used_bytes / v.total_bytes : 0;
+  view.innerHTML = `
+    <div class="card">
+      <h2>the volume these runs are on</h2>
+      ${v.unreadable
+        ? `<p class="error">the volume would not answer (${esc(v.unreadable)}), so there is
+             no free-space figure to act on.</p>`
+        : `<div class="bar" style="height:12px"><i style="width:${used.toFixed(1)}%"></i></div>
+           <dl>
+             <dt>free</dt><dd class="${low ? "down" : "up"}">${esc(v.free_human)}${low
+               ? ` \u2014 under the ${esc(data.defaults_human.min_free_bytes)} floor a run is
+                   given by default, so a launch is refused and so are a running
+                   Agent's submissions` : ""}</dd>
+             <dt>used</dt><dd>${esc(v.used_human)} of ${esc(v.total_human)}</dd>
+           </dl>`}
+      <dl>
+        <dt>runs</dt><dd>${big(data.runs.count)} here \u2014 ${big(data.runs.live)} running,
+          ${big(data.runs.pinned)} pinned, ${big(data.runs.released)} already released</dd>
+        <dt>store</dt><dd>${big(data.store.objects)} objects,
+          ${big(data.store.staging)} staging, ${big(data.store.trash)} in trash</dd>
+      </dl>
+      <p class="note">What each run holds, and what releasing it would free, is the
+        <b>measure volume</b> button in the header: that one reads every file under the runs
+        root and takes minutes. Nothing on this card does.</p>
+    </div>
+    <div class="card">
+      <h2>collect the store</h2>
+      <p class="note">An object leaves only when no run links it and its payload has been
+        complete for a day. Collecting moves it to trash; trash older than a day is then
+        deleted. Nothing a run still links is touched, and a collect is refused outright
+        while a run controller is alive.</p>
+      ${data.can_release
+        ? `<div class="row"><button id="collect-plan">what would collecting free</button></div>
+           <div id="collect-out"></div>`
+        : `<p class="dim">this console was opened read-only, so it cannot collect; start it
+             with <code>--web-allow-release</code></p>`}
+    </div>`;
+  const plan = document.getElementById("collect-plan");
+  if (plan) plan.addEventListener("click", () => collect(false));
+}
+
+async function collect(apply) {
+  const out = document.getElementById("collect-out");
+  out.innerHTML = `<p class="dim">${apply ? "collecting" : "planning"}\u2026</p>`;
+  try {
+    const result = await api("api/collect", { apply });
+    const p = result.plan;
+    if (apply) {
+      out.innerHTML = `<p class="ok">collected ${p.to_trash.length} objects
+        (${esc(bytes(p.to_trash_bytes))}) to trash, moved ${p.staging.length} staging entries
+        and deleted ${p.deleted.length} expired trash entries.</p>`;
+      state.storage = null;
+      await drawStorage();
+      return;
+    }
+    if (!p.to_trash.length && !p.staging.length && !p.deleted.length) {
+      out.innerHTML = `<p class="note">nothing to collect: every payload is still linked by
+        a run, and no trash entry has expired.</p>`;
+      return;
+    }
+    out.innerHTML = `<p class="note">${p.to_trash.length} objects
+      (<b>${esc(bytes(p.to_trash_bytes))}</b>) would move to trash, ${p.staging.length} staging
+      entries with them, and ${p.deleted.length} trash entries would be deleted for good.</p>
+      <div class="row"><button class="danger" id="collect-go">collect</button></div>`;
+    document.getElementById("collect-go").addEventListener("click", () => collect(true));
+  } catch (error) {
+    out.innerHTML = `<p class="error">${esc(error.message)}</p>`;
+  }
+}
+
+function membersOf(heading) {
+  const out = [];
+  for (const row of visible()) {
+    if (row.run && (groupOf(row.run) || "?") === heading) out.push(row.run.name);
+  }
+  return out;
+}
+
+function drawBulk(heading) {
+  const box = document.getElementById("bulk");
+  if (heading === null) { state.bulk = null; box.innerHTML = ""; return; }
+  const runs = membersOf(heading);
+  state.bulk = { heading, runs };
+  box.innerHTML = `<fieldset><legend>reclaim a group</legend>
+    <div class="row">
+      <b>${esc(heading)}</b> <span class="dim">${runs.length} runs, as listed now</span>
+      <select id="bulk-level">${state.storage
+        ? state.storage.levels.map(l => `<option>${esc(l)}</option>`).join("")
+        : `<option>compact</option><option>payload</option><option>delete</option>`}</select>
+      <button id="bulk-plan">what would it free</button>
+      <button id="bulk-cancel">cancel</button>
+    </div>
+    <div id="bulk-out"></div></fieldset>`;
+  document.getElementById("bulk-cancel").addEventListener("click", () => drawBulk(null));
+  document.getElementById("bulk-plan").addEventListener("click", () => releaseGroup(false));
+}
+
+async function releaseGroup(apply) {
+  const out = document.getElementById("bulk-out");
+  const { heading, runs } = state.bulk;
+  const level = document.getElementById("bulk-level").value;
+  const body = { name: heading, runs, level, apply };
+  if (apply) body.confirm = document.getElementById("bulk-confirm").value;
+  out.innerHTML = `<p class="dim">${apply ? "reclaiming" : "planning"}\u2026</p>`;
+  try {
+    const result = await api("api/release-group", body);
+    const refused = result.refused.map(r =>
+      `<li><b>${esc(r.run)}</b> <span class="dim">${esc(r.error)}</span></li>`).join("");
+    if (apply) {
+      out.innerHTML = `<p class="ok">${esc(level)} applied to ${result.released.length} runs
+        of ${esc(heading)}; freed up to ${esc(result.freed_human)}.</p>`
+        + (refused ? `<p class="note">refused:</p><ul>${refused}</ul>` : "");
+      state.storage = null;
+      await load();
+      return;
+    }
+    out.innerHTML = `<p class="note"><b>${esc(level)}</b> on ${result.released.length} of
+      ${runs.length} runs would free up to <b>${esc(result.freed_human)}</b>.${level === "delete"
+        ? " At this level the run directories themselves go." : ""}</p>`
+      + (refused ? `<p class="note">${result.refused.length} refused:</p><ul>${refused}</ul>` : "")
+      + `<div class="row">
+          <input id="bulk-confirm" size="26" placeholder="${esc(heading)}" autocomplete="off">
+          <button class="danger" id="bulk-go">type the group's name, then ${esc(level)}</button>
+         </div>`;
+    document.getElementById("bulk-go").addEventListener("click", () => releaseGroup(true));
+  } catch (error) {
+    out.innerHTML = `<p class="error">${esc(error.message)}</p>`;
+  }
+}
+
 // --- views ------------------------------------------------------------------
 
 function showView(name) {
@@ -1469,6 +1989,7 @@ function showView(name) {
   document.getElementById("view-runs").hidden = name !== "runs";
   document.getElementById("view-tasks").hidden = name !== "tasks";
   document.getElementById("view-compare").hidden = name !== "compare";
+  document.getElementById("view-storage").hidden = name !== "storage";
   if (name === "tasks") {
     drawTasks();
     if (!state.tasks) api("api/tasks").then(data => { state.tasks = data.tasks; drawTasks(); })
@@ -1476,6 +1997,7 @@ function showView(name) {
         `<p class="error">${esc(error.message)}</p>`; });
   }
   if (name === "compare") drawCompare();
+  if (name === "storage") drawStorage();
 }
 
 function measureHeader() {
@@ -1492,6 +2014,7 @@ async function load() {
     state.runs = data.runs;
     state.sizes = data.sizes.on;
     state.canLaunch = !!data.can_launch;
+    state.canRelease = !!data.can_release;
     document.getElementById("sizes").setAttribute("aria-pressed", String(state.sizes));
     drawHead();
     drawRows();
@@ -1504,6 +2027,12 @@ async function load() {
 }
 
 document.getElementById("rows").addEventListener("click", event => {
+  const group = event.target.closest("button[data-group]");
+  if (group) {
+    drawBulk(group.dataset.group);
+    event.stopPropagation();
+    return;
+  }
   const box = event.target.closest("input[data-pick]");
   if (box) {
     pick(box.dataset.pick, box.checked);
@@ -1560,6 +2089,7 @@ document.addEventListener("keydown", event => {
   if (event.key === "1") showView("runs");
   if (event.key === "2") showView("tasks");
   if (event.key === "3") showView("compare");
+  if (event.key === "4") showView("storage");
 });
 
 measureHeader();
@@ -1575,4 +2105,4 @@ setInterval(() => {
 </html>
 """
 
-__all__ = ["Catalog", "Service", "describe", "serve"]
+__all__ = ["Catalog", "Service", "describe", "journal", "serve", "storage_report"]

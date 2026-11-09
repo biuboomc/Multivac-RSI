@@ -304,6 +304,27 @@ def put(window, y: int, x: int, text: str, attr: int = 0) -> None:
         pass
 
 
+#: The census bar's glyph; an f-string expression may not hold an escape, so
+#: the character is named here rather than written inside the format string.
+BLOCK = "\u2588"
+#: The envelope every trajectory row carries. The journal screen prints it
+#: once, at the head of the row, rather than again among the row's own fields.
+JOURNAL_ENVELOPE = ("ts", "event", "schema", "ok")
+
+
+def field_text(value) -> str:
+    """One field of a journal row as a line of text, without interpreting it.
+
+    Deliberately not ``run_facts``' own renderer: that one is for a summary
+    line and flattens a mapping into ``key=value`` pairs. Here the row is being
+    shown as it was written, so a structure stays JSON and a reader can tell
+    a list of one from a string.
+    """
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
 def score_text(facts: RunFacts) -> str:
     if not facts.scores:
         return "0"
@@ -464,12 +485,21 @@ class Console:
         patches = [name for name in
                    self.ask(window, "config fragments, comma separated (empty for none):").split(",")
                    if name.strip()]
+        # scripts/launch_example.py takes --parent-run and --from-node, and
+        # run_control.launch has always passed both on. The console asked for
+        # neither, so a continuation could be started by hand and not from here.
+        # An empty answer is no answer: launch is handed None, never "".
+        parent = self.ask(window, "continue a finished generation"
+                                  " (its run id, empty for none):").strip() or None
+        node = self.ask(window, "start from a recorded node"
+                                " (RUN[:NODE], empty for the beginning):").strip() or None
         try:
             self.message = "checking; this snapshots the committed tree first"
             self.draw_list(window)
             curses.doupdate()
             checked = launch(site_path, site, example, run_id,
-                             patches=tuple(name.strip() for name in patches), check_only=True)
+                             patches=tuple(name.strip() for name in patches),
+                             parent_run=parent, from_node=node, check_only=True)
         except ControlError as error:
             self.message = f"refused: {error}"
             return
@@ -482,7 +512,8 @@ class Console:
             return
         try:
             started = launch(site_path, site, example, run_id,
-                             patches=tuple(name.strip() for name in patches))
+                             patches=tuple(name.strip() for name in patches),
+                             parent_run=parent, from_node=node)
         except ControlError as error:
             self.message = f"refused: {error}"
             return
@@ -687,6 +718,56 @@ class Console:
                     label = ""
         return out
 
+    def journal_display(self, facts, width: int) -> list:
+        """The trajectory as its own rows, after what the file is made of.
+
+        ``trail_display`` above is a *reading* of the trajectory: the waiting is
+        collapsed and each row is reduced to the fields
+        :func:`rsiplat.run_facts.highlights` knows how to name. That is the
+        right default and it is not the whole row. ``run_facts.NOTABLE`` lists
+        none of the four fields a ``loop_step_started`` row carries, so on
+        ac001-val-gepa-20261106a 24 of 198 rows reach the trail as a bare event
+        name -- twenty of them that one event -- and what the loop did at each
+        of those steps is in the file and nowhere on any screen.
+
+        The census comes first because on a layered run it is the single most
+        informative line there is: 619 of ac001-val-ai4ai-double-20261107d's 712
+        rows were the same wait, and being told that is what stops a reader
+        scrolling through them. Each row is numbered by its place in the whole
+        file, because that is the only stable way to say which row.
+        """
+        from rsiplat.runs_web import JOURNAL_ROWS, journal as read_journal
+
+        read = read_journal(facts.path / "monitor_trajectory.jsonl", start=0,
+                            limit=JOURNAL_ROWS)
+        out = [(f"{read['total']} rows recorded", "accent")]
+        if not read["total"]:
+            return out
+        label_width = min(28, max(len(item["event"]) for item in read["census"]))
+        for item in read["census"]:
+            filled = max(1, round(24 * item["count"] / read["total"]))
+            out.append((f"  {item['event'][:label_width]:<{label_width}}"
+                        f"{item['count']:>7}  {BLOCK * filled}", "muted"))
+        if read["matched"] > len(read["rows"]):
+            out.append((f"  showing the first {len(read['rows'])}; the page's journal view"
+                        f" reads any window of the file", "dim"))
+        out.append(("", "muted"))
+        for item in read["rows"]:
+            row = item["row"]
+            ink = "bad" if row.get("ok") is False else "accent"
+            out.append((f"{'#' + str(item['n']):<7}{clock(row.get('ts'), '%H:%M:%S'):<10}"
+                        f"{str(row.get('event') or '?')}", ink))
+            own = [(name, value) for name, value in row.items()
+                   if name not in JOURNAL_ENVELOPE]
+            if not own:
+                out.append((f"{'':<7}{'(no fields of its own)'}", "dim"))
+            for name, value in own:
+                head = name
+                for chunk in textwrap.wrap(field_text(value), max(20, width - 32)) or [""]:
+                    out.append((f"{'':<7}{head:<17}{chunk}", "muted"))
+                    head = ""
+        return out
+
     def spend_display(self, facts, width: int) -> list:
         """A run's ledger as display lines: the leases it held, then every charge.
 
@@ -887,6 +968,11 @@ class Console:
         """
         self.scroll_screen(window, f"{facts.name} \u00b7 what happened",
                            lambda width: self.trail_display(facts, width))
+
+    def journal_screen(self, window, facts) -> None:
+        """Every row of the trajectory as it was written, and the census of them."""
+        self.scroll_screen(window, f"{facts.name} \u00b7 the journal itself",
+                           lambda width: self.journal_display(facts, width))
 
     def charges_screen(self, window, facts) -> None:
         """What the run charged, entry by entry, and the leases it held."""
@@ -1228,9 +1314,10 @@ class Console:
                 if line >= height - 1:
                     break
 
-        footer = self.message or ("v what happened \u00b7 b what it charged"
-                                  " \u00b7 l the loop \u00b7 m what it measured"
-                                  " \u00b7 d release \u00b7 p pin \u00b7 r reload \u00b7 q back")
+        footer = self.message or ("v what happened \u00b7 J the journal itself"
+                                  " \u00b7 b what it charged \u00b7 l the loop"
+                                  " \u00b7 m what it measured \u00b7 d release \u00b7 p pin"
+                                  " \u00b7 r reload \u00b7 q back")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
         window.noutrefresh()
@@ -1433,11 +1520,13 @@ class Console:
                     self.stop_run(window, watching)
                 elif key == ord("y"):
                     self.clone_run(window, watching)
-                elif key in (ord("v"), ord("b"), ord("l"), ord("m")):
-                    # Four long readings of one run, one scrolling screen: a
+                elif key in (ord("v"), ord("b"), ord("l"), ord("m"), ord("J")):
+                    # Five long readings of one run, one scrolling screen: a
                     # scroll fixed in scroll_screen is fixed in all of them.
                     if key == ord("v"):
                         self.trail(window, watching)
+                    elif key == ord("J"):
+                        self.journal_screen(window, watching)
                     elif key == ord("b"):
                         self.charges_screen(window, watching)
                     elif key == ord("l"):

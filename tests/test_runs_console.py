@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import curses
 import json
 import os
 import shutil
@@ -781,13 +782,20 @@ def test_the_charges_screen_says_so_when_no_lease_was_recorded(tmp_path):
 
 
 def test_every_long_reading_of_a_run_shares_one_scrolling_screen(tmp_path):
-    """Four screens, one loop: a scroll fixed in one must not need fixing four times."""
+    """Five screens, one loop: a scroll fixed in one must not need fixing five times.
+
+    The journal screen is the fifth, added for v0.2 item 4. It is the reason the
+    key tuple is asserted rather than the screens alone: a new reading that
+    opens its own loop would still pass the first half of this test.
+    """
     from rsiplat import runs as module
     source = module_source(module)
-    for name in ("trail", "charges_screen", "cycle_screen", "measured_screen"):
+    for name in ("trail", "journal_screen", "charges_screen", "cycle_screen",
+                 "measured_screen"):
         assert "self.scroll_screen(" in method_body(source, name), \
             f"{name} does not scroll through the shared screen"
-    assert 'key in (ord("v"), ord("b"), ord("l"), ord("m"))' in method_body(source, "loop")
+    assert 'key in (ord("v"), ord("b"), ord("l"), ord("m"), ord("J"))' \
+        in method_body(source, "loop")
 
 
 
@@ -1069,3 +1077,123 @@ def test_a_probes_numbered_arm_is_named_by_the_probe_and_not_by_its_index(tmp_pa
     assert all(row["probe"] is True and row["final"] is False for row in rows)
     # The full path is still there for a reader who wants the arm.
     assert rows[0]["where"].endswith("probe-144be3969e/0")
+
+
+# --- the journal itself, and starting from somewhere ---------------------
+#
+# The trail is a reading of the trajectory. These are the rows.
+
+
+def test_the_journal_screen_shows_every_field_a_row_carries(tmp_path):
+    """A real ``loop_step_started`` row, from ac001-val-gepa-20261106a.
+
+    ``run_facts.NOTABLE`` lists none of its four fields, so the trail shows it
+    as a bare event name -- on that run, twenty times out of 198 rows. The
+    journal screen is where what the loop actually did can be read.
+    """
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = runs / "journal-demo"
+    journal(run / "monitor_trajectory.jsonl", [
+        {"ts": "2026-11-06T03:07:44Z", "event": "loop_step_started",
+         "schema": "rsiplat.monitor.trajectory.v1", "step": "round/1/observe/0",
+         "operation": "pareto_select", "position": "observe", "performer": "plugin"},
+        {"ts": "2026-11-06T03:20:04Z", "event": "submit", "ok": True,
+         "attempt_id": "att-cc81ab80dc", "aggregate": 1.4728758176399233},
+    ])
+    console = Console(runs, store, quiet_s=0.0)
+    facts = read_facts(run)
+    trail = "\n".join(line for line, _ink in console.trail_display(facts, 120))
+    assert "pareto_select" not in trail, "the trail has no name for that row's fields"
+    text = "\n".join(line for line, _ink in console.journal_display(facts, 120))
+    assert "loop_step_started" in text
+    assert "pareto_select" in text and "round/1/observe/0" in text
+    assert "performer" in text and "plugin" in text
+    # Numbered by place in the file, so a reader can say which row they mean.
+    assert "#0" in text and "#1" in text
+
+
+def test_the_journal_screen_says_what_the_file_is_made_of(tmp_path):
+    """The shape of a real layered run: 619 of 712 rows were the same wait."""
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    run = runs / "journal-waits"
+    rows = [{"ts": "2026-11-07T14:00:00Z", "event": "layer_started", "ok": True}]
+    rows += [{"ts": "2026-11-07T14:00:01Z", "event": "layer.await", "ok": True}
+             for _ in range(300)]
+    rows += [{"ts": "2026-11-07T23:00:00Z", "event": "child_run_finished", "ok": False,
+              "returncode": 1}]
+    journal(run / "monitor_trajectory.jsonl", rows)
+    console = Console(runs, store, quiet_s=0.0)
+    lines = console.journal_display(read_facts(run), 120)
+    text = "\n".join(line for line, _ink in lines)
+    assert "302 rows" in text
+    head = text.splitlines()[:6]
+    assert any("layer.await" in line and "300" in line for line in head), head
+    # The failed row is marked as failed and not left looking like the rest.
+    assert any(ink == "bad" for _line, ink in lines)
+
+
+def test_a_journal_with_nothing_in_it_is_not_an_error(tmp_path):
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    (runs / "empty-demo" / "control").mkdir(parents=True)
+    console = Console(runs, store, quiet_s=0.0)
+    lines = console.journal_display(read_facts(runs / "empty-demo"), 120)
+    assert [line for line, _ink in lines] == ["0 rows recorded"]
+
+
+def test_starting_a_run_can_continue_a_generation_or_resume_a_node(tmp_path, monkeypatch):
+    """``scripts/launch_example.py`` takes --parent-run and --from-node and
+    ``run_control.launch`` passes both on; the console asked for neither, so a
+    continuation could be started by hand and not from the console."""
+    from rsiplat import run_control
+
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    plain_run(runs)
+    calls = []
+
+    def record(site_path, site, example, run_id, **rest):
+        calls.append({"example": example, "run_id": run_id, **rest})
+        return {"check_ok": True, "ok": True, "pid": 4242}
+
+    monkeypatch.setattr(run_control, "launch", record)
+    monkeypatch.setattr(run_control, "examples", lambda repo=None: ["demo-config"])
+    console = Console(runs, store, quiet_s=0.0)
+    monkeypatch.setattr(console, "site", lambda: (tmp_path / "site.json", {}))
+    monkeypatch.setattr(console, "draw_list", lambda window: None)
+    answers = ["demo-config", "new-run", "", "single-demo", "single-demo:node-7", "yes"]
+    monkeypatch.setattr(console, "ask", lambda window, prompt: answers.pop(0))
+    monkeypatch.setattr(curses, "doupdate", lambda: None)
+    console.start_run(None)
+    assert answers == [], f"a prompt went unasked: {answers}"
+    assert len(calls) == 2, calls
+    for call in calls:
+        assert call["parent_run"] == "single-demo"
+        assert call["from_node"] == "single-demo:node-7"
+    assert calls[0]["check_only"] is True
+    assert "launched new-run" in console.message
+
+
+def test_a_launch_with_no_continuation_passes_none_and_not_an_empty_string(tmp_path,
+                                                                          monkeypatch):
+    """An empty answer is no answer; ``launch`` must not be handed ``""``."""
+    from rsiplat import run_control
+
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    plain_run(runs)
+    calls = []
+    monkeypatch.setattr(run_control, "launch",
+                        lambda site_path, site, example, run_id, **rest:
+                        calls.append(rest) or {"check_ok": True, "ok": True})
+    monkeypatch.setattr(run_control, "examples", lambda repo=None: ["demo-config"])
+    console = Console(runs, store, quiet_s=0.0)
+    monkeypatch.setattr(console, "site", lambda: (tmp_path / "site.json", {}))
+    monkeypatch.setattr(console, "draw_list", lambda window: None)
+    answers = ["demo-config", "new-run", "", "", "", "yes"]
+    monkeypatch.setattr(console, "ask", lambda window, prompt: answers.pop(0))
+    monkeypatch.setattr(curses, "doupdate", lambda: None)
+    console.start_run(None)
+    assert calls and calls[0]["parent_run"] is None and calls[0]["from_node"] is None

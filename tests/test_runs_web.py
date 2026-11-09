@@ -577,3 +577,207 @@ def test_the_loop_and_receipt_panels_ask_the_host_what_a_field_is(service):
     for name in STEPPED + SCALE:
         assert f"<b>{name}</b>" not in panels, f"a panel labels {name!r} itself"
         assert f'"{name}"' not in panels and f"'{name}'" not in panels
+
+
+# --- storage, the journal, and starting from somewhere ----------------------
+#
+# Three gaps the parity walk found, in the order they cost an operator most.
+# Every one of them was a thing the command line could do and the page could
+# not, and the first of the three was a route the page never called.
+
+
+def test_the_storage_view_reports_the_volume_without_walking_it(service):
+    """``storage status`` reads every file to attribute bytes to runs; this does
+    not, because the number an operator reclaims against is the free space and
+    that must not be behind a walk that takes minutes."""
+    from rsiplat import storage
+
+    status, payload = fetch(service.url + "api/storage")
+    assert status == 200, payload
+    assert payload["volume"]["free_bytes"] > 0
+    assert payload["volume"]["free_human"]
+    assert payload["volume"]["unreadable"] == ""
+    assert payload["runs"] == {"count": 1, "live": 0, "pinned": 0, "released": 0}
+    assert payload["store"] == {"objects": 0, "staging": 0, "trash": 0}
+    assert payload["defaults"]["min_free_bytes"] == storage.STORAGE_DEFAULTS["min_free_bytes"]
+    assert payload["can_release"] is False
+
+
+def test_the_page_calls_every_route_the_server_answers(service):
+    """``/api/collect`` shipped with nothing on the page that called it: the
+    terminal console could collect the store with ``g`` and the browser could
+    not, although the server had been answering the request all along."""
+    for marker in ('data-view="storage"', "api/storage", "api/collect",
+                   "api/release-group", "api/journal/"):
+        assert marker in PAGE, marker
+
+
+def test_collecting_from_the_page_goes_through_the_same_store_guards(tmp_path):
+    a_run(tmp_path / "runs")
+    store = tmp_path / "store"
+    (store / "objects").mkdir(parents=True)
+    running = serve(tmp_path / "runs", store, cache=tmp_path / "sizes.json", allow_release=True)
+    try:
+        status, payload = fetch(running.url + "api/collect", {"apply": False})
+        assert status == 200 and payload["plan"]["to_trash"] == []
+        _status, reported = fetch(running.url + "api/storage")
+        assert reported["can_release"] is True
+    finally:
+        running.stop()
+
+
+def test_a_group_is_reclaimed_by_typing_the_headings_own_name(tmp_path):
+    """The terminal console reclaims a whole heading at once and asks for the
+    heading's name, not a run's. The page drew the same headings and could only
+    release the runs under them one at a time."""
+    a_run(tmp_path / "runs", "group-a")
+    a_run(tmp_path / "runs", "group-b")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_release=True, quiet_s=0.0)
+    try:
+        status, planned = fetch(running.url + "api/release-group",
+                                {"name": "rsibench_gpqa", "level": "compact", "apply": False,
+                                 "runs": ["group-a", "group-b"]})
+        assert status == 200, planned
+        assert [item["run"] for item in planned["released"]] == ["group-a", "group-b"]
+        assert planned["applied"] is False and planned["refused"] == []
+        assert planned["freed_human"]
+        # A run's own name is not the group's name, so it does not confirm one.
+        status, refused = fetch(running.url + "api/release-group",
+                                {"name": "rsibench_gpqa", "level": "delete", "apply": True,
+                                 "runs": ["group-a"], "confirm": "group-a"})
+        assert status == 400 and "group" in refused["error"]
+        assert (tmp_path / "runs/group-a").is_dir()
+    finally:
+        running.stop()
+
+
+def test_a_read_only_console_reclaims_no_group_either(service):
+    status, body = fetch(service.url + "api/release-group",
+                         {"name": "rsibench_gpqa", "level": "delete", "apply": True,
+                          "runs": ["web-demo"], "confirm": "rsibench_gpqa"})
+    assert status == 403 and "read-only" in body["error"]
+    assert (service.catalog.runs_root / "web-demo").is_dir()
+
+
+def test_the_journal_answers_with_the_rows_as_they_were_written(service):
+    status, payload = fetch(service.url + "api/journal/web-demo")
+    assert status == 200, payload
+    assert payload["total"] == 4 and payload["matched"] == 4
+    assert [item["n"] for item in payload["rows"]] == [0, 1, 2, 3]
+    assert payload["rows"][2]["row"]["event"] == "submit"
+    assert payload["rows"][2]["row"]["aggregate"] == 0.42
+    assert {"event": "eval.last_result", "count": 2} in payload["census"]
+
+
+def test_the_journal_carries_no_credential_either(service):
+    # The status is asserted first on purpose: a 404 answers every assertion
+    # below it, and a guard that a missing route satisfies is not a guard.
+    status, payload = fetch(service.url + "api/journal/web-demo")
+    assert status == 200 and payload["rows"]
+    assert "a-credential-no-listing-may-carry" not in json.dumps(payload)
+
+
+def test_the_journal_names_a_run_and_never_a_path(service):
+    status, body = fetch(service.url + "api/journal/web-demo")
+    assert status == 200 and body["total"] == 4
+    for name in ("../../etc", "web-demo/../..", "nope", ""):
+        status, _body = fetch(service.url + "api/journal/" + name)
+        assert status == 404, name
+
+
+def test_the_journal_shows_a_row_whose_fields_the_narrative_has_no_name_for(tmp_path):
+    """A real ``loop_step_started`` row, from ac001-val-gepa-20261106a: of the
+    four fields it carries, ``run_facts.NOTABLE`` lists none, so the narrative
+    shows all twenty of that run's such rows as a bare event name and nothing
+    else. The raw journal is where what the loop actually did can be read."""
+    run = a_run(tmp_path / "runs", "web-steps")
+    (run / "monitor_trajectory.jsonl").write_text(json.dumps(
+        {"ts": "2026-11-06T03:07:44Z", "event": "loop_step_started",
+         "schema": "rsiplat.monitor.trajectory.v1", "step": "round/1/observe/0",
+         "operation": "pareto_select", "position": "observe", "performer": "plugin"}) + "\n",
+        encoding="utf-8")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", cache=tmp_path / "sizes.json")
+    try:
+        _status, detail = fetch(running.url + "api/run/web-steps")
+        assert detail["trajectory"][0]["highlights"] == []
+        _status, raw = fetch(running.url + "api/journal/web-steps")
+    finally:
+        running.stop()
+    row = raw["rows"][0]["row"]
+    assert row["operation"] == "pareto_select" and row["step"] == "round/1/observe/0"
+    assert row["performer"] == "plugin" and row["position"] == "observe"
+
+
+def test_the_journal_narrows_to_one_event_and_pages_from_either_end(tmp_path):
+    """The shape of a real layered run again: the waiting outnumbers everything,
+    so a reader needs the rows of one event and both ends of the file."""
+    run = a_run(tmp_path / "runs", "web-many")
+    rows = [{"ts": "2026-11-07T14:00:00Z", "event": "layer_started", "ok": True}]
+    rows += [{"ts": "2026-11-07T14:00:01Z", "event": "layer.await", "ok": True,
+              "index": n} for n in range(300)]
+    rows += [{"ts": "2026-11-07T23:00:00Z", "event": "child_run_finished", "ok": False,
+              "returncode": 1}]
+    (run / "monitor_trajectory.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", cache=tmp_path / "sizes.json")
+    try:
+        _status, head = fetch(running.url + "api/journal/web-many?start=0&limit=3")
+        _status, tail = fetch(running.url + "api/journal/web-many?start=-1&limit=3")
+        _status, only = fetch(running.url + "api/journal/web-many?event=layer_started")
+    finally:
+        running.stop()
+    assert head["total"] == 302 and [item["n"] for item in head["rows"]] == [0, 1, 2]
+    assert [item["n"] for item in tail["rows"]] == [299, 300, 301]
+    assert tail["start"] == 299
+    assert tail["rows"][-1]["row"]["ok"] is False
+    assert only["event"] == "layer_started" and only["matched"] == 1
+    assert only["total"] == 302 and [item["n"] for item in only["rows"]] == [0]
+    assert only["census"][0] == {"event": "layer.await", "count": 300}
+
+
+def test_a_launch_can_continue_a_generation_or_start_from_a_recorded_node(tmp_path, monkeypatch):
+    """``scripts/launch_example.py`` takes --parent-run and --from-node, and
+    ``run_control.launch`` has always passed both on. The page sent neither, so
+    a continuation could be started from a terminal and not from a browser."""
+    from rsiplat import run_control
+
+    seen = {}
+
+    def record(site_path, site, example, run_id, **rest):
+        seen.update(example=example, run_id=run_id, **rest)
+        return {"check_ok": True, "ok": True, "run_id": run_id}
+
+    monkeypatch.setattr(run_control, "launch", record)
+    a_run(tmp_path / "runs")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_launch=True)
+    monkeypatch.setattr(running.catalog, "site", lambda: (tmp_path / "site.json", {}))
+    try:
+        status, body = fetch(running.url + "api/launch",
+                             {"example": "demo", "run_id": "web-next", "check_only": True,
+                              "parent_run": "web-demo", "from_node": "web-demo:node-7"})
+        assert status == 200, body
+    finally:
+        running.stop()
+    assert seen["parent_run"] == "web-demo"
+    assert seen["from_node"] == "web-demo:node-7"
+
+
+def test_the_launcher_is_told_which_runs_have_a_node_to_start_from(tmp_path):
+    from rsiplat.run_nodes import NODES_DIR
+
+    run = a_run(tmp_path / "runs")
+    node = run / NODES_DIR / "node-7"
+    node.mkdir(parents=True)
+    (node / "node.json").write_text(json.dumps({"kind": "startup", "recorded_at": 1.0}),
+                                    encoding="utf-8")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_launch=True)
+    try:
+        _status, options = fetch(running.url + "api/launch/options")
+    finally:
+        running.stop()
+    assert options["nodes"] == {"web-demo": ["node-7"]}
