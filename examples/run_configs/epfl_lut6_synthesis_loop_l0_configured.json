@@ -251,7 +251,8 @@
           "mode": "attempts",
           "max_attempts": 4,
           "min_attempts": 1
-        }
+        },
+        "provisioning_timeout_s": 21600
       }
     }
   },

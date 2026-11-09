@@ -263,7 +263,8 @@
         "lease_images": {
           "env": "{site:agent_runner_image}",
           "worker": "{site:agent_runner_image}"
-        }
+        },
+        "provisioning_timeout_s": 21600
       }
     }
   }
