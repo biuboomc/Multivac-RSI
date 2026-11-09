@@ -1,0 +1,236 @@
+"""A launch pre-flights the driver credential before it can spend anything.
+
+Nothing in this release line verified that a run's driver key could bill a
+model call before the run started spending. ``run_config.check`` -- what
+``--check-only`` runs -- is entirely static, ``AgentDriver.health()`` had no
+production caller, and the ``health_path`` in a run's ``check.log`` is the
+driver spec being *recorded* rather than evidence that anything probed it. Runs
+died on their first turn for this at roughly ten GPU-hours each.
+
+These tests drive ``scripts/launch_example.py`` against a gateway on a loopback
+port, so the pre-flight's refusal is a real HTTP refusal with a real body. No
+real key, endpoint or site value appears anywhere in this file.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = "epfl_lut6_synthesis_configured"
+SITE = ROOT / "examples/sites/example.json"
+
+#: A key that exists only here.
+PROBE_KEY = "test-only-not-a-credential"
+#: The variable the shipped examples name for the driver credential.
+KEY_ENV = "RSI_DRIVER_KEY"
+
+BILLS = (200, {"choices": [{"message": {"content": "ok"}}],
+               "usage": {"prompt_tokens": 3, "completion_tokens": 1}})
+OUT_OF_QUOTA = (403, {"error": {"message": "insufficient user quota", "type": "new_api_error",
+                                "code": "insufficient_user_quota", "user_quota": 0.0}})
+
+
+class _Gateway:
+    """A model gateway on a loopback port, answering one way for completions."""
+
+    def __init__(self, completion):
+        self.completion = completion
+        self.sent: list[str] = []
+        gateway = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                status, payload = gateway.completion
+                raw = json.dumps(payload).encode("utf-8")
+                gateway.sent.append(self.path)
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.worker.start()
+        return self
+
+    def __exit__(self, *args):
+        self.server.shutdown()
+        self.server.server_close()
+        self.worker.join(timeout=10)
+        return False
+
+    @property
+    def base_url(self) -> str:
+        host, port = self.server.server_address[:2]
+        return f"http://{host}:{port}/v1"
+
+
+def launcher():
+    spec = importlib.util.spec_from_file_location("launch_example", ROOT / "scripts/launch_example.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _staged(module, monkeypatch, tmp_path, *, gateway_url, key=PROBE_KEY, started=None):
+    """main() with no git archive, no plugin check and no controller.
+
+    The site profile's ``llm_gateway`` is pointed at the loopback gateway, so
+    the ``{site:llm_gateway}`` the example binds is the endpoint the pre-flight
+    reaches. ``controller_env`` returns exactly the mapping the controller
+    would get, which is where the pre-flight takes the key from -- one
+    resolution path for both, so a launch cannot probe a different credential
+    than it runs with.
+    """
+    profile = json.loads(SITE.read_text(encoding="utf-8"))
+    values = {**profile["values"], "llm_gateway": gateway_url, "container_engine": "docker",
+              "container_proxy_host": profile["control_host"]}
+    profile = {name: value for name, value in profile.items() if name != "storage"}
+    profile.update(values=values, runs_root=str(tmp_path / "runs"),
+                   records_root=str(tmp_path / "records"))
+    (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(module, "load_site", lambda path: profile)
+    monkeypatch.setattr(module, "snapshot", lambda given: (ROOT, "0000000"))
+    monkeypatch.setattr(module, "controller_env",
+                        lambda given, snap, run_id: dict({KEY_ENV: key} if key else {}))
+
+    class _Checked:
+        returncode = 0
+
+    class _Started:
+        pid = 4242
+
+    monkeypatch.setattr(module.subprocess, "run", lambda argv, **kwargs: _Checked())
+    monkeypatch.setattr(module.subprocess, "Popen",
+                        lambda *args, **kwargs: (started.append(kwargs) if started is not None else None)
+                        or _Started())
+    return profile
+
+
+def _run(module, capsys, run_id, *extra):
+    code = module.main(["--site", str(SITE), EXAMPLE, run_id, *extra])
+    return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_a_key_that_cannot_bill_refuses_the_launch_and_leaves_the_run_id_free(tmp_path, monkeypatch,
+                                                                             capsys):
+    """The gap this closes. The run id survives, exactly as a failed check leaves it."""
+    module = launcher()
+    started: list = []
+    with _Gateway(OUT_OF_QUOTA) as gateway:
+        profile = _staged(module, monkeypatch, tmp_path, gateway_url=gateway.base_url,
+                          started=started)
+        code, summary = _run(module, capsys, "run-noquota")
+        assert gateway.sent == ["/v1/chat/completions"]
+    assert code == 1
+    assert started == []  # no controller, so no worker lease and no GPU
+    reading = summary["driver_probe"]
+    assert reading["outcome"] == "could_not_bill" and reading["billed"] is False
+    assert reading["status"] == 403 and reading["error_code"] == "insufficient_user_quota"
+    assert reading["balance"] == "0.0"
+    assert reading["base_url"] == gateway.base_url and reading["api_key_env"] == KEY_ENV
+    records = Path(profile["records_root"])
+    assert not (records / "run-noquota").exists() and list(records.iterdir()) == []
+    assert PROBE_KEY not in json.dumps(summary)
+
+
+def test_a_key_that_bills_is_let_through_and_the_reading_is_reported(tmp_path, monkeypatch, capsys):
+    module = launcher()
+    started: list = []
+    with _Gateway(BILLS) as gateway:
+        profile = _staged(module, monkeypatch, tmp_path, gateway_url=gateway.base_url,
+                          started=started)
+        code, summary = _run(module, capsys, "run-ok")
+        assert gateway.sent == ["/v1/chat/completions"]
+    assert code == 0 and len(started) == 1
+    assert summary["driver_probe"]["outcome"] == "billed"
+    assert summary["driver_probe"]["usage"] == {"prompt_tokens": 3, "completion_tokens": 1}
+    assert (Path(profile["records_root"]) / "run-ok" / "controller.json").is_file()
+
+
+def test_no_probe_driver_sends_nothing_and_launches_anyway(tmp_path, monkeypatch, capsys):
+    """Opting out is one flag, and opting out really does contact nothing."""
+    module = launcher()
+    started: list = []
+    with _Gateway(OUT_OF_QUOTA) as gateway:
+        _staged(module, monkeypatch, tmp_path, gateway_url=gateway.base_url, started=started)
+        code, summary = _run(module, capsys, "run-skip", "--no-probe-driver")
+        assert gateway.sent == []
+    assert code == 0 and len(started) == 1 and "driver_probe" not in summary
+
+
+def test_check_only_never_contacts_the_gateway(tmp_path, monkeypatch, capsys):
+    """``check()`` stays offline-safe: a check is not a launch and spends nothing."""
+    module = launcher()
+    with _Gateway(OUT_OF_QUOTA) as gateway:
+        _staged(module, monkeypatch, tmp_path, gateway_url=gateway.base_url)
+        code, summary = _run(module, capsys, "run-check", "--check-only")
+        assert gateway.sent == []
+    assert code == 0 and "driver_probe" not in summary
+
+
+def test_a_launch_with_no_key_in_the_controller_env_is_not_probed_and_still_starts(tmp_path,
+                                                                                  monkeypatch,
+                                                                                  capsys):
+    """Three outcomes, not two. "Nothing established" is neither a pass nor a bar.
+
+    This is the offline path: no credential reached the process, so nothing is
+    sent anywhere and the launch is not blocked on a reading nobody could take.
+    """
+    module = launcher()
+    started: list = []
+    with _Gateway(OUT_OF_QUOTA) as gateway:
+        _staged(module, monkeypatch, tmp_path, gateway_url=gateway.base_url, key=None,
+                started=started)
+        code, summary = _run(module, capsys, "run-nokey")
+        assert gateway.sent == []
+    assert code == 0 and len(started) == 1
+    reading = summary["driver_probe"]
+    assert reading["outcome"] == "not_probed" and reading["billed"] is False
+    assert KEY_ENV in reading["reason"] and "credential_files" in reading["reason"]
+
+
+def test_the_default_is_one_line_and_both_flags_work_either_way(tmp_path, monkeypatch, capsys):
+    """Whichever default ships, the other spelling must still be available.
+
+    A default nobody can flip without editing argparse in two places is how a
+    pre-flight ends up either mandatory or dead.
+    """
+    module = launcher()
+    assert isinstance(module.PROBE_DRIVER_BY_DEFAULT, bool)
+    started: list = []
+    with _Gateway(OUT_OF_QUOTA) as gateway:
+        _staged(module, monkeypatch, tmp_path, gateway_url=gateway.base_url, started=started)
+        monkeypatch.setattr(module, "PROBE_DRIVER_BY_DEFAULT", not module.PROBE_DRIVER_BY_DEFAULT)
+        flag = "--no-probe-driver" if module.PROBE_DRIVER_BY_DEFAULT else "--probe-driver"
+        # The flag opposite to the flipped default still decides, both ways.
+        code, summary = _run(module, capsys, "run-flip", flag)
+        probed_with_flag = gateway.sent == ["/v1/chat/completions"]
+    assert probed_with_flag is (flag == "--probe-driver")
+    assert ("driver_probe" in summary) is (flag == "--probe-driver")
+    assert code == (1 if flag == "--probe-driver" else 0)
+
+
+@pytest.mark.parametrize("declared", [None, {}])
+def test_a_configuration_with_no_driver_has_nothing_to_pre_flight(declared):
+    """``probe_driver`` answers for a config that names no driver at all."""
+    module = launcher()
+    config = {"agent": {} if declared is None else {"driver": declared}}
+    reading = module.probe_driver(config, {KEY_ENV: PROBE_KEY})
+    assert reading.outcome == "not_probed" and reading.billed is False
+    assert "no agent.driver" in reading.reason

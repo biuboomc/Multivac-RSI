@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -45,6 +46,164 @@ class AgentDriver(Protocol):
 
 #: Inference operation per supported API protocol (relative to the base URL).
 OPERATIONS = {"chat_completions": "/chat/completions", "responses": "/responses", "messages": "/messages"}
+
+#: The key billed one call at the endpoint named in the reading.
+BILLED = "billed"
+#: The endpoint answered and refused: this key will not bill a call there.
+COULD_NOT_BILL = "could_not_bill"
+#: A precondition was missing, so nothing at all was established either way.
+NOT_PROBED = "not_probed"
+
+#: Body fields that have carried a remaining balance, innermost first.
+_BALANCE_FIELDS = ("balance", "user_quota", "remaining_quota", "quota_remaining",
+                   "remaining", "credit", "credits", "quota")
+#: A balance stated in prose rather than in a field of its own. new-api writes
+#: its quota refusals in Chinese, so both spellings are matched.
+_BALANCE_IN_TEXT = re.compile(
+    r"(?:balance|quota|credit|余额|额度)\D{0,24}(-?\d+(?:\.\d+)?)", re.IGNORECASE)
+#: How long a pre-flight waits. Deliberately not ``spec.timeout_s``: that is an
+#: inference deadline (7200s in every shipped example) and a pre-flight that
+#: inherits it stops being a pre-flight -- it becomes a two-hour hang in front
+#: of a launch, which is the failure mode it exists to prevent.
+PROBE_TIMEOUT_S = 30.0
+
+
+def _error_body_fields(body: object) -> tuple[Any, Any, Any]:
+    """``(code, type, message)`` as the body states them, at either nesting.
+
+    Three shapes are in play and none of them is a superset of the others::
+
+        {"type": "new_api_error", "message": "Invalid token"}      # new-api, direct
+        {"code": "invalid_api_key", "message": "Invalid API key"}  # tensoris, proxied
+        {"error": {"code": ..., "type": ..., "message": ...}}      # OpenAI's own
+
+    ``code`` and ``type`` are kept apart rather than folded into one
+    "signature", because which of the two a gateway fills *is* how the two
+    gateways above are told apart; collapsing them loses the distinction that
+    makes a refusal attributable.
+    """
+    if not isinstance(body, dict):
+        return None, None, None
+    inner = body.get("error") if isinstance(body.get("error"), dict) else {}
+
+    def pick(name: str):
+        return inner.get(name) if inner.get(name) is not None else body.get(name)
+
+    return pick("code"), pick("type"), pick("message")
+
+
+def _balance_in(value: object, depth: int = 0) -> str | None:
+    """Any remaining balance the body states, as the body wrote it."""
+    if depth > 6:
+        return None
+    if isinstance(value, dict):
+        for name in _BALANCE_FIELDS:
+            found = value.get(name)
+            if isinstance(found, (int, float)) and not isinstance(found, bool):
+                return str(found)
+            if isinstance(found, str) and found.strip():
+                return found.strip()
+        for child in value.values():
+            found = _balance_in(child, depth + 1)
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for child in value:
+            found = _balance_in(child, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+@dataclass(frozen=True)
+class DriverProbe:
+    """What one minimal *billed* call established about a driver's credential.
+
+    This is the reading ``health()`` could never be.  A bool cannot say which
+    of several very different things happened, and the thing it reported --
+    that a listing path answered -- is not the thing anyone wanted to know.
+    Measured on the gateways this platform uses: ``/models`` answers 200 for a
+    key that is refused on a completion in the same second.  So the only
+    question worth asking is whether the key *bills a call*, and the only way
+    to ask it is to bill one.
+
+    ``outcome`` is one of three, never two:
+
+    ``BILLED``
+        The endpoint named here accepted a completion for this key.
+    ``COULD_NOT_BILL``
+        The endpoint answered and refused.  A run started on this credential
+        dies on its first turn.  ``status``, ``error_code``, ``error_type`` and
+        ``balance`` are what it said, so the refusal is attributable.
+    ``NOT_PROBED``
+        Nothing was established, in either direction, and ``reason`` says why:
+        no driver was configured, no key resolved for ``api_key_env``, or
+        nothing answered at the endpoint at all.  This is not a pass.  It is
+        also not a failure: the pre-flight runs on the control host, and a
+        control host that cannot reach the gateway does not prove a worker
+        cannot (workers reach it through the configured driver proxy).
+
+    A 2xx that is not shaped like a completion is ``COULD_NOT_BILL``, not
+    ``BILLED``.  That clause is the whole point: a listing answer, which is
+    what a 200 on ``/models`` is, must never be reported as the key working.
+
+    ``base_url`` and ``path`` name the endpoint reached.  The key itself is
+    never a field here, never in ``to_dict``, and never in ``summary``.
+    """
+
+    outcome: str
+    base_url: str = ""
+    path: str = ""
+    model: str = ""
+    api_key_env: str = ""
+    status: int | None = None
+    error_code: str | None = None
+    error_type: str | None = None
+    message: str | None = None
+    balance: str | None = None
+    completion_shaped: bool = False
+    usage: dict[str, int] | None = None
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if self.outcome not in {BILLED, COULD_NOT_BILL, NOT_PROBED}:
+            raise ValueError(f"unknown driver probe outcome: {self.outcome!r}")
+
+    @property
+    def billed(self) -> bool:
+        """Did this key bill a call?  Only ``BILLED`` answers yes."""
+        return self.outcome == BILLED
+
+    @property
+    def established(self) -> bool:
+        """Did the probe establish anything at all about the credential?"""
+        return self.outcome != NOT_PROBED
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "outcome": self.outcome, "billed": self.billed, "base_url": self.base_url,
+            "path": self.path, "model": self.model, "api_key_env": self.api_key_env,
+            "status": self.status, "error_code": self.error_code, "error_type": self.error_type,
+            "message": self.message, "balance": self.balance,
+            "completion_shaped": self.completion_shaped, "usage": self.usage,
+            "reason": self.reason, "summary": self.summary(),
+        }
+
+    def summary(self) -> str:
+        """One line an operator can act on, naming the endpoint and the signature."""
+        where = f"{self.base_url}{self.path}"
+        if self.outcome == BILLED:
+            spent = f", usage {self.usage}" if self.usage else ""
+            return f"the key in {self.api_key_env or '(none)'} billed a call at {where}{spent}"
+        if self.outcome == NOT_PROBED:
+            return f"nothing established about {where}: {self.reason}"
+        said = ", ".join(part for part in (
+            f"status {self.status}" if self.status is not None else "",
+            f"code {self.error_code!r}" if self.error_code is not None else "",
+            f"type {self.error_type!r}" if self.error_type is not None else "",
+            f"balance {self.balance}" if self.balance is not None else "",
+        ) if part)
+        return f"{where} refused the call ({said or 'no signature in the body'}); {self.reason}"
 
 
 @dataclass(frozen=True)
@@ -290,15 +449,18 @@ class OpenAICompatibleDriver:
             raise ValueError('driver request preparation must return request bytes')
         return prepared
 
-    def _send_request(self, path: str, payload: bytes | None = None) -> dict:
+    def _send_request(self, path: str, payload: bytes | None = None,
+                      *, timeout_s: float | None = None) -> dict:
+        """``timeout_s`` overrides the spec's inference deadline for a pre-flight."""
         headers = {"Accept": "application/json"}
         if payload is not None:
             headers["Content-Type"] = "application/json"
         headers.update(self._auth_headers())
         req = Request(self.spec.normalized_base_url + path, data=payload, headers=headers,
                       method="POST" if payload is not None else "GET")
+        deadline = self.spec.timeout_s if timeout_s is None else timeout_s
         try:
-            with self._opener(req, timeout=self.spec.timeout_s) as resp:  # type: ignore[call-arg]
+            with self._opener(req, timeout=deadline) as resp:  # type: ignore[call-arg]
                 raw = resp.read()
         except (HTTPError, URLError, OSError, TimeoutError, socket.timeout):
             raise
@@ -409,7 +571,150 @@ class OpenAICompatibleDriver:
         self.usage.completion_tokens += int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
         return result
 
+    def probe(self, *, max_tokens: int = 1, timeout_s: float | None = None) -> DriverProbe:
+        """Bill one minimal call, and report what that established.
+
+        Nothing else in this platform asks a driver's credential whether it
+        works before a run starts spending on it.  ``check()`` is entirely
+        static by design, and the ``health_path`` that shows up in a run's
+        ``check.log`` is the spec being *recorded*, not a probe that ran.  Runs
+        have died on their first turn for this, at roughly ten GPU-hours each.
+
+        One completion, ``max_tokens=1``, and no ``reasoning_allowance`` added:
+        the question is whether the provider bills the call, not whether it
+        produces text, so a reasoning model is not given a thinking budget it
+        would charge for.  Billing is therefore read off the *shape* of the
+        answer plus any usage it reports, never off the presence of text --
+        ``complete()`` raises on an empty completion, and an empty completion
+        is still a billed one.
+
+        Deliberately not metered: there is no run and no budget yet, which is
+        what a pre-flight is for.  The spend is still visible -- it lands in
+        ``usage`` like any other request -- and it is one token.
+
+        ``timeout_s`` defaults to :data:`PROBE_TIMEOUT_S` rather than the
+        spec's inference deadline; see that constant.
+        """
+        spec = self.spec
+        where = dict(base_url=spec.normalized_base_url, path=spec.operation, model=spec.model,
+                     api_key_env=spec.api_key_env)
+        if spec.api_key_env and not self._api_key:
+            return DriverProbe(NOT_PROBED, **where, reason=(
+                f"this driver names {spec.api_key_env} and no value for it reached this process, so a "
+                "probe would send no Authorization header at all and the endpoint would refuse it as a "
+                "wrong key rather than an absent one; the site profile's credential_files is what "
+                f"exports {spec.api_key_env}"))
+        messages = [{"role": "user", "content": "ping"}]
+        field_name = "input" if spec.api_protocol == "responses" else "messages"
+        body = {"model": spec.model, field_name: messages,
+                spec.output_limit_parameter: int(max_tokens)}
+        payload = json.dumps(body).encode("utf-8")
+        self.usage.requests += 1
+        try:
+            result = self._send_request(spec.operation, payload,
+                                        timeout_s=PROBE_TIMEOUT_S if timeout_s is None else timeout_s)
+        except HTTPError as refusal:
+            self.usage.failures += 1
+            return self._refusal_reading(refusal, where)
+        except (URLError, OSError, TimeoutError, socket.timeout) as unreachable:
+            self.usage.failures += 1
+            return DriverProbe(NOT_PROBED, **where, reason=(
+                f"nothing answered at that endpoint ({type(unreachable).__name__}: {unreachable}), so "
+                "the credential was never offered and is neither confirmed nor refused; this host may "
+                "simply have no route to the gateway, which a worker reaching it through the driver "
+                "proxy would not share"))
+        except ValueError as malformed:
+            self.usage.failures += 1
+            return DriverProbe(COULD_NOT_BILL, **where, status=200, reason=(
+                f"the endpoint answered 200 with a body this platform refuses to parse ({malformed}), so "
+                "no call was established as billed"))
+        return self._answer_reading(result, where)
+
+    def _refusal_reading(self, refusal: HTTPError, where: dict) -> DriverProbe:
+        """An HTTP refusal, read for everything that distinguishes its causes."""
+        try:
+            raw = refusal.read().decode("utf-8", errors="replace")
+        except Exception:
+            raw = ""
+        try:
+            parsed = json.loads(raw) if raw.strip() else None
+        except ValueError:
+            parsed = None
+        code, kind, message = _error_body_fields(parsed)
+        balance = _balance_in(parsed)
+        if balance is None and isinstance(message, str):
+            found = _BALANCE_IN_TEXT.search(message)
+            balance = found.group(1) if found else None
+        status = int(refusal.code)
+        if status == 401:
+            reason = ("a 401 has three readings and the status code separates none of them: the base_url "
+                      "is not where this key lives, the key is spent, or the key is wrong. The body's "
+                      "code/type above is what tells them apart -- compare it with the gateway the site "
+                      f"profile binds, and with the file that exports {where['api_key_env'] or 'the key'}")
+        elif status == 403:
+            reason = ("the endpoint knows this key and declined to bill it" + (
+                f"; it reports {balance} remaining" if balance is not None
+                else "; the body states no remaining balance"))
+        else:
+            reason = (f"the endpoint answered {status} rather than accepting a completion, so this key "
+                      "bills nothing here")
+        text = (str(message) if message is not None else (raw.strip()[:400] or None))
+        return DriverProbe(COULD_NOT_BILL, **where, status=status,
+                           error_code=None if code is None else str(code),
+                           error_type=None if kind is None else str(kind),
+                           message=text, balance=balance, reason=reason)
+
+    def _answer_reading(self, result: Mapping[str, object], where: dict) -> DriverProbe:
+        """A 2xx answer: billed only if it is actually a completion for this protocol."""
+        protocol_field = {"messages": "content", "responses": "output"}.get(
+            self.spec.api_protocol, "choices")
+        shaped = isinstance(result.get(protocol_field), list) and bool(result.get(protocol_field))
+        reported = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        prompt = int(reported.get("prompt_tokens") or reported.get("input_tokens") or 0)
+        completion = int(reported.get("completion_tokens") or reported.get("output_tokens") or 0)
+        self.usage.prompt_tokens += prompt
+        self.usage.completion_tokens += completion
+        usage = {"prompt_tokens": prompt, "completion_tokens": completion}
+        if not (shaped or prompt or completion):
+            # The clause this whole probe exists for. A listing answers 200 with
+            # a ``data`` array and no usage, which says nothing about billing.
+            code, kind, message = _error_body_fields(result)
+            listing = isinstance(result.get("data"), list)
+            return DriverProbe(COULD_NOT_BILL, **where, status=200, usage=usage,
+                              error_code=None if code is None else str(code),
+                              error_type=None if kind is None else str(kind),
+                              message=None if message is None else str(message), reason=(
+                "the endpoint answered 200 with " + ("a listing" if listing else "no completion") +
+                f" rather than a {protocol_field} completion and reported no tokens, so nothing was "
+                "billed; a 200 from a listing path is not evidence that this key can bill a call"))
+        return DriverProbe(BILLED, **where, status=200, completion_shaped=shaped, usage=usage,
+                           reason="the endpoint accepted and answered a completion for this key")
+
     def health(self) -> bool:
+        """Whether a GET of ``spec.health_path`` returned JSON.  Not a credential check.
+
+        **This has no production caller.**  ``grep -rn '.health()' src scripts
+        tests`` finds one hit, in this module's own test.  The bool contract is
+        kept as it is; what follows is what it means, which was never written
+        down and is narrower than the name suggests.
+
+        True says: something at ``base_url + health_path`` answered a GET with
+        parseable JSON, and if that JSON looked like a model listing, the first
+        id was recorded as a fingerprint.  That is all.
+
+        True does **not** say the key can bill a call, and on the gateways this
+        platform uses it routinely does not: ``/models`` answers 200 for a key
+        that is refused on a completion in the same second.  A listing path may
+        also not require a credential at all, so True can be returned for a key
+        that is wrong, spent, or absent.  False is no clearer -- it merges "no
+        route", "no such path" and "credential refused" into one bit, and a 401
+        there has the same three readings it has anywhere else.
+
+        Use :meth:`probe` for the question anyone actually has.  It bills one
+        minimal completion and returns a :class:`DriverProbe` saying which of
+        ``BILLED`` / ``COULD_NOT_BILL`` / ``NOT_PROBED`` happened, at which
+        endpoint, with the refusing gateway's own code/type and any balance.
+        """
         try:
             result = self._request(self.spec.health_path)
         except Exception:
@@ -468,4 +773,5 @@ def driver_env(spec: AgentDriverSpec) -> dict[str, str]:
     return out
 
 
-__all__ = ["AgentDriver", "AgentDriverSpec", "DriverUsage", "OpenAICompatibleDriver", "driver_env"]
+__all__ = ["BILLED", "COULD_NOT_BILL", "NOT_PROBED", "AgentDriver", "AgentDriverSpec",
+           "DriverProbe", "DriverUsage", "OpenAICompatibleDriver", "driver_env"]

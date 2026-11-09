@@ -36,6 +36,12 @@ The committed HEAD is archived into an immutable snapshot, so a running
 controller never sees later edits. Credentials are read from their files into
 the controller's environment only; they never enter argv, the launch config,
 logs or this script's output.
+
+A launch also pre-flights the run's own driver credential (``--probe-driver`` /
+``--no-probe-driver``): one minimal billed completion, after the static check
+has passed and before the record directory is claimed, so a key that cannot
+bill stops the launch instead of killing the run on its first turn. Nothing
+about the key reaches stdout except which variable was supposed to carry it.
 """
 from __future__ import annotations
 
@@ -52,6 +58,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
+from rsiplat.agent_driver import COULD_NOT_BILL  # noqa: E402
 from rsiplat.site_profile import bind_values, load_site, rjob_options  # noqa: E402
 from rsiplat.snapshot_metadata import differences as metadata_differences  # noqa: E402
 from rsiplat.snapshot_metadata import generated_files as metadata_files  # noqa: E402
@@ -60,6 +67,24 @@ from rsiplat.snapshot_metadata import write as write_metadata  # noqa: E402
 # Placeholder -> site field it is bound to (None: the run id).
 PLACEHOLDERS = {"REPLACE_WITH_CONTROL_HOST": "control_host", "REPLACE_WITH_EGRESS_PROXY": "egress_proxy",
                 "NEW_RUN_ID": None}
+
+#: Whether a launch pre-flights the driver credential unless told not to.
+#: THIS LINE IS THE DECISION. Flip it to False and ``--probe-driver`` becomes
+#: opt-in; nothing else changes, and both flags keep working either way.
+#:
+#: It ships True on the same argument ``check()`` already makes about operation
+#: resolution -- "an operation whose code nobody can find must fail before a
+#: run spends anything" (``run_config.check``). A credential that cannot bill a
+#: call is the same class of defect: the run cannot possibly work, and it is
+#: knowable now, before the GPU lease. Runs have died on their first turn for
+#: this at roughly ten GPU-hours each.
+#:
+#: The cost of True is one token per launch and one round trip. It is bounded
+#: because the pre-flight decides for itself whether it can run at all: with no
+#: ``agent.driver``, no value for the driver's ``api_key_env``, or no route to
+#: the endpoint, it reports NOT_PROBED and the launch proceeds. ``--check-only``
+#: never probes, and ``run_config.check`` stays entirely offline.
+PROBE_DRIVER_BY_DEFAULT = True
 
 
 def snapshot(site: dict) -> tuple[Path, str]:
@@ -396,6 +421,39 @@ def storage_check(site: dict) -> dict:
     return {}
 
 
+def probe_driver(config: dict, env: dict):
+    """Ask the run's own driver credential whether it bills a call. One reading.
+
+    Nothing else verifies this. ``run_config.check`` is static by design, and
+    the ``health_path`` that shows up in a run's ``check.log`` is the driver
+    spec being *recorded* -- no probe ran. ``AgentDriver.health()`` would not
+    have answered it anyway: it GETs a listing path, and on these gateways
+    ``/models`` returns 200 for a key that is refused on a completion in the
+    same second.
+
+    The key is taken from ``env`` -- the mapping ``controller_env`` built for
+    the controller -- rather than re-read from the site profile, so the
+    pre-flight offers exactly the credential the run would use and there is one
+    resolution path, not two. A caller that passes an env without the driver's
+    variable therefore gets NOT_PROBED, which is the correct reading: nothing
+    was established, and nothing was sent anywhere.
+
+    Scope, stated because it is narrower than "the launch is pre-flighted":
+    this probes the top-level ``agent.driver`` only. A layer stack's lower
+    layers, a ``loop.driver`` and a task evaluation's monitor driver each carry
+    their own spec, and a run whose layers name different endpoints or key
+    variables is pre-flighted on one of them.
+    """
+    from rsiplat.agent_driver import NOT_PROBED, AgentDriverSpec, DriverProbe, OpenAICompatibleDriver
+    declared = (config.get("agent") or {}).get("driver")
+    if not isinstance(declared, dict) or not declared:
+        return DriverProbe(NOT_PROBED, reason="this run configuration declares no agent.driver, "
+                                              "so there is no credential to pre-flight")
+    spec = AgentDriverSpec(**{str(k): v for k, v in declared.items()})
+    key = env.get(spec.api_key_env) if spec.api_key_env else None
+    return OpenAICompatibleDriver(spec, api_key=key).probe()
+
+
 def controller_env(site: dict, snap: Path, run_id: str) -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(snap / "src")
@@ -446,6 +504,17 @@ def main(argv=None) -> int:
                         help="examples/config_fragments/<name>.json merged into the config, in order; "
                              "{config_dir} in a fragment is the example's folder")
     parser.add_argument("--from-node", help="SOURCE_RUN_ID[:NODE]: start from a recorded node of that run")
+    # One pair of flags over one default (PROBE_DRIVER_BY_DEFAULT), so the
+    # choice is a one-line change and neither spelling ever stops working.
+    parser.add_argument("--probe-driver", dest="probe_driver", action="store_true",
+                        default=PROBE_DRIVER_BY_DEFAULT,
+                        help="before starting the controller, bill one minimal completion on the run's "
+                             "agent.driver and refuse the launch if the key cannot bill"
+                             + (" (the default)" if PROBE_DRIVER_BY_DEFAULT else ""))
+    parser.add_argument("--no-probe-driver", dest="probe_driver", action="store_false",
+                        help="skip that pre-flight; the run's first turn becomes the first thing that "
+                             "tries the credential"
+                             + ("" if PROBE_DRIVER_BY_DEFAULT else " (the default)"))
     args = parser.parse_args(argv)
     try:
         args.site = resolve_site(args.site)
@@ -502,6 +571,22 @@ def main(argv=None) -> int:
                 summary["check_tail"] = [line for line in lines if line.strip()][-5:]
             print(json.dumps(summary))
             return 0 if checked.returncode == 0 else 1
+        if args.probe_driver:
+            # Here and nowhere else: after the static check has passed, so a
+            # configuration that cannot load never spends a token; before the
+            # record directory is claimed, so a refusal leaves the run id free
+            # exactly as a failed check does; and before any controller or
+            # worker lease exists, so a key that cannot bill costs a round trip
+            # rather than a run. --check-only returns above, so it never probes.
+            reading = probe_driver(config, env)
+            summary["driver_probe"] = reading.to_dict()
+            if reading.outcome == COULD_NOT_BILL:
+                # Refused, not warned: the first turn would fail, and the
+                # reading names the endpoint, the status, the gateway's own
+                # code/type and any balance, because a 401 has three readings
+                # and the status code separates none of them.
+                print(json.dumps(summary))
+                return 1
         launch_dir.mkdir(parents=True, exist_ok=False)
         for item in sorted(stage.iterdir()):
             item.replace(launch_dir / item.name)
