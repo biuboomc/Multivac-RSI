@@ -130,8 +130,8 @@
           "goal": "The run below you (L0) is not an Agent session: it is a configured loop on EPFL combinational benchmark LUT-6 mapping, walking its rounds on the platform's loop runner. Your improvement object is that loop itself -- its structure, which operation stands at which of the six positions. At each activation you may hand it a different structure, which it runs from its next round.",
           "lower_cycle": "configured_loop",
           "lower_object": "epfl6-solver-harness",
-          "layer_commands": "rsiplat layer describe|status|history|trajectory|trace|files|read|ssh to observe; rsiplat layer pass|commit|revert to end an activation on the harness; layer.commit_loop (gate call, see agent_protocol_loop.md) to end an activation on the loop below",
-          "commit_loop_recipe": "python3 -c 'import json,sys;from rsiplat.agent_cli import _call;inv=json.load(open(\"/workspace/.rsi/inventory.json\"));print(json.dumps(_call(\"layer.commit_loop\",{\"message\":sys.argv[1],\"loop\":inv[\"replacement_loop\"]},timeout_s=300)))' \"<what you changed and why>\"",
+          "layer_commands": "rsiplat layer describe|status|history|trajectory|trace|files|read|ssh to observe; rsiplat layer pass|commit|revert to end an activation on the harness; rsiplat layer commit-loop to end an activation on the loop below",
+          "commit_loop_recipe": "rsiplat layer commit-loop -m \"<what you changed and why>\" --loop-from-inventory replacement_loop (reads replacement_loop below out of this file; --loop <file.json> hands down one you wrote yourself)",
           "replacement_loop_note": "replacement_loop below is a ready, valid structure: GEPA's four operations in place of FlashRSI's single coarse evolve. It is what to hand down at your first activation unless the evidence from round 1 argues otherwise. A structure you write yourself is accepted too, but it must declare all six positions, must not declare the Agent at experiment, and must carry no rounds or driver key -- those stay the lower run's.",
           "replacement_loop": {
             "schema_version": "rsiplat.loop_structure.v1",

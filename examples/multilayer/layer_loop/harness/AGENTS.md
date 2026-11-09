@@ -8,9 +8,10 @@ running the structure you give it.
 
 - The stack activates you between the lower loop's rounds. One activation, one
   decision.
-- Your decision is normally `layer.commit_loop`: the gate call in
-  `agent_protocol_loop.md`, which installs a structure for the round after this
-  one. `rsiplat layer pass -m "<why>"` is the other honest ending.
+- Your decision is normally `rsiplat layer commit-loop -m "<why>" --loop-from-inventory
+  replacement_loop` (or `--loop <file.json>` for one you wrote yourself, see
+  `agent_protocol_loop.md`), which installs a structure for the round after
+  this one. `rsiplat layer pass -m "<why>"` is the other honest ending.
 - Evidence first: before deciding, read what the loop below actually did
   (`rsiplat layer status|history|trajectory`, and its `loop/laps.jsonl` and
   `loop/steps.jsonl` through `rsiplat layer files` / `read`).

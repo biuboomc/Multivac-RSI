@@ -16,25 +16,21 @@ cover several positions at once through `covers`.
 ## You act only inside activations
 
 Each activation starts with a brief from the platform and ends with exactly one
-decision. The brief is written for a stack whose lower run has a harness, so it
-offers you `rsiplat layer commit`. **In this stack the decision you want is a
-loop**, and there is no `rsiplat layer` subcommand for it yet; it is a gate
-operation you call directly:
+decision. **In this stack the decision you want is a loop**, and the brief
+offers it:
 
-    python3 -c 'import json,sys;from rsiplat.agent_cli import _call;
-    inv=json.load(open("/workspace/.rsi/inventory.json"));
-    print(json.dumps(_call("layer.commit_loop",
-    {"message":sys.argv[1],"loop":inv["replacement_loop"]},
-    timeout_s=300)))' "<what you changed and why>"
+    rsiplat layer commit-loop -m "<what you changed and why>" \
+        --loop-from-inventory replacement_loop
 
-`commit_loop` records the structure as a version of the loop object below you
+`commit-loop` records the structure as a version of the loop object below you
 and installs it for L0's **next** round; it ends the activation, exactly as
 `commit` would. The ready structure in `replacement_loop` of
 `.rsi/inventory.json` is valid and is what to hand down unless round 1 argues
-otherwise. To hand down one you wrote yourself, replace the `loop` argument
-with it: an object of `schema_version`, `positions` and an optional `note` and
-`available`, and **no** `rounds` and **no** `driver` -- those belong to the
-lower run's own configuration and do not change.
+otherwise. To hand down one you wrote yourself, write it to a file in your
+workspace and pass `--loop <file.json>` instead: an object of `schema_version`,
+`positions` and an optional `note` and `available`, and **no** `rounds` and
+**no** `driver` -- those belong to the lower run's own configuration and do not
+change.
 
 The other two endings stay available and mean what they say:
 

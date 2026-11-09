@@ -606,6 +606,52 @@ def cmd_layer_ssh_proxy(args: argparse.Namespace) -> int:
                       f"rsiplat layer ssh {args.lease} --regrant")
 
 
+def _inventory_path() -> Path:
+    """``.rsi/inventory.json`` of the Agent's own workspace."""
+    roots = [root for root in (os.environ.get("RSI_WORKDIR"), os.getcwd()) if root]
+    candidates = [Path(root) / ".rsi" / "inventory.json" for root in roots or ["."]]
+    return next((path for path in candidates if path.is_file()), candidates[0])
+
+
+def _layer_loop(args: argparse.Namespace) -> dict[str, Any]:
+    """The structure ``layer commit-loop`` hands down: a file, or an inventory entry.
+
+    Read here rather than passed on as a path, because ``layer.commit_loop``
+    takes the parsed object: the Host checks it with the same two calls a
+    launch checks a declared loop with, and a path would have to resolve in the
+    Host's filesystem rather than in the Agent's workspace.
+    """
+    # Exactly one of the two is set: argparse requires one of a mutually
+    # exclusive pair, so "--loop was not given" is the inventory form -- and an
+    # empty key then reaches the inventory and is told it is not in it, rather
+    # than falling through to a path that is not there.
+    if args.loop is None:
+        key, path = args.loop_from_inventory, _inventory_path()
+        try:
+            inventory = json.loads(path.read_text(encoding="utf-8"))
+        except OSError as error:
+            raise RuntimeError(f"no inventory to take a loop from: {error}") from None
+        except ValueError as error:
+            raise RuntimeError(f"{path} is not readable JSON: {error}") from None
+        if not isinstance(inventory, dict) or key not in inventory:
+            held = ", ".join(sorted(inventory)) if isinstance(inventory, dict) and inventory else "(nothing)"
+            raise RuntimeError(f"{path} has no {key!r}; it holds: {held}")
+        loop, where = inventory[key], f"{path} [{key}]"
+    else:
+        source = Path(args.loop)
+        try:
+            loop = json.loads(source.read_text(encoding="utf-8"))
+        except OSError as error:
+            raise RuntimeError(f"cannot read the loop to hand down: {error}") from None
+        except ValueError as error:
+            raise RuntimeError(f"{source} is not readable JSON: {error}") from None
+        where = str(source)
+    if not isinstance(loop, dict):
+        raise RuntimeError(f"{where} is not a loop structure: that is a JSON object of schema_version and "
+                           "positions, declaring all six positions of one cycle")
+    return loop
+
+
 def cmd_layer(args: argparse.Namespace) -> int:
     op = args.layer_cmd
     payload: dict[str, Any] = {}
@@ -619,11 +665,17 @@ def cmd_layer(args: argparse.Namespace) -> int:
         payload["path"] = args.path
         if op == "read":
             payload.update(offset=args.offset, limit=args.limit)
-    elif op in {"commit", "pass", "revert"}:
+    elif op in {"commit", "commit-loop", "pass", "revert"}:
         payload["message"] = args.message
         if op == "revert":
             payload["version"] = args.version
-    return _emit_response(_call("layer." + op, payload, timeout_s=float(args.timeout)), raw=args.raw)
+        if op == "commit-loop":
+            payload["loop"] = _layer_loop(args)
+    # A subcommand is spelled with a hyphen and the gate operation it reaches
+    # with an underscore (``layer_link.LayerAction.OPERATIONS``); that is the
+    # only place the two names differ.
+    return _emit_response(_call("layer." + op.replace("-", "_"), payload, timeout_s=float(args.timeout)),
+                          raw=args.raw)
 
 
 def cmd_ssh_proxy(args: argparse.Namespace) -> int:
@@ -876,6 +928,8 @@ def build_parser() -> argparse.ArgumentParser:
                           ("files", "list a directory of a lower layer's Agent workspace"),
                           ("read", "read a file of a lower layer's Agent workspace"),
                           ("commit", "apply your edited lower harness and end this activation"),
+                          ("commit-loop", "give the cycle below a different loop structure and end this "
+                                          "activation (when that cycle is a configured loop)"),
                           ("pass", "end this activation without a change"),
                           ("revert", "give the lower layer an earlier harness version and end this activation")):
         operation = layer_sub.add_parser(command, help=text)
@@ -897,7 +951,15 @@ def build_parser() -> argparse.ArgumentParser:
             operation.add_argument("--limit", type=int, default=65536)
         if command == "revert":
             operation.add_argument("version", help="an earlier version such as v002 (rsiplat layer history)")
-        if command in {"commit", "pass", "revert"}:
+        if command == "commit-loop":
+            # One or the other, and one of them: a loop commit with no
+            # structure to hand down has nothing to mean.
+            source = operation.add_mutually_exclusive_group(required=True)
+            source.add_argument("--loop", metavar="PATH",
+                                help="a JSON file holding the loop structure to hand down")
+            source.add_argument("--loop-from-inventory", metavar="KEY",
+                                help="a ready structure under this key of .rsi/inventory.json")
+        if command in {"commit", "commit-loop", "pass", "revert"}:
             operation.add_argument("-m", "--message", required=True, help="what you decided and why")
         operation.add_argument("--timeout", type=float, default=300)
         operation.set_defaults(func=cmd_layer)

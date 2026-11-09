@@ -622,6 +622,15 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     structure = config.loop_structure() if structure is None else structure
     if structure.is_agent_driven:
         return None
+    # What this run's rounds are is this run's own statement to the layer above
+    # it (``layer_link.CYCLE_KINDS``): a layer cannot read it off its own
+    # declaration, because ``loop_operations.layer.declare`` gives the base
+    # cycle ``all_free`` whether an Agent session or this runner walks it. Said
+    # here, where the runner is about to walk them, so it holds for the first
+    # boundary and for the final review of a run that never reached one.
+    declare = getattr(getattr(host, "layer_link", None), "declare_cycle", None)
+    if callable(declare):
+        declare("configured_loop")
     broker = host.evaluation_session()
     extra = None
     hook = getattr(setup, "loop_services", None) if setup is not None else None

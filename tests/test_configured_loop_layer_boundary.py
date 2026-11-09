@@ -170,6 +170,51 @@ def handed(positions, version="v001", note=""):
     return {"version": version, "note": note, "loop": structure.to_dict()}
 
 
+def test_the_loop_runner_declares_the_cycle_before_it_walks_the_rounds(tmp_path):
+    """Which the layer above cannot read off its own declaration.
+
+    ``loop_operations.layer.declare`` gives the base cycle ``all_free`` whether
+    an Agent session or this runner walks its rounds, so the run that knows is
+    the one that says. Asserted at the first thing the runner does afterwards:
+    a layer polling the status must not see the default once a configured loop
+    is what is running.
+    """
+    from rsiplat.loop_host import run_configured_loop
+    from rsiplat.loop_structure import LoopStructure, parse_declared_loop, require_total
+
+    journal = Journal()
+    host, link = linked(tmp_path, journal)
+    assert link.cycle == "agent_session"
+    # Declared here rather than through ``handed``, which reaches for
+    # ``tests.test_loop_host``: nothing in this test needs the round loop.
+    structure = require_total(parse_declared_loop({
+        "schema_version": "rsiplat.loop_structure.v1",
+        "positions": {
+            "change": [{"name": "mutate", "plugin": "mutate = package:ops.py:mutate",
+                        "outputs": ["candidate"]}],
+            "change->experiment": {"nobody": "nothing between them here"},
+            "experiment": {"framework": "the billed evaluation"},
+            "experiment->observe": {"nobody": "nothing between them here"},
+            "observe": {"nobody": "the next lap reads the gate"},
+            "observe->change": {"nobody": "nothing between them here"}}}))
+
+    class Reached(Exception):
+        pass
+
+    def no_broker():
+        raise Reached()
+
+    host.evaluation_session = no_broker
+    with pytest.raises(Reached):
+        run_configured_loop(host, SimpleNamespace(), structure=structure)
+    assert link.cycle == "configured_loop"
+    # An agent-driven structure returns before any of that, and says nothing.
+    link.declare_cycle("agent_session")
+    assert run_configured_loop(host, SimpleNamespace(),
+                               structure=LoopStructure.all_free()) is None
+    assert link.cycle == "agent_session"
+
+
 def test_a_loop_is_installed_only_while_the_boundary_is_held(tmp_path):
     """The same rule as a harness, for a sharper reason: a loop replaced under
     a running lap leaves that lap's accounting describing a structure that is

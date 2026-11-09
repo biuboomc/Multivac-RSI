@@ -77,6 +77,7 @@ options——`declare()` 是配置和 `LoopStructure` 之间唯一的转换处�
 | 命令 | 作用 |
 |---|---|
 | `rsiplat layer commit -m …` | 把 `layer/aNNN/lower_harness/` 作为新版本装入下一层 |
+| `rsiplat layer commit-loop -m … --loop <文件>` | 下层是**配置循环**时，把一个新的循环结构装入下一层（`--loop-from-inventory <键>` 取 `.rsi/inventory.json` 里现成的结构） |
 | `rsiplat layer pass -m …` | 保持下一层当前 harness |
 | `rsiplat layer revert vNNN -m …` | 把更早的版本作为新版本重新装入 |
 

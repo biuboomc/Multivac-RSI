@@ -49,6 +49,13 @@ LAYER_SCHEMA = "rsiplat.layer.v1"
 #: Operations that start the base task's next round; refused while a finished
 #: round waits for the layers above.
 ROUND_START_OPS = frozenset({"eval.submit_attempt", "train.submit", "train.evaluate"})
+#: What a run walks in its rounds, as the layer above it sees it. A layer
+#: cannot read this off its own declaration -- ``layer.declare`` gives the base
+#: cycle ``all_free`` whether an Agent session or the platform's loop runner
+#: walks those rounds -- and it decides which decision the layer is offered at
+#: an activation, so the run that knows is the one that says it
+#: (:meth:`LayerLink.declare_cycle`).
+CYCLE_KINDS = ("agent_session", "configured_loop")
 #: How much of a new ``AGENTS.md`` travels in a boundary notice.
 NOTICE_HARNESS_CHARS = 16000
 _POLL_CAP_S = 50.0
@@ -140,9 +147,11 @@ class LayerLink:
     ``status()`` is what the layer above polls.
     """
 
-    def __init__(self, host, profile: AgentProfile, *, index: int | None = None):
+    def __init__(self, host, profile: AgentProfile, *, index: int | None = None,
+                 cycle: str = "agent_session"):
         self.host, self.profile = host, profile
         self.index = index
+        self.declare_cycle(cycle)
         self.boundary: dict | None = None
         self.released_round = 0
         self.rounds_source: Callable[[], list] = lambda: round_scores(host.run_dir)
@@ -152,10 +161,23 @@ class LayerLink:
         self._pending_loop: dict | None = None
         self._cond = threading.Condition()
 
+    def declare_cycle(self, cycle: str) -> None:
+        """Say what this run walks in its rounds (:data:`CYCLE_KINDS`).
+
+        The default is ``agent_session``, which is what every lower run was
+        before a layer was put over a configured loop;
+        ``rsiplat.loop_host.run_configured_loop`` says otherwise as it starts
+        walking the declared structure, which is the one place that knows
+        without being told.
+        """
+        if cycle not in CYCLE_KINDS:
+            raise ValueError("a run's cycle is one of " + ", ".join(CYCLE_KINDS))
+        self.cycle = cycle
+
     # -- status for the layer above
     def status(self) -> dict:
         with self._cond:
-            return {"schema_version": LAYER_SCHEMA, "index": self.index,
+            return {"schema_version": LAYER_SCHEMA, "index": self.index, "cycle": self.cycle,
                     "boundary": dict(self.boundary) if self.boundary else None,
                     "released_round": self.released_round, "rounds": self.rounds_source(),
                     "propagations": list(self.propagations), "harness_version": self.profile.version,
@@ -362,7 +384,8 @@ class LayerAction:
     def describe(self):
         c = self.coordinator
         return {"role": "layer", "index": c.index, "lower": f"L{c.index - 1}", "operations": list(self.OPERATIONS),
-                "lower_ssh": c.lower_ssh, "propagate_up": c.propagate_up, "max_turns_per_activation": c.max_turns}
+                "lower_cycle": c.lower_cycle, "lower_ssh": c.lower_ssh, "propagate_up": c.propagate_up,
+                "max_turns_per_activation": c.max_turns}
 
     def close(self):
         self.coordinator.close()

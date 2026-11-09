@@ -1544,3 +1544,143 @@ def test_the_gate_offers_commit_loop_and_delegates_it(tmp_path):
     answer = action.call("commit_loop", {"message": "through the gate",
                                          "loop": _loop_declaration()})
     assert answer["object"] == "L1-lower-loop"
+# ------------------------------- reaching commit_loop through the shipped CLI
+
+def _cli(monkeypatch):
+    """The CLI with its gate call captured: what ``rsiplat layer ...`` would send."""
+    from rsiplat import agent_cli
+    sent = []
+    monkeypatch.setattr(agent_cli, "_call",
+                        lambda op, payload=None, timeout_s=120.0: sent.append((op, payload, timeout_s))
+                        or {"ok": True, "result": {"committed": "v001"}})
+    return agent_cli, sent
+
+
+def test_the_cli_hands_down_a_structure_from_a_file(tmp_path, monkeypatch):
+    """The gate has routed ``layer.commit_loop`` since it was written; without
+    this the only way to reach it was a raw ``_call`` snippet in the harness."""
+    agent_cli, sent = _cli(monkeypatch)
+    path = tmp_path / "gepa.json"
+    path.write_text(json.dumps(_loop_declaration()), encoding="utf-8")
+    assert agent_cli.main(["layer", "commit-loop", "-m", "GEPA at change", "--loop", str(path)]) == 0
+    # The subcommand is hyphenated and the operation it reaches is not; that is
+    # the only difference between the two names.
+    assert sent == [("layer.commit_loop",
+                     {"message": "GEPA at change", "loop": _loop_declaration()}, 300.0)]
+
+
+def test_the_cli_takes_the_ready_structure_out_of_the_inventory(tmp_path, monkeypatch):
+    """A configured stack puts the structure to hand down in the inventory, so
+    the Agent names a key rather than copying a declaration by hand."""
+    agent_cli, sent = _cli(monkeypatch)
+    workspace = tmp_path / "workspace"
+    (workspace / ".rsi").mkdir(parents=True)
+    (workspace / ".rsi" / "inventory.json").write_text(json.dumps(
+        {"goal": "replace the loop below", "replacement_loop": _loop_declaration()}), encoding="utf-8")
+    monkeypatch.setenv("RSI_WORKDIR", str(workspace))
+    monkeypatch.chdir(tmp_path)
+    assert agent_cli.main(["layer", "commit-loop", "-m", "the ready one",
+                           "--loop-from-inventory", "replacement_loop"]) == 0
+    assert sent[0][1] == {"message": "the ready one", "loop": _loop_declaration()}
+
+
+def test_a_loop_the_cli_cannot_read_is_not_sent_as_something_else(tmp_path, monkeypatch, capsys):
+    agent_cli, sent = _cli(monkeypatch)
+    (tmp_path / ".rsi").mkdir()
+    (tmp_path / ".rsi" / "inventory.json").write_text(json.dumps({"goal": "x"}), encoding="utf-8")
+    monkeypatch.setenv("RSI_WORKDIR", str(tmp_path))
+    # A key the inventory does not hold, and the error says what it does hold.
+    assert agent_cli.main(["layer", "commit-loop", "-m", "m", "--loop-from-inventory", "nope"]) != 0
+    assert "it holds: goal" in capsys.readouterr().err
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+    assert agent_cli.main(["layer", "commit-loop", "-m", "m", "--loop", str(broken)]) != 0
+    listed = tmp_path / "listed.json"
+    listed.write_text("[]", encoding="utf-8")
+    assert agent_cli.main(["layer", "commit-loop", "-m", "m", "--loop", str(listed)]) != 0
+    assert agent_cli.main(["layer", "commit-loop", "-m", "m", "--loop", str(tmp_path / "gone.json")]) != 0
+    assert sent == [], "a loop that could not be read reached the gate anyway"
+
+
+def test_a_loop_commit_needs_a_message_and_exactly_one_structure(tmp_path, monkeypatch):
+    """``commit_loop`` refuses a messageless commit itself; a commit with no
+    structure to hand down has nothing to mean, so argparse refuses that here."""
+    agent_cli, sent = _cli(monkeypatch)
+    path = tmp_path / "loop.json"
+    path.write_text(json.dumps(_loop_declaration()), encoding="utf-8")
+    for argv in (["layer", "commit-loop", "--loop", str(path)],
+                 ["layer", "commit-loop", "-m", "m"],
+                 ["layer", "commit-loop", "-m", "m", "--loop", str(path),
+                  "--loop-from-inventory", "replacement_loop"]):
+        assert agent_cli.main(argv) != 0
+    assert sent == []
+
+
+def test_what_the_cli_sends_is_what_the_gate_operation_takes(tmp_path, monkeypatch):
+    """The two halves meet: the CLI's own payload, unchanged, through the gate."""
+    agent_cli, sent = _cli(monkeypatch)
+    path = tmp_path / "loop.json"
+    path.write_text(json.dumps(_loop_declaration()), encoding="utf-8")
+    assert agent_cli.main(["layer", "commit-loop", "-m", "straight through", "--loop", str(path)]) == 0
+    operation, payload, _timeout = sent[0]
+    _base, coordinator = _loop_committer(tmp_path / "stack")
+    answer = LayerAction(coordinator).call(operation.split(".", 1)[1], payload)
+    assert answer["object"] == "L1-lower-loop" and answer["depth"] == 1
+    assert coordinator.activations[-1]["decision"]["kind"] == "loop"
+
+
+# --------------------------- what the brief offers a layer over a loop
+
+def _brief_over(tmp_path, *, cycle, lower_object="base-harness"):
+    """This layer's activation brief, with the cycle below as the run reports it.
+
+    The kind travels the way it does in a run: the lower run declares it on its
+    own link, and the coordinator reads it out of the status it already polls.
+    """
+    base, coordinator = _loop_committer(tmp_path, lower_object=lower_object)
+    coordinator.versions.add(coordinator.lower_harness, round_=0, kind="initial",
+                             note="initial harness of L0", author="config")
+    base.layer_link.declare_cycle(cycle)
+    coordinator._observe(base.layer_link.status())
+    return coordinator, coordinator._brief(dict(coordinator.current), [])
+
+
+def test_a_layer_over_a_configured_loop_is_offered_commit_loop(tmp_path):
+    """Its improvement object is the cycle below, so the decision the brief
+    leads with is the loop -- not the harness of an Agent that is not there."""
+    coordinator, brief = _brief_over(tmp_path, cycle="configured_loop")
+    assert coordinator.lower_is_loop
+    assert "rsiplat layer commit-loop" in brief and "--loop-from-inventory" in brief
+    assert "a configured loop" in brief and "the base task Agent (L0)" not in brief
+    # The harness endings stay reachable, and say what they decide on.
+    assert "rsiplat layer commit -m" in brief and "rsiplat layer pass -m" in brief
+    assert "belongs to the Agent session that follows the loop" in brief
+
+
+def test_a_layer_over_an_agent_session_is_offered_what_it_always_was(tmp_path):
+    coordinator, brief = _brief_over(tmp_path, cycle="agent_session")
+    assert not coordinator.lower_is_loop
+    assert "the base task Agent (L0)" in brief and "commit-loop" not in brief
+    assert "rsiplat layer commit -m" in brief and "currently runs harness v000" in brief
+
+
+def test_a_loop_stack_that_cannot_name_the_object_below_is_told_so_in_the_brief(tmp_path):
+    """``commit_loop`` would refuse it; the brief says so before a turn is spent
+    finding out, and names what to declare."""
+    coordinator, brief = _brief_over(tmp_path, cycle="configured_loop", lower_object="")
+    assert "will be refused" in brief and "lower_object" in brief
+
+
+def test_the_lower_run_says_what_its_rounds_are_and_the_layer_reads_it(tmp_path):
+    """A layer cannot work this out from its own declaration: ``declare`` gives
+    the base cycle ``all_free`` whether an Agent or the loop runner walks it."""
+    base, coordinator = _loop_committer(tmp_path)
+    assert base.layer_link.status()["cycle"] == "agent_session"
+    assert coordinator.lower_cycle is None and not coordinator.lower_is_loop
+    base.layer_link.declare_cycle("configured_loop")
+    coordinator._observe(base.layer_link.status())
+    assert coordinator.lower_cycle == "configured_loop" and coordinator.lower_is_loop
+    # And the Agent's own `rsiplat layer describe` carries it.
+    assert LayerAction(coordinator).describe()["lower_cycle"] == "configured_loop"
+    with pytest.raises(ValueError, match="one of"):
+        base.layer_link.declare_cycle("something else")

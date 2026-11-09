@@ -418,6 +418,13 @@ class LayerCoordinator:
         #: and then a loop cannot be committed at all.
         self.lower_object = str(self.settings.get("lower_object") or lower_object or "")
         self.lower_is_layer = not nested_cycle(structure).is_agent_driven
+        #: What the run below walks in its rounds, as that run itself reports it
+        #: through ``LayerLink.status`` (``layer_link.CYCLE_KINDS``). Not
+        #: readable from this layer's declaration: :func:`declare` gives the
+        #: base cycle ``all_free`` whether an Agent session or the platform's
+        #: loop runner walks it, which is the whole reason the lower run says.
+        #: ``None`` until a status has been observed.
+        self.lower_cycle: str | None = None
         self.policy = load_activation(self.settings.get("activation"))
         self.max_turns = int(self.settings.get("max_turns_per_activation", DEFAULT_MAX_TURNS))
         self.activation_timeout_s = float(self.settings.get("activation_timeout_s",
@@ -455,6 +462,18 @@ class LayerCoordinator:
         if link is not None:
             link.index = index
             link.rounds_source = lambda: list(self.rounds)
+
+    @property
+    def lower_is_loop(self) -> bool:
+        """Whether the cycle below is a configured loop this layer can replace.
+
+        A different question from :attr:`lower_is_layer`. A layer below is a
+        cycle too, but what stands at its positions is its own declaration and
+        its own Agent's decisions; ``layer_apply_loop`` is read at a boundary
+        only by a run whose rounds the platform's loop runner walks over a
+        declared structure. That run is the one that says so.
+        """
+        return not self.lower_is_layer and self.lower_cycle == "configured_loop"
 
     # ---- lifecycle
     def start(self) -> "LayerCoordinator":
@@ -505,6 +524,9 @@ class LayerCoordinator:
         rounds = status.get("rounds")
         if isinstance(rounds, list):
             self.rounds = rounds
+        cycle = status.get("cycle")
+        if isinstance(cycle, str) and cycle:
+            self.lower_cycle = cycle
         if not (self.propagate_up and self.lower_is_layer):
             return
         for item in status.get("propagations") or ():
@@ -845,14 +867,31 @@ class LayerCoordinator:
 
     # ---- the Agent's view
     def _brief(self, act: Mapping, updates: list[dict]) -> str:
-        lower = "the base task Agent (L0)" if not self.lower_is_layer else \
-            f"L{self.index - 1}, the layer Agent that improves the harness of L{self.index - 2}"
+        # Three kinds of thing can be below a layer and the brief names which:
+        # another layer, an Agent session working the base task, or a
+        # configured loop with no Agent deciding anything inside it. Calling
+        # the third one "the base task Agent (L0)" told the one layer that can
+        # replace an algorithm that it was reviewing a model.
+        loop_below = self.lower_is_loop
+        if self.lower_is_layer:
+            lower = f"L{self.index - 1}, the layer Agent that improves the harness of L{self.index - 2}"
+        elif loop_below:
+            lower = (f"L{self.index - 1}, a configured loop: a declared structure of operations that the "
+                     "platform's loop runner walks round after round, with no Agent deciding inside it")
+        else:
+            lower = "the base task Agent (L0)"
+        # A configured loop's rounds are not a base task Agent's rounds either,
+        # and the same brief carries both.
+        whose = "the cycle below you" if loop_below else "the base task"
         lines = [f"[layer L{self.index}] " + (
-            f"Round {act['round']} of the base task finished and the stack holds before the next round. "
+            f"Round {act['round']} of {whose} finished and the stack holds before the next round. "
             f"This is your activation {act['id']}." if act["kind"] == "round" else
-            "The base task run has finished. This is your final review; no harness change can follow.")]
+            f"The run of {whose} has finished. This is your final review; nothing you decide now "
+            "can reach it.")]
         lines.append(f"The layer below you is {lower}.")
-        lines.append("Base task rounds so far (round, attempt, score as the base Agent saw it):")
+        lines.append(f"Rounds of {whose} so far (round, attempt, score as it was measured):"
+                     if loop_below else
+                     "Base task rounds so far (round, attempt, score as the base Agent saw it):")
         for row in self.rounds:
             lines.append(f"  round {row.get('round')}: {row.get('attempt_id')} score={row.get('score')}")
         if not self.rounds:
@@ -865,15 +904,42 @@ class LayerCoordinator:
                 lines.append(f"  {a['id']} after round {a['round']}: {d['kind']}"
                              + (f" -> {d['version']}" if d.get("version") else "") + f" ({d.get('note', '')[:300]})")
         current = self.versions.current()
-        lines.append(f"L{self.index - 1} currently runs harness {current['version']}; all versions and notes are in "
-                     "layer/versions/ and layer/history.json of your workspace.")
+        if loop_below:
+            # The harness of a run whose rounds are a configured loop belongs
+            # to the short Agent session that follows the loop, not to the
+            # loop: "currently runs" would point this layer at the wrong
+            # object, which is the one thing it must not be wrong about.
+            lines.append(f"The harness version L{self.index - 1} holds is {current['version']}; it belongs to the "
+                         "Agent session that follows the loop, not to the loop itself. All versions and their "
+                         "notes are in layer/versions/ and layer/history.json of your workspace.")
+        else:
+            lines.append(f"L{self.index - 1} currently runs harness {current['version']}; all versions and notes "
+                         "are in layer/versions/ and layer/history.json of your workspace.")
         for update in updates:
             if update.get("agents_md"):
                 lines.append(f"Your own harness changed ({update['source']}, {update.get('version')}): "
                              f"{update.get('note', '')}\nIts AGENTS.md now reads:\n\n{update['agents_md']}")
             elif update.get("note"):
                 lines.append(f"Note from {update['source']}: {update['note']}")
-        if act["kind"] == "round":
+        if act["kind"] == "round" and loop_below:
+            lines.append(
+                "Your improvement object is the cycle below you, so the decision this activation wants is a "
+                "loop: `rsiplat layer commit-loop -m \"<what you changed and why>\" --loop <file.json>` (or "
+                "`--loop-from-inventory <key>` for a structure .rsi/inventory.json already holds) hands "
+                f"L{self.index - 1} a different structure, which it runs from its next round, and ends this "
+                "activation exactly as a commit would. A structure speaks for all six positions of one cycle, "
+                "never declares the Agent at experiment, and carries no rounds and no driver -- those stay the "
+                "lower run's own configuration.")
+            if not self.lower_object:
+                lines.append(
+                    "A loop commit will be refused until this layer names the improvement object of the cycle "
+                    f"below it: declare lower_object in layers[{self.index - 1}] of the run configuration. Until "
+                    "then the decisions open to you are the harness ones and pass.")
+            lines.append(
+                f"The other endings: `rsiplat layer pass -m \"<why>\"` leaves the cycle below as it is; editing "
+                f"{act['workdir']}/ (AGENTS.md and skills/*.md) and `rsiplat layer commit -m \"<why>\"`, or "
+                "`rsiplat layer revert vNNN -m \"<why>\"`, decides on that Agent session's harness instead.")
+        elif act["kind"] == "round":
             lines.append(f"Edit {act['workdir']}/ (AGENTS.md and skills/*.md; it holds {current['version']}) and "
                          "end this activation with `rsiplat layer commit -m \"<what you changed and why>\"`, which "
                          f"applies it to L{self.index - 1} before its next round, or `rsiplat layer pass -m \"<why>\"`."
