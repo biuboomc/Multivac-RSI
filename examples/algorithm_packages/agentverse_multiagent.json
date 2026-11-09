@@ -1,0 +1,205 @@
+{
+  "algorithm": {
+    "id": "agentverse.multiagent",
+    "framework": "AgentVerse (OpenBMB/AgentVerse)",
+    "upstream": "agentverse/tasksolving.py, the four-stage TaskSolving pipeline",
+    "why": "the first genuinely multi-agent algorithm on the platform. Its mutable surface is not the point: what it decides is WHO decides. A recruiter picks the round's group out of a pool of expert roles and picks the decision structure; four specialists each propose inside their own competence; a reviewer vetoes and revises before anything is measured; an executor measures what survived, unbilled; a chair turns the measurements into one decision; an evaluator attributes the certified outcome back to the role that authored it and so changes who is recruited next round. Ten roles, nine of them operations of their own, cooperating inside one lap -- not one proposer called four times, and not a layer stack.",
+    "upstream_stages": {
+      "expert_recruitment": "observe->change/recruit",
+      "collaborative_decision_making": "change/{architect,mapper,polisher,pruner,critic,chair}",
+      "action_execution": "change/executor",
+      "evaluation": "experiment->observe/evaluator"
+    },
+    "departures": [
+      "each role is a restricted move set over the ABC pipeline plus its own reading of the analyst's evidence, not an LLM with a role description. The same departure library/mutate.py records for RSIHub's editing agents: what is under acceptance is the control structure, not an LLM's edit quality.",
+      "upstream's decision-making stage is a conversation with max_turns; what is kept is the part of it that is a decision -- the veto and the concrete revision -- rather than the turn-taking.",
+      "the group is dynamic over a closed pool. A role the recruiter left out still runs and abstains, because the platform checks an operation's declared outputs and an un-recruited role must not be indistinguishable from a role that silently did nothing."
+    ]
+  },
+  "isolation_label": "host-mediated-offline-solver",
+  "rounds": 12,
+  "gate_level": "gate",
+  "sealed_level": "sealed",
+  "final_split": "test",
+  "task": {
+    "package": "examples/task_packages/epfl_lut6_synthesis",
+    "source_root": "{site:rsi_root}/source/sources/epfl_lut6_synthesis",
+    "splits": {"train": "dev", "gate": "validation", "sealed": "test"},
+    "time_limit_s": 600,
+    "grace_s": 60,
+    "checker_timeout_s": 900,
+    "evaluation": {
+      "evaluator_compute": {"backend": "local", "options": {}},
+      "image": "{site:user_images}@sha256:5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",
+      "require_offline": false,
+      "shards": 1,
+      "max_evaluator_leases": 8000,
+      "isolation_label": "dev-open",
+      "note": "the acceptance profile, said out loud, and the same one the other four packages declare. The scores come from the task package's own registered solver-checker evaluation through EvalBroker; this block says which compute that evaluator runs on. With backend local a lease is a directory on the machine the job already runs on, so the solver and the checker execute in the same build a configured run would use. That backend offers no isolation and says so, which is why require_offline is false and the evaluator Host is labelled dev-open."
+    }
+  },
+  "surface": {
+    "include": ["solver/**"],
+    "exclude": []
+  },
+  "primary_object": "epfl6.solver",
+  "objects": [
+    {
+      "schema_version": "rsiplat.improvement_object.v1",
+      "object_id": "epfl6.solver",
+      "kind": "harness",
+      "declared_by": "task",
+      "parts": [
+        {"name": "solver", "role": "solver", "location": "solver", "mutable": true},
+        {"name": "evaluator", "role": "config", "location": "evaluator.json", "mutable": false}
+      ]
+    },
+    {
+      "schema_version": "rsiplat.improvement_object.v1",
+      "object_id": "agentverse.group",
+      "kind": "operator",
+      "declared_by": "algorithm",
+      "note": "the group itself: who is recruited, under which decision structure, and with how much credit. ObjectKind.OPERATOR holds the code that decides; what it has no kind for is the decision, so the roster and the chair's verdict live in the lap record and in archive.jsonl rather than in the ledger (gap F1-1). The group is not listed in object.mutable_parts: the task's surface is ['solver'] and NARROW_ONLY intersects, so declaring it mutable here would be asking for something the task does not grant. The roster is therefore recomputed each round from recorded credit rather than written to a part -- which is also what upstream does.",
+      "parts": [
+        {"name": "group", "role": "config", "location": "group.json", "mutable": false}
+      ]
+    }
+  ],
+  "levels": {
+    "probe": {
+      "name": "probe",
+      "receipt_root": "probe_evaluation",
+      "openness": {"purpose": "train", "granularity": "per_task"},
+      "access": {"billed": false, "max_candidates": 600, "max_calls": 800}
+    },
+    "gate": {
+      "name": "gate",
+      "receipt_root": "heval",
+      "openness": {"purpose": "gate", "granularity": "aggregate",
+                   "public_metrics": ["mean_lut_ratio", "feasible_rate"]},
+      "access": {"billed": true, "max_candidates": 1},
+      "products": {"certify_threshold": true, "refuse_cross_mode": true}
+    },
+    "sealed": {
+      "name": "sealed",
+      "receipt_root": "formal_evaluation",
+      "openness": {"purpose": "sealed", "granularity": "aggregate"},
+      "access": {"billed": true, "max_candidates": 1},
+      "products": {"certify_threshold": true, "overlap_screen": true,
+                   "refuse_cross_mode": true}
+    }
+  },
+  "declarations": [
+    {"subject": "object.declaration", "declared_by": "task", "value": "epfl6.solver"},
+    {"subject": "object.mutable_parts", "declared_by": "task", "value": ["solver"]},
+    {"subject": "object.mutable_parts", "declared_by": "algorithm", "value": ["solver"]},
+    {"subject": "eval.billed_attempts", "declared_by": "task", "value": 15},
+    {"subject": "eval.billed_attempts", "declared_by": "algorithm", "value": 400,
+     "note": "the executor would happily spend this many. It is declared here to find out what happens to it, and what happens is a refusal rather than a merge: eval.billed_attempts is declared by platform, task and user, so the ledger records 'algorithm may not declare eval.billed_attempts' and the task's 15 stands as the only contributor. MIN_WINS never gets to run. The probe level is therefore where the volume has to go, which is what the executor uses."},
+    {"subject": "eval.visible_metrics", "declared_by": "task",
+     "value": ["mean_lut_ratio", "feasible_rate"]},
+    {"subject": "run.mode", "declared_by": "task", "value": "isolated"},
+    {"subject": "eval.level", "declared_by": "algorithm", "value": "probe",
+     "note": "the executor's unbilled level. NARROW_ONLY and two parties naming a level raises, so only the algorithm names one (gap F4-3)."},
+    {"subject": "loop.connection.change_to_experiment", "declared_by": "platform",
+     "value": ["surface_check"]},
+    {"subject": "loop.connection.change_to_experiment", "declared_by": "algorithm",
+     "value": ["novelty"],
+     "note": "TIGHTEN_ONLY as lists: the group's own review already happened at `change`, before anything was measured, so the only guard left on the materialised candidate is the duplicate screen -- added beside the platform's surface check, not instead of it."},
+    {"subject": "loop.connection.experiment_to_observe", "declared_by": "platform",
+     "value": ["record_receipt"]},
+    {"subject": "loop.connection.experiment_to_observe", "declared_by": "algorithm",
+     "value": ["gate", "record", "reflect", "evaluate_group"]}
+  ],
+  "monitor_sources": [
+    {"declared_by": "task",
+     "source": "examples/task_packages/epfl_lut6_synthesis/monitor_rules.json"},
+    {"declared_by": "algorithm",
+     "source": {"required_submission_fields": ["moves"]},
+     "note": "the chair stamps the author into the candidate's moves as by:<role>, and the evaluator's role credit is read back out of exactly that. So the field the attribution depends on is one the Monitor requires on every submission rather than one this package hopes is there."}
+  ],
+  "loop": {
+    "schema_version": "rsiplat.loop_structure.v1",
+    "note": "sixteen operations over five positions, each role its own step. The hand-offs are the declared inputs: the analyst's observation is what the recruiter conditions on, the roster is what each specialist checks before proposing, the four proposals are what the reviewer vetoes, the reviews are what the executor is allowed to measure, the measurements are what the chair decides on, and the certified verdict is what the evaluator attributes. experiment is FRAMEWORK_OWNED_POSITION and no operation sits there. The one channel that is not a declared input is the evaluator's feedback to the recruiter, and library/agentverse.py says why: the first lap begins with an empty carried pool and a lap that ends in StopLap hands on a partial one, so a cross-lap declared input would make round one and every guard rejection a crashed run.",
+    "positions": {
+      "observe": [
+        {"name": "select",
+         "plugin": "select_ahe_latest = package:library:select.ahe_latest",
+         "outputs": ["parents"], "options": {"require_valid_parent": false}},
+        {"name": "rollout",
+         "plugin": "rollout_parent = package:library:rollout.parent_evaluation",
+         "inputs": ["parents"], "outputs": ["rollout"], "options": {"level": "probe"}},
+        {"name": "analyst",
+         "plugin": "analyze_failure_patterns = package:library:analyze.failure_patterns",
+         "inputs": ["rollout"], "outputs": ["observation"],
+         "options": {"max_chars": 20000, "top_k": 4, "slow_s": 60}}
+      ],
+      "observe->change": [
+        {"name": "recruit",
+         "plugin": "agentverse_recruit = package:library:agentverse.recruit",
+         "inputs": ["observation"], "outputs": ["roster"],
+         "options": {"seed": 7, "min_group": 2, "max_group": 3,
+                     "pool": ["architect", "mapper", "polisher", "pruner"],
+                     "dominance": 0.004}}
+      ],
+      "change": [
+        {"name": "architect",
+         "plugin": "agentverse_architect = package:library:agentverse.architect",
+         "inputs": ["parents", "observation", "roster"],
+         "outputs": ["proposal_architect"],
+         "options": {"seed": 7, "max_len": 20}},
+        {"name": "mapper",
+         "plugin": "agentverse_mapper = package:library:agentverse.mapper",
+         "inputs": ["parents", "observation", "roster"],
+         "outputs": ["proposal_mapper"],
+         "options": {"seed": 7, "max_len": 20}},
+        {"name": "polisher",
+         "plugin": "agentverse_polisher = package:library:agentverse.polisher",
+         "inputs": ["parents", "observation", "roster"],
+         "outputs": ["proposal_polisher"],
+         "options": {"seed": 7, "max_len": 20, "polish_when_slow": false}},
+        {"name": "pruner",
+         "plugin": "agentverse_pruner = package:library:agentverse.pruner",
+         "inputs": ["parents", "observation", "roster"],
+         "outputs": ["proposal_pruner"],
+         "options": {"seed": 7}},
+        {"name": "critic",
+         "plugin": "agentverse_critic = package:library:agentverse.critic",
+         "inputs": ["parents", "observation", "roster", "proposal_architect",
+                    "proposal_mapper", "proposal_polisher", "proposal_pruner"],
+         "outputs": ["critiques"],
+         "options": {"max_len": 20}},
+        {"name": "executor",
+         "plugin": "agentverse_executor = package:library:agentverse.executor",
+         "inputs": ["parents", "roster", "critiques", "proposal_architect",
+                    "proposal_mapper", "proposal_polisher", "proposal_pruner"],
+         "outputs": ["execution"],
+         "options": {"level": "probe", "max_execute": 3}},
+        {"name": "chair",
+         "plugin": "agentverse_chair = package:library:agentverse.chair",
+         "inputs": ["parents", "roster", "critiques", "execution"],
+         "outputs": ["candidate", "decision"],
+         "options": {"seed": 7}}
+      ],
+      "change->experiment": [
+        {"name": "novelty",
+         "plugin": "novelty_diff = package:library:guardrail.diff_similarity",
+         "inputs": ["candidate"], "outputs": ["novelty"],
+         "options": {"threshold": 0.9995}}
+      ],
+      "experiment": {"framework": "evaluating the candidate is framework-owned: it is a stage name in AgentVerse no more than in RSIHub, and the group's own unbilled measurement at change/executor is not it. The host runs the billed gate here and deposits gate for the absorb operations to read."},
+      "experiment->observe": [
+        {"name": "gate", "plugin": "gate_hillclimb = package:library:absorb.hillclimb",
+         "outputs": ["gate"], "options": {"tolerance": 0.0}},
+        {"name": "record", "plugin": "record_jsonl = package:library:absorb.jsonl",
+         "inputs": ["gate"], "outputs": ["record"],
+         "options": {"extra_fields": ["execution_scope"]}},
+        {"name": "reflect", "plugin": "reflect_credit = package:library:absorb.credit",
+         "outputs": ["reflect"], "options": {}},
+        {"name": "evaluator",
+         "plugin": "agentverse_evaluate = package:library:agentverse.evaluate_group",
+         "inputs": ["gate"], "outputs": ["role_feedback"], "options": {}}
+      ]
+    }
+  }
+}
