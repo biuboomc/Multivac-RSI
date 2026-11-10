@@ -1201,7 +1201,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "inside the image. That is the shape every endpoint-scored evaluation row shares"),
     LibraryEntry("eval", "promptfoo", "promptfoo/promptfoo",
                  "configured comparison, regression and red-teaming of prompts, RAG and agents",
-                 status="image_prepared",
+                 status="smoke_verified",
+                 entrypoint="rsiplat.evaluators.promptfoo:PromptfooAdapter",
                  notes="0.125.1 locked to a 683-entry npm package-lock.json, 682 of whose entries"
                        " carry an integrity hash -- it is a Node tool, so the lock is npm's and"
                        " not pip's, and the one entry without a hash is the root project itself."
@@ -1238,8 +1239,39 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " provider, promptfoo's own contains assertion, 1 passed, 0 failed, 0"
                        " errors"
                        " (docs/evidence/2026-11-11-promptfoo-image.json)"
-                       ". Still no platform adapter, so no run configuration can select it by"
-                       " name and image_prepared is its ceiling until one exists"),
+                       ". The adapter landed the same day and was driven end to end against a"
+                       " real endpoint, so the ceiling that note described is gone. What the"
+                       " candidate is, is the design decision: promptfoo exists to compare"
+                       " prompts, so the candidate is the prompts and the task owns the"
+                       " providers, the test cases and their assertions -- a candidate carrying"
+                       " tests, assert, providers or defaultTest is refused rather than ignored,"
+                       " the same rule the SWE-bench bridge states about the gold lists. The"
+                       " worker is the first here that is not Python, because the image it runs"
+                       " in is a Node image. Measured: 3 candidate prompts x 3 arithmetic cases"
+                       " through deepseek-v4.1-flash on the site's gateway, 9 cases scored, 1798"
+                       " tokens, pass_rate 0.778, 0 errors, best_prompt_pass_rate 1.0, 12.1s"
+                       " wall. The third prompt was written to fail on purpose -- it asks for a"
+                       " haiku and forbids computing -- and scored 1/3 against 3/3, which is why"
+                       " pass_rate and best_prompt_pass_rate are different numbers here instead"
+                       " of three prompts at a ceiling"
+                       " (docs/evidence/2026-11-11-promptfoo-adapter.json)"
+                       ". Four things that run settled. `promptfoo eval` exits 100 when a case"
+                       " fails, and the worker reads the output file instead of the exit code,"
+                       " which is what let this report a measurement rather than an error. This"
+                       " is the one evaluator smoke whose Host side runs OUTSIDE the adapter's"
+                       " image -- scripts/adapter_smoke_evaluation.py is Python and this image"
+                       " has none -- so command_prefix puts the worker inside it, and the prefix"
+                       " must pass argv through untouched the way docker run does and ssh does"
+                       " not. The candidate is not inside the run directory, so {candidate_dir}"
+                       " was added to the command substitutions. And the fingerprint must not"
+                       " cover api_base: the committed configuration writes {site:llm_gateway},"
+                       " so hashing the endpoint root would mean a configuration could never"
+                       " match itself bound at a site -- the model is in providers, which is"
+                       " hashed, and the assumption that two gateways serving one model name are"
+                       " one measurement is now stated where it is made. What is still"
+                       " unexercised: red-teaming, the model-graded assertions, dataset"
+                       " generation, and any platform lease -- the evaluation contract runs"
+                       " Host-side, as it does for the other evaluator smokes"),
     # -- evaluation, task-specific and in-tree today ----------------------
     LibraryEntry("eval", "solver_checker", "rsiplat",
                  "run a submitted solver program and check its certificate",

@@ -1139,7 +1139,7 @@
         "duration_ms": 1797,
         "output": "runtime/framework_images/20261031/promptfoo_smoke.json"
       },
-      "status": "image_prepared",
+      "status": "smoke_verified",
       "not_yet": [
         "no image receipt, and not for want of an image: FrameworkImageSpec and ExistingFrameworkImageSpec both name a library by pip distribution version and prepare probes it with importlib.metadata, so neither can express an npm tool. Expressing one is platform work, not packaging work.",
         "the node 22 base it ran in was built but not pushed, so nothing about it is digest-pinned yet",

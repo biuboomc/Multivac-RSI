@@ -67,6 +67,7 @@ def default_evaluation_registry() -> AdapterRegistry:
     from rsiplat.evaluators.vlmevalkit import VlmevalkitAdapter
     from rsiplat.evaluators.opencompass import OpencompassAdapter
     from rsiplat.evaluators.swebench import SwebenchAdapter
+    from rsiplat.evaluators.promptfoo import PromptfooAdapter
     from rsiplat.evaluators.tau_bench import TauBenchAdapter
     from rsiplat.evaluators.guidellm import GuidellmPerfAdapter
     from rsiplat.evaluators.genai_perf import GenaiPerfProfileAdapter
@@ -100,6 +101,9 @@ def default_evaluation_registry() -> AdapterRegistry:
     def swebench_adapter(target,runtime_context=None):
         return configured_scoring_adapter(SwebenchAdapter.from_target,target,runtime_context)
     registry.register("evaluation", "swebench", swebench_adapter)
+    def promptfoo_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(PromptfooAdapter.from_target,target,runtime_context)
+    registry.register("evaluation", "promptfoo", promptfoo_adapter)
     def vlmevalkit_adapter(target,runtime_context=None):
         return configured_scoring_adapter(VlmevalkitAdapter.from_target,target,runtime_context)
     registry.register("evaluation", "vlmevalkit", vlmevalkit_adapter)
@@ -175,6 +179,14 @@ def default_evaluation_registry() -> AdapterRegistry:
             EvaluationCapabilities(name="swebench", modalities=frozenset({"agent"}),
                 candidate_kinds=frozenset({"code"})))
     registry.register("evaluation_backend", "swebench", swebench_backend)
+    def promptfoo_backend(target,runtime_context=None):
+        promptfoo_adapter(target,runtime_context)
+        # The candidate is the prompts, which is code the way the Inspect
+        # bridge's candidate is; the model is the task's provider.
+        return ThreadedEvaluationBackend(lambda configured:promptfoo_adapter(configured,runtime_context),
+            EvaluationCapabilities(name="promptfoo", modalities=frozenset({"llm", "agent"}),
+                candidate_kinds=frozenset({"code"})))
+    registry.register("evaluation_backend", "promptfoo", promptfoo_backend)
     def vlmevalkit_backend(target,runtime_context=None):
         vlmevalkit_adapter(target,runtime_context)
         return ThreadedEvaluationBackend(lambda configured:vlmevalkit_adapter(configured,runtime_context),
@@ -312,6 +324,11 @@ class CommandEvaluationAdapter:
               run_dir: Path) -> list[str]:
         replacements = {
             "{candidate}": str(candidate),
+            # The directory holding the candidate, which is not always inside
+            # the run directory: an evaluator reached through a container needs
+            # to mount both, and a path it cannot see is a failure inside
+            # someone else's tool rather than a message about the candidate.
+            "{candidate_dir}": str(Path(str(candidate)).parent),
             "{target}": str(target_path),
             "{receipt}": str(receipt_path),
             "{run_dir}": str(run_dir),

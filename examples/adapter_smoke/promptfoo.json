@@ -1,0 +1,132 @@
+{
+  "what_this_is": "the committed driver for the promptfoo evaluator smoke; see scripts/adapter_smoke_evaluation.py",
+  "read_carefully": [
+    "This is the one evaluator smoke whose Host side runs OUTSIDE the adapter's image, because the promptfoo image is a Node image and carries no Python for that script to run on. command_prefix is what puts the worker inside the image.",
+    "{site:NAME} is bound by whoever runs this, the way every other configuration here is; the smoke script itself does not bind, so bind a copy before running it.",
+    "The key is named, never written: api_key_env names the variable, `-e RSI_DRIVER_KEY` forwards the host's value without putting it in argv, and the worker renames it to the one promptfoo's provider reads."
+  ],
+  "evaluation": {
+    "target": {
+      "adapter": "promptfoo",
+      "suite": "arithmetic-contains-3",
+      "split": "all",
+      "metrics": [
+        {
+          "id": "pass_rate"
+        },
+        {
+          "id": "cases_scored"
+        },
+        {
+          "id": "successes"
+        },
+        {
+          "id": "failures"
+        },
+        {
+          "id": "error_count"
+        },
+        {
+          "id": "assertions_passed"
+        },
+        {
+          "id": "assertions_failed"
+        },
+        {
+          "id": "prompt_count"
+        },
+        {
+          "id": "best_prompt_pass_rate"
+        },
+        {
+          "id": "total_tokens"
+        },
+        {
+          "id": "duration_s"
+        }
+      ],
+      "evaluator_runtime": {
+        "version": "0.125.1",
+        "api_base": "{site:llm_gateway}",
+        "api_key_env": "RSI_DRIVER_KEY",
+        "providers": [
+          {
+            "id": "openai:chat:deepseek-v4.1-flash",
+            "config": {
+              "temperature": 0,
+              "max_tokens": 2000
+            }
+          }
+        ],
+        "tests": [
+          {
+            "vars": {
+              "question": "7 + 5"
+            },
+            "assert": [
+              {
+                "type": "contains",
+                "value": "12"
+              }
+            ]
+          },
+          {
+            "vars": {
+              "question": "20 + 22"
+            },
+            "assert": [
+              {
+                "type": "contains",
+                "value": "42"
+              }
+            ]
+          },
+          {
+            "vars": {
+              "question": "9 * 9"
+            },
+            "assert": [
+              {
+                "type": "contains",
+                "value": "81"
+              }
+            ]
+          }
+        ],
+        "max_concurrency": 2,
+        "timeout_s": 900,
+        "command_prefix": [
+          "/usr/bin/sudo",
+          "-n",
+          "docker",
+          "run",
+          "--rm",
+          "--network=host",
+          "-e",
+          "RSI_DRIVER_KEY",
+          "-e",
+          "HTTPS_PROXY",
+          "-e",
+          "HTTP_PROXY",
+          "-e",
+          "NO_PROXY",
+          "-v",
+          "{run_dir}:{run_dir}",
+          "-v",
+          "{candidate_dir}:{candidate_dir}",
+          "--entrypoint",
+          "",
+          "{site:user_images}@sha256:cf8c6c61606aa831c5e25fe5fe25bea24d48ca12cae682db03ebaaf4d5428c6e"
+        ],
+        "fingerprint": "promptfoo-prompts-928eee9f657e072cb586900db91f8f3b"
+      }
+    },
+    "candidate": {
+      "prompts": [
+        "Answer with only the number: {{question}}",
+        "You are a calculator. Output only digits, nothing else.\n{{question}}",
+        "Write a haiku about the feeling of arithmetic. Do not compute anything. Topic: {{question}}"
+      ]
+    }
+  }
+}
