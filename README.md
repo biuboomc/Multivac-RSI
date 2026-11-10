@@ -1,656 +1,710 @@
+> For decades, Multivac had helped design the ships and plot the trajectories that enabled man to reach the Moon, Mars, and Venus, but past that, Earth's poor resources could not support the ships. Too much energy was needed for the long trips. Earth exploited its coal and uranium with increasing efficiency, but there was only so much of both.
+>
+> But slowly Multivac learned enough to answer deeper questions more fundamentally, and on May 14, 2061, what had been theory, became fact.
+>
+> — Isaac Asimov, *The Last Question* (1956)
+
 <div align="center">
 
 <h1>Multivac</h1>
 
-<p><b>配置驱动的递归自我改进（RSI）研究平台：一套代码，任意任务、任意算力、任意 Agent。</b></p>
+<p><b>A configuration-driven research platform for recursive self-improvement (RSI): one codebase, any task, any compute, any Agent.</b></p>
 
-<p><sub>当前开发版本 <b>AC001</b></sub></p>
+<p><sub>Current development release <b>AC001</b></sub></p>
 
 </div>
 
-> **名字**：产品叫 **Multivac**，开发版本按 **AC001、AC002……** 编号。
-> Python 包仍然叫 `rsiplat`——`import rsiplat`、发行包名、`src/rsiplat/` 目录和
-> 十个 entry-point 组的前缀都不变。包名的改动是单独一遍（3568 处带 import 的出现），
-> 排在验证运行之后，不在这一版里做。一个 wheel 报的版本号是 `pyproject.toml` 里的
-> `version`（PEP 440，目前 `0.1.0`）；`AC001` 是发布名，不是 PEP 440 版本号，
-> 声明在 `src/rsiplat/__init__.py` 的 `RELEASE_NAME`。
+> **Names**: the product is called **Multivac**, and development releases are numbered **AC001, AC002, …**.
+> The Python package is still called `rsiplat` — `import rsiplat`, the distribution name, the `src/rsiplat/` directory and
+> the prefix of the ten entry-point groups all stay as they are. Renaming the package is a separate pass (3568 occurrences
+> carrying an import), scheduled after the validation runs, and not done in this release. The version a wheel reports is
+> `version` in `pyproject.toml` (PEP 440, currently `0.1.0`); `AC001` is a release name, not a PEP 440 version,
+> and it is declared as `RELEASE_NAME` in `src/rsiplat/__init__.py`.
 
-主 Agent 自己决定改什么、申请什么算力、何时评测、下一轮做什么、最终交哪个候选；
-Host 只提供资源执行、固定评测、权限、预算、审计和观测。
+The main Agent decides for itself what to change, what compute to request, when to evaluate, what to do next round and
+which candidate to deliver as final; the Host only supplies resource execution, fixed evaluation, permissions, budget, audit and observability.
 
-使用者面对这套平台，只有**三件事叫注册**——注册一台设备、注册一个库、注册一个算法。
-**其余的每一样东西都是配置**：任务之间的差别只在任务包与运行配置里，部署之间的差别
-只在本机的站点配置里，平台代码里没有任何一个任务的专用路径。挑一个已注册插件的名字
-不是注册它，这一版的文档不再把配置叫作注册。
+Facing this platform, a user has **only three things that are called registration** — registering a device, registering a
+library, registering an algorithm. **Every other single thing is configuration**: the difference between tasks lives only in
+the task package and the run configuration, the difference between deployments lives only in the local site configuration,
+and there is not one task-specific path anywhere in the platform code. Picking the name of an already-registered plugin
+is not registering it, and this release's documentation no longer calls configuration registration.
 
-> **发布前先读两页**：[AC001 发布说明](docs/RELEASE_NOTES.md)（哪些是机制跑通但效果
-> 未被证明、哪些是接好了却从未被跑过）和[已知问题](docs/KNOWN_ISSUES.md)。
+> **Read two pages before you ship**: the [AC001 release notes](docs/RELEASE_NOTES.md) (which things work as a mechanism
+> but have no proven effect, and which things are wired up yet have never been run) and [known issues](docs/KNOWN_ISSUES.md).
 
-## 目录
+## Contents
 
 - [📢 News](#-news)
-- [🧱 三类注册，其余都是配置](#-三类注册其余都是配置)
+- [🧱 Three kinds of registration, everything else is configuration](#-three-kinds-of-registration-everything-else-is-configuration)
 - [💡 Technical Highlights](#-technical-highlights)
-- [🧩 支持的任务](#-支持的任务)
+- [🧩 Supported Tasks](#-supported-tasks)
 - [🏗️ Architecture Overview](#️-architecture-overview)
 - [🚀 Quick Start](#-quick-start)
 - [📁 Project Structure](#-project-structure)
 - [📚 Documentation](#-documentation)
-- [🐳 Agent Runner 镜像](#-agent-runner-镜像)
+- [🐳 Agent Runner Image](#-agent-runner-image)
 - [🤝 Contributing](#-contributing)
 - [🙏 Acknowledgements](#-acknowledgements)
 - [📄 License](#-license)
 
 ## 📢 News
 
-- **[2026/11/08]** **AC001 已发布**：发布线合并进 `main`（合并提交 `adb99171`，
-  对 `main` 是 fast-forward，没有强推，`main` 原来的历史保留），发布线本身也以
-  `release/r1-unified-20261103` 留在远端。那一棵树上的全量套件是
-  **5119 passed / 22 skipped / 0 failed**。随发布一起的是
-  [发布说明](docs/RELEASE_NOTES.md)的 **9 条披露**和
-  [已知问题](docs/KNOWN_ISSUES.md)的 **12 条**——两页都应当在用之前读。
-  这一版还把一个结局词分开了：会话一直在写心跳但传输被远端切断，现在记
-  **`transport_lost`** 并带上最后一条心跳的时钟与 turn 数，而
-  `missing_session_report` 只留给真的什么都没说过的会话；**切断本身的原因仍不明**，
-  见已知问题第 12 条。新增[使用文档](docs/USAGE.md)：装、自检、启动、看运行、
-  读分数、回收空间，以及会撞上的那几件事。
+- **[2026/11/08]** **AC001 is released**: the release line was merged into `main` (merge commit `adb99171`, a
+  fast-forward for `main`, no force push, `main`'s existing history preserved), and the release line itself also stays on
+  the remote as `release/r1-unified-20261103`. The full suite on that tree is
+  **5119 passed / 22 skipped / 0 failed**. Shipping along with it are the **9 disclosures** in the
+  [release notes](docs/RELEASE_NOTES.md) and the **12 entries** in
+  [known issues](docs/KNOWN_ISSUES.md) — both pages should be read before use.
+  This release also split one outcome word in two: a session that kept writing heartbeats while the transport was cut by
+  the far end is now recorded as **`transport_lost`**, carrying the clock and turn count of the last heartbeat, while
+  `missing_session_report` is kept only for a session that really never said anything; **the reason for the cut itself is
+  still unknown**, see known issues entry 12. New [usage documentation](docs/USAGE.md): installing, self-checks, launching,
+  watching a run, reading scores, reclaiming space, and the few things you will run into.
 
-- **[2026/11/05]** **被配置的循环自己能跑完一圈**：一个 `loop` 现在可以声明自己的模型
-  （`loop.driver`，和 `monitor_driver` / `judge_provider` 同一种形状，句柄按运行的预算包装），
-  框架会在 gating 之前自己把任务声明的参考评测跑完（`loop.reference_timeout_s`，默认一小时），
-  候选自己说明它改了哪个面（`changed_surface`）以及它是不是在重复（`repeats_earlier`），
-  步骤行开始记录操作**自己说的话**而不只是名字（`stated`，超限时记成
-  `{truncated_chars, head}`）。所有被配置的模型调用收敛到**一个**凭据设置
-  `RSI_DRIVER_KEY`。另外两个适配过来的竞品算法（RSIHub 的九个 stage、FlashRSI 的一个
-  `evolve`）进了 `src/rsiplat/loop_operations/`，**故意不注册**成 entry point。
-  这些运行说明了什么、没说明什么，见 [AC001 发布说明](docs/RELEASE_NOTES.md)第 6 条。
-- **[2026/11/03]** **AC001 发布线**：文档按"三类注册 + 其余都是配置"重写；分层从平台
-  组件变成 `rsiplat.loop_operations` 里的一个**注册算法对象**，`layers.py` 退役；
-  评测变成完全可配置（零个、一个或多个 profile，一次运行里可以混用权限）；
-  托管模型服务的契约与 serving 库无关；站点配置改成每台机器一份、放在所有 checkout
-  之外。每一项的真实状态和未被证明的部分写在 [AC001 发布说明](docs/RELEASE_NOTES.md)。
-- **[2026/10/27]** Monitor 新增**改进阶梯图**：横轴是整个层栈累计消耗的 token，纵轴是到当时为止
-  的最好分数，每一级台阶标注 Agent 自己写的改动说明，上层 Agent 的决定画在下方的分层泳道里。
-  见 [Monitor 控制台](docs/MONITOR_CONSOLE.md)。
-- **[2026/10/27]** Codex 作为有预算的 Responses harness 接入（独立 profile、流中断续传、
-  关闭托管 web search），worker 读取评测状态遇到 Gate 断连时自动重试。
-- **[2026/10/26]** 新增五个 **CPU 求解器任务**（ROADEF 2020 RTE、EPFL LUT-6、ROADEF 2026
-  段路由、MIPLIB 2017 primal、IEA37 风电场布局），全部由同一个 `solver-checker` 评测插件承载；
-  新增**按分数停止**（候选达到目标分数即停）、单租约 CPU 上限、Claude Code harness profile，
-  以及把所有站点相关的值移出仓库的**本地站点配置**。
-- **[2026/10/26]** 一次 EPFL LUT-6 三层栈运行（Claude Code + claude-opus-5-5）把 held-out
-  平均 LUT 比从 1.9256 降到 1.4008。**这是 n=1，没有对照臂，不能读成分层有效的证据**；
-  后来做的配对比较和它说明不了什么，见 [AC001 发布说明](docs/RELEASE_NOTES.md)第 1 条。
-- **[2026/10/23]** **运行节点**：一次运行可以记录启动节点（worker 就绪、参考评测完成、Agent 未开始），
-  后续运行从该节点分叉，结果与直接运行一致；新增运行与站点的**存储上限和回收工具**。
-- **[2026/10/18]** **多层 RSI**：L 个常驻 Agent 叠在同一条 L0 轨迹上，只有 L0 被评测，
-  上层在 L0 的轮次边界自上而下改进下一层的 harness。
-- **[2026/10/17]** 每个算力后端都是一台 **SCP-Lab 设备**（统一的设备描述、状态机、执行记录与错误码）；
-  只读 **Monitor 控制台**上线。
-- **[2026/10/16]** 五项复现任务统一到同一个 `configured` Task Setup，任务专用的启动代码全部退役。
+- **[2026/11/05]** **A configured loop can get through a round on its own**: a `loop` can now declare its own model
+  (`loop.driver`, the same shape as `monitor_driver` / `judge_provider`, with the handle wrapped by the run's budget),
+  the framework runs the reference evaluation declared by the task to completion by itself before gating
+  (`loop.reference_timeout_s`, one hour by default),
+  a candidate states for itself which surface it changed (`changed_surface`) and whether it is repeating itself
+  (`repeats_earlier`), and step rows start recording what an operation **says itself** rather than only its name
+  (`stated`, recorded as `{truncated_chars, head}` when over the limit). All configured model calls converge on
+  **one** credential setting, `RSI_DRIVER_KEY`. Two further adapted competitor algorithms (RSIHub's nine stages,
+  FlashRSI's single `evolve`) landed in `src/rsiplat/loop_operations/`, **deliberately not registered** as entry points.
+  What these runs do and do not show is in entry 6 of the [AC001 release notes](docs/RELEASE_NOTES.md).
+- **[2026/11/03]** **The AC001 release line**: the documentation was rewritten around "three kinds of registration +
+  everything else is configuration"; layering went from a platform component to a **registered algorithm object** in
+  `rsiplat.loop_operations`, and `layers.py` was retired; evaluation became fully configurable (zero, one or several
+  profiles, and one run may mix permissions); the contract for a managed model service became independent of the serving
+  library; the site configuration became one file per machine, kept outside every checkout. The real state of each of
+  these, and the parts that are not proven, are written in the [AC001 release notes](docs/RELEASE_NOTES.md).
+- **[2026/10/27]** The Monitor gained an **improvement step chart**: the x axis is the tokens the whole layer stack has
+  consumed so far, the y axis is the best score up to that moment, each step is labelled with the Agent's own description
+  of the change, and the decisions of the upper-layer Agents are drawn in the layered swimlanes below.
+  See the [Monitor console](docs/MONITOR_CONSOLE.md).
+- **[2026/10/27]** Codex is wired in as a budgeted Responses harness (its own profile, resuming after a stream break,
+  hosted web search turned off), and a worker reading evaluation state now retries automatically when the Gate connection drops.
+- **[2026/10/26]** Five new **CPU solver tasks** (ROADEF 2020 RTE, EPFL LUT-6, ROADEF 2026 segment routing,
+  MIPLIB 2017 primal, IEA37 wind farm layout), all carried by the same `solver-checker` evaluation plugin;
+  new **stop on score** (stop as soon as a candidate reaches the target score), a per-lease CPU ceiling, a Claude Code
+  harness profile, and a **local site configuration** that moves every site-dependent value out of the repository.
+- **[2026/10/26]** One EPFL LUT-6 three-layer stack run (Claude Code + claude-opus-5-5) brought the held-out
+  mean LUT ratio down from 1.9256 to 1.4008. **This is n=1 with no control arm, and it cannot be read as evidence that
+  layering works**; for the paired comparison done later, and what it fails to show, see entry 1 of the
+  [AC001 release notes](docs/RELEASE_NOTES.md).
+- **[2026/10/23]** **Run nodes**: a run can record a startup node (workers ready, reference evaluation finished, Agent not
+  yet started), later runs fork from that node, and the results match running directly; new **storage ceilings and
+  reclamation tools** for runs and for the site.
+- **[2026/10/18]** **Multi-layer RSI**: L persistent Agents stacked on one and the same L0 trajectory, only L0 is evaluated,
+  and the upper layers improve the next layer's harness top-down at L0's round boundaries.
+- **[2026/10/17]** Every compute backend is an **SCP-Lab device** (one device description, state machine, execution record
+  and set of error codes); the read-only **Monitor console** went live.
+- **[2026/10/16]** The five reproduction tasks were unified onto the same `configured` Task Setup, and all task-specific startup code was retired.
 
-## 🧱 三类注册，其余都是配置
+## 🧱 Three kinds of registration, everything else is configuration
 
-完整一页在[三类注册](docs/REGISTRATIONS.md)，这里是三句话。
+The full page is [three kinds of registration](docs/REGISTRATIONS.md); here it is in three sentences.
 
-| 注册 | 做什么 | 入口 | 今天的状态 |
+| Registration | What it does | Entry point | State today |
 | --- | --- | --- | --- |
-| **设备注册** | 接入一种算力。**一个后端就是一台设备** | `rsiplat.compute.backend` 的协议；`rsiplat.backends` entry point，或进程内 `register()` | 平台自带 `local`、`docker`、`rjob`、`mock-rjob`、`mock-sandbox`。**设备类只有一个**（`compute_backend`）；设备这层在设计上也能描述仪器、机械臂、仿真器，但第二种设备从未接入过，这条通用性没有被任何运行验证 |
-| **库注册** | 把一个**外部库**适配到平台的循环上。适配发生在库这一级——一个库适配好之后，库里的算法就都能用 | `rsiplat.library_catalog` 的六个契约（train / infer / eval / perf / base / algorithm）；托管模型服务是 `rsiplat.driver_services` | 逐库状态见[库支持矩阵](docs/LIBRARY_SUPPORT.md)，数量与卡点见[交付状态](docs/DELIVERY_STATE.md) |
-| **算法注册** | 注册一个放在循环某个位置上的算法对象 | `rsiplat.loop_operations` | 这个组本来故意空着（平台提供流水线，不提供方法）。现在有**一条**：分层。`loop_operations/` 目录里另外还有两个适配过来的竞品算法（RSIHub、FlashRSI），它们**故意没有注册**，由配置按可导入属性点名——见[三类注册](docs/REGISTRATIONS.md) |
+| **Device registration** | Wire in a kind of compute. **One backend is one device** | the protocol in `rsiplat.compute.backend`; the `rsiplat.backends` entry point, or an in-process `register()` | The platform ships `local`, `docker`, `rjob`, `mock-rjob`, `mock-sandbox`. **There is only one device class** (`compute_backend`); by design this device layer could also describe instruments, robot arms and simulators, but a second kind of device has never been wired in, so that generality has not been validated by any run |
+| **Library registration** | Adapt an **external library** onto the platform's loop. The adaptation happens at the library level — once a library is adapted, every algorithm in it is available | the six contracts of `rsiplat.library_catalog` (train / infer / eval / perf / base / algorithm); a managed model service is `rsiplat.driver_services` | Per-library state is in the [library support matrix](docs/LIBRARY_SUPPORT.md); the counts and what blocks them are in [delivery state](docs/DELIVERY_STATE.md) |
+| **Algorithm registration** | Register an algorithm object placed at one position in the loop | `rsiplat.loop_operations` | This group was deliberately left empty (the platform supplies the pipeline, not the method). Today there is **one** entry: layering. The `loop_operations/` directory holds two further adapted competitor algorithms (RSIHub, FlashRSI) which are **deliberately not registered** and which configuration names as importable attributes — see [three kinds of registration](docs/REGISTRATIONS.md) |
 
-剩下的都是配置里的**选择点**，不是第四类注册：任务选哪个评测插件、选哪个 task
-setup、Agent 选哪个 harness 引擎、Driver 选哪条边界检查、Monitor 选哪条复核规则。
+Everything left over is a **choice point** inside configuration, not a fourth kind of registration: which evaluation
+plugin a task picks, which task setup it picks, which harness engine the Agent picks, which boundary check the Driver
+picks, which review rule the Monitor picks.
 
 ## 💡 Technical Highlights
 
-### Agent 拥有研究，Host 拥有边界
+### The Agent owns the research, the Host owns the boundaries
 
-研究循环（改什么、跑什么、何时评测、交哪个候选）完全由 Agent 决定；Host 不提供研究规划器，
-也不替 Agent 挑选候选。Host 强制执行的是边界：角色权限、预算与截止时间、租约策略、
-固定评测协议、凭据隔离和轨迹审计。私有评测数据只留在 Host 侧，Agent 只看到任务声明允许的
-反馈粒度——`aggregate`（整体一个数）、`per_task`（每个实例一行）、`none`
-（`rsiplat.eval_config.FEEDBACKS`）。
+The research loop (what to change, what to run, when to evaluate, which candidate to deliver) is decided entirely by the
+Agent; the Host supplies no research planner and does not pick candidates on the Agent's behalf. What the Host enforces is
+the boundaries: role permissions, budgets and deadlines, lease policy, the fixed evaluation protocol, credential isolation
+and trajectory audit. Private evaluation data stays on the Host side, and the Agent sees only the feedback granularity the
+task declares to be allowed — `aggregate` (one number overall), `per_task` (one row per instance), `none`
+(`rsiplat.eval_config.FEEDBACKS`).
 
-### 改进循环有六个可定义的位置，自由就是没有操作
+### The improvement loop has six definable positions, and freedom is the absence of operations
 
-三个块构成一圈：**observe → change → experiment → observe**，一圈就是今天说的"一轮"。
-可定义的位置有两种，共六个：三个块各自的**填充**，和块之间的三处**连接**
-（observe→change、change→experiment、experiment→observe，最后一处闭合这一圈）。
+Three blocks make up one round: **observe → change → experiment → observe**, and one such circuit is what we now call
+"a round". There are two kinds of definable position, six in all: the **filling** of each of the three blocks, and the
+three **connections** between blocks (observe→change, change→experiment, experiment→observe, the last of which closes the circuit).
 
-**没有任何操作就是完全自由。** 一个循环没有排任何操作时 `is_agent_driven` 为真，
-整圈不排任何步骤，Agent 自己决定什么时候调 `eval.submit_attempt`——这是今天 58 个运行
-配置里 54 个的样子（它们根本没写 `loop` 键，而漏写不是加载失败）。所以平台不需要一个
-"由 Agent 决定顺序"的操作：去掉所有操作就把自由还回去，它不是一个要打开的模式。
+**No operations at all is complete freedom.** When a loop has no operations scheduled, `is_agent_driven` is true, not a
+single step is scheduled anywhere in the circuit, and the Agent decides for itself when to call `eval.submit_attempt` —
+which is what 54 of today's 58 run configurations look like (they have no `loop` key at all, and leaving it out is not a
+load failure). So the platform does not need an operation meaning "the Agent decides the order": taking every operation
+away is what gives the freedom back, and it is not a mode to be switched on.
 
-**但"某个位置空着"和"某个位置是 Agent 的"是两件事，而且是两个写法。** 一个声明里有
-操作、而某个位置没填，那个位置就只是**没有人声明**（`missing_positions()`），平台不再
-把它推断成 Agent 的——推断会让"问过 Agent 但没人执行"和"根本没人声明过这个位置"在
-日志里长成同一行。要让 Agent 做某个位置，就显式写 `{"performer": "agent"}`；要说一个
-位置故意没人做，就写 `{"nobody": "<原因>"}`。想要"全自由"又想把它记进结构，
-`LoopStructure.all_free()` 把**五个**操作位置声明给 Agent，并把计费评测那个位置声明给
-框架（定分归框架，Agent 只决定何时提交）。
+**But "a position is empty" and "a position belongs to the Agent" are two different things, and two different spellings.**
+If a declaration does have operations and some position is not filled, that position is simply **declared by nobody**
+(`missing_positions()`), and the platform no longer infers it to be the Agent's — inference would make "asked the Agent
+but nobody executed it" and "nobody ever declared this position" grow into the same line in the log. To make the Agent do
+a position, write `{"performer": "agent"}` explicitly; to say that a position is deliberately done by nobody, write
+`{"nobody": "<reason>"}`. If you want "fully free" and also want that recorded in the structure,
+`LoopStructure.all_free()` declares **five** operation positions to the Agent and declares the billed-evaluation position
+to the framework (setting the score belongs to the framework; the Agent only decides when to submit).
 
-**一个声明给 Agent 的位置会真的被执行——只要这个循环本身会跑。** 它经一张桌子交出去——`<run_dir>/loop/desk/`
-下每步一个 `request.json` / `result.json` / `outcome.json` 的目录协议
-（`rsiplat.human_step`）——而回答它的是循环自己声明的驱动（`loop.driver`）：驱动给出
-一个有限的数就记这个数，给出别的就记成一次拒答并写明原因。等多久、没人答怎么办由
-`overrides.outside_step` 说（`deadline_s`、`re_ask` / `carry_forward` / `stop`）。
-需要知道的边界：`is_agent_driven` 只问"有没有排好的工作"，所以一个**只**声明了
-`nobody` 和 Agent 的循环没有排好的工作，host 会整圈跳过它，那些位置一行都不记、桌子
-也不会被用到——见[已知问题](docs/KNOWN_ISSUES.md)第 10 条。
+**A position declared to the Agent really does get executed — as long as this loop itself runs at all.** It is handed over
+across a desk — the directory protocol of one `request.json` / `result.json` / `outcome.json` per step under
+`<run_dir>/loop/desk/` (`rsiplat.human_step`) — and what answers it is the driver the loop declares for itself
+(`loop.driver`): if the driver gives a finite number, that number is recorded; if it gives anything else, it is recorded
+as a refusal to answer with the reason written down. How long to wait, and what happens when nobody answers, is said by
+`overrides.outside_step` (`deadline_s`, `re_ask` / `carry_forward` / `stop`). The boundary you need to know:
+`is_agent_driven` only asks "is there any scheduled work", so a loop that declares **only** `nobody` and the Agent has no
+scheduled work, the host skips the whole circuit, those positions record not one line, and the desk is never used —
+see entry 10 of [known issues](docs/KNOWN_ISSUES.md).
 
-**轮数可以不是一个数。** `loop.rounds` 写 `"until_stop"` 时，每一圈开始前问这次运行的
-停止策略还要不要下一次尝试（`EvalBroker.research_closed()`），也就是和 Agent 自己提交
-时被问的是同一个问题——这样"声明了 until_stop 的循环"和"Agent 的提交"不会对"研究什么
-时候结束"有两种说法。`agent_decides` 单靠自己永远不结束，所以那个组合在第一圈之前就
-被拒绝，而不是等预算花完才发现。
+**The number of rounds need not be a number.** When `loop.rounds` is `"until_stop"`, before each circuit the run's stop
+policy is asked whether it still wants another attempt (`EvalBroker.research_closed()`) — that is, the same question the
+Agent is asked when it submits on its own, so that "a loop that declared until_stop" and "the Agent's submission" cannot
+have two different answers to "when does the research end". `agent_decides` on its own never ends, so that combination is
+rejected before the first circuit rather than discovered once the budget is spent.
 
-**最终候选由谁选也是声明。** `loop.selection` 说这一圈之后谁来选最终候选，默认是
-`{"performer": "agent"}`。这件事以前没有写法：一个被配置的循环里，`request_final` 只能
-从 gate（Agent）或者算法包自己的 bench 路径到达，所以一个算法**没有任何办法**选择——
-`ac001-val-gepa-20261106a` 最终定下来的是自由 Agent 的候选而不是 GEPA 第四轮的那个，
-原因就是这个，不是归属判断。
+**Who picks the final candidate is also a declaration.** `loop.selection` says who picks the final candidate after this
+circuit, and the default is `{"performer": "agent"}`. There used to be no spelling for this: inside a configured loop,
+`request_final` could only be reached from the gate (the Agent) or from the bench path of the algorithm package itself, so
+an algorithm had **no way at all** to select — and that, not a judgement about attribution, is why
+`ac001-val-gepa-20261106a` finally settled on the free Agent's candidate rather than GEPA's round-four one.
 
-**`newloop` 就是递归**：一个 `newloop` 操作是又一整圈三块循环，它的观察对象是下一层
-循环的轨迹和结果。所以分层不是另一套机制，而是同一个结构作用在另一种对象上。
+**`newloop` is the recursion**: a `newloop` operation is another whole three-block circuit, and what it observes is the
+trajectory and the results of the loop one layer down. So layering is not a second mechanism, but the same structure
+acting on another kind of object.
 
-**一个被配置的循环现在自己就能跑完一圈。** 它可以声明自己要调的模型（`loop.driver`，句柄和 Agent 那个句柄同一种包装，所以算法的 token 花在同一本预算上，而同一个驱动也是上面那张桌子的回答者）；框架在 gating 之前自己把任务声明的参考评测跑完（等多久由 `loop.reference_timeout_s` 说，默认一小时）；候选自己说明它改了哪个面（`changed_surface`）和它是不是在重复（`repeats_earlier`），框架照这两句话决定提交还是停；步骤行记录操作**自己说的话**（`stated`），超限时记成 `{truncated_chars, head}`——宣告自己截过。
-见[改进循环的位置](docs/IMPROVEMENT_LOOP_STEPS.md)。
+**A configured loop can now get through a round by itself.** It can declare the model it wants to call (`loop.driver`, the handle wrapped the same way as the Agent's handle, so an algorithm's tokens are spent out of the same budget, and that same driver is also what answers at the desk described above); the framework runs the reference evaluation declared by the task to completion by itself before gating (how long to wait is said by `loop.reference_timeout_s`, one hour by default); a candidate states for itself which surface it changed (`changed_surface`) and whether it is repeating itself (`repeats_earlier`), and the framework decides from those two statements whether to submit or to stop; step rows record what an operation **says itself** (`stated`), recorded as `{truncated_chars, head}` when over the limit — announcing that it truncated.
+See [positions in the improvement loop](docs/IMPROVEMENT_LOOP_STEPS.md).
 
-### 分层是一个注册的算法对象，不是平台组件
+### Layering is a registered algorithm object, not a platform component
 
-分层是 `rsiplat.loop_operations` 里的一条条目
-（`src/rsiplat/loop_operations/layer.py`），和任务包自带的操作用同一种方式被选中。
-`layers.py` 已经退役。
+Layering is one entry in `rsiplat.loop_operations`
+(`src/rsiplat/loop_operations/layer.py`), and it is selected the same way as an operation that comes with a task package.
+`layers.py` has been retired.
 
-留下来的是 `src/rsiplat/layer_link.py`，它存在的理由只有一个：**一个层栈每层是一个
-操作系统进程**。L(k−1) 是一个带自己 Agent、自己 Gate、自己评测会话的子运行，Lk 的
-runner 走不进它的位置——那些位置正在另一个进程里由另一个 Agent 走。所以**声明会递归，
-执行不会压扁成一次**：`layer_link` 就是这个跨越本身（在子控制 socket 上持有和放行
-边界、把 harness 装进下层 Agent 绑定的工作区、授予进它的租约的 ssh）。
+What remains is `src/rsiplat/layer_link.py`, and it exists for exactly one reason: **each layer of a layer stack is one
+operating-system process**. L(k−1) is a child run with its own Agent, its own Gate and its own evaluation session, and
+Lk's runner cannot walk into its positions — those positions are being walked by another Agent in another process. So
+**the declaration recurses, the execution does not flatten into one**: `layer_link` is that crossing itself (holding and
+releasing boundaries on the child's control socket, installing the harness into the workspace the lower Agent is bound to,
+granting ssh into its lease).
 
-分层的**机制**是通的；分层**有没有收益**是另一个问题，没有被证明，见
-[AC001 发布说明](docs/RELEASE_NOTES.md)第 1 条。
+The **mechanism** of layering works; **whether layering pays off** is a different question, and it is not proven, see
+entry 1 of the [AC001 release notes](docs/RELEASE_NOTES.md).
 
-### 一套代码，按配置切换任务
+### One codebase, tasks switched by configuration
 
-任务 = 任务包（数据、checker、split、停止策略、反馈粒度）+ 运行配置（选择注册的评测、训练、
-推理插件及参数）。新增任务通常只写配置；只有出现新的评测**种类**时才写一个可复用的评测插件，
-例如五个 CPU 求解器任务共用一个 `solver-checker`。
+A task = a task package (data, checker, splits, stop policy, feedback granularity) + a run configuration (which registered
+evaluation, training and inference plugins, and their parameters). Adding a task usually means writing only configuration;
+only when a new **kind** of evaluation appears do you write a reusable evaluation plugin — for instance the five CPU solver
+tasks share one `solver-checker`.
 
-### 评测是完全可配置的
+### Evaluation is fully configurable
 
-注册在 `rsiplat.task_evaluations` 里的条目**自己带角色**（写成 entry point 的 extra，
-`name = "module:Attr [role]"`），所以读 `pyproject.toml` 或读装好的
-`entry_points.txt` 就能知道一个名字是什么，不必打开它背后的模块；角色与它真正加载的
-插件不符时运行一开始就失败。今天只有两个角色：`scorer`（给候选打分）和 `selection`
-（什么都不打分）。
+An entry registered in `rsiplat.task_evaluations` **carries its own role** (written as an entry-point extra,
+`name = "module:Attr [role]"`), so reading `pyproject.toml` or reading the installed
+`entry_points.txt` tells you what a name is without opening the module behind it; when the role does not match the plugin
+it actually loads, the run fails right at the start. Today there are only two roles: `scorer` (scores a candidate) and
+`selection` (scores nothing at all).
 
-一次运行可以有**零个、一个或多个**评测 profile，一次运行里也可以混用不同权限的
-profile。`train` / `gate` / `sealed` 是**某个任务配出来的取值**加上内置的级别名，
-**不是平台的要求**，更不是"固定的三套集合"。逐任务反馈（每个实例自己的
-`measured_value` 与 `record_value`）现在是一个可以声明的模式；到目前为止只有一个评测
-器真的产出这种行（`solver-checker`）。见[评测调用级别](docs/EVAL_INVOCATION_LEVELS.md)。
+A run may have **zero, one or several** evaluation profiles, and one run may also mix profiles with different permissions.
+`train` / `gate` / `sealed` are **values that some task configured** plus the built-in level names,
+**not a platform requirement**, and still less "the fixed three sets". Per-task feedback (each instance's own
+`measured_value` and `record_value`) is now a mode that can be declared; so far only one evaluator actually produces such
+rows (`solver-checker`). See [evaluation invocation levels](docs/EVAL_INVOCATION_LEVELS.md).
 
-### 可插拔的算力：每个后端都是一台设备
+### Pluggable compute: every backend is a device
 
-`ComputeBackend` 只需实现 lease / status / exec / copy / logs / usage / destroy 等少量操作，
-并**如实**声明能力（GPU、网络隔离、挂载、会话、排队、抢占……）。网关不满足策略就拒绝，
-从不静默降级。每个后端都被包装成一台 SCP-Lab 设备，所有调用都有执行记录。
-见[算力适配契约](docs/ADAPTER_CONTRACT.md)。
+`ComputeBackend` only has to implement a handful of operations — lease / status / exec / copy / logs / usage / destroy and so on —
+and to declare its capabilities **truthfully** (GPU, network isolation, mounts, sessions, queueing, preemption, …).
+When the gateway's policy is not met it refuses; it never silently degrades. Every backend is wrapped as an SCP-Lab device,
+and every call has an execution record.
+See the [compute adapter contract](docs/ADAPTER_CONTRACT.md).
 
-### 任意 Agent：Driver 与 Harness 分离
+### Any Agent: Driver and Harness are separate
 
-Agent 的模型（Driver）和 Agent 的运行时（Harness）独立配置，也与被训练、被评测的 target model
-完全分开。
+The Agent's model (Driver) and the Agent's runtime (Harness) are configured independently, and both are entirely separate
+from the target model being trained and evaluated.
 
-Harness 引擎声明在代码里，在 `src/rsiplat/harness_engine.py` 的 `BUILTIN_ENGINES`：
-`claude-code`、`codex`、`dsh`、`opencode`、`pi`。entry point 组
-`rsiplat.harness_engines` 是**纯粹叠加**的——给平台不带的引擎用。声明在代码而不是在
-发行版元数据里，不是风格选择，反过来做运行就起不来：**一个 entry point 组到不了
-worker。** 控制器跑的是
-`git archive HEAD` 的快照（`src/rsiplat.egg-info` 是 gitignore 的，`git archive`
-不写它；现在由 `rsiplat.snapshot_metadata` 在 archive 之后生成进去，所以控制器这半
-边的理由已经不成立了），worker 跑的是受保护的运行时包（成员必须全部在
-`src/rsiplat/` 之内，这个范围装不下 `egg-info`——这半边治不了，而它一条就够）。这件事错过一次，结果是每一次运行都在第一行就停下，报
-`unknown harness`。`python -m rsiplat.harness_engine` 打印整个注册表。
+Harness engines are declared in code, in `BUILTIN_ENGINES` in `src/rsiplat/harness_engine.py`:
+`claude-code`, `codex`, `dsh`, `opencode`, `pi`. The entry-point group
+`rsiplat.harness_engines` is **purely additive** — it is there for engines the platform does not ship. Declaring them in
+code rather than in distribution metadata is not a stylistic choice; done the other way round a run simply cannot start:
+**an entry-point group cannot reach the
+worker.** The controller runs a snapshot of
+`git archive HEAD` (`src/rsiplat.egg-info` is gitignored, and `git archive`
+does not write it; it is now generated into the archive afterwards by `rsiplat.snapshot_metadata`, so the reason no longer
+holds on the controller half), and the worker runs the protected runtime package (whose members must all be inside
+`src/rsiplat/`, a scope that cannot hold `egg-info` — this half cannot be cured, and this half alone is enough). Getting
+this wrong once means every single run stops on its first line with
+`unknown harness`. `python -m rsiplat.harness_engine` prints the whole registry.
 
-`opencode` 和 `pi` 是**适配了、注册了、探针能起，零次运行、零个示例配置**，见
-[AC001 发布说明](docs/RELEASE_NOTES.md)第 3 条和[harness 可用性矩阵](docs/HARNESS_AVAILABILITY.md)。
+`opencode` and `pi` are **adapted, registered, their probes start, zero runs, zero example configurations**, see
+entry 3 of the [AC001 release notes](docs/RELEASE_NOTES.md) and the [harness availability matrix](docs/HARNESS_AVAILABILITY.md).
 
-Driver 可以是任何说 Chat Completions、Responses 或 Anthropic Messages 协议的模型服务，
-也可以是由平台托管部署的一个本地模型。Driver 请求走控制端的计量代理，token 用量计入运行预算。
+A Driver can be any model service that speaks Chat Completions, Responses or the Anthropic Messages protocol,
+or a local model deployed and managed by the platform. Driver requests go through the metering proxy on the control side,
+and token usage is charged against the run's budget.
 
-### 托管模型服务的契约与 serving 库无关
+### The contract for a managed model service is independent of the serving library
 
-一个权重位置、一个定版镜像、一份资源声明进去，一个 OpenAI 兼容端点出来。契约是
-`src/rsiplat/driver_services/contract.py`，里面不出现任何 serving 库的名字：
-DEPLOY 租约、权重传输、就绪等待、进程身份绑定、请求边界探针、固定的一 token 结算和
-经审查的回执都在契约里。留给实现的只有真正属于那个库的部分。所以再接一个 serving 库
-是 `rsiplat.driver_services` 里多一行，平台不改。`managed-vllm` 是一个实现，
-`managed-sglang` 是第二个——**第二个在这里从未起过服务，也没有任何定版镜像带它**。
-见[托管模型服务](docs/MANAGED_DRIVER_SERVICES.md)。
+One weights location, one pinned image and one resource declaration go in; one OpenAI-compatible endpoint comes out. The
+contract is `src/rsiplat/driver_services/contract.py`, and no serving library's name appears anywhere in it:
+the DEPLOY lease, weights transfer, waiting for readiness, binding process identity, request boundary probes, the fixed
+one-token settlement and the reviewed receipt are all in the contract. What is left to an implementation is only the part
+that genuinely belongs to that library. So wiring in one more serving library
+is one more line in `rsiplat.driver_services`, with no change to the platform. `managed-vllm` is one implementation,
+`managed-sglang` is a second — **the second has never started a service here, and no pinned image carries it**.
+See [managed model services](docs/MANAGED_DRIVER_SERVICES.md).
 
-### 人把平台当自己的 harness 来用
+### People use the platform as their own harness
 
-一个人按平常的方式对一个编码 harness 说一句话，平台在后面跑改进循环，产物写回真实的
-东西（harness、权重、或一个 skill）。这不是第二个产品也不是一个模式：没有开关打开它，
-这样驱动出来的运行就是一次普通运行。
+A person says one thing to a coding harness in their usual way, the platform runs the improvement loop behind it, and the
+artifacts are written back to real things (a harness, weights, or a skill). This is neither a second product nor a mode:
+no switch turns it on, and a run driven this way is an ordinary run.
 
-循环里也可以有**由人执行的位置**：平台把请求写成一个 JSON 文件放在人或外部系统能读到
-的目录里，等到一个可配置的截止时间，再把结果记成 `returned`、`declined` 或
-`unreturned`；没人回答时怎么办是可以声明的。回来的数会被标上来源，所以它永远不会和
-平台自己封存的测量混在一起。
+A loop can also contain **positions executed by a person**: the platform writes the request as a JSON file into a
+directory that a person or an external system can read, waits until a configurable deadline, and then records the result
+as `returned`, `declined` or
+`unreturned`; what happens when nobody answers can be declared. A number that comes back is labelled with its source, so
+it never gets mixed in with the platform's own sealed measurements.
 
-见[从一句指令驱动循环](docs/DSH_INSTRUCTION_PATH.md)；哪一步跑得通、哪一步跑得通但
-没有校验，那一页逐步写明。
+See [driving the loop from one instruction](docs/DSH_INSTRUCTION_PATH.md); which step works, and which step works but is
+unverified, is written out step by step on that page.
 
-### 站点值与凭据不进仓库
+### Site values and credentials stay out of the repository
 
-每台机器一份站点配置，在**所有 checkout 之外**：`$XDG_CONFIG_HOME/rsiplat/site.json`
-（默认 `~/.config/rsiplat/site.json`），和它点名的凭据文件放在一起。提交的配置写
-`{site:NAME}`，真实值从不进入仓库。checkout 是一次性的（新 worktree、`git clean -xdf`、
-冻结快照），放在 checkout 里就会变成每个 checkout 一份并各自漂移。
+One site configuration per machine, **outside every checkout**: `$XDG_CONFIG_HOME/rsiplat/site.json`
+(`~/.config/rsiplat/site.json` by default), kept together with the credential files it names. Committed configurations
+write `{site:NAME}`, and the real values never enter the repository. A checkout is disposable (a new worktree,
+`git clean -xdf`, a frozen snapshot), so putting it inside the checkout would turn it into one copy per checkout, each
+drifting on its own.
 
-泄漏检查**失败即关闭**：机器上有 rsiplat 配置目录却找不到 profile 时，
-`scripts/site_leak_check.py` 拒绝给出结论，而不是报告"干净"——一个什么都没看就批准的
-检查，比没有检查更糟。
+The leak check **fails closed**: when the machine has an rsiplat configuration directory but no profile can be found,
+`scripts/site_leak_check.py` refuses to give a verdict rather than reporting "clean" — a check that approves without
+having looked at anything is worse than no check at all.
 
-### 可审计、可复现
+### Auditable, reproducible
 
-运行启动前把已提交的 HEAD 归档为只读快照；预算账本、Gate 审计、轨迹、原生会话
-trace（凭据已脱敏）全部落盘；运行可以从检查点续跑，也可以从记录的节点分叉。
+Before a run starts, the committed HEAD is archived as a read-only snapshot; the budget ledger, the Gate audit, the
+trajectories and the native session traces (with credentials redacted) are all written to disk; a run can be resumed from
+a checkpoint, and it can also be forked from a recorded node.
 
-### 控制台今天能做什么
+### What the consoles can do today
 
-两个控制台，都是现在就能用的：
+Two consoles, and both are usable right now:
 
-- **Monitor 控制台**（`rsiplat-monitor`）：**只读**的网页界面——运行概览、最近动作、
-  评测曲线与回执、改进阶梯图、预算与租约观测。只绑定回环地址，远端用 SSH 隧道。
-- **运行控制台**（`python -m rsiplat.runs` 是终端形态，`rsiplat.runs_web` 是同一批
-  事实的网页形态）：列出一个站点的运行、观察一个、启动 / 停止 / 重复一个、对照多个
-  运行、按存储回收。重复一个运行需要它自己留下的 launch 输入，更早的运行没有，
-  这种情况它会直接说没有而不是去猜。
-  **写操作默认全关，而且是两个分开的权限**：`--web-allow-release` 让页面回收存储
-  （走同一套守卫和同一句打字确认），`--web-allow-launch` 让页面启动 / 停止 / 重复
-  运行——后者花的是站点的算力，所以不跟回收共用一个开关。
-  终端形态的按键就是它自己页脚那一行：`enter` 观察、`d` 回收、`p` 钉住、
-  `g` collect、`s` 排序、`w` 开网页、`r` 重载、`q` 退出，`j`/`k` 移动、`/` 搜索。
+- **The Monitor console** (`rsiplat-monitor`): a **read-only** web interface — run overview, recent actions,
+  evaluation curves and receipts, the improvement step chart, budget and lease observability. It binds the loopback
+  address only; from remote, use an SSH tunnel.
+- **The run console** (`python -m rsiplat.runs` is the terminal form, `rsiplat.runs_web` is the web form of the same
+  facts): list a site's runs, watch one, start / stop / repeat one, compare several
+  runs against each other, reclaim by storage. Repeating a run needs the launch inputs that run left behind, which earlier
+  runs do not have, and in that case it says outright that there are none rather than guessing.
+  **Write operations are all off by default, and they are two separate permissions**: `--web-allow-release` lets the page
+  reclaim storage (through the same guards and the same typed confirmation), and `--web-allow-launch` lets the page
+  start / stop / repeat runs — the latter spends the site's compute, so it does not share one switch with reclamation.
+  The keys of the terminal form are exactly the line in its own footer: `enter` watch, `d` reclaim, `p` pin,
+  `g` collect, `s` sort, `w` open the web page, `r` reload, `q` quit, `j`/`k` move, `/` search.
 
-**"一个什么都能摸到的完整终端与网页界面"是目标，不是现状。** 今天做不到的几件具体
-事情：运行中的完整原生消息没有持续传输，界面在会话收尾之前看不到还没归档的消息；
-真实 N 层遥测、GPU 遥测采集、统计显著性推断都不在已完成项里。
-见 [Monitor 控制台](docs/MONITOR_CONSOLE.md)。
+**"A complete terminal and web interface that can reach everything" is a goal, not the current state.** A few concrete
+things that are not possible today: the complete native messages of a running session are not streamed continuously, so
+the interface cannot see messages that have not been archived yet until the session wraps up;
+real N-layer telemetry, GPU telemetry collection and statistical significance inference are not among the completed items.
+See the [Monitor console](docs/MONITOR_CONSOLE.md).
 
-## 🧩 支持的任务
+## 🧩 Supported Tasks
 
-状态说明：✅ 当前版本有完成的真实运行；⏳ 当前版本的真实运行正在进行或排队；🟡 有历史真实运行，
-当前版本验收待做；⚪ 只做过配置检查与本地测试。**这一列说的是"跑过"，不是"有效"**：
-任何效果判断都要看种子数，见 [AC001 发布说明](docs/RELEASE_NOTES.md)。
+How to read the state: ✅ a finished real run on the current release; ⏳ a real run on the current release is in progress or
+queued; 🟡 there are historical real runs and acceptance on the current release is still to do; ⚪ only configuration
+checks and local tests. **This column says "has been run", not "works"**: any judgement about effect has to look at the
+number of seeds, see the [AC001 release notes](docs/RELEASE_NOTES.md).
 
-### 模型训练与后训练（Agent 改进 target model）
+### Model training and post-training (the Agent improves the target model)
 
-| 任务 | 来源 | Agent 交付的候选 | 评测插件 | 示例配置 | 状态 |
+| Task | Source | Candidate the Agent delivers | Evaluation plugin | Example configuration | State |
 |---|---|---|---|---|---|
-| GPQA-Diamond | RSIBench | 训后权重（MiniCPM5-2B） | `rsibench-gpqa-weights` | `rsibench_gpqa_configured` | 🟡 |
-| AIME 2026 | RSIBench（Harbor + terminus-2） | 训后权重（Qwen3.5-4B-Base） | `harbor-weights` | `rsibench_aime26_configured` | ✅ |
+| GPQA-Diamond | RSIBench | post-training weights (MiniCPM5-2B) | `rsibench-gpqa-weights` | `rsibench_gpqa_configured` | 🟡 |
+| AIME 2026 | RSIBench (Harbor + terminus-2) | post-training weights (Qwen3.5-4B-Base) | `harbor-weights` | `rsibench_aime26_configured` | ✅ |
 | AIME 2025 | PostTrainBench | `final_model` | `posttrain-aime-official` | `posttrain_aime2025_configured` | 🟡 |
-| Sycophancy | Anthropic AAR | 经审查的训练动作产出的权重 | `aar-sycophancy-native` | `aar_sycophancy_configured` | 🟡 |
-| DPO 偏好对齐 | AI4AI | DPO trainer 的源码补丁 | `ai4ai-dpo-formal` | `ai4ai_dpo_configured` | 🟡 |
+| Sycophancy | Anthropic AAR | weights produced by reviewed training actions | `aar-sycophancy-native` | `aar_sycophancy_configured` | 🟡 |
+| DPO preference alignment | AI4AI | a source patch to the DPO trainer | `ai4ai-dpo-formal` | `ai4ai_dpo_configured` | 🟡 |
 
-### 程序与求解器（Agent 改进代码）
+### Programs and solvers (the Agent improves code)
 
-| 任务 | 问题 | 主指标 | 评测插件 | 示例配置 | 状态 |
+| Task | Problem | Main metric | Evaluation plugin | Example configuration | State |
 |---|---|---|---|---|---|
-| Gödel GPQA + DROP | solver 程序改进 | GPQA + DROP 准确率 ↑ | `godel-solver` | `godel_gpqa_drop_configured` | 🟡 |
-| ROADEF 2020 RTE | 电网检修排程 | `mean_gap` ↓ | `solver-checker` | `roadef2020_rte_maintenance_configured` | ⏳ |
-| EPFL LUT-6 | 电路 LUT-6 工艺映射 | `mean_lut_ratio` ↓ | `solver-checker` | `epfl_lut6_synthesis_configured` | ✅ |
-| ROADEF 2026 SR | 段路由流量工程 | `mean_mlu_gap` ↓ | `solver-checker` | `roadef2026_segment_routing_configured` | 🟡 |
-| MIPLIB 2017 primal | MIP 原始启发式 | `mean_primal_gap` ↓ | `solver-checker` | `miplib2017_primal_configured` | 🟡 |
-| IEA37 风电场布局 | Borssele 布局优化 | `mean_aep_gap` ↓ | `solver-checker` | `iea37_wind_layout_configured` | ✅ |
+| Gödel GPQA + DROP | improving a solver program | GPQA + DROP accuracy ↑ | `godel-solver` | `godel_gpqa_drop_configured` | 🟡 |
+| ROADEF 2020 RTE | power grid maintenance scheduling | `mean_gap` ↓ | `solver-checker` | `roadef2020_rte_maintenance_configured` | ⏳ |
+| EPFL LUT-6 | LUT-6 technology mapping of circuits | `mean_lut_ratio` ↓ | `solver-checker` | `epfl_lut6_synthesis_configured` | ✅ |
+| ROADEF 2026 SR | segment routing traffic engineering | `mean_mlu_gap` ↓ | `solver-checker` | `roadef2026_segment_routing_configured` | 🟡 |
+| MIPLIB 2017 primal | MIP primal heuristics | `mean_primal_gap` ↓ | `solver-checker` | `miplib2017_primal_configured` | 🟡 |
+| IEA37 wind farm layout | Borssele layout optimization | `mean_aep_gap` ↓ | `solver-checker` | `iea37_wind_layout_configured` | ✅ |
 
-10/27 这两项的运行没有通过验收：ROADEF 2026 SR 运行中，Agent 按命令行匹配结束旧进程时把自己的会话
-也结束了；MIPLIB 2017 primal 的 checker 所用 HiGHS 读不了 `.mps.gz`，所有实例都判为不可读，
-任务数据或 checker 待修。
+The 10/27 runs of these two did not pass acceptance: during the ROADEF 2026 SR run, the Agent ended its own session as
+well while ending old processes by command-line match; and the HiGHS used by the MIPLIB 2017 primal checker cannot read
+`.mps.gz`, so every instance was judged unreadable, leaving either the task data or the checker to be fixed.
 
-五个求解器任务的候选都是一个 `solver/` 目录：每个实例在一个全新的离线评测租约里运行，
-checker 放在另一个租约里，两者从不同处一个单元；Agent 只看到 dev 划分。
-见 [CPU 求解器任务](docs/CPU_SOLVER_TASKS.md)。
+The candidate for all five solver tasks is a `solver/` directory: each instance runs in a brand-new offline evaluation
+lease, the checker sits in another lease, and the two never share one unit; the Agent sees only the dev split.
+See [CPU solver tasks](docs/CPU_SOLVER_TASKS.md).
 
-### 迭代 Agent 自身与多层栈
+### Iterating on the Agent itself, and multi-layer stacks
 
-| 形式 | 改进对象 | 示例配置 | 状态 |
+| Form | What is improved | Example configuration | State |
 |---|---|---|---|
-| 自我迭代：Driver 权重 | Agent 自己的模型（托管部署，按代晋升） | `self_weights_gpqa`、`self_weights_gpqa_chain` | 🟡 |
-| 自我迭代：harness | Agent 自己的 harness（由同一 Driver 驱动的真实会话评分） | `self_harness_gpqa` | 🟡 |
-| OSWorld 内层 harness RSI | `target_agent/osworld` 视觉策略，在固定 30-task profile 上评分 | `self_osworld_harness_smoke` | ⚪ |
-| OSWorld 外层 harness RSI | `outer_rsi_agent/dsh` 指导新鲜 builder 生成 OSWorld target harness | `self_outer_osworld_harness_smoke` | ⚪ |
-| 多层栈（GPQA） | L1–L3 依次改进下一层的 harness | `layered_gpqa` | 🟡 |
-| 多层栈（AIME 2026） | 四层 | `layered_aime26` | ✅ |
-| 多层栈（CPU 求解器） | 每个求解器任务一个三层栈 | `layered_<任务>` | ✅ |
+| Self-iteration: Driver weights | the Agent's own model (managed deployment, promoted by generation) | `self_weights_gpqa`, `self_weights_gpqa_chain` | 🟡 |
+| Self-iteration: harness | the Agent's own harness (scored on real sessions driven by the same Driver) | `self_harness_gpqa` | 🟡 |
+| OSWorld inner-layer harness RSI | the `target_agent/osworld` visual policy, scored on a fixed 30-task profile | `self_osworld_harness_smoke` | ⚪ |
+| OSWorld outer-layer harness RSI | `outer_rsi_agent/dsh` directs a fresh builder to generate an OSWorld target harness | `self_outer_osworld_harness_smoke` | ⚪ |
+| Multi-layer stack (GPQA) | L1–L3 each improve the next layer's harness in turn | `layered_gpqa` | 🟡 |
+| Multi-layer stack (AIME 2026) | four layers | `layered_aime26` | ✅ |
+| Multi-layer stack (CPU solvers) | one three-layer stack per solver task | `layered_<task>` | ✅ |
 
-### 外部算法与本地开源库示例
+### External algorithms and examples with local open-source libraries
 
-| 示例 | 内容 | 状态 |
+| Example | What it is | State |
 |---|---|---|
-| `examples/algorithm_packages/` | RSIHub `hill_climb` / `hyperagents`、FlashRSI OPRO 接到循环的位置上，各有一次真实结果 | ✅，但**每个算法 n=1**，行与行之间的差不是效果的证据 |
-| `src/rsiplat/loop_operations/{rsihub,flashrsi}.py` | 同样两个算法适配成**配置里的操作**（九个 stage / 一个覆盖三位置的 `evolve`），由 `val_epfl6_rsihub` 与 `val_epfl6_flashrsi` 在 EPFL LUT-6 上驱动 | ⚪ 机制跑了；两个算法的价值**没有**被这些运行说明，数字见 [AC001 发布说明](docs/RELEASE_NOTES.md)第 6 条 |
-| `library_arc_cpu` | lm-evaluation-harness ARC Easy，`sshleifer/tiny-gpt2`，本地 CPU | ⚪ |
-| `examples/plugins/user_process` | 用户自有进程算力插件 + `json_accuracy` 评测插件 | ⚪ |
+| `examples/algorithm_packages/` | RSIHub `hill_climb` / `hyperagents` and FlashRSI OPRO wired onto positions in the loop, each with one real result | ✅, but **n=1 for every algorithm**, and the difference between one row and another is not evidence of effect |
+| `src/rsiplat/loop_operations/{rsihub,flashrsi}.py` | the same two algorithms adapted into **operations inside configuration** (nine stages / one `evolve` covering three positions), driven on EPFL LUT-6 by `val_epfl6_rsihub` and `val_epfl6_flashrsi` | ⚪ the mechanism ran; the value of the two algorithms is **not** shown by these runs, and the numbers are in entry 6 of the [AC001 release notes](docs/RELEASE_NOTES.md) |
+| `library_arc_cpu` | lm-evaluation-harness ARC Easy, `sshleifer/tiny-gpt2`, local CPU | ⚪ |
+| `examples/plugins/user_process` | a user's own process compute plugin plus the `json_accuracy` evaluation plugin | ⚪ |
 
-同一个任务可以换 Agent：`--patch agent_claude_code`、`--patch agent_codex` 等配置片段替换 Harness
-与 Driver，不改任务本身。Agent 的访问自由度（可申请的角色、推理服务、可见指标、直接 ssh）也是
-运行配置，见 [运行级访问策略](docs/RUN_ACCESS_POLICY.md)。
+The same task can switch Agents: configuration fragments such as `--patch agent_claude_code` and `--patch agent_codex`
+replace the Harness and the Driver without changing the task itself. The Agent's access freedoms (the roles it may
+request, inference services, visible metrics, direct ssh) are also run configuration, see
+[run-level access policy](docs/RUN_ACCESS_POLICY.md).
 
 ## 🏗️ Architecture Overview
 
 ```mermaid
 flowchart LR
-    subgraph CFG[配置]
-        TP[任务包<br/>数据 · checker · split · 停止策略]
-        RC[运行配置<br/>插件选择 · 预算 · Agent · 循环结构]
-        SP[站点配置（每台机器一份，在 checkout 之外）<br/>目录 · 网关 · 镜像仓库 · 凭据文件]
+    subgraph CFG[Configuration]
+        TP[Task package<br/>data · checker · splits · stop policy]
+        RC[Run configuration<br/>plugin choices · budget · Agent · loop structure]
+        SP[Site configuration — one per machine, outside every checkout<br/>directories · gateways · image registry · credential files]
     end
-    subgraph HOST[Host 控制面]
-        GW[PolicyGateway<br/>角色权限 · 预算 · 租约策略]
+    subgraph HOST[Host control plane]
+        GW[PolicyGateway<br/>role permissions · budget · lease policy]
         AG[AgentGate]
-        EB[EvalBroker<br/>私有评测 · 反馈投影]
-        MO[轨迹与审计]
-        DP[Driver 计量代理]
+        EB[EvalBroker<br/>private evaluation · feedback projection]
+        MO[Trajectory and audit]
+        DP[Driver metering proxy]
     end
-    subgraph DEV[算力设备（SCP-Lab profile，设备类只有 compute_backend）]
+    subgraph DEV[Compute devices — SCP-Lab profile, the only device class is compute_backend]
         B1[local / docker]
-        B2[rjob 集群]
-        B3[自有后端<br/>设备注册]
+        B2[rjob cluster]
+        B3[your own backend<br/>device registration]
     end
     subgraph AGENT[Agent worker]
-        H[Harness 引擎<br/>claude-code · codex · dsh · opencode · pi]
+        H[Harness engine<br/>claude-code · codex · dsh · opencode · pi]
     end
-    LLM[(Driver 模型服务)]
+    LLM[(Driver model service)]
     TP --> HOST
     RC --> HOST
     SP --> HOST
     H -- lease / eval / train --> AG --> GW --> DEV
-    H -- 模型请求 --> DP --> LLM
+    H -- model request --> DP --> LLM
     EB --> DEV
-    EB -- 允许的反馈 --> AG
-    MO -. 审计 .- AG
-    HOST -- 启动 worker --> DEV
+    EB -- allowed feedback --> AG
+    MO -. audit .- AG
+    HOST -- starts the worker --> DEV
 ```
 
-**心智模型**
+**The mental model**
 
-- **任务包**说明任务是什么、怎样判分、Agent 能看到什么；**运行配置**说明这一次用哪些插件、
-  多少预算、哪个 Agent、循环结构长什么样；**站点配置**说明这台机房的目录、网关和镜像仓库在哪里。
-- **Host** 只做强制执行：所有 Agent 请求都经过 AgentGate → PolicyGateway，被允许、计费、记账后
-  才到达算力设备。
-- **EvalBroker** 在 Host 侧持有私有评测数据，把结果按任务声明的粒度投影给 Agent。
-- **观测**横切全程，只读，不把隐藏答案写进 Agent 的工作区。
+- The **task package** says what the task is, how it is scored and what the Agent can see; the **run configuration** says
+  which plugins this run uses, how much budget, which Agent, and what the loop structure looks like; the **site
+  configuration** says where this machine room's directories, gateways and image registry are.
+- The **Host** only does enforcement: every Agent request goes through AgentGate → PolicyGateway, and reaches a compute
+  device only once it has been allowed, billed and booked.
+- The **EvalBroker** holds the private evaluation data on the Host side and projects the results to the Agent at the
+  granularity the task declares.
+- **Observability** cuts across the whole thing, read-only, and does not write hidden answers into the Agent's workspace.
 
 ### End-to-End Flow
 
-1. `launch_example.py` 读取本机站点配置，把已提交的 HEAD 归档为只读快照，绑定 `{site:NAME}`，
-   做配置与插件检查后启动控制器。
-2. Host 冻结任务权威配置，创建预算账本与 Gate，通过算力后端启动 Agent worker。
-3. 按配置先做参考评测（基线），然后研究开始：循环结构非空的位置按声明执行，**没有操作的
-   位置就是 Agent 的**——它申请租约、训练、推理、运行自己的检查。
-4. Agent 用 `eval.submit` 冻结候选并请求评测；Broker 在私有租约里运行固定评测，只返回允许的反馈。
-5. Agent 根据反馈决定下一轮，或用 `request_final` 选择最终候选；停止条件（次数、时间、分数、
-   预算）由 Host 强制执行。
-6. 固定终评在 held-out / test 划分上运行，Host 回收全部租约，写出报告；层栈在每个 L0 轮次边界
-   让上层自上而下审视并修改 harness。
+1. `launch_example.py` reads the local site configuration, archives the committed HEAD as a read-only snapshot, binds
+   `{site:NAME}`, and starts the controller after checking the configuration and the plugins.
+2. The Host freezes the task authority, creates the budget ledger and the Gate, and starts the Agent worker through a compute backend.
+3. As configured, the reference evaluation (the baseline) runs first, and then the research begins: positions where the
+   loop structure is non-empty execute as declared, and **a position with no operation is the Agent's** — it requests
+   leases, trains, runs inference, and runs its own checks.
+4. The Agent freezes a candidate with `eval.submit` and requests an evaluation; the Broker runs the fixed evaluation in a
+   private lease and returns only the allowed feedback.
+5. The Agent decides the next round from that feedback, or picks the final candidate with `request_final`; the stop
+   conditions (count, time, score, budget) are enforced by the Host.
+6. The fixed final evaluation runs on the held-out / test splits, the Host reclaims every lease and writes the report; at
+   every L0 round boundary a layer stack has its upper layers look over and modify the harness top-down.
 
 ## 🚀 Quick Start
 
-### 安装与本地检查
+### Installation and local checks
 
 ```bash
-pip install 'pytest>=8'          # 只装测试依赖，不要把 rsiplat 装进 site-packages
-python -m pytest                 # pyproject 的 pythonpath = ["src"]，所以不用装也能 import
+pip install 'pytest>=8'          # test dependencies only; do not install rsiplat into site-packages
+python -m pytest                 # pyproject sets pythonpath = ["src"], so import works without installing
 python -m rsiplat.run_config examples/run_configs/library_arc_cpu.json --check
 ```
 
-**不要 `pip install -e .` 或 `pip install .`**，哪怕只是为了拿到 `rsiplat-run` 这些命令。
-原因见下一节：一份装进 `site-packages` 的 rsiplat 会在 `import` 时盖住 checkout。
-测试不需要它——`pyproject.toml` 的 `[tool.pytest.ini_options]` 里 `pythonpath = ["src"]`，
-pytest 会把 checkout 的 `src/` 放到 `sys.path` 最前面。checkout 里直接跑脚本时用
-`PYTHONPATH=src python3 scripts/...`，那条路径上没有 pytest 替你做这件事。
-`console_scripts` 的入口可以用 `python -m` 代替：`rsiplat-run` 是
-`python -m rsiplat.run_config`，`rsiplat-monitor` 是 `python -m rsiplat.monitoring.server`。
+**Do not run `pip install -e .` or `pip install .`**, not even just to get commands like `rsiplat-run`.
+The reason is in the next section: a copy of rsiplat installed into `site-packages` shadows the checkout at `import` time.
+The tests do not need it — `pythonpath = ["src"]` under `[tool.pytest.ini_options]` in `pyproject.toml` makes
+pytest put the checkout's `src/` at the front of `sys.path`. When running scripts directly inside the checkout, use
+`PYTHONPATH=src python3 scripts/...`; on that path there is no pytest doing it for you.
+The `console_scripts` entry points can be replaced by `python -m`: `rsiplat-run` is
+`python -m rsiplat.run_config`, and `rsiplat-monitor` is `python -m rsiplat.monitoring.server`.
 
-`--check` 只检查配置、任务包与插件名称，不申请算力也不调用模型；`--check-plugins` 还会导入所选插件
-并检查参数。跑 `pytest` 时**不要加 `-q`**：`addopts = ""`，所以自己加的那一个 `-q` 就是
-`-q`（不是 `-qq`），最后那行 `N passed in Xs` 还在，但进度和失败详情会被压掉；
-真正会把总结行整个吞掉的是 `-qq`，`pyproject.toml` 里那段注释写了这件事的来历。
+`--check` only checks the configuration, the task package and plugin names; it requests no compute and calls no model.
+`--check-plugins` additionally imports the selected plugins and checks their parameters. When running `pytest`, **do not
+add `-q`**: `addopts = ""`, so the one `-q` you add yourself is just
+`-q` (not `-qq`); the final `N passed in Xs` line is still there, but progress and failure detail get suppressed.
+What really swallows the summary line whole is `-qq`, and the comment in `pyproject.toml` records where that came from.
 
-### 新 checkout 先会遇到的失败：缺 `src/rsiplat.egg-info`
+### The first failure in a fresh checkout: no `src/rsiplat.egg-info`
 
-**刚 clone 或刚 `git worktree add` 出来的工作区没有 `src/rsiplat.egg-info`，这时整条
-测试套件在收集阶段就中断，一个测试都跑不了**——而中断的样子像是代码坏了。它是构建
-wheel 的副产物，而且在 `.gitignore` 里，所以不会跟着仓库来；缺了它，平台按组名读的
-entry point 一个都解析不出来。这件事已经把三次独立的排查带错了方向。
+**A workspace that has just been cloned or just created with `git worktree add` has no `src/rsiplat.egg-info`, and then
+the whole test suite breaks off during collection and not one test runs** — and the break looks as if the code were
+broken. It is a by-product of building a
+wheel, and it is in `.gitignore`, so it does not come along with the repository; without it, the platform resolves not a
+single one of the entry points it reads by group name. This has already sent three independent investigations in the wrong direction.
 
-在本发布线上实测（commit `c00377ea`，工作区缺 egg-info）：
+Measured on this release line (commit `c00377ea`, a workspace with no egg-info):
 
-- `python -m pytest` → `Interrupted: 1 error during collection`，
-  `2 skipped, 1 error in 18.95s`，**0 个测试被执行**。中断发生在
-  `tests/test_model_service_contract.py`：它在导入时就断言
-  `rsiplat.driver_services` 必须注册了东西。
-- 加上 `--ignore=tests/test_model_service_contract.py` 让它跑下去 →
-  **107 failed, 3971 passed, 23 skipped**。
-- 有 egg-info 的工作区上，在发布线 tip `a4d591de` 实测是
-  **4097 passed, 22 skipped**，没有失败。这个总数跟机器有关，别拿去跨机器比：
-  见[已知问题](docs/KNOWN_ISSUES.md)第 3 条最后一段。
+- `python -m pytest` → `Interrupted: 1 error during collection`,
+  `2 skipped, 1 error in 18.95s`, **0 tests executed**. The break happens in
+  `tests/test_model_service_contract.py`: at import time it already asserts that
+  `rsiplat.driver_services` must have something registered.
+- Adding `--ignore=tests/test_model_service_contract.py` to let it run on →
+  **107 failed, 3971 passed, 23 skipped**.
+- On a workspace that has egg-info, the measurement at release-line tip `a4d591de` is
+  **4097 passed, 22 skipped**, with no failures. That total depends on the machine, so do not take it across machines:
+  see the last paragraph of entry 3 in [known issues](docs/KNOWN_ISSUES.md).
 
-生成一次就有了——只读 `pyproject.toml`，不经过 setuptools：
+Generate it once and it is there — it reads only `pyproject.toml` and does not go through setuptools:
 
 ```bash
-PYTHONPATH=src python3 -m rsiplat.snapshot_metadata          # 生成
-PYTHONPATH=src python3 -m rsiplat.snapshot_metadata --check   # 只报告差异，不写
-ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
+PYTHONPATH=src python3 -m rsiplat.snapshot_metadata          # generate
+PYTHONPATH=src python3 -m rsiplat.snapshot_metadata --check   # report differences only, write nothing
+ls src/rsiplat.egg-info      # entry_points.txt should appear
 ```
 
-两件事别做错：
+Two things not to get wrong:
 
-- **不要用 `pip install -e .` 去生成它**，也不要 `pip install .`。确切的理由不是
-  "editable 装的那一份会盖住 checkout"——editable 装出来的是一个指回 `src/` 的转发器，
-  它指向的就是这个 checkout。真正会盖住的是**非 editable 的那一份**：一次
-  `pip install .`（或装一个 wheel）会把源码复制进 `site-packages`，而那份副本属于
-  当时那个 checkout，之后在**任何**目录里 `import rsiplat` 都会先命中它。写这一条时
-  这台控制机的 `~/.local/lib/python3.10/site-packages/rsiplat/` 里就有这样一份，
-  日期是 2026-09-18；`python -m pytest` 不受影响（`pythonpath = ["src"]`），而
-  `python3 -c "import rsiplat"` 命中的是那份九月的副本。所以：egg-info 用
-  `python -m rsiplat.snapshot_metadata` 生成，rsiplat 本身一份都别装。
-- **生成 egg-info 不要再走 `pip wheel`**（这里原来写的就是它）。加上
-  `--no-build-isolation` 会**静默**出错：这台机器的系统 `setuptools` 是 59.6.0，
-  读不到 `pyproject.toml` 的 `[project]` 段，于是构建出一个 `UNKNOWN-0.0.0` 的
-  wheel、**不生成 egg-info**，退出码还是 0。**不加**它则是能成功的——2026-11-05
-  实测产出 `rsiplat-0.1.0`，内网 index 提供了新版 setuptools——但那要联网、要几分钟、
-  还会落下 `build/`，而 `verify_snapshot` 需要的是在只读快照上不联网地重算同一份
-  字节，一次构建给不了这个。重建 `docker/agent-runner/wheels/` 下的 wheel 仍然用
-  `pip wheel`，而且仍然要从干净的 `git archive` 展开目录里构建。
+- **Do not use `pip install -e .` to generate it**, and do not `pip install .` either. The exact reason is not that
+  "the editable installation shadows the checkout" — an editable install produces a forwarder pointing back at `src/`,
+  and what it points at is this very checkout. What really does shadow it is **the non-editable one**: a
+  `pip install .` (or installing a wheel) copies the source into `site-packages`, that copy belongs to
+  whichever checkout it came from, and from then on `import rsiplat` in **any** directory hits it first. As this was
+  written, `~/.local/lib/python3.10/site-packages/rsiplat/` on this control machine held exactly such a copy,
+  dated 2026-09-18; `python -m pytest` is unaffected (`pythonpath = ["src"]`), while
+  `python3 -c "import rsiplat"` hits that September copy. So: generate the egg-info with
+  `python -m rsiplat.snapshot_metadata`, and install not one copy of rsiplat itself.
+- **Do not generate egg-info with `pip wheel` any more** (which is what used to be written here). Adding
+  `--no-build-isolation` fails **silently**: this machine's system `setuptools` is 59.6.0, which
+  cannot read the `[project]` section of `pyproject.toml`, so it builds an `UNKNOWN-0.0.0`
+  wheel, **generates no egg-info**, and still exits 0. **Without** that flag it does work — measured on 2026-11-05
+  it produced `rsiplat-0.1.0`, because the internal index offers a newer setuptools — but that needs the network, takes
+  minutes, and leaves a `build/` behind, whereas what `verify_snapshot` needs is the same bytes recomputed on a read-only
+  snapshot without the network, and one build cannot give that. Rebuilding the wheels under
+  `docker/agent-runner/wheels/` still uses `pip wheel`, and still has to build from a clean `git archive` export directory.
 
-它在 `.gitignore` 里，所以永远不要提交它。**控制器的快照需要同一份元数据**，那里是
-启动时从快照自己的 `pyproject.toml` 生成、并且被 `verify_snapshot` 重算比对的——
-在它存在之前，130 个快照里只有一个手工带着它，而最近每一次成功的运行都跑在那一棵树
-上。见[三类注册](docs/REGISTRATIONS.md#快照里的发行版元数据是生成的不是写进去的)。
+It is in `.gitignore`, so never commit it. **The controller's snapshot needs the same metadata**, and there it is
+generated at startup from the snapshot's own `pyproject.toml` and recomputed and compared by `verify_snapshot` —
+before that existed, only one of 130 snapshots carried it by hand, and every recent successful run has run on that one
+tree. See [three kinds of registration](docs/REGISTRATIONS.md#快照里的发行版元数据是生成的不是写进去的).
 
-### 在你的站点上启动一个示例
+### Launching an example on your own site
 
-站点配置每台机器一份，在所有 checkout 之外：
+One site configuration per machine, outside every checkout:
 
 ```bash
 mkdir -p ~/.config/rsiplat
-cp examples/sites/example.json ~/.config/rsiplat/site.json   # 填写本站点的值
+cp examples/sites/example.json ~/.config/rsiplat/site.json   # fill in this site's values
 chmod 600 ~/.config/rsiplat/site.json
 ```
 
-启动器默认就用本机那一份，不需要 `--site`（要指定别的才用）：
+The launcher uses the local one by default and does not need `--site` (use it only to point at another one):
 
 ```bash
 python scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run --check-only
 python scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run
 ```
 
-这台机器确实没有站点值（例如外部用户刚 clone 下来跑测试），就 `touch
-~/.config/rsiplat/no-site-profile` 明说——泄漏检查失败即关闭，它需要机器把"没有"说出来，
-而不是自己推断。
+If this machine really has no site values (an external user who has just cloned it to run the tests, say), say so
+outright with `touch ~/.config/rsiplat/no-site-profile` — the leak check fails closed, and it needs the machine to say
+"there are none" rather than inferring it itself.
 
-换 Agent 或加层只是叠加配置片段：
+Switching Agents or adding layers is only a matter of stacking configuration fragments:
 
 ```bash
 python scripts/launch_example.py layered_epfl_lut6_synthesis my-stack-run \
     --patch agent_claude_code --patch agent_driver_claude_opus --patch layered_epfl_lut6_synthesis_opus55
 ```
 
-### 观察运行
+### Watching a run
 
 ```bash
-rsiplat-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765   # 只监听 127.0.0.1
-ssh -L 8765:127.0.0.1:8765 CONTROL_HOST                                                 # 在你的电脑上
-python -m rsiplat.runs                                                                   # 终端里的运行控制台
-python scripts/attempt_curves.py RUNS_ROOT/my-stack-run --csv curve.csv                   # 尝试-分数与 token-分数曲线
+rsiplat-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765   # listens on 127.0.0.1 only
+ssh -L 8765:127.0.0.1:8765 CONTROL_HOST                                                 # on your own computer
+python -m rsiplat.runs                                                                   # the run console in the terminal
+python scripts/attempt_curves.py RUNS_ROOT/my-stack-run --csv curve.csv                   # attempt-score and token-score curves
 ```
 
-完整的部署步骤（私有环境、新的算力接口、其他设备的注册与交互）见
-**[部署指南](docs/DEPLOYMENT_GUIDE.md)**。
+The complete deployment steps (private environments, a new compute interface, registering and interacting with other
+devices) are in
+**[the deployment guide](docs/DEPLOYMENT_GUIDE.md)**.
 
 ## 📁 Project Structure
 
 ```text
 src/rsiplat/
-├── run_config.py, task_package.py, run_intent.py   配置装配、任务权威冻结
-├── host.py, budget.py, monitor.py                   Host、预算与账本、审计
-├── agent_gate.py, agent_cli.py, eval_broker.py      Agent 的唯一入口与评测生命周期
-├── eval_config.py, eval_levels.py                   反馈粒度、评测 profile 与调用级别
-├── compute/                                         网关、租约、设备运行时、后端（local/docker/rjob）
-├── compute/scp_profile.py                           SCP-Lab 设备描述（设备类只有 compute_backend）
-├── runner/                                          Agent worker 进程、harness 引擎、原生 trace
-├── harness_engine.py                                harness 引擎的唯一声明处（BUILTIN_ENGINES）
-├── driver_services/                                 托管模型服务：contract.py 是库中立的契约
-├── task_setups/, task_evaluations/, score_backends/ 通用任务准备、注册的评测插件与评分实现
-├── loop_structure.py, loop_runner.py, loop_host.py  改进循环的六个位置、执行与接线
-├── loop_operations/                                 注册的算法对象（只有层算法），外加两个故意未注册的适配算法
-├── layer_link.py, child_runs.py, self_iteration.py  层栈的跨进程链路与自我迭代
-├── human_step.py, write_back.py                     由人执行的位置，以及产物写回
-├── library_catalog.py, site_profile.py              可被点名的库目录；本机站点配置的唯一解析处
-├── run_nodes.py, storage.py                         运行节点分叉、存储上限与回收
-├── runs.py, run_facts.py, run_chart.py              终端里的运行控制台（列出、观察、回收）
-├── runs_web.py, run_control.py, run_compare.py      同一个控制台的网页形态；启停/重放；多 run 对照
-└── monitoring/                                      只读 Monitor 控制台（无外部依赖）
+├── run_config.py, task_package.py, run_intent.py   configuration assembly, freezing the task authority
+├── host.py, budget.py, monitor.py                   Host, budget and ledger, audit
+├── agent_gate.py, agent_cli.py, eval_broker.py      the Agent's only entrance and the evaluation lifecycle
+├── eval_config.py, eval_levels.py                   feedback granularity, evaluation profiles and invocation levels
+├── compute/                                         gateway, leases, device runtime, backends (local/docker/rjob)
+├── compute/scp_profile.py                           SCP-Lab device description (the only device class is compute_backend)
+├── runner/                                          the Agent worker process, harness engines, native traces
+├── harness_engine.py                                the only place harness engines are declared (BUILTIN_ENGINES)
+├── driver_services/                                 managed model services: contract.py is the library-neutral contract
+├── task_setups/, task_evaluations/, score_backends/ generic task preparation, registered evaluation plugins and scoring implementations
+├── loop_structure.py, loop_runner.py, loop_host.py  the improvement loop's six positions, their execution and wiring
+├── loop_operations/                                 registered algorithm objects (only the layer algorithm), plus two deliberately unregistered adapted algorithms
+├── layer_link.py, child_runs.py, self_iteration.py  a layer stack's cross-process link, and self-iteration
+├── human_step.py, write_back.py                     positions executed by a person, and writing artifacts back
+├── library_catalog.py, site_profile.py              the catalog of libraries that can be named; the only place the local site configuration is parsed
+├── run_nodes.py, storage.py                         run-node forking, storage ceilings and reclamation
+├── runs.py, run_facts.py, run_chart.py              the run console in the terminal (list, watch, reclaim)
+├── runs_web.py, run_control.py, run_compare.py      the web form of the same console; start/stop/replay; comparing several runs
+└── monitoring/                                      the read-only Monitor console (no external dependencies)
 examples/
-├── task_packages/     每个任务一个目录
-├── run_configs/       每个任务的运行配置与层栈配置
-├── config_fragments/  可叠加的配置片段（Agent、模型、访问预设、停止条件）
-├── algorithm_packages/ 外部改进算法接到循环位置上的示例
-├── sites/example.json 站点配置模板（真实站点配置放在 ~/.config/rsiplat/，不提交）
-└── plugins/           用户自有算力与评测插件示例
-docker/agent-runner/   Agent worker 镜像与离线 wheel
-scripts/               launch_example.py、site_leak_check.py、attempt_curves.py 等
-tests/                 单元、协议一致性与端到端替身测试
+├── task_packages/     one directory per task
+├── run_configs/       each task's run configuration and layer-stack configuration
+├── config_fragments/  stackable configuration fragments (Agent, model, access presets, stop conditions)
+├── algorithm_packages/ examples of external improvement algorithms wired onto loop positions
+├── sites/example.json site configuration template (the real site configuration goes in ~/.config/rsiplat/, not committed)
+└── plugins/           examples of a user's own compute and evaluation plugins
+docker/agent-runner/   the Agent worker image and offline wheels
+scripts/               launch_example.py, site_leak_check.py, attempt_curves.py and others
+tests/                 unit tests, protocol conformance tests and end-to-end double tests
 ```
 
-### Host 与 Gate
+### Host and Gate
 
-`Host` 初始化一次并冻结任务权威；`AgentGate` 是 Agent 进程能访问平台的唯一通道（`rsiplat lease …`、
-`rsiplat eval …`），默认经 worker 内的 Unix relay 转发，令牌不进入 shell 环境。
-见 [Agent CLI](docs/AGENT_CLI.md)。
+`Host` is initialized once and freezes the task authority; `AgentGate` is the only channel through which an Agent process
+can reach the platform (`rsiplat lease …`,
+`rsiplat eval …`), forwarded by default through a Unix relay inside the worker, so tokens never enter the shell environment.
+See the [Agent CLI](docs/AGENT_CLI.md).
 
-### 算力与设备
+### Compute and devices
 
-`compute/` 里的 `PolicyGateway` 是唯一的策略决策点，后端被包装为 SCP-Lab 设备，执行记录写在
-`<run_dir>/compute_device.jsonl`。见 [算力适配契约](docs/ADAPTER_CONTRACT.md) 与
-[SCP-Lab 设备 profile](docs/SCP_LAB_COMPUTE_PROFILE.md)。
+`PolicyGateway` in `compute/` is the single policy decision point, backends are wrapped as SCP-Lab devices, and execution
+records are written to
+`<run_dir>/compute_device.jsonl`. See the [compute adapter contract](docs/ADAPTER_CONTRACT.md) and the
+[SCP-Lab device profile](docs/SCP_LAB_COMPUTE_PROFILE.md).
 
-### 评测
+### Evaluation
 
-`task_evaluations/` 是注册在 `rsiplat.task_evaluations` 里的评测插件（每条自带角色），
-`score_backends/` 是它们在私有租约里的评分实现；通用评测后端另有 `command`、
-`lm_eval_harness`、`inspect_ai`。见 [评测适配器](docs/EVALUATION_ADAPTERS.md)。
+`task_evaluations/` holds the evaluation plugins registered in `rsiplat.task_evaluations` (each carrying its own role),
+and `score_backends/` holds their scoring implementations inside a private lease; the generic evaluation backends are
+`command`, `lm_eval_harness` and `inspect_ai`. See [evaluation adapters](docs/EVALUATION_ADAPTERS.md).
 
-### Agent 运行时
+### The Agent runtime
 
-`harness_engine.py` 是引擎名字的唯一声明处，引擎本身在 `runner/engines.py`；Driver 的协议、
-输出上限与计量代理见 [Agent 驱动](docs/AGENT_DRIVERS.md)。
+`harness_engine.py` is the only place engine names are declared, and the engines themselves are in `runner/engines.py`.
+For the Driver's protocols, its output ceilings and the metering proxy, see [Agent drivers](docs/AGENT_DRIVERS.md).
 
 ## 📚 Documentation
 
-- [**使用文档（装、启动、看运行、读分数）**](docs/USAGE.md)
-- [**AC001 发布说明（未被证明的部分都写在这里）**](docs/RELEASE_NOTES.md)
-- [**已知问题（发布前先读这一页）**](docs/KNOWN_ISSUES.md)
-- [三类注册，其余都是配置](docs/REGISTRATIONS.md)
-- [部署指南（私有环境、算力接口、设备注册）](docs/DEPLOYMENT_GUIDE.md)
-- [配置说明与全部示例](examples/run_configs/README.md)
-- [启动入口与插件接口](docs/CONFIGURED_RUN_ENTRY.md) · [插件引用](docs/PLUGIN_REFERENCES.md)
-- [任务包格式](docs/TASK_PACKAGE.md)
-- [改进循环的位置](docs/IMPROVEMENT_LOOP_STEPS.md) · [多层 RSI](docs/MULTILAYER_RSI.md)
-- [评测调用级别](docs/EVAL_INVOCATION_LEVELS.md) · [评测适配器](docs/EVALUATION_ADAPTERS.md)
-- [算力适配契约](docs/ADAPTER_CONTRACT.md) · [SCP-Lab 设备 profile](docs/SCP_LAB_COMPUTE_PROFILE.md) · [直接 ssh](docs/DIRECT_SSH.md)
-- [Agent 驱动](docs/AGENT_DRIVERS.md) · [Agent CLI](docs/AGENT_CLI.md) · [harness 可用性矩阵](docs/HARNESS_AVAILABILITY.md) · [Harness 自我改进](docs/HARNESS_SELF_IMPROVEMENT.md)
-- [托管模型服务](docs/MANAGED_DRIVER_SERVICES.md) · [库支持矩阵](docs/LIBRARY_SUPPORT.md) · [交付状态](docs/DELIVERY_STATE.md)
-- [从一句指令驱动循环（人把平台当自己的 harness）](docs/DSH_INSTRUCTION_PATH.md)
-- [运行级访问策略](docs/RUN_ACCESS_POLICY.md) · [CPU 求解器任务](docs/CPU_SOLVER_TASKS.md)
-- [运行节点](docs/RUN_NODES.md) · [存储上限与回收](docs/STORAGE.md)
-- [Monitor 控制台](docs/MONITOR_CONSOLE.md)
-- [Agent Runner 镜像](docs/AGENT_RUNNER_IMAGE.md) · [框架镜像准备](docs/FRAMEWORK_IMAGE_PREPARATION.md)
-- [测试安全](docs/TEST_SAFETY.md) · [验证状态](docs/CURRENT_VALIDATION_STATUS.md) · [开发接手入口](docs/DEVELOPER_HANDOFF.md)
+- [**Usage documentation (installing, launching, watching a run, reading scores)**](docs/USAGE.md)
+- [**AC001 release notes (everything that is not proven is written here)**](docs/RELEASE_NOTES.md)
+- [**Known issues (read this page before you ship)**](docs/KNOWN_ISSUES.md)
+- [Three kinds of registration, everything else is configuration](docs/REGISTRATIONS.md)
+- [Deployment guide (private environments, compute interfaces, device registration)](docs/DEPLOYMENT_GUIDE.md)
+- [Configuration reference and every example](examples/run_configs/README.md)
+- [Launch entry point and plugin interfaces](docs/CONFIGURED_RUN_ENTRY.md) · [Plugin references](docs/PLUGIN_REFERENCES.md)
+- [Task package format](docs/TASK_PACKAGE.md)
+- [Positions in the improvement loop](docs/IMPROVEMENT_LOOP_STEPS.md) · [Multi-layer RSI](docs/MULTILAYER_RSI.md)
+- [Evaluation invocation levels](docs/EVAL_INVOCATION_LEVELS.md) · [Evaluation adapters](docs/EVALUATION_ADAPTERS.md)
+- [Compute adapter contract](docs/ADAPTER_CONTRACT.md) · [SCP-Lab device profile](docs/SCP_LAB_COMPUTE_PROFILE.md) · [Direct ssh](docs/DIRECT_SSH.md)
+- [Agent drivers](docs/AGENT_DRIVERS.md) · [Agent CLI](docs/AGENT_CLI.md) · [Harness availability matrix](docs/HARNESS_AVAILABILITY.md) · [Harness self-improvement](docs/HARNESS_SELF_IMPROVEMENT.md)
+- [Managed model services](docs/MANAGED_DRIVER_SERVICES.md) · [Library support matrix](docs/LIBRARY_SUPPORT.md) · [Delivery state](docs/DELIVERY_STATE.md)
+- [Driving the loop from one instruction (using the platform as your own harness)](docs/DSH_INSTRUCTION_PATH.md)
+- [Run-level access policy](docs/RUN_ACCESS_POLICY.md) · [CPU solver tasks](docs/CPU_SOLVER_TASKS.md)
+- [Run nodes](docs/RUN_NODES.md) · [Storage ceilings and reclamation](docs/STORAGE.md)
+- [Monitor console](docs/MONITOR_CONSOLE.md)
+- [Agent Runner image](docs/AGENT_RUNNER_IMAGE.md) · [Framework image preparation](docs/FRAMEWORK_IMAGE_PREPARATION.md)
+- [Test safety](docs/TEST_SAFETY.md) · [Validation status](docs/CURRENT_VALIDATION_STATUS.md) · [Developer handoff](docs/DEVELOPER_HANDOFF.md)
 
-## 🐳 Agent Runner 镜像
+## 🐳 Agent Runner Image
 
 ```bash
 pip wheel --no-deps . -w docker/agent-runner/wheels
 docker build -f docker/agent-runner/Dockerfile --target full -t REGISTRY/rsiplat-agent-runner:TAG .
 ```
 
-**一个 agent-runner 镜像，由站点配置点名一次。** 示例配置一律写
-`{site:agent_runner_image}`，没有任何示例配置里带自己的摘要；外部部署自己构建一个镜像，
-在 `values.agent_runner_image` 里写一次它的 digest，所有配置就都指向它。运行配置用 digest
-引用镜像，不使用可变 tag。那一个镜像装齐五个引擎的二进制（Claude Code 在内），所以选 harness
-不再同时是选镜像；`Dockerfile.claude-code` 留给**任务自己的**镜像——那些 base 不由本
-Dockerfile 构建，有的不含 Claude Code。
-见 [Agent Runner 镜像](docs/AGENT_RUNNER_IMAGE.md)。
+**One agent-runner image, named once by the site configuration.** Example configurations write
+`{site:agent_runner_image}` without exception, and not one example configuration carries a digest of its own; an external
+deployment builds an image itself, writes that image's digest once in `values.agent_runner_image`, and then every
+configuration points at it. Run configurations reference an image by digest, never by a mutable tag. That one image
+carries the binaries of all five engines (Claude Code included), so choosing a harness is no longer also choosing an
+image; `Dockerfile.claude-code` is left for **a task's own** image — those bases are not built by this
+Dockerfile, and some of them do not contain Claude Code.
+See the [Agent Runner image](docs/AGENT_RUNNER_IMAGE.md).
 
-本仓库**不发布预构建镜像**，示例配置里的摘要指向本部署的私有 registry。构建输入全部公开，
-逐项清单与外部用户的获取路径见
-[同一文档的"外部获取路径"一节](docs/AGENT_RUNNER_IMAGE.md#外部获取路径本仓库不发布镜像)。
+This repository **publishes no pre-built image**, and the digests in the example configurations point at this
+deployment's private registry. All build inputs are public; for the item-by-item list and the path by which external
+users obtain it, see
+[the "external acquisition path" section of the same document](docs/AGENT_RUNNER_IMAGE.md#外部获取路径本仓库不发布镜像).
 
 ## 🤝 Contributing
 
-1. 从 `main` 建分支，提交前运行 `python -m pytest`（不要再加 `-q`：配置里的
-   `addopts` 已经不带它，自己再加一个会变成 `-qq`，那样 pytest 连最后那行
-   `N passed in Xs` 都不打印）。新 worktree 先生成 `src/rsiplat.egg-info`，
-   见上面的[快速开始](#新-checkout-先会遇到的失败缺-srcrsiplategg-info)。
-2. 改动 `src/rsiplat` 中 worker 会用到的代码时，同步重建 `docker/agent-runner/wheels/` 下的 wheel，
-   单独提交。重建要从干净的 `git archive` 展开目录里构建，不要原地构建：原地构建会被
-   gitignore 的 `build/lib/` 污染，已经把一个删掉的模块重新装进过 wheel。
-3. 提交 Pull Request，说明行为变化与验证方式。
+1. Branch from `main`, and run `python -m pytest` before committing (do not add `-q` again: the
+   `addopts` in the configuration no longer carries it, and adding one yourself makes it `-qq`, at which
+   point pytest does not even print that final `N passed in Xs` line). In a new worktree, generate
+   `src/rsiplat.egg-info` first; see
+   [Quick Start](#the-first-failure-in-a-fresh-checkout-no-srcrsiplategg-info) above.
+2. When you change code in `src/rsiplat` that the worker uses, rebuild the wheels under `docker/agent-runner/wheels/`
+   in step, as a separate commit. The rebuild has to build from a clean `git archive` export directory, not in place: an
+   in-place build gets polluted by the gitignored `build/lib/`, which has already put a deleted module back into a wheel.
+3. Open a pull request, stating the behaviour change and how it was verified.
 
-开发约定：
+Development conventions:
 
-- **不写任务专用代码。** 任务差异进任务包和运行配置；新的评测种类写成可复用的注册插件。
-- **只有三类注册。** 设备、库、算法。不要把一个新的配置选择点叫作注册，也不要新增第四类。
-- **站点值不进仓库。** 存储根目录、网关地址、镜像仓库、项目名只写在本机站点配置的 `values` 里，
-  配置和片段用 `{site:NAME}` 引用；`test_committed_examples_carry_no_site_values` 会检查，
-  提交前可以跑 `python scripts/site_leak_check.py`。
-- **凭据不进仓库、不进 argv、不进日志。** 只通过站点配置的 `credential_files` 读入控制器环境。
-- **被配置的模型调用只认一个凭据设置：`RSI_DRIVER_KEY`。** 它解析到哪个端点、哪个文件，是站点配置的事。`tests/test_one_credential_setting.py` 拒绝任何别的 `RSI_*{DRIVER,SOLVER,LLM,API}*KEY` 形状的设置出现在随发行版提供的配置里，并且先断言自己确实找到了配置可检查（一次通过不能来自什么都没找到）。管的是**模型调用**，不是仓库里每一个 `RSI_*KEY`——算力侧的凭据（例如 `RSI_BRAINBOX_KEY`）不在这条规则里。
-- **后端如实声明能力。** 做不到就拒绝，不静默降级。
-- **研究归 Agent。** Host 不选候选、不编排下一轮。
-- **没有被重复过的结果就说它没有被重复过。** 一次运行是 n=1，两次运行之间的差不是效果的证据。
+- **Write no task-specific code.** Task differences go into the task package and the run configuration; a new kind of
+  evaluation is written as a reusable registered plugin.
+- **There are only three kinds of registration.** Device, library, algorithm. Do not call a new configuration choice
+  point a registration, and do not add a fourth kind.
+- **Site values stay out of the repository.** The storage root, gateway addresses, image registry and project name are
+  written only in the `values` of the local site configuration, and configurations and fragments refer to them with
+  `{site:NAME}`; `test_committed_examples_carry_no_site_values` checks this, and you can run
+  `python scripts/site_leak_check.py` before committing.
+- **Credentials stay out of the repository, out of argv and out of the logs.** They are read into the controller's
+  environment only through the site configuration's `credential_files`.
+- **Configured model calls recognize exactly one credential setting: `RSI_DRIVER_KEY`.** Which endpoint and which file it
+  resolves to is the site configuration's business. `tests/test_one_credential_setting.py` refuses to let any other
+  setting shaped like `RSI_*{DRIVER,SOLVER,LLM,API}*KEY` appear in the configurations shipped with the distribution, and
+  it first asserts that it really did find configurations to check (a pass must not come from having found nothing). What
+  it governs is **model calls**, not every single `RSI_*KEY` in the repository — compute-side credentials
+  (`RSI_BRAINBOX_KEY`, for example) are not covered by this rule.
+- **A backend declares its capabilities truthfully.** If it cannot do something it refuses; it does not silently degrade.
+- **The research belongs to the Agent.** The Host does not pick candidates and does not orchestrate the next round.
+- **A result that has not been repeated is called a result that has not been repeated.** One run is n=1, and the
+  difference between two runs is not evidence of effect.
 
 ## 🙏 Acknowledgements
 
-- **RSIBench、PostTrainBench、Gödel Agent、AI4AI、Anthropic Automated Alignment Research**：
-  五项复现任务的来源。
-- **Harbor / terminus-2**：AIME 2026 的评测 harness。
-- **EPFL Combinational Benchmark Suite、ROADEF/EURO Challenge 2020 与 2026、MIPLIB 2017、IEA Wind Task 37**：
-  CPU 求解器任务的实例、checker 与参考值。
-- **RSIHub、FlashRSI**：接到循环位置上的外部改进算法。
-- **SCP-Lab**：算力设备 profile 所对齐的设备协议。
-- **DeepSeek Harness SDK、OpenAI Codex、Claude Code、OpenCode、Pi**：Agent harness。
-- **lm-evaluation-harness、Inspect AI、vLLM、SGLang、LlamaFactory**：评测、推理与训练框架。
+- **RSIBench, PostTrainBench, Gödel Agent, AI4AI, Anthropic Automated Alignment Research**:
+  the sources of the five reproduction tasks.
+- **Harbor / terminus-2**: the evaluation harness for AIME 2026.
+- **EPFL Combinational Benchmark Suite, ROADEF/EURO Challenge 2020 and 2026, MIPLIB 2017, IEA Wind Task 37**:
+  the instances, checkers and reference values of the CPU solver tasks.
+- **RSIHub, FlashRSI**: external improvement algorithms wired onto loop positions.
+- **SCP-Lab**: the device protocol the compute device profile aligns with.
+- **DeepSeek Harness SDK, OpenAI Codex, Claude Code, OpenCode, Pi**: Agent harnesses.
+- **lm-evaluation-harness, Inspect AI, vLLM, SGLang, LlamaFactory**: evaluation, inference and training frameworks.
 
 ## 📄 License
 
-MIT，见 [LICENSE](LICENSE)。任务包引用的外部数据集与 checker 遵循各自的许可证，见各任务包 README。
+MIT, see [LICENSE](LICENSE). The external datasets and checkers a task package references follow their own licences, see each task package's README.
