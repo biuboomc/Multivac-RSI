@@ -652,6 +652,61 @@ def test_a_group_is_reclaimed_by_typing_the_headings_own_name(tmp_path):
         running.stop()
 
 
+def test_the_page_reclaims_the_whole_root_and_asks_for_its_path(tmp_path):
+    """The page could release runs one at a time and headings at a time, but the
+
+    whole root was a command line only. Confirmed by the root's full path: a
+    run's name would be the wrong promise for an action about all of them."""
+    a_run(tmp_path / "runs", "bulk-a")
+    a_run(tmp_path / "runs", "bulk-b")
+    # reclaim indexes the store, which release never had to.
+    (tmp_path / "store/objects").mkdir(parents=True)
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_release=True, quiet_s=0.0)
+    try:
+        status, planned = fetch(running.url + "api/reclaim", {"keep": "trajectories"})
+        assert status == 200, planned
+        assert planned["applied"] is False and planned["keep"] == "trajectories"
+        assert planned["runs_root"] == str(tmp_path / "runs")
+        assert [item["run"] for item in planned["plan"]["runs"]] == ["bulk-a", "bulk-b"]
+        assert "freed_human" in planned
+        # A run's name does not confirm the root.
+        status, refused = fetch(running.url + "api/reclaim",
+                                {"keep": "trajectories", "apply": True, "confirm": "bulk-a"})
+        assert status == 400 and str(tmp_path / "runs") in refused["error"]
+        assert (tmp_path / "runs/bulk-a").is_dir()
+    finally:
+        running.stop()
+
+
+@pytest.mark.parametrize("asked, word", [
+    ({"keep": "nothing"}, "keep=nothing"),
+    ({"keep": "trajectories", "strays": True}, "strays"),
+    ({"keep": "trajectories", "now": True}, "restored"),
+])
+def test_the_page_refuses_what_belongs_to_a_shell(tmp_path, asked, word):
+    """Deleting the runs, removing non-runs, and collecting past the grace
+
+    periods are three things a reader of a web page should not be one click
+    from; the last has no undo at all."""
+    a_run(tmp_path / "runs", "bulk-c")
+    (tmp_path / "store/objects").mkdir(parents=True)
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_release=True, quiet_s=0.0)
+    try:
+        status, body = fetch(running.url + "api/reclaim", asked)
+        assert status == 400 and word in body["error"]
+        assert (tmp_path / "runs/bulk-c").is_dir()
+    finally:
+        running.stop()
+
+
+def test_a_read_only_console_reclaims_nothing_at_all(service):
+    status, body = fetch(service.url + "api/reclaim",
+                         {"keep": "trajectories", "apply": True,
+                          "confirm": str(service.catalog.runs_root)})
+    assert status == 403 and "read-only" in body["error"]
+    assert (service.catalog.runs_root / "web-demo").is_dir()
+
+
 def test_a_read_only_console_reclaims_no_group_either(service):
     status, body = fetch(service.url + "api/release-group",
                          {"name": "rsibench_gpqa", "level": "delete", "apply": True,

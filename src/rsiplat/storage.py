@@ -547,6 +547,70 @@ def reclaim(runs_root, store, *, keep="trajectories", apply=False, quiet_s=3600.
 
 # Store collection ------------------------------------------------------------
 
+#: What each console may ask of :func:`reclaim`.
+#:
+#: Every other storage action here is addressed to one run, and its
+#: confirmation is that run's own name. Bulk reclaim is not: it walks a whole
+#: root, so the same slip is every run at once, and the two consoles are not
+#: reached by the same people -- a terminal on the host is already a shell,
+#: while the page is reached by whoever was given its address.
+#:
+#: So the page may only reclaim payloads, keeping the trajectories or the
+#: selected candidate; ``keep="nothing"`` deletes the runs themselves and
+#: ``strays`` removes directories the release levels decline to touch because
+#: they are not runs, and neither is an operation a reader of a web page
+#: should be one click from. ``now`` is refused from both: it collects without
+#: the grace periods, so nothing waits in trash and **nothing can be restored
+#: afterwards** -- the one reclaim that has no undo belongs to someone who
+#: typed it at a shell on purpose.
+CONSOLE_RECLAIM = {
+    "page": {"keep": ("trajectories", "selected"), "strays": False, "now": False},
+    "terminal": {"keep": tuple(KEEPS), "strays": True, "now": False},
+}
+
+
+def reclaim_freed_bytes(plan) -> int:
+    """What a :func:`reclaim` plan says it frees, counted once.
+
+    The plan reports its parts separately -- payloads dropped, payloads
+    relinked into the store, runs deleted outright, strays removed, store
+    objects collected -- and a console that adds up the wrong subset tells a
+    reader the wrong number. ``free_bytes - free_bytes_before`` is zero on a
+    dry run, so it cannot be the one a plan is shown with.
+    """
+    return sum(int(plan.get(name) or 0) for name in
+               ("dropped_bytes", "relinked_bytes", "deleted_bytes",
+                "stray_bytes", "collected_bytes"))
+
+
+def console_reclaim_refusal(surface, *, runs_root, keep="trajectories", strays=False,
+                            now=False, apply=False, confirm=None):
+    """Why this console may not ask :func:`reclaim` for this; ``None`` if it may.
+
+    Returned rather than raised, so each console says it in its own voice.
+    The confirmation is the **runs root's full path**, typed: a run's name
+    would be the wrong promise for an action that is not about one run, and a
+    short word would be one a reader can type without reading.
+    """
+    allowed = CONSOLE_RECLAIM.get(surface)
+    if allowed is None:
+        raise StorageError("unknown console surface: " + repr(surface))
+    if keep not in KEEPS:
+        return "keep must be one of " + ", ".join(KEEPS)
+    if keep not in allowed["keep"]:
+        return ("this console may not reclaim with keep=%s; it is offered where %s"
+                % (keep, "the operator has a shell on the host"))
+    if strays and not allowed["strays"]:
+        return ("this console may not remove strays; directories that are not runs are"
+                " removed where the operator has a shell on the host")
+    if now and not allowed["now"]:
+        return ("no console collects with now: it skips the grace periods, so nothing"
+                " waits in trash and nothing can be restored afterwards")
+    if apply and str(confirm or "") != str(runs_root):
+        return "type the runs root's full path to confirm: " + str(runs_root)
+    return None
+
+
 def gc(store, *, apply=False, grace_s=DAY, trash_grace_s=DAY, now=None, controllers_alive=None) -> dict:
     """Move unlinked store objects to trash and delete expired trash.
 

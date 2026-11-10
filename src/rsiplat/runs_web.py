@@ -732,7 +732,7 @@ def _handler(service: Service):
             if route in ("/api/launch", "/api/stop", "/api/clone"):
                 self._lifecycle(route, payload)
                 return
-            if route in ("/api/release", "/api/release-group", "/api/collect",
+            if route in ("/api/release", "/api/release-group", "/api/reclaim", "/api/collect",
                          "/api/restore") and not service.allow_release:
                 self._json(403, {"error": "this console was opened read-only;"
                                           " start it with --web-allow-release to reclaim from here"})
@@ -742,6 +742,9 @@ def _handler(service: Service):
                 return
             if route == "/api/release-group":
                 self._release_group(payload)
+                return
+            if route == "/api/reclaim":
+                self._reclaim(payload)
                 return
             if route == "/api/restore":
                 # The undo for a collect, and the only storage operation here
@@ -845,6 +848,42 @@ def _handler(service: Service):
                              "freed_human": human(plan.get("bytes")
                                                   or plan.get("relinked", {}).get("bytes", 0)
                                                   + plan.get("dropped", {}).get("bytes", 0))})
+
+        def _reclaim(self, payload: dict) -> None:
+            """Reclaim the whole runs root, through the same guards as the CLI.
+
+            The one storage action here not addressed to a run: it walks the
+            root, so a slip is every run at once. What this page may ask for is
+            :data:`rsiplat.storage.CONSOLE_RECLAIM`, which refuses
+            ``keep="nothing"`` and ``strays`` here and ``now`` everywhere, and
+            the confirmation is the runs root's full path typed -- a run's name
+            would be the wrong promise for an action about all of them.
+
+            The plan comes back from the same :func:`rsiplat.storage.reclaim`
+            the terminal console and the command line call, so the page cannot
+            show a reader a plan the other two would not have produced.
+            """
+            keep = str(payload.get("keep") or "trajectories")
+            apply = bool(payload.get("apply"))
+            refusal = storage.console_reclaim_refusal(
+                "page", runs_root=self.catalog.runs_root, keep=keep,
+                strays=bool(payload.get("strays")), now=bool(payload.get("now")),
+                apply=apply, confirm=payload.get("confirm"))
+            if refusal is not None:
+                self._json(400, {"error": refusal})
+                return
+            try:
+                plan = storage.reclaim(self.catalog.runs_root, self.catalog.store,
+                                       keep=keep, apply=apply, quiet_s=self.catalog.quiet_s)
+            except (storage.StorageError, OSError) as error:
+                self._json(409, {"error": str(error)})
+                return
+            if apply:
+                self.catalog.refresh(force=True)
+            freed = storage.reclaim_freed_bytes(plan)
+            self._json(200, {"ok": True, "applied": apply, "keep": keep, "plan": plan,
+                             "runs_root": str(self.catalog.runs_root),
+                             "freed_bytes": freed, "freed_human": human(freed)})
 
         def _release_group(self, payload: dict) -> None:
             """Reclaim a whole heading at once, as the terminal console's ``d`` does.

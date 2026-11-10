@@ -1224,7 +1224,7 @@ class Console:
         if banner:
             put(window, height - 2, 0, banner[:width - 1].ljust(width - 1),
                 self.ink("accent", curses.A_BOLD))
-        footer = self.message or ("enter watch · d release · p pin · g collect · s sort:"
+        footer = self.message or ("enter watch · d release · D reclaim all · p pin · g collect · s sort:"
                                   + self.order + " · t by:" + self.group
                                   + " · / filter · z sizes:"
                                   + ("on" if self.show_sizes else "off")
@@ -1595,6 +1595,57 @@ class Console:
         self.message = ("unpinned " if facts.pinned else "pinned ") + facts.name
         facts.pinned = not facts.pinned
 
+    def reclaim_all(self, window) -> None:
+        """Reclaim every run under this root, through the same guards as the CLI.
+
+        ``d`` releases one run or one heading; this is the whole root, which is
+        the one storage action here not addressed to anything a reader has in
+        front of them. So the plan is drawn first and the confirmation is the
+        root's **full path**, typed -- a run name would be the wrong promise,
+        and a short word is one a reader can type without reading.
+
+        ``rsiplat.storage.CONSOLE_RECLAIM`` says what a console may ask for.
+        This one is a terminal on the host, so it may delete runs outright and
+        remove strays; ``now`` is refused from here too, because it collects
+        without the grace periods and nothing can be restored afterwards.
+        """
+        keep = self.ask(window, "reclaim the whole root — keep "
+                                "[trajectories/selected/nothing]:").strip() or "trajectories"
+        strays = self.ask(window, "also remove directories that are not runs? [yes/no]:") == "yes"
+        refusal = storage.console_reclaim_refusal(
+            "terminal", runs_root=self.runs_root, keep=keep, strays=strays)
+        if refusal is not None:
+            self.message = f"refused: {refusal}"
+            return
+        try:
+            plan = storage.reclaim(self.runs_root, self.store, keep=keep,
+                                   apply=False, strays=strays, quiet_s=self.quiet_s)
+        except (storage.StorageError, OSError) as error:
+            self.message = f"refused: {error}"
+            return
+        summary = (f"{len(plan.get('runs') or ())} runs, "
+                   f"{len(plan.get('refused') or ())} refused, "
+                   f"{len(plan.get('strays') or ())} strays, "
+                   f"{human(storage.reclaim_freed_bytes(plan))}, keep={keep}")
+        answer = self.ask(window, summary + " — type the runs root to confirm: ")
+        refusal = storage.console_reclaim_refusal(
+            "terminal", runs_root=self.runs_root, keep=keep, strays=strays,
+            apply=True, confirm=answer)
+        if refusal is not None:
+            self.message = "cancelled"
+            return
+        try:
+            done = storage.reclaim(self.runs_root, self.store, keep=keep, apply=True,
+                                   strays=strays, quiet_s=self.quiet_s,
+                                   controllers_alive=bool(live_runs()))
+        except (storage.StorageError, OSError) as error:
+            self.message = f"refused: {error}"
+            return
+        self.message = (f"reclaimed {len(done.get('runs') or ())} runs "
+                        f"({human(storage.reclaim_freed_bytes(done))}); "
+                        f"refused {len(done.get('refused') or ())}")
+        self.reload()
+
     def collect(self, window) -> None:
         try:
             plan = storage.gc(self.store, apply=False)
@@ -1746,6 +1797,8 @@ class Console:
                 self.reload()
             elif key == ord("g"):
                 self.collect(window)
+            elif key == ord("D"):
+                self.reclaim_all(window)
             elif key == ord("p") and self.selected_run:
                 self.pin(self.selected_run)
             elif key == ord("P") and self.selected_run:
