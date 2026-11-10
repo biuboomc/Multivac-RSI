@@ -66,6 +66,7 @@ def default_evaluation_registry() -> AdapterRegistry:
     from rsiplat.evaluators.evalscope import EvalscopeAdapter
     from rsiplat.evaluators.vlmevalkit import VlmevalkitAdapter
     from rsiplat.evaluators.opencompass import OpencompassAdapter
+    from rsiplat.evaluators.swebench import SwebenchAdapter
     from rsiplat.evaluators.tau_bench import TauBenchAdapter
     from rsiplat.evaluators.guidellm import GuidellmPerfAdapter
     from rsiplat.evaluators.genai_perf import GenaiPerfProfileAdapter
@@ -96,6 +97,9 @@ def default_evaluation_registry() -> AdapterRegistry:
     def evalscope_adapter(target,runtime_context=None):
         return configured_scoring_adapter(EvalscopeAdapter.from_target,target,runtime_context)
     registry.register("evaluation", "evalscope", evalscope_adapter)
+    def swebench_adapter(target,runtime_context=None):
+        return configured_scoring_adapter(SwebenchAdapter.from_target,target,runtime_context)
+    registry.register("evaluation", "swebench", swebench_adapter)
     def vlmevalkit_adapter(target,runtime_context=None):
         return configured_scoring_adapter(VlmevalkitAdapter.from_target,target,runtime_context)
     registry.register("evaluation", "vlmevalkit", vlmevalkit_adapter)

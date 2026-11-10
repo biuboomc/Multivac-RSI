@@ -6,6 +6,8 @@
 
 ## 一、各契约里适配的库的数量
 
+2026-11-10 新增：`swebench` 的评分路径有了适配器（`rsiplat.evaluators.swebench:SwebenchAdapter`，在默认评测注册表里以 `swebench` 之名登记），所以运行配置现在可以按名字选它。它只适配**评分**：产生日志要容器，那是运行的工作；把日志变成数字是这个库的工作。标准答案（FAIL_TO_PASS / PASS_TO_PASS）只从数据集或指定的本地副本来，**绝不从候选来**——否则候选在给自己判分。
+
 "适配"指**有平台适配器代码、运行配置可以按名字选它**——也就是状态落在
 `adapter_unverified` / `smoke_verified` / `implemented` 三者之一
 （`rsiplat.library_catalog.CLAIMS_CODE`，`tests/test_library_catalog.py`
@@ -15,9 +17,9 @@
 | --- | --- | --- |
 | 训练 | **3** | 13 |
 | 推理 | **5** | 10 |
-| 评测 | **18** | 22 |
+| 评测 | **19** | 22 |
 | 性能（走评测契约） | **2** | 2 |
-| 合计 | **28** | 47 |
+| 合计 | **29** | 47 |
 
 训练是 `llamafactory`、`ms_swift` 和 `trl`，推理是 `vllm_batch`、`sglang`、`lmdeploy`、
 `mlx_lm` 和 `tgi`，性能那一个是 `guidellm`（它走的是评测契约，被测对象是那次部署本身，
@@ -303,7 +305,7 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
   成立的。**那是 2026-10-31 推镜像那一刻的陈述，不是现在对目录的陈述**。
   它已经过期了 **10** 条：`deepeval`、`evalscope`、`genai_perf`、`guidellm`、`lighteval`、`mlx_lm`、`opencompass`、`ragas`、`tau_bench`、`trl`——这几条现在都有 entry point，运行配置能按名字选到它们。
   回执是证据，不改；当前状态只看 `rsiplat.library_catalog` 里那一行的 `status`。
-  这 17 条里有 **10** 条已经拿到适配器代码、**7** 条还没有；
+  这 17 条里有 **11** 条已经拿到适配器代码、**6** 条还没有；
   `tests/test_library_catalog.py::test_the_document_does_not_repeat_the_receipts_blanket_adapter_claim`
   会在这两个数字变了而这段话没改时失败——它不是比对字面，而是从回执和目录里把这两个数重新算出来。
   上面这两句里的数字和那串 id 都由 `scripts/sync_library_docs.py` 从回执和目录里生成，

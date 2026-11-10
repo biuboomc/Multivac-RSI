@@ -1331,7 +1331,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " inside that exact digest with no network at all"
                        " (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter"),
     LibraryEntry("eval", "swebench", "SWE-bench/SWE-bench", "repository patch evaluation",
-                 status="image_prepared",
+                 status="smoke_verified",
+                 entrypoint="rsiplat.evaluators.swebench:SwebenchAdapter",
                  notes="5.0.2 locked to 77 hashed wheels against python@sha256:78387bc3, with 57"
                        " log parsers registered. Its grading path needs no container and was run"
                        " for real: pytest logs this machine actually produced graded to"
@@ -1344,7 +1345,27 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
                        " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"),
+                       " adapter, so no run configuration can select it by name"
+                       " A platform evaluation adapter now exists"
+                       " (rsiplat.evaluators.swebench:SwebenchAdapter), registered under the"
+                       " name swebench in default_evaluation_registry, so a run configuration"
+                       " can select it. It adapts the grading path only: the container that"
+                       " produces a log is the run's work and turning logs into a number is"
+                       " the library's. The candidate carries predictions and their raw test"
+                       " output; the gold FAIL_TO_PASS/PASS_TO_PASS come from the dataset or a"
+                       " named local copy and never from the candidate, which would otherwise"
+                       " grade itself. Driven for real on 2026-11-10 against swebench 5.0.2"
+                       " with its 57 parsers, over pytest output this machine produced: one"
+                       " environment variable flips one guard test, and the same suite graded"
+                       " resolved_rate 1.0 / fail_to_pass 1.0 / pass_to_pass 1.0 from the fixed"
+                       " log and 0.0 / 0.0 / 1.0 from the broken one -- pass_to_pass staying"
+                       " 1.0 in both is the discrimination. Driving it also found that"
+                       " get_logs_eval indexes PARSER_REGISTRY directly, so a row whose"
+                       " log_parser is absent or unknown is a bare KeyError from inside the"
+                       " library; the worker names it instead. Still untested: the"
+                       " container-based run_evaluation the library exists for, which needs"
+                       " docker in the unit, and a real instance's own logs rather than ones"
+                       " produced here"),
     LibraryEntry("eval", "tau_bench", "sierra-research/tau-bench",
                  "tool and API interaction evaluation",
                  status="smoke_verified",

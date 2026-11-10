@@ -492,7 +492,7 @@
      "pass_to_pass": 13
     }
    },
-   "status": "image_prepared",
+   "status": "smoke_verified",
    "not_yet": [
     "no platform evaluation adapter, so nothing a run config can select",
     "the evaluation it exists for is untested: run_evaluation builds a container per instance, which needs docker inside the unit, and the test ids graded here are ours rather than a real instance's"
