@@ -13,7 +13,7 @@
 | 推理服务 | 顶层 `inference` | 见 [CONFIGURED_INFERENCE_ADAPTERS.md](CONFIGURED_INFERENCE_ADAPTERS.md)。不配置则没有 `rsiplat infer` |
 | Agent 看到的评测指标 | `overrides.evaluation.metrics` | 按 `id` 合并到评测目标：已有指标更新字段，新指标追加；`public: true` 的指标进入 `last-result` 与 `task-view`。指标必须是评测器回执里有的 |
 | 反馈粒度 | `overrides.evaluation.feedback` | `aggregate` 或 `none` |
-| 预算、停止条件 | `overrides.budget`、`overrides.stop` | 原有 |
+| 预算、停止条件 | `overrides.budget`、`overrides.stop` | 原有。`overrides.budget` 是替换语义，所以在此之前一次运行可以给自己**抬高**任务包设的上限——受限的一方抬自己的天花板。现在由**任务包声明**哪些字段是硬天花板：`task_spec.json` 的 `extra.budget_ceilings` 列出字段名，列进去的只能收紧、不能抬高（被拒时报出字段、任务包的值、本次要的值）；没列的照旧替换。不声明就是一个天花板都没有，这正是预算只是模板的任务包要的——`rsi_layer` 的预算是给通用层包用的模板而不是为某个任务定的上限，若由框架一律当天花板，21 份建立在它上面的运行配置会全被拒。**设天花板的权力属于不能抬它的那一方**，所以这是任务包作者的声明，不是框架的假设。`None` 在 `llm_tokens`/`max_cpu_per_lease` 上是最松（不设上限），在 `max_concurrent_eval_gpus` 上是最紧（评测不另给 GPU 名额，计进 `max_concurrent_gpus`），两个方向都按这个判 |
 | 租约停在 PROVISIONING 的上限 | `task_setup.options.overrides.provisioning_timeout_s` | 秒，`0` 关掉这个判定。它结束的是一个**永远不会变得可用**的租约：这里健康的 provisioning 是 52–198 秒，而出问题的那几个臂在这个条件上停了 50072 秒。网关原本只从任务包的 `extra` 读它，所以在此之前只能改任务包——那是把一个属于单次运行的数字写在所有运行共用的地方 |
 | 平台自己不执行的那个位置 | `task_setup.options.overrides.outside_step.deadline_s`、`.unreturned`、`.re_asks` | `deadline_s` 是这一圈等多久（默认一天）。`unreturned` 是**没人回答时怎么办**，这件事在此之前没有任何策略可言：`re_ask`（重新张贴，再等 `re_asks` 个截止期）、`carry_forward`（这一圈不带测量结果地结束，继续往下走）、`stop`（结束整个运行；在把结果写到桌面上之后抛 `OutsideStepStopped`）。默认 `carry_forward`，因为这正是平台原来的行为，换一个默认等于替所有已写好的运行做决定。单个 operation 自己的 `options` 仍然比本次运行优先。见 [DSH_INSTRUCTION_PATH.md](DSH_INSTRUCTION_PATH.md) |
 | 没有选择时怎么收尾 | `task_setup.options.overrides.unselected_fallback` | `none`（默认，即平台原来的行为）或 `best_scored`。运行以**有分数、没有选择**结束时，`best_scored` 把已测得最好的那次尝试指定为最终候选，固定的最终协议照常在它上面跑。它兜底的是**选择**，不是**计分**：最终协议仍然执行，所以这样的运行报的是一个在「一次完成的运行据以计分的那个划分」上测得的数字，**绝不会**是挑中它的那个 gate 分数（epfl-lut6-synthesis 上同一个冻结基线求解器在 validation 是 1.5773059818086757、在 test 是 1.9255725086499347）。没有声明最终协议的任务因此完全不兜底——在那里指定一个候选只会多出一句选择的宣称而没有任何测量。指定这件事记成 Host 做的（`candidate_selection.json`、终结报告和轨迹日志里的 `selected_by: host_fallback`），会话自己的 `ok` 不变。27 次有分数没选择的运行里，24 次是工作已经测完之后倒在基础设施上，3 次真的丢了研究工作 |
@@ -23,6 +23,7 @@
 
 - 覆盖后的值和任务包里的值走同样的检查，并冻结进运行权威（`control/run_config.json`、`task_spec.json`）。
   例如 `direct_ssh: true` 仍要求 `allow_session: true`；`service_only_roles` 必须是有对应服务的可申请角色。
+- `extra.budget_ceilings` 里的名字必须是 `BudgetSpec` 的字段，否则任务包加载即拒；目前 27 个任务包一个都没有声明，所以没有任何已跟踪配置的行为改变。
 - 插件对任务定义的要求照常生效，冲突时拒绝启动而不是静默忽略。例如 GPQA 评测插件默认
   `candidate_source: training_service`，只接受训练服务产出的模型；这时把 `train` 移出
   `service_only_roles` 会被拒绝。要允许 Agent 自己训练，需同时设 `candidate_source: agent`。

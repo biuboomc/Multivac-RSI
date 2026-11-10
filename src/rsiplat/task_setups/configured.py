@@ -13,7 +13,16 @@ startup node (``rsiplat.run_nodes``): a run started from it replays the setup
 and adopts the node's completed reference instead of evaluating it again.
 
 ``overrides`` replaces, for this run, package budget fields, the iteration
-stop policy and the access policy: per-role policy fields (``roles``), the
+stop policy and the access policy. A budget field the task package named in
+``extra.budget_ceilings`` is a **hard ceiling**: this run may tighten it and
+never raise it, because ``replace`` semantics otherwise let a run
+configuration hand itself more wall time, more GPU seconds or more leases than
+the package allowed -- a ceiling lifted by the party it constrains. A package
+that declares none keeps replace semantics for every field, which is what a
+package whose budget is a template (``rsi_layer``'s is) wants: the party that
+cannot lift a ceiling should not be the party that sets it, so the setting is
+the package author's to make and not the framework's to assume. The access
+policy: per-role policy fields (``roles``), the
 Agent-requestable roles, the service-only roles, per-role lease images
 (``lease_images``; ``framework:<role>/<adapter>`` names an image of the run's
 ``framework_images`` receipt) and the evaluation metrics/feedback the Agent
@@ -249,6 +258,64 @@ def _sha256(path):
         for block in iter(lambda: stream.read(8 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+#: Budget fields whose ``None`` means *no cap at all*, which is the loosest
+#: value they have. Every other nullable field's ``None`` is the tightest:
+#: ``max_concurrent_eval_gpus`` ``None`` gives host evaluation no separate GPU
+#: allowance and counts it inside ``max_concurrent_gpus``, so turning it into a
+#: number raises the run's total allowance rather than lowering anything.
+_BUDGET_UNCAPPED_WHEN_NONE = ("llm_tokens", "max_cpu_per_lease")
+
+
+def _budget_ceiling(field, value):
+    """One comparable number per budget field, so "lower is tighter" holds."""
+    if value is None:
+        return float("inf") if field in _BUDGET_UNCAPPED_WHEN_NONE else 0.0
+    return float(value)
+
+
+def declared_budget_ceilings(spec):
+    """The budget fields this task package declared as hard ceilings.
+
+    A package says so in ``extra.budget_ceilings``. Saying nothing means no
+    field is a ceiling and every one keeps replace semantics, because a budget
+    a package did not author as a limit -- a generic template, say -- would
+    otherwise refuse every run that needs a different size.
+    """
+    from dataclasses import fields as _fields
+    from rsiplat.spec import BudgetSpec
+    declared = (spec.extra or {}).get("budget_ceilings")
+    if declared is None:
+        return frozenset()
+    known = {f.name for f in _fields(BudgetSpec)}
+    if isinstance(declared, str) or not isinstance(declared, (list, tuple, set, frozenset)):
+        raise ValueError("task package extra.budget_ceilings must be a list of budget field names")
+    unknown = sorted(name for name in declared if name not in known)
+    if unknown:
+        raise ValueError("task package extra.budget_ceilings names no budget field: "
+                         + ", ".join(unknown))
+    return frozenset(declared)
+
+
+def _tighten_only_budget(packaged, overrides, ceilings):
+    """Refuse an ``overrides.budget`` field that raises a declared ceiling.
+
+    Only the fields the task package declared are judged; the rest replace as
+    before. Checked where both numbers exist -- the package's value and the one
+    this run asks for -- since ``__init__`` sees the override without a package
+    and can only say the values are non-negative.
+    """
+    refused = []
+    for field in sorted(set(overrides) & set(ceilings)):
+        asked, allowed = overrides[field], getattr(packaged, field)
+        if _budget_ceiling(field, asked) > _budget_ceiling(field, allowed):
+            refused.append("%s: the task package allows %r and this run asks for %r"
+                           % (field, allowed, asked))
+    if refused:
+        raise ValueError(
+            "overrides.budget may only tighten a ceiling the task package declared, "
+            "never raise it -- " + "; ".join(refused))
 
 
 def _loop_wall_deadline(report):
@@ -525,7 +592,9 @@ class ConfiguredTaskSetup:
         from rsiplat.task_package import _agent_task_blob, _budget_summary
         spec = package.task_spec
         if "budget" in self.overrides:
-            spec = replace(spec, budget=replace(spec.budget, **thaw_json(self.overrides["budget"])))
+            asked = thaw_json(self.overrides["budget"])
+            _tighten_only_budget(spec.budget, asked, declared_budget_ceilings(spec))
+            spec = replace(spec, budget=replace(spec.budget, **asked))
         if "stop" in self.overrides:
             spec = replace(spec, extra={**spec.extra, "iteration_stop": thaw_json(self.overrides["stop"])})
         for key in _LIMITS:
