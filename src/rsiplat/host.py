@@ -91,6 +91,9 @@ class Host:
     _inference_action: object | None = field(default=None, repr=False)
     _storage_guard: object | None = field(default=None, repr=False)
     _layer_action: object | None = field(default=None, repr=False)
+    #: An environment this Host built from configuration and therefore owns.
+    #: One passed in as an object belongs to its caller and is not closed here.
+    _evaluation_environment: object | None = field(default=None, repr=False)
     #: This run's link to the layer above it in a layer stack (``rsiplat.layer_link``).
     layer_link: object | None = field(default=None, repr=False)
     #: The run configuration this Host was started from (``rsiplat.run_config``).
@@ -212,6 +215,16 @@ class Host:
         try:
             from rsiplat.adapters import ArtifactStoreAdapter, ComputeClientAdapter, EnvironmentAdapterBridge
             from rsiplat.evaluation_runtime import EvaluationRuntimeContext
+            # An environment may now be named by configuration rather than
+            # handed in already built. The contract has existed since the
+            # beginning and this parameter has never had a caller, so a
+            # package that declares one was previously unable to reach it.
+            if evaluation_environment is None:
+                evaluation_environment = package.task_spec.extra.get("environment")
+            if isinstance(evaluation_environment, Mapping):
+                from rsiplat.environment_runtime import environment_adapter_from_config
+                evaluation_environment = environment_adapter_from_config(evaluation_environment)
+                host._evaluation_environment = evaluation_environment
             runtime_context = EvaluationRuntimeContext(
                 compute=ComputeClientAdapter(host.host_compute()), artifacts=ArtifactStoreAdapter(host.artifacts),
                 journal=host.trajectory_journal(), run_dir=host.run_dir,
@@ -832,6 +845,12 @@ class Host:
                             raise failures[0]
                 finally:
                     try:
+                        if self._evaluation_environment is not None:
+                            try:
+                                self._evaluation_environment.close()
+                            except Exception:
+                                pass
+                            self._evaluation_environment = None
                         self.gateway.shutdown()
                     finally:
                         self._closed = True
