@@ -167,6 +167,14 @@ def default_evaluation_registry() -> AdapterRegistry:
             EvaluationCapabilities(name="evalscope", modalities=frozenset({"llm", "vlm"}),
                 candidate_kinds=frozenset({"*"})))
     registry.register("evaluation_backend", "evalscope", evalscope_backend)
+    def swebench_backend(target,runtime_context=None):
+        swebench_adapter(target,runtime_context)
+        # The candidate is a patch set rather than a model on disk, so the
+        # candidate kind is code the way the Inspect bridge's is.
+        return ThreadedEvaluationBackend(lambda configured:swebench_adapter(configured,runtime_context),
+            EvaluationCapabilities(name="swebench", modalities=frozenset({"agent"}),
+                candidate_kinds=frozenset({"code"})))
+    registry.register("evaluation_backend", "swebench", swebench_backend)
     def vlmevalkit_backend(target,runtime_context=None):
         vlmevalkit_adapter(target,runtime_context)
         return ThreadedEvaluationBackend(lambda configured:vlmevalkit_adapter(configured,runtime_context),
