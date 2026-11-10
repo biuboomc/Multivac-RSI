@@ -239,7 +239,7 @@ holds on the controller half), and the worker runs the protected runtime package
 this wrong once means every single run stops on its first line with
 `unknown harness`. `python -m rsiplat.harness_engine` prints the whole registry.
 
-`opencode` and `pi` are **adapted, registered, their probes start, zero runs, zero example configurations**, see
+`opencode` and `pi` have since been exercised on the main path: as of 2026-11-10, **10 and 7 runs**, one example configuration each, and one run apiece reaching `ok: true` (`ac001-val-opencode-20261105n`, `ac001-val-pi-20261105h`). The sentence that stood here said they had zero of both, which was true when it was written and stopped being true on 2026-11-05; see
 entry 3 of the [AC001 release notes](docs/RELEASE_NOTES.md) and the [harness availability matrix](docs/HARNESS_AVAILABILITY.md).
 
 A Driver can be any model service that speaks Chat Completions, Responses or the Anthropic Messages protocol,

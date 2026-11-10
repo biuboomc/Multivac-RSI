@@ -109,22 +109,28 @@ held-out（sealed，`test` 划分）分数：
 
 这三行也不能和上一节的分层数字放在一起比：预算不同，循环里没有 Agent。
 
-### 3. `opencode` 和 `pi` 已适配，但从未被跑过
+### 3. `opencode` 和 `pi` 已适配，2026-11-05 起也被跑过了
 
-两个 harness 引擎都注册在 `src/rsiplat/harness_engine.py` 的 `BUILTIN_ENGINES` 里，
-都能被探针启动起来，**零次运行、零个示例配置**。
+两个 harness 引擎都注册在 `src/rsiplat/harness_engine.py` 的 `BUILTIN_ENGINES` 里。
+**这一条原来写的是「零次运行、零个示例配置」，那在写下时为真，2026-11-05 起不再为真**
+——两个引擎都在主路径上跑过，而且各有一次运行进了 R20 的已验收四项：
+`ac001-val-opencode-20261105n`（留出 `mean_mlu_gap` 0.0 → -0.041036416666666665）和
+`ac001-val-pi-20261105h`（留出 `mean_lut_ratio` 1.9255725086499347 → 1.69952007818571）。
 
-**怎么数的。** 示例配置：在 `examples/` 下按 `"harness": "<id>"` 这个键统计**出现
-次数**——`dsh` 47、`claude-code` 15、`codex` 8，`opencode` 和 `pi` 各 0。合计 70 次，
-分布在 63 个文件里（有文件写了两次），所以
-[harness 可用性矩阵](HARNESS_AVAILABILITY.md)报的 63 是文件数，不是另一个结果。运行：读本
+**怎么数的（数法不变，2026-11-10 重测）。** 示例配置：在 `examples/` 下按
+`"harness": "<id>"` 这个键统计**出现次数**——`dsh` 61、`claude-code` 16、`codex` 12、
+`opencode` 1、`pi` 1。合计 91 次，分布在 84 个文件里（有文件写了两次）。运行：读本
 部署运行根目录下每个顶层运行目录自己的 `control/run_config.json`（较老的运行是
-`run_config.json`）的 `agent.harness` 字段——121 个顶层目录里 118 个带运行配置
-（其余三个根本没有运行配置，不计入），`codex` 46、`claude-code` 37、`dsh` 35，
-`opencode` 和 `pi` 各 0。
+`run_config.json`）的 `agent.harness` 字段——176 个顶层目录里 172 个带运行配置
+（其余四个根本没有运行配置，不计入），`dsh` 60、`codex` 55、`claude-code` 40、
+`opencode` 10、`pi` 7。其中 `monitor ok:true` 的，`opencode` 和 `pi` 各 1 次。
 
-那三个不带运行配置的目录是 `adapter-smoke-20261102`、`nsprobe-20261102` 和
-`algorithm_packages`。**第三个不是一次运行，是一个容器**：外部算法的运行目录都在
+**旧数字留在这里作对照**：上一次 census 是 121 个顶层目录、118 个带配置，
+`codex` 46、`claude-code` 37、`dsh` 35，`opencode` 和 `pi` 各 0；示例侧 70 次、63 个
+文件。两次之间隔着 2026-11-05 那批运行。
+
+那四个不带运行配置的目录是 `adapter-smoke-20261102`、`nsprobe-20261102`、
+`val-aime26-inferlibs-20261105a` 和 `algorithm_packages`。**第三个不是一次运行，是一个容器**：外部算法的运行目录都在
 它下面（`r14-hillclimb-20261103a`、`r14-opro-20261103a`、`r14-hyperagents-20261103a`、
 `r14-smoke-20261102a` 和四次 `looprunner-*`）。所以上面这张 harness 统计里**没有**
 这八次运行——它们的循环里本来就没有 Agent（见第 2 条），数它们会把"哪个 harness 被用过"
