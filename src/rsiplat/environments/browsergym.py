@@ -34,6 +34,17 @@ is: ``"argv"`` (the default, and the only correct answer with no prefix at
 all) or ``"shell"``, which joins the interpreter call into one already-quoted
 element. Getting this wrong is not a subtle failure -- nothing starts.
 
+**An ssh session carries none of the image's ENV, so the driver's environment
+is configuration.** Measured in the pushed digest on 2026-11-11: ``ssh`` into
+the pod and ``env | grep -i playwright`` is empty, although the image sets
+``PLAYWRIGHT_BROWSERS_PATH=/opt/pw`` and playwright cannot find chromium
+without it. This is the same thing the TGI bridge found when its launcher
+died for want of ``LD_LIBRARY_PATH``. ``env`` sets variables for the local
+child -- which is ssh itself, not the driver -- so ``remote_env`` is a
+separate field, rendered into the remote line, and available only under
+shell quoting: a prefix that passes argv through has its own mechanism
+(``docker run -e``) and this bridge will not guess which.
+
 **An action is a string, and the contract passes a mapping.** BrowserGym's
 ``step`` takes one line of its own action-set language (``click('42')``),
 while :class:`~rsiplat.adapters.EnvironmentAdapter` passes a mapping, because
@@ -96,7 +107,7 @@ DERIVED_KEYS = ("axtree_txt", "dom_txt", "screenshot_png")
 _RUNTIME_FIELDS = frozenset({
     "adapter", "version", "dependencies", "python", "command", "fingerprint",
     "timeout_s", "env", "task", "task_kwargs", "headless", "observation_keys",
-    "max_steps", "artifacts_dir", "command_quoting"})
+    "max_steps", "artifacts_dir", "command_quoting", "remote_env"})
 
 #: How ``command`` passes the interpreter call on. See the module docstring.
 QUOTING = ("argv", "shell")
@@ -264,6 +275,7 @@ class BrowsergymEnvironmentAdapter:
     python: str = "/usr/local/bin/python"
     command: tuple[str, ...] = ()
     command_quoting: str = "argv"
+    remote_env: Mapping[str, str] = field(default_factory=dict)
     observation_keys: tuple[str, ...] = ("url", "last_action_error")
     task_kwargs: Mapping[str, object] = field(default_factory=dict)
     headless: bool = True
@@ -330,9 +342,15 @@ class BrowsergymEnvironmentAdapter:
         if type(timeout) is not int or timeout < 1:
             raise ValueError("timeout_s is a positive integer")
         environment = target.get("env") or {}
-        if not isinstance(environment, Mapping) or any(
-                type(k) is not str or type(v) is not str for k, v in environment.items()):
-            raise ValueError("env maps variable names to string values")
+        remote = target.get("remote_env") or {}
+        for name, mapping in (("env", environment), ("remote_env", remote)):
+            if not isinstance(mapping, Mapping) or any(
+                    type(k) is not str or type(v) is not str for k, v in mapping.items()):
+                raise ValueError(f"{name} maps variable names to string values")
+        if remote and quoting != "shell":
+            raise ValueError("remote_env needs command_quoting 'shell': a prefix that passes "
+                             "argv through has its own mechanism for the far side's environment "
+                             "and this bridge will not guess which")
         return cls(
             task=task,
             python=str(target.get("python") or cls.python),
@@ -345,6 +363,7 @@ class BrowsergymEnvironmentAdapter:
             max_steps=steps,
             artifacts_dir=str(target["artifacts_dir"]) if target.get("artifacts_dir") else None,
             env=dict(environment),
+            remote_env=dict(remote),
             fingerprint=str(target["fingerprint"]) if target.get("fingerprint") else None,
         )
 
@@ -372,7 +391,12 @@ class BrowsergymEnvironmentAdapter:
         """What is executed. Public because the quoting is worth looking at."""
         invocation = (self.python, "-c", self.driver)
         if self.command_quoting == "shell":
-            return (*self.command, " ".join(shlex.quote(part) for part in invocation))
+            prefix = ()
+            if self.remote_env:
+                prefix = ("env", *(f"{name}={value}" for name, value
+                                   in sorted(self.remote_env.items())))
+            return (*self.command,
+                    " ".join(shlex.quote(part) for part in (*prefix, *invocation)))
         return (*self.command, *invocation)
 
     def _pump(self) -> None:

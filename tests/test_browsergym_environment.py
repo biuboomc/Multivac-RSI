@@ -406,6 +406,38 @@ def test_a_shell_quoted_call_really_runs():
         adapter.close()
 
 
+def test_remote_env_is_rendered_into_the_remote_line():
+    """An ssh session carries none of the image's ENV, so it has to be sent."""
+    adapter = _adapter(command=["ssh", "pod"], command_quoting="shell",
+                       remote_env={"PLAYWRIGHT_BROWSERS_PATH": "/opt/pw", "A": "b c"})
+    import shlex as _shlex
+    parts = _shlex.split(adapter.argv()[2])
+    assert parts[:4] == ["env", "A=b c", "PLAYWRIGHT_BROWSERS_PATH=/opt/pw", sys.executable]
+    assert parts[-1] == STUB
+
+
+def test_remote_env_without_shell_quoting_is_refused():
+    with pytest.raises(ValueError, match="remote_env needs command_quoting"):
+        BrowsergymEnvironmentAdapter.from_target(
+            {"task": TASK, "command": ["docker", "run", "-i", "image"],
+             "remote_env": {"PLAYWRIGHT_BROWSERS_PATH": "/opt/pw"}})
+
+
+def test_a_remote_env_really_reaches_the_driver():
+    """Through sh -c, the way the far side of ssh runs what it is given."""
+    adapter = _adapter(command=["/bin/sh", "-c"], command_quoting="shell",
+                       remote_env={"RSIPLAT_PROBE": "reached"})
+    adapter.driver = ("import json,os,sys\n"
+                      "for line in sys.stdin:\n"
+                      "    sys.stdout.write(json.dumps({'ok': True, 'result': "
+                      "{'seen': os.environ.get('RSIPLAT_PROBE')}}) + '\\n')\n"
+                      "    sys.stdout.flush()\n    break\n")
+    try:
+        assert adapter.handshake()["seen"] == "reached"
+    finally:
+        adapter._process = None
+
+
 # -- the real driver -------------------------------------------------------
 
 def test_the_real_driver_is_valid_python_and_its_digest_matches():

@@ -1312,7 +1312,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " PYTHONPATH"),
     LibraryEntry("eval", "browsergym", "ServiceNow/BrowserGym",
                  "browser environments with environment-owned scoring",
-                 status="image_prepared",
+                 status="smoke_verified",
+                 entrypoint="rsiplat.environments.browsergym:BrowsergymEnvironmentAdapter",
                  notes="0.14.3 locked to 182 hashed wheels against python@sha256:78387bc3, with"
                        " all nine browsergym sub-packages, playwright 1.44.0 and gymnasium 1.4.0."
                        " A real episode ran with no network at all: reset gave all fifteen"
@@ -1329,7 +1330,37 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " pinned 1117 build -- `install --with-deps` cannot, it names Debian 12"
                        " packages and this base is Debian 13. The episode above was repeated"
                        " inside that exact digest with no network at all"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json). Still no platform adapter"),
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json)"
+                       ". The adapter landed on 2026-11-11 and is the first implementation of"
+                       " this platform's environment contract rather than its evaluation one:"
+                       " adapters.EnvironmentAdapter has declared six methods since the"
+                       " beginning, with no implementation and no way for a configuration to"
+                       " select one -- Host.from_task_package took an evaluation_environment"
+                       " object that no caller ever passed. A package now declares"
+                       " extra.environment and the Host builds it through a registry. Driven for"
+                       " real the same day on a 4-CPU lease of the pushed digest, from the"
+                       " control host over ssh into the pod: the handshake read browsergym"
+                       " 0.14.3, browsergym-core 0.14.3, playwright 1.44.0 and gymnasium 1.4.0"
+                       " back out of the image, reset gave the same fifteen keys, the AXTree said"
+                       " `Not clicked`, click on bid 5 returned no action error and it then said"
+                       " `Clicked once`, and the replay was exercised too -- a second reset said"
+                       " `Not clicked` again and restoring the snapshot's one action put it back."
+                       " 9.5s wall"
+                       " (docs/evidence/2026-11-11-browsergym-environment.json)"
+                       ". Three things that session settled, each a property of the contract"
+                       " meeting a library rather than of browsergym: an action is a mapping in"
+                       " the contract and a string here, so it is {\"action\": \"click('5')\"} and"
+                       " exactly that; snapshot/restore cannot be a process checkpoint because a"
+                       " live browser has none, so it is a replay of (seed, actions) and says so;"
+                       " and the transport decides the quoting, because ssh joins its argv and a"
+                       " remote shell splits the result, while docker run -i passes argv through"
+                       " untouched. The same session re-found what the TGI bridge found: an ssh"
+                       " session carries none of the image's ENV, so PLAYWRIGHT_BROWSERS_PATH is"
+                       " configuration (remote_env) and not something the image can be trusted to"
+                       " supply. What is still unmeasured is a benchmark task: miniwob, webarena"
+                       " and workarena each need their own served content and none of it is on"
+                       " this deployment, so reward is 0.0 here because browsergym/openended has"
+                       " no goal, not because the bridge dropped one"),
     LibraryEntry("eval", "swebench", "SWE-bench/SWE-bench", "repository patch evaluation",
                  status="smoke_verified",
                  entrypoint="rsiplat.evaluators.swebench:SwebenchAdapter",

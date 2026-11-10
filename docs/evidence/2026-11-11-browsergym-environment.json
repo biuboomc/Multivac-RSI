@@ -1,0 +1,99 @@
+{
+  "date": "2026-11-11",
+  "what": "the first real session through rsiplat's environment contract",
+  "library": "browsergym 0.14.3",
+  "adapter": "rsiplat.environments.browsergym:BrowsergymEnvironmentAdapter",
+  "image": "{site:user_images}@sha256:338ac55a039655e1e15b0f555a266d9a11e9ddc020c64e9a5b9a66d5e20413a4",
+  "transport": {
+    "shape": "one JSON object per line over the stdin/stdout of an argv run by ssh into the pod",
+    "command_quoting": "shell",
+    "why": "ssh joins its argv with spaces and a shell on the far side splits the result, so an unquoted `python -c <source>` arrives as many words and nothing starts",
+    "remote_env": {
+      "PLAYWRIGHT_BROWSERS_PATH": "/opt/pw"
+    },
+    "remote_env_why": "measured on the pod: `ssh <pod> env | grep -i playwright` is empty although the image sets it, so the image's ENV does not reach an ssh session and playwright cannot find chromium"
+  },
+  "lease": {
+    "kind": "cpu",
+    "gpu": 0,
+    "cpu": 4,
+    "memory_mb": 16000,
+    "replica": "bgymenv-1111-034342-788-23708196-mr7zl"
+  },
+  "episode": {
+    "handshake": {
+      "protocol": "rsiplat.environment.stdio.v1",
+      "versions": {
+        "browsergym": "0.14.3",
+        "browsergym-core": "0.14.3",
+        "playwright": "1.44.0",
+        "gymnasium": "1.4.0"
+      },
+      "driver_sha256": "51b27bdb2e7b8048f74f39d8a7ad1d3eba430ef235894307189e09b66bc72230"
+    },
+    "reset_keys": [
+      "active_page_index",
+      "axtree_object",
+      "chat_messages",
+      "dom_object",
+      "elapsed_time",
+      "extra_element_properties",
+      "focused_element_bid",
+      "goal",
+      "goal_object",
+      "last_action",
+      "last_action_error",
+      "open_pages_titles",
+      "open_pages_urls",
+      "screenshot",
+      "url"
+    ],
+    "before": {
+      "url": "file:///page/page.html",
+      "says_not_clicked": true,
+      "says_clicked": false,
+      "open_pages_urls": [
+        "file:///page/page.html"
+      ]
+    },
+    "button_bid": "5",
+    "step": {
+      "reward": 0.0,
+      "terminated": false,
+      "truncated": false,
+      "steps": 1
+    },
+    "after": {
+      "says_not_clicked": false,
+      "says_clicked": true,
+      "last_action_error": ""
+    },
+    "snapshot": {
+      "kind": "replay",
+      "seed": 3,
+      "actions": [
+        "click('5')"
+      ]
+    },
+    "after_second_reset": {
+      "says_clicked": false,
+      "says_not_clicked": true
+    },
+    "after_replay": {
+      "says_clicked": true,
+      "says_not_clicked": false
+    },
+    "wall_s": 9.5
+  },
+  "page": "a local file:///page/page.html with one button whose onclick replaces the text 'Not clicked' with 'Clicked once'",
+  "reads": [
+    "the fifteen observation keys are the fifteen the 2026-10-31 record names, read again here through the adapter rather than a probe script",
+    "snapshot/restore is a replay and the replay was exercised: after a second reset the page said 'Not clicked' again, and restoring the snapshot's one action put it back to 'Clicked once'",
+    "reward is 0.0 and terminated is false because browsergym/openended has no goal to reach -- the environment owns the score and this task has none, which is a property of the task and not of the bridge"
+  ],
+  "not_measured": [
+    "no benchmark task: miniwob, webarena and workarena all need their own served content, none of which is on this deployment",
+    "screenshot_png was not asked for, so the PIL path in the driver is unexercised",
+    "no run has selected this environment through a task package yet; the wiring is tested but not driven"
+  ]
+}
