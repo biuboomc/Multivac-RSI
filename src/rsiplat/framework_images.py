@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 import uuid
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
@@ -94,6 +94,38 @@ def pins_from_pip_report(report: Path, output: Path) -> dict[str, str]:
     return packages
 
 
+#: A package whose version ``importlib.metadata`` cannot read, and the command
+#: that prints it instead. ``prepare`` runs it inside the image and compares
+#: the output to the configured pin, exactly as it does for a pip version.
+#:
+#: Without this the receipt could only identify a library by a pip
+#: distribution version, and three catalogued rows have no such version to
+#: read: promptfoo is an npm tool, ollama's server ships as a tar.zst beside a
+#: pip client that versions separately, and the tgi row states the general
+#: form of that split. An image could be built and smoke-tested and still not
+#: be receivable, which is not a property of the image.
+def _version_commands(raw, packages, python: str):
+    """``{package: argv}`` for the packages whose version is read by command."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping) or not raw:
+        raise ValueError("version_commands must map package names to argv lists")
+    out = {}
+    for name, argv in raw.items():
+        if not isinstance(name, str) or name not in packages:
+            raise ValueError("version_commands may only name a configured package: " + repr(name))
+        if (not isinstance(argv, (list, tuple)) or not argv
+                or any(not isinstance(token, str) or not token for token in argv)):
+            raise ValueError("the version command for " + name + " must be a nonempty argv list")
+        if not re.fullmatch(r"/[A-Za-z0-9_./-]+", argv[0]):
+            # The same rule the interpreter path follows: an absolute program,
+            # so the version read does not depend on the image's PATH.
+            raise ValueError("the version command for " + name
+                             + " must start with an absolute program path")
+        out[name] = tuple(argv)
+    return out
+
+
 @dataclass(frozen=True)
 class FrameworkImageSpec:
     role: str
@@ -107,11 +139,15 @@ class FrameworkImageSpec:
     packages: Mapping[str, str]
     remove_packages: tuple[str, ...] = ()
     smoke_command: tuple[str, ...] = ()
+    #: Packages whose version is read by running a command in the image
+    #: instead of by ``importlib.metadata``; see :func:`_version_commands`.
+    version_commands: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     @classmethod
     def from_config(cls, raw: Mapping[str, object], *, root: Path) -> "FrameworkImageSpec":
         required = {"role", "adapter", "base_image", "tag", "requirements", "wheelhouse", "python", "version_package", "packages"}
-        if not isinstance(raw, Mapping) or not required <= set(raw) or set(raw) - (required | {"remove_packages", "smoke_command"}):
+        if not isinstance(raw, Mapping) or not required <= set(raw) or set(raw) - (
+                required | {"remove_packages", "smoke_command", "version_commands"}):
             raise ValueError("framework image configuration fields are incomplete or unknown")
         role, adapter, base, tag, python = (raw[key] for key in ("role", "adapter", "base_image", "tag", "python"))
         if role not in {"train", "infer", "heval"} or not isinstance(adapter, str) or not _PACKAGE.fullmatch(adapter):
@@ -157,7 +193,8 @@ class FrameworkImageSpec:
         if not lock.strip() or any(not _LOCK_LINE.fullmatch(line.strip()) for line in lock.splitlines()):
             raise ValueError("every requirements line must pin a version and sha256 wheel hash")
         return cls(role, adapter, base, tag, requirements, wheelhouse, python, version_package,
-                   dict(packages), tuple(remove), _smoke_command(raw.get("smoke_command"), python))
+                   dict(packages), tuple(remove), _smoke_command(raw.get("smoke_command"), python),
+                   _version_commands(raw.get("version_commands"), packages, python))
 
 
 @dataclass(frozen=True)
@@ -169,11 +206,13 @@ class ExistingFrameworkImageSpec:
     version_package: str
     packages: Mapping[str, str]
     smoke_command: tuple[str, ...] = ()
+    version_commands: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     @classmethod
     def from_config(cls, raw: Mapping[str, object]) -> "ExistingFrameworkImageSpec":
         required = {"kind", "role", "adapter", "image", "python", "version_package", "packages"}
-        if not required <= set(raw) or set(raw) - (required | {"smoke_command"}) or raw["kind"] != "prebuilt":
+        if not required <= set(raw) or set(raw) - (
+                required | {"smoke_command", "version_commands"}) or raw["kind"] != "prebuilt":
             raise ValueError("prebuilt framework image configuration fields are invalid")
         role, adapter, image, python = (raw[key] for key in ("role", "adapter", "image", "python"))
         packages = raw["packages"]
@@ -186,7 +225,8 @@ class ExistingFrameworkImageSpec:
                 or raw["version_package"] not in packages):
             raise ValueError("prebuilt framework image identity or package pins are invalid")
         return cls(role, adapter, image, python, raw["version_package"], dict(packages),
-                   _smoke_command(raw.get("smoke_command"), python))
+                   _smoke_command(raw.get("smoke_command"), python),
+                   _version_commands(raw.get("version_commands"), packages, python))
 
 
 _CONSTRAINT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*(?:==|<=|>=|<|>|!=|~=)[A-Za-z0-9][A-Za-z0-9_.+!*-]*$")
@@ -270,13 +310,37 @@ class DockerImageBuilder:
                                + (result.stderr + "\n" + result.stdout)[-1500:])
         return result.stdout.strip()
 
-    def _probe(self, image: str, python: str, packages: Mapping[str, str]) -> None:
-        probe = ("import json,importlib.metadata as m; "
-                 "print(json.dumps({name:m.version(name) for name in " + repr(list(packages)) + "}))")
-        actual = json.loads(self._command((*self._docker_command, "run", "--rm", "--network=none",
-                                           "--entrypoint", python, image, "-c", probe)))
+    def _probe(self, image: str, python: str, packages: Mapping[str, str],
+               version_commands: Mapping[str, tuple[str, ...]] | None = None) -> None:
+        """Read every configured version back out of the image and compare.
+
+        Most are pip distributions and are read in one interpreter call. A
+        package named in ``version_commands`` is read by running that command
+        instead, because it has no pip distribution to read -- an npm tool, or
+        a server binary shipped beside a client that versions separately. The
+        command's whole trimmed output is the version, so a command that
+        prints anything else fails the comparison rather than passing with a
+        version buried in a banner.
+        """
+        version_commands = dict(version_commands or {})
+        by_pip = [name for name in packages if name not in version_commands]
+        actual: dict[str, str] = {}
+        if by_pip:
+            probe = ("import json,importlib.metadata as m; "
+                     "print(json.dumps({name:m.version(name) for name in " + repr(by_pip) + "}))")
+            actual.update(json.loads(self._command(
+                (*self._docker_command, "run", "--rm", "--network=none",
+                 "--entrypoint", python, image, "-c", probe))))
+        for name, argv in version_commands.items():
+            actual[name] = self._command(
+                (*self._docker_command, "run", "--rm", "--network=none",
+                 "--entrypoint", argv[0], image, *argv[1:])).strip()
         if actual != dict(packages):
-            raise RuntimeError("image dependency versions differ from configured packages")
+            differing = sorted(name for name in packages if actual.get(name) != packages[name])
+            raise RuntimeError("image dependency versions differ from configured packages: "
+                               + ", ".join("%s is %r and %r was configured"
+                                           % (name, actual.get(name), packages[name])
+                                           for name in differing))
 
     def _smoke(self, image: str, command: tuple[str, ...]) -> None:
         if command:
@@ -302,7 +366,7 @@ class DockerImageBuilder:
             (context / "Dockerfile").write_text(header + uninstall + install, encoding="utf-8")
             docker = self._docker_command
             self._command((*docker, "build", "--network=none", "--pull=false", "-t", spec.tag, str(context)))
-            self._probe(spec.tag, spec.python, spec.packages)
+            self._probe(spec.tag, spec.python, spec.packages, spec.version_commands)
             self._smoke(spec.tag, spec.smoke_command)
             self._command((*docker, "push", spec.tag))
             digests = json.loads(self._command((*docker, "image", "inspect", spec.tag,
@@ -312,7 +376,7 @@ class DockerImageBuilder:
             if len(matches) != 1 or not _DIGEST_IMAGE.fullmatch(matches[0]):
                 raise RuntimeError("pushed image has no immutable registry digest")
             digest = matches[0]
-            self._probe(digest, spec.python, spec.packages)
+            self._probe(digest, spec.python, spec.packages, spec.version_commands)
             self._smoke(digest, spec.smoke_command)
             wheels = {item.name: _sha256(item) for item in sorted(spec.wheelhouse.iterdir())}
             return {"role": spec.role, "adapter": spec.adapter, "image": digest,
@@ -321,14 +385,20 @@ class DockerImageBuilder:
                     "packages": dict(spec.packages), "requirements_sha256": _sha256(spec.requirements),
                     "removed_packages": list(spec.remove_packages),
                     "smoke_command": list(spec.smoke_command),
+                    # How each version was read, so a reader of the receipt can
+                    # tell a pip distribution's version from a command's output.
+                    "version_commands": {name: list(argv)
+                                         for name, argv in sorted(spec.version_commands.items())},
                     "wheel_sha256": wheels}
 
     def verify_existing(self, spec: ExistingFrameworkImageSpec) -> dict[str, object]:
-        self._probe(spec.image, spec.python, spec.packages)
+        self._probe(spec.image, spec.python, spec.packages, spec.version_commands)
         self._smoke(spec.image, spec.smoke_command)
         return {"role": spec.role, "adapter": spec.adapter, "image": spec.image,
                 "python": spec.python, "version_package": spec.version_package,
                 "packages": dict(spec.packages), "smoke_command": list(spec.smoke_command),
+                "version_commands": {name: list(argv)
+                                     for name, argv in sorted(spec.version_commands.items())},
                 "source": "prebuilt_verified"}
 
 
