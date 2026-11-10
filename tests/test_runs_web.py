@@ -652,6 +652,99 @@ def test_a_group_is_reclaimed_by_typing_the_headings_own_name(tmp_path):
         running.stop()
 
 
+def _ask_on_the_desk(run, step="deploy-and-measure"):
+    """Put one open outside request under a run, where a loop puts it."""
+    from rsiplat.human_step import EvidenceKind, OutsideRequest, desk_for_run
+    from rsiplat.loop_structure import Performer
+    desk_for_run(run).open(OutsideRequest(
+        step=step, operation="evaluate", performer=Performer.HUMAN,
+        asks="run the candidate against the live fleet and report p95",
+        metric="p95_latency_ms", objective="minimize",
+        evidence=EvidenceKind.REAL_DEPLOYMENT))
+
+
+def test_the_page_shows_what_a_run_is_waiting_to_be_told(tmp_path):
+    """Reading a desk is reading the run's own record, so it needs no rights."""
+    run = a_run(tmp_path / "runs", "waiting")
+    _ask_on_the_desk(run)
+    running = serve(tmp_path / "runs", tmp_path / "store")
+    try:
+        status, payload = fetch(running.url + "api/desk")
+        assert status == 200, payload
+        assert payload["can_answer"] is False
+        (row,) = payload["open"]
+        assert row["run"] == "waiting" and row["step"] == "deploy-and-measure"
+        assert row["metric"] == "p95_latency_ms"
+        # What happens if nobody answers is the one thing a reader needs told.
+        assert row["unreturned"]
+    finally:
+        running.stop()
+
+
+def test_a_read_only_page_may_read_the_desk_but_not_answer_it(tmp_path):
+    run = a_run(tmp_path / "runs", "waiting")
+    _ask_on_the_desk(run)
+    running = serve(tmp_path / "runs", tmp_path / "store")
+    try:
+        status, body = fetch(running.url + "api/desk",
+                             {"run": "waiting", "step": "deploy-and-measure", "value": 1.0})
+        assert status == 403 and "web-allow-desk" in body["error"]
+        from rsiplat.human_step import pending_for_run
+        assert len(pending_for_run(run)) == 1
+    finally:
+        running.stop()
+
+
+def test_the_page_answers_an_outside_step_and_the_run_stops_waiting(tmp_path):
+    """The hole this closes: a console could watch a run ask and not reply."""
+    from rsiplat.human_step import desk_for_run, pending_for_run
+    run = a_run(tmp_path / "runs", "waiting")
+    _ask_on_the_desk(run)
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_desk=True)
+    try:
+        status, body = fetch(running.url + "api/desk",
+                             {"run": "waiting", "step": "deploy-and-measure",
+                              "value": 182.5, "by": "an operator"})
+        assert status == 200, body
+        assert body["declined"] is False and body["run"] == "waiting"
+        assert pending_for_run(run) == ()
+        written = json.loads((desk_for_run(run).folder("deploy-and-measure")
+                              / "result.json").read_text(encoding="utf-8"))
+        assert written["value"] == 182.5 and written["reported_by"] == "an operator"
+    finally:
+        running.stop()
+
+
+def test_the_page_may_decline_a_request_too(tmp_path):
+    from rsiplat.human_step import desk_for_run, pending_for_run
+    run = a_run(tmp_path / "runs", "waiting")
+    _ask_on_the_desk(run)
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_desk=True)
+    try:
+        status, body = fetch(running.url + "api/desk",
+                             {"run": "waiting", "step": "deploy-and-measure",
+                              "declined": True, "note": "the fleet is frozen this week"})
+        assert status == 200, body
+        assert body["declined"] is True
+        assert pending_for_run(run) == ()
+        written = json.loads((desk_for_run(run).folder("deploy-and-measure")
+                              / "result.json").read_text(encoding="utf-8"))
+        assert written["declined"] is True and "frozen" in written["note"]
+    finally:
+        running.stop()
+
+
+def test_answering_a_step_nothing_asked_about_is_refused(tmp_path):
+    a_run(tmp_path / "runs", "waiting")
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_desk=True)
+    try:
+        status, body = fetch(running.url + "api/desk",
+                             {"run": "waiting", "step": "no-such-step", "value": 1.0})
+        assert status == 409 and body["error"]
+    finally:
+        running.stop()
+
+
 def test_the_page_reclaims_the_whole_root_and_asks_for_its_path(tmp_path):
     """The page could release runs one at a time and headings at a time, but the
 

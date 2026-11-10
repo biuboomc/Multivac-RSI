@@ -713,6 +713,23 @@ def execute_human_step(operation: Operation, step: Step, **kwargs: Any) -> Outsi
     return execute_outside_step(operation, step, **kwargs)
 
 
+#: Where a configured run keeps its desk, relative to the run directory.
+#: ``loop_host`` opens requests here and the two consoles read them here, so
+#: the path is written once: a console looking in the wrong place would show
+#: an operator an empty desk while a run waited on it.
+RUN_DESK = ("loop", "desk")
+
+
+def desk_for_run(run_dir: str | Path) -> "OutsideDesk":
+    """The desk a configured run posts its outside steps on."""
+    return OutsideDesk(Path(run_dir).joinpath(*RUN_DESK))
+
+
+def pending_for_run(run_dir: str | Path) -> tuple:
+    """Open requests on that run's desk; empty for a run that has none."""
+    return desk_for_run(run_dir).pending()
+
+
 def report(root: str | Path, step: str, *, value: Any = None, declined: bool = False,
            reported_by: str = "", note: str = "",
            now: Callable[[], float] = time.time) -> Path:
@@ -779,6 +796,7 @@ __all__ = [
     "POLICY_KEYS",
     "Outcome",
     "OutsideDesk",
+    "RUN_DESK",
     "OutsidePolicy",
     "OutsideRequest",
     "OutsideResult",
@@ -788,9 +806,11 @@ __all__ = [
     "SCHEMA_VERSION",
     "Unreturned",
     "HumanStepError",
+    "desk_for_run",
     "execute_human_step",
     "execute_outside_step",
     "main",
+    "pending_for_run",
     "report",
     "request_from_operation",
 ]

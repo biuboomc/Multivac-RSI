@@ -104,7 +104,7 @@ from rsiplat.loop_runner import (
     resolve_one,
 )
 from rsiplat.evaluation_backend import TERMINAL_STATES
-from rsiplat.human_step import OutsideDesk
+from rsiplat.human_step import OutsideDesk, desk_for_run
 from rsiplat.loop_structure import (
     CYCLE_ORDER,
     FRAMEWORK_OWNED_OUTPUT,
@@ -922,7 +922,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         return LoopRunner(current, package_root=config.package,
                           run_dir=host.run_dir, services=services,
                           before_step=before_step, after_step=after_step,
-                          outside_desk=OutsideDesk(loop_dir / "desk"),
+                          outside_desk=desk_for_run(host.run_dir),
                           outside_options={"answer": driver_answers(services),
                                            "policy": outside_policy(host)})
 

@@ -1,0 +1,51 @@
+# 两个控制台与命令行的对等
+
+v0.2 的要求是「从网页、tui 能做所有命令行能做的事（查看、操作、启动、清理）」。
+这张表是**量出来的**：每一格去源码里找那个调用点。`tests/test_console_parity.py`
+用同一份清单跑同样的检查，所以表和代码一起变，一条新子命令加进来而控制台没跟上，
+测试就会说出来。
+
+| 能做什么 | 命令行 | 终端控制台 | 网页控制台 |
+|---|---|---|---|
+| list runs | `python -m rsiplat.runs` | 是 | 是 |
+| storage status | `rsiplat.storage status` | 是 | 是 |
+| release one run | `rsiplat.storage release` | 是 | 是 |
+| release a group | `(no command line)` | 是 | 是 |
+| reclaim a whole root | `rsiplat.storage reclaim` | 是 | 是 |
+| collect the store | `rsiplat.storage gc` | 是 | 是 |
+| restore from trash | `rsiplat.storage gc --restore` | 是 | 是 |
+| pin / unpin a run | `rsiplat.storage pin / unpin` | 是 | 是 |
+| start a run | `rsiplat-run CONFIG` | 是 | 是 |
+| stop a run | `(signal the controller)` | 是 | 是 |
+| repeat a run | `(re-run the config)` | 是 | 是 |
+| read a run's journal | `(read the files)` | 是 | 是 |
+| compare runs | `(read the files)` | 是 | 是 |
+| list outside steps | `rsiplat.human_step list` | 是 | 是 |
+| answer an outside step | `rsiplat.human_step report` | 是 | 是 |
+| build framework images | `rsiplat-images prepare` | — | — |
+| resolve a wheelhouse | `rsiplat-images resolve` | — | — |
+
+两个 `—` 是故意的：`rsiplat-images` 构建和推送镜像，要 docker、registry 凭据和
+几分钟到几十分钟，那是部署动作不是控制台动作。
+
+「storage status」两边画的是同一块面板，但各有各的实现：网页是 `storage_report()`，
+终端是自己的 `Volume`。两者都刻意避开 `rsiplat.storage.status`——那个把每个字节
+归属到运行，要走遍整个 runs root，在站点的卷上是分钟级。
+
+## 读和写不是同一个权限
+
+网页上，看一张桌子是读运行自己的记录，跟列表一个权限；**回答**它会改变运行接下来
+做什么，所以等 `--web-allow-desk`。同理 `--web-allow-release`（回收）和
+`--web-allow-launch`（起停运行）。终端控制台在主机上，本来就是一个 shell。
+
+## 外部步骤这一格补上之前
+
+一个声明了平台不执行的位置的循环，会在运行目录下 `loop/desk` 开一张请求单然后等人
+（路径写在 `human_step.RUN_DESK`，`loop_host` 和两个控制台读的是同一个常量）。
+在此之前回答它只有 `python -m rsiplat.human_step report` 一条路，于是控制台能眼看着
+一个运行停下来提问而没有任何办法回答——这是「控制台能做命令行能做的事」里最清楚的一个洞。
+
+实跑验证（2026-11-10，控制机）：`execute_outside_step` 在真实 desk 上开单并阻塞，
+真实 `runs_web` 服务在真实端口上列出它、写回答案，步骤拿到
+`Outcome.RETURNED value=182.5 reported_by='an operator at the page'`，desk 清空。
+同一个控制台对着站点自己的 runs root（176 个运行）`GET /api/desk` 用时 2.9 秒。

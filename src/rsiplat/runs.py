@@ -1231,7 +1231,7 @@ class Console:
                                   + " · n new · x stop · y clone · T tasks"
                                   + (f" · c/C compare:{len(self.picked)}"
                                      if self.picked else " · c pick")
-                                  + " · P keep · G restore"
+                                  + " · P keep · G restore · o desk"
                                   + " · w web · ? connection help · r reload · q quit")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
@@ -1595,6 +1595,51 @@ class Console:
         self.message = ("unpinned " if facts.pinned else "pinned ") + facts.name
         facts.pinned = not facts.pinned
 
+    def desk(self, window) -> None:
+        """Answer an outside step a run is waiting on.
+
+        A loop with a position the platform does not perform posts a request
+        under the run and waits. Until now the only way to answer one was
+        ``python -m rsiplat.human_step report`` at a shell, so a console could
+        watch a run stop to ask a question and not reply to it.
+
+        The desk belongs to one run, but whoever answers is looking at the
+        host, so this collects every open request and names the run beside
+        each. A request carries what happens if nobody answers -- that is the
+        one thing the reader cannot work out for themselves.
+        """
+        from rsiplat import human_step
+        open_requests = []
+        for item in self.facts:
+            try:
+                pending = human_step.pending_for_run(item.path)
+            except (OSError, ValueError):
+                continue
+            open_requests.extend((item, request) for request in pending)
+        if not open_requests:
+            self.message = "no run is waiting on an outside step"
+            return
+        for index, (item, request) in enumerate(open_requests, 1):
+            self.message = (f"[{index}/{len(open_requests)}] {item.name} · {request.step}"
+                            f" · {request.asks[:60]} · unanswered: {request.unreturned.value}")
+            answer = self.ask(window, f"{request.step} — a number, 'decline', or enter to skip: ")
+            answer = answer.strip()
+            if not answer:
+                continue
+            declined = answer.lower() == "decline"
+            try:
+                human_step.report(human_step.desk_for_run(item.path).root, request.step,
+                                  value=None if declined else answer, declined=declined,
+                                  reported_by="terminal console")
+            except (human_step.HumanStepError, OSError, ValueError) as error:
+                self.message = f"refused: {error}"
+                return
+            self.message = (f"{'declined' if declined else 'reported ' + answer}"
+                            f" for {request.step} on {item.name}")
+            self.reload()
+            return
+        self.message = "nothing reported"
+
     def reclaim_all(self, window) -> None:
         """Reclaim every run under this root, through the same guards as the CLI.
 
@@ -1799,6 +1844,8 @@ class Console:
                 self.collect(window)
             elif key == ord("D"):
                 self.reclaim_all(window)
+            elif key == ord("o"):
+                self.desk(window)
             elif key == ord("p") and self.selected_run:
                 self.pin(self.selected_run)
             elif key == ord("P") and self.selected_run:
@@ -1849,6 +1896,10 @@ def main(argv=None) -> int:
     parser.add_argument("--web-allow-launch", action="store_true",
                         help="let the page start, stop and repeat runs; it spends the site's"
                              " compute, so it is a separate permission from reclaiming")
+    parser.add_argument("--web-allow-desk", action="store_true",
+                        help="let the page answer an outside step a run is waiting"
+                             " on; reading the desk needs no rights, answering one"
+                             " changes what the run does next")
     args = parser.parse_args(argv)
     found_runs, found_store = site_roots(Path(args.site) if args.site else None)
     runs_root = Path(args.runs_root) if args.runs_root else found_runs
@@ -1869,6 +1920,7 @@ def main(argv=None) -> int:
                                      cache=cache_path(runs_root, store), sizes=args.sizes,
                                      port=args.web_port, allow_release=args.web_allow_release,
                                      allow_launch=args.web_allow_launch,
+                                     allow_desk=args.web_allow_desk,
                                      path_secret=not args.web_behind_proxy)
         except OSError as error:
             print(f"could not open web console on port {args.web_port}: {error}; "

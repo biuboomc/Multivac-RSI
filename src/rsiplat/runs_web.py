@@ -351,7 +351,7 @@ class Service:
 
     def __init__(self, catalog: Catalog, *, host: str = "127.0.0.1", port: int = 0,
                  allow_release: bool = False, allow_launch: bool = False,
-                 path_secret: bool = True):
+                 allow_desk: bool = False, path_secret: bool = True):
         self.catalog = catalog
         if not path_secret and host not in ("127.0.0.1", "::1", "localhost"):
             # Without the secret the only thing between the page and a caller is
@@ -363,6 +363,7 @@ class Service:
         # Starting a run spends a site's compute and stopping one ends work in
         # progress, so it is its own permission and not part of reclaiming.
         self.allow_launch = bool(allow_launch)
+        self.allow_desk = allow_desk
         catalog.can_launch = self.allow_launch
         catalog.can_release = self.allow_release
         self.server = Quiet((host, port), _handler(self))
@@ -555,6 +556,15 @@ def _handler(service: Service):
                     "can_release": service.allow_release,
                 })
                 return
+            if route == "/api/desk":
+                # Reading a desk is reading the run's own record, so it needs
+                # no rights beyond the listing's; answering it is the POST.
+                self.catalog.refresh()
+                with self.catalog.lock:
+                    found = list(self.catalog.facts)
+                self._json(200, {"open": _desk_rows(found),
+                                 "can_answer": service.allow_desk})
+                return
             if route == "/api/tasks":
                 self.catalog.refresh()
                 self._json(200, {"tasks": rollup(self.catalog.facts)})
@@ -732,6 +742,14 @@ def _handler(service: Service):
             if route in ("/api/launch", "/api/stop", "/api/clone"):
                 self._lifecycle(route, payload)
                 return
+            if route == "/api/desk" and not service.allow_desk:
+                self._json(403, {"error": "this console was opened without desk rights;"
+                                          " start it with --web-allow-desk to answer an"
+                                          " outside step from here"})
+                return
+            if route == "/api/desk":
+                self._desk_report(payload)
+                return
             if route in ("/api/release", "/api/release-group", "/api/reclaim", "/api/collect",
                          "/api/restore") and not service.allow_release:
                 self._json(403, {"error": "this console was opened read-only;"
@@ -849,6 +867,35 @@ def _handler(service: Service):
                                                   or plan.get("relinked", {}).get("bytes", 0)
                                                   + plan.get("dropped", {}).get("bytes", 0))})
 
+        def _desk_report(self, payload: dict) -> None:
+            """Answer one outside step: a number, or a refusal.
+
+            ``python -m rsiplat.human_step report`` was the only way to answer
+            a run that had stopped to ask something, so a loop with an outside
+            position could be watched from here and not replied to. The two
+            sides of the desk are not the same permission: reading it is the
+            run's own record and goes with the listing, while answering it
+            changes what the run does next, so it waits for ``--web-allow-desk``.
+            """
+            from rsiplat import human_step
+            facts = self._named_run(payload)
+            if facts is None:
+                self._json(404, {"error": "no such run"})
+                return
+            step = str(payload.get("step") or "")
+            declined = bool(payload.get("declined"))
+            try:
+                path = human_step.report(human_step.desk_for_run(facts.path).root, step,
+                                         value=None if declined else payload.get("value"),
+                                         declined=declined,
+                                         reported_by=str(payload.get("by") or "web console"),
+                                         note=str(payload.get("note") or ""))
+            except (human_step.HumanStepError, OSError, ValueError) as error:
+                self._json(409, {"error": str(error)})
+                return
+            self._json(200, {"ok": True, "run": facts.name, "step": step,
+                             "declined": declined, "result": path.name})
+
         def _reclaim(self, payload: dict) -> None:
             """Reclaim the whole runs root, through the same guards as the CLI.
 
@@ -960,14 +1007,35 @@ def ssh_destination() -> str:
     return f"{user}@{address}" if user else str(address)
 
 
+def _desk_rows(found) -> list:
+    """Every open outside request across these runs.
+
+    A desk belongs to one run, but whoever answers one is looking at the host
+    and not at a run, so the console collects them.
+    """
+    from rsiplat import human_step
+    out = []
+    for item in found:
+        try:
+            pending = human_step.pending_for_run(item.path)
+        except (OSError, ValueError):
+            continue
+        for request in pending:
+            row = request.to_dict()
+            row["run"] = item.name
+            out.append(row)
+    return out
+
+
 def serve(runs_root: Path, store: Path, *, quiet_s: float = 3600.0, cache: Path | None = None,
           sizes: bool = False, host: str = "127.0.0.1", port: int = 0,
           allow_release: bool = False, allow_launch: bool = False,
-          path_secret: bool = True) -> Service:
+          allow_desk: bool = False, path_secret: bool = True) -> Service:
     """Open the web console on a loopback port and return the running service."""
     catalog = Catalog(runs_root, store, quiet_s=quiet_s, cache=cache, sizes=sizes)
     return Service(catalog, host=host, port=port, allow_release=allow_release,
-                   allow_launch=allow_launch, path_secret=path_secret)
+                   allow_launch=allow_launch, allow_desk=allow_desk,
+                   path_secret=path_secret)
 
 
 PAGE = r"""<!doctype html>
