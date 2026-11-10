@@ -1201,7 +1201,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "inside the image. That is the shape every endpoint-scored evaluation row shares"),
     LibraryEntry("eval", "promptfoo", "promptfoo/promptfoo",
                  "configured comparison, regression and red-teaming of prompts, RAG and agents",
-                 status="library_locked",
+                 status="image_prepared",
                  notes="0.125.1 locked to a 683-entry npm package-lock.json, 682 of whose entries"
                        " carry an integrity hash -- it is a Node tool, so the lock is npm's and"
                        " not pip's, and the one entry without a hash is the root project itself."
@@ -1211,13 +1211,35 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " assertions, 2 passed, 0 failed, 0 errors, 75 tokens, 1.8s. Two of its"
                        " needs pip cannot meet: Node >= 22.22.0, which this base's distribution"
                        " does not package -- Debian 13 ships 20.19.2, and promptfoo 0.120.0 is"
-                       " the newest release that still accepts it -- and a C++ toolchain for"
-                       " better-sqlite3, whose prebuilt binary the proxy would not deliver."
-                       " What keeps it short of image_prepared is not the image but the receipt:"
-                       " FrameworkImageSpec and ExistingFrameworkImageSpec both identify a"
-                       " library by pip distribution version, which `prepare` reads back with"
-                       " importlib.metadata, and an npm tool has no such version to read"
-                       " (docs/evidence/2026-10-31-library-locks.json)"),
+                       " the newest release that still accepts it. An earlier version of this"
+                       " note named a second: a C++ toolchain for better-sqlite3, whose prebuilt"
+                       " binary the proxy would not deliver. That is withdrawn and the reason is"
+                       " measured: better-sqlite3 does not appear in this lock at all -- 0.125.1"
+                       " stores through @libsql -- and all six native modules arrive as prebuilt"
+                       " platform packages, so an image built with no compiler installs the same"
+                       " lock and runs the same eval, at 890MB against 1.23GB with"
+                       " build-essential. What kept it short of image_prepared was the third"
+                       " thing, and it was the platform's own: FrameworkImageSpec and"
+                       " ExistingFrameworkImageSpec identified a library by pip distribution"
+                       " version, which `prepare` read back with importlib.metadata, and an npm"
+                       " tool has no such version to read"
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Both halves of that were fixed on 2026-11-11 and the image exists:"
+                       " a package may name the command that prints its version, and -- found"
+                       " while writing this descriptor -- a spec whose every version is read by"
+                       " command needs no interpreter at all, because this image is a Node image"
+                       " and `command -v python3` in it answers nothing, so declaring one would"
+                       " put a path in the receipt that does not exist. Built on the digest-pinned"
+                       " linux/amd64 manifest of node:22.23.4-trixie-slim with `npm ci --omit=dev`"
+                       " over that same 683-entry lock, pushed to the operator's own registry, and"
+                       " verified through the repository's own prepare as kind=prebuilt: it read"
+                       " 0.125.1 back out with the configured command and ran a real eval inside"
+                       " the digest with no network at all -- one prompt, the exec:/bin/echo"
+                       " provider, promptfoo's own contains assertion, 1 passed, 0 failed, 0"
+                       " errors"
+                       " (docs/evidence/2026-11-11-promptfoo-image.json)"
+                       ". Still no platform adapter, so no run configuration can select it by"
+                       " name and image_prepared is its ceiling until one exists"),
     # -- evaluation, task-specific and in-tree today ----------------------
     LibraryEntry("eval", "solver_checker", "rsiplat",
                  "run a submitted solver program and check its certificate",

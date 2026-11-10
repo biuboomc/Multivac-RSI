@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "what_this_is": "framework-image receipts for libraries whose lock is not pip's. One file per push batch, written when the batch is pushed and never rewritten after.",
+  "read_carefully": [
+    "These entries carry `lock: \"npm\"`, `locked_packages` and `lock_sha256` where a pip entry carries `locked_wheels` and `requirements_sha256`. That is the only difference in shape, and it exists because the thing being pinned is an npm lockfile: `npm ci` installs exactly the locked tree and verifies every entry's integrity hash, which is what a hash-complete pip lock does for wheels.",
+    "`python` is empty on purpose. The image is a Node image and carries no interpreter at all; every version in it is read by the command named in `version_commands`, so there is nothing for one to do, and declaring a path that does not exist would be worse than leaving it out."
+  ],
+  "registry": "the operator's own repository, sanitised here to registry.example/ because the repository is a site value; the digest is content and stays real",
+  "images": [
+    {
+      "id": "promptfoo",
+      "adapter": "promptfoo",
+      "role": "heval",
+      "status": "image_prepared",
+      "distribution": "promptfoo",
+      "version": "0.125.1",
+      "probed_packages": {
+        "promptfoo": "0.125.1"
+      },
+      "image": "registry.example/project-gpu/account_images@sha256:cf8c6c61606aa831c5e25fe5fe25bea24d48ca12cae682db03ebaaf4d5428c6e",
+      "base_image": "node@sha256:8658a93ea0778be81c513e04eba758202973b91f8c83144f5a41efbb5d2bf0a9",
+      "base_image_tag": "the linux/amd64 manifest of node:22.23.4-trixie-slim",
+      "lock": "npm",
+      "locked_packages": 683,
+      "lock_sha256": "d12e586e047874d3251ed6a6f4d2517f579dcfac5ced351dd8aced506a311eae",
+      "python": "",
+      "version_commands": {
+        "promptfoo": [
+          "/opt/promptfoo/node_modules/.bin/promptfoo",
+          "--version"
+        ]
+      },
+      "smoke_command": [
+        "/bin/sh",
+        "-lc",
+        "set -e; cd /tmp; printf \"prompts:\\n  - \\\"say {{word}}\\\"\\nproviders:\\n  - id: \\\"exec:/bin/echo\\\"\\ntests:\\n  - vars: {word: hello}\\n    assert:\\n      - type: contains\\n        value: hello\\n\" > pf.yaml; /opt/promptfoo/node_modules/.bin/promptfoo eval -c pf.yaml --no-progress-bar 2>&1 | grep -E \"passed|failed|errors\" | tr \"\\n\" \" \""
+      ],
+      "verified": "rsiplat.framework_images prepare read 0.125.1 back out of this digest with the configured command, then ran the smoke inside it with --network=none: a real promptfoo eval, one prompt, the exec:/bin/echo provider, promptfoo's own contains assertion, 1 passed, 0 failed, 0 errors",
+      "builder_sha256": "1d31c0e8f6a5f598ff708463bda50e4a931015ccbdd7d814abbe81271ac8b494",
+      "configuration_sha256": "701006a75b12b5623d432c9d89e7d740e774b7d1e4e8d6a0006413b850dceff0",
+      "descriptor": "examples/framework_images/pjlab_promptfoo_existing.json",
+      "receipt": "runtime/framework_images/20261111/promptfoo_0125.json",
+      "not_yet": [
+        "no platform adapter: no entry point, so a run configuration cannot select it by name, and image_prepared is this row's ceiling until one exists",
+        "the endpoint-graded eval of 2026-10-31 (two cases, 75 tokens) was not repeated in this digest; what ran here needs no model at all",
+        "no compiler is in this image, and that is the point: an earlier note claimed a C++ toolchain was needed for better-sqlite3, which does not appear in this lock at all"
+      ]
+    }
+  ]
+}

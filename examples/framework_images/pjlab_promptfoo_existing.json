@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "kind": "prebuilt",
+      "role": "heval",
+      "adapter": "promptfoo",
+      "image": "{site:user_images}@sha256:cf8c6c61606aa831c5e25fe5fe25bea24d48ca12cae682db03ebaaf4d5428c6e",
+      "version_package": "promptfoo",
+      "packages": {
+        "promptfoo": "0.125.1"
+      },
+      "version_commands": {
+        "promptfoo": [
+          "/opt/promptfoo/node_modules/.bin/promptfoo",
+          "--version"
+        ]
+      },
+      "smoke_command": [
+        "/bin/sh",
+        "-lc",
+        "set -e; cd /tmp; printf \"prompts:\\n  - \\\"say {{word}}\\\"\\nproviders:\\n  - id: \\\"exec:/bin/echo\\\"\\ntests:\\n  - vars: {word: hello}\\n    assert:\\n      - type: contains\\n        value: hello\\n\" > pf.yaml; /opt/promptfoo/node_modules/.bin/promptfoo eval -c pf.yaml --no-progress-bar 2>&1 | grep -E \"passed|failed|errors\" | tr \"\\n\" \" \""
+      ]
+    }
+  ]
+}

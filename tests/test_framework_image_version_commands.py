@@ -161,3 +161,84 @@ def test_trailing_whitespace_from_a_cli_is_not_a_mismatch(tmp_path):
     run, _seen, _digest = _builder(npm_says="0.125.1\n")
     assert prepare_from_config(path, tmp_path / "receipt.json",
                                builder=DockerImageBuilder(run))["images"][0]
+
+
+# -- an image need not carry Python at all ---------------------------------
+
+NPM_BIN = "/opt/promptfoo/node_modules/.bin/promptfoo"
+
+
+def _npm_only(**extra):
+    spec = {"kind": "prebuilt", "role": "heval", "adapter": "promptfoo",
+            "image": "registry/promptfoo@sha256:" + "d" * 64,
+            "version_package": "promptfoo", "packages": {"promptfoo": "0.125.1"},
+            "version_commands": {"promptfoo": [NPM_BIN, "--version"]}}
+    spec.update(extra)
+    return spec
+
+
+def test_a_spec_whose_every_version_is_read_by_command_needs_no_interpreter():
+    """The promptfoo image is a Node image: `command -v python3` answers nothing.
+
+    Declaring one anyway would put a path in the receipt that does not exist."""
+    spec = ExistingFrameworkImageSpec.from_config(_npm_only())
+    assert spec.python == ""
+    assert spec.version_commands == {"promptfoo": (NPM_BIN, "--version")}
+
+
+def test_one_package_left_to_pip_still_requires_an_interpreter():
+    config = _npm_only()
+    config["packages"] = {"promptfoo": "0.125.1", "demo": "1.0"}
+    with pytest.raises(ValueError) as caught:
+        ExistingFrameworkImageSpec.from_config(config)
+    assert "demo" in str(caught.value), "the refusal should name what pip would read"
+
+
+def test_a_built_image_may_also_omit_it(tmp_path):
+    path, config = _config(tmp_path)
+    del config["python"]
+    config["packages"] = {"promptfoo": "0.125.1"}
+    config["version_package"] = "promptfoo"
+    config["version_commands"] = {"promptfoo": [NPM_BIN, "--version"]}
+    assert FrameworkImageSpec.from_config(config, root=tmp_path).python == ""
+
+
+def test_an_interpreter_that_is_given_is_still_an_absolute_path():
+    with pytest.raises(ValueError, match="absolute interpreter path"):
+        ExistingFrameworkImageSpec.from_config(_npm_only(python="python3"))
+
+
+def test_without_an_interpreter_the_version_probe_runs_only_the_commands(tmp_path):
+    """Nothing is handed to an interpreter that does not exist."""
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "0.125.1\n", "")
+
+    spec = ExistingFrameworkImageSpec.from_config(_npm_only())
+    receipt = DockerImageBuilder(run).verify_existing(spec)
+    assert receipt["source"] == "prebuilt_verified"
+    assert receipt["python"] == ""
+    runs = [call for call in seen if call[1] == "run"]
+    assert len(runs) == 1, [list(c) for c in runs]
+    assert list(runs[0][runs[0].index("--entrypoint") + 1:]) == [NPM_BIN, spec.image, "--version"]
+
+
+def test_a_smoke_command_may_use_another_absolute_program_when_there_is_no_interpreter():
+    spec = ExistingFrameworkImageSpec.from_config(
+        _npm_only(smoke_command=["/bin/sh", "-lc", "promptfoo eval -c pf.yaml"]))
+    assert spec.smoke_command[0] == "/bin/sh"
+
+
+def test_a_smoke_command_still_goes_through_the_interpreter_when_there_is_one(tmp_path):
+    _path, config = _config(tmp_path)
+    config["smoke_command"] = ["/bin/sh", "-lc", "true"]
+    with pytest.raises(ValueError, match="configured interpreter"):
+        FrameworkImageSpec.from_config(config, root=tmp_path)
+
+
+def test_a_relative_smoke_program_is_refused_either_way():
+    with pytest.raises(ValueError, match="configured interpreter"):
+        ExistingFrameworkImageSpec.from_config(
+            _npm_only(smoke_command=["sh", "-lc", "true"]))

@@ -30,8 +30,14 @@ _LOCK_LINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*==[A-Za-z0-9][A-Za-z0-9_.+!
 def _smoke_command(raw: object, python: str) -> tuple[str, ...]:
     if raw is None:
         return ()
-    if (not isinstance(raw, list) or not raw or raw[0] != python
+    if (not isinstance(raw, list) or not raw
             or any(not isinstance(part, str) or not part or "\x00" in part for part in raw)):
+        raise ValueError("smoke_command must be an argv list using the configured interpreter")
+    # An image with an interpreter smokes through it, so that the smoke and the
+    # version probe agree on what they are exercising. An image with none --
+    # every version read by command -- smokes through any absolute program, by
+    # the same rule those commands follow.
+    if raw[0] != python and not (python == "" and re.fullmatch(r"/[A-Za-z0-9_./-]+", raw[0])):
         raise ValueError("smoke_command must be an argv list using the configured interpreter")
     return tuple(raw)
 
@@ -104,7 +110,7 @@ def pins_from_pip_report(report: Path, output: Path) -> dict[str, str]:
 #: pip client that versions separately, and the tgi row states the general
 #: form of that split. An image could be built and smoke-tested and still not
 #: be receivable, which is not a property of the image.
-def _version_commands(raw, packages, python: str):
+def _version_commands(raw, packages):
     """``{package: argv}`` for the packages whose version is read by command."""
     if raw is None:
         return {}
@@ -126,6 +132,32 @@ def _version_commands(raw, packages, python: str):
     return out
 
 
+def _interpreter(raw: Mapping[str, object]) -> tuple[str, bool]:
+    """``(python, required)``. An image need not carry Python at all.
+
+    Every version pin is read back out of the built image before ``prepare``
+    accepts it, and until the probe learned to run a command that reading was
+    ``importlib.metadata``, so the spec required an interpreter. With every
+    package's version read by command, there is nothing for an interpreter to
+    do: the promptfoo image is a Node image and ``command -v python3`` in it
+    answers nothing. Declaring one anyway would put a path in the receipt that
+    does not exist, which is worse than leaving it out.
+    """
+    commands = raw.get("version_commands")
+    covered = set(commands) if isinstance(commands, Mapping) else set()
+    packages = raw.get("packages")
+    named = set(packages) if isinstance(packages, Mapping) else set()
+    required = not (named and named <= covered)
+    python = raw.get("python", "")
+    if not isinstance(python, str) or (python and not re.fullmatch(r"/[A-Za-z0-9_./-]+", python)):
+        raise ValueError("framework python must be an absolute interpreter path")
+    if required and not python:
+        raise ValueError("framework python is required unless every package's version is read "
+                         "by a command: " + ", ".join(sorted(named - covered)) + " would be read "
+                         "with importlib.metadata")
+    return python, required
+
+
 @dataclass(frozen=True)
 class FrameworkImageSpec:
     role: str
@@ -145,11 +177,12 @@ class FrameworkImageSpec:
 
     @classmethod
     def from_config(cls, raw: Mapping[str, object], *, root: Path) -> "FrameworkImageSpec":
-        required = {"role", "adapter", "base_image", "tag", "requirements", "wheelhouse", "python", "version_package", "packages"}
+        required = {"role", "adapter", "base_image", "tag", "requirements", "wheelhouse", "version_package", "packages"}
         if not isinstance(raw, Mapping) or not required <= set(raw) or set(raw) - (
-                required | {"remove_packages", "smoke_command", "version_commands"}):
+                required | {"python", "remove_packages", "smoke_command", "version_commands"}):
             raise ValueError("framework image configuration fields are incomplete or unknown")
-        role, adapter, base, tag, python = (raw[key] for key in ("role", "adapter", "base_image", "tag", "python"))
+        python, _needs_python = _interpreter(raw)
+        role, adapter, base, tag = (raw[key] for key in ("role", "adapter", "base_image", "tag"))
         if role not in {"train", "infer", "heval"} or not isinstance(adapter, str) or not _PACKAGE.fullmatch(adapter):
             raise ValueError("framework image role or adapter is invalid")
         if not isinstance(base, str) or not _DIGEST_IMAGE.fullmatch(base):
@@ -157,8 +190,6 @@ class FrameworkImageSpec:
         if (not isinstance(tag, str) or not _TAG.fullmatch(tag) or "@" in tag
                 or "/" not in tag or ":" not in tag.rsplit("/", 1)[-1]):
             raise ValueError("framework output tag is invalid")
-        if not isinstance(python, str) or not re.fullmatch(r"/[A-Za-z0-9_./-]+", python):
-            raise ValueError("framework python must be an absolute interpreter path")
         packages = raw["packages"]
         if not isinstance(packages, Mapping) or not packages or any(
             not isinstance(name, str) or not _PACKAGE.fullmatch(name)
@@ -194,7 +225,7 @@ class FrameworkImageSpec:
             raise ValueError("every requirements line must pin a version and sha256 wheel hash")
         return cls(role, adapter, base, tag, requirements, wheelhouse, python, version_package,
                    dict(packages), tuple(remove), _smoke_command(raw.get("smoke_command"), python),
-                   _version_commands(raw.get("version_commands"), packages, python))
+                   _version_commands(raw.get("version_commands"), packages))
 
 
 @dataclass(frozen=True)
@@ -210,15 +241,15 @@ class ExistingFrameworkImageSpec:
 
     @classmethod
     def from_config(cls, raw: Mapping[str, object]) -> "ExistingFrameworkImageSpec":
-        required = {"kind", "role", "adapter", "image", "python", "version_package", "packages"}
+        required = {"kind", "role", "adapter", "image", "version_package", "packages"}
         if not required <= set(raw) or set(raw) - (
-                required | {"smoke_command", "version_commands"}) or raw["kind"] != "prebuilt":
+                required | {"python", "smoke_command", "version_commands"}) or raw["kind"] != "prebuilt":
             raise ValueError("prebuilt framework image configuration fields are invalid")
-        role, adapter, image, python = (raw[key] for key in ("role", "adapter", "image", "python"))
+        python, _needs_python = _interpreter(raw)
+        role, adapter, image = (raw[key] for key in ("role", "adapter", "image"))
         packages = raw["packages"]
         if (role not in {"train", "infer", "heval"} or not isinstance(adapter, str) or not _PACKAGE.fullmatch(adapter)
                 or not isinstance(image, str) or not _DIGEST_IMAGE.fullmatch(image)
-                or not isinstance(python, str) or not re.fullmatch(r"/[A-Za-z0-9_./-]+", python)
                 or not isinstance(packages, Mapping) or not packages
                 or any(not isinstance(name, str) or not _PACKAGE.fullmatch(name) or not isinstance(version, str)
                        or not version for name, version in packages.items())
@@ -226,7 +257,7 @@ class ExistingFrameworkImageSpec:
             raise ValueError("prebuilt framework image identity or package pins are invalid")
         return cls(role, adapter, image, python, raw["version_package"], dict(packages),
                    _smoke_command(raw.get("smoke_command"), python),
-                   _version_commands(raw.get("version_commands"), packages, python))
+                   _version_commands(raw.get("version_commands"), packages))
 
 
 _CONSTRAINT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*(?:==|<=|>=|<|>|!=|~=)[A-Za-z0-9][A-Za-z0-9_.+!*-]*$")

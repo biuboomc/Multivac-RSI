@@ -396,7 +396,8 @@ def test_a_settled_library_is_not_also_listed_as_waiting():
 #: record is written when a batch is pushed and is never rewritten after.
 IMAGE_RECORDS = tuple(Path(__file__).parents[1] / name for name in (
     "docs/evidence/2026-10-31-framework-images-pushed.json",
-    "docs/evidence/2026-11-04-training-images-pushed.json"))
+    "docs/evidence/2026-11-04-training-images-pushed.json",
+    "docs/evidence/2026-11-11-npm-images-pushed.json"))
 #: The first of them, for the two tests that quote a path in their message.
 IMAGES = IMAGE_RECORDS[0]
 
@@ -442,8 +443,17 @@ def test_an_image_prepared_library_has_the_receipt_it_claims():
         assert item["probed_packages"][item["distribution"]] == item["version"], identifier
         assert re.fullmatch(r"[\w./-]+@sha256:[0-9a-f]{64}", item["image"]), identifier
         assert "@sha256:" in item["base_image"], identifier
-        assert item["locked_wheels"] > 0, identifier
-        assert len(item["requirements_sha256"]) == 64, identifier
+        # What was pinned, in whichever packaging the library really has. An
+        # npm lockfile is the same claim as a hash-complete pip lock -- `npm
+        # ci` installs exactly the locked tree and verifies every integrity
+        # hash -- so it is recorded in its own fields rather than squeezed
+        # into the wheel ones.
+        if item.get("lock") == "npm":
+            assert item["locked_packages"] > 0, identifier
+            assert len(item["lock_sha256"]) == 64, identifier
+        else:
+            assert item["locked_wheels"] > 0, identifier
+            assert len(item["requirements_sha256"]) == 64, identifier
         assert item["not_yet"], identifier + " claims an image without saying what is missing"
 
 
