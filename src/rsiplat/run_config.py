@@ -333,6 +333,28 @@ class RunConfig:
                         or not isinstance(loop_reference_timeout, (int, float))
                         or loop_reference_timeout <= 0):
                     raise ValueError("loop.reference_timeout_s must be a positive number")
+            # When the loop stops because the run's wall budget is nearly
+            # spent, rather than because the research ended. Expressed in the
+            # budget's own meter: the number is compared against
+            # ``Budget.remaining().wall_s`` at a round boundary, so it is a
+            # reserve to keep back and not a second clock. Declaring the block
+            # is what arms the deadline; no block is every run before this,
+            # which consults the remaining wall budget nowhere at all and so
+            # cannot be told "spend at most this much and hand over what you
+            # have". ``0`` arms it with no reserve, which stops the loop only
+            # once the budget is actually gone -- and the hand-over's own
+            # measurement is then the thing with nothing left to spend.
+            loop_deadline = declared_loop.pop("deadline", None)
+            if loop_deadline is not None:
+                loop_deadline = _object(loop_deadline, "loop.deadline")
+                _fields(loop_deadline, ("remaining_wall_s",), "loop.deadline")
+                reserve = loop_deadline.get("remaining_wall_s")
+                if (reserve is None or isinstance(reserve, bool)
+                        or not isinstance(reserve, (int, float)) or reserve < 0):
+                    raise ValueError(
+                        "loop.deadline.remaining_wall_s is the wall budget the loop "
+                        "stops at a round boundary to keep back, in seconds; it is a "
+                        "non-negative number and it is the block's only field")
             # Who chooses the final candidate. Absent is today's behaviour said
             # out loud: the Agent calls eval.request_final in its own session.
             loop_selection = declared_loop.pop("selection", None)
@@ -405,6 +427,8 @@ class RunConfig:
                 loop["selection"] = loop_selection
             if loop_reference_timeout is not None:
                 loop["reference_timeout_s"] = float(loop_reference_timeout)
+            if loop_deadline is not None:
+                loop["deadline"] = {"remaining_wall_s": float(loop_deadline["remaining_wall_s"])}
         invocation_levels = ()
         if "invocation_levels" in raw:
             from rsiplat.eval_levels import load_invocation_level
@@ -541,6 +565,7 @@ class RunConfig:
         declared.pop("rounds", None)
         declared.pop("driver", None)
         declared.pop("reference_timeout_s", None)
+        declared.pop("deadline", None)
         declared.pop("selection", None)
         return LoopStructure.from_dict(declared)
 
@@ -590,6 +615,29 @@ class RunConfig:
         if not self.loop:
             return 3600.0
         return float(self.loop.get("reference_timeout_s", 3600.0) or 3600.0)
+
+    def loop_deadline_reserve_s(self) -> float | None:
+        """The wall budget the loop keeps back, or ``None`` for no deadline.
+
+        ``None`` is every run before this: nothing in the loop consulted the
+        remaining wall budget, so a run could not be told to spend at most so
+        much and then hand over what it had measured. A number arms the
+        deadline, and the loop compares it against
+        ``Budget.remaining().wall_s`` at a round boundary -- never
+        mid-operation, because a half-finished operation has nothing to hand
+        over and killing one mid-flight loses work the run already paid for.
+
+        It is a *reserve*, not an elapsed time, because the hand-over is not
+        free: the fixed final protocol still has to measure the designated
+        candidate on the held-out split, and a loop that ran until the budget
+        was gone would designate a candidate it cannot score.
+        """
+        if not self.loop:
+            return None
+        declared = self.loop.get("deadline")
+        if not declared:
+            return None
+        return float(dict(thaw_json(declared))["remaining_wall_s"])
 
     def loop_driver(self) -> dict:
         """The driver the loop's own operations call, as the loop declared it.

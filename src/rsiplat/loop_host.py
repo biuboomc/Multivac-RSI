@@ -120,6 +120,15 @@ SCHEMA_VERSION = "rsiplat.loop_host.v1"
 #: Where the main path records what the loop did, inside the run directory.
 LOOP_DIR = "loop"
 
+#: ``stopped`` when the run's wall deadline ended the loop, rather than the
+#: research ending. It is its own value because a reader has to be able to tell
+#: three endings apart afterwards, and that distinction is the whole value of
+#: the record: the stop policy closing research (``loop_stop_policy_closed``),
+#: an operation of a lap refusing to continue (``stopped`` carries that lap's
+#: own reason), and the platform cutting the loop short here. Finalization
+#: reads this exact string off the loop report to know it must hand over.
+WALL_DEADLINE = "wall_deadline"
+
 #: Who the desk records as having answered a position declared the Agent's.
 #: Named, because "the loop's own driver" and "the run's Agent session" are two
 #: different parties and a reader of the desk has to be able to tell which one
@@ -191,6 +200,39 @@ def _model_handle(host: Any, declared: Mapping[str, Any] | None = None):
             "this run has no budget, so a loop operation's model calls could not "
             "be metered; the platform does not hand out an unmetered model")
     return AgentContext.wrap_llm(inner, budget)
+
+
+def wall_deadline_passed(host: Any, reserve_s: float | None) -> dict[str, Any] | None:
+    """What the run's wall budget has left, when a deadline is armed.
+
+    ``None`` when no deadline is declared (every run before this) or when the
+    budget still has more than the reserve left; otherwise the reading that
+    ended the loop, so the record carries the number and not just the verdict.
+
+    The budget is the one the run already has
+    (:class:`rsiplat.budget.Budget`), read through ``remaining().wall_s``, and
+    the reserve is in the same seconds. Nothing in this module consulted it
+    before: ``grep budget`` here found only the model-call metering in
+    :func:`_model_handle`, and the one ``remaining().wall_s <= 0`` check on the
+    main path is in the baseline phase, where it *raises*. So a run could not
+    be told to spend at most so much and then hand over what it had measured,
+    which is the whole of test-time scaling.
+
+    A run that arms a deadline and has no budget is a configuration error, not
+    a deadline that never fires: silently never stopping is the failure this
+    exists to remove, so it is refused by name.
+    """
+    if reserve_s is None:
+        return None
+    budget = getattr(host, "budget", None)
+    if budget is None:
+        raise ValueError(
+            "loop.deadline reads the run's remaining wall budget at each round "
+            "boundary, so it needs a budget to read; this run has none")
+    left = float(budget.remaining().wall_s)
+    if left > float(reserve_s):
+        return None
+    return {"remaining_wall_s": round(left, 3), "reserve_wall_s": float(reserve_s)}
 
 
 def reference_evaluated(broker: Any, journal: Any, *, timeout_s: float) -> Mapping[str, Any] | None:
@@ -903,7 +945,9 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 "the loop would not stop. Declare attempts, wall_time or score, "
                 "or give loop.rounds a number")
     rounds_declared = "until_stop" if rounds is None else rounds
+    reserve = config.loop_deadline_reserve_s()
     journal.append("loop_started", rounds=rounds_declared,
+                   deadline_reserve_wall_s=reserve,
                    depth=structure.depth,
                    operations=sorted(runner.operations),
                    free_positions=[p.value for p in structure.free_positions()],
@@ -924,6 +968,16 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 journal.append("loop_stop_policy_closed", round=index, reason=closed)
                 break
         elif index > rounds:
+            break
+        # The boundary, and only the boundary. A deadline is checked after the
+        # declared rounds and the stop policy, because a loop that has run
+        # every lap it was asked for finished -- it was not cut short -- and
+        # before the wait on the layer above, because waiting costs the wall
+        # time this check has just decided not to spend.
+        reading = wall_deadline_passed(host, reserve)
+        if reading is not None:
+            ended = WALL_DEADLINE
+            journal.append("loop_wall_deadline_reached", round=index, **reading)
             break
         if index > 1:
             released = await_the_layer_above(host, journal, index - 1)
@@ -1016,6 +1070,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
 __all__ = [
     "LOOP_DIR",
     "SCHEMA_VERSION",
+    "WALL_DEADLINE",
+    "wall_deadline_passed",
     "evaluation_triggers",
     "outside_policy",
     "NoModelConfigured",
