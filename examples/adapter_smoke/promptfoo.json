@@ -2,7 +2,7 @@
   "what_this_is": "the committed driver for the promptfoo evaluator smoke; see scripts/adapter_smoke_evaluation.py",
   "read_carefully": [
     "This is the one evaluator smoke whose Host side runs OUTSIDE the adapter's image, because the promptfoo image is a Node image and carries no Python for that script to run on. command_prefix is what puts the worker inside the image.",
-    "{site:NAME} is bound by whoever runs this, the way every other configuration here is; the smoke script itself does not bind, so bind a copy before running it.",
+    "The site placeholders here are bound by whoever runs this, the way every other configuration in this repository is; the smoke script itself does not bind, so bind a copy first.",
     "The key is named, never written: api_key_env names the variable, `-e RSI_DRIVER_KEY` forwards the host's value without putting it in argv, and the worker renames it to the one promptfoo's provider reads."
   ],
   "evaluation": {
