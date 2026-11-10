@@ -43,6 +43,57 @@ _SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})")
 _READ_LIMIT = 262144
 
 
+#: How far a run's children are followed. A layered run nests one level per
+#: layer, and the depth is bounded so a symlink loop or a run written under
+#: its own child cannot walk forever.
+MAX_CHILD_DEPTH = 8
+
+
+def child_runs(run_dir, *, max_depth: int = MAX_CHILD_DEPTH) -> list:
+    """Every nested child run under ``run_dir``, outermost first.
+
+    A layered run does its work in a child: on this site 67 of 176 runs have
+    one, and the child holds the trajectory -- 629 rows against a parent whose
+    own journal is mostly ``layer.await``. So a console that lists only the
+    top level shows a reader the waiting and not the work.
+
+    Symlinked children are skipped rather than followed: a run directory is a
+    site's evidence and a link out of it is not part of this run.
+    """
+    found: list = []
+
+    def walk(path, depth: int) -> None:
+        children = Path(path) / CHILDREN_DIR
+        if depth >= max_depth or not children.is_dir() or children.is_symlink():
+            return
+        for child in sorted(children.glob("*/run")):
+            if child.is_symlink() or child.parent.is_symlink() or not child.is_dir():
+                continue
+            found.append(child)
+            walk(child, depth + 1)
+
+    walk(Path(run_dir), 0)
+    return found
+
+
+def child_run_id(run_dir, child) -> str:
+    """How a console addresses one child of ``run_dir``: its path below it."""
+    return Path(child).relative_to(Path(run_dir)).as_posix()
+
+
+def child_run_path(run_dir, child_id: str):
+    """The child ``child_id`` names, or ``None`` if it names anything else.
+
+    The id comes from a request, so it never builds a path by itself: it is
+    matched against the children actually found under the run.
+    """
+    run_dir = Path(run_dir)
+    for child in child_runs(run_dir):
+        if child_run_id(run_dir, child) == child_id:
+            return child
+    return None
+
+
 class ChildRunError(RuntimeError):
     """A safe public error; messages never carry child output or credentials."""
 

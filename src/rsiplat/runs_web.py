@@ -608,10 +608,25 @@ def _handler(service: Service):
                     except ValueError:
                         return fallback
 
-                self._json(200, journal(facts.path / "monitor_trajectory.jsonl",
-                                        start=number("start", 0),
-                                        limit=number("limit", JOURNAL_ROWS),
-                                        event=asked("event")))
+                # ``child`` reads a nested run's own journal. A layered run
+                # does its work in a child -- on this site 67 of 176 runs have
+                # one, and the parent's journal is mostly ``layer.await`` --
+                # so without this the page shows the waiting and not the work.
+                # The id never builds a path: it is matched against the
+                # children actually found under the run.
+                where = facts.path
+                child_id = asked("child")
+                if child_id:
+                    from rsiplat.child_runs import child_run_path
+                    where = child_run_path(facts.path, child_id)
+                    if where is None:
+                        self._json(404, {"error": "no such child run"})
+                        return
+                self._json(200, {"child": child_id,
+                                 **journal(where / "monitor_trajectory.jsonl",
+                                           start=number("start", 0),
+                                           limit=number("limit", JOURNAL_ROWS),
+                                           event=asked("event"))})
                 return
             if route.startswith("/api/run/"):
                 name = unquote(route[len("/api/run/"):])
@@ -629,6 +644,9 @@ def _handler(service: Service):
                     pass
                 self._json(200, {
                     "facts": describe(facts, self.catalog.live),
+                    # A layered run's work is in its children, and the ids here
+                    # are what /api/journal/<run>?child=<id> takes.
+                    "children": _child_rows(facts.path),
                     "counts": counts(facts.path), "budget": budget(facts.path),
                     "chart": chart(facts.path),
                     "controller": control,
@@ -1007,6 +1025,27 @@ def ssh_destination() -> str:
     return f"{user}@{address}" if user else str(address)
 
 
+def _child_rows(run_dir) -> list:
+    """A layered run's nested runs, with enough to decide which to open.
+
+    Measured on this site: 113 children under 176 top-level runs, nesting
+    three deep, holding 47521 trajectory rows that no console listed.
+    """
+    from rsiplat.child_runs import child_run_id, child_runs
+    out = []
+    for child in child_runs(run_dir):
+        trajectory = child / "monitor_trajectory.jsonl"
+        try:
+            with trajectory.open(encoding="utf-8", errors="replace") as handle:
+                lines = sum(1 for _ in handle)
+        except OSError:
+            lines = 0
+        identifier = child_run_id(run_dir, child)
+        out.append({"id": identifier, "name": child.parent.name,
+                    "depth": identifier.count("children"), "rows": lines})
+    return out
+
+
 def _desk_rows(found) -> list:
     """Every open outside request across these runs.
 
@@ -1209,6 +1248,7 @@ dl.fields dt { color: var(--faint); }
 dl.fields dd { color: var(--soft); overflow-wrap: anywhere; }
 /* What the journal is made of. On a layered run this one list is the most
    informative thing on the page: 619 of 712 rows were the same wait. */
+.descent button[aria-pressed="true"] { font-weight: 600; }
 ul.census { list-style: none; margin: 4px 0 10px; padding: 0; font-size: 11px; }
 ul.census li { display: grid; grid-template-columns: minmax(0, 18ch) 1fr 6ch; gap: 10px;
                align-items: center; padding: 1px 0; }
@@ -1288,7 +1328,7 @@ const state = { runs: [], sort: "started", desc: true, group: "none", filter: ""
                 selected: null, sizes: false, detail: null, busy: false, view: "runs",
                 picked: new Set(), tasks: null, comparison: null, canLaunch: false,
                 canRelease: false, options: null, storage: null, bulk: null,
-                journal: { name: "", start: -1, only: "", open: false } };
+                journal: { name: "", start: -1, only: "", child: "", open: false } };
 const JOURNAL_WINDOW = 60;
 
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
@@ -1671,7 +1711,7 @@ function drawDetail(data) {
   // drawn with the panel, because the panel is redrawn every few seconds and a
   // reader scrolling through four hundred rows should not be interrupted by it.
   if (state.journal.name !== f.name) {
-    state.journal = { name: f.name, start: -1, only: "", open: false };
+    state.journal = { name: f.name, start: -1, only: "", child: "", open: false };
   }
   if (state.journal.open) {
     drawJournal(f.name);
@@ -1721,7 +1761,8 @@ async function drawJournal(name, change) {
   let data;
   try {
     data = await api(`api/journal/${encodeURIComponent(name)}?start=${at.start}`
-      + `&limit=${JOURNAL_WINDOW}&event=${encodeURIComponent(at.only)}`);
+      + `&limit=${JOURNAL_WINDOW}&event=${encodeURIComponent(at.only)}`
+      + `&child=${encodeURIComponent(at.child || "")}`);
   } catch (error) {
     box.innerHTML = `<p class="error">${esc(error.message)}</p>`;
     return;
@@ -1731,7 +1772,19 @@ async function drawJournal(name, change) {
   const span = data.rows.length
     ? `#${data.rows[0].n}\u2013#${data.rows[data.rows.length - 1].n}` : "none";
   const last = data.start + data.rows.length >= data.matched;
-  box.innerHTML = `
+  // A layered run waits in its own journal and works in a child's: on this
+  // site one parent's 679 rows were 628 layer.await while the child's 256
+  // carried the leases and the evaluations. So the children are offered here,
+  // beside the rows, rather than left to whoever knows the directory layout.
+  const kids = (state.detail && state.detail.children) || [];
+  const descent = kids.length ? `<div class="row descent">
+      <button data-child="" aria-pressed="${String(!at.child)}">this run</button>
+      ${kids.map(k => `<button data-child="${esc(k.id)}"
+        aria-pressed="${String(at.child === k.id)}"
+        title="${esc(k.id)}">${esc(k.name)} \u00b7 ${big(k.rows)} rows${
+          k.depth > 1 ? ` \u00b7 ${k.depth} deep` : ""}</button>`).join("")}
+    </div>` : "";
+  box.innerHTML = descent + `
     <p class="note">${big(data.total)} rows recorded${data.event
       ? `, ${big(data.matched)} of them <b>${esc(data.event)}</b>` : ""};
       showing ${esc(span)}.</p>
@@ -1749,6 +1802,10 @@ async function drawJournal(name, change) {
     </div>
     <ol class="raw">${data.rows.length ? data.rows.map(rawRow).join("")
       : '<li class="dim">nothing recorded</li>'}</ol>`;
+  for (const button of box.querySelectorAll("button[data-child]")) {
+    button.addEventListener("click", () =>
+      drawJournal(name, { child: button.dataset.child, start: -1, only: "" }));
+  }
   for (const button of box.querySelectorAll("button[data-only]")) {
     button.addEventListener("click", () =>
       drawJournal(name, { only: button.dataset.only, start: 0 }));

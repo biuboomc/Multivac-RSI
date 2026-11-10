@@ -652,6 +652,77 @@ def test_a_group_is_reclaimed_by_typing_the_headings_own_name(tmp_path):
         running.stop()
 
 
+def test_the_page_offers_the_children_beside_the_rows():
+    """Which child to open is a question the journal view has to answer itself.
+
+    Rendered with the real row from ac001-val-ai4ai-double-20261109b it reads
+    ``l001-9f97a4 \u00b7 256 rows``, and the strip is empty for a run with no
+    children. ``node --check`` passes on the page's one script block.
+    """
+    assert 'data-child=""' in PAGE and "this run" in PAGE
+    assert "state.detail && state.detail.children" in PAGE
+    # The request has to carry it, or the buttons change nothing.
+    assert "&child=${encodeURIComponent(at.child" in PAGE
+    # And the view has to start on the run itself.
+    assert 'only: "", child: "", open: false' in PAGE
+
+
+def _a_child_of(run, rows=12, name="l001-abc"):
+    """A layered run's child, where loop_host puts one."""
+    child = run / "children" / name / "run"
+    (child / "control").mkdir(parents=True)
+    (child / "control/run_config.json").write_text(json.dumps({"package": "/p"}),
+                                                   encoding="utf-8")
+    (child / "monitor_trajectory.jsonl").write_text(
+        "".join(json.dumps({"ts": "2026-11-10T00:00:0%dZ" % (i % 10),
+                            "event": "lease.exec", "n": i}) + "\n" for i in range(rows)),
+        encoding="utf-8")
+    return child
+
+
+def test_a_runs_detail_names_the_children_that_hold_its_work(tmp_path):
+    """A layered run's own journal is mostly layer.await; the child has the work."""
+    run = a_run(tmp_path / "runs", "layered")
+    _a_child_of(run, rows=12)
+    running = serve(tmp_path / "runs", tmp_path / "store")
+    try:
+        status, detail = fetch(running.url + "api/run/layered")
+        assert status == 200, detail
+        assert detail["children"] == [{"id": "children/l001-abc/run", "name": "l001-abc",
+                                       "depth": 1, "rows": 12}]
+    finally:
+        running.stop()
+
+
+def test_the_journal_reads_a_child_by_the_id_the_detail_gave(tmp_path):
+    run = a_run(tmp_path / "runs", "layered")
+    _a_child_of(run, rows=12)
+    running = serve(tmp_path / "runs", tmp_path / "store")
+    try:
+        status, parent = fetch(running.url + "api/journal/layered")
+        assert status == 200 and parent["child"] == ""
+        status, child = fetch(running.url
+                              + "api/journal/layered?child=children%2Fl001-abc%2Frun")
+        assert status == 200, child
+        assert child["child"] == "children/l001-abc/run"
+        assert child["total"] == 12
+        assert child["census"] == [{"event": "lease.exec", "count": 12}]
+        assert parent["total"] != child["total"]
+    finally:
+        running.stop()
+
+
+def test_a_child_id_never_builds_a_path_by_itself(tmp_path):
+    a_run(tmp_path / "runs", "layered")
+    running = serve(tmp_path / "runs", tmp_path / "store")
+    try:
+        for invented in ("children%2F..%2F..%2Fetc%2Frun", "children%2Fnope%2Frun"):
+            status, body = fetch(running.url + "api/journal/layered?child=" + invented)
+            assert status == 404 and body["error"] == "no such child run"
+    finally:
+        running.stop()
+
+
 def _ask_on_the_desk(run, step="deploy-and-measure"):
     """Put one open outside request under a run, where a loop puts it."""
     from rsiplat.human_step import EvidenceKind, OutsideRequest, desk_for_run

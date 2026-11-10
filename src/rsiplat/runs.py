@@ -1407,7 +1407,8 @@ class Console:
                                   " \u00b7 b what it charged \u00b7 l the loop"
                                   " \u00b7 m what it measured \u00b7 d release"
                                   " \u00b7 p pin \u00b7 P keep a node"
-                                  " \u00b7 r reload \u00b7 q back")
+                                  + (" \u00b7 c open its child" if facts.children else "")
+                                  + " \u00b7 r reload \u00b7 q back")
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
         window.noutrefresh()
@@ -1595,6 +1596,39 @@ class Console:
         self.message = ("unpinned " if facts.pinned else "pinned ") + facts.name
         facts.pinned = not facts.pinned
 
+    def choose_child(self, window, facts):
+        """Descend into a layered run's child, where its work actually is.
+
+        A layered run's own journal is mostly ``layer.await`` -- 628 of
+        ac001-val-ai4ai-double-20261109b's 679 rows -- while the 256 rows that
+        hold the leases, the resumes and the evaluation attempts are in the
+        child. Neither console listed them: 113 children under this site's 176
+        runs, 47521 trajectory rows nobody could open from here.
+
+        Returns the child's facts, or ``None`` to stay where we are.
+        """
+        from rsiplat.child_runs import child_run_id, child_runs
+        found = child_runs(facts.path)
+        if not found:
+            self.message = "this run has no child runs"
+            return None
+        if len(found) == 1:
+            chosen = found[0]
+        else:
+            for index, child in enumerate(found, 1):
+                self.message = f"[{index}/{len(found)}] {child_run_id(facts.path, child)}"
+            answer = self.ask(window, f"child to open [1-{len(found)}]:").strip()
+            if not answer.isdigit() or not 1 <= int(answer) <= len(found):
+                self.message = "cancelled"
+                return None
+            chosen = found[int(answer) - 1]
+        child = read_facts(chosen)
+        if child is None:
+            self.message = "that child run has no facts to read"
+            return None
+        self.message = f"watching {child_run_id(facts.path, chosen)}"
+        return child
+
     def desk(self, window) -> None:
         """Answer an outside step a run is waiting on.
 
@@ -1724,6 +1758,9 @@ class Console:
         window.nodelay(True)
         window.timeout(REFRESH_MS)
         watching: RunFacts | None = None
+        #: Runs descended through, so ``q`` climbs back to the parent rather
+        #: than dropping to the list from four layers down.
+        descent: list[RunFacts] = []
         tasks = False
         while True:
             if tasks:
@@ -1755,7 +1792,7 @@ class Console:
                     tasks = False
                     continue
                 if watching is not None:
-                    watching = None
+                    watching = descent.pop() if descent else None
                     continue
                 self.web_console(False)
                 return
@@ -1782,6 +1819,11 @@ class Console:
                     self.stop_run(window, watching)
                 elif key == ord("y"):
                     self.clone_run(window, watching)
+                elif key == ord("c"):
+                    child = self.choose_child(window, watching)
+                    if child is not None:
+                        descent.append(watching)
+                        watching = child
                 elif key in (ord("v"), ord("b"), ord("l"), ord("m"), ord("J")):
                     # Five long readings of one run, one scrolling screen: a
                     # scroll fixed in scroll_screen is fixed in all of them.
