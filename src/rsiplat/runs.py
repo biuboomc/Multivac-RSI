@@ -64,6 +64,8 @@ RUNG = "\u25cf"
 VACANT = "\u25cb"
 
 REFRESH_MS = 1000
+#: Between key hints in a footer.
+SEPARATOR = " \u00b7 "
 #: Sort orders the list cycles through; "size" only once sizes are measured.
 ORDERS = ("activity", "size", "name", "scores")
 #: What a run can be grouped under; each is a field of its own facts.
@@ -263,6 +265,33 @@ class SizeScan(threading.Thread):
     def summary(self) -> dict:
         with self.lock:
             return dict(self.store_summary)
+
+
+def fit_hints(parts, width: int) -> str:
+    """Join key hints with the separator, dropping the least useful to fit.
+
+    The footer is cut to the terminal's width, and it had grown to 237
+    characters: ``o desk`` needed a 190-column terminal to be on screen at
+    all, so a key nobody could see was a key nobody had. ``parts`` is in
+    falling order of usefulness, and what does not fit is replaced by ``...``
+    rather than sliced through the middle of a hint.
+
+    An empty or ``None`` part is skipped, so a caller can offer one
+    conditionally without building the list twice.
+    """
+    parts = [str(part) for part in parts if part]
+    room = max(0, int(width))
+    kept: list[str] = []
+    for part in parts:
+        candidate = kept + [part]
+        length = len(SEPARATOR.join(candidate))
+        rest = len(SEPARATOR) + 3 if len(candidate) < len(parts) else 0
+        if length + rest > room:
+            break
+        kept.append(part)
+    if len(kept) < len(parts):
+        kept.append("...")
+    return SEPARATOR.join(kept)[:room]
 
 
 class Palette:
@@ -1224,15 +1253,16 @@ class Console:
         if banner:
             put(window, height - 2, 0, banner[:width - 1].ljust(width - 1),
                 self.ink("accent", curses.A_BOLD))
-        footer = self.message or ("enter watch · d release · D reclaim all · p pin · g collect · s sort:"
-                                  + self.order + " · t by:" + self.group
-                                  + " · / filter · z sizes:"
-                                  + ("on" if self.show_sizes else "off")
-                                  + " · n new · x stop · y clone · T tasks"
-                                  + (f" · c/C compare:{len(self.picked)}"
-                                     if self.picked else " · c pick")
-                                  + " · P keep · G restore · o desk"
-                                  + " · w web · ? connection help · r reload · q quit")
+        # Falling order of usefulness: what a narrow terminal loses is the
+        # tail, not whichever hint the cut happened to land in.
+        footer = self.message or fit_hints([
+            "enter watch", "d release", "o desk", "n new", "x stop",
+            "/ filter", "s sort:" + self.order, "t by:" + self.group,
+            "z sizes:" + ("on" if self.show_sizes else "off"),
+            f"c/C compare:{len(self.picked)}" if self.picked else "c pick",
+            "y clone", "T tasks", "p pin", "P keep", "g collect", "G restore",
+            "D reclaim all", "w web", "? connection help", "r reload", "q quit",
+        ], width - 1)
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
         window.noutrefresh()
@@ -1403,12 +1433,12 @@ class Console:
                 if line >= height - 1:
                     break
 
-        footer = self.message or ("v what happened \u00b7 J the journal itself"
-                                  " \u00b7 b what it charged \u00b7 l the loop"
-                                  " \u00b7 m what it measured \u00b7 d release"
-                                  " \u00b7 p pin \u00b7 P keep a node"
-                                  + (" \u00b7 c open its child" if facts.children else "")
-                                  + " \u00b7 r reload \u00b7 q back")
+        footer = self.message or fit_hints([
+            "q back", "v what happened", "J the journal itself",
+            "c open its child" if facts.children else "",
+            "m what it measured", "l the loop", "b what it charged",
+            "d release", "p pin", "P keep a node", "r reload",
+        ], width - 1)
         put(window, height - 1, 0, footer[:width - 1].ljust(width - 1),
             self.ink("head", curses.A_REVERSE))
         window.noutrefresh()
