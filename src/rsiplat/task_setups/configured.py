@@ -68,6 +68,7 @@ Path references inside options use explicit roots:
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 import hashlib
 import json
@@ -248,6 +249,20 @@ def _sha256(path):
         for block in iter(lambda: stream.read(8 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _loop_wall_deadline(report):
+    """Whether the loop's own record says its wall deadline ended it.
+
+    Read off ``report["loop"]["stopped"]``, which ``run_from_config`` already
+    puts on the report, so the deadline travels to finalization as the loop's
+    own statement and not as a second channel invented here.
+    """
+    from rsiplat.loop_host import WALL_DEADLINE
+    loop = report.get("loop")
+    if not isinstance(loop, Mapping):
+        return None
+    return WALL_DEADLINE if str(loop.get("stopped") or "") == WALL_DEADLINE else None
 
 
 def _copy(source, destination):
@@ -844,46 +859,83 @@ class ConfiguredTaskSetup:
         best = getattr(self.broker, "best_scored_attempt", None)
         return {"best_scored_attempt": best() if callable(best) else None}
 
+    def _designate_best_scored(self, host, *, events, trigger, agent_stop):
+        """Designate the best measured attempt. One path, two triggers.
+
+        The semantics are the ones ``unselected_fallback`` already had and they
+        are not loosened here. It designates on *selection*, never on scoring:
+        the fixed final protocol still runs on the designated candidate, so the
+        run reports a measurement on the split a finished run is scored on, and
+        a task with no final protocol gets nothing at all -- designating a
+        candidate there would add a selection claim with no measurement behind
+        it.
+
+        ``events`` is the journal's name for this trigger, because a reader has
+        to be able to tell afterwards which of the three endings happened, and
+        that distinction is the whole value of the record. ``trigger`` says the
+        same thing inside the note, which is what travels onto the run report.
+        """
+        if self.broker is None:
+            return None
+        journal = host.trajectory_journal()
+        if self.final_config is None:
+            journal.append(events + "_skipped", reason="task declares no final protocol")
+            return None
+        best = self.broker.best_scored_attempt()
+        if best is None:
+            journal.append(events + "_skipped", reason="no scored attempt")
+            return None
+        attempt_id = str(best["attempt_id"])
+        try:
+            designated = self.broker.designate_unselected(attempt_id)
+        except Exception as error:
+            journal.append(events + "_refused", attempt_id=attempt_id,
+                           error_type=type(error).__name__, reason=str(error))
+            return None
+        note = {"select": "best_scored", "trigger": trigger, "agent_stop": agent_stop,
+                "gate_score": best.get("score"), "gate_metric": best.get("metric"),
+                "gate_split": best.get("split"),
+                "scored_attempts": best.get("scored_attempts"),
+                "completed_attempts": best.get("completed_attempts")}
+        journal.append(events + "_designated",
+                       attempt_id=designated["attempt_id"], **note)
+        return {**note, "attempt_id": designated["attempt_id"]}
+
     def _fall_back_to_best_scored(self, host, report):
         """Designate the best measured attempt when the Agent selected none.
 
         Off unless the run configuration asks for it
         (``overrides.unselected_fallback``), because choosing the final
         candidate is the research decision and belongs to the Agent.
-
-        It falls back on selection, not on scoring. The fixed final protocol
-        still runs on the designated candidate, so the run reports a
-        measurement on the split a finished run is scored on. A task with no
-        final protocol therefore gets no fallback at all: designating a
-        candidate there would add a selection claim and no measurement.
         """
         if self.overrides.get("unselected_fallback", "none") != "best_scored":
             return None
-        if self.broker is None:
-            return None
-        journal = host.trajectory_journal()
-        if self.final_config is None:
-            journal.append("unselected_fallback_skipped", reason="task declares no final protocol")
-            return None
-        best = self.broker.best_scored_attempt()
-        if best is None:
-            journal.append("unselected_fallback_skipped", reason="no scored attempt")
-            return None
-        attempt_id = str(best["attempt_id"])
-        try:
-            designated = self.broker.designate_unselected(attempt_id)
-        except Exception as error:
-            journal.append("unselected_fallback_refused", attempt_id=attempt_id,
-                           error_type=type(error).__name__, reason=str(error))
-            return None
-        note = {"select": "best_scored", "agent_stop": report.get("stop"),
-                "gate_score": best.get("score"), "gate_metric": best.get("metric"),
-                "gate_split": best.get("split"),
-                "scored_attempts": best.get("scored_attempts"),
-                "completed_attempts": best.get("completed_attempts")}
-        journal.append("unselected_fallback_designated",
-                       attempt_id=designated["attempt_id"], **note)
-        return {**note, "attempt_id": designated["attempt_id"]}
+        return self._designate_best_scored(
+            host, events="unselected_fallback",
+            trigger="agent_stopped_without_selecting",
+            agent_stop=report.get("stop"))
+
+    def _hand_over_on_deadline(self, host, report):
+        """Hand over the best measured candidate because the deadline arrived.
+
+        ``unselected_fallback`` is deliberately **not** the switch here, and
+        widening it to cover this would be a quiet change to what it means. It
+        answers one question -- *when the Agent ends without selecting, may the
+        Host choose for it?* -- and ``none`` is its default because choosing the
+        final candidate is the research decision. A deadline-ended run is not
+        that case: the platform stopped the research, the Agent never got to
+        the end of it, and handing over what was measured is the only honest
+        thing left to report rather than a choice taken from anyone.
+
+        So the deadline is its own switch. A run that declares
+        ``loop.deadline`` has asked, in that act, to be given what it has when
+        the budget runs low; a deadline that then reported nothing would be the
+        deadline not working. The designation itself is still
+        :meth:`_designate_best_scored` -- one selection path, two triggers.
+        """
+        return self._designate_best_scored(
+            host, events="deadline_handover", trigger="loop_wall_deadline",
+            agent_stop=report.get("stop"))
 
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import evaluation_backend_from_config
@@ -898,9 +950,26 @@ class ConfiguredTaskSetup:
             # rounds and a best attempt when the layer above it stopped it, and
             # finalization returned this bare reason, so the run reported
             # nothing at all.
-            fallback = self._fall_back_to_best_scored(host, report)
+            # Which trigger, decided once. A deadline that arrived *and* an
+            # Agent that then selected something is not this branch at all:
+            # the selection stands and nothing is designated.
+            deadline = _loop_wall_deadline(report)
+            fallback = (self._hand_over_on_deadline(host, report) if deadline
+                        else self._fall_back_to_best_scored(host, report))
             if fallback is None:
-                return {"ok": False, "reason": "Agent did not finish and select a completed candidate",
+                # Nothing measured, so nothing to hand over -- and the run says
+                # so instead of designating. Designating an unmeasured
+                # candidate would attach a selection claim to something with no
+                # measurement behind it, and the fixed final protocol would
+                # then report a held-out number for a candidate the gate never
+                # admitted: a run that reads exactly like a finished one. That
+                # is the same refusal the fallback already makes for a task
+                # with no final protocol, for the same reason.
+                return {"ok": False,
+                        "reason": ("the loop's wall deadline ended the run and no "
+                                   "measured candidate could be handed over"
+                                   if deadline else
+                                   "Agent did not finish and select a completed candidate"),
                         **self.scored_so_far()}
         hook = getattr(self.plugin, "final", None)
         if hook is not None:
