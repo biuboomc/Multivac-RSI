@@ -33,8 +33,8 @@
       "output_limit_parameter": "max_tokens"
     },
     "env": {
-      "NO_PROXY": "localhost,127.0.0.1,{site:container_proxy_host}",
-      "no_proxy": "localhost,127.0.0.1,{site:container_proxy_host}",
+      "NO_PROXY": "localhost,127.0.0.1,{site:control_host}",
+      "no_proxy": "localhost,127.0.0.1,{site:control_host}",
       "DSH_PERMISSION_MODE": "danger-full-access",
       "RSI_DSH_FILE_TOOLS": "shell",
       "RSI_MAX_TOKENS": "32768",
@@ -51,14 +51,14 @@
       "workdir": "/workspace",
       "tool_gate_transport": "unix_relay",
       "runtime_source_root": "../..",
-      "gate": {"listen": "tcp://0.0.0.0:0", "advertise_host": "{site:container_proxy_host}"}
+      "gate": {"listen": "tcp://0.0.0.0:0", "advertise_host": "{site:control_host}"}
     },
     "driver_transport": {
       "kind": "budgeted_proxy",
       "bounds_plugin": "declared-api-limits",
       "options": {"max_output_tokens": 32768},
       "listen_host": "0.0.0.0",
-      "advertise_host": "{site:container_proxy_host}",
+      "advertise_host": "{site:control_host}",
       "port": 0
     }
   },
@@ -96,13 +96,13 @@
             "bounds_plugin": "declared-api-limits",
             "options": {"max_output_tokens": 4096},
             "listen_host": "0.0.0.0",
-            "advertise_host": "{site:container_proxy_host}",
+            "advertise_host": "{site:control_host}",
             "port": 0
           }
         }
       },
       "sources": {
-        "osworld": {"path": "{site:osworld_root}", "git_commit": "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"},
+        "osworld": {"path": "{site:rsi_root}/source/sources/osworld", "git_commit": "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"},
         "generation_harness": {"path": "{self_harness}"}
       },
       "agent": {

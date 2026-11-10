@@ -198,6 +198,12 @@ def load_site(path: str | Path) -> dict:
     if not isinstance(values, dict) or not all(isinstance(name, str) and VALUE_NAME.fullmatch(name)
                                                and isinstance(value, str) and value for name, value in values.items()):
         raise ValueError("site values must map lower_snake_case names to nonempty strings")
+    shadowed = sorted(name for name in values if name in REQUIRED_FIELDS)
+    if shadowed:
+        # bind_values reads these from the profile's own fields, so a values entry
+        # of the same name is a second place to keep one fact, and they drift.
+        raise ValueError("site values may not redefine the profile's own fields: "
+                         + ", ".join(shadowed))
     runner = values.get(AGENT_RUNNER_IMAGE_VALUE)
     if runner is not None and "@sha256:" not in runner:
         # A floating tag resolves to whatever the registry holds at lease time, so a run
@@ -212,14 +218,24 @@ def load_site(path: str | Path) -> dict:
 
 
 def bind_values(text: str, site: Mapping) -> str:
-    """Replace each ``{site:NAME}`` in JSON text with the site's ``values[NAME]``; a missing name is an error."""
+    """Replace each ``{site:NAME}`` in JSON text with that site fact; a missing name is an error.
+
+    A name is read from ``values``, or, failing that, from the profile's own
+    required fields -- ``control_host`` and the roots are site facts already, and
+    a configuration that needs one should not make the operator write it twice
+    under a second name.  ``load_site`` refuses a profile that defines both.
+    """
     values = site.get("values") or {}
 
     def value(match):
         name = match.group(1)
-        if name not in values:
+        if name in values:
+            found = values[name]
+        elif name in REQUIRED_FIELDS and isinstance(site.get(name), str) and site[name]:
+            found = site[name]
+        else:
             raise ValueError(f"{match.group(0)} needs the site profile's values.{name}")
-        return json.dumps(values[name])[1:-1]
+        return json.dumps(found)[1:-1]
 
     return VALUE_PLACEHOLDER.sub(value, text)
 

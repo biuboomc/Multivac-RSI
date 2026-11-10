@@ -39,7 +39,7 @@ configuration instead uses metric-gated `after_final` promotion.
 The upstream source is pinned at commit
 `8e1fde746584ae1a9c49b70526d49a7a572625cd`, and workspace files are pinned to
 Hugging Face dataset revision `75f945578aa00cbdb8f46e4d42e4f4e98f704b4f`.
-For `all_tasks_v1`, `{site:wildclawbench_root}` must be a combined source root:
+For `all_tasks_v1`, `{site:rsi_root}/source/sources/wildclawbench` must be a combined source root:
 the pinned Git checkout plus the complete pinned dataset `workspace/` tree
 (including `exec/` and private `gt/` trees for every selected task). A partial
 smoke-data checkout is deliberately rejected when task input staging finds a

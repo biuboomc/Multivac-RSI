@@ -164,7 +164,7 @@ WildClawBench 上游也提供 Codex CLI、Claude Code、Hermes Agent 条件，�
 `self_openclaw_wildclawbench_full.json` 与
 `self_outer_openclaw_wildclawbench_full.json` 分别是内层与外层 harness 的全量模板；它们选择
 `all_tasks_v1` 的 60 个任务，而不是 `domains_n2_v1` 的 12-task smoke 条件。启动前，
-`{site:wildclawbench_root}` 必须拼合固定 Git commit 和完整的固定 dataset workspace；评测器会
+`{site:rsi_root}/source/sources/wildclawbench` 必须拼合固定 Git commit 和完整的固定 dataset workspace；评测器会
 拒绝与 pin 不完全一致的任务 markdown 集或缺失的 workspace。两份全量模板以串行 900 秒/task
 上限为依据，将 wall budget 设为 72 小时；outer 全量模板采用基于 `overall_score` 的
 `after_final` 晋升，不沿用 smoke 模板仅为链路测试设置的 `always`。

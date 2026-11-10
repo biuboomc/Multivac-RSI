@@ -37,8 +37,8 @@
       "output_limit_parameter": "max_tokens"
     },
     "env": {
-      "NO_PROXY": "localhost,127.0.0.1,{site:container_proxy_host}",
-      "no_proxy": "localhost,127.0.0.1,{site:container_proxy_host}",
+      "NO_PROXY": "localhost,127.0.0.1,{site:control_host}",
+      "no_proxy": "localhost,127.0.0.1,{site:control_host}",
       "DSH_PERMISSION_MODE": "danger-full-access",
       "RSI_DSH_FILE_TOOLS": "shell",
       "RSI_MAX_TOKENS": "32768",
@@ -57,7 +57,7 @@
       "runtime_source_root": "../..",
       "gate": {
         "listen": "tcp://0.0.0.0:0",
-        "advertise_host": "{site:container_proxy_host}"
+        "advertise_host": "{site:control_host}"
       }
     },
     "driver_transport": {
@@ -65,7 +65,7 @@
       "bounds_plugin": "declared-api-limits",
       "options": {"max_output_tokens": 32768},
       "listen_host": "0.0.0.0",
-      "advertise_host": "{site:container_proxy_host}",
+      "advertise_host": "{site:control_host}",
       "port": 0
     }
   },
@@ -81,8 +81,7 @@
           "split": "domains_n2_v1",
           "target_runtime": "{self_harness_runtime}",
           "image": "{site:wildclawbench_openclaw_image}",
-          "container_engine": "{site:container_engine}",
-          "proxy_advertise_host": "{site:container_proxy_host}",
+          "proxy_advertise_host": "{site:control_host}",
           "cpu": 2,
           "mem_gb": 8,
           "task_timeout_s": 900,
@@ -111,14 +110,14 @@
             "bounds_plugin": "declared-api-limits",
             "options": {"max_output_tokens": 8192},
             "listen_host": "0.0.0.0",
-            "advertise_host": "{site:container_proxy_host}",
+            "advertise_host": "{site:control_host}",
             "port": 0
           }
         }
       },
       "sources": {
         "wildclawbench": {
-          "path": "{site:wildclawbench_root}",
+          "path": "{site:rsi_root}/source/sources/wildclawbench",
           "git_commit": "8e1fde746584ae1a9c49b70526d49a7a572625cd"
         },
         "generation_harness": {
