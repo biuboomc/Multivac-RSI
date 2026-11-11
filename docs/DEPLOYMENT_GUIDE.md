@@ -102,7 +102,7 @@ chmod 600 ~/.config/rsiplat/site.json
 | `no_proxy` | 按需 | 控制器访问这些地址时绕过 HTTP 代理（模型网关、worker 网段） |
 | `egress_proxy` | 按需 | 配置片段允许 worker 出网时使用的 `http(s)://host:port` |
 | `operator_ssh` | 推荐 | 你自己的 ssh 怎么连上控制机（别名或 `user@host`）；控制台的隧道命令用它，没有就留占位符 |
-| `web_public_base` | 可选 | 已有反向代理时显式填写的 http(s) 地址模板（带 `{port}`）。默认使用标准 SSH 端口转发，不读取平台认证脚本或探测代理 |
+| `web_public_base` | 可选 | 已有反向代理时显式填写的 http(s) 地址：按端口路由的代理写成带 `{port}` 的模板，固定路径的代理（如一条 nginx `location`）直接写那个地址。默认使用标准 SSH 端口转发，不读取平台认证脚本或探测代理 |
 | `storage` | 推荐 | `{"min_free_bytes", "warn_free_bytes"}`：低于下限拒绝启动和研究提交，低于警告线给出提示 |
 | `values` | 按需 | 配置里 `{site:NAME}` 的取值，名字为 lower_snake_case，值为非空字符串 |
 | `rjob_*` | 仅 rjob | rjob 后端的计费组、镜像、ssh 网关等，只在使用 rjob 时需要 |
@@ -420,7 +420,8 @@ server-proxy 或 Web 框架的引用，`pyproject.toml` 里也没有。所以下
 **默认只读是刻意的**。不带 `--web-allow-*` 时，页面能看不能动。要放开哪一样就加哪一样，
 每一样都扩大「能到这个页面的人能对运行做什么」：`--web-allow-desk`（在页面上回答一个
 外部步骤）、`--web-allow-release`（回收存储）、`--web-allow-launch`（启停、重跑）。
-把站点配置里的 `web_public_base` 填上之后，控制台会直接把可点的地址打出来；不填就只会
+把站点配置里的 `web_public_base` 填上之后，控制台会直接把可点的地址打出来（按端口路由的代理填带
+`{port}` 的模板，固定路径的代理直接填那条路径的地址）；不填就只会
 说「挂在代理给这个端口的那个路径下」。
 
 回收：运行结束后，`python -m rsiplat.storage release|gc` 默认只输出计划，加 `--apply` 才执行

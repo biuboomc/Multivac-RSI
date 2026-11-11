@@ -577,6 +577,26 @@ def test_the_proxy_template_is_read_from_the_site_profile(tmp_path, monkeypatch)
     assert web_public_base(profile) == ""
 
 
+def test_a_fixed_path_proxy_needs_no_port_in_the_address(tmp_path):
+    """A proxy can route by port, or serve one fixed path. The second shape has
+    no port to substitute, and refusing it would leave such a deployment with
+    no way to say its own address at all."""
+    runs, store = two_tasks(tmp_path)
+    service = runs_web.serve(runs, store, quiet_s=0.0, host="127.0.0.1", port=0,
+                             path_secret=False)
+    try:
+        by_port = service.public_url("https://console.example.org/proxy/{port}/")
+        assert by_port == f"https://console.example.org/proxy/{service.port}/"
+        # Written without a trailing slash, to check it is still a prefix.
+        assert service.public_url("https://console.example.org/runs") == \
+            "https://console.example.org/runs/"
+        assert service.public_url("") == ""
+        assert service.connection_help("my-cluster", public_base="https://x.example.org/runs/") \
+            == "Open in your browser: https://x.example.org/runs/"
+    finally:
+        service.stop()
+
+
 def test_an_unconfigured_proxy_is_not_discovered_from_platform_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("BRAIN_DAEMON_JUPYTER_BASE_URL", "/some-platform-path")
     monkeypatch.setenv("BRAIN_DAEMON_JUPYTER_PORT", "1234")

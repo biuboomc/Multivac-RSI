@@ -425,11 +425,12 @@ class Service:
         something that authenticates, which makes the tunnel redundant and the
         page an address one can simply open. Only the site knows the shape of
         that address, so it supplies the template and this fills in the port
-        and the page's own secret.
+        and the page's own secret. A proxy that serves one fixed path has no
+        port to fill in, and then the address is used as it was written.
         """
-        if not base or "{port}" not in base:
+        if not base:
             return ""
-        prefix = base.format(port=self.port)
+        prefix = base.format(port=self.port) if "{port}" in base else base
         if not prefix.endswith("/"):
             prefix += "/"
         return prefix + (f"{self.token}/" if self.token else "")

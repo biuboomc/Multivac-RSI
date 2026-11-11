@@ -191,9 +191,13 @@ def load_site(path: str | Path) -> dict:
         raise ValueError("site operator_ssh must be the destination an operator's ssh reaches "
                          "this host by")
     base = site.get("web_public_base")
-    if base is not None and not (isinstance(base, str) and "{port}" in base
+    # A proxy that routes by port wants "{port}" in the template; one that
+    # serves a fixed path (an nginx location, say) has no port to substitute,
+    # so a plain address is as valid as a template.
+    if base is not None and not (isinstance(base, str) and base
                                  and urlsplit(base).scheme in ("http", "https")):
-        raise ValueError("site web_public_base must be an http(s) URL template holding {port}")
+        raise ValueError("site web_public_base must be an http(s) address, holding {port} when "
+                         "the proxy routes by port and a fixed path when it does not")
     values = site.get("values", {})
     if not isinstance(values, dict) or not all(isinstance(name, str) and VALUE_NAME.fullmatch(name)
                                                and isinstance(value, str) and value for name, value in values.items()):
