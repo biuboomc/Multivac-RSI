@@ -397,6 +397,32 @@ ssh -L 8765:127.0.0.1:8765 CONTROL_HOST
 python scripts/attempt_curves.py RUNS_ROOT/<run_id> --csv curve.csv
 ```
 
+### 8.1 网页控制台怎么暴露出来（三条路，平台本身不依赖任何一条）
+
+`rsiplat.runs --web` 只用标准库的 `http.server`：`src/` 里没有任何 jupyter、
+server-proxy 或 Web 框架的引用，`pyproject.toml` 里也没有。所以下面三条路决定的只是
+**谁能到达这个页面**，不是平台多了什么依赖。
+
+1. **SSH 端口转发（零服务）**。`python -m rsiplat.runs --web` 把页面挂在一个随机密串
+   路径下，并把该写的 `LocalForward` 一行原样打印出来。没有任何额外组件，别人就算到得了
+   这个端口也猜不到路径。
+2. **放在本机已有的反向代理后面**。加 `--web-behind-proxy`：它**只绑 127.0.0.1**
+   （非回环地址会被直接拒绝），并且**去掉路径里的密串**——因为它假定前面那层代理负责
+   拦人。代理的 location 要把前缀剥掉再转发（页面里 `BASE` 取自
+   `location.pathname`，所以剥掉前缀之后相对路径自己就对了）。
+   **这条路把认证整个交给了那层代理**：代理不拦人，页面就是公开的。
+3. **按需启动**。把同一条命令注册给一个会按需拉起它的代理（如 jupyter-server-proxy）。
+   省掉一个常驻进程，代价是多一个组件，而且那个注册在服务启动时才读一次。
+
+走第 2 条时，常驻进程交给 `systemd --user` 比交给 shell 稳：`Restart=always` 加
+`loginctl enable-linger`，退出登录也不掉。
+
+**默认只读是刻意的**。不带 `--web-allow-*` 时，页面能看不能动。要放开哪一样就加哪一样，
+每一样都扩大「能到这个页面的人能对运行做什么」：`--web-allow-desk`（在页面上回答一个
+外部步骤）、`--web-allow-release`（回收存储）、`--web-allow-launch`（启停、重跑）。
+把站点配置里的 `web_public_base` 填上之后，控制台会直接把可点的地址打出来；不填就只会
+说「挂在代理给这个端口的那个路径下」。
+
 回收：运行结束后，`python -m rsiplat.storage release|gc` 默认只输出计划，加 `--apply` 才执行
 （见 [STORAGE.md](STORAGE.md)）。在共享环境里，把计划交给负责人执行。
 
