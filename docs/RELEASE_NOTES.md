@@ -152,7 +152,7 @@ held-out（sealed，`test` 划分）分数：
 字段是一个占位符（`{site:user_images}@sha256:REPLACE_WITH_SGLANG_IMAGE_DIGEST`），
 需要先构建并定版一个带 SGLang 的镜像才能填。
 
-**怎么核的。** 上面 118 份运行配置里 `driver_service.plugin` 字段的取值：没有一份
+**怎么核的。** 本部署运行根目录下 177 份运行配置里 `driver_service.plugin` 字段的取值：没有一份
 选了任何托管模型服务，所以 `managed-sglang` 是 0 次；`examples/` 里只有那一个片段
 提到它，片段的镜像摘要是占位符；SGLang 的锁定与镜像状态见
 [库支持矩阵](LIBRARY_SUPPORT.md) 的 `sglang` 一行。
@@ -264,12 +264,13 @@ attempt，11 份是算法对父代做的无计费探针），所以这是这个�
 分层运行有两个判决，所以"哪个 `ok` 是这次运行的 `ok`"必须是一条规则而不是一次读法。
 这一版把它写进了代码：
 
-* **验收口径读 L0**，而 L0 是**声明**出来的——`task_setup.options.accepted` 取
+* **验收口径读 L0**，而 L0 是**声明**出来的——`task_setup.options.evaluation.options.accepted`
+  取
   `"base"`（默认）或 `"top"`。取 `base` 时基础任务运行是 L0、上面的层是 L1..Ln；
   取 `top` 时最上面那层是 L0，它下面那次运行是 **L-1**。栈高不变（`index` 仍是绝对
   层数，`layers` 数组仍按绝对位置索引），移动的只是零点，层的所有**名字**跟着零点走
   （简报里对下层的称呼、决策与对象 id、`author`、`produced_by`）。因为默认
-  `accepted="base"` 时 `level == index`，已有的 58 个配置、已有的 ledger 身份串
+  `accepted="base"` 时 `level == index`，已有的 69 份配置、已有的 ledger 身份串
   一个字都没变。
 * **`accepted="base"`：判决是下层封存的那个数**，即它的 `task_finalization.ok`，
   而不是"它的会话结束了"。嵌套栈天然递归——下层若本身是层，它的 `task_finalization`

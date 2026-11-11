@@ -928,7 +928,7 @@ class LayerCoordinator:
             lower = (f"L{self.level - 1}, a configured loop: a declared structure of operations that the "
                      "platform's loop runner walks round after round, with no Agent deciding inside it")
         else:
-            lower = "the base task Agent (L0)"
+            lower = f"L{self.level - 1}, the base task Agent"
         # A configured loop's rounds are not a base task Agent's rounds either,
         # and the same brief carries both.
         whose = "the cycle below you" if loop_below else "the base task"

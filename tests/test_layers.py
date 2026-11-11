@@ -1732,7 +1732,7 @@ def test_a_layer_over_a_configured_loop_is_offered_commit_loop(tmp_path):
     coordinator, brief = _brief_over(tmp_path, cycle="configured_loop")
     assert coordinator.lower_is_loop
     assert "rsiplat layer commit-loop" in brief and "--loop-from-inventory" in brief
-    assert "a configured loop" in brief and "the base task Agent (L0)" not in brief
+    assert "a configured loop" in brief and "the base task Agent" not in brief
     # The harness endings stay reachable, and say what they decide on.
     assert "rsiplat layer commit -m" in brief and "rsiplat layer pass -m" in brief
     assert "belongs to the Agent session that follows the loop" in brief
@@ -1741,8 +1741,13 @@ def test_a_layer_over_a_configured_loop_is_offered_commit_loop(tmp_path):
 def test_a_layer_over_an_agent_session_is_offered_what_it_always_was(tmp_path):
     coordinator, brief = _brief_over(tmp_path, cycle="agent_session")
     assert not coordinator.lower_is_loop
-    assert "the base task Agent (L0)" in brief and "commit-loop" not in brief
+    assert "L0, the base task Agent" in brief and "commit-loop" not in brief
     assert "rsiplat layer commit -m" in brief and "currently runs harness v000" in brief
+    # The number comes from the declared origin, like the two sibling branches:
+    # accepted "top" makes this layer L0 and the Agent session below it L-1, and
+    # this branch used to be the one that still said "(L0)" either way.
+    coordinator.level = 0
+    assert "L-1, the base task Agent" in coordinator._brief(dict(coordinator.current), [])
 
 
 def test_a_loop_stack_that_cannot_name_the_object_below_is_told_so_in_the_brief(tmp_path):
