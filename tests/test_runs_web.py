@@ -353,10 +353,13 @@ def test_a_proxy_in_front_turns_the_page_into_an_address_to_open(service):
     assert service.public_url(base) == (
         f"https://console.example.org/workspace/w-1/jupyter/proxy/{service.port}/"
         f"{service.token}/")
-    # A template with no port is not one, and no template is no address: either
-    # way a guess here would be a link that fails.
+    # No template is no address: a guess here would be a link that fails. An
+    # address with no ``{port}`` is not a broken template, though -- it is what
+    # a proxy serving one fixed path has to give, which is how this deployment
+    # serves the console (an nginx ``location``), so it is used as written.
     assert service.public_url("") == ""
-    assert service.public_url("https://console.example.org/no-port/") == ""
+    assert service.public_url("https://console.example.org/no-port/") == (
+        f"https://console.example.org/no-port/{service.token}/")
 
 
 def test_a_missing_trailing_slash_in_the_template_is_not_the_site_problem(service):
