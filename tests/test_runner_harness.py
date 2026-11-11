@@ -493,8 +493,8 @@ def test_worker_entrypoint_preserves_complete_driver_protocol(tmp_path, monkeypa
         # Explicit startup choices win even when compatibility aliases conflict.
         monkeypatch.setenv("RSI_AGENT_API_PROTOCOL", "chat_completions")
         monkeypatch.setenv("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", "max_tokens")
-    with pytest.raises(CapturedStartup):
-        _run_harness(SimpleNamespace(harness="dsh"), tmp_path)
+    # A start that raises is a startup failure the runner reports, not an escape.
+    assert _run_harness(SimpleNamespace(harness="dsh"), tmp_path) == 2
     assert seen["agent_driver"] == selected.to_dict()
 
 def test_codex_model_turn_end_degrades_when_done(tmp_path: Path, monkeypatch):
@@ -579,8 +579,9 @@ def test_runner_admits_a_proprietary_harness_only_when_the_run_accepts_it(tmp_pa
     assert runner_main._run_harness(args, tmp_path) == 2
     assert "harness not open source" in capsys.readouterr().err
     monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "codex, claude-code")
-    with pytest.raises(Accepted):
-        runner_main._run_harness(args, tmp_path)
+    # Accepted: the runner went on to start the harness (whose start here raises).
+    assert runner_main._run_harness(args, tmp_path) == 2
+    assert "harness_start_error" in capsys.readouterr().out
 
 
 def test_claude_code_reads_the_harness_profile_and_its_updates(tmp_path: Path, monkeypatch):
