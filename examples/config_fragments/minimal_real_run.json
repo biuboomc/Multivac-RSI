@@ -1,7 +1,4 @@
 {
-  "agent": {
-    "timeout_s": 7200
-  },
   "task_setup": {
     "options": {
       "overrides": {
