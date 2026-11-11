@@ -1,0 +1,16 @@
+{
+  "agent": {
+    "timeout_s": 3600
+  },
+  "task_setup": {
+    "options": {
+      "overrides": {
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 1,
+          "max_attempts": 1
+        }
+      }
+    }
+  }
+}
