@@ -349,6 +349,45 @@ src 一行没动**，而当时这个评测自己的白名单写死是 `{"timeout
 真正有用的东西的办法是另一件事：一个**最小真实运行**的预设（一个 turn、一个评测），
 它和检查是两个东西，不是同一个东西的两档。
 
+#### 最小真实运行:预设已存在,并且被两次真实运行量过了
+
+这一条说的"另一件事"现在是
+`examples/config_fragments/minimal_real_run.json`。它与任务无关:把 Agent 会话(连带
+worker 租约)封顶、把迭代停止覆盖成一次 attempt、并且**把等待也封住**——排队 900 秒、
+启动 600 秒,对照 `task_setups/configured.py` 自己记录的"健康启动 52–198 秒"。引擎、
+镜像、driver、池子一律保持待测配置自己声明的样子,这正是它能为**那一份配置**作证的原因。
+
+**2026-11-11 的两次运行,一次漏一次带,正好是这一条的对照**:
+
+| 运行 | 启动方式 | 结果 |
+|---|---|---|
+| `mrr-epfl6-20261111a` | 只带 `minimal_real_run` | `check_ok: true`,然后排队一小时,`0/1936 nodes are unavailable: 1936 task node selector does not match node labels`,从未进入 PROVISIONING |
+| `mrr-epfl6-20261111b` | 加 `rjob_cpu_shared_pool` | 约 3 分钟拿到租约,`control/agent_lease_ready.json` 落盘 |
+
+a 那次**不是配置缺陷,是启动时漏了池子 fragment**:CPU 解题任务的配置故意与池子无关,
+路由由 `examples/config_fragments/rjob_cpu_shared_pool.json` 提供(run 段与
+`evaluator_compute` 段各一份)。**而这件事此前任何文档里都没有写**,所以
+`--check-only` 对一个永远调度不出来的启动报了 `check_ok: true`——这就是本条说的那种
+缺口的一次实例,而最小真实运行一小时内把它喊了出来。**启动 CPU 解题任务时必须带
+`--patch rjob_cpu_shared_pool`。**
+
+**b 那次证实了检查看不见的那四样**:租约(`lease-182b2aec4484`)、worker 镜像与引擎、
+pty、worker 到模型的那条路(启动探针 `outcome: billed`、200)。并且它在真实租约上跑完了
+一次计费的基线评测,`mean_lut_ratio` = **1.5773059818086757**,与本任务记录在案的 gate
+基线**逐位相同**;Agent 另在不计费的 dev 探针上量了两次(1.4219312428222202 与
+1.5339760607493909,`feasible_rate` 均为 1.0),都落在 `probe_set/dev/` 下,所以探针改绑
+dev split 这件事也在真实运行里生效了。
+
+**它不能证明什么,以及为什么会话上限从 3600 改成 7200**:b 那次以
+`agent_stop: "process_timeout"`、`returncode 124` 结束(`stop` 记的是
+`checkpoint_capture_error`,那是证据层的 stop,真因在同一行的 `agent_stop`)。两次
+`eval.submit_attempt` 都 `ok: true`,但一小时内**没有任何 attempt 被计分**
+(`best_scored_attempt: null`,`heval/evaluation_runs/` 下只有参考那一份回执),所以
+`max_attempts: 1` 也没有机会触发——停止策略数的是**已计分**的 attempt。换句话说:
+**这个预设作证的是"这次运行起得来、并且能走到一次计费评测",不是"它会跑出一个分数"。**
+会话上限因此改成 7200 秒,让一次 attempt 的评测有余量落地;排队与启动那两个上限不动,
+因为真正的危险是无声地等下去。
+
 ## 10. 只声明了 `nobody` 和 Agent 的循环会被整圈跳过
 
 **影响。** `is_agent_driven` 只读 `operations`，也就是"有没有排好的工作"。一个声明里
