@@ -368,6 +368,44 @@ def test_a_four_layer_stack_acts_top_down_on_its_schedule(tmp_path):
     assert c3.service.started == [("layer", "v000", None)]
 
 
+
+def test_a_layer_reads_its_childs_verdict_after_it_stopped_watching(tmp_path):
+    """``close()`` stops the watch thread before the child-run service waits out
+    the child's own finalization, so the thread can exit hours before the lower
+    run ends. ``ac001-val-ai4ai-double-20261109b`` lost its verdict exactly
+    there: the child recorded ``ok: true`` / ``stop: selected`` and a held-out
+    score, and the layer sealed ``ok: false`` with ``lower`` all nulls."""
+    from rsiplat.task_evaluations.layer import LayerEvaluation
+    base = _Host(tmp_path / "L0", broker=_Broker())
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    finished = []
+    service = _Service(base, lambda: bool(finished))
+    coordinator = LayerCoordinator(
+        host, structure=_declare(1, {"activation": {"plugin": "schedule",
+                                                    "options": {"first_round": 99}}}),
+        index=1, service=service, lower_harness=_harness(tmp_path / "lh"),
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", _harness(tmp_path / "ph")),
+        link=None, poll_s=0.02)
+    coordinator.lower_id = service.child.id
+    # The shape close() leaves behind: nothing watched the child end.
+    coordinator.close()
+    assert coordinator.lower_result is None
+    finished.append(True)
+    record = coordinator.lower_record()
+    assert record["state"] == "completed" and record["result"]["ok"] is True
+    evaluation = LayerEvaluation.__new__(LayerEvaluation)
+    evaluation.coordinator = coordinator
+    sealed = evaluation.final(None, None)
+    assert sealed["ok"] is True
+    assert sealed["lower"] == {"state": "completed", "ok": True, "stop": "attempts"}
+    assert sealed["base"] == {"ok": True, "metrics": {"m": 1}}
+    # A layer that never started its lower run still says so, rather than
+    # reading a record that is not there.
+    bare = LayerEvaluation.__new__(LayerEvaluation)
+    bare.coordinator = None
+    assert bare.final(None, None)["ok"] is False
+
 def test_propagation_can_be_switched_off(tmp_path):
     schedules = {1: {"plugin": "schedule", "options": {"first_round": 99}},
                  2: {"plugin": "schedule", "options": {"first_round": 1}},
@@ -826,9 +864,11 @@ def test_layer_plugin_options_lower_layer_and_final(tmp_path):
         options = {"base_config": base, "layers": layers[:1], **kwargs}
         with pytest.raises(ValueError, match=message):
             LayerEvaluation(**options)
+    # One dict behind both, so the mutation below is seen through either.
+    record = {"state": "completed", "result": {"ok": True, "stop": "attempts",
+                                               "task_finalization": {"ok": True, "metrics": {"s": 1}}}}
     one.coordinator = SimpleNamespace(
-        lower_result={"state": "completed", "result": {"ok": True, "stop": "attempts",
-                                                       "task_finalization": {"ok": True, "metrics": {"s": 1}}}},
+        lower_result=record, lower_record=lambda: record,
         lower_is_layer=False, index=1, rounds=[{"round": 1, "score": 0.3}],
         activations=[{"id": "a001", "round": 1, "kind": "round", "decision": {"kind": "pass"}, "brief": "x"}],
         versions=SimpleNamespace(records=lambda: [{"version": "v000"}]))

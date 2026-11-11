@@ -255,7 +255,7 @@ class LayerEvaluation:
         c = self.coordinator
         if c is None:
             return {"ok": False, "reason": "the layer did not start its lower layer"}
-        lower = c.lower_result or {}
+        lower = c.lower_record()
         result = lower.get("result") or {}
         finalization = result.get("task_finalization") or {}
         base = finalization.get("base") if c.lower_is_layer else finalization

@@ -501,6 +501,45 @@ class LayerCoordinator:
             self._cond.notify_all()
         self.service.close()
 
+    def lower_record(self) -> dict:
+        """The lower run's record, read now when the watch loop never saw it end.
+
+        :meth:`close` sets ``_stop`` before it closes the child-run service,
+        and that service then waits out the child's *own* finalization -- for a
+        task run, the held-out evaluation of the candidate its Agent selected.
+        So the watch thread can exit hours before the lower run ends. In
+        ``ac001-val-ai4ai-double-20261109b`` it exited at 2026-11-09T17:04:56Z
+        and the child completed at 2026-11-10T04:01:39Z having recorded
+        ``ok: true`` / ``stop: selected`` and its held-out score, and the layer
+        still sealed ``ok: false`` with ``lower`` all nulls, because
+        ``lower_result`` was never set.
+
+        Keeping the watch thread alive across that window is the wrong fix:
+        what it does with a finished child is open a **final review**, and one
+        opened after the upper Agent's session has ended holds for
+        ``activation_timeout_s`` with nobody to answer it --
+        :meth:`_lower_finished` carries that run. The record is on disk either
+        way, so the verdict is read from it rather than from whether a thread
+        was still awake.
+        """
+        if self.lower_result is not None or self.lower_id is None:
+            return self.lower_result or {}
+        try:
+            record = self.service.get(self.lower_id).record()
+        except (ChildRunError, KeyError):
+            return {}
+        self.lower_result = {key: record.get(key)
+                             for key in ("state", "returncode", "result", "usage")}
+        try:
+            self.host.trajectory_journal().append(
+                "layer_lower_finished", index=self.index, state=str(record.get("state") or ""),
+                ok=(record.get("result") or {}).get("ok"), read_at="finalization")
+        except OSError:
+            # The verdict is the point here; a row the journal can no longer
+            # take is not worth losing it over.
+            pass
+        return self.lower_result
+
     def _run(self) -> None:
         while not self._stop.wait(self.poll_s):
             try:
