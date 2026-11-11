@@ -160,6 +160,8 @@ Worker 读评测进度（`eval.status`）时若与 Host 的连接在回复前断
 |---|---|
 | `layered_gpqa_base.json` | L0：GPQA 权重任务（造数据、训练 MiniCPM、评测） |
 | `layered_gpqa.json` | 四层栈（L0 + L1..L3），L0 用那三个 GPQA 访问片段、20 轮；L1 每轮、L2 每 2 轮、L3 每 3 轮 |
+| `layered2_loop_epfl_lut6_synthesis.json` | 两层栈（L0 + L1），L0 是 EPFL LUT-6 上的一个配置化循环，L1 每轮可以换掉那个循环的结构；纯 CPU |
+| `layered2_loop_epfl_lut6_synthesis_accepted_top.json` | 同一个栈，`accepted: "top"`：上面那层是 L0，循环那次运行是 **L-1**，验收读层自己的活 |
 
 上层共用元任务包 `examples/task_packages/rsi_layer`，初始 harness 在
 `examples/multilayer/layer/harness`。
