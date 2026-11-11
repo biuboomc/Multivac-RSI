@@ -647,9 +647,64 @@ def _evidence_marker(result: ExecResult, *, stop: str, harness: str, error: str,
                        "agent_stop": agent.get("agent_stop") or agent.get("stop")})
 
 
-def run_agent_cpu_worker(
+#: Attribute naming the stage of one worker session an exception escaped from.
+FAILURE_STAGE_ATTR = "rsi_failure_stage"
+
+#: The session stop each stage is recorded under. Before this every exception
+#: out of a worker session was recorded as "transport_error". Of 27 runs that
+#: ended so, 19 ended within an hour: they died acquiring the lease, binding the
+#: task or copying files onto the worker -- before a session existed whose
+#: transport could be lost. Only an exception out of the session's own exec is
+#: a transport failure; the rest are named for where they happened.
+SESSION_FAILURE_STOPS = {
+    "configuration": "configuration_error",
+    "provisioning": "provisioning_error",
+    "task_setup": "task_setup_error",
+    "staging": "staging_error",
+    "session": "transport_error",
+    "evidence": "evidence_retrieval_error",
+    "release": "release_error",
+}
+
+
+def failure_stage(error: BaseException) -> str | None:
+    """The worker-session stage ``error`` escaped from, or None when unknown."""
+    stage = getattr(error, FAILURE_STAGE_ATTR, None)
+    return stage if stage in SESSION_FAILURE_STOPS else None
+
+
+def session_failure_stop(error: BaseException) -> str:
+    """The stop a worker session that raised ``error`` is recorded under."""
+    stage = failure_stage(error)
+    return SESSION_FAILURE_STOPS[stage] if stage is not None else "unclassified_error"
+
+
+class _Stage:
+    name = "configuration"
+
+
+def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
+    """Run one worker session; an exception leaving it names its stage.
+
+    See :func:`_run_agent_cpu_worker` for the session itself. The stage is set
+    on the exception as ``rsi_failure_stage`` (one of
+    :data:`SESSION_FAILURE_STOPS`) and the exception is re-raised unchanged.
+    """
+    stage = _Stage()
+    try:
+        return _run_agent_cpu_worker(compute, stage=stage, **options)
+    except Exception as error:
+        try:
+            setattr(error, FAILURE_STAGE_ATTR, stage.name)
+        except (AttributeError, TypeError):
+            pass
+        raise
+
+
+def _run_agent_cpu_worker(
     compute: Any,
     *,
+    stage: _Stage,
     prompt: str,
     timeout_s: int = 3600,
     harness: str,
@@ -751,6 +806,7 @@ def run_agent_cpu_worker(
                     previous_extra[k] = extra.get(k) if k in extra else None
                     pushed_keys.append(k)
                 gw.set_extra_policy_env(**promote)
+        stage.name = "provisioning"
         with compute.lease(spec, wait_timeout_s=float(timeout_s)) as lid:
             ready_at = time.monotonic()
             inherited = None
@@ -758,11 +814,13 @@ def run_agent_cpu_worker(
                 live = getattr(gw, "_live", {}).get(lid)
                 if live is not None:
                     _reject_resolved_policy(live.resolved.policy, home)
+            stage.name = "task_setup"
             if on_ready is not None:
                 # Host can bind a task's sealed evaluation to the freshly
                 # allocated per-run mount before the agent process starts.
                 # It may return startup seconds a run node already spent.
                 inherited = on_ready(compute, lid)
+            stage.name = "staging"
             if stage_dir is not None:
                 stage_agent_files(
                     compute, lid, stage_dir/'.rsi' if stage_metadata_only else stage_dir,
@@ -806,6 +864,7 @@ def run_agent_cpu_worker(
                 destination=(evid / "native_trace") if evid is not None else None,
                 engine=harness, session_id=session_id, spec=native_evidence,
                 secrets=_credential_values(merged), resolver=artifacts_resolve)
+            stage.name = "session"
             try:
                 # The progress deadline goes on this one execution and on no
                 # other: the staging copies above and anything the Host runs on
@@ -827,6 +886,7 @@ def run_agent_cpu_worker(
             finally:
                 if streaming is not None:
                     streaming.stop()
+            stage.name = "evidence"
             # Pull live_env BEFORE lease RELEASE (replica gone afterward).
             nails_requested = any(
                 k in merged and str(merged[k]).strip() != ""
@@ -900,6 +960,7 @@ def run_agent_cpu_worker(
                     except OSError:
                         pass
                 raise
+            stage.name = "release"
             return result
     finally:
         if gw is not None and pushed_keys:

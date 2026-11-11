@@ -856,6 +856,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     failure_frames = []
     failure_status = None
     failure_detail = {}
+    failure_stage = None
     try:
         # A package-local task-evaluation plugin must be imported before its
         # setup's backend hook can inspect it. The package root is already
@@ -1063,6 +1064,9 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         failure_frames=_failure_frames(error)
         failure_status=_failure_status(error)
         failure_detail=_failure_detail(error)
+        # A code-set stage name (agent_cpu.SESSION_FAILURE_STOPS), never a value.
+        from rsiplat.agent_cpu import failure_stage as _session_failure_stage
+        failure_stage=_session_failure_stage(error)
         if isinstance(error, ControllerStop):
             from rsiplat.compute.gateway import abort_active_leases
             request_stop()
@@ -1105,6 +1109,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     'worker_ready': (config.run_dir/'control/agent_lease_ready.json').is_file(),
                     'failure_frames': failure_frames,
                     'http_status': failure_status,
+                    'failure_stage': failure_stage,
                     **failure_detail,
                 }
                 try:
@@ -1132,13 +1137,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 finally:
                     if monitor_observer is not None:
                         import sys
-                        monitor_observer.close(report=report, failed=failed or sys.exc_info()[0] is not None)
+                        monitor_observer.close(report=report, failed=failed or sys.exc_info()[0] is not None,
+                                               failure_stage=failure_stage)
             if episode is not None:
                 ready=(episode/'agent_lease_ready.json').is_file()
                 outcome={'terminal':True,'phase':'failed_before_worker_ready' if failed and not ready else 'runtime_entered' if ready else 'finished',
                     'controller_pid':os.getpid(),'error_type':failure_type,'worker_ready':ready,
                     'failure_frames':failure_frames,'http_status':failure_status,
-                    **failure_detail}
+                    'failure_stage':failure_stage,**failure_detail}
                 with (episode/'outcome.json').open('x',encoding='utf-8') as output:
                     json.dump(outcome,output,indent=2);output.write('\n')
 

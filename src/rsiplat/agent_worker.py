@@ -8,7 +8,7 @@ import secrets
 import tempfile
 import uuid
 
-from rsiplat.agent_cpu import container_gate_endpoint, run_agent_cpu_worker
+from rsiplat.agent_cpu import container_gate_endpoint, failure_stage, run_agent_cpu_worker, session_failure_stop
 from rsiplat.agent_process import AgentProcessSpec, DRIVER_CREDENTIAL_ENV, bind_agent_runtime_authority, configured_agent_env, session_report
 from rsiplat.compute.lease import Role
 from rsiplat.compute.backend import NetworkMode
@@ -70,8 +70,12 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
             **continuation_args,
             **worker["resources"],
         )
-    except Exception:
-        journal.append("agent_session_end", session_id=spec.session_id, ok=False, stop_reason="transport_error")
+    except Exception as error:
+        # Named for the stage it escaped from (agent_cpu.SESSION_FAILURE_STOPS);
+        # only a failure of the session's own exec stays "transport_error".
+        journal.append("agent_session_end", session_id=spec.session_id, ok=False,
+                       stop_reason=session_failure_stop(error), failure_stage=failure_stage(error),
+                       error_type=type(error).__name__)
         raise
     # Tokens and driver credentials are never retained in exec output.
     sensitive = [token]
