@@ -112,3 +112,32 @@ def test_a_dropped_session_is_still_transport(gpu_host, tmp_path, monkeypatch):
         run_configured_worker(gpu_host, spec, worker, stage_dir=_staged(tmp_path))
     end = _session_end(gpu_host)
     assert end["stop_reason"] == "transport_error" and end["failure_stage"] == "session"
+
+
+def test_both_transports_end_a_session_the_same_way(tmp_path):
+    """One finish for the worker and the local process transport.
+
+    The local path used to drop agent_stop when a required checkpoint was not
+    retained, while the worker path kept it; there is now one implementation.
+    """
+    from rsiplat import agent_process, agent_worker
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+    assert agent_worker.finish_session is agent_process.finish_session
+
+    class Journal:
+        rows = []
+        def append(self, event, **fields):
+            self.rows.append({"event": event, **fields})
+
+    spec = AgentProcessSpec(harness="dsh", session_id="s",
+        evidence=AgentEvidenceSpec(native_trace="optional", native_checkpoint="required"),
+        driver=AgentDriverSpec(base_url="http://driver/v1", model="m"))
+    journal = Journal()
+    report = agent_process.finish_session(journal, tmp_path, spec, {"ok": True, "stop": "agent"},
+                                          trace={"ok": True, "retained": True}, checkpoint=None)
+    assert report["ok"] is False and report["stop"] == "checkpoint_capture_error"
+    assert report["agent_stop"] == "agent" and report["agent_report"]["ok"] is True
+    end = [row for row in journal.rows if row["event"] == "agent_session_end"]
+    assert end == [{"event": "agent_session_end", "session_id": "s", "ok": False,
+                    "stop_reason": "checkpoint_capture_error", "agent_stop": "agent"}]
+    assert json.loads((tmp_path / "report.json").read_text())["agent_stop"] == "agent"
