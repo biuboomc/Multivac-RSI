@@ -447,9 +447,10 @@ what the loop promised anybody, and the lap's pool already excludes it.
 `{truncated_chars, head}` rather than quietly shortened, and a value `json`
 cannot render is named by its type instead of being dropped, so "this was a
 handle" stays distinguishable from "it said nothing". That is a direct reaction
-to the trajectory journal's **silent** eight-item cut on list fields, which made
-a nine-operation lap read as an eight-operation one and produced a confident
-wrong reading -- [Known Issues](KNOWN_ISSUES.md) section 6. The change is
+to the trajectory journal's then-silent eight-item cut on list fields, which
+made a nine-operation lap read as an eight-operation one and produced a
+confident wrong reading -- [Known Issues](KNOWN_ISSUES.md) section 6, closed on
+2026-11-11 by giving that cut the same kind of declaration this shape has. The change is
 additive: every existing assertion on a step row reads `outputs`, `inputs`,
 `satisfied`, `performer` or `note`, and all of them still hold.
 

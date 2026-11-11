@@ -517,8 +517,21 @@ _DROP_KEYS = frozenset(
         "key",
         "api_key",
         "authorization",
+        # Written by the trajectory itself; see TRUNCATION_KEY.
+        "truncated_fields",
     }
 )
+#: Reserved: the trajectory writes this itself to declare a truncation, so a
+#: caller may not pass a field by that name and silently overwrite the record
+#: of what was cut.
+TRUNCATION_KEY = "truncated_fields"
+#: How many items of a list field a trajectory row writes. The cap is there
+#: because a row is a redacted summary and not a copy of what was passed; what
+#: was wrong was that it said nothing when it cut, so a nine-operation
+#: `loop_started` read as eight operations and was taken for a parse failure
+#: (KNOWN_ISSUES 6, written from that misreading rather than from the code).
+#: It now declares, the way ``loop_runner.STATED_CHARS`` declares its own.
+LISTED_ITEMS = 8
 _TAIL_KEYS = frozenset({"error", "execution_error"})
 _SECRET_MARKERS = ("sk-", "bearer ", "api_key=", "gate_token")
 
@@ -619,10 +632,19 @@ class TrajectoryJournal:
             elif isinstance(val, (int, float)):
                 row[key] = val
             elif isinstance(val, (list, tuple)):
-                items = [_redact(str(x), 80) for x in list(val)[:8]]
+                whole = list(val)
+                items = [_redact(str(x), 80) for x in whole[:LISTED_ITEMS]]
                 items = [x for x in items if x]
                 if items:
                     row[key] = items
+                if len(whole) > len(items):
+                    # Declared rather than silent. Items are lost two ways --
+                    # the cap above, and redaction emptying an element -- and a
+                    # reader counting this field has no other way to know
+                    # either happened. The cost of not saying so was measured:
+                    # eight of nine operations read as a failed resolve.
+                    row.setdefault(TRUNCATION_KEY, {})[key] = {
+                        "total": len(whole), "shown": len(items)}
             elif isinstance(val, Mapping):
                 clean: dict[str, Any] = {}
                 for k, v in val.items():
@@ -747,7 +769,9 @@ def note_harness_cycle(
     summary = getattr(observation, "summary", None) if observation is not None else None
     checks_out: list[str] = []
     raw_checks = getattr(observation, "checks", ()) if observation is not None else ()
-    for item in list(raw_checks)[:8]:
+    # Not cut here: the journal caps and declares, and a cut made before it
+    # gets there would hide the real count from the declaration.
+    for item in list(raw_checks):
         if isinstance(item, Mapping):
             name = item.get("name")
             cok = item.get("ok")
@@ -995,6 +1019,8 @@ class Monitor:
 
 __all__ = [
     "DEFAULT_DISTILL_PATTERNS",
+    "LISTED_ITEMS",
+    "TRUNCATION_KEY",
     "DEFAULT_FORBIDDEN_PATTERNS",
     "MONITOR_REVIEW_GROUP",
     "REVIEW_SEVERITIES",
