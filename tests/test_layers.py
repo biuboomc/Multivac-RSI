@@ -290,7 +290,10 @@ class _Stack:
                 continue
             self.order.append((coordinator.index, state["round"], state["kind"]))
             self.notes.append((coordinator.index, state["round"], state["prompt"]))
-            assert coordinator.turn_end() == {"activation_open": True, "turns": 1}
+            # Each layer of the stack has its own budget, so the remaining
+            # count turn_end answers is that layer's, not a constant.
+            ended = coordinator.turn_end()
+            assert ended["activation_open"] is True and ended["turns"] == 1
             plan = self.plans.get((coordinator.index, state["round"]), ("pass",))
             if state["kind"] == "final":
                 with pytest.raises(LayerError, match="final review"):
@@ -553,7 +556,7 @@ def test_activation_records_turns_open_state_and_the_last_base_round(tmp_path):
     # Monitors see the open activation while the Agent works.
     history = json.loads((host.run_dir / "control/layer/history.json").read_text())
     assert history["open_activation"]["id"] == "a001"
-    assert coordinator.turn_end() == {"activation_open": True, "turns": 1}
+    assert coordinator.turn_end() == {"activation_open": True, "turns": 1, "turns_left": 4}
     coordinator.pass_("nothing to change yet")  # decided inside its second turn
     assert coordinator.activations[-1]["turns"] == 2
     # Round 2 ends the base run without a boundary hold; the final review still covers it.
@@ -762,6 +765,71 @@ def test_the_reason_lands_in_the_closed_activation_record(tmp_path):
         written = [json.loads(line) for line in
                    (coordinator.root / "activations.jsonl").read_text().splitlines()]
         assert written[-1]["turn_errors"] == record["turn_errors"]
+    finally:
+        coordinator.close()
+
+
+def test_an_activation_that_answered_every_turn_and_never_acted_says_so(tmp_path):
+    """The other half of the hole that _record_turn_failure half-closed.
+
+    v02acc-ai4ai-double-20261111a a001: 40 turns, **40 answered**, closed as
+    "no decision within 40 turns" -- and the layer had done nothing at all,
+    because the platform's process boundary left codex unable to start a single
+    command. Every turn answered, so no turn carried an error, so the record
+    was byte for byte what a layer that read the round and declined would
+    leave. The turn counts cannot separate them; whether the layer ever reached
+    its own CLI can.
+    """
+    coordinator, action, host = _one_layer(tmp_path, max_turns=2)
+    try:
+        action.call("turn_end", {})
+        assert action.call("turn_end", {}) == {"activation_open": False}
+        record = coordinator.activations[-1]
+        assert record["answered_turns"] == 2 and record["agent_ops"] == 0
+        decision = record["decision"]
+        assert decision["kind"] == "no_decision" and decision["agent_operations"] == 0
+        assert "issued no layer operation" in decision["note"]
+        assert "answered 2 turns" in decision["note"]
+        closed = [fields for event, fields in host.journal.events
+                  if event == "layer_activation_closed"][-1]
+        assert closed["agent_operations"] == 0
+    finally:
+        coordinator.close()
+
+
+def test_a_layer_that_did_read_the_round_is_not_accused_of_silence(tmp_path):
+    """One observation is enough to prove the tooling worked.
+
+    Otherwise the new sentence would be an accusation every unlucky layer
+    gets, and the signal would be worth nothing.
+    """
+    coordinator, action, host = _one_layer(tmp_path, max_turns=2)
+    try:
+        action.call("history", {})
+        action.call("turn_end", {})
+        action.call("turn_end", {})
+        decision = coordinator.activations[-1]["decision"]
+        assert decision["kind"] == "no_decision" and decision["agent_operations"] == 1
+        assert "issued no layer operation" not in decision["note"]
+    finally:
+        coordinator.close()
+
+
+def test_the_layer_is_told_its_turn_budget_and_what_is_left_of_it(tmp_path):
+    """a001 was closed for spending 40 turns it was never told it had."""
+    from rsiplat.runner.own_loop import LAYER_DECISION_NOTICE, layer_decision_notice
+
+    coordinator, action, host = _one_layer(tmp_path, max_turns=40)
+    try:
+        brief = coordinator.open_activation()["brief"]
+        assert "You have 40 turns in this activation" in brief
+        assert "closes it as no decision" in brief
+        assert "3 turns left" in layer_decision_notice(3)
+        assert "1 turn left" in layer_decision_notice(1)
+        # The Host does not always know, and a notice must never lie about it.
+        assert layer_decision_notice(None) == LAYER_DECISION_NOTICE
+        assert layer_decision_notice(0) == LAYER_DECISION_NOTICE
+        assert action.call("turn_end", {})["turns_left"] == 39
     finally:
         coordinator.close()
 
@@ -1021,7 +1089,8 @@ def test_a_stalled_activation_cannot_be_recorded_as_a_decision(tmp_path):
 
     # One activation in which the layer never speaks: the Host closes it.
     coordinator.current = _open_activation("a001", round_=1)
-    assert coordinator.turn_end(answered=False) == {"activation_open": True, "turns": 1}
+    assert coordinator.turn_end(answered=False) == {"activation_open": True, "turns": 1,
+                                                    "turns_left": 2}
     coordinator.turn_end(answered=False)
     assert coordinator.turn_end(answered=False) == {"activation_open": False}
 

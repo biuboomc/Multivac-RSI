@@ -728,7 +728,8 @@ class LayerCoordinator:
             for path in [target, *target.rglob("*")]:
                 path.chmod(0o777 if path.is_dir() else 0o666)
         act = {"id": f"a{number:03d}", "round": round_, "kind": kind, "state": "open", "opened_at": _now(),
-               "turns": 0, "answered_turns": 0, "decision": None, "lower_version": current["version"],
+               "turns": 0, "answered_turns": 0, "agent_ops": 0,
+               "decision": None, "lower_version": current["version"],
                "workdir": str(work) if kind == "round" else None}
         updates, self.own_updates = self.own_updates, []
         act["brief"] = self._brief(act, updates)
@@ -788,9 +789,32 @@ class LayerCoordinator:
         records it in the ledger as the absence of a decision -- which nothing
         carrying grounds can be mistaken for.
         """
+        ops, answered = act.get("agent_ops", 0), act.get("answered_turns", 0)
+        if not ops and answered:
+            # v02acc-ai4ai-double-20261111a is the other half of this hole.
+            # Every one of the 40 turns answered, so ``answered_turns`` was 40
+            # and ``_record_turn_failure`` never fired -- and the layer had
+            # still done nothing at all: the platform's own process boundary
+            # clears the capability set before exec, so codex's bwrap sandbox
+            # could not start a single command and the session spent 5.0M
+            # tokens reporting that it could not read the round or run
+            # ``rsiplat layer pass``. Turn counts cannot tell that from a
+            # layer that read the round and deliberately declined, because in
+            # both of them every turn answers.
+            #
+            # What separates them is whether the layer ever reached its own
+            # CLI: ``await`` and ``turn_end`` are issued by the runner process,
+            # which needs no shell, while every operation that reads the run
+            # below or ends the activation can only arrive from a working one.
+            # Zero of those, with turns that answered, is a session that talked
+            # and never acted.
+            note = (note + "; the layer answered " + str(answered)
+                    + " turns and issued no layer operation, so it never read the round below it "
+                      "-- its own tooling could not run")
         return {"kind": "no_decision", "outcome": DecisionOutcome.NO_DECISION.value,
                 "note": note, "auto": True,
-                "turns": act.get("turns", 0), "answered_turns": act.get("answered_turns", 0)}
+                "turns": act.get("turns", 0), "answered_turns": answered,
+                "agent_operations": ops}
 
     def _decision_record(self, act: Mapping[str, Any], decision: Mapping[str, Any]) -> Decision:
         """The typed record of what this activation did or did not decide.
@@ -820,6 +844,7 @@ class LayerCoordinator:
             author=f"L{self.level}", at=time.time(),
             detail={"kind": kind, "activation_kind": act.get("kind"),
                     "turns": act.get("turns"), "answered_turns": act.get("answered_turns"),
+                    "agent_operations": act.get("agent_ops", 0),
                     "auto": bool(decision.get("auto", False))})
 
     def _close(self, act: dict, decision: dict) -> None:
@@ -855,6 +880,7 @@ class LayerCoordinator:
                                               round=act["round"], decision=decision["kind"],
                                               version=decision.get("version"), auto=decision.get("auto", False),
                                               turns=act["turns"], answered_turns=act["answered_turns"],
+                                              agent_operations=act.get("agent_ops", 0),
                                               outcome=decision.get("outcome"),
                                               decision_id=decision.get("decision_id"))
         self._write_history()
@@ -996,6 +1022,12 @@ class LayerCoordinator:
         else:
             lines.append("Review the whole run, write layer/RETROSPECTIVE.md in your workspace, then end with "
                          "`rsiplat layer pass -m \"<summary>\"`.")
+        # The budget was the one fact the brief withheld: the Host closes the
+        # activation after max_turns and recorded "no decision within 40 turns"
+        # against a layer that had never been told there were 40.
+        lines.append(f"You have {self.max_turns} turns in this activation; the platform closes it as "
+                     "no decision when they run out, and every turn that ends without one of the "
+                     "endings above costs one. Each turn's platform notice says how many are left.")
         lines.append("Observe with `rsiplat layer status|history|trajectory|trace|files|read`"
                      + (" and `rsiplat layer ssh <lease> -- <cmd>`." if self.lower_ssh else "."))
         return "\n".join(lines)
@@ -1195,6 +1227,21 @@ class LayerCoordinator:
             "layer_turn_failed", index=self.index, activation=act["id"],
             turn=act["turns"], reported_error_kind=kind, reported_error=reason["error"])
 
+    def note_agent_operation(self, op: str) -> None:
+        """Count one operation that only the layer's own shell can issue.
+
+        The runner issues ``await`` and ``turn_end`` from plain Python in the
+        pod; everything else -- the views of the run below and the four
+        endings -- arrives through ``rsiplat layer ...``, which needs a shell
+        the engine can actually start. So this count, and not the turn count,
+        is what says whether the layer ever got to work. See
+        :meth:`_no_decision` for the run that made the difference visible.
+        """
+        with self._cond:
+            act = self.current
+            if act is not None and act.get("state") == "open":
+                act["agent_ops"] = act.get("agent_ops", 0) + 1
+
     def turn_end(self, answered: bool = True, error_kind=None, error=None) -> dict:
         """End one turn of the open activation; answered is whether it produced a reply.
 
@@ -1218,7 +1265,8 @@ class LayerCoordinator:
         if act["turns"] >= self.max_turns:
             self._close(act, self._no_decision(act, f"no decision within {self.max_turns} turns"))
             return {"activation_open": False}
-        return {"activation_open": True, "turns": act["turns"]}
+        return {"activation_open": True, "turns": act["turns"],
+                "turns_left": self.max_turns - act["turns"]}
 
 
 # ------------------------------------------------- the registered operation

@@ -494,3 +494,53 @@ messages can contain credentials or data"），`_failure_frames` 的文档也说
 传输丢失之后，一个本来还可能被再次激活的层会话就再也不会被激活了。
 **不要**用 ssh keepalive 去"修"这一条：keepalive 已经在发，而且通道上一直有数据。
 
+## 13. 一个激活可以答完每一个回合、一件事都没做，而记录看不出区别
+
+**影响。** 层的激活有两种结局在记录里长得一模一样：读过下层那一轮、想过、决定不改；
+以及**一个命令都执行不了，所以什么都没读、什么都没做**。两者每个回合都"有应答"，
+所以 `answered_turns` 都等于 `turns`，没有任何一个回合带错误，`_record_turn_failure`
+（为上一次同类事故加的）一次都不触发，最后都是
+`{"kind": "no_decision", "note": "no decision within N turns", "auto": true}`。
+**于是一次分层运行可以看起来做了 N 轮分层，实际一轮都没有。**
+
+**证据（2026-11-11，`v02acc-ai4ai-double-20261111a` 的 a001）。** 40 个回合、
+**40 个全部 answered**、`harness_updates: []`、`lower_version` 仍是 `v000`，开到关 27.8 分钟。
+而那 27.8 分钟里：`ledger.jsonl` 记了 **501 次 llm 调用、5,018,873 tokens**（每回合 6–23 次，
+是模型在反复重试永远起不来的工具调用）；`gate_audit.jsonl` 全程**只有** `layer.await`
+与 `layer.turn_end` 两种 op、全部 `ok`、`error_type` 全空；pod 里层自己最后写下的
+`/workspace/.rsi-last-message.txt` 说：`bwrap: setting up uid map: Operation not permitted`、
+`failed to openpty: Permission denied`、"所有命令都失败，包括 `ls`、`pwd`、`rsiplat`"、
+"我无法运行 `rsiplat layer commit` / `pass`"、"**我不会在没有证据的情况下猜一个决定**"。
+它是拒绝盲决，不是没想法。
+
+**为什么指标全绿**：`layer.await` 与 `layer.turn_end` 由 pod 里的 runner 进程发出，
+那是普通的受限 Python，不需要 shell；而读下层和结束激活的那些 op **只能**从模型
+shell 里的 `rsiplat` CLI 发出——恰恰是死掉的那条路。`answered` 的判据是
+`result.status == "ok"`，**一次"我做不了"也满足**。
+
+**直接起因是配置，而且是一类可复制的错**：`examples/run_configs/val_ai4ai_double_codex.json`
+声明 `agent.harness: "codex"`，`agent.env` 整块却还是 dsh 的——没有
+`RSI_CODEX_SANDBOX`（于是 codex 要在平台自己的禁闭里再嵌一层 bwrap，而
+`compute/process_boundary.py` 在 exec 前 `prctl(PR_SET_NO_NEW_PRIVS)` 并 `capset` 一个
+全零能力集，内核映射 uid 0 时需要 CAP_SETFCAP，所以 uid map 必然失败），也没有
+`RSI_CODEX_RESUME=1`（于是每个回合都是 `--ephemeral` 的新会话，第 2 到 40 回合只看到
+一行"still open，commit 或 pass"的通知，既没有简报也没有分数）。`pseudo_terminal_devices`
+那一半是同一道边界的 Landlock 部分：`rjob_rlaunch.py` 只在它为真时才授予 `/dev/ptmx`
+与 `/dev/pts`，默认集合里没有，设备本身是好的。**换 harness 必须连 `agent.env` 一起换**；
+`examples/config_fragments/agent_codex.json` 就是 codex 那一套该有的样子。
+
+**这一版修了什么。**
+
+1. **把"决定不改"和"做不了"分开**：激活现在数一件事——层**自己**发出过多少个 op
+   （`await` / `turn_end` / `describe` 是 runner 的，不算）。零个、而回合又都答了，
+   `no_decision` 的 note 就直接写明"答了 N 个回合、没发出任何 layer 操作，所以它从未
+   读过下层那一轮——它自己的工具跑不起来"，`agent_operations` 同时进账本的 `detail`
+   和 `layer_activation_closed` 那一行。一次观察就足以证明工具是好的，所以这句话不会
+   错怪任何真的读过下层的层。
+2. **把回合预算告诉层**：简报现在写明"你在这次激活里有 N 个回合，用完平台按 no decision
+   关闭"，`layer.turn_end` 回答 `turns_left`，回合之间那条通知也带上还剩几个。
+   a001 是因为花光了 40 个它从未被告知存在的回合而被关掉的。
+3. 那份配置的 `agent.env` 换成了 codex 的。
+
+**没有做到的**：层在 pod 里写下的最后一条消息（`.rsi-last-message.txt`）平台不收，
+所以"它自己说为什么做不了"这件事只能登进 pod 去看。收上来需要走传输，是另一件事。

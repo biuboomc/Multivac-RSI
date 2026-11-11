@@ -65,6 +65,24 @@ LAYER_DECISION_NOTICE = (
 )
 
 
+def layer_decision_notice(turns_left) -> str:
+    """The still-open notice, saying how many turns are left when the Host knows.
+
+    A layer that is never told its budget cannot spend it: a001 of
+    v02acc-ai4ai-double-20261111a answered forty turns and was closed as "no
+    decision within 40 turns" without ever having seen the number 40.
+    """
+    try:
+        left = int(turns_left)
+    except (TypeError, ValueError):
+        return LAYER_DECISION_NOTICE
+    if left <= 0:
+        return LAYER_DECISION_NOTICE
+    return LAYER_DECISION_NOTICE[:-1] + (
+        f" You have {left} turn{'s' if left != 1 else ''} left in it; when they run out the platform "
+        "closes the activation as no decision.")
+
+
 def _failure_stop(result):
     kind=getattr(result,'error_kind',None)
     return kind if kind in {'provider_refusal','budget_exhausted','driver_usage_unresolved','driver_service_unavailable',
@@ -431,7 +449,8 @@ def run_layer_session(
             if not ended.get("ok") or not ended["result"].get("activation_open"):
                 break
             decision = continuation_from_turn(result, workdir)
-            current = decision.prompt if decision.state == "continue" and decision.prompt else LAYER_DECISION_NOTICE
+            current = (decision.prompt if decision.state == "continue" and decision.prompt
+                       else layer_decision_notice(ended["result"].get("turns_left")))
         stalled = 0 if answered else stalled + 1
         if driver_stall_activations and stalled >= driver_stall_activations:
             return {"stop": "driver_unavailable", "turns": turns, "activations": activations,

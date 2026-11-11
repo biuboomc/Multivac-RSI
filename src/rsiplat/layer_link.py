@@ -361,6 +361,11 @@ def base_notice(released: Mapping) -> str:
     return "\n\n".join(parts)
 
 
+#: Issued by the runner process, which needs no shell -- so they say nothing
+#: about whether the layer's own tooling works. Everything else does.
+RUNNER_OPERATIONS = frozenset({"describe", "await", "turn_end"})
+
+
 class LayerAction:
     """Gate operations of an upper layer: the Agent's ``rsiplat layer ...`` and its runner.
 
@@ -396,6 +401,11 @@ class LayerAction:
             return self.describe()
         if op not in self.OPERATIONS:
             raise LayerError("unknown layer operation", "invalid")
+        if op not in RUNNER_OPERATIONS:
+            # One funnel for every ``layer.*`` call, so the count cannot drift
+            # from the operations that exist: see
+            # LayerCoordinator.note_agent_operation.
+            c.note_agent_operation(op)
         if op == "await":
             return c.await_activation(float(payload.get("timeout") or 30))
         if op == "turn_end":

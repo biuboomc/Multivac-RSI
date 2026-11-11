@@ -46,8 +46,6 @@
     },
     "env": {
       "NO_PROXY": "localhost,127.0.0.1",
-      "DSH_PERMISSION_MODE": "danger-full-access",
-      "RSI_DSH_FILE_TOOLS": "shell",
       "RSI_MAX_TOKENS": "65536",
       "RSI_PROVIDER_REFUSAL_RETRIES": "3",
       "RSI_AGENT_CONTINUATION_RETRIES": "2",
@@ -56,8 +54,12 @@
       "RSI_DRIVER_RETRIES": "60",
       "RSI_DRIVER_STALL_ACTIVATIONS": "3",
       "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",
-      "RSI_DSH_ESCALATION_FIELDS": "disabled",
-      "RSI_DSH_CONTEXT_WINDOW": "262144"
+      "RSI_CODEX_COMPUTE_HINT": "0",
+      "RSI_CODEX_RESUME": "1",
+      "RSI_CODEX_SANDBOX": "danger-full-access",
+      "RSI_CODEX_AUTO_COMPACT_TOKEN_LIMIT": "200000",
+      "RSI_CODEX_REQUEST_MAX_RETRIES": "12",
+      "RSI_CODEX_STREAM_MAX_RETRIES": "12"
     },
     "worker": {
       "image": "{site:agent_runner_image}",
