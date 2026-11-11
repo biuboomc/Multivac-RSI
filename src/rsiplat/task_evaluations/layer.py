@@ -37,6 +37,18 @@ from pathlib import Path
 from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
 ADAPTER = "layer"
+
+#: Which layer the acceptance criterion reads. **That layer is L0**, and every
+#: layer number is relative to it: with ``"base"`` the base task run is L0 and
+#: the layers above it are L1..Ln, and with ``"top"`` the topmost layer is L0
+#: and the run below it is L-1. The origin is declared rather than fixed
+#: because the two stacks deliver different things. A stack accepted at its
+#: base delivers the base task's held-out number, and the layers above it are
+#: the machinery that produced it. A stack accepted at its top delivers *the
+#: layer's own* work -- the harness or loop it committed -- and the run below
+#: it is a component of that measurement, which is what a negative number
+#: says. The stack's height is unchanged either way; only where zero is moves.
+ACCEPTED = ("base", "top")
 CANDIDATE_KIND = "layer_harness"
 _SOURCES = ("task_evaluations/layer.py", "layer_link.py", "loop_operations/layer.py", "child_runs.py")
 _PLATFORM_KEYS = ("run_dir", "child_control")
@@ -93,7 +105,8 @@ class LayerEvaluation:
     selection_free = True
 
     def __init__(self, *, base_config, layers, base_patch=None, layer_harness=None, propagate_up=True,
-                 lower_ssh=True, final_review=True, budget=None, limits=None, poll_s=10.0, python=None):
+                 lower_ssh=True, final_review=True, budget=None, limits=None, poll_s=10.0, python=None,
+                 accepted="base"):
         from rsiplat.child_runs import overlay_list
         from rsiplat.loop_operations.layer import declare
         if isinstance(base_config, str):
@@ -111,6 +124,13 @@ class LayerEvaluation:
         self.structure = declare(layers)
         self.layers = [dict(item) for item in layers]
         self.index = len(self.layers)
+        if accepted not in ACCEPTED:
+            raise ValueError("accepted names the layer the acceptance criterion reads -- "
+                             + " or ".join(ACCEPTED) + " -- and that layer is L0")
+        self.accepted = accepted
+        #: The absolute index of L0 and this layer's number under it.
+        self.origin = self.index if accepted == "top" else 0
+        self.level = self.index - self.origin
         if self.index > 1:
             if not isinstance(layer_harness, str) or not Path(layer_harness).is_absolute():
                 raise ValueError("a stack of more than one upper layer needs layer_harness, the initial harness of "
@@ -155,7 +175,8 @@ class LayerEvaluation:
 
     def freeze(self, context):
         from rsiplat.loop_operations.layer import LAYER_OPERATION
-        return {"layer": {"role": "layer", "index": self.index, "lower": f"L{self.index - 1}",
+        return {"layer": {"role": "layer", "index": self.index, "level": self.level,
+                          "accepted": self.accepted, "lower": f"L{self.level - 1}",
                           "operation": LAYER_OPERATION, "depth": self.structure.depth,
                           "structure": self.structure.to_dict()}}
 
@@ -173,7 +194,7 @@ class LayerEvaluation:
         and ``commit_loop`` says so rather than choosing.
         """
         if self.index > 1:
-            return f"L{self.index - 1}-lower-loop"
+            return f"L{self.level - 1}-lower-loop"
         from rsiplat.child_runs import apply_overlays
         raw = self.base_config
         if not isinstance(raw, dict):
@@ -243,7 +264,8 @@ class LayerEvaluation:
             host, thaw_json(config.agent).get("harness", "dsh") if config is not None else "dsh",
             config.harness_profile if config is not None else None)
         self.coordinator = LayerCoordinator(
-            host, structure=self.structure, index=self.index, service=service, lower_harness=harness,
+            host, structure=self.structure, index=self.index, level=self.level, origin=self.origin,
+            service=service, lower_harness=harness,
             workspace=Path(workspace), profile=profile, link=link,
             propagate_up=self.propagate_up, lower_ssh=self.lower_ssh,
             final_review=self.final_review, poll_s=self.poll_s,
@@ -259,7 +281,22 @@ class LayerEvaluation:
         result = lower.get("result") or {}
         finalization = result.get("task_finalization") or {}
         base = finalization.get("base") if c.lower_is_layer else finalization
-        return {"ok": bool(result.get("ok")), "layer": c.index, "rounds": c.rounds,
+        if self.accepted == "top":
+            # L0 is this layer, so the verdict is this layer's own: it did its
+            # work if the run below it -- L-1, a component of this measurement
+            # now -- reached a terminal state, because that is what makes the
+            # rounds this layer decided on real ones. What that run sealed is
+            # reported under ``lower`` and ``base``, and does not decide this.
+            ok = str(lower.get("state") or "") == "completed"
+        else:
+            # L0 is the base run, so the verdict is the one that run sealed:
+            # its ``task_finalization.ok``, not merely that its session ended.
+            # A nested stack recurses by construction, because a lower layer's
+            # ``task_finalization`` is its own ``final()`` under the same rule,
+            # so this reads the innermost run's verdict however tall the stack.
+            ok = bool(finalization.get("ok"))
+        return {"ok": ok, "accepted": self.accepted, "layer": c.level, "height": c.index,
+                "rounds": c.rounds,
                 "activations": [{key: a.get(key) for key in ("id", "round", "kind", "decision")}
                                 for a in c.activations],
                 "versions": [record["version"] for record in c.versions.records()],

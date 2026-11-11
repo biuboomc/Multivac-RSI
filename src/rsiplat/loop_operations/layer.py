@@ -406,8 +406,17 @@ class LayerCoordinator:
 
     def __init__(self, host, *, structure: LoopStructure, index: int, service, lower_harness: Path,
                  workspace: Path, profile, link, propagate_up: bool = True, lower_ssh: bool = True,
-                 final_review: bool = True, poll_s: float = 10.0, lower_object: str = ""):
+                 final_review: bool = True, poll_s: float = 10.0, lower_object: str = "",
+                 level: int | None = None, origin: int = 0):
         self.host, self.index, self.service = host, index, service
+        #: This layer's number under the declared origin, and that origin's own
+        #: absolute index. The acceptance criterion reads **L0**, so the layer
+        #: it reads is the one numbered 0 and everything below it is negative:
+        #: a two-high stack accepted at its top is L0 over L-1. ``index`` stays
+        #: absolute, because it is the stack's height -- what a nesting count
+        #: and a configuration's ``layers`` array are counted in.
+        self.level = index if level is None else int(level)
+        self.origin = int(origin)
         self.structure = structure
         self.settings = dict(boundary_operation(structure).options)
         #: The improvement object of the cycle below, which ``ObjectKind.LOOP``
@@ -486,12 +495,13 @@ class LayerCoordinator:
                                     + str(self.index - 1), author="config")
         self._mirror(initial)
         self.lower_id = self.service.start(purpose="layer", harness=self.versions.path(initial["version"]))
-        self.host.trajectory_journal().append("layer_started", index=self.index, lower=self.lower_id,
+        self.host.trajectory_journal().append("layer_started", index=self.index, level=self.level,
+                                              origin=self.origin, lower=self.lower_id,
                                               lower_version=initial["version"],
                                               depth=self.structure.depth,
                                               operations=sorted(self.runner.operations))
         self._write_history()
-        self._thread = threading.Thread(target=self._run, daemon=True, name=f"layer-L{self.index}")
+        self._thread = threading.Thread(target=self._run, daemon=True, name=f"layer-L{self.level}")
         self._thread.start()
         return self
 
@@ -616,9 +626,9 @@ class LayerCoordinator:
                     return
             if released.get("harness"):
                 harness = released["harness"]
-                self.own_updates.append({"source": f"L{self.index + 1} (the layer above you)", **harness})
+                self.own_updates.append({"source": f"L{self.level + 1} (the layer above you)", **harness})
             if released.get("notice"):
-                self.own_updates.append({"source": f"L{self.index + 1} notice", "note": released["notice"]})
+                self.own_updates.append({"source": f"L{self.level + 1} notice", "note": released["notice"]})
         self._lap(round_)
         try:
             self.service.control(self.lower_id).call("layer_release", round=round_, notice=None)
@@ -639,7 +649,7 @@ class LayerCoordinator:
         """
         carried = {"lower_rounds": list(self.rounds), "lower_result": self.lower_result}
         try:
-            lap = self.runner.lap(round_, path=f"L{self.index}", carried=carried)
+            lap = self.runner.lap(round_, path=f"L{self.level}", carried=carried)
         except Exception as error:  # noqa: BLE001 - the boundary outranks the lap
             self.host.trajectory_journal().append("layer_lap_error", index=self.index, round=round_,
                                                   error_type=type(error).__name__)
@@ -664,7 +674,7 @@ class LayerCoordinator:
         # and stalled read round / rounds / last_activation_round and are
         # untouched.
         view = widen_boundary_view(
-            {"layer": self.index, "round": round_, "rounds": list(self.rounds),
+            {"layer": self.level, "round": round_, "rounds": list(self.rounds),
              "activations": [a["round"] for a in self.activations if a["kind"] == "round"],
              "last_activation_round": next((a["round"] for a in reversed(self.activations)
                                             if a["kind"] == "round"), None)},
@@ -802,12 +812,12 @@ class LayerCoordinator:
             if selected is not None and str(selected) not in considered:
                 considered = considered + (str(selected),)
         return Decision(
-            decision_id=f"L{self.index}:{act['id']}", object_id=f"L{self.index}:lower_harness",
-            step=f"L{self.index} activation {act['id']} after round {act.get('round')}",
+            decision_id=f"L{self.level}:{act['id']}", object_id=f"L{self.level}:lower_harness",
+            step=f"L{self.level} activation {act['id']} after round {act.get('round')}",
             outcome=outcome, considered=considered, selected=selected, grounds=grounds,
             reason=str(decision.get("note") or "") if outcome is DecisionOutcome.NO_DECISION else "",
             from_versions=(str(act["lower_version"]),) if act.get("lower_version") else (),
-            author=f"L{self.index}", at=time.time(),
+            author=f"L{self.level}", at=time.time(),
             detail={"kind": kind, "activation_kind": act.get("kind"),
                     "turns": act.get("turns"), "answered_turns": act.get("answered_turns"),
                     "auto": bool(decision.get("auto", False))})
@@ -913,16 +923,16 @@ class LayerCoordinator:
         # replace an algorithm that it was reviewing a model.
         loop_below = self.lower_is_loop
         if self.lower_is_layer:
-            lower = f"L{self.index - 1}, the layer Agent that improves the harness of L{self.index - 2}"
+            lower = f"L{self.level - 1}, the layer Agent that improves the harness of L{self.level - 2}"
         elif loop_below:
-            lower = (f"L{self.index - 1}, a configured loop: a declared structure of operations that the "
+            lower = (f"L{self.level - 1}, a configured loop: a declared structure of operations that the "
                      "platform's loop runner walks round after round, with no Agent deciding inside it")
         else:
             lower = "the base task Agent (L0)"
         # A configured loop's rounds are not a base task Agent's rounds either,
         # and the same brief carries both.
         whose = "the cycle below you" if loop_below else "the base task"
-        lines = [f"[layer L{self.index}] " + (
+        lines = [f"[layer L{self.level}] " + (
             f"Round {act['round']} of {whose} finished and the stack holds before the next round. "
             f"This is your activation {act['id']}." if act["kind"] == "round" else
             f"The run of {whose} has finished. This is your final review; nothing you decide now "
@@ -948,11 +958,11 @@ class LayerCoordinator:
             # to the short Agent session that follows the loop, not to the
             # loop: "currently runs" would point this layer at the wrong
             # object, which is the one thing it must not be wrong about.
-            lines.append(f"The harness version L{self.index - 1} holds is {current['version']}; it belongs to the "
+            lines.append(f"The harness version L{self.level - 1} holds is {current['version']}; it belongs to the "
                          "Agent session that follows the loop, not to the loop itself. All versions and their "
                          "notes are in layer/versions/ and layer/history.json of your workspace.")
         else:
-            lines.append(f"L{self.index - 1} currently runs harness {current['version']}; all versions and notes "
+            lines.append(f"L{self.level - 1} currently runs harness {current['version']}; all versions and notes "
                          "are in layer/versions/ and layer/history.json of your workspace.")
         for update in updates:
             if update.get("agents_md"):
@@ -965,7 +975,7 @@ class LayerCoordinator:
                 "Your improvement object is the cycle below you, so the decision this activation wants is a "
                 "loop: `rsiplat layer commit-loop -m \"<what you changed and why>\" --loop <file.json>` (or "
                 "`--loop-from-inventory <key>` for a structure .rsi/inventory.json already holds) hands "
-                f"L{self.index - 1} a different structure, which it runs from its next round, and ends this "
+                f"L{self.level - 1} a different structure, which it runs from its next round, and ends this "
                 "activation exactly as a commit would. A structure speaks for all six positions of one cycle, "
                 "never declares the Agent at experiment, and carries no rounds and no driver -- those stay the "
                 "lower run's own configuration.")
@@ -981,7 +991,7 @@ class LayerCoordinator:
         elif act["kind"] == "round":
             lines.append(f"Edit {act['workdir']}/ (AGENTS.md and skills/*.md; it holds {current['version']}) and "
                          "end this activation with `rsiplat layer commit -m \"<what you changed and why>\"`, which "
-                         f"applies it to L{self.index - 1} before its next round, or `rsiplat layer pass -m \"<why>\"`."
+                         f"applies it to L{self.level - 1} before its next round, or `rsiplat layer pass -m \"<why>\"`."
                          " `rsiplat layer revert vNNN -m \"<why>\"` restores an earlier version.")
         else:
             lines.append("Review the whole run, write layer/RETROSPECTIVE.md in your workspace, then end with "
@@ -1006,7 +1016,8 @@ class LayerCoordinator:
 
     def history(self) -> dict:
         current = self.open_activation()
-        return {"schema_version": LAYER_SCHEMA, "index": self.index, "rounds": list(self.rounds),
+        return {"schema_version": LAYER_SCHEMA, "index": self.index, "level": self.level,
+                "origin": self.origin, "rounds": list(self.rounds),
                 "activations": list(self.activations),
                 "open_activation": {k: v for k, v in current.items() if k != "brief"} if current else None,
                 "versions": self.versions.records(), "handled_round": self.handled_round,
@@ -1042,7 +1053,7 @@ class LayerCoordinator:
             self.service.control(self.lower_id).call("layer_apply_harness", path=str(path), version=version, note=note)
         try:
             record = self.versions.add(source, round_=act["round"], kind=kind, note=note,
-                                       author=f"L{self.index}", reverts=reverts, apply=apply)
+                                       author=f"L{self.level}", reverts=reverts, apply=apply)
         except (ValueError, OSError) as error:
             raise LayerError("harness rejected: " + scrub(str(error))[:400], "invalid") from None
         path = self.versions.path(record["version"])
@@ -1081,7 +1092,7 @@ class LayerCoordinator:
                 "configuration, or improvement_objects with exactly one entry", "policy")
         try:
             structure = require_total(parse_declared_loop(dict(loop or {})),
-                                      where=f"the loop L{self.index} commits")
+                                      where=f"the loop L{self.level} commits")
         except (ValueError, TypeError) as error:
             raise LayerError("loop rejected: " + scrub(str(error))[:400], "invalid") from None
         note = scrub(note)[:4000]
@@ -1091,15 +1102,15 @@ class LayerCoordinator:
         (root / "loop.json").write_text(
             json.dumps(structure.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
         declaration = ObjectDeclaration(
-            object_id=f"L{self.index}-lower-loop", kind=ObjectKind.LOOP,
+            object_id=f"L{self.level}-lower-loop", kind=ObjectKind.LOOP,
             inner_object_id=self.lower_object, declared_by="algorithm",
-            note=f"the cycle L{self.index - 1} runs, as L{self.index} declares it",
+            note=f"the cycle L{self.level - 1} runs, as L{self.level} declares it",
             parts=(ObjectPart(name="declaration", role=PartRole.CONFIG,
                               location="loop.json", mutable=True),))
         try:
             version = self.ledger.commit_boundary(
-                declaration, root, produced_by=f"L{self.index}/a{number:03d}",
-                author=f"L{self.index}", note=note)
+                declaration, root, produced_by=f"L{self.level}/a{number:03d}",
+                author=f"L{self.level}", note=note)
         except ImprovementObjectError as error:
             raise LayerError("loop rejected: " + scrub(str(error))[:400], "invalid") from None
         self.service.control(self.lower_id).call(

@@ -395,7 +395,7 @@ def test_a_layer_reads_its_childs_verdict_after_it_stopped_watching(tmp_path):
     record = coordinator.lower_record()
     assert record["state"] == "completed" and record["result"]["ok"] is True
     evaluation = LayerEvaluation.__new__(LayerEvaluation)
-    evaluation.coordinator = coordinator
+    evaluation.coordinator, evaluation.accepted = coordinator, "base"
     sealed = evaluation.final(None, None)
     assert sealed["ok"] is True
     assert sealed["lower"] == {"state": "completed", "ok": True, "stop": "attempts"}
@@ -405,6 +405,45 @@ def test_a_layer_reads_its_childs_verdict_after_it_stopped_watching(tmp_path):
     bare = LayerEvaluation.__new__(LayerEvaluation)
     bare.coordinator = None
     assert bare.final(None, None)["ok"] is False
+
+def test_the_accepted_layer_is_L0_and_what_is_below_it_is_negative(tmp_path):
+    """"Whichever layer the acceptance criterion reads is L0." A two-high stack
+    accepted at its base is today's L1 over L0; accepted at its top it is L0
+    over L-1, and the verdict moves with the numbering. The height is the same
+    stack either way, so ``index`` does not move."""
+    from rsiplat.task_evaluations.layer import ACCEPTED, LayerEvaluation
+    base_h = _harness(tmp_path / "bh2")
+    base = {"agent": {"harness_profile": str(base_h)}}
+    layers = [{"activation": {"plugin": "schedule"}}]
+    at_base = LayerEvaluation(base_config=base, layers=layers)
+    at_top = LayerEvaluation(base_config=base, layers=layers, accepted="top")
+    assert (at_base.index, at_base.origin, at_base.level) == (1, 0, 1)
+    assert (at_top.index, at_top.origin, at_top.level) == (1, 1, 0)
+    assert at_base.freeze(None)["layer"]["lower"] == "L0"
+    assert at_top.freeze(None)["layer"]["lower"] == "L-1"
+    assert at_top.freeze(None)["layer"]["index"] == 1, "the height is the same stack"
+    with pytest.raises(ValueError, match="accepted names the layer"):
+        LayerEvaluation(base_config=base, layers=layers, accepted="middle")
+    assert ACCEPTED == ("base", "top")
+    # A lower run that sealed nothing: fatal to a stack accepted at its base,
+    # and not to one accepted at its top, where it is a component that ran.
+    record = {"state": "completed", "returncode": 0,
+              "result": {"ok": False, "stop": "task_finalization_failed",
+                         "task_finalization": {"ok": False}}}
+    for plugin, expected in ((at_base, False), (at_top, True)):
+        plugin.coordinator = SimpleNamespace(
+            lower_record=lambda record=record: record, lower_is_layer=False,
+            index=plugin.index, level=plugin.level, rounds=[{"round": 1, "score": 0.5}],
+            activations=[], versions=SimpleNamespace(records=lambda: []))
+        sealed = plugin.final(None, None)
+        assert sealed["ok"] is expected, plugin.accepted
+        assert (sealed["layer"], sealed["height"]) == (plugin.level, plugin.index)
+    # Nothing below it ran at all: not even the top-accepted stack passes.
+    at_top.coordinator = SimpleNamespace(
+        lower_record=lambda: {}, lower_is_layer=False, index=1, level=0, rounds=[],
+        activations=[], versions=SimpleNamespace(records=lambda: []))
+    assert at_top.final(None, None)["ok"] is False
+
 
 def test_propagation_can_be_switched_off(tmp_path):
     schedules = {1: {"plugin": "schedule", "options": {"first_round": 99}},
@@ -869,7 +908,7 @@ def test_layer_plugin_options_lower_layer_and_final(tmp_path):
                                                "task_finalization": {"ok": True, "metrics": {"s": 1}}}}
     one.coordinator = SimpleNamespace(
         lower_result=record, lower_record=lambda: record,
-        lower_is_layer=False, index=1, rounds=[{"round": 1, "score": 0.3}],
+        lower_is_layer=False, index=1, level=1, rounds=[{"round": 1, "score": 0.3}],
         activations=[{"id": "a001", "round": 1, "kind": "round", "decision": {"kind": "pass"}, "brief": "x"}],
         versions=SimpleNamespace(records=lambda: [{"version": "v000"}]))
     final = one.final(None, None)
