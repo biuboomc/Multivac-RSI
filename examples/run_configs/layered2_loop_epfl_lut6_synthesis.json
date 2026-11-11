@@ -28,8 +28,8 @@
     "timeout_s": 172800,
     "session_id": "epfl6-looplayer-l1-agent",
     "evidence": {
-      "native_trace": "required",
-      "native_checkpoint": "required",
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
       "max_bytes": 67108864
     },
     "driver": {

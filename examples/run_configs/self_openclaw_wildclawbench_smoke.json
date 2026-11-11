@@ -23,8 +23,8 @@
     "timeout_s": 86400,
     "session_id": "self-openclaw-wildclawbench-domains-n2-agent",
     "evidence": {
-      "native_trace": "required",
-      "native_checkpoint": "required",
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
       "max_bytes": 67108864
     },
     "driver": {

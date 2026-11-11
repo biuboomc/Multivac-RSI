@@ -85,7 +85,11 @@ def test_site_binding_fills_every_placeholder_without_changing_task_settings(tmp
 def test_examples_carry_the_validated_agent_runtime(example):
     agent = json.loads((ROOT / "examples/run_configs" / f"{example}.json").read_text(encoding="utf-8"))["agent"]
     assert agent["driver_transport"]["kind"] == "budgeted_proxy"
-    assert agent["evidence"]["native_checkpoint"] == "required"
+    # Only the five formal reproductions insist on native evidence; a failed export
+    # there fails the run. Every other example keeps it best-effort.
+    expected = "required" if example in {f"{task}_configured" for task in FIVE_TASKS} else "optional"
+    assert agent["evidence"]["native_trace"] == expected
+    assert agent["evidence"]["native_checkpoint"] == expected
     assert int(agent["env"]["RSI_DRIVER_RETRIES"]) > 0
     # An example may give its Agent the web, because some tasks are about what is
     # published now, but never by naming a proxy: that is the site's own value.
