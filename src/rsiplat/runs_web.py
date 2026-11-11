@@ -1179,6 +1179,8 @@ td.wrap { white-space: normal; min-width: 22ch; }
 .pill.active { border-color: var(--accent); color: var(--accent); }
 .pill.released, .pill.stopped { border-color: var(--faint); color: var(--faint); }
 .name { color: var(--ink); }
+.desk-row { display: flex; justify-content: space-between; gap: 1rem;
+  align-items: flex-start; padding: .3rem 0; }
 .dim { color: var(--faint); }
 .up { color: var(--accent); }
 .down { color: var(--bad); }
@@ -1288,6 +1290,7 @@ button.link[aria-pressed="true"] { color: var(--ink); text-decoration: underline
 </header>
 <main id="main">
   <section id="view-runs">
+    <div id="desk"></div>
     <div id="launcher"></div>
     <div id="bulk"></div>
     <table>
@@ -1328,7 +1331,8 @@ const state = { runs: [], sort: "started", desc: true, group: "none", filter: ""
                 selected: null, sizes: false, detail: null, busy: false, view: "runs",
                 picked: new Set(), tasks: null, comparison: null, canLaunch: false,
                 canRelease: false, options: null, storage: null, bulk: null,
-                journal: { name: "", start: -1, only: "", child: "", open: false } };
+                journal: { name: "", start: -1, only: "", child: "", open: false },
+                desk: { open: [], canAnswer: false, busy: "" } };
 const JOURNAL_WINDOW = 60;
 
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
@@ -2283,6 +2287,73 @@ async function releaseGroup(apply) {
 
 // --- views ------------------------------------------------------------------
 
+function drawDesk() {
+  // A run that has stopped to ask something is the most urgent thing on this
+  // host, so it is drawn above the listing rather than inside one run's panel:
+  // whoever answers is looking at the host, which is why /api/desk collects
+  // every open request across the runs.
+  const box = document.getElementById("desk");
+  const rows = state.desk.open;
+  if (!rows.length) { box.innerHTML = ""; return; }
+  const answerable = state.desk.canAnswer;
+  box.innerHTML = `<fieldset><legend>waiting on an answer`
+    + ` (${rows.length})</legend>`
+    + (answerable ? "" : `<p class="dim">read-only: this console was opened without`
+       + ` desk rights, so an answer has to come from the terminal console or`
+       + ` <code>python -m rsiplat.human_step report</code></p>`)
+    + rows.map((row, index) => {
+        const label = [row.run, row.step].filter(Boolean).map(esc).join(" &middot; ");
+        const asked = esc(row.request == null ? "" : (typeof row.request === "string"
+          ? row.request : JSON.stringify(row.request)));
+        const form = answerable
+          ? `<input id="desk-value-${index}" placeholder="the value"${
+               state.desk.busy ? " disabled" : ""}>`
+            + `<input id="desk-note-${index}" placeholder="note (optional)"${
+               state.desk.busy ? " disabled" : ""}>`
+            + `<button data-desk-answer="${index}"${state.desk.busy ? " disabled" : ""}>answer</button>`
+            + `<button data-desk-decline="${index}"${state.desk.busy ? " disabled" : ""}>decline</button>`
+          : "";
+        return `<div class="desk-row"><div><strong>${label}</strong>`
+          + `<div class="dim">${asked}</div></div><div>${form}</div></div>`;
+      }).join("")
+    + (state.desk.busy ? `<p class="dim">${esc(state.desk.busy)}</p>` : "")
+    + `</fieldset>`;
+}
+
+async function answerDesk(index, declined) {
+  const row = state.desk.open[index];
+  if (!row) return;
+  const value = declined ? null : document.getElementById("desk-value-" + index).value;
+  const note = document.getElementById("desk-note-" + index).value;
+  if (!declined && !String(value).trim()) {
+    state.desk.busy = "an answer needs a value; use decline to refuse the request";
+    drawDesk();
+    return;
+  }
+  state.desk.busy = declined ? "declining..." : "answering...";
+  drawDesk();
+  try {
+    await api("api/desk", { run: row.run, step: row.step, value: value,
+                            declined: declined, note: note, by: "web console" });
+    state.desk.busy = "";
+    await loadDesk();
+  } catch (error) {
+    state.desk.busy = error.message;
+    drawDesk();
+  }
+}
+
+async function loadDesk() {
+  try {
+    const data = await api("api/desk");
+    state.desk.open = data.open || [];
+    state.desk.canAnswer = !!data.can_answer;
+  } catch (error) {
+    state.desk.open = [];
+  }
+  drawDesk();
+}
+
 function showView(name) {
   state.view = name;
   for (const button of document.querySelectorAll("nav button")) {
@@ -2321,6 +2392,7 @@ async function load() {
     drawHead();
     drawRows();
     drawSummary(data);
+    loadDesk();
   } catch (error) {
     document.getElementById("summary").innerHTML = `<span class="error">${esc(error.message)}</span>`;
   } finally {
@@ -2350,6 +2422,12 @@ document.getElementById("rows").addEventListener("click", event => {
   } else {
     openRun(row.dataset.run);
   }
+});
+document.getElementById("desk").addEventListener("click", event => {
+  const answer = event.target.closest("button[data-desk-answer]");
+  if (answer) { answerDesk(Number(answer.dataset.deskAnswer), false); return; }
+  const decline = event.target.closest("button[data-desk-decline]");
+  if (decline) { answerDesk(Number(decline.dataset.deskDecline), true); }
 });
 document.getElementById("head").addEventListener("click", event => {
   const key = event.target.dataset.key;
