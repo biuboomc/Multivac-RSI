@@ -91,8 +91,17 @@ def test_zero_disables_the_deadline(tmp_path):
 
 
 def test_a_lease_that_becomes_ready_is_not_subject_to_it(tmp_path):
-    """queue_polls=2: request observes PENDING, the next observation is RUNNING."""
-    host = open_host(tmp_path, provisioning_timeout_s=1.0, queue_timeout_s=1.0, queue_polls=2)
+    """queue_polls=2: request observes PENDING, the next observation is RUNNING.
+
+    The queue budget is generous on purpose. Only the *provisioning* deadline is
+    under test, and a one-second queue budget made this the suite's one
+    load-dependent test: on a busy machine the two polls and the host's own
+    setup can take longer than a second, the queue deadline fires first, and the
+    lease is FAILED before line 1 of the assertion -- which is what happened at
+    the 36% mark of the full run on 2026-11-11, and never when the file runs
+    alone.
+    """
+    host = open_host(tmp_path, provisioning_timeout_s=1.0, queue_timeout_s=60.0, queue_polls=2)
     try:
         client = host.agent_context().compute
         lease = client.request(spec())
