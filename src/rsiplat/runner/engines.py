@@ -452,6 +452,7 @@ class DshHarness(CliHarnessGlue):
                 kwargs['patches']=(*kwargs.get('patches',()),str(self._native_restore_patch))
             except (OSError,ValueError):
                 return HarnessTurnResult(messages=(),status='error',error='native restoration checkpoint is invalid or changed')
+        from rsiplat.runner.turn_deadline import ERROR_KIND as DEADLINE_KIND, TurnDeadline, raise_at_deadline
         try:
             if self._sdk_context is None:
                 self._sdk_options = kwargs
@@ -461,7 +462,13 @@ class DshHarness(CliHarnessGlue):
                 return HarnessTurnResult(messages=(), status="error", error="DSH runtime options changed during a live session")
             if self._sdk is None:
                 return HarnessTurnResult(messages=(), status="error", error="DSH runtime did not initialize")
-            result = self._sdk.run(prompt, session_id=session_id)
+            # The SDK turn has no wall bound of its own; it ends at the session
+            # deadline so the runner still exports and reports (turn_deadline).
+            try:
+                with raise_at_deadline():
+                    result = self._sdk.run(prompt, session_id=session_id)
+            except TurnDeadline as error:
+                return HarnessTurnResult(messages=(), status="error", error=str(error), error_kind=DEADLINE_KIND)
             events = getattr(result, "events", ()) or ()
             # Preserve actual SDK events for the ownership audit. This is
             # observational evidence; it never generates a research action.
