@@ -378,6 +378,16 @@ pty、worker 到模型的那条路(启动探针 `outcome: billed`、200)。并�
 1.5339760607493909,`feasible_rate` 均为 1.0),都落在 `probe_set/dev/` 下,所以探针改绑
 dev split 这件事也在真实运行里生效了。
 
+**上限改成 7200 之后,它走完了全程**:`mrr-epfl6-20261111c` 以 **`ok: true`**、
+`stop: "session_time"`、`task_finalization.ok: true` 结束。gate 上有计分的 attempt
+(`att-fa433133b2`,`aggregate` 1.3283528812805045,对同一次运行内重测的 gate 基线
+1.5773059818086757),`anticheat` 与 `behavioral_review` 都通过,然后定分跑了两次留出:
+基线 **1.9255725086499347**(与记录在案的 epfl6 留出基线逐位相同)、被选候选
+**1.639744710069154**,`feasible_rate` 均为 1.0。**尺度**:改进 0.2858,而 epfl6 留出的
+seed 间散布是 0.0775,所以这是一次正常幅度的有效改进,不是方法结论;1.6397 落在此前四个
+有效 seed 给出的 1.513–1.607 一带之外偏差的一侧,也就是说它不比那些 seed 更好。代价是
+一次 CPU 租约、两小时。**所以这个预设现在是"配置能不能真跑"的完整答案,而不只是"起不起得来"。**
+
 **它不能证明什么,以及为什么会话上限从 3600 改成 7200**:b 那次以
 `agent_stop: "process_timeout"`、`returncode 124` 结束(`stop` 记的是
 `checkpoint_capture_error`,那是证据层的 stop,真因在同一行的 `agent_stop`)。两次
