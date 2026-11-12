@@ -377,16 +377,17 @@ def test_godel_budget_scope_is_an_optional_validated_protocol_field():
 
 def test_overrides_replace_package_budget_and_stop_for_this_run(tmp_path, plugin):
     config, package = _package(tmp_path)
-    options = {**_options(tmp_path), "overrides": {"budget": {"gpu_s": 172800, "lease_count": 200},
+    # Tightening: a package that declares no budget_ceilings binds every field.
+    options = {**_options(tmp_path), "overrides": {"budget": {"gpu_s": 5000, "lease_count": 50},
                                                    "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3}}}
     prepared = ConfiguredTaskSetup(**options).prepare_package(package)
-    assert prepared.task_spec.budget.gpu_s == 172800 and prepared.task_spec.budget.lease_count == 200
+    assert prepared.task_spec.budget.gpu_s == 5000 and prepared.task_spec.budget.lease_count == 50
     assert prepared.task_spec.budget.wall_s == package.task_spec.budget.wall_s
     stop = {"mode": "attempts", "min_attempts": 2, "max_attempts": 3}
     assert dict(prepared.host.run_intent.stop) == stop
     assert prepared.task_spec.extra["iteration_stop"] == stop
     assert prepared.agent.task["extra"]["iteration_stop"] == stop
-    assert prepared.agent.budget_summary["gpu_s"] == 172800
+    assert prepared.agent.budget_summary["gpu_s"] == 5000
     # No stale package stop is left where the Agent reads its goals.
     for goals in (prepared.task_spec.extra.get("evaluation_goals"), prepared.agent.evaluation_goals):
         for target in (goals or {}).get("targets", ()):
