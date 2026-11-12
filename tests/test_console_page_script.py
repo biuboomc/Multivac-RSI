@@ -127,6 +127,10 @@ function page({ plan = [], active = null, fields = [] }) {
     querySelectorAll: () => fields,
   };
 }
+globalThis.state = { acting: 1 };
+page({});
+if (holding() !== true) { console.error("an action in flight"); process.exit(1); }
+globalThis.state = { acting: 0 };
 const cases = [
   [{}, false],
   [{ plan: [field("", true)] }, true],
@@ -140,6 +144,8 @@ for (const [setup, expected] of cases) {
   if (holding() !== expected) { console.error(JSON.stringify(setup), expected); process.exit(1); }
 }
 """
+    act = _function("act")
+    assert "state.acting += 1" in act and "state.acting -= 1" in act
     # And a finished launch lets go of it, or the new run would never be listed.
     launched = _function("doLaunch")
     assert 'typed.value = ""' in launched and "typed.blur()" in launched

@@ -1360,7 +1360,7 @@ const COLUMNS = [
   { key: "total_bytes", label: "size", num: true, sizes: true, cell: r => r.total_human },
   { key: "reclaim_bytes", label: "free", num: true, sizes: true, cell: r => r.reclaim_human },
 ];
-const state = { zone: "UTC", runs: [], sort: "started", desc: true, group: "none", filter: "",
+const state = { zone: "UTC", acting: 0, runs: [], sort: "started", desc: true, group: "none", filter: "",
                 selected: null, sizes: false, detail: null, busy: false, view: "runs",
                 picked: new Set(), tasks: null, comparison: null, canLaunch: false,
                 canRelease: false, options: null, storage: null, bulk: null,
@@ -1888,6 +1888,10 @@ async function pinNode(name, node, kept) {
 
 async function act(what, name) {
   const plan = document.getElementById("plan");
+  // A plan or a stop can take a while to answer, and a redraw in the meantime
+  // replaced #plan: the answer was then written into a node no longer on the
+  // page. holding() keeps the panel while one is in flight.
+  state.acting += 1;
   try {
     if (what === "pin") { await api("api/pin", { run: name }); await openRun(name); return; }
     if (what === "compare") { pick(name, !state.picked.has(name)); await openRun(name); return; }
@@ -1959,6 +1963,8 @@ async function act(what, name) {
     }
   } catch (error) {
     plan.innerHTML = `<p class="error">${esc(error.message)}</p>`;
+  } finally {
+    state.acting -= 1;
   }
 }
 
@@ -2539,6 +2545,7 @@ load();
 // after it opened: an open confirmation, a focused field, or a field with text
 // in it holds the refresh until it is finished or cancelled.
 function holding() {
+  if (state.acting > 0) return true;
   if (document.querySelector("#plan input, #plan textarea")) return true;
   const active = document.activeElement;
   if (active && active.matches && active.matches("input, textarea, select")
