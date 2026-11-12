@@ -232,3 +232,38 @@ def test_every_daemon_endpoint_lives_in_one_fenced_root_outside_research_writes(
     for unsafe in ("/tmp/docker", "/workspace", "relative", "/", "/var/../tmp/x"):
         with pytest.raises(ValueError, match="daemon_root"):
             _device(identity, tmp_path, daemon_root=unsafe)
+
+
+def test_copies_stage_inside_the_fence_through_trusted_streams(identity, tmp_path):
+    """Graders copied to a container never pass through a research-writable directory."""
+    import subprocess
+
+    backend, _ = _device(identity, tmp_path, daemon_root="/var/lib/rsi-docker")
+    assert backend._containers.staging_root == "/var/lib/rsi-docker/staging"
+    assert backend._containers._unit_put == backend._trusted_put
+    assert backend._containers._unit_fetch == backend._trusted_fetch
+    unit = tmp_path / "unit"  # stands in for the unit's filesystem
+    calls = []
+
+    def run_trusted_io(h, argv, timeout_s, *, input_path=None, output_path=None):
+        calls.append(list(argv))
+        argv = [part.replace("/var/lib/rsi-docker", str(unit)) for part in argv]
+        with open(input_path or "/dev/null", "rb") as stdin, open(output_path or "/dev/null", "wb") as stdout:
+            done = subprocess.run(argv, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE)
+        return ExecResult(done.returncode, "", done.stderr.decode(), 0)
+
+    backend.run_trusted_io = run_trusted_io
+    source = tmp_path / "gt"
+    (source / "deep").mkdir(parents=True)
+    (source / "deep/answer.txt").write_text("private\n")
+    (unit / "staging/abc").mkdir(parents=True)
+    backend._trusted_put("h", str(source), "/var/lib/rsi-docker/staging/abc/payload")
+    assert (unit / "staging/abc/payload/deep/answer.txt").read_text() == "private\n"
+    assert calls[-1][:2] == ["tar", "-x"] and calls[-1][-3] == "/var/lib/rsi-docker/staging/abc"
+    back = tmp_path / "back"
+    back.mkdir()
+    backend._trusted_fetch("h", "/var/lib/rsi-docker/staging/abc/payload", str(back))
+    assert (back / "payload/deep/answer.txt").read_text() == "private\n"
+    (unit / "staging/abc/payload/link").symlink_to("/etc/passwd")
+    with pytest.raises(BackendError, match="unsafe member"):
+        backend._trusted_fetch("h", "/var/lib/rsi-docker/staging/abc/payload", str(tmp_path / "again"))

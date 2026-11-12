@@ -297,11 +297,12 @@ OSWorld 在启动预检查控制主机的 `kvm`，`allow_software_emulation` 是
 **守护进程与研究代码隔离**。研究命令在单元里是 uid 0 但能力全部丢弃
 （`process_boundary`），因此受普通文件权限约束；Landlock 不管 unix socket 连接，单靠它挡不住。
 守护进程的全部端点——API 套接字、exec root（containerd 套接字与 runc 状态）、data root、
-镜像仓库凭据——都放在同一个 `daemon_root`（默认 `/var/lib/rsi-docker`，必须在研究可写根之外）
+镜像仓库凭据、`copy_in/copy_out` 的暂存目录（`staging/`，经可信 tar 流读写，
+`RjobRlaunchBackend.run_trusted_io`）——都放在同一个 `daemon_root`（默认 `/var/lib/rsi-docker`，必须在研究可写根之外）
 下，该目录属主为另一个 uid（65534）、权限 0700。守护进程与 Host 可信命令（带能力的 root）可以
 进入；研究代码连目录内的名字都查不到。实测（特权单元，研究边界内）：`docker.sock`、
 containerd 各套接字、凭据文件、目录列表均为 `EACCES`，`docker -H … version` 报
 permission denied，单元内无抽象套接字；同一探针作为可信命令全部可达，`compute.container.*`
-照常工作。余留：研究代码仍可向守护进程发信号（同 uid），只能造成拒绝服务；拷贝暂存目录在
-`/tmp` 下（研究可写），暂存路径为随机名。
+照常工作；暂存目录的列目录与写入同样为 `EACCES`，拷贝往返正常，`/tmp` 下不再有暂存。
+余留：研究代码仍可向守护进程发信号（同 uid），只能造成拒绝服务。
 

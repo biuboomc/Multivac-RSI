@@ -29,8 +29,9 @@ refuses ``proc_runtime_writes`` there, so this device requires it off.
 **The daemon is fenced off from research code.** Research commands run as uid 0
 with every capability dropped (``process_boundary``), so file permissions bind
 them. Every endpoint of the nested daemon -- its API socket, its exec root
-(containerd's socket and runc state), its data root and the registry
-credential -- lives under one ``daemon_root`` owned by a distinct uid with mode
+(containerd's socket and runc state), its data root, the registry credential
+and the staging area every ``copy_in``/``copy_out`` passes through -- lives
+under one ``daemon_root`` owned by a distinct uid with mode
 0700. Trusted Host commands (root with capabilities) and the daemon itself
 reach it; research code cannot even look up a name inside it. Landlock alone
 would not do this: it does not govern unix-socket connects.
@@ -40,6 +41,8 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 import re
+import tarfile
+import tempfile
 import threading
 from typing import Mapping, Sequence
 
@@ -64,7 +67,7 @@ _ENSURE_DAEMON = r'''
 set -u
 root="$1"; guard="$2"; base="$3"; shift 3
 docker_bin="docker --config $root/client -H unix://$root/docker.sock"
-mkdir -p "$root/client" "$root/exec" "$root/data"
+mkdir -p "$root/client" "$root/exec" "$root/data" "$root/staging"
 chown "$guard:$guard" "$root" && chmod 0700 "$root" || exit 1
 if $docker_bin version >/dev/null 2>&1; then exit 0; fi
 start() {
@@ -89,7 +92,7 @@ class RjobContainerBackend(RjobRlaunchBackend):
 
     def __init__(self, *, devices: Sequence[str], privileged: bool, daemon_root: str = "/var/lib/rsi-docker",
                  dockerd_args: Sequence[str] = (), dockerd_fallback_args: Sequence[str] = (),
-                 container_staging_root: str = "/tmp/rsi-nested", registry_credential_file: str | None = None,
+                 registry_credential_file: str | None = None,
                  **rjob_options) -> None:
         if type(privileged) is not bool:
             raise ValueError("rjob-container privileged must be declared true or false by the site")
@@ -127,10 +130,13 @@ class RjobContainerBackend(RjobRlaunchBackend):
         self._dockerd_fallback = tuple(dockerd_fallback_args)
         self._daemon_ready: set[str] = set()
         self._daemon_lock = threading.Lock()
-        self._containers = NestedContainerOps(self._trusted_run, self.copy_in, self.copy_out,
+        # Staging lives inside the fence and is filled by trusted streams: a copy
+        # to a container (graders included) is never visible to, or swappable
+        # by, research code between staging and ``docker cp``.
+        self._containers = NestedContainerOps(self._trusted_run, self._trusted_put, self._trusted_fetch,
                                               docker_bin=("docker", "--config", daemon_root + "/client",
                                                           "-H", "unix://" + daemon_root + "/docker.sock"),
-                                              staging_root=container_staging_root,
+                                              staging_root=daemon_root + "/staging",
                                               ensure_daemon=self._ensure_daemon)
 
     # -------------------------------------------------------------- declaration
@@ -156,6 +162,46 @@ class RjobContainerBackend(RjobRlaunchBackend):
     def _trusted_run(self, handle: str, argv: list[str], timeout_s: float, stdin_text: str | None) -> ExecResult:
         """The container daemon is privileged infrastructure the Host drives, not research code."""
         return self.run_trusted(Handle(handle), argv, timeout_s, stdin_text=stdin_text)
+
+    def _trusted_put(self, handle: str, source: str, destination: str) -> None:
+        """Place a Host path at a unit path, as ``copy_in`` does, through a trusted tar stream."""
+        target = PurePosixPath(destination)
+        with tempfile.TemporaryDirectory(prefix="rsi-container-put-") as temporary:
+            archive = Path(temporary) / "payload.tar"
+            with tarfile.open(archive, "w") as stream:
+                stream.add(source, arcname=target.name)
+            result = self.run_trusted_io(Handle(handle), ["tar", "-x", "--no-same-owner", "-C", str(target.parent),
+                                                          "-f", "-"], 600, input_path=archive)
+        if result.exit_code != 0:
+            raise BackendError("staging into the unit failed: " + result.stderr[-800:])
+
+    def _trusted_fetch(self, handle: str, source: str, destination_dir: str) -> None:
+        """Place a unit path at ``destination_dir/<basename>``, as ``copy_out`` does; files and directories only."""
+        origin = PurePosixPath(source)
+        destination = Path(destination_dir)
+        with tempfile.TemporaryDirectory(prefix="rsi-container-fetch-") as temporary:
+            archive = Path(temporary) / "payload.tar"
+            result = self.run_trusted_io(Handle(handle), ["tar", "-c", "-C", str(origin.parent), "-f", "-", origin.name],
+                                         600, output_path=archive)
+            if result.exit_code != 0:
+                raise BackendError("staging out of the unit failed: " + result.stderr[-800:])
+            with tarfile.open(archive, "r") as stream:
+                members = stream.getmembers()
+                for member in members:
+                    parts = PurePosixPath(member.name).parts
+                    if (not (member.isfile() or member.isdir()) or not parts or parts[0] != origin.name
+                            or ".." in parts or PurePosixPath(member.name).is_absolute()):
+                        raise BackendError("unsafe member in a container copy: " + member.name[:200])
+                for member in members:
+                    path = destination.joinpath(*PurePosixPath(member.name).parts)
+                    if member.isdir():
+                        path.mkdir(parents=True, exist_ok=True)
+                    else:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        with stream.extractfile(member) as data, open(path, "wb") as output:
+                            while chunk := data.read(1 << 20):
+                                output.write(chunk)
+                        path.chmod(0o755 if member.mode & 0o111 else 0o644)
 
     def _ensure_daemon(self, handle: str) -> None:
         with self._daemon_lock:

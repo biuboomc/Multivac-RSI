@@ -964,6 +964,23 @@ class RjobRlaunchBackend:
         finally:
             channel.close()
 
+    def run_trusted_io(self, h: Handle, argv: Sequence[str], timeout_s: float, *,
+                       input_path: Path | None = None, output_path: Path | None = None) -> ExecResult:
+        """``run_trusted`` with a binary stream: ``input_path`` feeds stdin, stdout lands in ``output_path``.
+
+        For moving bytes into or out of unit directories the research boundary
+        may not enter (``rjob-container`` stages copies inside its fenced
+        daemon root this way).
+        """
+        job = self._job(h)
+        self._wait_running(job)
+        channel = self._channel_for(job)
+        raw = channel.inner if isinstance(channel, ConfinedSshChannel) else channel
+        try:
+            return raw.run_io(list(argv), max(1, int(timeout_s)), input_path=input_path, output_path=output_path)
+        finally:
+            channel.close()
+
     # -------------------------------------------------------------- lifecycle
     def install_platform_runtime(self, h: Handle, archive: str, digest: str, destination: str) -> ExecResult:
         job = self._job(h)
