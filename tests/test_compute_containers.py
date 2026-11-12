@@ -272,3 +272,23 @@ def test_copies_stage_inside_the_fence_through_trusted_streams(identity, tmp_pat
     (unit / "staging/abc/payload/link").symlink_to("/etc/passwd")
     with pytest.raises(BackendError, match="unsafe member"):
         backend._trusted_fetch("h", "/var/lib/rsi-docker/staging/abc/payload", str(tmp_path / "again"))
+
+
+def test_a_nested_container_without_a_command_sleeps_no_longer_than_its_unit(identity, tmp_path):
+    """Placeholders must be finite, nested ones included."""
+    (tmp_path / "rsi").mkdir(exist_ok=True)
+    backend, transport = _device(identity, tmp_path)
+    handle = backend.provision(_req(timeout_s=120))
+    seen = []
+    backend._containers.call = lambda capability_id, arguments: seen.append(dict(arguments)) or {"exit_code": 0}
+    backend.call_device_capability("compute.container.run", {"handle": str(handle), "name": "box", "image": "img",
+                                                             "cpus": 1, "mem_gb": 1, "network": "default"})
+    submitted = " ".join(next(c for c in transport.calls if c[1] == "submit"))
+    unit_sleep = int(submitted.rsplit("exec sleep ", 1)[1].split()[0])
+    assert seen[-1]["command"] == ["sleep", str(unit_sleep)]
+    sent = []
+    LeaseContainers(lambda capability_id, **arguments: sent.append(arguments) or {"exit_code": 0},
+                    label="t").start("box-2", "img", cpus=1, mem_gb=1)
+    assert "command" not in sent[-1]
+    with pytest.raises(ValueError, match="command"):
+        _ops()[0].run_argv({"name": "x", "image": "img", "cpus": 1, "mem_gb": 1, "network": "default"})

@@ -156,6 +156,13 @@ class RjobContainerBackend(RjobRlaunchBackend):
         devices = set(arguments.get("devices", ()))
         if not devices <= self._devices:
             raise BackendError("a nested container cannot receive a device the unit does not offer")
+        if capability_id == "compute.container.run" and not arguments.get("command"):
+            # A nested container cannot outlive its unit, so its idle default is
+            # a sleep no longer than the unit's own finite placeholder.
+            seconds = self._job(Handle(str(arguments["handle"]))).placeholder_s
+            if seconds < 1:
+                raise BackendError("the unit has no finite placeholder to bound a nested container by")
+            arguments = {**arguments, "command": ["sleep", str(seconds)]}
         return self._containers.call(capability_id, arguments)
 
     # --------------------------------------------------------------- unit side

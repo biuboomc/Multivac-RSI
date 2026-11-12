@@ -189,6 +189,11 @@ class Capabilities:
     #: A lease whose role requires a device the backend does not declare is
     #: refused, never started in the hope that the device appears.
     devices: frozenset[str] = frozenset()
+    #: Units are kept alive by a bounded placeholder (``rsiplat.compute.placeholder``)
+    #: and run nothing else of their own, so a unit that exits by itself while
+    #: its lease is held has reached the end of its lifetime: the gateway
+    #: records the lease as expired (TIMEOUT), not as an infrastructure failure.
+    bounded_placeholder: bool = False
 
     def unsupported(self, resolved: ResolvedLease) -> list[str]:
         """Return human-readable reasons this backend cannot honour the lease."""

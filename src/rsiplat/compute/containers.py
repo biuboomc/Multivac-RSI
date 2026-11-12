@@ -71,7 +71,7 @@ def container_capabilities() -> list[dict]:
                                                                   ("src", "dst"))},
                      "devices": {"type": "array", "items": {"type": "string", "enum": sorted(DEVICE_NODES)}},
                      "command": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
-                    ("name", "image", "cpus", "mem_gb", "network", "command")),
+                    ("name", "image", "cpus", "mem_gb", "network")),
             _EXEC, criteria="The container CLI accepted the container; a nonzero exit code is a refusal."),
         declared_capability(
             "compute.container.exec", "Run a command in a nested container; input_text is its stdin.", "L4",
@@ -152,7 +152,11 @@ class NestedContainerOps:
             argv += ["--volume", mount["src"] + ":" + mount["dst"] + ":rw"]
         for device in arguments.get("devices", ()):
             argv += ["--device", DEVICE_NODES[device]]
-        return [*argv, arguments["image"], *arguments["command"]]
+        command = arguments.get("command")
+        if not command:
+            raise ValueError("a nested container needs a command; the device supplies a finite one when the caller "
+                             "gives none")
+        return [*argv, arguments["image"], *command]
 
     def exec_argv(self, arguments: Mapping) -> list[str]:
         from rsiplat.compute.backends.docker import build_exec_argv
@@ -301,16 +305,24 @@ class LeaseContainers:
 
     def start(self, name: str, image: str, *, cpus: float, mem_gb: int, pids_limit: int | None = None,
               network: str = "default", mounts: Sequence[tuple[str, str]] = (), devices: Sequence[str] = (),
-              command: Sequence[str] = ("/bin/bash", "-lc", "tail -f /dev/null"),
+              command: Sequence[str] | None = None,
               secrets: Iterable[str] = ()) -> str:
+        """Start a detached nested container.
+
+        Without ``command`` the device keeps it alive with a finite sleep no
+        longer than its unit's own placeholder (rsiplat.compute.placeholder):
+        a nested container cannot outlive the unit it runs in.
+        """
         if not _IDENTIFIER.fullmatch(name):
             raise ValueError("container name is unsafe")
         with self._lock:
             self._started.add(name)
-        self._invoke("run", {"name": name, "image": image, "cpus": cpus, "mem_gb": int(mem_gb),
-                             "pids_limit": pids_limit, "network": network,
-                             "mounts": [{"src": src, "dst": dst} for src, dst in mounts],
-                             "devices": list(devices), "command": list(command)}, secrets=secrets, check=True)
+        arguments = {"name": name, "image": image, "cpus": cpus, "mem_gb": int(mem_gb),
+                     "pids_limit": pids_limit, "network": network,
+                     "mounts": [{"src": src, "dst": dst} for src, dst in mounts], "devices": list(devices)}
+        if command is not None:
+            arguments["command"] = list(command)
+        self._invoke("run", arguments, secrets=secrets, check=True)
         return name
 
     def exec(self, name: str, argv: Sequence[str], *, cwd: str | None = None, detach: bool = False,

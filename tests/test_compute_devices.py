@@ -85,10 +85,10 @@ def test_require_devices_names_what_is_missing_and_where():
 
 
 def test_docker_passes_kvm_only_as_a_named_device():
-    argv = build_run_argv(docker_bin=["docker"], name="n", image="i", mem_gb=1, cpu=1.0,
+    argv = build_run_argv(sleep_s=60, docker_bin=["docker"], name="n", image="i", mem_gb=1, cpu=1.0,
                           network=NetworkMode.OPEN, env={}, devices=("kvm",))
     assert argv[argv.index("--device") + 1] == "/dev/kvm"
-    assert "--device" not in build_run_argv(docker_bin=["docker"], name="n", image="i", mem_gb=1, cpu=1.0,
+    assert "--device" not in build_run_argv(sleep_s=60, docker_bin=["docker"], name="n", image="i", mem_gb=1, cpu=1.0,
                                             network=NetworkMode.OPEN, env={})
 
 
