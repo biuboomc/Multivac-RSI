@@ -400,6 +400,12 @@ seed 间散布是 0.0775,所以这是一次正常幅度的有效改进,不是方
 
 ## 10. 只声明了 `nobody` 和 Agent 的循环会被整圈跳过
 
+**状态：对写了 `loop` 键的配置已修（mixed mode，`docs/MIXED_MODE.md`）。** 声明了
+`loop`、且某一圈里有 Agent 执行的步骤时，循环在控制器上的一个线程里和 Agent 会话并排
+跑，每个 Agent 位置作为一轮交给**正在运行的** Agent 会话执行；只声明 `nobody`、
+`framework` 和 Agent 的循环也因此会被逐圈走到，不再跳过。没有 `loop` 键仍然是"完全
+自由"，行为不变。下面是修之前的记录。
+
 **影响。** `is_agent_driven` 只读 `operations`，也就是"有没有排好的工作"。一个声明里
 没有任何操作列表——`LoopStructure.all_free()` 是这样，只写 `nobody` 和
 `{"performer": "agent"}` 的声明也是这样——它的 `operations` 是 `{}`，于是

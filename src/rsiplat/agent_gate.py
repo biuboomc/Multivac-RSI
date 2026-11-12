@@ -137,6 +137,9 @@ class AgentGateHandler:
         self._training_action = training_action
         self._inference_action = inference_action
         self._layer_action = layer_action
+        #: Mixed mode (``rsiplat.loop_session``): the configured loop's hand-over
+        #: to this Agent session. ``None`` for every run without one.
+        self._loop_action = None
         self._storage_guard = None
         self._as_host = False
 
@@ -156,6 +159,9 @@ class AgentGateHandler:
 
     def set_layer_action(self, action) -> None:
         self._layer_action = action
+
+    def set_loop_action(self, action) -> None:
+        self._loop_action = action
 
     def host_handle(self, req: Mapping[str, Any]) -> dict[str, Any]:
         """Host enters through this gate. Sealed roles such as HEVAL are allowed.
@@ -193,6 +199,18 @@ class AgentGateHandler:
                 self._layer_action.check_round_start(op)
             except LayerError as error:
                 return _err(error, typ="LayerError", code=error.code)
+        if self._loop_action is not None and not self._as_host:
+            from rsiplat.loop_session import LoopSessionError
+            try:
+                self._loop_action.check(op, req)
+            except LoopSessionError as error:
+                return _err(error, typ="LoopSessionError", code=error.code)
+            if op.startswith("loop."):
+                try:
+                    return _ok(self._loop_action.call(op.split(".", 1)[1],
+                                                      {key: value for key, value in req.items() if key != "op"}))
+                except LoopSessionError as error:
+                    return _err(error, typ="LoopSessionError", code=error.code)
         if op in {"eval.task_view", "eval.submit_attempt", "eval.submit_reference", "eval.last_result", "eval.request_final", "eval.status", "eval.attempt_status", "eval.wait", "eval.cancel"}:
             try:
                 return self._op_eval(op, req)
@@ -649,6 +667,9 @@ class AgentGateServer:
 
     def set_layer_action(self, action) -> None:
         self._handler.set_layer_action(action)
+
+    def set_loop_action(self, action) -> None:
+        self._handler.set_loop_action(action)
 
     def set_trajectory(self, journal: Any | None) -> None:
         """Attach the Host Monitor journal. Gate audit JSONL stays argv-free."""

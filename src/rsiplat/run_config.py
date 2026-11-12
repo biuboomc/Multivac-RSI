@@ -403,6 +403,20 @@ class RunConfig:
                             "it; a " + chooser.performer.value + " would need a desk "
                             "with a deadline for the one irreversible choice a run "
                             "makes, and nothing implements that")
+            # Mixed mode (rsiplat.loop_session): how long the loop waits for
+            # the live Agent session to return one of its positions, and how
+            # many turns the session may spend on it.
+            loop_session = declared_loop.pop("session_positions", None)
+            if loop_session is not None:
+                loop_session = _object(loop_session, "loop.session_positions")
+                _fields(loop_session, ("timeout_s", "max_turns"), "loop.session_positions")
+                timeout = loop_session.get("timeout_s")
+                if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                                            or timeout <= 0):
+                    raise ValueError("loop.session_positions.timeout_s must be a positive number")
+                turns = loop_session.get("max_turns")
+                if turns is not None and (isinstance(turns, bool) or not isinstance(turns, int) or turns < 1):
+                    raise ValueError("loop.session_positions.max_turns must be a positive integer")
             loop_driver = declared_loop.pop("driver", None)
             if loop_driver is not None:
                 loop_driver = _object(loop_driver, "loop.driver")
@@ -429,6 +443,8 @@ class RunConfig:
                 loop["reference_timeout_s"] = float(loop_reference_timeout)
             if loop_deadline is not None:
                 loop["deadline"] = {"remaining_wall_s": float(loop_deadline["remaining_wall_s"])}
+            if loop_session is not None:
+                loop["session_positions"] = dict(loop_session)
         invocation_levels = ()
         if "invocation_levels" in raw:
             from rsiplat.eval_levels import load_invocation_level
@@ -567,7 +583,25 @@ class RunConfig:
         declared.pop("reference_timeout_s", None)
         declared.pop("deadline", None)
         declared.pop("selection", None)
+        declared.pop("session_positions", None)
         return LoopStructure.from_dict(declared)
+
+    def loop_session_positions(self) -> dict:
+        """Mixed-mode options as declared (``timeout_s``, ``max_turns``), or {}."""
+        if not self.loop:
+            return {}
+        return dict(thaw_json(self.loop.get("session_positions") or {}))
+
+    def loop_hosts_agent_positions(self) -> bool:
+        """True when a declared loop has a step the Agent performs: mixed mode.
+
+        Only a declared ``loop`` qualifies. A configuration without one is the
+        undivided loop (``LoopStructure.all_free``) and keeps today's path.
+        """
+        if not self.loop:
+            return False
+        from rsiplat.loop_session import hosts_agent_positions
+        return hosts_agent_positions(self.loop_structure())
 
     def loop_rounds(self) -> int | None:
         """How many laps the configured loop runs, or None for ``"until_stop"``.
@@ -805,7 +839,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
     restored = resume.validate(config) if resume is not None else None
     loop_structure = config.loop_structure()
-    if resume is not None and not loop_structure.is_agent_driven:
+    mixed_mode = config.loop_hosts_agent_positions()
+    if resume is not None and (mixed_mode or not loop_structure.is_agent_driven):
         # The loop's laps have billed and recorded; replaying them against a
         # restored session would double every one of them.
         raise ValueError("a run with a configured loop structure is not resumable; start a new run")
@@ -848,6 +883,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     service = None
     episode = None
     loop_report = {"report": None}
+    mixed = {"loop": None}
     failed = False
     monitor_observer = None
     child_control = None
@@ -962,14 +998,23 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             if config.inference:
                 from rsiplat.inference_launch import bind_configured_inference
                 bind_configured_inference(host,thaw_json(config.inference),registry)
-            if not loop_structure.is_agent_driven:
+            if mixed_mode:
+                # The laps run beside the Agent session, which performs their
+                # Agent steps (rsiplat.loop_session).
+                from rsiplat.loop_session import MixedLoop
+                mixed["loop"] = MixedLoop(host, config, setup=setup, structure=loop_structure).start()
+            elif not loop_structure.is_agent_driven:
                 # The declared laps execute on the platform's runner, through
                 # the run's registered resources; the Agent session that
                 # follows keeps every free position (rsiplat.loop_host).
                 from rsiplat.loop_host import run_configured_loop
                 loop_report["report"] = run_configured_loop(host, config, setup=setup,
                                                             structure=loop_structure)
-            report = run_agent_process(host, spec)
+            try:
+                report = run_agent_process(host, spec)
+            finally:
+                if mixed["loop"] is not None:
+                    mixed["loop"].session.session_ended()
         else:
             from rsiplat.agent_worker import run_configured_worker
             def on_ready(compute, lease):
@@ -1014,7 +1059,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     json.dump(ready, stream, sort_keys=True)
                     stream.write("\n")
                 os.replace(temporary, marker)
-                if not loop_structure.is_agent_driven:
+                if mixed_mode:
+                    # Evaluation is bound and the lease is held: the laps start
+                    # now, beside the Agent session that is about to start and
+                    # that performs their Agent steps (rsiplat.loop_session).
+                    from rsiplat.loop_session import MixedLoop
+                    mixed["loop"] = MixedLoop(host, config, setup=setup,
+                                              structure=loop_structure).start()
+                elif not loop_structure.is_agent_driven:
                     # Evaluation is bound and the lease is held: the declared
                     # laps run now, before the Agent session starts, so the
                     # Agent keeps the free positions and finds the lap record
@@ -1023,12 +1075,19 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     loop_report["report"] = run_configured_loop(host, config, setup=setup,
                                                                 structure=loop_structure)
                 return inherited
-            if resume is None:
-                report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage, on_ready=on_ready)
-            else:
-                host.host_compute().prepare_workspace_restore(resume.workspace,config.worker.get('role','agent'))
-                report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
-                    continuation={'episode':episode,'runtime_source_root':resume.runtime_source_root,**restored})
+            try:
+                if resume is None:
+                    report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage, on_ready=on_ready)
+                else:
+                    host.host_compute().prepare_workspace_restore(resume.workspace,config.worker.get('role','agent'))
+                    report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
+                        continuation={'episode':episode,'runtime_source_root':resume.runtime_source_root,**restored})
+            finally:
+                if mixed["loop"] is not None:
+                    mixed["loop"].session.session_ended()
+        if mixed["loop"] is not None:
+            # The session has ended; the loop's last step may still be running.
+            loop_report["report"] = mixed["loop"].join()
         if loop_report["report"] is not None:
             report = {**report, "loop": loop_report["report"]}
         # The Agent session has ended: compute it asked for that has not

@@ -289,6 +289,22 @@ def _layer_hold(sleep=time.sleep):
     return hold
 
 
+def _loop_positions():
+    """Mixed mode: a gate call when this run's configured loop hands the session positions.
+
+    Returns None when the gate reports no such loop (every run without one).
+    """
+    from rsiplat.agent_gate import call_gate, gate_endpoint_from_env
+    try:
+        endpoint = gate_endpoint_from_env()
+        described = call_gate(endpoint, {"op": "loop.describe"}, timeout_s=60)
+    except (RuntimeError, OSError):
+        return None
+    if not described.get("ok") or (described.get("result") or {}).get("mode") != "session_positions":
+        return None
+    return lambda request: _gate_call(call_gate, endpoint, request)
+
+
 def _write_private_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as stream:
@@ -538,27 +554,56 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
 
             stop = IterationStop.from_mapping(iteration_raw)
             select_loop_mode(inventory, configured_ownership=start_cfg.get("loop_ownership"))
-            from rsiplat.runner.own_loop import run_owned_session
+            from rsiplat.runner.own_loop import (LOOP_FINISHED_NOTICE, run_owned_session,
+                                                 run_position_session)
             _trace_snapshot = _at_rest_hooks(harness, session_id=args.session_id,
                                              workdir=workdir, evidence=evidence,
                                              sensitive=sensitive)
-
-            report = run_owned_session(
-                harness, prompt=prompt, workdir=workdir,
-                session_id=args.session_id, stop=stop,
-                progress_reader=owned_progress_from_gate,
-                deadline_at=start_cfg.get('iteration_deadline_at'),
-                budget_deadline_at=start_cfg.get('run_deadline_at'),
-                session_deadline_at=_session_deadline_at(),
-                provider_refusal_retries=_provider_refusal_retries(),
-                continuation_retries=_retry_bound("RSI_AGENT_CONTINUATION_RETRIES"),
-                score_stop_retries=_score_stop_retries(),
-                driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
-                driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
-                driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
-                layer_hold=_layer_hold(),
-                after_turn=_trace_snapshot,
-            )
+            positions = _loop_positions()
+            loop_part = None
+            if positions is not None:
+                loop_part = run_position_session(
+                    harness, prompt=prompt, workdir=workdir, session_id=args.session_id,
+                    call=positions, session_deadline_at=_session_deadline_at(),
+                    after_turn=_trace_snapshot,
+                    driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
+                    driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
+                    driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
+                )
+                if loop_part.get("opening_delivered"):
+                    prompt = LOOP_FINISHED_NOTICE
+                else:
+                    prompt = prompt + "\n\n" + LOOP_FINISHED_NOTICE
+            if loop_part is not None and (loop_part.get("stop") != "loop_finished"
+                                          or loop_part.get("selected")):
+                # The session ended inside the loop, or the loop selected: no
+                # free research follows.
+                report = {**loop_part, "stop": ("selected" if loop_part.get("stop") == "loop_finished"
+                                                else loop_part["stop"]),
+                          "loop_positions": dict(loop_part)}
+                try:
+                    report["completed_attempts"] = int(owned_progress_from_gate().get("completed_attempts") or 0)
+                except Exception:
+                    report["completed_attempts"] = None
+            else:
+                report = run_owned_session(
+                    harness, prompt=prompt, workdir=workdir,
+                    session_id=args.session_id, stop=stop,
+                    progress_reader=owned_progress_from_gate,
+                    deadline_at=start_cfg.get('iteration_deadline_at'),
+                    budget_deadline_at=start_cfg.get('run_deadline_at'),
+                    session_deadline_at=_session_deadline_at(),
+                    provider_refusal_retries=_provider_refusal_retries(),
+                    continuation_retries=_retry_bound("RSI_AGENT_CONTINUATION_RETRIES"),
+                    score_stop_retries=_score_stop_retries(),
+                    driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
+                    driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
+                    driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
+                    layer_hold=_layer_hold(),
+                    after_turn=_trace_snapshot,
+                )
+                if loop_part is not None:
+                    report = {**report, "loop_positions": dict(loop_part)}
             ok = (
                 report.get("stop") in {"selected", "attempts", "wall_time", "score", "session_time", "agent"}
                 and int(report.get("completed_attempts") or 0) >= stop.min_attempts

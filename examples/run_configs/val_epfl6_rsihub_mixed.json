@@ -1,0 +1,351 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/epfl_lut6_synthesis",
+  "run_dir": "{site:rsi_root}/runs/val-epfl6-rsihub-mixed-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "enforce_network_policy": true,
+      "job_prefix": "epfl6-mixed-agent",
+      "pseudo_terminal_devices": true,
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 21600,
+    "session_id": "epfl6-mixed-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "disabled",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 3600,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:user_images}@sha256:5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",
+      "resources": {
+        "cpu": 4,
+        "mem_gb": 32,
+        "disk_gb": 60
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "solver-checker",
+        "options": {
+          "evaluator_compute": {
+            "backend": "rjob",
+            "options": {
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": true,
+              "rsi_host_root": "{run_dir}",
+              "transfer_temp_root": "{run_dir}/transfer_temp",
+              "ready_timeout_s": 7200,
+              "enforce_network_policy": true,
+              "job_prefix": "epfl6-mixed-eval",
+              "charged_group": "{site:cpu_charged_group}",
+              "namespace": "{site:cpu_namespace}",
+              "ssh_namespace": "{site:cpu_namespace}"
+            }
+          },
+          "image": "{site:user_images}@sha256:5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",
+          "source": "data",
+          "suite": "EPFL combinational benchmarks, LUT-6 count",
+          "splits": "splits.json",
+          "checksums": "SHA256SUMS",
+          "shards": 4,
+          "solver": {
+            "argv": [
+              "sh",
+              "{solver}/run.sh",
+              "{instance}/circuit.aig",
+              "{output}",
+              "{time_limit_s}"
+            ],
+            "time_limit_s": 600,
+            "grace_s": 60,
+            "output": "mapped.blif",
+            "cpu": 2,
+            "mem_gb": 16,
+            "disk_gb": 20,
+            "threads": 1
+          },
+          "checker": {
+            "argv": [
+              "python3",
+              "{checker}/score.py",
+              "{instance}",
+              "{output}"
+            ],
+            "timeout_s": 900,
+            "cpu": 2,
+            "mem_gb": 16
+          },
+          "metric": {
+            "id": "mean_lut_ratio",
+            "objective": "minimize",
+            "score": "ratio",
+            "infeasible_score": 3.0
+          },
+          "reference_id": "baseline-solver",
+          "max_candidate_mb": 64,
+          "max_output_mb": 256
+        }
+      },
+      "sources": {
+        "data": {
+          "path": "{site:rsi_root}/source/sources/epfl_lut6_synthesis",
+          "files": {
+            "SHA256SUMS": "8819b9cebfbe196e70e46370489ab83cd5cacf6afa543cbfc08fb342f90354ad"
+          }
+        }
+      },
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md",
+          "package:agent_protocol_probe.md"
+        ],
+        "inventory": {
+          "candidate_kind": "solver_program",
+          "source": "/workspace/mount_space/solver",
+          "scratch": "/workspace/mount_space/scratch",
+          "submission": "rsiplat eval submit-attempt --kind solver_program --path solver --async"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "package:baseline",
+            "to": "solver",
+            "mode": "777",
+            "file_mode": "666"
+          }
+        ],
+        "writable": [
+          "scratch"
+        ]
+      },
+      "references": {
+        "baseline-solver": {
+          "from": "package:baseline",
+          "as": "solver"
+        }
+      },
+      "improvement_objects": {
+        "epfl6-solver-harness": "workspace:",
+        "epfl6-benchmark-data": "source:data"
+      },
+      "monitor_rules": {
+        "user": {
+          "schema_version": "rsiplat.monitor_rules.v1",
+          "reviews": [
+            {
+              "name": "declared-change-substance",
+              "plugin": "declared-change-substance",
+              "severity": "flag",
+              "options": {
+                "min_chars": 40
+              }
+            }
+          ]
+        }
+      },
+      "invocation_levels": [
+        {
+          "schema_version": "rsiplat.eval_levels.v1",
+          "name": "probe",
+          "receipt_root": "probe_evaluation",
+          "openness": {
+            "purpose": "train",
+            "granularity": "per_task"
+          },
+          "access": {
+            "billed": false,
+            "max_candidates": 4,
+            "max_calls": 120
+          },
+          "evaluates": "dev"
+        }
+      ],
+      "final": {
+        "candidates": [
+          "baseline-solver",
+          "selected"
+        ],
+        "target": {
+          "split": "test"
+        },
+        "report": {
+          "scope": "solver-program improvement on held-out instances; checker and data fixed"
+        }
+      },
+      "probe": {
+        "set": "dev",
+        "target": {
+          "split": "dev"
+        }
+      },
+      "overrides": {
+        "lease_images": {
+          "worker": "{site:user_images}@sha256:5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6"
+        },
+        "budget": {
+          "max_cpu_per_lease": 4
+        }
+      }
+    }
+  },
+  "loop": {
+    "schema_version": "rsiplat.loop_structure.v1",
+    "rounds": 3,
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 1800,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens",
+      "reasoning_allowance": 16384
+    },
+    "note": "Mixed mode (docs/MIXED_MODE.md): RSIHub's select, rollout and analyze fill observe and its reflect closes the lap at experiment->observe, run by the platform's loop runner with loop.driver; the change position -- RSIHub's mutate -- is declared to the Agent, so the run's live Agent session performs it as a turn: it gets the parent, the analysis and the rollout evidence, edits the solver, and returns the candidate and a description of its mutation in .rsi/position_result.json. The framework bills that candidate at experiment. After the laps the session continues as an ordinary agent-owned session and selects.",
+    "positions": {
+      "observe->change": {
+        "nobody": "No stage in the nine is the hand-off from having observed to deciding what to change: analyze produces the analysis and mutate consumes it directly, with no stage between them. The stage vocabulary has no name for this position, which is why it is declared in the position vocabulary beside the stages."
+      },
+      "experiment": {
+        "framework": "Evaluating the candidate is framework-owned in RSIHub too and is a stage name in neither framework. The harness runs it and deposits gate for reflect, gate and record to read."
+      },
+      "change->experiment": {
+        "nobody": "Mixed mode keeps the hand-off from the Agent's candidate to the billed gate direct: RSIHub's novelty and validate are not run on a candidate the Agent prepared and tested itself, so the framework evaluates what the Agent returns."
+      }
+    },
+    "stages": {
+      "select": [
+        {
+          "name": "select",
+          "plugin": "select = rsiplat.loop_operations.rsihub:select",
+          "outputs": [
+            "parent"
+          ]
+        }
+      ],
+      "analyze": [
+        {
+          "name": "analyze",
+          "plugin": "analyze = rsiplat.loop_operations.rsihub:analyze",
+          "inputs": [
+            "parent"
+          ],
+          "outputs": [
+            "analysis"
+          ],
+          "options": {
+            "file": "run.sh"
+          }
+        }
+      ],
+      "rollout": [
+        {
+          "name": "rollout",
+          "plugin": "rollout = rsiplat.loop_operations.rsihub:rollout",
+          "inputs": [
+            "parent"
+          ],
+          "outputs": [
+            "evidence"
+          ],
+          "options": {
+            "file": "run.sh"
+          }
+        }
+      ],
+      "mutate": [
+        {
+          "name": "mutate",
+          "performer": "agent",
+          "inputs": [
+            "parent",
+            "analysis",
+            "evidence"
+          ],
+          "outputs": [
+            "candidate",
+            "mutation"
+          ]
+        }
+      ],
+      "reflect": [
+        {
+          "name": "reflect",
+          "plugin": "reflect = rsiplat.loop_operations.rsihub:reflect",
+          "inputs": [
+            "gate",
+            "mutation"
+          ],
+          "outputs": [
+            "feedback"
+          ]
+        }
+      ]
+    },
+    "session_positions": {
+      "timeout_s": 3600,
+      "max_turns": 8
+    }
+  }
+}

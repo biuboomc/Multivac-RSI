@@ -445,3 +445,126 @@ def run_layer_session(
         if driver_stall_activations and stalled >= driver_stall_activations:
             return {"stop": "driver_unavailable", "turns": turns, "activations": activations,
                     "stalled_activations": stalled, "error": getattr(result, "error", None)}
+
+
+#: Where the Agent writes what it returns for a loop position (mixed mode).
+#: Same path as ``rsiplat.loop_session.POSITION_RESULT_REL``; repeated here so
+#: the runner does not import controller modules.
+POSITION_RESULT_REL = ".rsi/position_result.json"
+
+POSITION_NOTICE = (
+    "[platform notice] The loop position you were given is still open. When you are done, "
+    "write " + POSITION_RESULT_REL + " as {{\"outputs\": {{...}}}} or {{\"declined\": \"<why>\"}}.{problem}"
+)
+
+#: Sent once the configured loop has finished, when the session continues.
+LOOP_FINISHED_NOTICE = (
+    "[platform notice] The configured loop of this run has finished its laps. From here the "
+    "research is yours as the opening brief describes: you may submit at the gate and you "
+    "select the final candidate. Follow the configured stop policy."
+)
+
+
+def _position_result(workdir: Path) -> Any:
+    """The Agent's returned position, consumed; None when it wrote none."""
+    path = Path(workdir) / POSITION_RESULT_REL
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raw = {"unreadable": True}
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    return raw
+
+
+def run_position_session(
+    harness: Any,
+    *,
+    prompt: str,
+    workdir: Path,
+    call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+    session_id: str = "agent",
+    session_deadline_at: float | None = None,
+    driver_retries: int = 0,
+    driver_backoff_s: float = 5,
+    driver_backoff_cap_s: float = 60,
+    after_turn: Callable[[int], None] | None = None,
+    wall_clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Mixed mode: perform the configured loop's Agent positions, then return.
+
+    The same shape as :func:`run_layer_session`: the session waits (no model
+    calls) on ``loop.await`` while the loop runs algorithm steps, and when the
+    loop hands it a position it runs turns -- the opening brief leads the first
+    one -- until the Agent writes :data:`POSITION_RESULT_REL` or the Host
+    closes the activation. Every turn is reported with ``loop.turn_end``,
+    carrying the result file when there is one. It returns once the loop has
+    finished (``stop: "loop_finished"``), so the caller can continue the same
+    native session as an ordinary agent-owned one.
+    """
+    clock = wall_clock or time.time
+    turns = activations = 0
+    opening: str | None = prompt
+    while True:
+        if session_deadline_at is not None and clock() >= session_deadline_at:
+            return {"stop": "session_time", "turns": turns, "activations": activations,
+                    "opening_delivered": opening is None}
+        response = call({"op": "loop.await", "timeout": 45})
+        if not response.get("ok"):
+            sleep(10)
+            continue
+        state = response["result"]
+        if state.get("state") == "finished":
+            return {"stop": "loop_finished", "turns": turns, "activations": activations,
+                    "selected": bool(state.get("selected")), "loop_stopped": state.get("stopped") or "",
+                    "loop_error": state.get("error") or "", "opening_delivered": opening is None}
+        if state.get("state") != "activation":
+            if after_turn is not None:
+                after_turn(turns)
+            continue
+        activations += 1
+        activation = state.get("activation")
+        current = state["prompt"] if opening is None else opening + "\n\n" + state["prompt"]
+        opening = None
+        _position_result(workdir)  # a stale file from an earlier position is not this one's answer
+        driver_retried = 0
+        while True:
+            result = harness.run_turn(current, session_id=session_id)
+            turns += 1
+            if after_turn is not None:
+                after_turn(turns)
+            if getattr(result, "error_kind", None) == "driver_upstream_failed" and driver_retried < driver_retries:
+                driver_retried += 1
+                _record_retry(workdir, "driver_retry", session_id, turns, driver_retried, getattr(result, "error", None))
+                sleep(min(driver_backoff_cap_s, driver_backoff_s * driver_retried))
+                current = DRIVER_RETRY_NOTICE
+                continue
+            answered = getattr(result, "status", None) == "ok"
+            ending: dict[str, Any] = {"op": "loop.turn_end", "activation": activation, "answered": answered}
+            returned = _position_result(workdir)
+            if returned is not None:
+                ending["result"] = returned
+            if not answered:
+                ending["error_kind"] = getattr(result, "error_kind", None)
+            ended = call(ending)
+            if session_deadline_at is not None and clock() >= session_deadline_at:
+                return {"stop": "session_time", "turns": turns, "activations": activations,
+                        "opening_delivered": True}
+            if not answered and getattr(result, "error_kind", None) in {
+                    "budget_exhausted", "driver_usage_unresolved", "driver_service_unavailable",
+                    "harness_not_installed"}:
+                return {"stop": _failure_stop(result), "turns": turns, "activations": activations,
+                        "error": getattr(result, "error", None), "opening_delivered": True}
+            decision = continuation_from_turn(result, workdir)  # consumed either way
+            if not ended.get("ok") or not ended["result"].get("activation_open"):
+                break
+            notice = ended["result"].get("notice")
+            if decision.state == "continue" and decision.prompt and not notice:
+                current = decision.prompt
+            else:
+                current = POSITION_NOTICE.format(problem=(" Problem: " + str(notice)) if notice else "")
