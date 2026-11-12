@@ -541,6 +541,12 @@ _CODEX_DISABLED_FEATURES = ("remote_compaction_v2", "browser_use", "browser_use_
                             "tool_suggest")
 
 
+def codex_resume_enabled(environ=None) -> bool:
+    """Whether Codex turns continue one session (``RSI_CODEX_RESUME``, default on)."""
+    raw = ((environ if environ is not None else os.environ).get("RSI_CODEX_RESUME") or "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 class CodexHarness(CliHarnessGlue):
     engine_id = "codex"
     #: This engine speaks one wire protocol and cannot be asked for another, so
@@ -800,7 +806,13 @@ class CodexHarness(CliHarnessGlue):
         # sandbox_workspace_write.network_access=true (seccomp otherwise EPERM).
         # Prefer that over danger-full-access. RSI_CODEX_SANDBOX overrides mode.
         sandbox = (os.environ.get("RSI_CODEX_SANDBOX") or "workspace-write").strip() or "workspace-write"
-        resume_mode = os.environ.get("RSI_CODEX_RESUME") == "1"
+        # One Codex session per Agent session, by default. With --ephemeral every
+        # turn was a new conversation: a continuation retry reached a model that
+        # had never seen the task, and no rollout existed to export as the native
+        # trace. v02acc-b3-20261111a and v02bfix-a3-20261112a (child) each began
+        # turns 2 and 3 at the same ~8k-token context and ended
+        # continuation_missing. RSI_CODEX_RESUME=0 keeps the old per-turn session.
+        resume_mode = codex_resume_enabled()
         turn_i = int(getattr(self, "_codex_turn_count", 0) or 0)
         # A restarted runner continues the session its CODEX_HOME already holds.
         resuming = resume_mode and (turn_i > 0 or bool(self._rollouts()))
