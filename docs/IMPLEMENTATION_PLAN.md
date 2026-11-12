@@ -149,7 +149,7 @@ Harness 自指迭代（配置/插件面优先，引擎重建走隔离 builder）
   agent 容器；无 `--privileged` / 无 host network；`--cap-drop ALL` +
   `no-new-privileges`。
 - 镜像：`LeaseSpec.image`，否则环境变量 `RSI_RUNNER_IMAGE`（默认
-  `rsiplat-agent-runner:full`）。长驻单元用 `--entrypoint sleep infinity`，
+  `rsiplat-agent-runner:full`）。长驻单元用有限的 `--entrypoint sleep <N>`（N = 租约时长+600s，可由可选的 `placeholder_max_s` 进一步压低，见 `rsiplat.compute.placeholder`），
   随后 `exec` / `docker cp` / `rm -f`。
 - 与现有 `WorkContainer` / `CompatibilityLayer.open_work_container` /
   `KernelCycleImprover` 路径兼容：Host 换 backend 即可在真实 Docker 工作容器内

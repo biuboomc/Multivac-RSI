@@ -54,6 +54,10 @@ OPTIONAL_RJOB_FIELDS = {
     "rjob_gpu_namespace": "gpu_namespace",
     "rjob_gpu_private_machine": "gpu_private_machine",
     "rjob_gpu_ssh_namespace": "gpu_ssh_namespace",
+    # An optional further cap, in seconds, on the finite sleep that keeps a
+    # leased unit alive (rsiplat.compute.placeholder). Absent, the sleep is
+    # bounded by the lease's own lifetime alone.
+    "placeholder_max_s": "placeholder_max_s",
 }
 REQUIRED_FIELDS = ("control_host", "snapshots_root", "runs_root", "records_root", "python", "tmp_root")
 SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_profile", "no_proxy", "egress_proxy",
