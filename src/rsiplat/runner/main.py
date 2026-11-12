@@ -201,11 +201,14 @@ def _at_rest_hooks(harness, *, session_id: str, workdir, evidence, sensitive):
     """
     from rsiplat.runner.session_liveness import at_rest, heartbeat_writer
     from rsiplat.runner.trace_evidence import snapshot_writer
+    from rsiplat.runner.native_checkpoint import checkpoint_snapshot_writer
     return at_rest(
         heartbeat_writer(session_id=session_id,
                          interval_s=int(_seconds("RSI_SESSION_HEARTBEAT_S", 60))),
         snapshot_writer(harness, session_id=session_id, workdir=workdir,
                         spec=evidence, secrets=sensitive),
+        checkpoint_snapshot_writer(harness, session_id=session_id, workdir=workdir,
+                                   spec=evidence, secrets=sensitive),
     )
 
 

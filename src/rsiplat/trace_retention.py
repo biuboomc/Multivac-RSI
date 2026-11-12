@@ -232,3 +232,90 @@ def retain_worker_native_checkpoint(compute,lease,*,workdir,destination,engine,s
         os.chmod(path,0o600);json.dump(result,output,indent=2);output.write('\n')
     if not result['retained'] and spec.native_checkpoint=='required':raise TraceEvidenceError('required native checkpoint was not retained')
     return result
+
+
+#: The newest pulled checkpoint snapshot on the Host, and the record beside it.
+CHECKPOINT_SNAPSHOT_REL = "native_checkpoint_snapshot.tar.gz"
+CHECKPOINT_SNAPSHOT_RECORD_REL = "native_checkpoint_snapshot.json"
+
+
+def pull_native_checkpoint_snapshot(compute, lease, *, workdir: str, destination: Path, engine: str,
+                                    session_id: str, spec: AgentEvidenceSpec, secrets=(), resolver=None) -> dict | None:
+    """Pull the worker's newest per-turn checkpoint snapshot; None when none is usable.
+
+    Mirrors pull_native_trace_snapshot: validated exactly as the end-of-session
+    checkpoint is, a receipt/archive mismatch is the ordinary race and is
+    retried on the next pull, and nothing here raises.
+    """
+    from rsiplat.runner.native_checkpoint import (STREAM_ARCHIVE_REL as CP_ARCHIVE,
+        STREAM_RECEIPT_REL as CP_RECEIPT, validate_native_checkpoint)
+    if spec.native_checkpoint == "disabled" or engine != "dsh":
+        return None
+    try:
+        receipt_path = _resolve(compute, compute.get(lease, str(PurePosixPath(workdir) / CP_RECEIPT)), resolver)
+        if receipt_path.stat().st_size > 512 * 1024:
+            return None
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        if receipt.get("ok") is not True or receipt.get("engine") != engine or receipt.get("session_id") != session_id:
+            return None
+        path = _resolve(compute, compute.get(lease, str(PurePosixPath(workdir) / CP_ARCHIVE)), resolver)
+        verified = validate_native_checkpoint(path, session_id=session_id, max_bytes=spec.max_bytes, secrets=secrets)
+        if any(receipt.get(key) != value for key, value in verified.items()):
+            return None
+    except Exception:
+        return None
+    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(destination, 0o700)
+    retained = destination / CHECKPOINT_SNAPSHOT_REL
+    staging = retained.with_suffix(retained.suffix + ".partial")
+    with staging.open("wb") as output, path.open("rb") as source:
+        os.chmod(staging, 0o600)
+        shutil.copyfileobj(source, output)
+    os.replace(staging, retained)
+    record = {**verified, "schema_version_record": "rsiplat.native_checkpoint_snapshot.v1",
+              "pulled_at": time.time(), "archive": CHECKPOINT_SNAPSHOT_REL, "is_prefix_of_session": True}
+    text = destination / CHECKPOINT_SNAPSHOT_RECORD_REL
+    temporary = text.with_suffix(text.suffix + ".partial")
+    with temporary.open("w", encoding="utf-8") as stream:
+        os.chmod(temporary, 0o600)
+        json.dump(record, stream, sort_keys=True)
+        stream.write("\n")
+    os.replace(temporary, text)
+    return record
+
+
+def accept_native_checkpoint_snapshot(destination: Path, *, session_id: str, spec: AgentEvidenceSpec,
+                                      secrets=()) -> dict | None:
+    """Make the newest pulled checkpoint snapshot the retained checkpoint, or None.
+
+    Called only when the end-of-session checkpoint was not retained. The
+    snapshot is re-validated, installed where the end-of-session copy would be
+    (``native_checkpoint.tar.gz``) and the retention receipt says it is a prefix
+    of the session, so a continuation resumes from the last whole turn instead
+    of having nothing.
+    """
+    from rsiplat.runner.native_checkpoint import validate_native_checkpoint
+    destination = Path(destination)
+    archive = destination / CHECKPOINT_SNAPSHOT_REL
+    receipt_path = destination / "retention_receipt.json"
+    target = destination / "native_checkpoint.tar.gz"
+    if not archive.is_file() or archive.is_symlink() or target.exists() or target.is_symlink():
+        return None
+    try:
+        verified = validate_native_checkpoint(archive, session_id=session_id, max_bytes=spec.max_bytes, secrets=secrets)
+        previous = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.is_file() else {}
+    except Exception:
+        return None
+    with target.open("xb") as output, archive.open("rb") as source:
+        os.chmod(target, 0o600)
+        shutil.copyfileobj(source, output)
+    result = {**verified, "retained": True, "mode": spec.native_checkpoint, "source": "stream_snapshot",
+              "is_prefix_of_session": True,
+              "end_of_session_error": previous.get("error_type") or previous.get("reason")}
+    temporary = receipt_path.with_suffix(".partial")
+    with temporary.open("w", encoding="utf-8") as output:
+        os.chmod(temporary, 0o600)
+        json.dump(result, output, indent=2)
+        output.write("\n")
+    os.replace(temporary, receipt_path)
+    return result

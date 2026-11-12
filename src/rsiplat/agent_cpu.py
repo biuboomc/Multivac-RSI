@@ -612,14 +612,23 @@ def _start_trace_streaming(compute, lease, *, workdir, destination, engine, sess
     """A running :class:`_TraceStreaming`, or None when this run does not stream."""
     if spec is None or destination is None:
         return None
-    if spec.native_trace == "disabled" or int(getattr(spec, "stream_interval_s", 0) or 0) <= 0:
+    checkpoint = getattr(spec, "native_checkpoint", "disabled") != "disabled"
+    if (spec.native_trace == "disabled" and not checkpoint) or int(getattr(spec, "stream_interval_s", 0) or 0) <= 0:
         return None
-    from rsiplat.trace_retention import pull_native_trace_snapshot
+    from rsiplat.trace_retention import pull_native_checkpoint_snapshot, pull_native_trace_snapshot
 
     def pull():
-        return pull_native_trace_snapshot(compute, lease, workdir=workdir, destination=destination,
-                                          engine=engine, session_id=session_id, spec=spec,
-                                          secrets=secrets, resolver=resolver)
+        trace = pull_native_trace_snapshot(compute, lease, workdir=workdir, destination=destination,
+                                           engine=engine, session_id=session_id, spec=spec,
+                                           secrets=secrets, resolver=resolver)
+        # The checkpoint snapshot lands beside the end-of-session checkpoint,
+        # which is where a lost end falls back to it (C2).
+        held = (pull_native_checkpoint_snapshot(compute, lease, workdir=workdir,
+                                                destination=Path(destination).parent / "native_checkpoint",
+                                                engine=engine, session_id=session_id, spec=spec,
+                                                secrets=secrets, resolver=resolver)
+                if checkpoint else None)
+        return trace if trace is not None else held
 
     return _TraceStreaming(pull, int(spec.stream_interval_s)).start()
 
@@ -929,15 +938,26 @@ def _run_agent_cpu_worker(
                 from rsiplat.runner.trace_evidence import credential_values, TraceEvidenceError
                 if evid is None:
                     raise TraceEvidenceError("native checkpoint requires a Host evidence directory")
+                from rsiplat.trace_retention import accept_native_checkpoint_snapshot
                 try:
-                    retain_worker_native_checkpoint(compute, lid, workdir=work, destination=evid / "native_checkpoint",
+                    kept = retain_worker_native_checkpoint(compute, lid, workdir=work, destination=evid / "native_checkpoint",
                         engine=harness, session_id=session_id, spec=native_evidence,
                         secrets=credential_values(merged), resolver=artifacts_resolve)
+                    if kept.get("retained") is not True:
+                        # Optional mode does not raise; it still prefers the
+                        # newest whole-turn snapshot to having none.
+                        accept_native_checkpoint_snapshot(evid / "native_checkpoint", session_id=session_id,
+                            spec=native_evidence, secrets=credential_values(merged))
                 except TraceEvidenceError:
-                    marker = _evidence_marker(result, stop="checkpoint_capture_error", harness=harness,
-                        error="required native checkpoint was not retained", session_id=session_id)
-                    result = ExecResult(result.exit_code or 1, result.stdout + "\n" + marker + "\n",
-                        result.stderr, result.duration_s, timed_out=result.timed_out)
+                    # As for the trace: a checkpoint pulled at a turn boundary
+                    # while the session ran is a valid checkpoint of a prefix of
+                    # it, so a lost end costs the tail rather than all of it.
+                    if accept_native_checkpoint_snapshot(evid / "native_checkpoint", session_id=session_id,
+                            spec=native_evidence, secrets=credential_values(merged)) is None:
+                        marker = _evidence_marker(result, stop="checkpoint_capture_error", harness=harness,
+                            error="required native checkpoint was not retained", session_id=session_id)
+                        result = ExecResult(result.exit_code or 1, result.stdout + "\n" + marker + "\n",
+                            result.stderr, result.duration_s, timed_out=result.timed_out)
             try:
                 _pull_worker_live_env(
                     compute,
