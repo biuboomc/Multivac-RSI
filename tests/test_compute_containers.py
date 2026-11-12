@@ -202,8 +202,6 @@ def test_a_registry_credential_reaches_the_unit_only_on_stdin_and_is_fenced(iden
     credential = tmp_path / "docker-config.json"
     credential.write_text('{"auths": {"registry.test": {"auth": "c2VjcmV0LXZhbHVl"}}}', encoding="utf-8")
     backend, _ = _device(identity, tmp_path, registry_credential_file=str(credential))
-    assert "/root/.docker" in backend._process_boundary_policy["deny_read_roots"]
-    assert "/.auth" in backend._process_boundary_policy["deny_read_roots"]
     calls = []
     backend.run_trusted = lambda h, argv, timeout_s, stdin_text=None: (
         calls.append((list(argv), stdin_text)) or ExecResult(0, "", "", 0))
@@ -212,3 +210,25 @@ def test_a_registry_credential_reaches_the_unit_only_on_stdin_and_is_fenced(iden
     assert len(calls) == 2
     argv, stdin = calls[1]
     assert "c2VjcmV0LXZhbHVl" not in " ".join(argv) and "c2VjcmV0LXZhbHVl" in stdin
+    assert argv[-1] == "/var/lib/rsi-docker/client"  # inside the fenced daemon root
+
+
+def test_every_daemon_endpoint_lives_in_one_fenced_root_outside_research_writes(identity, tmp_path):
+    from rsiplat.compute.backends import rjob_container
+
+    backend, _ = _device(identity, tmp_path, daemon_root="/var/lib/rsi-docker")
+    assert list(backend._containers.docker_bin) == ["docker", "--config", "/var/lib/rsi-docker/client",
+                                                    "-H", "unix:///var/lib/rsi-docker/docker.sock"]
+    script = rjob_container._ENSURE_DAEMON
+    for flag in ('--host="unix://$root/docker.sock"', '--exec-root="$root/exec"', '--data-root="$root/data"'):
+        assert flag in script
+    assert 'chown "$guard:$guard" "$root" && chmod 0700 "$root"' in script
+    assert rjob_container.GUARD_UID != 0
+    calls = []
+    backend.run_trusted = lambda h, argv, timeout_s, stdin_text=None: (
+        calls.append(list(argv)) or ExecResult(0, "", "", 0))
+    backend._ensure_daemon("h")
+    assert calls[0][4:6] == ["/var/lib/rsi-docker", str(rjob_container.GUARD_UID)]
+    for unsafe in ("/tmp/docker", "/workspace", "relative", "/", "/var/../tmp/x"):
+        with pytest.raises(ValueError, match="daemon_root"):
+            _device(identity, tmp_path, daemon_root=unsafe)

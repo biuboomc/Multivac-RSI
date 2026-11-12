@@ -94,7 +94,8 @@ provider key stays in the Host process.
   `docker/container-device/Dockerfile`) and
   `container_device_registry_credential` (the path of a docker `config.json`
   the control host already holds; it is copied into each unit for the nested
-  daemon's pulls and denied to research code). The platform ships no default
+  daemon's pulls). The daemon's sockets, state and that credential sit in a
+  root-only directory research code cannot enter. The platform ships no default
   for any of them.
 
 WildClawBench task data follows an important upstream convention: a task's

@@ -292,8 +292,16 @@ OSWorld 在启动预检查控制主机的 `kvm`，`allow_software_emulation` 是
 `proc_runtime_writes`，本设备要求关闭（关闭后凭据探针通过：`/.auth` 读被拒）；
 单元镜像须自带 Docker 与 QEMU（`docker/container-device/Dockerfile`）；嵌套 overlay 挂载失败，守护进程用 `dockerd_args: ["--storage-driver=vfs"]`；嵌套守护进程拉取站点镜像仓库需要凭据
 （匿名拉取 401）：`registry_credential_file` 指向控制机上已有的 docker `config.json`
-（站点值 `container_device_registry_credential`），在单元里写到 `/root/.docker`（经 stdin，
-不进日志），该目录加入研究边界的 `deny_read_roots`。注意：特权单元里的 Docker 套接字
-对边界内的研究代码同样可连（Landlock 不管 unix socket 连接），研究代码因此可借守护进程
-越过边界；需要隔离研究代码时不要把它放到这类设备上，或另行收紧套接字。
+（站点值 `container_device_registry_credential`），经 stdin 写入单元，不进日志。
+
+**守护进程与研究代码隔离**。研究命令在单元里是 uid 0 但能力全部丢弃
+（`process_boundary`），因此受普通文件权限约束；Landlock 不管 unix socket 连接，单靠它挡不住。
+守护进程的全部端点——API 套接字、exec root（containerd 套接字与 runc 状态）、data root、
+镜像仓库凭据——都放在同一个 `daemon_root`（默认 `/var/lib/rsi-docker`，必须在研究可写根之外）
+下，该目录属主为另一个 uid（65534）、权限 0700。守护进程与 Host 可信命令（带能力的 root）可以
+进入；研究代码连目录内的名字都查不到。实测（特权单元，研究边界内）：`docker.sock`、
+containerd 各套接字、凭据文件、目录列表均为 `EACCES`，`docker -H … version` 报
+permission denied，单元内无抽象套接字；同一探针作为可信命令全部可达，`compute.container.*`
+照常工作。余留：研究代码仍可向守护进程发信号（同 uid），只能造成拒绝服务；拷贝暂存目录在
+`/tmp` 下（研究可写），暂存路径为随机名。
 

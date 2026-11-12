@@ -25,25 +25,34 @@ own device, in the same ``{"backend": ..., "options": ...}`` specification.
 
 A privileged unit has a writable ``/proc/sys``; the research process boundary
 refuses ``proc_runtime_writes`` there, so this device requires it off.
+
+**The daemon is fenced off from research code.** Research commands run as uid 0
+with every capability dropped (``process_boundary``), so file permissions bind
+them. Every endpoint of the nested daemon -- its API socket, its exec root
+(containerd's socket and runc state), its data root and the registry
+credential -- lives under one ``daemon_root`` owned by a distinct uid with mode
+0700. Trusted Host commands (root with capabilities) and the daemon itself
+reach it; research code cannot even look up a name inside it. Landlock alone
+would not do this: it does not govern unix-socket connects.
 """
 from __future__ import annotations
 
-import copy
 from dataclasses import replace
-from pathlib import Path
-import shlex
+from pathlib import Path, PurePosixPath
+import re
 import threading
 from typing import Mapping, Sequence
 
 from rsiplat.compute.backend import BackendError, Capabilities, Handle
-from rsiplat.compute.backends.rjob_rlaunch import _DEFAULT_PROCESS_BOUNDARY, RjobRlaunchBackend
+from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
 from rsiplat.compute.containers import CONTAINER_DEVICE, NestedContainerOps, container_capabilities
 from rsiplat.compute.devices import validate_devices
 from rsiplat.compute.lease import ExecResult
 
 MODEL_ID = "rjob-container"
-#: Where the nested docker CLI finds a registry credential; research code is denied reading it.
-REGISTRY_CREDENTIAL_DIR = "/root/.docker"
+#: Owner of ``daemon_root``: any uid other than 0 works (research runs as uid 0
+#: without capabilities); ``nobody`` exists in every image.
+GUARD_UID = 65534
 
 #: Started only when ``docker version`` cannot reach a daemon, with the site's
 #: ``dockerd_args`` (a nested unit usually needs ``--storage-driver=vfs``:
@@ -53,10 +62,14 @@ REGISTRY_CREDENTIAL_DIR = "/root/.docker"
 #: try.  Its log stays in the unit.
 _ENSURE_DAEMON = r'''
 set -u
-docker_bin="$1"; base="$2"; shift 2
+root="$1"; guard="$2"; base="$3"; shift 3
+docker_bin="docker --config $root/client -H unix://$root/docker.sock"
+mkdir -p "$root/client" "$root/exec" "$root/data"
+chown "$guard:$guard" "$root" && chmod 0700 "$root" || exit 1
 if $docker_bin version >/dev/null 2>&1; then exit 0; fi
 start() {
-  nohup dockerd --host=unix:///var/run/docker.sock $base "$@" >/tmp/rsi-dockerd.log 2>&1 </dev/null &
+  nohup dockerd --host="unix://$root/docker.sock" --exec-root="$root/exec" --data-root="$root/data" \
+    --pidfile="$root/dockerd.pid" $base "$@" >"$root/dockerd.log" 2>&1 </dev/null &
   for _ in $(seq 1 60); do
     if $docker_bin version >/dev/null 2>&1; then exit 0; fi
     if ! kill -0 $! 2>/dev/null; then return 1; fi
@@ -66,7 +79,7 @@ start() {
 }
 start || true
 if [ "$#" -gt 0 ]; then start "$@" || true; fi
-tail -c 2000 /tmp/rsi-dockerd.log >&2
+tail -c 2000 "$root/dockerd.log" >&2
 exit 1
 '''
 
@@ -74,7 +87,7 @@ exit 1
 class RjobContainerBackend(RjobRlaunchBackend):
     """Privileged rjob units with declared devices and nested-container capabilities."""
 
-    def __init__(self, *, devices: Sequence[str], privileged: bool, container_cli: Sequence[str] = ("docker",),
+    def __init__(self, *, devices: Sequence[str], privileged: bool, daemon_root: str = "/var/lib/rsi-docker",
                  dockerd_args: Sequence[str] = (), dockerd_fallback_args: Sequence[str] = (),
                  container_staging_root: str = "/tmp/rsi-nested", registry_credential_file: str | None = None,
                  **rjob_options) -> None:
@@ -90,9 +103,9 @@ class RjobContainerBackend(RjobRlaunchBackend):
             extra += ["--privileged", "true"]
             if rjob_options.get("proc_runtime_writes"):
                 raise ValueError("a privileged unit has a writable /proc/sys; set proc_runtime_writes false")
-        if isinstance(container_cli, str) or not container_cli or any(
-                not isinstance(part, str) or not part or any(c.isspace() for c in part) for part in container_cli):
-            raise ValueError("container_cli must be a nonempty argv prefix")
+        if (not isinstance(daemon_root, str) or not re.fullmatch(r"/[A-Za-z0-9._/-]+", daemon_root)
+                or ".." in PurePosixPath(daemon_root).parts or PurePosixPath(daemon_root) == PurePosixPath("/")):
+            raise ValueError("daemon_root must be a plain absolute directory")
         for name, flags in (("dockerd_args", dockerd_args), ("dockerd_fallback_args", dockerd_fallback_args)):
             if isinstance(flags, str) or any(not isinstance(part, str) or not part.startswith("--")
                                              or any(c.isspace() for c in part) for part in flags):
@@ -102,10 +115,12 @@ class RjobContainerBackend(RjobRlaunchBackend):
             # is copied into the unit for the nested daemon's pulls and never logged.
             if not Path(registry_credential_file).is_file():
                 raise ValueError("registry_credential_file must name a readable file on the Host")
-            policy = copy.deepcopy(dict(rjob_options.pop("process_boundary_policy", None) or _DEFAULT_PROCESS_BOUNDARY))
-            policy["deny_read_roots"] = [*policy.get("deny_read_roots", ()), REGISTRY_CREDENTIAL_DIR]
-            rjob_options["process_boundary_policy"] = policy
         super().__init__(extra_submit_args=extra, **rjob_options)
+        root = PurePosixPath(daemon_root)
+        if any(root == PurePosixPath(writable) or root.is_relative_to(writable) or PurePosixPath(writable).is_relative_to(root)
+               for writable in self._process_boundary_policy["writable_roots"]):
+            raise ValueError("daemon_root must lie outside every research-writable root")
+        self._daemon_root = daemon_root
         self._registry_credential_file = registry_credential_file
         self._privileged = privileged
         self._dockerd_args = tuple(dockerd_args)
@@ -113,7 +128,9 @@ class RjobContainerBackend(RjobRlaunchBackend):
         self._daemon_ready: set[str] = set()
         self._daemon_lock = threading.Lock()
         self._containers = NestedContainerOps(self._trusted_run, self.copy_in, self.copy_out,
-                                              docker_bin=container_cli, staging_root=container_staging_root,
+                                              docker_bin=("docker", "--config", daemon_root + "/client",
+                                                          "-H", "unix://" + daemon_root + "/docker.sock"),
+                                              staging_root=container_staging_root,
                                               ensure_daemon=self._ensure_daemon)
 
     # -------------------------------------------------------------- declaration
@@ -144,17 +161,16 @@ class RjobContainerBackend(RjobRlaunchBackend):
         with self._daemon_lock:
             if handle in self._daemon_ready:
                 return
-        result = self._trusted_run(handle, ["bash", "-c", _ENSURE_DAEMON, "rsi-ensure-dockerd",
-                                            shlex.join(self._containers.docker_bin), " ".join(self._dockerd_args),
-                                            *self._dockerd_fallback],
+        result = self._trusted_run(handle, ["bash", "-c", _ENSURE_DAEMON, "rsi-ensure-dockerd", self._daemon_root,
+                                            str(GUARD_UID), " ".join(self._dockerd_args), *self._dockerd_fallback],
                                    120, None)
         if result.exit_code != 0:
             raise BackendError("container daemon is not available in the unit: "
                                + (result.stderr or result.stdout)[-1500:])
         if self._registry_credential_file is not None:
             installed = self._trusted_run(
-                handle, ["bash", "-c", 'umask 077; mkdir -p "$1"; cat > "$1/config.json"', "rsi-registry-credential",
-                         REGISTRY_CREDENTIAL_DIR], 60,
+                handle, ["bash", "-c", 'umask 077; cat > "$1/config.json"', "rsi-registry-credential",
+                         self._daemon_root + "/client"], 60,
                 Path(self._registry_credential_file).read_text(encoding="utf-8"))
             if installed.exit_code != 0:
                 raise BackendError("the registry credential could not be installed in the unit")
