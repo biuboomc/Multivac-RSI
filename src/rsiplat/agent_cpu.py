@@ -184,6 +184,26 @@ def _reject_host_home(label: str, value: str, home: Path) -> None:
         raise ValueError(f"{label} must not hand the host home directory to the agent")
 
 
+SESSION_HOLD_ENV = "RSIPLAT_TEST_HOLD_LEASE_AFTER_SESSION_S"
+
+
+def _hold_lease_after_session() -> None:
+    """Test instrumentation: keep the lease (and the Gate) up after the session exec returns.
+
+    A transport cut ends the exec at once and the lease is released seconds
+    later, which also ends whatever the cut left running on the unit. Holding
+    the lease for a few minutes is what lets a cut experiment observe whether
+    the runner outlived its connection and could still reach the Gate. Set
+    only in a controller's own environment; unset (the default) it is a no-op.
+    """
+    try:
+        hold = float(os.environ.get(SESSION_HOLD_ENV, "") or 0)
+    except ValueError:
+        return
+    if hold > 0:
+        time.sleep(min(hold, 1800.0))
+
+
 def _reject_unix_gate(value: str) -> None:
     if parse_gate_endpoint(value)[0] != "tcp":
         raise ValueError(
@@ -883,6 +903,7 @@ def _run_agent_cpu_worker(
                     env=merged or None,
                     inactivity_timeout_s=max(0, int(session_inactivity_timeout_s or 0)),
                 )
+                _hold_lease_after_session()
             finally:
                 if streaming is not None:
                     streaming.stop()
