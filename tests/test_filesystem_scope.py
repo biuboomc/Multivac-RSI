@@ -111,12 +111,12 @@ def test_docker_refuses_whitelist_instead_of_using_unfiltered_bridge():
     )
     assert any("network=whitelist" in reason for reason in backend.capabilities().unsupported(request))
     with pytest.raises(BackendError, match="whitelist"):
-        build_run_argv(docker_bin=["docker"], name="n", image="trusted", mem_gb=1,
+        build_run_argv(sleep_s=60, docker_bin=["docker"], name="n", image="trusted", mem_gb=1,
                        cpu=1, network=NetworkMode.WHITELIST, env={})
 
 
 def test_scoped_docker_rejects_unresolved_mount_instead_of_losing_workspace():
     with pytest.raises(BackendError, match="unresolved"):
-        build_run_argv(docker_bin=["docker"], name="n", image="trusted", mem_gb=1,
+        build_run_argv(sleep_s=60, docker_bin=["docker"], name="n", image="trusted", mem_gb=1,
                        cpu=1, network=NetworkMode.NONE, env={}, read_only_root=True,
                        writable_paths=("/workspace",), mounts=(Mount("workspace://", "/workspace", False),))

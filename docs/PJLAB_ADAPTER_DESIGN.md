@@ -111,7 +111,7 @@ may_preempt       = true
 |---|---|---|
 | `provision` | `sandboxctl sandbox create --image ... --name ... --cpu ... --memory ... --lifecycle-minutes ...` | Environment 的 image、entrypoint、resources、ports 和 volumes 是不可变配置；使用稳定 hash/name 复用精确匹配的 Environment |
 | `status` | `sandboxctl sandbox status --id ...` | 区分创建、排队、Running、命令失败和应用失败；API 返回成功不等于 workload 成功 |
-| `exec` | `sandboxctl sandbox exec --id ... --command ... --command-timeout ...` | 默认 entrypoint 是 `sleep inf`；命令超时需映射到 `ExecResult.timed_out` |
+| `exec` | `sandboxctl sandbox exec --id ... --command ... --command-timeout ...` | 默认 entrypoint 是有限的 `sleep <N>`（N 由 lifecycle 决定，可由 `placeholder_max_s` 压低）；命令超时需映射到 `ExecResult.timed_out` |
 | `copy_in` | `sandbox upload`（文本可用 `write`） | 二进制走 upload；目录先本地归档再上传 |
 | `copy_out` | `sandbox download` | 下载到临时文件并原子替换，再交给 artifact store 做哈希校验 |
 | `logs` | provider 日志接口或在 sandbox 内由 agent 自建日志文件后 download | 不应假设 rjob 的 logs 语义；没有流式日志时返回空迭代器并依赖 status/exec 结果 |
