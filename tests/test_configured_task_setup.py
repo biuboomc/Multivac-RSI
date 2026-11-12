@@ -593,3 +593,15 @@ def test_an_unknown_unselected_fallback_is_refused_before_the_run_starts(tmp_pat
         ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {"unselected_fallback": True}})
     configured._check_finalization({"unselected_fallback": "none"})
     configured._check_finalization({})
+
+
+def test_a_parent_carved_budget_may_exceed_the_child_package(tmp_path, plugin):
+    """The carve is the parent's to bound; a standalone run still may not raise."""
+    config, package = _package(tmp_path)
+    options = {**_options(tmp_path), "overrides": {"budget": {"lease_count": package.task_spec.budget.lease_count + 100}}}
+    with pytest.raises(ValueError, match="lease_count"):
+        ConfiguredTaskSetup(**options).prepare_package(package)
+    setup = ConfiguredTaskSetup(**options)
+    setup.budget_carved_by_parent = True
+    prepared = setup.prepare_package(package)
+    assert prepared.task_spec.budget.lease_count == package.task_spec.budget.lease_count + 100

@@ -593,7 +593,11 @@ class ConfiguredTaskSetup:
         spec = package.task_spec
         if "budget" in self.overrides:
             asked = thaw_json(self.overrides["budget"])
-            _tighten_only_budget(spec.budget, asked, declared_budget_ceilings(spec))
+            if not getattr(self, "budget_carved_by_parent", False):
+                # A layered child's budget is the parent's carve, bounded by the
+                # parent's budget it is charged to; v02bfix-a3-20261113a's child
+                # (wall_s 259200 over a 172800 package) was refused otherwise.
+                _tighten_only_budget(spec.budget, asked, declared_budget_ceilings(spec))
             spec = replace(spec, budget=replace(spec.budget, **asked))
         if "stop" in self.overrides:
             spec = replace(spec, extra={**spec.extra, "iteration_stop": thaw_json(self.overrides["stop"])})

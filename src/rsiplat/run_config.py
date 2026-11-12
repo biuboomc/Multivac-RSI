@@ -522,7 +522,10 @@ class RunConfig:
         # --check-only accepted wall_s 999999 because nothing here looked.
         _check_task_evaluation_options(thaw_json(self.task_setup_options or {}), self.package)
         asked = (dict(thaw_json(self.task_setup_options or {})).get("overrides") or {}).get("budget")
-        if isinstance(asked, Mapping):
+        if isinstance(asked, Mapping) and not self.child_control:
+            # A child's budget is carved by its parent from the parent's own
+            # budget, which the child's usage is charged to (rsiplat.child_runs);
+            # the package's standalone budget is not its bound.
             from rsiplat.task_setups.configured import _tighten_only_budget, declared_budget_ceilings
             _tighten_only_budget(package.task_spec.budget, dict(asked),
                                  declared_budget_ceilings(package.task_spec))
@@ -906,6 +909,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     setup = DefaultTaskSetup()
     if config.task_setup:
         setup = validate_setup(launch_factories["task_setup"](**thaw_json(config.task_setup_options)))
+        if config.child_control:
+            setup.budget_carved_by_parent = True
     validate_research_bindings(setup,config)
     invocation_levels = ()
     if config.invocation_levels:

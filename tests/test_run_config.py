@@ -801,3 +801,23 @@ def test_static_check_refuses_evaluation_options_the_plugin_cannot_take():
         _check_task_evaluation_options({"evaluation": {"plugin": "layer", "options": {
             "base_config": "x.json", "evaluator_compute": {"options": {}}}}})
     _check_task_evaluation_options({"evaluation": {"plugin": "layer", "options": {"base_config": "x.json"}}})
+
+
+def test_a_layered_childs_carved_budget_is_not_held_to_its_package(tmp_path):
+    """v02bfix-a3-20261113a: the parent's carve (wall_s 259200) was refused for the
+    epfl child (package 172800); the carve is bounded by the parent's own budget."""
+    from rsiplat.task_package import load_task_package
+    path, raw = setup_config(tmp_path)
+    packaged = load_task_package(tmp_path / 'package').task_spec.budget.wall_s
+    raw['task_setup'] = {'plugin': 'user-task', 'options': {'overrides': {'budget': {'wall_s': packaged + 1}}}}
+    path.write_text(json.dumps(raw))
+    config = RunConfig.load(path)
+    with pytest.raises(ValueError, match='wall_s: the task package allows'):
+        config.check()
+    object.__setattr__(config, 'child_control', {'child_id': 'l001'})
+    try:
+        config.check()
+    except ValueError as error:
+        assert 'task package allows' not in str(error)
+    except Exception:
+        pass
