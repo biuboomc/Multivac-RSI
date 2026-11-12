@@ -47,6 +47,7 @@ from rsiplat.compute.backend import (
     SessionChannel,
 )
 from rsiplat.compute.lease import ExecResult, Usage
+from rsiplat.compute.placeholder import PlaceholderBound
 
 
 DEFAULT_RUNNER_IMAGE = "rsiplat-agent-runner:full"
@@ -122,13 +123,18 @@ def build_run_argv(
     workdir: str = "/workspace",
     read_only_root: bool = False,
     writable_paths: Sequence[str] = (),
+    sleep_s: int,
 ) -> list[str]:
     """Construct ``docker run -d ...`` argv for a long-lived work unit.
 
-    Entrypoint is overridden to ``sleep infinity`` so the agent-runner image
+    Entrypoint is overridden to ``sleep <sleep_s>`` so the agent-runner image
     stays alive for subsequent ``docker exec`` calls (its default entrypoint
-    would otherwise run a one-shot harness turn and exit).
+    would otherwise run a one-shot harness turn and exit). The sleep is
+    finite (``rsiplat.compute.placeholder``): when it ends the container
+    exits 0, and no restart policy is set, so it stays exited.
     """
+    if type(sleep_s) is not int or sleep_s < 1:
+        raise BackendError(f"placeholder sleep must be a positive whole number of seconds, got {sleep_s!r}")
     if network == NetworkMode.WHITELIST:
         raise BackendError("docker backend cannot enforce whitelist egress; refusing unfiltered bridge")
     from rsiplat.compute.backend import validate_filesystem_scope
@@ -179,7 +185,7 @@ def build_run_argv(
         mode = "ro" if m.read_only else "rw"
         argv.extend(["-v", f"{m.src}:{m.dst}:{mode}"])
 
-    argv.extend([image, "infinity"])
+    argv.extend([image, str(sleep_s)])
     return argv
 
 
@@ -317,6 +323,7 @@ class DockerSiblingBackend:
         workspace_root: str | Path | None = None,
         workspace_mount: str = DEFAULT_WORKSPACE_MOUNT,
         detect: bool = True,
+        placeholder_max_s: int | None = None,
     ):
         """
         Parameters
@@ -359,6 +366,7 @@ class DockerSiblingBackend:
             self._workspace_mount = _validate_workspace_mount(workspace_mount)
         self._units: dict[Handle, _Unit] = {}
         self._lock = threading.Lock()
+        self._placeholder = PlaceholderBound.from_options(placeholder_max_s)
 
     def supports(self, feature: str) -> bool:
         """Honest probe: real sibling implementation (daemon may still fail at provision)."""
@@ -394,6 +402,7 @@ class DockerSiblingBackend:
             may_preempt=False,
             supports_pools=True,
             scoped_filesystem=True,
+            bounded_placeholder=True,
             notes=(
                 "host-side sibling containers via docker CLI; never mounts "
                 "docker.sock into the agent; no --privileged / host-network; "
@@ -510,6 +519,7 @@ class DockerSiblingBackend:
             workdir=self._workdir,
             read_only_root=req.policy.read_only_root,
             writable_paths=req.policy.writable_paths,
+            sleep_s=self._placeholder.seconds(req.spec.timeout_s),
         )
         proc = self._run_cli(argv, timeout_s=120)
         if proc.returncode != 0:
