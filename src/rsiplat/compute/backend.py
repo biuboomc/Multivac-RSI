@@ -180,6 +180,11 @@ class Capabilities:
     #: observe that must declare False and refuse a non-zero bound rather than
     #: ignore it, because ignoring it would report a bound that is not applied.
     exec_inactivity_bound: bool = False
+    #: Units are kept alive by a bounded placeholder (``rsiplat.compute.placeholder``)
+    #: and run nothing else of their own, so a unit that exits by itself while
+    #: its lease is held has reached the end of its lifetime: the gateway
+    #: records the lease as expired (TIMEOUT), not as an infrastructure failure.
+    bounded_placeholder: bool = False
 
     def unsupported(self, resolved: ResolvedLease) -> list[str]:
         """Return human-readable reasons this backend cannot honour the lease."""

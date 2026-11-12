@@ -81,6 +81,7 @@ from rsiplat.compute.backend import (
 
 
 from rsiplat.compute.lease import ExecResult, Role, Usage, LeaseRejected
+from rsiplat.compute.placeholder import PlaceholderBound
 from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget, ConfinedSshChannel
 from rsiplat.compute import detached_exec
 from rsiplat.compute.execution import ExecutionHandle, ExecutionObservation, ExecutionRequest
@@ -323,8 +324,11 @@ class RjobRlaunchBackend:
         workspace_mode: int = 0o755,
         transfer_temp_root: str | Path | None = None,
         direct_ssh_port: int | None = None,
+        placeholder_max_s: int | None = None,
     ) -> None:
         self._transport = transport or LocalTransport()
+        # How long a job's placeholder may keep it alive (rsiplat.compute.placeholder).
+        self._placeholder = PlaceholderBound.from_options(placeholder_max_s)
         self._rjob = rjob_bin
         if not isinstance(automount_service_account_token, bool):
             raise ValueError("automount_service_account_token must be boolean")
@@ -424,7 +428,12 @@ class RjobRlaunchBackend:
         self._gpu_private_machine = (private_machine if gpu_private_machine is None
                                      else gpu_private_machine)
         self._preemptible = preemptible
-        self._auto_restart = auto_restart
+        # A job whose finite placeholder ended exits 0 and must leave the
+        # scheduler; a restart would hold its resources for another lifetime.
+        if str(auto_restart).strip().lower() != "false":
+            raise ValueError("auto_restart must be false: a lease's job exits when its placeholder "
+                             "ends and must not be restarted")
+        self._auto_restart = "false"
         self._default_cpu = float(default_cpu)
         self._default_memory_mb = int(default_memory_mb)
         self._ssh_gateway = _required_option("ssh_gateway", ssh_gateway)
@@ -536,9 +545,10 @@ class RjobRlaunchBackend:
                 root in {'/', '/opt'} or root.startswith('/opt/rsiplat-runtime')
                 for root in self._process_boundary_policy['writable_roots']),
             offline_loopback=self._offline_loopback,
+            bounded_placeholder=True,
             notes=(
                 "real PJLab rjob; zero mounts; SSH keys adapter-held; "
-                "gpu metrics not sampled"
+                "gpu metrics not sampled; finite placeholder sleep"
             ),
         )
 
@@ -1075,7 +1085,11 @@ class RjobRlaunchBackend:
         self._reject_mounts((platform_mount,), platform_name=platform_name)
         args.append(f"--mount={platform_mount.src}:{platform_mount.dst}")
         args.extend(RSI_FUSE_ARG)
-        args.extend(["--", "bash", "-lc", "echo RSI_RJOB_WORKER_OK; sleep infinity"])
+        # The job's main process is a finite sleep: when it ends the job exits
+        # 0 and leaves the scheduler (no auto-restart). See rsiplat.compute.placeholder.
+        placeholder_s = self._placeholder.seconds(req.spec.timeout_s)
+        args.extend(["--", "bash", "-lc",
+                     self._placeholder.shell(req.spec.timeout_s, marker="RSI_RJOB_WORKER_OK")])
 
         h = Handle(job_name)
         job = _Job(
@@ -1107,7 +1121,8 @@ class RjobRlaunchBackend:
                     self._jobs[actual] = job
                 h = Handle(actual)
                 job_name = actual
-            self._log(job, f"[rjob submit] name={job_name} image={image} gpu={req.spec.gpu}")
+            self._log(job, f"[rjob submit] name={job_name} image={image} gpu={req.spec.gpu} "
+                           f"placeholder_s={placeholder_s} lease_timeout_s={req.spec.timeout_s}")
             self._log(job, f"[rjob submit out] {text[:400]}")
             # Do not block until Running. ready_timeout is up to 3600s and holds
             # the lease lock, but `rsiplat lease request` aborts the RPC at 120s,
