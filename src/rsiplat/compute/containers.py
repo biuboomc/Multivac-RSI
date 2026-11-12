@@ -117,11 +117,12 @@ class NestedContainerOps:
     in the unit (the CLI talks to a privileged daemon), ``put(handle, host,
     unit)`` places a Host path at a unit path, and ``fetch(handle, unit,
     host_dir)`` places a unit path at ``host_dir/<basename>`` -- the same
-    semantics as ``ComputeBackend.copy_in/copy_out``.
+    semantics as ``ComputeBackend.copy_in/copy_out``. ``staging_root`` has no
+    default: it must be a unit directory research code cannot enter.
     """
 
     def __init__(self, run: Callable[..., ExecResult], put: Callable[..., None], fetch: Callable[..., None], *,
-                 docker_bin: Sequence[str] = ("docker",), staging_root: str = "/tmp/rsi-nested",
+                 docker_bin: Sequence[str] = ("docker",), staging_root: str,
                  ensure_daemon: Callable[[str], None] | None = None):
         self._unit_run, self._unit_put, self._unit_fetch = run, put, fetch
         self.docker_bin = [str(part) for part in docker_bin]

@@ -39,6 +39,11 @@ def _ops(results=None):
     return ops, runs, puts, fetches, ensured
 
 
+def test_staging_root_has_no_default():
+    with pytest.raises(TypeError, match="staging_root"):
+        NestedContainerOps(lambda *a: None, lambda *a: None, lambda *a: None)
+
+
 def test_capabilities_are_declared_with_a_required_handle_and_trusted_host_paths():
     declared = {item["capability_id"]: item for item in container_capabilities()}
     assert set(declared) == {"compute.container." + name for name in ("run", "exec", "copy_in", "copy_out",
