@@ -1,0 +1,118 @@
+# Inbound entry: submit a config, check on it, fetch the result
+
+This is for a harness outside the platform. It breaks a problem down into a
+run config, submits it, and later collects one result file and the final
+artifact. The entry has three commands, all run on the control host:
+
+```
+python -m rsiplat.inbound submit --config FILE|- [--run-id ID] [--patch NAME ...]
+                                 [--budget FIELD=VALUE ...] [--deadline SECONDS|ISO8601]
+                                 [--check-only] [--site PROFILE]
+python -m rsiplat.inbound status RUN_ID
+python -m rsiplat.inbound fetch  RUN_ID DEST_DIR
+python -m rsiplat.inbound result RUN_DIR [--out FILE]    # any run dir, never writes into it
+```
+
+Each command prints one JSON object. The exit code is 0 on success and 1 when
+the command is refused.
+
+## E1: a config that is not one of the repository's examples
+
+`submit` uses `scripts/launch_example.py --config FILE|- RUN_ID`, which you can
+also run directly. The caller's config is read as if it were a file in the
+snapshot's `examples/run_configs/`. Its relative `package`, its
+`{config_dir}` and its `base_config` paths therefore resolve the same way an
+example's do. It then gets the same treatment as an example: site binding
+(`{site:NAME}` and the placeholders), the `--check-plugins` pre-check, the
+driver probe and a detached controller. A config that would be refused as an
+example is refused here too.
+
+The launch keeps the text it was given as `caller_config.json`, beside
+`launch.json` in the launch record. `launch_inputs.json` records its
+`config_sha256`, and `rsiplat.run_control.clone` relaunches from that kept text.
+
+### Budget and deadline only tighten
+
+`--budget FIELD=VALUE` uses `BudgetSpec`'s own field names. `--deadline` is a
+number of seconds from now, or an ISO-8601 time. Both are written into the
+config's `task_setup.options.overrides.budget`, and both are compared with the
+value the run would otherwise get. That value is the config's own override if
+there is one. Otherwise it is the task package's `task_spec.json` budget, and
+failing that, the `BudgetSpec` default.
+
+- A `--budget` value that would raise a field is refused.
+- `--deadline` sets `wall_s = min(current, deadline)`. A deadline that is later
+  than the run's existing wall budget changes nothing.
+
+In a layer stack, only the top run's budget is tightened. The lower layers'
+own budget sections are left unchanged.
+
+`submit` also writes `inbound_submit.json` to the launch record. It holds what
+was asked for and what was tightened.
+
+## E2: `control/result.json` (`rsiplat.run_result.v1`)
+
+When the controller (`python -m rsiplat.run_config`) exits, it writes
+`control/result.json`. This happens on a normal return, on a stop signal and
+on a raised error. The file is put together from records the run has already
+written, and the run never measures anything new for it.
+
+| field | taken from |
+|---|---|
+| `verdict` | `{ok, stop, failure_type?, child_state?, level}`. For a layer stack this is the **L0** run's `control/monitor_result.json` (`level: "L0"`). `failure_type` is only the error type from `runtime_failure.json`. |
+| `run_verdict` | the top run's own `ok`/`stop` |
+| `candidate` | `{attempt_id, kind, selection_kind, path, is_dir, digest, recorded_digest, digest_verified, weight_hashes?}`. The selected attempt comes from the task finalization, `heval/candidate_selection.json` or `selection_intent.json`. The bytes are in `heval/frozen_candidates/<attempt>/`. `digest` is recomputed with `rsiplat.monitor.payload_digest`, the function the monitor used, and compared with the digest the run recorded. |
+| `candidate_kind` | `harness`, `weights` or `strategy`. `weights` means the finalization's artifact provenance recorded weights built from the candidate, or the Agent authored a `weights` improvement object. `strategy` is used when no candidate exists but an upper layer selected a change to the algorithm of the layer below it. |
+| `held_out` | From `final_evaluation/` or `formal_evaluation/`: the selected receipt and each baseline receipt, each with `metrics` and `scale` (`split`, `instances`, `score`, `phase`, `samples`, `metric`, `direction`, `n`, `stderr`). Also the finalization's own `score`, `baseline_score`, `accuracy_gain` and in-run `metrics`. |
+| `acceptance` | `stop`, the selection record, `selected_by` (the research owner the final protocol recorded), `final_requested`, the gate receipt of the selected attempt (`heval/evaluation_runs/<attempt>/receipt.json`) and its `last_result` feedback. For a layer stack it also has `layers[]`, with each layer's rounds (gate scores) and its last selecting decision and grounds. |
+| `strategy` | The top layer's last selected version (`control/layer/objects/decisions.jsonl` → `versions.jsonl` or `control/layer/versions/`) with path and digest. |
+| `sources` | every record that was read |
+
+Paths in the file are relative to the run directory, so a copied file can
+still be read.
+
+## E3: an end-to-end example on epfl6
+
+```
+# 1. The harness writes its config. Here it is the epfl6 example with a shorter Agent timeout.
+python3 -c 'import json; c=json.load(open("examples/run_configs/epfl_lut6_synthesis_configured.json")); \
+  c["agent"]["timeout_s"]=36000; print(json.dumps(c))' > my_epfl6.json
+
+# 2. Check it without starting anything. The run id stays free.
+python -m rsiplat.inbound submit --config - --run-id inb-epfl6-a --deadline 7200 \
+    --budget lease_count=50 --check-only < my_epfl6.json
+# {"run_id": "inb-epfl6-a", "ok": true, "check_ok": true, "recorded": false,
+#  "tightened": {"lease_count": {"from": 200, "to": 50},
+#                "wall_s": {"from": 172800, "to": 7200, "by": "deadline"}}, ...}
+
+# 3. Submit for real. It returns once the controller has been started and recorded.
+python -m rsiplat.inbound submit --config my_epfl6.json --run-id inb-epfl6-a --deadline 7200
+
+# 4. Poll. state is one of running | ended | stopped_without_result | not_started | unknown.
+python -m rsiplat.inbound status inb-epfl6-a
+
+# 5. Fetch once it has ended. DEST_DIR must be new or empty.
+python -m rsiplat.inbound fetch inb-epfl6-a ./inb-epfl6-a-out
+#   ./inb-epfl6-a-out/result.json
+#   ./inb-epfl6-a-out/candidate/solver/{run.sh,solve.py}   (digest_matches: true)
+```
+
+`fetch` refuses a run whose controller is still alive, and a run that has no
+`control/monitor_result.json`. If the run ended before `result.json` existed,
+`fetch` derives the result on the spot and does not write it into the run.
+
+## Read-only proofs (2026-11-12)
+
+These result files were produced with `result RUN_DIR --out ...` into a
+scratch directory. Nothing was written into the run directories.
+
+| run | verdict | kind | held-out (selected vs in-run baseline) | digest |
+|---|---|---|---|---|
+| v02acc-b1-20261111a | ok, selected | harness | mean_lut_ratio 1.8114 vs 1.9256 (test, 7 instances); gate 1.2974 (validation, 5) | verified |
+| v02acc-e1-a2-20261111b | ok, selected | harness | 2.4250 vs 1.9256, feasible 0.857; gate 1.2859 | verified |
+| v02acc-a3-20261111a | L0 failed (LeaseRejected); top task_finalization_failed | strategy | none | L0-lower-loop@v0001 manifest |
+| ac001-val-ai4ai-double-20261109b | L0 ok, selected; top task_finalization_failed | weights | 0.8886 vs 0.3923 (formal, n=413); gate 0.8906 (proxy, 128) | verified (patch); 3 checkpoint hashes |
+
+On e1-a2, `ok: true` comes with a held-out score that is worse than the
+baseline. A caller should therefore compare `held_out` with its baseline
+instead of reading `ok` as an improvement.

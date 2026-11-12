@@ -1310,6 +1310,20 @@ def _overlay_patches(path: Path) -> list:
     return overlay_list(json.loads(Path(path).read_text(encoding="utf-8")), "overlay " + str(path))
 
 
+def _record_run_result(config) -> None:
+    """Write ``control/result.json`` once the run has ended (``rsiplat.run_result``).
+
+    Derived only from what the run already recorded, and best-effort: a run's
+    outcome is its own records, so failing to summarise them never changes it.
+    """
+    try:
+        from rsiplat.run_result import write_result
+        write_result(config.run_dir)
+    except Exception as error:  # noqa: BLE001 - the summary must never fail the run
+        print(json.dumps({"result_file": "not written", "error_type": type(error).__name__}),
+              file=sys.stderr)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run an autonomous Agent from a platform configuration")
     parser.add_argument("config", type=Path)
@@ -1341,8 +1355,13 @@ def main(argv=None):
             except ControllerStop as stop:
                 report = {"ok": False, "stop": "controller_signal", "signal": str(stop)}
                 print(json.dumps(report, ensure_ascii=False))
+                _record_run_result(config)
                 _exit_abandoning_workers(130)
                 return 130
+            except BaseException:
+                _record_run_result(config)
+                raise
+            _record_run_result(config)
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report.get("ok") is True else 1
     except (ValueError, KeyError, TypeError, OSError) as error:
