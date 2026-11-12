@@ -152,6 +152,7 @@ class SessionPositions:
                           "outputs": list(operation.outputs), "inputs": sorted(inputs),
                           "prompt": self.prompt(step, operation, inputs),
                           "max_turns": self.max_turns, "turns": 0, "result": None,
+                          "taken": False,
                           "opened_at": self.clock()}
             self._activation = activation
             self._cond.notify_all()
@@ -168,13 +169,18 @@ class SessionPositions:
                         False, turns=activation["turns"], final=True,
                         note="the Agent session ended before it returned this position")
                     break
+                # The timeout bounds a session that never picks the position
+                # up. Once it has (``await`` returned it), the turns it runs
+                # are bounded by max_turns and the session's own deadline: a
+                # single dsh turn can legitimately run for over an hour
+                # (v02acc-d4-20261112a), and cutting it off discarded the work.
                 left = deadline - self.clock()
-                if left <= 0:
+                if left <= 0 and not activation["taken"]:
                     activation["result"] = SessionAnswer(
                         False, turns=activation["turns"],
-                        note=f"the Agent session returned nothing within {self.timeout_s:g} s")
+                        note=f"the Agent session did not take this position within {self.timeout_s:g} s")
                     break
-                self._cond.wait(min(left, 5.0))
+                self._cond.wait(min(left, 5.0) if left > 0 else 5.0)
             if self._activation is activation:
                 self._activation = None
             answer: SessionAnswer = activation["result"]
@@ -234,6 +240,10 @@ class SessionPositions:
             while True:
                 act = self._activation
                 if act is not None and act["result"] is None:
+                    if not act["taken"]:
+                        act["taken"] = True
+                        self._record("loop_position_taken", step=act["step"],
+                                     position=act["position"], performer=SESSION_ANSWERER)
                     return {"state": "activation", "activation": act["id"], "step": act["step"],
                             "position": act["position"], "operation": act["operation"],
                             "prompt": act["prompt"], "max_turns": act["max_turns"],

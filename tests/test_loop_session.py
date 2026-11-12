@@ -218,6 +218,23 @@ def test_a_timeout_declines_and_a_missing_output_is_a_notice(tmp_path):
                                 'result': {'outputs': {'candidate': 'c'}}})
     assert ended['activation_open'] is True and 'mutation' in ended['notice']
     clock[0] = 11.0
+    worker.join(1)
+    assert worker.is_alive(), 'a position the session has taken is not timed out mid-turn'
+    positions.session_ended()
+    worker.join(10)
+    assert answers[0].performed is False and answers[0].final is True
+
+
+def test_a_position_the_session_never_takes_times_out(tmp_path):
+    clock = [0.0]
+    positions = SessionPositions(workroot=tmp_path, timeout_s=10, clock=lambda: clock[0])
+    step, op = step_and_op()
+    answers = []
+    worker = threading.Thread(target=lambda: answers.append(positions.perform(step, op, {})))
+    worker.start()
+    while positions._activation is None:
+        pass
+    clock[0] = 11.0
     worker.join(10)
     assert answers[0].performed is False and 'within 10' in answers[0].note
 

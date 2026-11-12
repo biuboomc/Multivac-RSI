@@ -76,7 +76,11 @@ protocol (`.rsi/agent_next.json`).
   and `loop_position_returned`; the loop report carries `session_positions`.
   The runner report carries `loop_positions`. Turns are in the native trace.
 * **Deadlines.** Per activation: `loop.session_positions.timeout_s` (default
-  3600) on the host and `max_turns` (default 8) counted by the host. The
+  3600) bounds how long the host waits for the session to *take* the position
+  (`loop.await` returning it); once taken, the activation is bounded by
+  `max_turns` (default 8, counted by the host) and the session deadline, not
+  by wall time, because one dsh turn can run longer than an hour
+  (v02acc-d4-20261112a lost its round-1 position that way). The
   session deadline still ends the runner; the loop's own wall deadline
   (`loop.deadline`) is still checked at round boundaries.
 * **Failure.** A position not returned (declined, turn cap, timeout) refuses
