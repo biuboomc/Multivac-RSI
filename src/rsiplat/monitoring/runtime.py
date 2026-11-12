@@ -56,6 +56,11 @@ class RuntimeObserver:
         # No raw provider errors, environment or private evaluator output.
         result = {"schema_version": "rsiplat.monitor.result.v1", "ok": report.get("ok") is True and not failed,
                   "stop": report.get("stop"), "task_finalization": report.get("task_finalization")}
+        # Why it stopped, where the report says: the agent's own stop behind a
+        # failed finalization, and who asked for an operator's stop.
+        for name in ("agent_stop", "stop_request"):
+            if report.get(name):
+                result[name] = report[name]
         if failure_stage is not None:
             # Which stage of the worker session raised (agent_cpu.SESSION_FAILURE_STOPS).
             result["failure_stage"] = failure_stage

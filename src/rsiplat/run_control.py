@@ -195,13 +195,57 @@ def launch(site_path: Path, site: dict, example: str, run_id: str, *, patches=()
     return {**plan, **summary, "check_only": check_only, "ok": done.returncode == 0}
 
 
-def stop(site: dict, run_id: str, *, wait_s: float = 0.0) -> dict:
-    """Ask the controller to stop: one SIGTERM, never a second and never a kill."""
+def operator() -> str:
+    """Who is stopping a run, as this host names the account."""
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError, OSError):
+        return os.environ.get("USER") or os.environ.get("LOGNAME") or "unknown"
+
+
+def record_stop(site: dict, run_id: str, *, via: str, by: str | None = None,
+                pid=None) -> Path | None:
+    """Leave ``control/stop_request.json`` in the run directory before signalling.
+
+    A SIGTERM carries no sender, and an operator's stop was recorded as
+    ``stop: null`` with a ``ControllerStop`` failure: the run then listed as
+    active in both consoles and nothing said who stopped it. The controller
+    reads this file while it unwinds and records ``stop: operator_stop`` with
+    who and when, and the consoles read it even for a controller too old to.
+    """
+    from rsiplat.run_facts import OPERATOR_STOP, STOP_REQUEST
+    root = site.get("runs_root")
+    if not root or not RUN_ID.fullmatch(run_id):
+        return None
+    run_dir = Path(root) / run_id
+    if not (run_dir / "control").is_dir():
+        return None
+    path = run_dir / STOP_REQUEST
+    body = {"schema_version": "rsiplat.stop_request.v1", "reason": OPERATOR_STOP,
+            "by": by or operator(), "via": via, "at": time.time(),
+            "signal": "SIGTERM", "controller_pid": pid}
+    try:
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(path)
+    except OSError:
+        return None
+    return path
+
+
+def stop(site: dict, run_id: str, *, wait_s: float = 0.0, via: str = "command line",
+         by: str | None = None) -> dict:
+    """Ask the controller to stop: one SIGTERM, never a second and never a kill.
+
+    ``via`` and ``by`` are recorded with the request (see :func:`record_stop`).
+    """
     state = controller(site, run_id)
     if not state["recorded"]:
         raise ControlError(f"no controller was recorded for {run_id}")
     if not state["alive"]:
         return {**state, "signalled": False, "note": "the controller is already gone"}
+    recorded = record_stop(site, run_id, via=via, by=by, pid=state.get("pid"))
     try:
         os.kill(int(state["pid"]), signal.SIGTERM)
     except (OSError, ValueError) as error:
@@ -212,6 +256,7 @@ def stop(site: dict, run_id: str, *, wait_s: float = 0.0) -> dict:
             break
         time.sleep(0.5)
     return {**controller(site, run_id), "signalled": True,
+            "stop_request": str(recorded) if recorded else None,
             "note": "the controller unwinds through cleanup; a second signal would be fatal"}
 
 
@@ -229,4 +274,4 @@ def clone(site_path: Path, site: dict, run_id: str, new_run_id: str, *,
 
 
 __all__ = ["ControlError", "clone", "controller", "examples", "fragments", "launch",
-           "launch_inputs", "plan_launch", "site_profile", "stop"]
+           "launch_inputs", "operator", "plan_launch", "record_stop", "site_profile", "stop"]

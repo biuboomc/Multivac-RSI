@@ -141,3 +141,24 @@ def test_the_examples_and_fragments_offered_are_the_ones_on_disk():
     assert set(examples()) == {p.stem for p in (root / "run_configs").glob("*.json")}
     assert set(fragments()) == {p.stem for p in (root / "config_fragments").glob("*.json")}
     assert examples() == sorted(examples())
+
+
+def test_a_stop_leaves_who_asked_beside_the_run_before_it_signals(site, monkeypatch):
+    """A SIGTERM carries no sender: an operator's stop was recorded as stop null
+    and the run listed as active. The request is written before the signal."""
+    record(site, "live", {"pid": os.getpid()})
+    run = Path(site["runs_root"]) / "live"
+    (run / "control").mkdir(parents=True)
+    seen = []
+
+    def kill(pid, sig):
+        if sig == signal.SIGTERM:
+            seen.append((run / "control/stop_request.json").is_file())
+
+    monkeypatch.setattr(os, "kill", kill)
+    result = stop(site, "live", via="terminal console", by="someone")
+    assert seen == [True], "the request is there when the controller unwinds"
+    request = json.loads((run / "control/stop_request.json").read_text(encoding="utf-8"))
+    assert request["reason"] == "operator_stop" and request["by"] == "someone"
+    assert request["via"] == "terminal console" and isinstance(request["at"], float)
+    assert result["stop_request"].endswith("stop_request.json")
