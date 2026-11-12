@@ -286,3 +286,12 @@ def test_the_recorded_report_keeps_the_stop_under_an_evidence_failure(gpu_host,t
         assert recorded['native_evidence']['retained'] is not True
     finally:
         gpu_host.close()
+
+
+def test_codex_on_a_compute_worker_runs_without_the_bwrap_sandbox_unless_told():
+    """v02bfix-b3-20261112a: workspace-write failed every command with
+    "bwrap: setting up uid map: Operation not permitted" inside the worker lease."""
+    from rsiplat.agent_worker import compute_worker_engine_env
+    assert compute_worker_engine_env("codex", {"A": "1"}) == {"RSI_CODEX_SANDBOX": "danger-full-access", "A": "1"}
+    assert compute_worker_engine_env("codex", {"RSI_CODEX_SANDBOX": "workspace-write"})["RSI_CODEX_SANDBOX"] == "workspace-write"
+    assert compute_worker_engine_env("dsh", {"A": "1"}) == {"A": "1"}
