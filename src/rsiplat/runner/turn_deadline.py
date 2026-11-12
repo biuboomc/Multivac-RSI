@@ -16,6 +16,7 @@ margin the runner keeps to export its evidence and report.
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import signal
@@ -30,21 +31,48 @@ ERROR_KIND = "session_deadline"
 
 
 class TurnDeadline(Exception):
-    """A turn was still running at the session deadline."""
+    """A turn was still running at the session (or budget) deadline."""
 
 
-def seconds_left(environ=None, clock=time.time) -> float | None:
-    """Seconds until the session deadline; None when the session has none."""
-    raw = ((environ if environ is not None else os.environ).get(DEADLINE_ENV) or "").strip()
+#: The Host's runtime configuration, whose ``run_deadline_at`` is the session's
+#: budget deadline: the run's wall deadline less ``final_reserve_s``.
+RUNTIME_ENV = "RSI_AGENT_RUNTIME_CONFIG"
+
+
+def _finite(value) -> float | None:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def budget_deadline_at(environ=None) -> float | None:
+    """The run budget's deadline for this session (``run_deadline_at``), if the Host gave one."""
+    raw = (environ if environ is not None else os.environ).get(RUNTIME_ENV)
     if not raw:
         return None
     try:
-        value = float(raw)
+        runtime = json.loads(raw)
     except ValueError:
         return None
-    if not math.isfinite(value):
+    return _finite(runtime.get("run_deadline_at")) if isinstance(runtime, dict) else None
+
+
+def seconds_left(environ=None, clock=time.time) -> float | None:
+    """Seconds until the earlier of the session deadline and the budget deadline; None without either.
+
+    The budget deadline counts here too, not only between turns: in
+    inb-e4-epfl6-20261112b one turn ran 37 min past ``run_deadline_at`` (the
+    run's wall less its final reserve), into the time kept for the final
+    evaluation, which was then refused for an exhausted evaluator budget.
+    """
+    environ = environ if environ is not None else os.environ
+    found = [value for value in (_finite((environ.get(DEADLINE_ENV) or "").strip() or None),
+                                 budget_deadline_at(environ)) if value is not None]
+    if not found:
         return None
-    return max(0.0, value - clock())
+    return max(0.0, min(found) - clock())
 
 
 def capped_limit(limit: int | None, environ=None, clock=time.time) -> int | None:

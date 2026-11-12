@@ -47,14 +47,18 @@ failing that, the `BudgetSpec` default.
   term is 30 minutes, but never more than a quarter of the deadline. The final
   need is one solver run per final candidate, capped at half the deadline. The
   Agent session's budget deadline comes `final_reserve_s` before the run's, so
-  the final evaluation runs inside both the budget and the deadline.
+  the final evaluation runs inside both the budget and the deadline. A turn
+  still running at that budget deadline is ended there (CLI engines by their
+  subprocess limit, DSH by an interrupt), not at the next turn boundary.
 - When a run budget ends the Agent session (stop `budget_exhausted`) before
   the Agent selects a candidate, finalization hands over the gate's measured
   best. This works the same way as the loop-deadline hand-over. The trajectory
   records `budget_handover_designated`. The run then reports `ok: true` with
   stop `budget_handover`, and `result.json` shows
   `acceptance.selected_by: "host_handover"` and `acceptance.handover`, which
-  carries the trigger, the Agent's stop and the gate score. A selection the
+  carries the trigger, the Agent's stop and the gate score. Both come from
+  the designation event too, so a hand-over whose final evaluation then
+  failed is still reported as a hand-over, not as the Agent's choice. A selection the
   Agent made before the budget ran out is measured as it stands, with stop
   `budget_ended_selected`.
 - `submit` returns `warnings` when a tightened budget leaves less than the

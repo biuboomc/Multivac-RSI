@@ -110,3 +110,46 @@ def test_the_result_file_says_a_handover_was_not_the_agents_choice(tmp_path):
     assert acceptance["selected_by"] == "host_handover"
     assert acceptance["handover"]["trigger"] == "budget_exhausted" and acceptance["handover"]["gate_score"] == 1.2
     assert result["candidate"]["digest_verified"] is True and result["held_out"]["selected"] is not None
+
+
+def _failed_final_after_handover(tmp_path):
+    """inb-e4-epfl6-20261112b: the hand-over was designated, then the final protocol failed."""
+    from test_inbound import _jsonl, flat_run
+    run = flat_run(tmp_path)
+    path = run / "control/monitor_result.json"
+    monitor = json.loads(path.read_text(encoding="utf-8"))
+    monitor.update(ok=False, stop="budget_exhausted")
+    monitor["task_finalization"] = {"ok": False, "reason": "final evaluation failed"}
+    path.write_text(json.dumps(monitor), encoding="utf-8")
+    (run / "heval/candidate_selection.json").write_text(json.dumps(
+        {"attempt_id": "att-1", "kind": "solver_program", "selected": True, "selected_by": "host_fallback"}),
+        encoding="utf-8")
+    rows = [json.loads(line) for line in (run / "monitor_trajectory.jsonl").read_text().splitlines()]
+    rows = [row for row in rows if row["event"] != "task_fixed_final_protocol"]
+    return run, rows
+
+
+def test_a_handover_whose_final_failed_is_still_reported_as_a_handover(tmp_path):
+    from test_inbound import _jsonl
+    from rsiplat.run_result import derive_result
+    run, rows = _failed_final_after_handover(tmp_path)
+    _jsonl(run / "monitor_trajectory.jsonl", rows + [
+        {"event": "budget_handover_designated", "attempt_id": "att-1", "select": "best_scored",
+         "trigger": "budget_exhausted", "agent_stop": "budget_exhausted", "gate_score": 1.42,
+         "gate_metric": "mean_lut_ratio", "gate_split": "validation", "scored_attempts": 1,
+         "completed_attempts": 1}])
+    acceptance = derive_result(run)["acceptance"]
+    assert acceptance["selection"]["selected_by"] == "host_fallback"
+    assert acceptance["selected_by"] == "host_handover"
+    assert acceptance["handover"]["trigger"] == "budget_exhausted"
+    assert acceptance["handover"]["gate_score"] == 1.42
+
+
+def test_a_host_selection_without_its_event_is_still_not_the_agents(tmp_path):
+    from test_inbound import _jsonl
+    from rsiplat.run_result import derive_result
+    run, rows = _failed_final_after_handover(tmp_path)
+    _jsonl(run / "monitor_trajectory.jsonl", rows)
+    acceptance = derive_result(run)["acceptance"]
+    assert acceptance["selected_by"] == "host_handover"
+    assert acceptance["handover"] == {"trigger": None, "select": "host_fallback"}

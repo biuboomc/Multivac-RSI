@@ -50,7 +50,13 @@ SCALE = ("split", "instances", "score", "phase", "samples")
 MEASURED = ("metric", "direction", "n", "stderr", "stderr_kind")
 EVALUATOR_RECEIPT = "private_replay_receipt.json"
 #: Trajectory events this reader keeps, by attempt.
-TRAJECTORY_EVENTS = ("designated_candidate", "task_fixed_final_protocol", "request_final", "last_result")
+#: The Host's hand-over designations, one per trigger (``ConfiguredTaskSetup``).
+HANDOVER_EVENTS = ("budget_handover_designated", "deadline_handover_designated",
+                   "unselected_fallback_designated")
+TRAJECTORY_EVENTS = ("designated_candidate", "task_fixed_final_protocol", "request_final", "last_result",
+                     *HANDOVER_EVENTS)
+HANDOVER_FIELDS = ("trigger", "agent_stop", "select", "gate_score", "gate_metric", "gate_split",
+                   "scored_attempts", "completed_attempts")
 GROUNDS_CHARS = 1200
 
 
@@ -296,16 +302,22 @@ def _acceptance(run: Path, monitor: dict, attempt: str | None, events: dict, pat
     finalization = monitor.get("task_finalization") if isinstance(monitor.get("task_finalization"), dict) else {}
     seen = events.get(attempt or "", {})
     protocol = seen.get("task_fixed_final_protocol") or {}
+    # The finalization report carries the hand-over when it succeeded; a final
+    # protocol that then failed reports only its failure, so the journal's own
+    # designation event is read as well -- one hand-over, whichever recorded it.
     fallback = finalization.get("fallback")
+    if not isinstance(fallback, dict):
+        fallback = next((seen[event] for event in HANDOVER_EVENTS if event in seen), None)
     handover = None
     if isinstance(fallback, dict):
-        handover = {key: fallback.get(key) for key in ("trigger", "agent_stop", "select", "gate_score",
-                                                       "gate_metric", "gate_split", "scored_attempts",
-                                                       "completed_attempts") if key in fallback}
+        handover = {key: fallback.get(key) for key in HANDOVER_FIELDS if key in fallback}
+    selection = _load(run / "heval" / "candidate_selection.json")
+    if handover is None and isinstance(selection, dict) and selection.get("selected_by") == "host_fallback":
+        handover = {"trigger": None, "select": "host_fallback"}
     feedback = seen.get("last_result") or {}
     gate = _receipt(run / "heval" / "evaluation_runs" / attempt / "receipt.json", paths) if attempt else None
     out = {"stop": monitor.get("stop"),
-           "selection": _load(run / "heval" / "candidate_selection.json"),
+           "selection": selection,
            # Who chose the candidate, and what then measured it, as the run recorded them.
            # A hand-over (deadline, budget, unselected fallback) is the Host's
            # designation of the gate's best, never the Agent's choice.
