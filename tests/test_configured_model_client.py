@@ -72,3 +72,30 @@ def test_raw_inference_preserves_reasoning_and_request_parameters(gpu_host,monke
         for operation,payload in [('/models',{'model':'thinking'}),('/chat/completions',{'model':'other'})]:
             with pytest.raises(ValueError):client.request_json(operation,payload)
     assert len(requests)==1 and requests[0]['temperature']==0 and requests[0]['max_tokens']==1
+
+
+def test_delivery_is_a_platform_transport_choice():
+    from rsiplat.driver_transport import validate_transport
+    base={'kind':'budgeted_proxy','bounds_plugin':'fixture'}
+    assert validate_transport({**base,'delivery':'shared_file'})['delivery']=='shared_file'
+    with pytest.raises(ValueError,match='delivery must be one of tcp, shared_file'):
+        validate_transport({**base,'delivery':'carrier_pigeon'})
+
+
+def test_shared_file_endpoint_lives_in_the_consumers_shared_directory(gpu_host,monkeypatch,tmp_path):
+    from rsiplat.driver_transport import budgeted_endpoint
+    selected(monkeypatch)
+    driver=AgentDriverSpec(base_url='http://local.invalid/v1',model='target')
+    transport={'kind':'budgeted_proxy','bounds_plugin':'fixture','listen_host':'127.0.0.1','advertise_host':'10.0.0.5',
+               'delivery':'shared_file'}
+    with pytest.raises(ValueError,match='both see'):
+        with budgeted_endpoint(gpu_host,driver,transport):pass
+    shared=tmp_path/'lease-mount';shared.mkdir()
+    with budgeted_endpoint(gpu_host,driver,transport,shared_root=shared,consumer_shared_root='/workspace/') as endpoint:
+        assert endpoint.delivery=='shared_file' and endpoint.base_url.startswith('http://10.0.0.5:')
+        created=[path for path in shared.iterdir()]
+        assert len(created)==1 and endpoint.bridge_root=='/workspace/'+created[0].name
+        assert endpoint.api_key not in repr(endpoint)
+    assert not any(shared.iterdir())
+    with budgeted_endpoint(gpu_host,driver,{**transport,'delivery':'tcp'}) as endpoint:
+        assert endpoint.delivery=='tcp' and endpoint.bridge_root is None
