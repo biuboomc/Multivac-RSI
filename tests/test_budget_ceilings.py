@@ -38,10 +38,50 @@ def budget(**fields):
     return BudgetSpec(**base)
 
 
-def test_a_package_that_declares_nothing_has_no_ceiling():
-    """Replace semantics, exactly as before: an undeclared budget is not a limit."""
-    assert declared_budget_ceilings(Spec(budget())) == frozenset()
-    _tighten_only_budget(budget(), {"gpu_s": 999999, "lease_count": 4000}, frozenset())
+def test_a_package_that_declares_nothing_binds_every_field():
+    """v02acc-b4-20261111a: --check-only accepted wall_s 999999 for
+    epfl_lut6_synthesis (wall_s 172800), because no package declared a ceiling."""
+    from dataclasses import fields
+    declared = declared_budget_ceilings(Spec(budget()))
+    assert declared == frozenset(f.name for f in fields(BudgetSpec))
+    with pytest.raises(ValueError, match=r"wall_s: the task package allows 172800 and this run asks for 999999"):
+        _tighten_only_budget(budget(wall_s=172800), {"wall_s": 999999}, declared)
+    _tighten_only_budget(budget(wall_s=172800), {"wall_s": 7200}, declared)
+
+
+def test_an_empty_declaration_is_a_template_budget():
+    """A package whose budget is only a template says so, and keeps replace semantics."""
+    declared = declared_budget_ceilings(Spec(budget(), {"budget_ceilings": []}))
+    assert declared == frozenset()
+    _tighten_only_budget(budget(), {"gpu_s": 999999, "lease_count": 4000}, declared)
+
+
+def _overrides(value, path=""):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "overrides" and isinstance(item, dict) and "budget" in item:
+                yield path, item["budget"]
+            yield from _overrides(item, path + "/" + key)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _overrides(item, path)
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / "examples/run_configs").glob("*.json")), ids=lambda p: p.stem)
+def test_every_shipped_run_configs_budget_fits_its_package(path):
+    """Tight by default must not refuse a configuration the repository ships."""
+    config = json.loads(path.read_text(encoding="utf-8"))
+    package = config.get("package") if isinstance(config, dict) else None
+    if not package:
+        return
+    spec_path = ROOT / "examples/task_packages" / Path(str(package)).name / "task_spec.json"
+    if not spec_path.is_file():
+        return
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    packaged = BudgetSpec(**spec["budget"])
+    declared = declared_budget_ceilings(Spec(packaged, spec.get("extra") or {}))
+    for _where, asked in _overrides(config.get("task_setup") or {}):
+        _tighten_only_budget(packaged, {k: v for k, v in asked.items() if k in declared}, declared)
 
 
 def test_a_declared_field_may_be_tightened():
@@ -101,8 +141,8 @@ def test_a_declaration_is_read_back():
 def test_every_tracked_packages_declaration_is_readable(path):
     """Whatever a tracked package declares, the loader accepts it.
 
-    Today none declares anything, so no tracked run configuration changes
-    behaviour; this is the test that notices when one starts.
+    A package that declares nothing binds every field; the ones that declare
+    a list name the fields shipped configurations are allowed to raise.
     """
     spec = json.loads(path.read_text(encoding="utf-8"))
     declared_budget_ceilings(Spec(budget(), spec.get("extra") or {}))

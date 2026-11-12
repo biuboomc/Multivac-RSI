@@ -13,15 +13,16 @@ startup node (``rsiplat.run_nodes``): a run started from it replays the setup
 and adopts the node's completed reference instead of evaluating it again.
 
 ``overrides`` replaces, for this run, package budget fields, the iteration
-stop policy and the access policy. A budget field the task package named in
-``extra.budget_ceilings`` is a **hard ceiling**: this run may tighten it and
-never raise it, because ``replace`` semantics otherwise let a run
-configuration hand itself more wall time, more GPU seconds or more leases than
-the package allowed -- a ceiling lifted by the party it constrains. A package
-that declares none keeps replace semantics for every field, which is what a
-package whose budget is a template (``rsi_layer``'s is) wants: the party that
-cannot lift a ceiling should not be the party that sets it, so the setting is
-the package author's to make and not the framework's to assume. The access
+stop policy and the access policy. A package budget field is a **hard
+ceiling**: this run may tighten it and never raise it, because ``replace``
+semantics otherwise let a run configuration hand itself more wall time, more
+GPU seconds or more leases than the package allowed -- a ceiling lifted by the
+party it constrains. A package that says nothing has every budget field as a
+ceiling (v02acc-b4: a patch asking wall_s 999999 of epfl_lut6_synthesis was
+accepted while no package declared any). A package whose budget is a template
+(``rsi_layer``'s is) says so with ``extra.budget_ceilings``, naming the fields
+that do bind -- ``[]`` for none -- so loosening is the package author's
+explicit decision and never the default. The access
 policy: per-role policy fields (``roles``), the
 Agent-requestable roles, the service-only roles, per-role lease images
 (``lease_images``; ``framework:<role>/<adapter>`` names an image of the run's
@@ -276,19 +277,18 @@ def _budget_ceiling(field, value):
 
 
 def declared_budget_ceilings(spec):
-    """The budget fields this task package declared as hard ceilings.
+    """The budget fields of this task package that a run may only tighten.
 
-    A package says so in ``extra.budget_ceilings``. Saying nothing means no
-    field is a ceiling and every one keeps replace semantics, because a budget
-    a package did not author as a limit -- a generic template, say -- would
-    otherwise refuse every run that needs a different size.
+    Saying nothing makes every budget field a ceiling. A package lists the
+    fields that bind in ``extra.budget_ceilings`` -- ``[]`` for a budget that is
+    only a template -- and the fields it leaves out keep replace semantics.
     """
     from dataclasses import fields as _fields
     from rsiplat.spec import BudgetSpec
     declared = (spec.extra or {}).get("budget_ceilings")
-    if declared is None:
-        return frozenset()
     known = {f.name for f in _fields(BudgetSpec)}
+    if declared is None:
+        return frozenset(known)
     if isinstance(declared, str) or not isinstance(declared, (list, tuple, set, frozenset)):
         raise ValueError("task package extra.budget_ceilings must be a list of budget field names")
     unknown = sorted(name for name in declared if name not in known)
