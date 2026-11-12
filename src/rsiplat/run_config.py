@@ -517,6 +517,14 @@ class RunConfig:
             raise ValueError("local_process transport requires a dev-open task")
         if package.host.run_intent.ownership != "agent_owned":
             raise ValueError("configured runs require agent_owned task ownership")
+        # The ceiling a run may not lift is refused by the static check too, not
+        # only once the task setup prepares the package: v02acc-b4's
+        # --check-only accepted wall_s 999999 because nothing here looked.
+        asked = (dict(thaw_json(self.task_setup_options or {})).get("overrides") or {}).get("budget")
+        if isinstance(asked, Mapping):
+            from rsiplat.task_setups.configured import _tighten_only_budget, declared_budget_ceilings
+            _tighten_only_budget(package.task_spec.budget, dict(asked),
+                                 declared_budget_ceilings(package.task_spec))
         if self.transport == "compute_worker":
             from rsiplat.compute.lease import Role
             from rsiplat.compute.backend import NetworkMode

@@ -781,3 +781,14 @@ def test_package_carried_plugin_frames_reach_the_diagnostic():
         frames = _failure_frames(error)
     assert frames == [{'module': MODULE_PREFIX + 'fixture_0123456789ab',
                        'function': 'boom', 'line': 2}]
+
+
+def test_static_check_refuses_a_budget_override_that_raises_the_package(tmp_path):
+    """v02acc-b4: --check-only accepted wall_s 999999 because check() never looked."""
+    from rsiplat.task_package import load_task_package
+    path, raw = setup_config(tmp_path)
+    packaged = load_task_package(tmp_path / 'package').task_spec.budget.wall_s
+    raw['task_setup'] = {'plugin': 'user-task', 'options': {'overrides': {'budget': {'wall_s': packaged + 1}}}}
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match='wall_s: the task package allows'):
+        RunConfig.load(path).check()
