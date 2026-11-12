@@ -1,4 +1,4 @@
-from rsiplat.run_config import _session_spent_with_reserve
+from rsiplat.run_config import _deadline_handover_completed, _session_spent_with_reserve
 
 
 def _session_s(timeout_s, used):
@@ -34,3 +34,22 @@ def test_no_reserve_keeps_what_on_ready_returned():
 def test_startup_already_spent_is_never_given_back():
     assert _session_spent_with_reserve(timeout_s=1000, grace_s=10, elapsed_s=0, remaining_wall_s=10000,
                                        reserve_s=100, inherited=400) == 400
+
+
+def _handover(trigger="loop_wall_deadline"):
+    return {"ok": True, "selected_by": "host_fallback",
+            "fallback": {"select": "best_scored", "trigger": trigger, "agent_stop": "session_time"}}
+
+
+def test_a_completed_deadline_handover_is_the_configured_outcome():
+    # v02bfix-b4-20261112a: deadline, session_time stop, held-out evaluated, yet ok false.
+    report = {"ok": False, "stop": "session_time", "loop": {"stopped": "wall_deadline"}}
+    assert _deadline_handover_completed(report, _handover()) is True
+
+
+def test_other_endings_keep_the_sessions_verdict():
+    report = {"ok": False, "stop": "session_time", "loop": {"stopped": "wall_deadline"}}
+    assert _deadline_handover_completed(report, _handover(trigger="agent_unfinished")) is False
+    assert _deadline_handover_completed({**report, "stop": "transport_error"}, _handover()) is False
+    assert _deadline_handover_completed({**report, "loop": {"stopped": ""}}, _handover()) is False
+    assert _deadline_handover_completed(report, {**_handover(), "ok": False}) is False

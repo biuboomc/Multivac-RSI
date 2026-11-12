@@ -803,6 +803,23 @@ def _startup_node(host, package, setup, config, fork, stage, lease):
     return fork.node["phase_wall_s"] if fork is not None else None
 
 
+def _deadline_handover_completed(report, finalization):
+    """Whether the run ended the way an armed loop deadline asks it to.
+
+    The loop stopped at its wall deadline, the session after it was held to the
+    reserve and stopped by its own deadline ("session_time"), and finalization
+    designated the loop's measured best and evaluated it. That is the
+    configured outcome, not a failed session (v02bfix-b4-20261112a reported
+    ok false with a held-out receipt in hand). A session that ended any other
+    way keeps its own verdict.
+    """
+    fallback = finalization.get("fallback")
+    return (finalization.get("ok") is True and isinstance(fallback, Mapping)
+            and fallback.get("trigger") == "loop_wall_deadline"
+            and report.get("stop") == "session_time"
+            and str(((report.get("loop") or {}).get("stopped")) or "") == "wall_deadline")
+
+
 def _session_spent_with_reserve(*, timeout_s, grace_s, elapsed_s, remaining_wall_s, reserve_s, inherited):
     """Seconds of the session's exec limit to count as spent, keeping the loop's reserve.
 
@@ -1091,6 +1108,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             report = {**report, "task_finalization": dict(finalization)}
             if finalization["ok"] is False:
                 report = {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
+            elif _deadline_handover_completed(report, finalization):
+                report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "loop_wall_deadline"}
         if config.self_iteration:
             from rsiplat import self_iteration
             selected = getattr(setup, "selected_candidate", None)
