@@ -54,7 +54,8 @@ def test_template_name_follows_its_immutable_fields_and_keeps_the_system_port():
     assert first["name"] == same["name"] != other["name"]
     assert first["name"].startswith("harbor-")
     assert first["ports"][0]["containerPort"] == SYSTEM_PORT
-    assert first["entrypoint"] == ["sleep", "inf"]
+    # Finite: bounded by the lifecycle (120 min) plus the margin.
+    assert first["entrypoint"] == ["sleep", str(120 * 60 + 600)]
     with pytest.raises(ValueError):
         spec(lifecycle_minutes=2)
 
