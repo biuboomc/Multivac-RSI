@@ -82,6 +82,8 @@ from rsiplat.compute.backend import (
 
 from rsiplat.compute.lease import ExecResult, Role, Usage, LeaseRejected
 from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget, ConfinedSshChannel
+from rsiplat.compute import detached_exec
+from rsiplat.compute.execution import ExecutionHandle, ExecutionObservation, ExecutionRequest
 from rsiplat.compute.ssh_channel import _transport_environment
 from rsiplat.compute.direct_ssh import (
     DIRECT_SSH_RELAY,
@@ -522,6 +524,8 @@ class RjobRlaunchBackend:
             sessions=self._enable_sshd,
             direct_ssh=self._enable_sshd and self._direct_ssh_port is not None,
             exec_inactivity_bound=self._enable_sshd,
+            # Detached sessions: see the "tracked executions" section below.
+            tracked_executions=self._enable_sshd,
             exclusive=True,
             measures_gpu_time=False,
             measures_gpu_idle=False,
@@ -1397,6 +1401,72 @@ class RjobRlaunchBackend:
         job = self._job(h)
         self._wait_running(job)
         return self._channel_for(job)
+
+    # ------------------------------------------------- tracked executions
+    # Detached commands (rsiplat.compute.detached_exec). Kept to this one
+    # section and to the helpers above it, unchanged: a command starts over one
+    # short ssh call and every later look at it is another short call, so a cut
+    # connection costs one observation instead of the command's report.
+    _detached_state_root = detached_exec.DEFAULT_STATE_ROOT
+
+    def _detached_channel(self, job: _Job) -> tuple[SshSessionChannel, list[str], str]:
+        """(unconfined channel, boundary prefix for the command, trusted interpreter)."""
+        if not self._enable_sshd:
+            raise BackendError("detached executions need the session channel (enable_sshd=False)")
+        root = PurePosixPath(self._detached_state_root)
+        if any(root == PurePosixPath(w) or root.is_relative_to(PurePosixPath(w)) or PurePosixPath(w).is_relative_to(root)
+               for w in self._process_boundary_policy['writable_roots']):
+            raise BackendError("detached execution state must be outside research-writable roots")
+        channel = self._channel_for(job)
+        if isinstance(channel, ConfinedSshChannel):
+            # The supervisor runs outside the boundary; the command inside it.
+            return channel.inner, channel._argv([]), channel.python
+        return channel, [], self._relay_python(job, channel)
+
+    def _detached_call(self, h: Handle, op: str, arguments: Mapping, *, stdin_text: str | None = None,
+                       timeout_s: int = 90) -> dict:
+        job = self._job(h)
+        channel, _, python = self._detached_channel(job)
+        try:
+            result = channel.run(detached_exec.supervisor_argv(python, op, {"root": self._detached_state_root,
+                                                                             **arguments}),
+                                 timeout_s, stdin_text=stdin_text)
+        except (OSError, RuntimeError) as error:
+            raise BackendObservationError(f"detached {op} could not reach the unit: {type(error).__name__}") from None
+        finally:
+            channel.close()
+        self._log(job, f"[detached {op}] {arguments.get('id')} rc={result.exit_code}")
+        return detached_exec.parse_body(result, op)
+
+    def begin_execution(self, resource, request: ExecutionRequest) -> ExecutionHandle:
+        job = self._job(Handle(resource))
+        self._wait_running(job)
+        env, quiet = detached_exec.split_inactivity(request.env)
+        channel, prefix, _ = self._detached_channel(job)
+        channel.close()
+        if env:
+            command, script = prefix + ["bash", "-l", "-s"], detached_exec.command_script(env, request.argv)
+        else:
+            command, script = prefix + list(request.argv), None
+        body = self._detached_call(Handle(resource), "begin", detached_exec.begin_arguments(
+            self._detached_state_root, request, command, inactivity_s=quiet, stdin=script is not None),
+            stdin_text=script)
+        handle = detached_exec.handle_from(body, request.request_id, request.sha256)
+        if handle is None:
+            raise BackendObservationError("detached begin left no state on the unit")
+        return handle
+
+    def lookup_execution(self, resource, request_id: str) -> ExecutionHandle | None:
+        body = self._detached_call(Handle(resource), "observe", {"id": request_id})
+        return detached_exec.handle_from(body, request_id)
+
+    def observe_execution(self, resource, handle: ExecutionHandle) -> ExecutionObservation:
+        body = self._detached_call(Handle(resource), "observe", {"id": handle.id})
+        return detached_exec.observation_from(body, handle)
+
+    def cancel_execution(self, resource, handle: ExecutionHandle) -> ExecutionObservation:
+        body = self._detached_call(Handle(resource), "cancel", {"id": handle.id})
+        return detached_exec.observation_from(body, handle)
 
     def machine_entry(self, h: Handle, lease_id: str = "") -> dict[str, object]:
         """Public entry metadata — never includes private keys."""
