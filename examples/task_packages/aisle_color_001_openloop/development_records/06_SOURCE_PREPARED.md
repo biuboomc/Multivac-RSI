@@ -89,3 +89,22 @@ Reading:
   control host: established only by a real run (see the run record that follows this commit).
 - Items 5, 8, 9, 10 and 11 of `05_UNVERIFIED.md` are unchanged; item 8 (public answer, open-network
   controller-side Agent) still holds and trajectory review is still the only check.
+
+## 5. Real runs (both from snapshot `ed342126`, deepseek-v4.1-flash on dsh, CPU only)
+
+Launched with `scripts/launch_example.py ... aisle_color_001_openloop_configured <run id> --patch
+rjob_cpu_shared_pool` plus a scratch fragment capping `budget.wall_s` at 14400. Stop rule: 5-15
+attempts. Scores are `best_delta_e_2000`, lower is better; scale from section 3 (stdev ~1.0, IQR ~2).
+
+| Run | monitor `ok` | in-run reference (validation) | attempts | best in-run | held-out (test) selected vs baseline |
+|---|---|---:|---:|---:|---|
+| `v02acc-c5-aisle-20261112a` | **true** (`stop=selected`) | 2.71742 | 15 | 2.0919 (att 13-15) | **2.0919 vs 2.7174**, both above 1.0 |
+| `v02acc-c5-aisle-20261112b` | **false** (`task_finalization_failed`) | 2.71742 | 14 | **0.2357** (att 14, passes 1.0) | not measured: the baseline's final evaluation hit `rjob timed out` (infrastructure, retryable) while the control host sat at load ~130 |
+
+- The in-image checker reproduced the prepared reference 2.717418033564351 exactly in both runs.
+- Run a's held-out gain (0.63 ΔE00) is inside one method's repeat spread (stdev ~1.0): not evidence.
+- Run b's 0.2357 is upstream's best leaf. Its native trace (551 records) contains no upstream URL,
+  file name, `curl`/`wget`/`git clone` or web tool use; the Agent reached it with a "water 25-35
+  lattice" plan after reading attempt scores 1.39 and 1.03, i.e. by closing the loop across
+  attempts. This is the first evidence that the open-loop task has reachable, graded headroom below
+  the threshold, and also shows two runs of one configuration landing 1.9 ΔE00 apart.
