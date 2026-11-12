@@ -184,25 +184,6 @@ def _reject_host_home(label: str, value: str, home: Path) -> None:
         raise ValueError(f"{label} must not hand the host home directory to the agent")
 
 
-SESSION_HOLD_ENV = "RSIPLAT_TEST_HOLD_LEASE_AFTER_SESSION_S"
-
-
-def _hold_lease_after_session() -> None:
-    """Test instrumentation: keep the lease (and the Gate) up after the session exec returns.
-
-    A transport cut ends the exec at once and the lease is released seconds
-    later, which also ends whatever the cut left running on the unit. Holding
-    the lease for a few minutes is what lets a cut experiment observe whether
-    the runner outlived its connection and could still reach the Gate. Set
-    only in a controller's own environment; unset (the default) it is a no-op.
-    """
-    try:
-        hold = float(os.environ.get(SESSION_HOLD_ENV, "") or 0)
-    except ValueError:
-        return
-    if hold > 0:
-        time.sleep(min(hold, 1800.0))
-
 
 def _reject_unix_gate(value: str) -> None:
     if parse_gate_endpoint(value)[0] != "tcp":
@@ -889,21 +870,25 @@ def _run_agent_cpu_worker(
                 # The progress deadline goes on this one execution and on no
                 # other: the staging copies above and anything the Host runs on
                 # the same lease are not sessions and do not heartbeat.
-                result = compute.exec(
-                    lid,
-                    agent_cpu_argv(
-                        prompt=prompt,
-                        harness=harness,
-                        workdir=work,
-                        max_turns=max_turns,
-                        python=python,
-                        session_id=session_id,
-                    ),
-                    timeout_s=session_s,
-                    env=merged or None,
-                    inactivity_timeout_s=max(0, int(session_inactivity_timeout_s or 0)),
+                session_argv = agent_cpu_argv(
+                    prompt=prompt,
+                    harness=harness,
+                    workdir=work,
+                    max_turns=max_turns,
+                    python=python,
+                    session_id=session_id,
                 )
-                _hold_lease_after_session()
+                quiet = max(0, int(session_inactivity_timeout_s or 0))
+                from rsiplat.detached_session import detached_supported, run_detached_session
+                if detached_supported(compute):
+                    # Started detached and polled: a cut connection costs one
+                    # observation, not the session's report.
+                    result = run_detached_session(
+                        compute, lid, session_argv, timeout_s=session_s, env=merged or None,
+                        inactivity_timeout_s=quiet, session_id=session_id, evidence_dir=evid)
+                else:
+                    result = compute.exec(lid, session_argv, timeout_s=session_s, env=merged or None,
+                                          inactivity_timeout_s=quiet)
             finally:
                 if streaming is not None:
                     streaming.stop()
