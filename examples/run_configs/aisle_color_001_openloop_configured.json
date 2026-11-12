@@ -146,7 +146,7 @@
         "data": {
           "path": "{site:rsi_root}/source/sources/aisle_color_001_openloop",
           "files": {
-            "SHA256SUMS": "0000000000000000000000000000000000000000000000000000000000000000"
+            "SHA256SUMS": "105275a60165b9953356d706d184e439bac67bf03b61788a4c230e0bff44c66d"
           }
         }
       },
