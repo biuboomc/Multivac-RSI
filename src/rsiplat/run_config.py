@@ -520,6 +520,7 @@ class RunConfig:
         # The ceiling a run may not lift is refused by the static check too, not
         # only once the task setup prepares the package: v02acc-b4's
         # --check-only accepted wall_s 999999 because nothing here looked.
+        _check_task_evaluation_options(thaw_json(self.task_setup_options or {}), self.package)
         asked = (dict(thaw_json(self.task_setup_options or {})).get("overrides") or {}).get("budget")
         if isinstance(asked, Mapping):
             from rsiplat.task_setups.configured import _tighten_only_budget, declared_budget_ceilings
@@ -801,6 +802,36 @@ def _startup_node(host, package, setup, config, fork, stage, lease):
                                  free_bytes=free_bytes(host.run_dir),
                                  min_free_bytes=config.storage.get("min_free_bytes"))
     return fork.node["phase_wall_s"] if fork is not None else None
+
+
+def _check_task_evaluation_options(options, package_root=None):
+    """Refuse task evaluation options its factory cannot take, before a launch.
+
+    v02bfix-a3-20261112b passed --check-only and then died at controller start
+    with ``LayerEvaluation.__init__() got an unexpected keyword argument
+    'evaluator_compute'``: a fragment written for a single-layer run had put a
+    key into a layer evaluation. The factory is only inspected, never called.
+    """
+    import inspect
+    evaluation = options.get("evaluation") if isinstance(options, Mapping) else None
+    if not isinstance(evaluation, Mapping) or not isinstance(evaluation.get("plugin"), str):
+        return
+    from rsiplat.plugin_reference import needs_package_root, resolve
+    from rsiplat.task_evaluation import ENTRY_POINT_GROUP
+    if needs_package_root(evaluation["plugin"]) and package_root is None:
+        return
+    try:
+        entry, = resolve(ENTRY_POINT_GROUP, (evaluation["plugin"],), package_root=package_root,
+                         missing="task evaluation plugin is not registered")
+        factory = entry.load()
+        signature = inspect.signature(factory)
+    except (TypeError, ValueError):
+        return
+    try:
+        signature.bind_partial(**dict(evaluation.get("options") or {}))
+    except TypeError as error:
+        raise ValueError("task_setup.options.evaluation.options do not fit the %r task evaluation: %s"
+                         % (evaluation["plugin"], error)) from None
 
 
 def _deadline_handover_completed(report, finalization):

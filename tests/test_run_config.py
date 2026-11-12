@@ -792,3 +792,12 @@ def test_static_check_refuses_a_budget_override_that_raises_the_package(tmp_path
     path.write_text(json.dumps(raw))
     with pytest.raises(ValueError, match='wall_s: the task package allows'):
         RunConfig.load(path).check()
+
+
+def test_static_check_refuses_evaluation_options_the_plugin_cannot_take():
+    """v02bfix-a3-20261112b: check_ok true, then TypeError at controller start."""
+    from rsiplat.run_config import _check_task_evaluation_options
+    with pytest.raises(ValueError, match="evaluator_compute"):
+        _check_task_evaluation_options({"evaluation": {"plugin": "layer", "options": {
+            "base_config": "x.json", "evaluator_compute": {"options": {}}}}})
+    _check_task_evaluation_options({"evaluation": {"plugin": "layer", "options": {"base_config": "x.json"}}})
