@@ -1140,3 +1140,76 @@ def test_the_run_pin_still_toggles_with_no_node_named(service):
 def test_the_page_offers_the_two_new_operations_it_has_routes_for(service):
     for marker in ("api/restore", "data-node"):
         assert marker in PAGE, marker
+
+
+# --- the console defects found driving both consoles on 11-12 ----------------
+
+
+def test_the_listed_best_is_the_detail_pages_best_in_the_declared_direction(tmp_path):
+    """The list took max() of the history's scores whatever the metric's
+    direction, and a layered run's rounds rather than its base's attempts."""
+    from test_runs_console import minimised_run
+    minimised_run(tmp_path / "runs")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", cache=tmp_path / "sizes.json")
+    try:
+        running.catalog.summaries.wait()
+        status, listing = fetch(running.url + "api/runs")
+        assert status == 200 and listing["zone"] == "UTC"
+        row = listing["runs"][0]
+        status, detail = fetch(running.url + "api/run/gap-demo")
+        attempts = [p["score"] for p in detail["chart"]["points"] if p["kind"] != "reference"]
+        assert row["direction"] == "minimize" and row["best"] == min(attempts) == 1.2
+        assert row["attempts"] == len(attempts) and row["delta"] == pytest.approx(0.3)
+        assert detail["facts"]["best"] == row["best"] and detail["zone"] == "UTC"
+    finally:
+        running.stop()
+
+
+def test_the_page_prints_its_zone_and_every_time_through_one_formatter():
+    assert "column.zoned" in PAGE and 'key: "started", label: "started", zoned: true' in PAGE
+    # The narrative's own clock, not a slice of an ISO string with no date.
+    assert "entry.when ||" in PAGE and '(entry.ts || "").slice(11, 19)' not in PAGE
+    assert "times in ${esc(data.zone || state.zone)}" in PAGE
+
+
+def test_a_trajectory_row_carries_its_time_dated_and_in_the_zone(service):
+    status, body = fetch(service.url + "api/run/web-demo")
+    assert status == 200
+    assert [row["when"] for row in body["trajectory"]][:1] == ["10-29 00:00:00"]
+
+
+def test_a_run_carries_its_verdict_to_the_page(tmp_path):
+    run = a_run(tmp_path / "runs")
+    (run / "control/monitor_result.json").write_text(json.dumps(
+        {"ok": False, "stop": "task_finalization_failed", "agent_stop": "budget_exhausted"}),
+        encoding="utf-8")
+    described = describe(read_facts(run), set())
+    assert described["verdict"]["ok"] is False
+    assert described["verdict"]["line"] == (
+        "failed · stop task_finalization_failed — the final evaluation did not"
+        " complete after the agent stopped with budget_exhausted")
+    assert 'id="verdict"' in PAGE and "f.verdict.line" in PAGE
+
+
+def test_a_page_stop_records_who_stopped_and_the_run_reads_as_stopped(tmp_path, monkeypatch):
+    run = a_run(tmp_path / "runs")
+    (tmp_path / "store").mkdir()
+    records = tmp_path / "records" / "web-demo"
+    records.mkdir(parents=True)
+    import os
+    (records / "controller.json").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+    site = {"runs_root": str(tmp_path / "runs"), "records_root": str(tmp_path / "records")}
+    sent = []
+    monkeypatch.setattr("rsiplat.run_control.os.kill", lambda pid, sig: sent.append(sig))
+    running = serve(tmp_path / "runs", tmp_path / "store", cache=tmp_path / "sizes.json",
+                    allow_launch=True)
+    monkeypatch.setattr(running.catalog, "site", lambda: (tmp_path / "site.json", site))
+    try:
+        status, body = fetch(running.url + "api/stop", {"run": "web-demo", "confirm": "web-demo"})
+        assert status == 200 and body["signalled"] is True
+        request = json.loads((run / "control/stop_request.json").read_text(encoding="utf-8"))
+        assert request["reason"] == "operator_stop" and request["via"] == "web console"
+        assert request["by"]
+    finally:
+        running.stop()
