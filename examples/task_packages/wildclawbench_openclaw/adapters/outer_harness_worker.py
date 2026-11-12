@@ -68,8 +68,17 @@ def _copy_outer_profile(source: Path, destination: Path) -> list[str]:
     return files
 
 
+def _harness():
+    """The package's harness layout: a sibling module here, or shipped beside this file on the worker."""
+    try:
+        from . import openclaw_harness
+    except ImportError:
+        import openclaw_harness
+    return openclaw_harness
+
+
 def _copy_openclaw_harness(source: Path, destination: Path) -> list[str]:
-    from rsiplat.openclaw_workspace import validate_openclaw_harness
+    validate_openclaw_harness = _harness().validate_openclaw_harness
 
     files = validate_openclaw_harness(source)
     _copy_files(source, destination, files)
@@ -87,7 +96,7 @@ def _write_manifest(path: Path, value: Mapping[str, object]) -> None:
 
 
 def _run(config_path: Path) -> int:
-    from rsiplat.openclaw_workspace import openclaw_harness_manifest
+    openclaw_harness_manifest = _harness().openclaw_harness_manifest
     from rsiplat.runner.engines import DshHarness
 
     config = _mapping(json.loads(config_path.read_text(encoding="utf-8")), "worker config")

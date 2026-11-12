@@ -20,6 +20,9 @@ from typing import Mapping, Sequence
 
 from .evaluation import (
     WildClawBenchScorer,
+    bind_container_host,
+    container_device_config,
+    create_container_backend,
     _load_task_profile,
     _safe_source_pin,
     _validate_profile_source_coverage,
@@ -62,7 +65,7 @@ def _transport_protocol(transport: Mapping[str, object]) -> dict[str, object]:
 
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     """Fingerprint all nested semantics without a credential or local path."""
-    from rsiplat import openclaw_workspace, self_iteration
+    from rsiplat import self_iteration
     from rsiplat.runner import engines
 
     sources = {
@@ -72,7 +75,7 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
         "inner_evaluation.py": _sha256(Path(__file__).with_name("evaluation.py")),
         "inner_runner.py": _sha256(Path(__file__).with_name("runner.py")),
         "self_iteration.py": _sha256(Path(self_iteration.__file__)),
-        "openclaw_workspace.py": _sha256(Path(openclaw_workspace.__file__)),
+        "openclaw_harness.py": _sha256(Path(__file__).with_name("openclaw_harness.py")),
         "dsh_engine.py": _sha256(Path(engines.__file__)),
     }
     manifest = {"sources": sources, "protocol": dict(protocol)}
@@ -149,6 +152,8 @@ class WildClawBenchOuterHarnessScorer:
         inner_seed: str | Path,
         worker: OuterWorkerSettings,
         forbidden_agent_root: str | Path | None = None,
+        container_host=None,
+        container_unit: Mapping[str, object] | None = None,
     ):
         self.host = host
         self.source_root = Path(source_root).resolve()
@@ -174,6 +179,8 @@ class WildClawBenchOuterHarnessScorer:
             driver=self.target_driver,
             driver_transport=self.target_driver_transport,
             forbidden_agent_root=self.forbidden_agent_root,
+            container_host=container_host,
+            container_unit=container_unit,
         )
 
     def candidate_digest(self, path: str | Path) -> str:
@@ -232,7 +239,7 @@ class WildClawBenchOuterHarnessScorer:
         from rsiplat.compute.readiness import wait_compute_ready
         from rsiplat.driver_transport import _worker_proxy_bypass_env
         from rsiplat.evaluation_backend import EvaluationExecutionError
-        from rsiplat.openclaw_workspace import validate_openclaw_harness
+        from .openclaw_harness import validate_openclaw_harness
 
         compute = self.host.host_compute()
         lease = compute.request(
@@ -264,6 +271,12 @@ class WildClawBenchOuterHarnessScorer:
                 lease,
                 Path(__file__).with_name("outer_harness_worker.py"),
                 worker_root + "/outer_harness_worker.py",
+            )
+            # The harness layout is package code; the worker imports it from beside itself.
+            compute.put(
+                lease,
+                Path(__file__).with_name("openclaw_harness.py"),
+                worker_root + "/openclaw_harness.py",
             )
             compute.put(
                 lease,
@@ -525,7 +538,8 @@ class WildClawBenchOuterHarnessEvaluation:
         task_profile: str | None = None,
         target_runtime: str = TARGET_RUNTIME,
         outer_runtime: str = OUTER_RUNTIME,
-        container_engine: str = "docker",
+        container_compute: Mapping[str, object] | None = None,
+        container_unit: Mapping[str, object] | None = None,
         cpu: float = 2.0,
         mem_gb: int = 8,
         pids_limit: int = 512,
@@ -536,8 +550,6 @@ class WildClawBenchOuterHarnessEvaluation:
         model_max_tokens: int = 8192,
         grader_timeout_s: int = 180,
         driver_relay_port: int = 18790,
-        proxy_transport: str = "tcp",
-        shared_proxy_root: str = "",
         input_max_bytes: int = 8 << 30,
         output_max_bytes: int = 256 << 20,
         network: str = "open",
@@ -593,7 +605,6 @@ class WildClawBenchOuterHarnessEvaluation:
         self.target_settings = RunnerSettings(
             image=image,
             proxy_advertise_host=proxy_advertise_host,
-            container_engine=container_engine,
             cpu=cpu,
             mem_gb=mem_gb,
             pids_limit=pids_limit,
@@ -604,8 +615,7 @@ class WildClawBenchOuterHarnessEvaluation:
             model_max_tokens=model_max_tokens,
             grader_timeout_s=grader_timeout_s,
             driver_relay_port=driver_relay_port,
-            proxy_transport=proxy_transport,
-            shared_proxy_root=shared_proxy_root,
+            proxy_transport=target_transport.get("delivery", "tcp"),
             input_max_bytes=input_max_bytes,
             output_max_bytes=output_max_bytes,
             network=network,
@@ -613,6 +623,11 @@ class WildClawBenchOuterHarnessEvaluation:
             grade_on_agent_error=grade_on_agent_error,
             ambient_env_names=tuple(ambient_env_names),
         )
+        if outer_transport.get("delivery", "tcp") != "tcp":
+            raise ValueError("the outer builder reaches its driver over tcp")
+        self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
+                                                                              cpu=cpu, mem_gb=mem_gb)
+        self.resolver = self.container_backend = self.container_host = None
         self.target_driver, self.target_driver_transport = target_spec.to_dict(), dict(target_transport)
         self.outer_driver, self.outer_driver_transport = outer_spec.to_dict(), dict(outer_transport)
         self.worker = OuterWorkerSettings(
@@ -634,10 +649,16 @@ class WildClawBenchOuterHarnessEvaluation:
         self.fingerprint = ""
         self.scorer: WildClawBenchOuterHarnessScorer | None = None
 
+    def configure_compute(self, resolver):
+        self.resolver = resolver
+
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         from rsiplat.artifacts import path_identity
-        from rsiplat.openclaw_workspace import openclaw_harness_manifest
+
+        from .openclaw_harness import openclaw_harness_manifest
+
+        self.container_backend = create_container_backend(self.resolver, self.container_compute)
 
         self.target_settings = RunnerSettings(
             **{**self.target_settings.__dict__, "image": assert_image_digest_pinned(self.target_settings.image)}
@@ -660,7 +681,7 @@ class WildClawBenchOuterHarnessEvaluation:
             if safe.is_absolute() or ".." in safe.parts or "\\" in relative:
                 raise ValueError("WildClaw task_paths must stay inside the source")
             tasks.append(parse_task(source / safe, source_root=source))
-        from rsiplat.openclaw_workspace import validate_openclaw_harness
+        from .openclaw_harness import validate_openclaw_harness
 
         validate_openclaw_harness(inner_seed)
         self.source_root, self.inner_seed, self.tasks = source, inner_seed, tuple(tasks)
@@ -761,6 +782,7 @@ class WildClawBenchOuterHarnessEvaluation:
     def bind(self, context, registry, workspace):
         if self.source_root is None or self.inner_seed is None or not self.fingerprint:
             raise RuntimeError("outer WildClaw evaluator was not prepared")
+        self.container_host = bind_container_host(context, self.container_backend, self.container_unit)
         self.scorer = WildClawBenchOuterHarnessScorer(
             context.host,
             source_root=self.source_root,
@@ -774,6 +796,8 @@ class WildClawBenchOuterHarnessEvaluation:
             inner_seed=self.inner_seed,
             worker=self.worker,
             forbidden_agent_root=workspace,
+            container_host=self.container_host,
+            container_unit=self.container_unit,
         )
         register_wildclawbench_outer_harness_evaluation(
             registry,
@@ -798,6 +822,10 @@ class WildClawBenchOuterHarnessEvaluation:
 
         validate_harness(path, runtime=OUTER_RUNTIME, scope="outer_rsi_agent")
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
+
+    def close(self, context):
+        if self.container_host is not None:
+            self.container_host.close()
 
 
 __all__ = [

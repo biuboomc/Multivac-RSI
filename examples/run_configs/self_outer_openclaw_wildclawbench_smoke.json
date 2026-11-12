@@ -79,13 +79,33 @@
           "proxy_advertise_host": "{site:control_host}",
           "cpu": 2,
           "mem_gb": 8,
+          "container_compute": {
+            "backend": "rjob-container",
+            "options": {
+              "devices": ["container"],
+              "privileged": true,
+              "dockerd_fallback_args": ["--iptables=false", "--bridge=none"],
+              "charged_group": "{site:container_device_charged_group}",
+              "namespace": "{site:container_device_namespace}",
+              "private_machine": "{site:container_device_private_machine}",
+              "ssh_namespace": "{site:container_device_ssh_namespace}",
+              "image": "{site:container_device_image}",
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": false,
+              "rsi_host_root": "{run_dir}/container_device",
+              "transfer_temp_root": "{run_dir}/container_device/transfer_temp",
+              "ready_timeout_s": 7200,
+              "job_prefix": "self-outer-openclaw-wildclawbench-domains-n2-containers"
+            }
+          },
+          "container_unit": {"image": "{site:container_device_image}", "cpu": 4, "mem_gb": 16},
           "task_timeout_s": 900,
           "model_timeout_s": 120,
           "model_max_tokens": 8192,
           "grader_timeout_s": 180,
           "driver_relay_port": 18790,
-          "proxy_transport": "shared_file",
-          "shared_proxy_root": "/private/var/tmp",
           "input_max_bytes": 8589934592,
           "output_max_bytes": 268435456,
           "network": "open",
@@ -106,7 +126,8 @@
             "options": {"max_output_tokens": 8192},
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
-            "port": 0
+            "port": 0,
+            "delivery": "shared_file"
           },
           "outer_worker_image": "{site:agent_runner_image}",
           "runtime_source_root": "{config_dir}/../..",
@@ -183,5 +204,6 @@
     },
     "promotion": {"mode": "always"},
     "generations": 1
-  }
+  },
+  "plugins": {"compute": ["rjob-container = rsiplat.compute.backends.rjob_container:RjobContainerBackend"]}
 }

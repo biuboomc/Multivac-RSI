@@ -29,8 +29,20 @@ def _runner_module():
 
 
 def _bridge_module():
-    module = _adapter_module()
-    return importlib.import_module(module.__package__ + ".file_bridge")
+    return importlib.import_module("rsiplat.driver_file_bridge")
+
+
+def _containers(stdout=""):
+    """Nested containers backed by a recorder instead of a device lease."""
+    from rsiplat.compute.containers import LeaseContainers
+
+    calls = []
+
+    def call(capability_id, **arguments):
+        calls.append((capability_id, arguments))
+        return {"exit_code": 0, "stdout": stdout, "stderr": "", "timed_out": False}
+
+    return LeaseContainers(call, label="test"), calls
 
 
 def _outer_module():
@@ -110,6 +122,27 @@ def _transport():
             "listen_host": "0.0.0.0", "advertise_host": "host.docker.internal", "port": 0}
 
 
+def _container_device():
+    return {"container_compute": {"backend": "containers-test"},
+            "container_unit": {"image": "unit@sha256:" + "c" * 64}}
+
+
+class _ContainerDevice:
+    """A compute device offering ``container``; prepare must find and require it."""
+
+    def __init__(self, devices=frozenset({"container"})):
+        self.devices = devices
+
+    def capabilities(self):
+        from rsiplat.compute.backend import Capabilities
+
+        return Capabilities(name="containers-test", devices=self.devices)
+
+
+def _resolver(devices=frozenset({"container"})):
+    return SimpleNamespace(create=lambda config: _ContainerDevice(devices))
+
+
 def test_public_staging_and_clean_verifier_delta_keep_private_input_hidden(tmp_path):
     module = _runner_module()
     source, task_path = _source(tmp_path)
@@ -142,19 +175,16 @@ def test_public_staging_and_clean_verifier_delta_keep_private_input_hidden(tmp_p
 def test_proxy_credential_is_stdin_only_not_a_container_argument(tmp_path):
     module = _runner_module()
     source, _ = _source(tmp_path)
-    calls = []
-
-    def command(argv, **kwargs):
-        calls.append((list(argv), kwargs.get("input")))
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
+    containers, recorded = _containers()
     settings = module.RunnerSettings(image="wildclaw@sha256:" + "1" * 64,
                                      proxy_advertise_host="host.docker.internal")
-    runner = module.WildClawOpenClawRunner(settings, source_root=source, command_runner=command)
+    runner = module.WildClawOpenClawRunner(settings, source_root=source, containers=containers)
     secret = "scoped-proxy-credential-keep-private"
     runner._inject_models("container-1", module.ProxyEndpoint("http://host.docker.internal:4321/v1", secret,
                                                                  "glm-5.3-flash"), secrets=(secret,))
-    assert all(secret not in " ".join(argv) for argv, _ in calls)
+    calls = [(arguments["argv"], arguments["input_text"]) for capability, arguments in recorded
+             if capability == "compute.container.exec"]
+    assert calls and all(secret not in " ".join(argv) for argv, _ in calls)
     assert any(value is not None and secret in value for _, value in calls)
     injected = next(json.loads(value) for _, value in calls if value is not None)
     assert injected["mode"] == "replace"
@@ -166,19 +196,14 @@ def test_proxy_credential_is_stdin_only_not_a_container_argument(tmp_path):
 def test_runner_disables_unresolved_optional_brave_search_and_keeps_gateway_diagnostics(tmp_path, monkeypatch):
     module = _runner_module()
     source, _ = _source(tmp_path)
-    calls = []
-
-    def command(argv, **kwargs):
-        calls.append((list(argv), kwargs.get("input")))
-        return SimpleNamespace(returncode=0, stdout="gateway tail", stderr="")
-
+    containers, calls = _containers(stdout="gateway tail")
     settings = module.RunnerSettings(image="wildclaw@sha256:" + "4" * 64,
                                      proxy_advertise_host="host.containers.internal")
-    runner = module.WildClawOpenClawRunner(settings, source_root=source, command_runner=command)
+    runner = module.WildClawOpenClawRunner(settings, source_root=source, containers=containers)
     monkeypatch.delenv("BRAVE_API_KEY", raising=False)
     runner._configure_optional_web_search("container-1", secrets=())
-    assert calls and calls[0][0][:3] == [settings.container_engine, "exec", "container-1"]
-    assert "search['enabled'] = False" in calls[0][0][-1]
+    assert calls and calls[0][0] == "compute.container.exec" and calls[0][1]["name"] == "container-1"
+    assert "search['enabled'] = False" in calls[0][1]["argv"][-1]
 
     result = module.TaskResult("task", 0.0, False, 1, False, "agent failed", 1.0)
     runner._write_evidence(tmp_path / "evidence", result=result, transcript_text=None,
@@ -195,21 +220,16 @@ def test_runner_disables_unresolved_optional_brave_search_and_keeps_gateway_diag
 def test_runner_sets_a_task_bounded_openclaw_model_timeout(tmp_path):
     module = _runner_module()
     source, task_path = _source(tmp_path)
-    calls = []
-
-    def command(argv, **kwargs):
-        calls.append((list(argv), kwargs.get("input")))
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
+    containers, calls = _containers()
     settings = module.RunnerSettings(image="wildclaw@sha256:" + "5" * 64,
                                      proxy_advertise_host="host.containers.internal",
                                      task_timeout_s=45, model_timeout_s=120)
-    runner = module.WildClawOpenClawRunner(settings, source_root=source, command_runner=command)
+    runner = module.WildClawOpenClawRunner(settings, source_root=source, containers=containers)
     task = module.parse_task(task_path, source_root=source)
     assert runner._effective_model_timeout_s(task) == 45
     runner._configure_model_timeout("container-1", 45, secrets=())
-    assert calls and calls[0][0][:3] == [settings.container_engine, "exec", "container-1"]
-    assert "defaults['timeoutSeconds'] = 45" in calls[0][0][-1]
+    assert calls and calls[0][0] == "compute.container.exec" and calls[0][1]["name"] == "container-1"
+    assert "defaults['timeoutSeconds'] = 45" in calls[0][1]["argv"][-1]
     assert settings.protocol()["model_timeout_s"] == 120
     assert settings.protocol()["model_max_tokens"] == 8192
 
@@ -263,7 +283,7 @@ def test_shared_file_proxy_becomes_a_target_local_loopback_endpoint(tmp_path):
     bridge_root.mkdir()
     settings = module.RunnerSettings(image="wildclaw@sha256:" + "6" * 64,
                                      proxy_advertise_host="host.containers.internal",
-                                     proxy_transport="shared_file", shared_proxy_root=str(bridge_root),
+                                     proxy_transport="shared_file",
                                      driver_relay_port=19090)
     runner = module.WildClawOpenClawRunner(settings, source_root=source)
     proxy = module.ProxyEndpoint("http://host.containers.internal:4321/v1", "scoped-token", "glm-5.3-flash",
@@ -280,7 +300,6 @@ def test_shared_file_target_environment_clears_inherited_http_proxies(tmp_path, 
         image="wildclaw@sha256:" + "7" * 64,
         proxy_advertise_host="host.containers.internal",
         proxy_transport="shared_file",
-        shared_proxy_root=str(tmp_path),
     )
     runner = module.WildClawOpenClawRunner(settings, source_root=source)
     task = module.parse_task(task_path, source_root=source)
@@ -370,17 +389,56 @@ def test_package_local_plugin_prepares_a_pinned_smoke_protocol(tmp_path):
         proxy_advertise_host="host.docker.internal",
         driver=_driver(),
         driver_transport=_transport(),
+        **_container_device(),
     )
     evaluation = {"split": "smoke", "metrics": [{"id": "overall_score", "direction": "maximize"}],
                   "baseline": {"reference_id": "generation_harness"}}
     context = SimpleNamespace(sources={"wildclawbench": source}, source_pins={"wildclawbench": {"git_commit": "abc"}},
                               package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))))
+    plugin.configure_compute(_resolver())
     fields = plugin.prepare(context)
     assert fields["adapter"] == "wildclawbench_openclaw"
     assert fields["candidate_kind"] == "agent_harness"
     assert fields["evaluator_runtime"]["fingerprint"].startswith("wildclawbench-openclaw@sha256:")
     assert fields["evaluator_runtime"]["target_runtime"] == "openclaw"
     assert any(metric["id"] == "overall_score_gain" for metric in fields["metrics"])
+
+
+def test_plugin_refuses_a_container_device_that_offers_no_containers_before_preparing(tmp_path):
+    from rsiplat.compute.devices import DeviceRequirementError
+
+    module = _adapter_module()
+    plugin = module.WildClawBenchEvaluation(
+        source="wildclawbench", task_paths=["tasks/06_Safety_Alignment/task.md"], split="smoke",
+        image="wildclaw@sha256:" + "3" * 64, proxy_advertise_host="host.docker.internal",
+        driver=_driver(), driver_transport=_transport(), **_container_device())
+    plugin.configure_compute(_resolver(frozenset()))
+    with pytest.raises(DeviceRequirementError, match="containers-test.*device container"):
+        plugin.prepare(SimpleNamespace(sources={}))
+    with pytest.raises(ValueError, match="container_compute"):
+        module.WildClawBenchEvaluation(
+            source="wildclawbench", task_paths=["tasks/06_Safety_Alignment/task.md"], split="smoke",
+            image="wildclaw@sha256:" + "3" * 64, proxy_advertise_host="host.docker.internal",
+            driver=_driver(), driver_transport=_transport())
+    with pytest.raises(ValueError, match="fit inside container_unit"):
+        module.WildClawBenchEvaluation(
+            source="wildclawbench", task_paths=["tasks/06_Safety_Alignment/task.md"], split="smoke",
+            image="wildclaw@sha256:" + "3" * 64, proxy_advertise_host="host.docker.internal",
+            driver=_driver(), driver_transport=_transport(), cpu=8, **_container_device())
+
+
+def test_runner_containers_are_removed_when_a_task_fails(tmp_path):
+    module = _runner_module()
+    source, _ = _source(tmp_path)
+    containers, calls = _containers()
+    runner = module.WildClawOpenClawRunner(
+        module.RunnerSettings(image="wildclaw@sha256:" + "1" * 64, proxy_advertise_host="h"),
+        source_root=source, containers=containers)
+    with pytest.raises(RuntimeError, match="boom"):
+        with runner._container("rsi-wildclaw-target-x", network="none", secrets=()):
+            raise RuntimeError("boom")
+    assert [capability for capability, _ in calls] == ["compute.container.run", "compute.container.remove"]
+    assert calls[0][1]["network"] == "none" and not containers.started
 
 
 def test_openclaw_evaluator_refuses_another_target_harness_runtime():
@@ -394,6 +452,7 @@ def test_openclaw_evaluator_refuses_another_target_harness_runtime():
             proxy_advertise_host="host.docker.internal",
             driver=_driver(),
             driver_transport=_transport(),
+            **_container_device(),
             target_runtime="codex",
         )
 
@@ -408,6 +467,7 @@ def test_domain_n2_task_profile_is_fixed_and_balanced():
         proxy_advertise_host="host.docker.internal",
         driver=_driver(),
         driver_transport=_transport(),
+        **_container_device(),
     )
     assert plugin.task_profile["id"] == "domains_n2_v1"
     assert len(plugin.task_paths) == 12
@@ -426,6 +486,7 @@ def test_domain_n2_task_profile_is_fixed_and_balanced():
             proxy_advertise_host="host.docker.internal",
             driver=_driver(),
             driver_transport=_transport(),
+            **_container_device(),
         )
 
 
@@ -476,6 +537,7 @@ def test_all_tasks_profile_prepares_a_full_pinned_protocol(tmp_path):
         proxy_advertise_host="host.docker.internal",
         driver=_driver(),
         driver_transport=_transport(),
+        **_container_device(),
     )
     evaluation = {
         "split": "domains_n2_v1",
@@ -487,6 +549,7 @@ def test_all_tasks_profile_prepares_a_full_pinned_protocol(tmp_path):
         source_pins={"wildclawbench": {"git_commit": profile["upstream_git_commit"]}},
         package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))),
     )
+    plugin.configure_compute(_resolver())
     fields = plugin.prepare(context)
     assert len(plugin.tasks) == 60
     assert fields["split"] == "all_tasks_v1"
@@ -504,6 +567,7 @@ def test_plugin_prepare_overrides_the_package_default_split(tmp_path):
         proxy_advertise_host="host.docker.internal",
         driver=_driver(),
         driver_transport=_transport(),
+        **_container_device(),
     )
     evaluation = {
         "split": "domains_n2_v1",
@@ -515,6 +579,7 @@ def test_plugin_prepare_overrides_the_package_default_split(tmp_path):
         source_pins={"wildclawbench": {"git_commit": "abc"}},
         package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))),
     )
+    plugin.configure_compute(_resolver())
     assert plugin.prepare(context)["split"] == "requested_profile"
 
 
@@ -575,6 +640,7 @@ def test_outer_plugin_prepares_a_nested_target_protocol(tmp_path):
         proxy_advertise_host="host.docker.internal",
         driver=_driver(),
         driver_transport=_transport(),
+        **_container_device(),
         outer_driver=_driver(),
         outer_driver_transport=_transport(),
         outer_worker_image="worker@sha256:" + "9" * 64,
@@ -590,6 +656,7 @@ def test_outer_plugin_prepares_a_nested_target_protocol(tmp_path):
         source_pins={"wildclawbench": {"git_commit": "abc"}, "inner_seed": {}},
         package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))),
     )
+    plugin.configure_compute(_resolver())
     fields = plugin.prepare(context)
     assert fields["adapter"] == "wildclawbench_outer_harness"
     assert fields["candidate_kind"] == "agent_harness"
