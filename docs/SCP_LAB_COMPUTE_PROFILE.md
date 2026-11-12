@@ -284,13 +284,16 @@ OSWorld 在启动预检查控制主机的 `kvm`，`allow_software_emulation` 是
 **为接入改了核心的地方**（这是发现，不是本例特有）：(1) `Capabilities.devices`、角色/Policy
 `devices` 与网关预检，原先没有"设备"概念；(2) profile 原先没有后端自带能力的扩展点，新增
 7.12 的声明能力（`scp_profile`、`device_runtime`、`gateway.call_device_capability`、
-`ComputeClient`）；(3) 后端要在单元里跑可信命令，只能用 rjob 的私有方法
-（`_job`、`_wait_running`、`_channel_for`，并解开 `ConfinedSshChannel`）——缺一个公开的
-"单元可信命令"钩子；(4) 启动器按后端名绑定站点 rjob 字段，新设备要加进
+`ComputeClient`）；(3) 后端要在单元里跑可信命令，原先只能用 rjob 的私有方法——现补了公开钩子
+`RjobRlaunchBackend.run_trusted`（只增不改，不是 profile 能力，不进执行记录）；(4) 启动器按后端名绑定站点 rjob 字段，新设备要加进
 `RJOB_SITE_BACKENDS`。
 
 **实测约束**（一个部署上的特权单元）：`/dev/kvm` 存在；`/proc/sys` 可写，研究边界因此拒绝
 `proc_runtime_writes`，本设备要求关闭（关闭后凭据探针通过：`/.auth` 读被拒）；
-单元镜像须自带 Docker 与 QEMU；嵌套 overlay 挂载失败，守护进程用 `dockerd_args: ["--storage-driver=vfs"]`；嵌套守护进程拉取站点镜像仓库需要凭据
-（匿名拉取 401），镜像拉取凭据是站点要补的值。
+单元镜像须自带 Docker 与 QEMU（`docker/container-device/Dockerfile`）；嵌套 overlay 挂载失败，守护进程用 `dockerd_args: ["--storage-driver=vfs"]`；嵌套守护进程拉取站点镜像仓库需要凭据
+（匿名拉取 401）：`registry_credential_file` 指向控制机上已有的 docker `config.json`
+（站点值 `container_device_registry_credential`），在单元里写到 `/root/.docker`（经 stdin，
+不进日志），该目录加入研究边界的 `deny_read_roots`。注意：特权单元里的 Docker 套接字
+对边界内的研究代码同样可连（Landlock 不管 unix socket 连接），研究代码因此可借守护进程
+越过边界；需要隔离研究代码时不要把它放到这类设备上，或另行收紧套接字。
 

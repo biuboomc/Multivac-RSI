@@ -89,9 +89,13 @@ provider key stays in the Host process.
   pinned Git checkout plus the pinned dataset `workspace/` tree (above).
 - **A container device** in the site profile: `container_device_charged_group`,
   `container_device_namespace`, `container_device_private_machine`,
-  `container_device_ssh_namespace` and `container_device_image` (a privileged
-  unit image with Docker and, for KVM tasks, QEMU baked in). The platform ships
-  no default for any of them.
+  `container_device_ssh_namespace`, `container_device_image` (a privileged
+  unit image with Docker and QEMU baked in, built from
+  `docker/container-device/Dockerfile`) and
+  `container_device_registry_credential` (the path of a docker `config.json`
+  the control host already holds; it is copied into each unit for the nested
+  daemon's pulls and denied to research code). The platform ships no default
+  for any of them.
 
 WildClawBench task data follows an important upstream convention: a task's
 declared workspace root contains `exec/`, which is the only tree mounted into

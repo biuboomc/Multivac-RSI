@@ -50,6 +50,7 @@
     "container_device_namespace": "example-container-namespace",
     "container_device_private_machine": "group",
     "container_device_ssh_namespace": "example-container-ssh-namespace",
-    "container_device_image": "registry.example.org/project/docker-qemu:tag"
+    "container_device_image": "registry.example.org/project/rsiplat-container-device@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "container_device_registry_credential": "/home/operator/.docker/config.json"
   }
 }

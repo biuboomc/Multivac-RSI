@@ -96,6 +96,7 @@
               "private_machine": "{site:container_device_private_machine}",
               "ssh_namespace": "{site:container_device_ssh_namespace}",
               "image": "{site:container_device_image}",
+              "registry_credential_file": "{site:container_device_registry_credential}",
               "automount_service_account_token": false,
               "control_python": "/usr/bin/python3",
               "workspace_mode": 511,
