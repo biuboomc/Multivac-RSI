@@ -45,11 +45,22 @@ failing that, the `BudgetSpec` default.
   run's whole wall budget. It also sets `overrides.final_reserve_s` to
   `max(rsiplat.spec.finalization_reserve_s(deadline), final need)`. The first
   term is 30 minutes, but never more than a quarter of the deadline. The final
-  need is one solver run per final candidate, capped at half the deadline. The
+  need covers what the Host does after the session ends: the Gate evaluation
+  still running, which it lets finish, then each final candidate in turn. Each
+  evaluation takes `ceil(instances / shards)` solver runs per shard (split sizes
+  read from the site-resolved source; one run when unreadable) plus 120 s of
+  lease and checker time. The reserve is capped at half the deadline. The
   Agent session's budget deadline comes `final_reserve_s` before the run's, so
   the final evaluation runs inside both the budget and the deadline. A turn
   still running at that budget deadline is ended there (CLI engines by their
   subprocess limit, DSH by an interrupt), not at the next turn boundary.
+- While the fixed final protocol runs, Host-requested leases are not refused
+  for an exhausted wall (`rsiplat.compute.gateway.final_protocol`): a held-out
+  measurement that has started is let finish, and each lease admitted past the
+  wall carries the ledger note "admitted past the run wall for the fixed final
+  protocol". Lease counts still apply, Agent compute is still refused. A
+  reserve below the need is therefore warned about as a run that may end after
+  its deadline, not as one that fails.
 - When a run budget ends the Agent session (stop `budget_exhausted`) before
   the Agent selects a candidate, finalization hands over the gate's measured
   best. This works the same way as the loop-deadline hand-over. The trajectory
@@ -107,7 +118,9 @@ python -m rsiplat.inbound submit --config - --run-id inb-epfl6-a --deadline 7200
 # {"run_id": "inb-epfl6-a", "ok": true, "check_ok": true, "recorded": false,
 #  "tightened": {"lease_count": {"from": 200, "to": 50},
 #                "wall_s": {"from": 172800, "to": 7200, "by": "deadline"},
-#                "final_reserve_s": {"from": null, "to": 1800, "by": "deadline"}}, "warnings": [], ...}
+#                "final_reserve_s": {"from": null, "to": 3600, "by": "deadline"}},
+#  "warnings": ["wall_s 7200 leaves little beside the final evaluation, which needs about 4320 s ...",
+#               "final_reserve_s 3600 is below the final evaluation's 4320 s; ..."], ...}
 
 # 3. Submit for real. It returns once the controller has been started and recorded.
 python -m rsiplat.inbound submit --config my_epfl6.json --run-id inb-epfl6-a --deadline 7200

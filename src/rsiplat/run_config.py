@@ -1043,7 +1043,11 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if callable(finalize):
             if monitor_observer is not None:
                 monitor_observer.phase = 'finalizing'
-            finalization = finalize(host, package, report)
+            # A measurement the final protocol starts is let finish past the
+            # run wall; the reserve before it is what keeps that rare.
+            from rsiplat.compute.gateway import final_protocol
+            with final_protocol("fixed final protocol"):
+                finalization = finalize(host, package, report)
             if not isinstance(finalization, Mapping) or not isinstance(finalization.get("ok"), bool):
                 raise TypeError("task finalization must return a report with boolean ok")
             report = {**report, "task_finalization": dict(finalization)}

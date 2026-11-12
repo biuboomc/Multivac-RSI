@@ -43,6 +43,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import secrets
 import shutil
 import sys
@@ -116,7 +117,7 @@ def _package_budget(config: dict, examples_dir: Path) -> dict:
 
 
 def tighten(config: dict, *, budget: dict | None = None, deadline_s: float | None = None,
-            examples_dir: Path | None = None) -> tuple[dict, dict]:
+            examples_dir: Path | None = None, site: dict | None = None) -> tuple[dict, dict]:
     """The config with the caller's budget and deadline applied, and what changed.
 
     A value is compared with what the run would otherwise get: the config's own
@@ -159,7 +160,7 @@ def tighten(config: dict, *, budget: dict | None = None, deadline_s: float | Non
         # protocol -- of the Agent's selection, or of the hand-over when the
         # budget ended the session -- still has budget to measure in.
         from rsiplat.spec import finalization_reserve_s
-        need = final_evaluation_need_s(out) or 0.0
+        need = final_evaluation_need_s(out, split_sizes(out, site)) or 0.0
         reserve = max(finalization_reserve_s(deadline_s), min(need, float(deadline_s) / 2.0))
         allowed = budget.get("wall_s", now_value("wall_s"))
         wall = int(deadline_s)
@@ -176,29 +177,69 @@ def tighten(config: dict, *, budget: dict | None = None, deadline_s: float | Non
     return out, changes
 
 
-def final_evaluation_need_s(config: dict) -> float | None:
-    """Wall the config's own fixed final protocol needs, where the config says enough to tell.
+#: Wall allowed per evaluation for its leases to be provisioned and its
+#: checker to run, beside the solver time (epfl6: about 35 s per lease, two
+#: leases per shard, and a checker under a minute).
+EVALUATION_OVERHEAD_S = 120.0
 
-    One solver run per final candidate (``final.candidates``, each measured in
-    turn) at the evaluation's ``solver.time_limit_s + grace_s``. Configs whose
-    evaluation declares no solver time say nothing to estimate from: None.
+
+def split_sizes(config: dict, site: dict | None) -> dict | None:
+    """Instances per split of the config's evaluation source, where its ``splits`` file can be read.
+
+    The source path may carry ``{site:NAME}``, so only a caller with the site
+    profile can tell; anything unreadable is None and the estimate falls back
+    to one round per shard.
+    """
+    from rsiplat.site_profile import bind_values
+    options = ((config.get("task_setup") or {}).get("options") or {}) if isinstance(config, dict) else {}
+    evaluation = ((options.get("evaluation") or {}).get("options") or {})
+    source = (options.get("sources") or {}).get(evaluation.get("source"))
+    if site is None or not isinstance(source, dict) or not isinstance(source.get("path"), str):
+        return None
+    try:
+        root = Path(json.loads(bind_values(json.dumps(source["path"]), site)))
+        splits = json.loads((root / str(evaluation.get("splits") or "splits.json")).read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(splits, dict):
+        return None
+    return {name: len(ids) for name, ids in splits.items() if isinstance(ids, list)}
+
+
+def final_evaluation_need_s(config: dict, split_sizes: dict | None = None) -> float | None:
+    """Wall the Host needs after the Agent session ends, where the config says enough to tell.
+
+    That is one Gate evaluation still running when the session ends (the Host
+    lets it finish), then each final candidate (``final.candidates``, measured
+    in turn). Each evaluation runs its split on ``shards`` leases, so a shard
+    solves ``ceil(instances / shards)`` instances in turn at the solver's
+    ``time_limit_s + grace_s``, plus :data:`EVALUATION_OVERHEAD_S`. Without
+    split sizes a shard is counted as one instance. inb-e4-epfl6-20261112c
+    needed 16 + 3 + 19 min of the 30 it had. Configs whose evaluation declares
+    no solver time say nothing to estimate from: None.
     """
     options = ((config.get("task_setup") or {}).get("options") or {}) if isinstance(config, dict) else {}
     final = options.get("final")
     if not isinstance(final, dict):
         return None
-    solver = (((options.get("evaluation") or {}).get("options") or {}).get("solver") or {})
+    evaluation = ((options.get("evaluation") or {}).get("options") or {})
+    solver = evaluation.get("solver") or {}
     limit = solver.get("time_limit_s")
     if not isinstance(limit, (int, float)) or isinstance(limit, bool):
         return None
     grace = solver.get("grace_s") if isinstance(solver.get("grace_s"), (int, float)) else 0
+    shards = evaluation.get("shards") if isinstance(evaluation.get("shards"), int) and evaluation["shards"] > 0 else 1
+    split = ((final.get("target") or {}).get("split")) or "test"
+    instances = (split_sizes or {}).get(split)
+    rounds = math.ceil(instances / shards) if isinstance(instances, int) and instances > 0 else 1
+    per_evaluation = rounds * (float(limit) + float(grace)) + EVALUATION_OVERHEAD_S
     candidates = final.get("candidates") or ["selected"]
-    return float(len(candidates)) * (float(limit) + float(grace))
+    return float(len(candidates) + 1) * per_evaluation
 
 
-def budget_warnings(config: dict, changes: dict) -> list[str]:
+def budget_warnings(config: dict, changes: dict, site: dict | None = None) -> list[str]:
     """What a tightened budget leaves too little of for the config's own final evaluation."""
-    need = final_evaluation_need_s(config)
+    need = final_evaluation_need_s(config, split_sizes(config, site))
     if need is None or not changes:
         return []
     overrides = (((config.get("task_setup") or {}).get("options") or {}).get("overrides") or {})
@@ -206,11 +247,11 @@ def budget_warnings(config: dict, changes: dict) -> list[str]:
     wall = (overrides.get("budget") or {}).get("wall_s")
     if isinstance(wall, (int, float)) and wall < 2 * need:
         out.append(f"wall_s {wall} leaves little beside the final evaluation, which needs about {int(need)} s "
-                   "(one solver run per final candidate)")
+                   "(the Gate evaluation still running, then each final candidate)")
     reserve = overrides.get("final_reserve_s")
     if isinstance(reserve, (int, float)) and reserve < need:
-        out.append(f"final_reserve_s {reserve} is below the final evaluation's {int(need)} s; its held-out "
-                   "measurement may be refused for an exhausted budget")
+        out.append(f"final_reserve_s {reserve} is below the final evaluation's {int(need)} s; a final "
+                   "protocol still measuring at the wall is let finish, so the run may end after its deadline")
     elif reserve is None and "wall_s" in changes:
         out.append(f"no final_reserve_s: the Agent session may spend the whole wall_s and leave the final "
                    f"evaluation (about {int(need)} s) nothing; give --deadline, or set "
@@ -236,7 +277,7 @@ def submit(config_text: str, *, site_path: Path | None = None, run_id: str | Non
     site_file, site = run_control.site_profile(site_path)
     run_id = run_id or new_run_id()
     examples_dir = (repo or run_control.REPO) / "examples" / "run_configs"
-    bound, changes = tighten(config, budget=budget, deadline_s=deadline_s, examples_dir=examples_dir)
+    bound, changes = tighten(config, budget=budget, deadline_s=deadline_s, examples_dir=examples_dir, site=site)
     text = json.dumps(bound, indent=2, ensure_ascii=False) + "\n" if changes else config_text
     launch = launch or run_control.launch
     with tempfile.TemporaryDirectory(prefix="rsiplat-inbound-") as scratch:
@@ -250,7 +291,7 @@ def submit(config_text: str, *, site_path: Path | None = None, run_id: str | Non
     out = {"run_id": run_id, "ok": bool(report.get("ok")), "check_ok": report.get("check_ok"),
            "recorded": bool(report.get("recorded")), "check_only": check_only,
            "run_dir": report.get("run_dir"), "pid": report.get("pid"), "tightened": changes,
-           "warnings": budget_warnings(bound, changes),
+           "warnings": budget_warnings(bound, changes, site),
            "config_sha256": hashlib.sha256(config_text.encode("utf-8")).hexdigest()}
     for name in ("check_tail", "driver_probe", "storage_warning", "commit"):
         if name in report:

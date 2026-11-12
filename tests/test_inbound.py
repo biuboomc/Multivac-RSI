@@ -320,22 +320,44 @@ def test_the_result_command_never_writes_into_the_run(tmp_path, capsys):
 
 
 def test_the_final_evaluation_need_is_read_from_the_config_and_warned_about():
+    """inb-e4-epfl6-20261112c: the old need (one solver run per final candidate,
+    1320 s) left out the Gate evaluation the Host waits for when the session
+    ends (16 min there) and the rounds a shard runs (7 test instances on 4
+    shards: two solver runs each); the selected candidate alone took 19 min."""
     config = json.loads((ROOT / "examples/run_configs" / f"{EPFL6}.json").read_text(encoding="utf-8"))
-    # Two final candidates, one 600 s solver run (+60 s grace) each.
-    assert inbound.final_evaluation_need_s(config) == 1320
+    # Two final candidates and the Gate evaluation still running, one round
+    # each when the split sizes are unknown: 3 x (600 + 60 + 120 s of leases).
+    assert inbound.final_evaluation_need_s(config) == 2340
+    # Seven instances on four shards: two solver runs per shard.
+    assert inbound.final_evaluation_need_s(config, split_sizes={"test": 7, "validation": 5}) == 4320
     examples = ROOT / "examples/run_configs"
     tight, changes = inbound.tighten(config, deadline_s=7200, examples_dir=examples)
-    assert tight["task_setup"]["options"]["overrides"]["final_reserve_s"] == 1800
+    assert tight["task_setup"]["options"]["overrides"]["final_reserve_s"] == 2340
     assert inbound.budget_warnings(tight, changes) == []
-    # A short deadline: the reserve grows to the need (at most half the deadline) ...
+    # A short deadline: the reserve grows to the need, at most half the deadline.
     tight, changes = inbound.tighten(config, deadline_s=3000, examples_dir=examples)
-    assert tight["task_setup"]["options"]["overrides"]["final_reserve_s"] == 1320
-    assert inbound.budget_warnings(tight, changes) == []
-    tight, changes = inbound.tighten(config, deadline_s=2400, examples_dir=examples)
-    assert tight["task_setup"]["options"]["overrides"]["final_reserve_s"] == 1200
+    assert tight["task_setup"]["options"]["overrides"]["final_reserve_s"] == 1500
     warned = inbound.budget_warnings(tight, changes)
     assert any("leaves little" in w for w in warned) and any("below the final" in w for w in warned)
     # ... and a wall tightened with no reserve at all is warned about by name.
     tight, changes = inbound.tighten(config, budget={"wall_s": 5000}, examples_dir=examples)
     assert any("no final_reserve_s" in w for w in inbound.budget_warnings(tight, changes))
     assert inbound.final_evaluation_need_s({"task_setup": {"options": {}}}) is None
+
+
+def test_the_need_reads_split_sizes_from_the_site_resolved_source(tmp_path):
+    config = json.loads((ROOT / "examples/run_configs" / f"{EPFL6}.json").read_text(encoding="utf-8"))
+    source = tmp_path / "sources" / "epfl"
+    source.mkdir(parents=True)
+    (source / "splits.json").write_text(json.dumps({"test": list("abcdefg"), "validation": list("abcde")}))
+    options = config["task_setup"]["options"]
+    options["sources"]["data"]["path"] = "{site:rsi_root}/sources/epfl"
+    examples = ROOT / "examples/run_configs"
+    tight, changes = inbound.tighten(config, deadline_s=7200, examples_dir=examples,
+                                     site={"values": {"rsi_root": str(tmp_path)}})
+    # 4320 s needed, capped at half the deadline -- and said so.
+    assert tight["task_setup"]["options"]["overrides"]["final_reserve_s"] == 3600
+    assert any("below the final" in w for w in inbound.budget_warnings(tight, changes, site={"values": {"rsi_root": str(tmp_path)}}))
+    # An unreadable source falls back to one round per evaluation.
+    tight, _ = inbound.tighten(config, deadline_s=7200, examples_dir=examples, site={})
+    assert tight["task_setup"]["options"]["overrides"]["final_reserve_s"] == 2340
