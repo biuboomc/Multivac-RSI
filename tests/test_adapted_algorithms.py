@@ -681,6 +681,27 @@ def test_evolve_refuses_rather_than_guessing(world, tmp_path, missing, message):
         flashrsi.evolve(call)
 
 
+def test_evolve_takes_the_part_by_our_own_role_name_too(world, tmp_path):
+    """part_role "solver" names the run's own declared role, not a guess.
+
+    The layer above reads "changed_surface": "solver" and "part": "solver" in
+    every lap record and wrote part_role "solver" into the loop it committed
+    (v02bfix-a3-20261113b); FlashRSI calls the same part "tool". Refusing that
+    at the next lap ended the whole lower run with task_setup_error.
+    """
+    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 0.8,
+              "flashrsi-variant-01": 0.9, "flashrsi-variant-02": 1.2,
+              "flashrsi-variant-03": 1.1}
+    call = {"step": "round/3/change/0", "position": "change", "round": 3,
+            "options": {**OPTIONS, "part_role": "solver"}, "inputs": {},
+            "run_dir": tmp_path,
+            **services(world, model=Model(lambda n: RUN_SH + "#%d\n" % n),
+                       evaluate=Evaluator(lambda n: scores[n]))}
+    out = flashrsi.evolve(call)
+    assert out["candidate"]["changed_surface"] == "solver"
+    assert out["population"]["part"] == "solver"
+
+
 def test_evolve_proposes_nothing_without_an_unbilled_level(world, tmp_path):
     evaluator = Evaluator(lambda n: 1.0)
     call = {"step": "round/1/change/0", "position": "change", "round": 1,

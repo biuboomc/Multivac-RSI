@@ -198,6 +198,13 @@ def mutable_part(declaration, *, flashrsi_role_wanted: str | None = None):
     for part in mutable:
         if flashrsi_role(part.role) == flashrsi_role_wanted:
             return part
+    # Our own role name for the part is not a guess either: it is what the run
+    # declared, and what every lap record shows the layer above ("part":
+    # "solver"). Taken only when it names exactly one mutable part.
+    ours = [part for part in mutable
+            if getattr(part.role, "value", part.role) == flashrsi_role_wanted]
+    if len(ours) == 1:
+        return ours[0]
     raise PartEditRefused(
         f"no mutable part of {declaration.object_id!r} maps onto FlashRSI's "
         f"{flashrsi_role_wanted!r}; the mutable parts map onto "
