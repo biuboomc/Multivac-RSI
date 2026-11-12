@@ -260,19 +260,10 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-#: Budget fields whose ``None`` means *no cap at all*, which is the loosest
-#: value they have. Every other nullable field's ``None`` is the tightest:
-#: ``max_concurrent_eval_gpus`` ``None`` gives host evaluation no separate GPU
-#: allowance and counts it inside ``max_concurrent_gpus``, so turning it into a
-#: number raises the run's total allowance rather than lowering anything.
-_BUDGET_UNCAPPED_WHEN_NONE = ("llm_tokens", "max_cpu_per_lease")
-
-
 def _budget_ceiling(field, value):
-    """One comparable number per budget field, so "lower is tighter" holds."""
-    if value is None:
-        return float("inf") if field in _BUDGET_UNCAPPED_WHEN_NONE else 0.0
-    return float(value)
+    """One comparable number per budget field (``rsiplat.spec.budget_bound``)."""
+    from rsiplat.spec import budget_bound
+    return budget_bound(field, value)
 
 
 def declared_budget_ceilings(spec):

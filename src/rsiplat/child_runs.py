@@ -426,6 +426,11 @@ class ChildLimits:
     timeout_s: float = 172800.0        # wall limit of one child controller
     stop_grace_s: float = 900.0        # SIGTERM to SIGKILL when stopping a child
     finalize_grace_s: float = 1800.0   # wait for a child already past its Agent session
+    # Wall time kept back from a child for the parent's own finalization. A
+    # child's wall_s is at most the parent's remaining wall minus this (never
+    # more than a quarter of what remains), so a deadline set on the top run
+    # -- an outside caller's, say -- bounds every layer under it.
+    deadline_reserve_s: float = 1800.0  # rsiplat.spec.FINALIZATION_RESERVE_S
 
     @classmethod
     def from_mapping(cls, raw: Mapping | None) -> "ChildLimits":
@@ -440,7 +445,7 @@ class ChildLimits:
                 raise ValueError("child limit " + name + " must be a positive integer")
         if type(limits.ssh) is not bool:
             raise ValueError("child limit ssh must be a boolean")
-        for name in ("timeout_s", "stop_grace_s", "finalize_grace_s"):
+        for name in ("timeout_s", "stop_grace_s", "finalize_grace_s", "deadline_reserve_s"):
             value = getattr(limits, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                 raise ValueError("child limit " + name + " must be positive")
@@ -559,6 +564,54 @@ class ChildRunService:
         if remaining.wall_s <= 0:
             raise ChildRunError("the run's wall budget is exhausted", "budget")
 
+    # ---- the parent's deadline reaches the child
+    def _own_wall_s(self) -> float | None:
+        """The wall budget the child would have without this run's deadline."""
+        if "wall_s" in self.budget:
+            return float(self.budget["wall_s"])
+        raw = apply_overlays(self.source_raw, self.patches)
+        options = ((raw.get("task_setup") or {}).get("options") or {}) if isinstance(raw, Mapping) else {}
+        override = ((options.get("overrides") or {}).get("budget") or {}).get("wall_s")
+        if isinstance(override, (int, float)) and not isinstance(override, bool):
+            return float(override)
+        package = raw.get("package") if isinstance(raw, Mapping) else None
+        if not isinstance(package, str):
+            return None
+        root = Path(package)
+        if not root.is_absolute():
+            if self.source_path is None:
+                return None
+            root = self.source_path.parent / root
+        try:
+            value = json.loads((root / "task_spec.json").read_text(encoding="utf-8"))["budget"]["wall_s"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    def _bounded_budget(self) -> dict:
+        """This child's budget overrides, with wall_s bounded by the parent's remaining wall.
+
+        ``wall_s = min(own, remaining - reserve)``: written only when the bound
+        is the tighter one, so a child that already fits is configured as before.
+        """
+        budget = dict(self.budget)
+        raw = apply_overlays(self.source_raw, self.patches)
+        if not ((raw.get("task_setup") or {}).get("plugin") if isinstance(raw, Mapping) else None):
+            # Budget overrides live in the task setup; a config without one has
+            # nowhere to carry the bound (only bare test configs are like this).
+            return budget
+        left = float(self.host.budget.remaining().wall_s)
+        from rsiplat.spec import finalization_reserve_s
+        reserve = finalization_reserve_s(left, self.limits.deadline_reserve_s)
+        bound = int(left - reserve)
+        if bound <= 0:
+            raise ChildRunError("the run's wall budget leaves no time for a child before its own "
+                                "finalization", "budget")
+        own = self._own_wall_s()
+        if own is None or bound < own:
+            budget["wall_s"] = bound
+        return budget
+
     # ---- lifecycle
     def start(self, *, purpose: str, harness: Path, name: str | None = None) -> str:
         from rsiplat.artifacts import path_identity
@@ -582,8 +635,9 @@ class ChildRunService:
                        "parent_pid": os.getpid(), "ssh": self.limits.ssh}
             platform = {"run_dir": str(root / "run"), "child_control": control,
                         "agent": {"harness_profile": str(frozen), "session_id": "child-" + child_id}}
-            if self.budget:
-                platform["task_setup"] = {"options": {"overrides": {"budget": self.budget}}}
+            budget = self._bounded_budget()
+            if budget:
+                platform["task_setup"] = {"options": {"overrides": {"budget": budget}}}
             # The config author's patches, then this platform binding.
             overlay = [*self.patches, platform]
             source = self.source_path
@@ -607,7 +661,8 @@ class ChildRunService:
             self._children[child_id] = child
             self._write(child)
         self.host.trajectory_journal().append("child_run_started", child_id=child_id, purpose=purpose,
-                                              harness_sha256=child.harness_sha256, pid=child.process.pid)
+                                              harness_sha256=child.harness_sha256, pid=child.process.pid,
+                                              wall_s=budget.get("wall_s"))
         self.host.ledger.record(_note_kind(), ref="child:" + child_id, charged=False, note="child_run_started",
                                 data={"purpose": purpose, "harness_sha256": child.harness_sha256})
         return child_id

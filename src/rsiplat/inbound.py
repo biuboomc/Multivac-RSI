@@ -17,9 +17,12 @@ artifact. Three commands, all thin over what already exists::
 submit returns the run id once the launch has been recorded. ``--budget`` and
 ``--deadline`` may only **tighten** what the config (and its task package)
 already allow: they are written into ``task_setup.options.overrides.budget``,
-a field raised above its current value is refused, and a deadline later than
-the config's own wall budget leaves the wall budget as it is. A layer stack's
-lower layers keep their own budget sections.
+a field raised above its current value is refused. A deadline sets
+``wall_s = min(current, deadline - reserve)`` with ``reserve =
+rsiplat.spec.finalization_reserve_s(deadline)`` (30 min, at most a quarter), so
+the final evaluation after the research also ends by the deadline. A layer
+stack's lower layers inherit it: ``rsiplat.child_runs`` bounds each child's
+``wall_s`` by the parent's remaining wall minus the same reserve.
 
 ``status`` reads the controller record and the run's own facts; ``fetch`` copies
 the run's ``control/result.json`` (``rsiplat.run_result``) and the final
@@ -116,10 +119,10 @@ def tighten(config: dict, *, budget: dict | None = None, deadline_s: float | Non
     A value is compared with what the run would otherwise get: the config's own
     ``overrides.budget`` field, else the task package's, else the budget
     default. Lower is tighter (``None`` is uncapped for ``llm_tokens`` and
-    ``max_cpu_per_lease``), as ``rsiplat.task_setups.configured`` judges it.
+    ``max_cpu_per_lease``), as ``rsiplat.spec.budget_tightens`` judges it
+    (the rule ``rsiplat.task_setups.configured`` applies to declared ceilings).
     """
-    from rsiplat.spec import BudgetSpec
-    from rsiplat.task_setups.configured import _budget_ceiling
+    from rsiplat.spec import BudgetSpec, budget_tightens
     budget = dict(budget or {})
     if not budget and deadline_s is None:
         return config, {}
@@ -143,15 +146,21 @@ def tighten(config: dict, *, budget: dict | None = None, deadline_s: float | Non
 
     for name, asked in budget.items():
         allowed = now_value(name)
-        if _budget_ceiling(name, asked) > _budget_ceiling(name, allowed):
+        if not budget_tightens(name, asked, allowed):
             raise InboundError(f"--budget may only tighten: {name} is {allowed!r} and {asked!r} would raise it")
         overrides[name] = asked
         changes[name] = {"from": allowed, "to": asked}
     if deadline_s is not None:
+        # The run's wall budget ends its research; final evaluation comes after
+        # it, so the deadline keeps that time back (as a layer does for a child).
+        from rsiplat.spec import finalization_reserve_s
+        reserve = finalization_reserve_s(deadline_s)
+        wall = int(float(deadline_s) - reserve)
         allowed = budget.get("wall_s", now_value("wall_s"))
-        if float(deadline_s) < float(allowed):
-            overrides["wall_s"] = int(deadline_s)
-            changes["wall_s"] = {"from": allowed, "to": int(deadline_s), "by": "deadline"}
+        if wall < float(allowed):
+            overrides["wall_s"] = wall
+            changes["wall_s"] = {"from": allowed, "to": wall, "by": "deadline", "deadline_s": deadline_s,
+                                 "finalization_reserve_s": reserve}
         else:
             changes.setdefault("wall_s", {"from": allowed, "to": allowed,
                                           "by": "deadline (already tighter than the deadline)"})

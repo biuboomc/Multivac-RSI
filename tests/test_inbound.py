@@ -219,7 +219,9 @@ def test_budget_and_deadline_only_tighten(tmp_path):
     config = {"package": "../task_packages/epfl_lut6_synthesis", "task_setup": {"options": {}}}
     examples = ROOT / "examples/run_configs"
     tight, changes = inbound.tighten(config, budget={"lease_count": 50}, deadline_s=3600, examples_dir=examples)
-    assert tight["task_setup"]["options"]["overrides"]["budget"] == {"lease_count": 50, "wall_s": 3600}
+    assert tight["task_setup"]["options"]["overrides"]["budget"] == {"lease_count": 50, "wall_s": 2700}
+    # A quarter of a one-hour deadline is kept for final evaluation.
+    assert changes["wall_s"]["finalization_reserve_s"] == 900
     assert changes["wall_s"]["from"] == 172800 and "overrides" not in config["task_setup"]["options"]
     with pytest.raises(inbound.InboundError, match="only tighten"):
         inbound.tighten(config, budget={"lease_count": 500}, examples_dir=examples)
@@ -262,12 +264,12 @@ def test_submit_launches_the_tightened_config_and_records_what_was_asked(tmp_pat
         return {"ok": True, "check_ok": True, "recorded": True, "pid": 7, "run_dir": "r"}
 
     config = json.dumps({"task_setup": {"options": {"overrides": {"budget": {"wall_s": 7200}}}}})
-    report = inbound.submit(config, run_id="inb-a", deadline_s=600, launch=fake_launch)
+    report = inbound.submit(config, run_id="inb-a", deadline_s=7200, launch=fake_launch)
     assert report["ok"] and report["run_id"] == "inb-a" and report["pid"] == 7
     assert seen["example"] is None
-    assert json.loads(seen["text"])["task_setup"]["options"]["overrides"]["budget"]["wall_s"] == 600
+    assert json.loads(seen["text"])["task_setup"]["options"]["overrides"]["budget"]["wall_s"] == 5400
     record = json.loads((Path(site["records_root"]) / "inb-a" / inbound.SUBMIT_RECORD).read_text(encoding="utf-8"))
-    assert record["deadline_s"] == 600 and record["tightened"]["wall_s"]["to"] == 600
+    assert record["deadline_s"] == 7200 and record["tightened"]["wall_s"]["to"] == 5400
 
 
 def test_status_reads_the_controller_and_the_runs_outcome(tmp_path):

@@ -41,11 +41,18 @@ there is one. Otherwise it is the task package's `task_spec.json` budget, and
 failing that, the `BudgetSpec` default.
 
 - A `--budget` value that would raise a field is refused.
-- `--deadline` sets `wall_s = min(current, deadline)`. A deadline that is later
-  than the run's existing wall budget changes nothing.
-
-In a layer stack, only the top run's budget is tightened. The lower layers'
-own budget sections are left unchanged.
+- `--deadline` sets `wall_s = min(current, deadline - reserve)`. The reserve
+  is `rsiplat.spec.finalization_reserve_s(deadline)`: 30 minutes, but never
+  more than a quarter of the deadline. The run's wall budget ends the research
+  part of the run, and the final evaluation then runs inside the reserve, so
+  the whole run ends by the deadline. A deadline that is later than the run's
+  existing wall budget changes nothing.
+- Lower layers inherit the deadline. When `rsiplat.child_runs` starts a layer
+  child, it sets the child's `wall_s` to `min(own, parent remaining - reserve)`,
+  using the same reserve (`ChildLimits.deadline_reserve_s`). If only the
+  reserve is left, no child is started. Each `child_run_started` trajectory
+  event records the bound `wall_s`. This applies to every layer stack, not
+  only to submitted runs.
 
 `submit` also writes `inbound_submit.json` to the launch record. It holds what
 was asked for and what was tightened.
@@ -83,7 +90,7 @@ python -m rsiplat.inbound submit --config - --run-id inb-epfl6-a --deadline 7200
     --budget lease_count=50 --check-only < my_epfl6.json
 # {"run_id": "inb-epfl6-a", "ok": true, "check_ok": true, "recorded": false,
 #  "tightened": {"lease_count": {"from": 200, "to": 50},
-#                "wall_s": {"from": 172800, "to": 7200, "by": "deadline"}}, ...}
+#                "wall_s": {"from": 172800, "to": 5400, "by": "deadline", "finalization_reserve_s": 1800}}, ...}
 
 # 3. Submit for real. It returns once the controller has been started and recorded.
 python -m rsiplat.inbound submit --config my_epfl6.json --run-id inb-epfl6-a --deadline 7200
