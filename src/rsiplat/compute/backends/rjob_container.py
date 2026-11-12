@@ -28,19 +28,22 @@ refuses ``proc_runtime_writes`` there, so this device requires it off.
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
+from pathlib import Path
 import shlex
 import threading
 from typing import Mapping, Sequence
 
 from rsiplat.compute.backend import BackendError, Capabilities, Handle
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from rsiplat.compute.backends.rjob_rlaunch import _DEFAULT_PROCESS_BOUNDARY, RjobRlaunchBackend
 from rsiplat.compute.containers import CONTAINER_DEVICE, NestedContainerOps, container_capabilities
 from rsiplat.compute.devices import validate_devices
 from rsiplat.compute.lease import ExecResult
-from rsiplat.compute.ssh_channel import ConfinedSshChannel
 
 MODEL_ID = "rjob-container"
+#: Where the nested docker CLI finds a registry credential; research code is denied reading it.
+REGISTRY_CREDENTIAL_DIR = "/root/.docker"
 
 #: Started only when ``docker version`` cannot reach a daemon, with the site's
 #: ``dockerd_args`` (a nested unit usually needs ``--storage-driver=vfs``:
@@ -73,7 +76,7 @@ class RjobContainerBackend(RjobRlaunchBackend):
 
     def __init__(self, *, devices: Sequence[str], privileged: bool, container_cli: Sequence[str] = ("docker",),
                  dockerd_args: Sequence[str] = (), dockerd_fallback_args: Sequence[str] = (),
-                 container_staging_root: str = "/tmp/rsi-nested",
+                 container_staging_root: str = "/tmp/rsi-nested", registry_credential_file: str | None = None,
                  **rjob_options) -> None:
         if type(privileged) is not bool:
             raise ValueError("rjob-container privileged must be declared true or false by the site")
@@ -94,7 +97,16 @@ class RjobContainerBackend(RjobRlaunchBackend):
             if isinstance(flags, str) or any(not isinstance(part, str) or not part.startswith("--")
                                              or any(c.isspace() for c in part) for part in flags):
                 raise ValueError(name + " must be a list of --flags")
+        if registry_credential_file is not None:
+            # A docker config.json the Host already holds (by path, from the site profile). It
+            # is copied into the unit for the nested daemon's pulls and never logged.
+            if not Path(registry_credential_file).is_file():
+                raise ValueError("registry_credential_file must name a readable file on the Host")
+            policy = copy.deepcopy(dict(rjob_options.pop("process_boundary_policy", None) or _DEFAULT_PROCESS_BOUNDARY))
+            policy["deny_read_roots"] = [*policy.get("deny_read_roots", ()), REGISTRY_CREDENTIAL_DIR]
+            rjob_options["process_boundary_policy"] = policy
         super().__init__(extra_submit_args=extra, **rjob_options)
+        self._registry_credential_file = registry_credential_file
         self._privileged = privileged
         self._dockerd_args = tuple(dockerd_args)
         self._dockerd_fallback = tuple(dockerd_fallback_args)
@@ -125,19 +137,8 @@ class RjobContainerBackend(RjobRlaunchBackend):
 
     # --------------------------------------------------------------- unit side
     def _trusted_run(self, handle: str, argv: list[str], timeout_s: float, stdin_text: str | None) -> ExecResult:
-        """A Host-trusted command in the unit, outside the research boundary.
-
-        The same unwrapping ``install_platform_runtime`` does: the container
-        daemon is privileged infrastructure the Host drives, not research code.
-        """
-        job = self._job(Handle(handle))
-        self._wait_running(job)
-        channel = self._channel_for(job)
-        raw = channel.inner if isinstance(channel, ConfinedSshChannel) else channel
-        try:
-            return raw.run(list(argv), max(1, int(timeout_s)), stdin_text=stdin_text)
-        finally:
-            channel.close()
+        """The container daemon is privileged infrastructure the Host drives, not research code."""
+        return self.run_trusted(Handle(handle), argv, timeout_s, stdin_text=stdin_text)
 
     def _ensure_daemon(self, handle: str) -> None:
         with self._daemon_lock:
@@ -150,6 +151,13 @@ class RjobContainerBackend(RjobRlaunchBackend):
         if result.exit_code != 0:
             raise BackendError("container daemon is not available in the unit: "
                                + (result.stderr or result.stdout)[-1500:])
+        if self._registry_credential_file is not None:
+            installed = self._trusted_run(
+                handle, ["bash", "-c", 'umask 077; mkdir -p "$1"; cat > "$1/config.json"', "rsi-registry-credential",
+                         REGISTRY_CREDENTIAL_DIR], 60,
+                Path(self._registry_credential_file).read_text(encoding="utf-8"))
+            if installed.exit_code != 0:
+                raise BackendError("the registry credential could not be installed in the unit")
         with self._daemon_lock:
             self._daemon_ready.add(handle)
 

@@ -194,3 +194,21 @@ def test_only_the_host_calls_a_declared_capability_and_only_on_its_lease(tmp_pat
         compute.release(lease)
     finally:
         host.close()
+
+
+def test_a_registry_credential_reaches_the_unit_only_on_stdin_and_is_fenced(identity, tmp_path):
+    with pytest.raises(ValueError, match="registry_credential_file"):
+        _device(identity, tmp_path, registry_credential_file=str(tmp_path / "missing.json"))
+    credential = tmp_path / "docker-config.json"
+    credential.write_text('{"auths": {"registry.test": {"auth": "c2VjcmV0LXZhbHVl"}}}', encoding="utf-8")
+    backend, _ = _device(identity, tmp_path, registry_credential_file=str(credential))
+    assert "/root/.docker" in backend._process_boundary_policy["deny_read_roots"]
+    assert "/.auth" in backend._process_boundary_policy["deny_read_roots"]
+    calls = []
+    backend.run_trusted = lambda h, argv, timeout_s, stdin_text=None: (
+        calls.append((list(argv), stdin_text)) or ExecResult(0, "", "", 0))
+    backend._ensure_daemon("h")
+    backend._ensure_daemon("h")  # once per unit
+    assert len(calls) == 2
+    argv, stdin = calls[1]
+    assert "c2VjcmV0LXZhbHVl" not in " ".join(argv) and "c2VjcmV0LXZhbHVl" in stdin
