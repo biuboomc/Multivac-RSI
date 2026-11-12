@@ -71,15 +71,17 @@ def test_capability_is_declared_with_the_session_channel():
     assert not RjobRlaunchBackend(**rjob_site(enable_sshd=False)).capabilities().tracked_executions
 
 
-def test_begin_returns_while_the_command_runs_and_observe_reports_its_end(backend):
-    started = time.monotonic()
-    handle = backend.begin_execution("h", request("s1", ["sh", "-c", "sleep 2; echo done; echo err >&2; exit 3"]))
-    assert time.monotonic() - started < 2
+def test_begin_returns_while_the_command_runs_and_observe_reports_its_end(backend, tmp_path):
+    release = tmp_path / "release"
+    script = f"while [ ! -e {release} ]; do sleep 0.1; done; echo done; echo err >&2; exit 3"
+    handle = backend.begin_execution("h", request("s1", ["sh", "-c", script]))
+    # begin has returned and the command is still waiting for its release.
     assert backend.observe_execution("h", handle).state == "running"
+    release.write_text("go")
     seen = wait_terminal(backend, handle)
     assert seen.state == "completed"
     assert (seen.result.exit_code, seen.result.stdout, seen.result.stderr) == (3, "done\n", "err\n")
-    assert not seen.result.timed_out and seen.result.duration_s >= 2
+    assert not seen.result.timed_out
 
 
 def test_exported_environment_reaches_the_command_and_never_the_disk(backend, tmp_path):

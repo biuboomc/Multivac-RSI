@@ -142,3 +142,27 @@ def test_execution_binding_and_terminal_observation_cannot_change(tracked,monkey
     with pytest.raises(BackendObservationError):client.observe_execution(lease,'one')
     assert client.cancel_execution(lease,'one')==result
     assert backend.starts==1
+
+
+def test_a_failed_transfer_during_a_tracked_execution_does_not_fail_the_lease(tracked, monkeypatch):
+    """A detached session keeps its lease when an evidence pull cannot reach the unit."""
+    from rsiplat.compute.backend import BackendError
+    from rsiplat.compute.lease import LeaseState
+    host, client, backend, lease, _, argv, counter, release = tracked
+    client.begin_execution(lease, 'one', argv, 30)
+    wait_counter(counter)
+    def unreachable(*args, **kwargs):
+        raise BackendError('copy_out: connection closed by remote host')
+    monkeypatch.setattr(backend, 'copy_out', unreachable)
+    with pytest.raises(BackendError):
+        host.host_compute().get(lease, '/job/counter')
+    assert host.gateway._live[lease].rec.state is not LeaseState.FAILED
+    release.write_text('finish')
+    deadline = time.monotonic() + 3
+    while not client.observe_execution(lease, 'one').terminal and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert client.observe_execution(lease, 'one').result.stdout.strip() == 'original result'
+    # Once nothing tracked is running, a failed transfer fails the lease as before.
+    with pytest.raises(BackendError):
+        host.host_compute().get(lease, '/job/counter')
+    assert host.gateway._live[lease].rec.state is LeaseState.FAILED
