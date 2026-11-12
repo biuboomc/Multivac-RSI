@@ -44,6 +44,7 @@ from rsiplat.compute.lease import LeaseSpec, Requester, Role, new_lease_id
 
 def test_build_run_argv_drops_caps_no_privileged_no_host_net():
     argv = build_run_argv(
+        sleep_s=3600,
         docker_bin=["docker"],
         name="rsiplat-abc",
         image="rsiplat-agent-runner:full",
@@ -61,7 +62,9 @@ def test_build_run_argv_drops_caps_no_privileged_no_host_net():
     assert "--cap-drop" in argv and argv[argv.index("--cap-drop") + 1] == "ALL"
     assert "--security-opt" in argv and "no-new-privileges" in argv
     assert "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "sleep"
-    assert argv[-2:] == ["rsiplat-agent-runner:full", "infinity"]
+    # The placeholder is finite: the sleep the caller bounded it to.
+    assert argv[-2:] == ["rsiplat-agent-runner:full", "3600"]
+    assert "--restart" not in argv
     assert "-e" in argv and "RSIPLAT_ROLE=worker" in argv
     assert "-v" in argv and "/tmp/data:/job/data:ro" in argv
     joined = " ".join(argv)
@@ -70,6 +73,7 @@ def test_build_run_argv_drops_caps_no_privileged_no_host_net():
 
 def test_build_run_argv_open_skips_host_network():
     argv = build_run_argv(
+        sleep_s=3600,
         docker_bin=["sudo", "-n", "docker"],
         name="n",
         image="img",
@@ -85,6 +89,7 @@ def test_build_run_argv_open_skips_host_network():
 
 def test_build_run_argv_gpu_flag():
     argv = build_run_argv(
+        sleep_s=3600,
         docker_bin=["docker"],
         name="n",
         image="img",
@@ -99,6 +104,7 @@ def test_build_run_argv_gpu_flag():
 
 def test_build_run_argv_skips_uri_mounts():
     argv = build_run_argv(
+        sleep_s=3600,
         docker_bin=["docker"],
         name="n",
         image="img",

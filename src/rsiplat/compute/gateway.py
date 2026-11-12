@@ -708,7 +708,32 @@ class PolicyGateway:
             self._persist_retained(live)
         elif st in (BackendState.PREEMPTED, BackendState.GONE) and not rec.state.terminal:
             self._fail(live, f"backend reports {st.value}")
+        elif (st == BackendState.EXITED and rec.state in (LeaseState.READY, LeaseState.RUNNING)
+              and getattr(self._caps, "bounded_placeholder", False)):
+            self._expire_placeholder(live)
         return st
+
+    def _expire_placeholder(self, live: _Live) -> None:
+        """The unit's bounded placeholder ran out: the lease expired.
+
+        Such a unit runs nothing of its own (rsiplat.compute.placeholder), so
+        exiting while held means its lifetime ended. That is the same outcome
+        as the gateway's own deadline -- TIMEOUT, held time billed, nothing
+        restarted -- and not an infrastructure failure to retry.
+        """
+        rec = live.rec
+        self._close_interactive(live)
+        usage = None
+        try:
+            if live.handle:
+                usage = self.backend.destroy(live.handle).usage
+        except BackendError:
+            pass
+        rec.transition(LeaseState.TIMEOUT)
+        self._receipt(live, infra_failure=False, usage=usage)
+        self.budget.ledger.record(LedgerKind.NOTE, ref=str(rec.id), charged=False,
+            note="unit exited on its own: its bounded placeholder ended, lease expired",
+            data={"operation": "placeholder_expired", "final_state": LeaseState.TIMEOUT.value})
 
     def _fail(self, live: _Live, reason: str) -> None:
         rec = live.rec
@@ -851,8 +876,9 @@ class PolicyGateway:
                 st = live.rec.state
                 if last_observation_error is None and until == "READY" and st in (LeaseState.READY, LeaseState.RUNNING):
                     return st
-                if until == "DONE" and live.handle is not None and st in (LeaseState.READY, LeaseState.RUNNING):
-                    if observed == BackendState.EXITED:
+                if until == "DONE" and live.handle is not None and observed == BackendState.EXITED:
+                    if st in (LeaseState.READY, LeaseState.RUNNING) or st == LeaseState.TIMEOUT:
+                        # TIMEOUT here is the placeholder expiring: the unit is done.
                         return st
                 if st.terminal:
                     raise RuntimeError(
