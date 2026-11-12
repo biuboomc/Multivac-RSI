@@ -303,6 +303,14 @@ class PolicyGateway:
         self.generations = generations or GenerationRegistry()
         self.rsi_id: str | None = None
         self._caps = backend.capabilities()
+        # A role that needs a device this backend's units do not offer can never
+        # be served; refuse the run here, before any lease, model call or
+        # container exists, rather than when a task first fails inside one.
+        from rsiplat.compute.devices import require_devices
+        for role, role_policy in task.roles.items():
+            if role_policy.devices:
+                require_devices(role_policy.devices, getattr(self._caps, "devices", frozenset()),
+                                where=f"compute backend {self._caps.name!r} (role {role.value})")
         self.retention_journal=retention_journal
         # How long a lease may spend coming up, and how long it may spend in the
         # scheduler's queue, before it is called unusable. The caller wins;
@@ -405,6 +413,7 @@ class PolicyGateway:
             read_only_root=rp.read_only_root,
             writable_paths=tuple(rp.writable_paths),
             direct_ssh=rp.direct_ssh,
+            devices=tuple(rp.devices),
         )
         return ResolvedLease(id=lid, spec=spec, policy=policy, requester=requester,
                              task_id=self.task.task_id, run_id=self.task.run_id)
@@ -1214,6 +1223,43 @@ class PolicyGateway:
         return out
 
     # ------------------------------------------------------------- put / get
+    def device_capabilities(self) -> frozenset[str]:
+        """Capabilities the backend added beyond the compute profile (e.g. ``compute.container.run``)."""
+        return self.device.declared_capability_ids()
+
+    def call_device_capability(self, lid: LeaseId, capability_id: str, arguments: Mapping | None = None,
+                               requester: Requester = Requester.HOST) -> dict:
+        """Call a backend-declared capability on one ready Host-owned lease.
+
+        Host-only: these act inside a unit (for example on a nested container)
+        and are not part of what an Agent may do with a lease. The handle is
+        the lease's own; a caller cannot name another unit. The call is an
+        execution record of the device like every other backend call.
+        """
+        if requester is not Requester.HOST:
+            raise LeaseRejected('device capabilities are Host-only', 'authz')
+        if capability_id not in self.device_capabilities():
+            raise LeaseRejected(f'backend {self._caps.name!r} does not declare {capability_id}', 'capability')
+        arguments = dict(arguments or {})
+        if 'handle' in arguments:
+            raise LeaseRejected('the gateway supplies the lease handle', 'authz')
+        live = self._live_of(lid)
+        if live.rec.requester is not Requester.HOST:
+            raise LeaseRejected('device capabilities require a Host-owned lease', 'authz')
+        with live.lock:
+            handle = self._require_ready(live)
+            if live.rec.state == LeaseState.READY:
+                live.rec.transition(LeaseState.RUNNING)
+            live.untracked_active = True
+            self._persist_retained(live)
+            try:
+                return self.backend.call_device_capability(capability_id, {**arguments, 'handle': handle})
+            finally:
+                if live.rec.state == LeaseState.RUNNING:
+                    live.rec.transition(LeaseState.READY)
+                live.untracked_active = False
+                self._persist_retained(live)
+
     def install_platform_runtime(self, lid: LeaseId, archive: str, digest: str, destination: str,
                                  requester: Requester = Requester.HOST) -> ExecResult | None:
         if requester is not Requester.HOST:

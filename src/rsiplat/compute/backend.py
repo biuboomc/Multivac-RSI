@@ -132,10 +132,13 @@ class Policy:
     read_only_root: bool = False
     writable_paths: tuple[str, ...] = ()
     direct_ssh: bool = False                                  # agent may ssh into the unit with its own key
+    devices: tuple[str, ...] = ()                             # named devices the unit must offer (Capabilities.devices)
 
     def __post_init__(self) -> None:
         validate_filesystem_scope(self.read_only_root, self.writable_paths, self.mounts)
         object.__setattr__(self, "writable_paths", tuple(self.writable_paths))
+        from rsiplat.compute.devices import validate_devices
+        object.__setattr__(self, "devices", validate_devices(self.devices))
 
 
 @dataclass(frozen=True)
@@ -180,6 +183,12 @@ class Capabilities:
     #: observe that must declare False and refuse a non-zero bound rather than
     #: ignore it, because ignoring it would report a bound that is not applied.
     exec_inactivity_bound: bool = False
+    #: Named devices every unit of this backend offers, from
+    #: :data:`rsiplat.compute.devices.KNOWN_DEVICES` (e.g. ``kvm`` for nested
+    #: virtualization, ``container`` for a container daemon inside the unit).
+    #: A lease whose role requires a device the backend does not declare is
+    #: refused, never started in the hope that the device appears.
+    devices: frozenset[str] = frozenset()
 
     def unsupported(self, resolved: ResolvedLease) -> list[str]:
         """Return human-readable reasons this backend cannot honour the lease."""
@@ -205,6 +214,9 @@ class Capabilities:
             why.append("needs exclusive GPU, backend cannot guarantee")
         if pol.gpu_pool and not self.supports_pools:
             why.append(f"needs gpu pool '{pol.gpu_pool}'")
+        missing = sorted(set(pol.devices) - set(self.devices))
+        if missing:
+            why.append(f"needs device {', '.join(missing)}, backend offers {sorted(self.devices) or 'none'}")
         return why
 
 

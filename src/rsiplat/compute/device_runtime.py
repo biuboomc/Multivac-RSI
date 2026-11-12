@@ -344,7 +344,8 @@ class ComputeDeviceRuntime:
                 if handle is None:
                     continue
                 resource = self._resources.get(handle)
-                if resource is None or (resource["released"] and capability["capability_id"] in _LIVE_ONLY):
+                if resource is None or (resource["released"] and (capability["capability_id"] in _LIVE_ONLY
+                                                                 or capability.get(profile.DECLARED_BY_BACKEND))):
                     raise ProtocolError("unknown_resource", f"{handle!r} is not a live resource of this device")
             channel_id = arguments.get("channel")
             if channel_id is not None and (self._channels.get(channel_id, (None,))[0] != arguments.get("handle")
@@ -544,7 +545,16 @@ class ComputeDeviceRuntime:
         if capability_id == "compute.session_entry":
             entry = dict(backend.machine_entry(Handle(handle), arguments.get("lease_id", "")))
             return entry, {"kind": "scheduler_record", "details": {}}
+        if self._capabilities.get(capability_id, {}).get(profile.DECLARED_BY_BACKEND):
+            body = dict(backend.call_device_capability(capability_id, dict(arguments)) or {})
+            return body, {"kind": "command_result", "details": {
+                key: body[key] for key in ("exit_code", "timed_out") if key in body}}
         raise ProtocolError("unknown_capability", capability_id)
+
+    def declared_capability_ids(self) -> frozenset[str]:
+        """Capabilities this device's backend added beyond the profile."""
+        return frozenset(identifier for identifier, capability in self._capabilities.items()
+                         if capability.get(profile.DECLARED_BY_BACKEND))
 
     def _observed(self, handle: str, state: str) -> None:
         with self._lock:
@@ -625,7 +635,8 @@ class RuntimeBackend:
 
     _OPTIONAL = frozenset({"agent_logs", "machine_entry", "attach_resource", "ssh_grant", "ssh_revoke",
                            "open_ssh_tunnel", "begin_execution", "lookup_execution", "observe_execution",
-                           "cancel_execution", "prepare_workspace_restore", "install_platform_runtime"})
+                           "cancel_execution", "prepare_workspace_restore", "install_platform_runtime",
+                           "call_device_capability"})
 
     def __init__(self, runtime: ComputeDeviceRuntime):
         self.runtime = runtime
@@ -707,6 +718,9 @@ class RuntimeBackend:
 
     def _ssh_revoke(self, h: Handle, grant_id: str) -> str:
         return self._call("compute.ssh_revoke", {"handle": h, "grant_id": grant_id})["record"]
+
+    def _call_device_capability(self, capability_id: str, arguments: Mapping) -> dict:
+        return self._call(capability_id, arguments)
 
     def _open_ssh_tunnel(self, h: Handle):
         return self.backend.open_ssh_tunnel(h)
