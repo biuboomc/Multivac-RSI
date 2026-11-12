@@ -474,8 +474,37 @@ def release(run_dir, level, *, runs_root, store=None, apply=False, quiet_s=3600.
 KEEPS = {"trajectories": "payload", "selected": "payload", "nothing": "delete"}
 
 
+def reclaim_outline(runs_root, *, quiet_s=3600.0, active=None) -> list:
+    """Which runs a reclaim would release and which it would refuse, without sizing any.
+
+    :func:`reclaim` walks every file of every run and digests same-sized
+    payloads to say exactly what it frees: on this site's volume that was 17
+    minutes with nothing on the screen. The refusals -- pinned, still running,
+    changed within the quiet period, not a run at all -- need none of that, so
+    a console can show this list at once and put the exact plan behind a
+    second question. ``active`` defaults to one ``/proc`` scan for every run.
+    """
+    runs_root = Path(runs_root)
+    if active is None:
+        alive = selected_run_dirs()
+        active = lambda run_dir: Path(run_dir).resolve() in alive  # noqa: E731
+    found = []
+    for run in sorted(path for path in runs_root.iterdir() if path.is_dir()):
+        if not (run / "control").is_dir():
+            found.append({"run": run.name, "stray": True, "refused": ""})
+            continue
+        try:
+            _guard(run, runs_root, quiet_s=quiet_s, active=active)
+        except (StorageError, OSError) as error:
+            found.append({"run": run.name, "stray": False, "refused": str(error)})
+            continue
+        found.append({"run": run.name, "stray": False, "refused": ""})
+    return found
+
+
 def reclaim(runs_root, store, *, keep="trajectories", apply=False, quiet_s=3600.0,
-            strays=False, now=False, active=None, controllers_alive=None) -> dict:
+            strays=False, now=False, active=None, controllers_alive=None,
+            progress=None) -> dict:
     """Reclaim every run under one root and then collect the store, in one call.
 
     One store index and one digest cache serve every run, because the files a
@@ -496,6 +525,10 @@ def reclaim(runs_root, store, *, keep="trajectories", apply=False, quiet_s=3600.
     returned. Refusing first is the same rule the configuration check states
     for itself: what cannot possibly finish must fail before anything is
     spent.
+
+    ``progress(done, total, name)`` is called before each run and once more
+    before the store is collected, so a console can say where a pass that
+    takes minutes has got to.
     """
     if keep not in KEEPS:
         raise StorageError("keep must be one of " + ", ".join(KEEPS))
@@ -513,7 +546,10 @@ def reclaim(runs_root, store, *, keep="trajectories", apply=False, quiet_s=3600.
     index, hashes = _store_files(store), {}
     free_before = shutil.disk_usage(store).free
     done, refused, stray = [], [], []
-    for run in sorted(path for path in runs_root.iterdir() if path.is_dir()):
+    every = sorted(path for path in runs_root.iterdir() if path.is_dir())
+    for place, run in enumerate(every):
+        if progress is not None:
+            progress(place, len(every), run.name)
         if not (run / "control").is_dir():
             stray.append({"path": run.name, "bytes": run_bytes(run)})
             if strays and apply:
@@ -532,6 +568,8 @@ def reclaim(runs_root, store, *, keep="trajectories", apply=False, quiet_s=3600.
             continue
         done.append(plan)
     grace = 0.0 if now else DAY
+    if progress is not None:
+        progress(len(every), len(every), "collecting the store")
     collected = gc(store, apply=apply, grace_s=grace, trash_grace_s=grace,
                    controllers_alive=alive)
     return {"keep": keep, "level": level, "apply": apply,
