@@ -62,13 +62,36 @@ seconds, which can prematurely fail a healthy remote-model request.
 model catalog and matched by the Host proxy's enforced request bound, so an
 inherited image catalog cannot silently expand a request to 32K tokens.
 
-The default `tcp` model transport exposes a short-lived Host proxy only to the
-target container. The local macOS/Podman smoke profile instead uses
-`proxy_transport: shared_file`: a target-local loopback relay exchanges bounded
-requests through an explicitly mounted temporary directory. It forwards only a
-scoped proxy token to the Host bridge; the upstream provider key remains in the
-Host process. Use this mode only where that directory is genuinely shared by
-the Host, VM, and target container.
+Containers do not run on the control host. The evaluator holds one lease on
+its own container device (`container_compute`, a `{backend, options}`
+specification; the templates use the `rjob-container` device, see
+`docs/SCP_LAB_COMPUTE_PROFILE.md` section 10) and starts the target and
+verifier containers nested inside it through the platform's
+`compute.container.*` capabilities. `container_unit` is that lease's shape
+(4 CPU and 16 GB by default; each task container must fit inside it). A device
+that does not declare `container` is refused before any source, proxy or lease
+exists.
+
+The model endpoint is the platform's budgeted proxy (`driver_transport`). Its
+`delivery` is `tcp` (the container connects to the Host proxy) or
+`shared_file` (the templates): a target-local loopback relay exchanges bounded
+requests through a directory the Host and the container both see. That
+directory is the container lease's own Host-shared workspace, so nothing about
+it is configured. Only a scoped proxy token reaches the container; the upstream
+provider key stays in the Host process.
+
+## What the task owner supplies
+
+- **`wildclawbench_openclaw_image`** (site value): the digest-pinned WildClaw
+  OpenClaw image. It runs nested in the container device, so it must be
+  pullable by that device's Docker daemon.
+- **Dataset staging**: `{site:rsi_root}/source/sources/wildclawbench`, the
+  pinned Git checkout plus the pinned dataset `workspace/` tree (above).
+- **A container device** in the site profile: `container_device_charged_group`,
+  `container_device_namespace`, `container_device_private_machine`,
+  `container_device_ssh_namespace` and `container_device_image` (a privileged
+  unit image with Docker and, for KVM tasks, QEMU baked in). The platform ships
+  no default for any of them.
 
 WildClawBench task data follows an important upstream convention: a task's
 declared workspace root contains `exec/`, which is the only tree mounted into

@@ -207,6 +207,16 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
     的字节流（`lease.ssh_tunnel`，不进执行记录），lease 结束或 `compute.ssh_revoke` 时
     删除公钥并取回单元侧记录。详见 `docs/DIRECT_SSH.md`。
 
+12. **设备与后端声明的能力**：`Capabilities.devices` 声明单元里可用的设备（封闭词表
+    `rsiplat.compute.devices.KNOWN_DEVICES`：`kvm`、`container`），描述中为
+    `compute.devices`。角色策略 `devices` 要求设备；网关构建时（Host.create）发现
+    后端不提供即拒绝（`DeviceRequirementError`），`Capabilities.unsupported` 在 provision
+    前再查一次。后端还可以用 `device_capabilities()` 声明本 profile 之外的能力
+    （`scp_profile.declared_capability`：id 形如 `compute.<名>.<动作>`，必须要 `handle`，
+    带 `declared_by_backend` 标记），并实现 `call_device_capability(id, arguments)`。
+    运行时照常记录、校验 `handle` 归属；网关只让 Host 调用、只对 Host 自己的 lease，
+    并由网关填入 `handle`（`ComputeClient.call_device_capability`）。
+
 ## 8. 已定事项与未决问题
 
 - **交互会话**（已定）：`open_channel` 返回的 `SessionChannel` 留在运行时进程内
@@ -241,3 +251,46 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 4. 适配器：`local`、`docker`、`mock-rjob`、`rjob` 声明描述；一致性测试覆盖
    每个后端的描述与记录。
 5. 可选：对外 MCP 暴露（依赖 7.6、7.8）。
+
+## 10. 接入一台新设备
+
+以 `rjob-container`（`rsiplat.compute.backends.rjob_container`）为例：特权 rjob 单元，
+单元内可用 `/dev/kvm` 和 Docker，评测器在一个 lease 里启动嵌套容器。
+
+**写后端**。一个类实现 `ComputeBackend`；本例继承 rjob 适配器（只读复用，`rjob_rlaunch.py`
+未改），`capabilities()` 返回自己的 `name`（即描述的 `model_id`）与 `devices`，
+`device_capabilities()` 返回 `compute.container.run/exec/copy_in/copy_out/stop/remove`
+（`rsiplat.compute.containers`），`call_device_capability` 在单元里执行 docker CLI
+（argv 由 `docker.py` 的构造函数生成）。容器守护进程按需启动：先 `dockerd`，失败再用
+站点给的 `dockerd_fallback_args`（如 `--iptables=false --bridge=none`）。docker 命令以
+Host 可信命令运行（与 `install_platform_runtime` 相同，绕过研究进程边界）；普通
+`compute.exec` 仍在边界内，嵌套容器是其中代码的边界。
+
+**注册**。不改 rsiplat：运行配置用插件引用加载，与第三方设备相同：
+
+```json
+"plugins": {"compute": ["rjob-container = rsiplat.compute.backends.rjob_container:RjobContainerBackend"]}
+```
+
+然后在 `compute.backend` 或评测器自己的 `container_compute: {backend, options}` 里写
+`"rjob-container"`。部署值全在站点 profile（`{site:container_device_charged_group}`、
+`..._namespace`、`..._private_machine`、`..._ssh_namespace`、`..._image`），后端没有默认值；
+启动器把站点的 rjob 访问路径（网关、用户、GPFS）也绑定给它（`launch_example.RJOB_SITE_BACKENDS`）。
+
+**任务声明需求**。角色策略 `devices: ["container"]`（或 `["kvm"]`）；WildClaw 评测器在
+prepare 时 `require_devices(("container",), caps.devices)`，在 bind 时以该角色建评测 Host；
+OSWorld 在启动预检查控制主机的 `kvm`，`allow_software_emulation` 是任务方的显式退出。
+
+**为接入改了核心的地方**（这是发现，不是本例特有）：(1) `Capabilities.devices`、角色/Policy
+`devices` 与网关预检，原先没有"设备"概念；(2) profile 原先没有后端自带能力的扩展点，新增
+7.12 的声明能力（`scp_profile`、`device_runtime`、`gateway.call_device_capability`、
+`ComputeClient`）；(3) 后端要在单元里跑可信命令，只能用 rjob 的私有方法
+（`_job`、`_wait_running`、`_channel_for`，并解开 `ConfinedSshChannel`）——缺一个公开的
+"单元可信命令"钩子；(4) 启动器按后端名绑定站点 rjob 字段，新设备要加进
+`RJOB_SITE_BACKENDS`。
+
+**实测约束**（一个部署上的特权单元）：`/dev/kvm` 存在；`/proc/sys` 可写，研究边界因此拒绝
+`proc_runtime_writes`，本设备要求关闭（关闭后凭据探针通过：`/.auth` 读被拒）；
+单元镜像须自带 Docker 与 QEMU；嵌套守护进程拉取站点镜像仓库需要凭据
+（匿名拉取 401），镜像拉取凭据是站点要补的值。
+
