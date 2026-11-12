@@ -2152,7 +2152,12 @@ async function doLaunch(checkOnly) {
       const go = document.getElementById("launch-go");
       if (go) go.addEventListener("click", () => doLaunch(false));
     } else {
-      out.innerHTML = `<p class="ok">launched ${esc(args.run_id)}${result.pid ? `, pid ${result.pid}` : ""}</p>`;
+      out.innerHTML = `<p class="ok">launched ${esc(args.run_id)}${result.pid ? `, pid ${result.pid}` : ""}
+        \u2014 it is listed once its controller has made the run directory.</p>`;
+      // Done with the form: a run id left typed in it would hold the refresh
+      // (see holding()), and the list would never show the run just started.
+      const typed = document.getElementById("run-id");
+      if (typed) { typed.value = ""; typed.blur(); }
       await load();
     }
   } catch (error) {

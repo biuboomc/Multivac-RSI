@@ -140,6 +140,9 @@ for (const [setup, expected] of cases) {
   if (holding() !== expected) { console.error(JSON.stringify(setup), expected); process.exit(1); }
 }
 """
+    # And a finished launch lets go of it, or the new run would never be listed.
+    launched = _function("doLaunch")
+    assert 'typed.value = ""' in launched and "typed.blur()" in launched
     path = tmp_path / "hold.js"
     path.write_text(harness, encoding="utf-8")
     done = subprocess.run(["node", str(path)], capture_output=True, text=True)
