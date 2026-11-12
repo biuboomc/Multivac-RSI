@@ -41,12 +41,24 @@ there is one. Otherwise it is the task package's `task_spec.json` budget, and
 failing that, the `BudgetSpec` default.
 
 - A `--budget` value that would raise a field is refused.
-- `--deadline` sets `wall_s = min(current, deadline - reserve)`. The reserve
-  is `rsiplat.spec.finalization_reserve_s(deadline)`: 30 minutes, but never
-  more than a quarter of the deadline. The run's wall budget ends the research
-  part of the run, and the final evaluation then runs inside the reserve, so
-  the whole run ends by the deadline. A deadline that is later than the run's
-  existing wall budget changes nothing.
+- `--deadline` sets `wall_s = min(current, deadline)`, so the deadline is the
+  run's whole wall budget. It also sets `overrides.final_reserve_s` to
+  `max(rsiplat.spec.finalization_reserve_s(deadline), final need)`. The first
+  term is 30 minutes, but never more than a quarter of the deadline. The final
+  need is one solver run per final candidate, capped at half the deadline. The
+  Agent session's budget deadline comes `final_reserve_s` before the run's, so
+  the final evaluation runs inside both the budget and the deadline.
+- When a run budget ends the Agent session (stop `budget_exhausted`) before
+  the Agent selects a candidate, finalization hands over the gate's measured
+  best. This works the same way as the loop-deadline hand-over. The trajectory
+  records `budget_handover_designated`. The run then reports `ok: true` with
+  stop `budget_handover`, and `result.json` shows
+  `acceptance.selected_by: "host_handover"` and `acceptance.handover`, which
+  carries the trigger, the Agent's stop and the gate score. A selection the
+  Agent made before the budget ran out is measured as it stands, with stop
+  `budget_ended_selected`.
+- `submit` returns `warnings` when a tightened budget leaves less than the
+  config's own final evaluation needs.
 - Lower layers inherit the deadline. When `rsiplat.child_runs` starts a layer
   child, it sets the child's `wall_s` to `min(own, parent remaining - reserve)`,
   using the same reserve (`ChildLimits.deadline_reserve_s`). If only the
@@ -90,7 +102,8 @@ python -m rsiplat.inbound submit --config - --run-id inb-epfl6-a --deadline 7200
     --budget lease_count=50 --check-only < my_epfl6.json
 # {"run_id": "inb-epfl6-a", "ok": true, "check_ok": true, "recorded": false,
 #  "tightened": {"lease_count": {"from": 200, "to": 50},
-#                "wall_s": {"from": 172800, "to": 5400, "by": "deadline", "finalization_reserve_s": 1800}}, ...}
+#                "wall_s": {"from": 172800, "to": 7200, "by": "deadline"},
+#                "final_reserve_s": {"from": null, "to": 1800, "by": "deadline"}}, "warnings": [], ...}
 
 # 3. Submit for real. It returns once the controller has been started and recorded.
 python -m rsiplat.inbound submit --config my_epfl6.json --run-id inb-epfl6-a --deadline 7200

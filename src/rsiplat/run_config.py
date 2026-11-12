@@ -1049,6 +1049,10 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             report = {**report, "task_finalization": dict(finalization)}
             if finalization["ok"] is False:
                 report = {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
+            elif _budget_handover_completed(report, finalization):
+                report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "budget_handover"}
+            elif _budget_ended_after_selection(report, finalization):
+                report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "budget_ended_selected"}
         if config.self_iteration:
             from rsiplat import self_iteration
             selected = getattr(setup, "selected_candidate", None)
@@ -1308,6 +1312,30 @@ def _overlay_patches(path: Path) -> list:
     """One overlay file's patches, each kept whole."""
     from rsiplat.child_runs import overlay_list
     return overlay_list(json.loads(Path(path).read_text(encoding="utf-8")), "overlay " + str(path))
+
+
+def _budget_handover_completed(report, finalization):
+    """Whether a run budget ended the session and finalization measured the hand-over.
+
+    The Agent session stopped because a budget ran out (its budget deadline or
+    the driver's budget), finalization designated the gate's measured best and
+    the fixed final protocol measured it. That is the configured ending of a
+    budget-bounded run, so the run is ok with stop ``budget_handover`` and the
+    session's own stop kept as ``agent_stop``. Every other ending keeps its
+    verdict.
+    """
+    from rsiplat.task_setups.configured import BUDGET_STOPS
+    fallback = finalization.get("fallback")
+    return (finalization.get("ok") is True and isinstance(fallback, Mapping)
+            and fallback.get("trigger") == "budget_exhausted"
+            and report.get("stop") in BUDGET_STOPS)
+
+
+def _budget_ended_after_selection(report, finalization):
+    """A budget ended the session after the Agent selected, and the selection was measured."""
+    from rsiplat.task_setups.configured import BUDGET_STOPS
+    return (finalization.get("ok") is True and finalization.get("fallback") is None
+            and report.get("stop") in BUDGET_STOPS and bool(finalization.get("selected_attempt_id")))
 
 
 def _record_run_result(config) -> None:

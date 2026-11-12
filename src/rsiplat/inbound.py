@@ -18,9 +18,12 @@ submit returns the run id once the launch has been recorded. ``--budget`` and
 ``--deadline`` may only **tighten** what the config (and its task package)
 already allow: they are written into ``task_setup.options.overrides.budget``,
 a field raised above its current value is refused. A deadline sets
-``wall_s = min(current, deadline - reserve)`` with ``reserve =
-rsiplat.spec.finalization_reserve_s(deadline)`` (30 min, at most a quarter), so
-the final evaluation after the research also ends by the deadline. A layer
+``wall_s = min(current, deadline)`` and ``overrides.final_reserve_s`` to
+``max(rsiplat.spec.finalization_reserve_s(deadline), final need)``: the Agent
+session's budget deadline comes that much earlier, so the final evaluation --
+of the Agent's selection, or of the hand-over when the budget ended the session
+-- runs inside the deadline and inside the budget. ``submit`` warns when a
+tightened budget leaves less than the config's own final evaluation needs. A layer
 stack's lower layers inherit it: ``rsiplat.child_runs`` bounds each child's
 ``wall_s`` by the parent's remaining wall minus the same reserve.
 
@@ -151,20 +154,68 @@ def tighten(config: dict, *, budget: dict | None = None, deadline_s: float | Non
         overrides[name] = asked
         changes[name] = {"from": allowed, "to": asked}
     if deadline_s is not None:
-        # The run's wall budget ends its research; final evaluation comes after
-        # it, so the deadline keeps that time back (as a layer does for a child).
+        # The deadline is the run's whole wall budget. The Agent session's own
+        # budget deadline comes ``final_reserve_s`` earlier, so the fixed final
+        # protocol -- of the Agent's selection, or of the hand-over when the
+        # budget ended the session -- still has budget to measure in.
         from rsiplat.spec import finalization_reserve_s
-        reserve = finalization_reserve_s(deadline_s)
-        wall = int(float(deadline_s) - reserve)
+        need = final_evaluation_need_s(out) or 0.0
+        reserve = max(finalization_reserve_s(deadline_s), min(need, float(deadline_s) / 2.0))
         allowed = budget.get("wall_s", now_value("wall_s"))
+        wall = int(deadline_s)
         if wall < float(allowed):
             overrides["wall_s"] = wall
-            changes["wall_s"] = {"from": allowed, "to": wall, "by": "deadline", "deadline_s": deadline_s,
-                                 "finalization_reserve_s": reserve}
+            changes["wall_s"] = {"from": allowed, "to": wall, "by": "deadline"}
         else:
             changes.setdefault("wall_s", {"from": allowed, "to": allowed,
                                           "by": "deadline (already tighter than the deadline)"})
+        held = options.get("overrides", {}).get("final_reserve_s")
+        if not isinstance(held, (int, float)) or isinstance(held, bool) or held < reserve:
+            options["overrides"]["final_reserve_s"] = int(reserve)
+            changes["final_reserve_s"] = {"from": held, "to": int(reserve), "by": "deadline"}
     return out, changes
+
+
+def final_evaluation_need_s(config: dict) -> float | None:
+    """Wall the config's own fixed final protocol needs, where the config says enough to tell.
+
+    One solver run per final candidate (``final.candidates``, each measured in
+    turn) at the evaluation's ``solver.time_limit_s + grace_s``. Configs whose
+    evaluation declares no solver time say nothing to estimate from: None.
+    """
+    options = ((config.get("task_setup") or {}).get("options") or {}) if isinstance(config, dict) else {}
+    final = options.get("final")
+    if not isinstance(final, dict):
+        return None
+    solver = (((options.get("evaluation") or {}).get("options") or {}).get("solver") or {})
+    limit = solver.get("time_limit_s")
+    if not isinstance(limit, (int, float)) or isinstance(limit, bool):
+        return None
+    grace = solver.get("grace_s") if isinstance(solver.get("grace_s"), (int, float)) else 0
+    candidates = final.get("candidates") or ["selected"]
+    return float(len(candidates)) * (float(limit) + float(grace))
+
+
+def budget_warnings(config: dict, changes: dict) -> list[str]:
+    """What a tightened budget leaves too little of for the config's own final evaluation."""
+    need = final_evaluation_need_s(config)
+    if need is None or not changes:
+        return []
+    overrides = (((config.get("task_setup") or {}).get("options") or {}).get("overrides") or {})
+    out = []
+    wall = (overrides.get("budget") or {}).get("wall_s")
+    if isinstance(wall, (int, float)) and wall < 2 * need:
+        out.append(f"wall_s {wall} leaves little beside the final evaluation, which needs about {int(need)} s "
+                   "(one solver run per final candidate)")
+    reserve = overrides.get("final_reserve_s")
+    if isinstance(reserve, (int, float)) and reserve < need:
+        out.append(f"final_reserve_s {reserve} is below the final evaluation's {int(need)} s; its held-out "
+                   "measurement may be refused for an exhausted budget")
+    elif reserve is None and "wall_s" in changes:
+        out.append(f"no final_reserve_s: the Agent session may spend the whole wall_s and leave the final "
+                   f"evaluation (about {int(need)} s) nothing; give --deadline, or set "
+                   "task_setup.options.overrides.final_reserve_s")
+    return out
 
 
 # ---- the three commands -------------------------------------------------------
@@ -199,6 +250,7 @@ def submit(config_text: str, *, site_path: Path | None = None, run_id: str | Non
     out = {"run_id": run_id, "ok": bool(report.get("ok")), "check_ok": report.get("check_ok"),
            "recorded": bool(report.get("recorded")), "check_only": check_only,
            "run_dir": report.get("run_dir"), "pid": report.get("pid"), "tightened": changes,
+           "warnings": budget_warnings(bound, changes),
            "config_sha256": hashlib.sha256(config_text.encode("utf-8")).hexdigest()}
     for name in ("check_tail", "driver_probe", "storage_warning", "commit"):
         if name in report:

@@ -219,9 +219,9 @@ def test_budget_and_deadline_only_tighten(tmp_path):
     config = {"package": "../task_packages/epfl_lut6_synthesis", "task_setup": {"options": {}}}
     examples = ROOT / "examples/run_configs"
     tight, changes = inbound.tighten(config, budget={"lease_count": 50}, deadline_s=3600, examples_dir=examples)
-    assert tight["task_setup"]["options"]["overrides"]["budget"] == {"lease_count": 50, "wall_s": 2700}
-    # A quarter of a one-hour deadline is kept for final evaluation.
-    assert changes["wall_s"]["finalization_reserve_s"] == 900
+    assert tight["task_setup"]["options"]["overrides"]["budget"] == {"lease_count": 50, "wall_s": 3600}
+    # The deadline is the whole wall; a quarter of it is kept from the Agent session for final evaluation.
+    assert tight["task_setup"]["options"]["overrides"]["final_reserve_s"] == 900
     assert changes["wall_s"]["from"] == 172800 and "overrides" not in config["task_setup"]["options"]
     with pytest.raises(inbound.InboundError, match="only tighten"):
         inbound.tighten(config, budget={"lease_count": 500}, examples_dir=examples)
@@ -267,9 +267,10 @@ def test_submit_launches_the_tightened_config_and_records_what_was_asked(tmp_pat
     report = inbound.submit(config, run_id="inb-a", deadline_s=7200, launch=fake_launch)
     assert report["ok"] and report["run_id"] == "inb-a" and report["pid"] == 7
     assert seen["example"] is None
-    assert json.loads(seen["text"])["task_setup"]["options"]["overrides"]["budget"]["wall_s"] == 5400
+    sent = json.loads(seen["text"])["task_setup"]["options"]["overrides"]
+    assert sent["budget"]["wall_s"] == 7200 and sent["final_reserve_s"] == 1800
     record = json.loads((Path(site["records_root"]) / "inb-a" / inbound.SUBMIT_RECORD).read_text(encoding="utf-8"))
-    assert record["deadline_s"] == 7200 and record["tightened"]["wall_s"]["to"] == 5400
+    assert record["deadline_s"] == 7200 and record["tightened"]["final_reserve_s"]["to"] == 1800
 
 
 def test_status_reads_the_controller_and_the_runs_outcome(tmp_path):
@@ -316,3 +317,25 @@ def test_the_result_command_never_writes_into_the_run(tmp_path, capsys):
     assert not (run / "control/x.json").exists()
     assert inbound.main(["result", str(run), "--out", str(tmp_path / "x.json")]) == 0
     assert json.loads((tmp_path / "x.json").read_text(encoding="utf-8"))["run_id"] == "flat-run"
+
+
+def test_the_final_evaluation_need_is_read_from_the_config_and_warned_about():
+    config = json.loads((ROOT / "examples/run_configs" / f"{EPFL6}.json").read_text(encoding="utf-8"))
+    # Two final candidates, one 600 s solver run (+60 s grace) each.
+    assert inbound.final_evaluation_need_s(config) == 1320
+    examples = ROOT / "examples/run_configs"
+    tight, changes = inbound.tighten(config, deadline_s=7200, examples_dir=examples)
+    assert tight["task_setup"]["options"]["overrides"]["final_reserve_s"] == 1800
+    assert inbound.budget_warnings(tight, changes) == []
+    # A short deadline: the reserve grows to the need (at most half the deadline) ...
+    tight, changes = inbound.tighten(config, deadline_s=3000, examples_dir=examples)
+    assert tight["task_setup"]["options"]["overrides"]["final_reserve_s"] == 1320
+    assert inbound.budget_warnings(tight, changes) == []
+    tight, changes = inbound.tighten(config, deadline_s=2400, examples_dir=examples)
+    assert tight["task_setup"]["options"]["overrides"]["final_reserve_s"] == 1200
+    warned = inbound.budget_warnings(tight, changes)
+    assert any("leaves little" in w for w in warned) and any("below the final" in w for w in warned)
+    # ... and a wall tightened with no reserve at all is warned about by name.
+    tight, changes = inbound.tighten(config, budget={"wall_s": 5000}, examples_dir=examples)
+    assert any("no final_reserve_s" in w for w in inbound.budget_warnings(tight, changes))
+    assert inbound.final_evaluation_need_s({"task_setup": {"options": {}}}) is None

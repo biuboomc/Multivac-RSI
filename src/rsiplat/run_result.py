@@ -158,6 +158,8 @@ def _verdict(run: Path, paths: _Paths) -> dict:
     out = {"run": paths.rel(run) if run != paths.top else ".", "recorded": isinstance(monitor, dict)}
     if isinstance(monitor, dict):
         out.update(ok=monitor.get("ok") is True, stop=monitor.get("stop"))
+        if monitor.get("agent_stop") is not None:
+            out["agent_stop"] = monitor["agent_stop"]
         if monitor.get("failure_stage") is not None:
             out["failure_stage"] = monitor["failure_stage"]
     else:
@@ -294,12 +296,22 @@ def _acceptance(run: Path, monitor: dict, attempt: str | None, events: dict, pat
     finalization = monitor.get("task_finalization") if isinstance(monitor.get("task_finalization"), dict) else {}
     seen = events.get(attempt or "", {})
     protocol = seen.get("task_fixed_final_protocol") or {}
+    fallback = finalization.get("fallback")
+    handover = None
+    if isinstance(fallback, dict):
+        handover = {key: fallback.get(key) for key in ("trigger", "agent_stop", "select", "gate_score",
+                                                       "gate_metric", "gate_split", "scored_attempts",
+                                                       "completed_attempts") if key in fallback}
     feedback = seen.get("last_result") or {}
     gate = _receipt(run / "heval" / "evaluation_runs" / attempt / "receipt.json", paths) if attempt else None
     out = {"stop": monitor.get("stop"),
            "selection": _load(run / "heval" / "candidate_selection.json"),
            # Who chose the candidate, and what then measured it, as the run recorded them.
-           "selected_by": protocol.get("research_owner") or ("agent" if seen.get("request_final") else None),
+           # A hand-over (deadline, budget, unselected fallback) is the Host's
+           # designation of the gate's best, never the Agent's choice.
+           "selected_by": ("host_handover" if handover else
+                           protocol.get("research_owner") or ("agent" if seen.get("request_final") else None)),
+           "handover": handover,
            "final_protocol": protocol.get("initiator"),
            "final_requested": bool((seen.get("request_final") or {}).get("ok")),
            "gate": gate,
