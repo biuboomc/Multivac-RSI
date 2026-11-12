@@ -795,6 +795,29 @@ def _startup_node(host, package, setup, config, fork, stage, lease):
     return fork.node["phase_wall_s"] if fork is not None else None
 
 
+def _session_spent_with_reserve(*, timeout_s, grace_s, elapsed_s, remaining_wall_s, reserve_s, inherited):
+    """Seconds of the session's exec limit to count as spent, keeping the loop's reserve.
+
+    The worker transport gives the Agent session ``timeout_s`` minus the time
+    already used on its lease (``elapsed_s``) and minus what ``on_ready``
+    returns. Before this the run's wall budget appeared nowhere in that sum,
+    so ``loop.deadline.remaining_wall_s`` -- kept back for the fixed final
+    evaluation of the selected candidate -- held only for the loop: in
+    v02acc-b4-20261111a the session after the loop ran into the reserve and the
+    selected held-out evaluation was refused "budget exhausted".
+
+    So when a reserve is armed the session is limited to the wall left above
+    it. When nothing is left above it (the loop ended at its deadline) the
+    session still gets ``grace_s``, with its turn deadline already passed, so
+    the runner stops before its first turn and reports instead of being killed.
+    """
+    spent = float(inherited) if type(inherited) in (int, float) and inherited > 0 else 0.0
+    if reserve_s is None or remaining_wall_s is None:
+        return inherited
+    allowed = max(float(remaining_wall_s) - float(reserve_s), float(grace_s))
+    return max(spent, float(timeout_s) - float(elapsed_s) - allowed)
+
+
 def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     from rsiplat.compute.resolver import ComputeBackendResolver
     from rsiplat.evaluation_runtime import default_evaluation_registry
@@ -973,6 +996,17 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         else:
             from rsiplat.agent_worker import run_configured_worker
             def on_ready(compute, lease):
+                entered = time.monotonic()
+                inherited = _on_ready(compute, lease)
+                reserve = config.loop_deadline_reserve_s()
+                if reserve is None or getattr(host, "budget", None) is None:
+                    return inherited
+                from rsiplat.agent_cpu import default_session_grace_s
+                grace = spec.session_grace_s if spec.session_grace_s is not None else default_session_grace_s(spec.timeout_s)
+                return _session_spent_with_reserve(
+                    timeout_s=spec.timeout_s, grace_s=grace, elapsed_s=time.monotonic() - entered,
+                    remaining_wall_s=host.budget.remaining().wall_s, reserve_s=reserve, inherited=inherited)
+            def _on_ready(compute, lease):
                 if resume is None:
                     if config.self_iteration:
                         from rsiplat import self_iteration

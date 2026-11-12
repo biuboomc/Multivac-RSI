@@ -1,0 +1,36 @@
+from rsiplat.run_config import _session_spent_with_reserve
+
+
+def _session_s(timeout_s, used):
+    # rsiplat.agent_cpu.run_agent_cpu_worker: session_s = max(1, int(timeout_s - used))
+    return max(1, int(timeout_s - used))
+
+
+def test_session_after_the_loop_leaves_the_reserve_for_final_evaluation():
+    # v02acc-b4-20261111a: wall 7200, reserve 5400, loop done at ~1830 s; the
+    # session (timeout 21600) ran to ~6584 s and the selected held-out was refused.
+    spent = _session_spent_with_reserve(timeout_s=21600, grace_s=900, elapsed_s=1830,
+                                        remaining_wall_s=7200 - 1830 - 40, reserve_s=5400, inherited=None)
+    session = _session_s(21600, 1830 + spent)
+    assert session == 900  # nothing left above the reserve: only the runner's grace to report
+    spent = _session_spent_with_reserve(timeout_s=21600, grace_s=900, elapsed_s=600,
+                                        remaining_wall_s=4000, reserve_s=1000, inherited=None)
+    assert _session_s(21600, 600 + spent) == 3000  # exactly the wall above the reserve
+
+
+def test_a_loop_ended_at_its_deadline_leaves_the_session_only_its_grace():
+    spent = _session_spent_with_reserve(timeout_s=21600, grace_s=900, elapsed_s=700,
+                                        remaining_wall_s=6500, reserve_s=6600, inherited=None)
+    assert _session_s(21600, 700 + spent) == 900
+
+
+def test_no_reserve_keeps_what_on_ready_returned():
+    assert _session_spent_with_reserve(timeout_s=100, grace_s=10, elapsed_s=5, remaining_wall_s=50,
+                                       reserve_s=None, inherited=7) == 7
+    assert _session_spent_with_reserve(timeout_s=100, grace_s=10, elapsed_s=5, remaining_wall_s=50,
+                                       reserve_s=None, inherited=None) is None
+
+
+def test_startup_already_spent_is_never_given_back():
+    assert _session_spent_with_reserve(timeout_s=1000, grace_s=10, elapsed_s=0, remaining_wall_s=10000,
+                                       reserve_s=100, inherited=400) == 400
