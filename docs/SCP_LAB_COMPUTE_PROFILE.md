@@ -291,6 +291,6 @@ OSWorld 在启动预检查控制主机的 `kvm`，`allow_software_emulation` 是
 
 **实测约束**（一个部署上的特权单元）：`/dev/kvm` 存在；`/proc/sys` 可写，研究边界因此拒绝
 `proc_runtime_writes`，本设备要求关闭（关闭后凭据探针通过：`/.auth` 读被拒）；
-单元镜像须自带 Docker 与 QEMU；嵌套守护进程拉取站点镜像仓库需要凭据
+单元镜像须自带 Docker 与 QEMU；嵌套 overlay 挂载失败，守护进程用 `dockerd_args: ["--storage-driver=vfs"]`；嵌套守护进程拉取站点镜像仓库需要凭据
 （匿名拉取 401），镜像拉取凭据是站点要补的值。
 

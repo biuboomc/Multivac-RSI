@@ -145,6 +145,8 @@ def test_the_device_refuses_unsafe_declarations(identity, tmp_path):
         _device(identity, tmp_path, privileged=False)
     with pytest.raises(ValueError, match="sets --privileged"):
         _device(identity, tmp_path, extra_submit_args=["--privileged", "true"])
+    with pytest.raises(ValueError, match="dockerd_args must be a list of --flags"):
+        _device(identity, tmp_path, dockerd_args="--storage-driver=vfs")
     with pytest.raises(ValueError, match="proc_runtime_writes"):
         _device(identity, tmp_path, proc_runtime_writes=True)
     backend, _ = _device(identity, tmp_path, devices=["container"])

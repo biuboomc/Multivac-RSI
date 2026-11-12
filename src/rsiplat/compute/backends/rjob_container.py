@@ -42,16 +42,18 @@ from rsiplat.compute.ssh_channel import ConfinedSshChannel
 
 MODEL_ID = "rjob-container"
 
-#: Started only when ``docker version`` cannot reach a daemon.  A plain daemon
-#: is tried first; nested pods often lack netfilter or bridge permissions, so
-#: the configured fallback arguments (e.g. ``--iptables=false --bridge=none``)
-#: are tried next.  Its log stays in the unit.
+#: Started only when ``docker version`` cannot reach a daemon, with the site's
+#: ``dockerd_args`` (a nested unit usually needs ``--storage-driver=vfs``:
+#: overlay on the unit's own overlay root fails at ``docker run``). Nested pods
+#: often lack netfilter or bridge permissions, so the configured fallback
+#: arguments (e.g. ``--iptables=false --bridge=none``) are added on a second
+#: try.  Its log stays in the unit.
 _ENSURE_DAEMON = r'''
 set -u
-docker_bin="$1"; shift
+docker_bin="$1"; base="$2"; shift 2
 if $docker_bin version >/dev/null 2>&1; then exit 0; fi
 start() {
-  nohup dockerd --host=unix:///var/run/docker.sock "$@" >/tmp/rsi-dockerd.log 2>&1 </dev/null &
+  nohup dockerd --host=unix:///var/run/docker.sock $base "$@" >/tmp/rsi-dockerd.log 2>&1 </dev/null &
   for _ in $(seq 1 60); do
     if $docker_bin version >/dev/null 2>&1; then exit 0; fi
     if ! kill -0 $! 2>/dev/null; then return 1; fi
@@ -70,7 +72,8 @@ class RjobContainerBackend(RjobRlaunchBackend):
     """Privileged rjob units with declared devices and nested-container capabilities."""
 
     def __init__(self, *, devices: Sequence[str], privileged: bool, container_cli: Sequence[str] = ("docker",),
-                 dockerd_fallback_args: Sequence[str] = (), container_staging_root: str = "/tmp/rsi-nested",
+                 dockerd_args: Sequence[str] = (), dockerd_fallback_args: Sequence[str] = (),
+                 container_staging_root: str = "/tmp/rsi-nested",
                  **rjob_options) -> None:
         if type(privileged) is not bool:
             raise ValueError("rjob-container privileged must be declared true or false by the site")
@@ -87,11 +90,13 @@ class RjobContainerBackend(RjobRlaunchBackend):
         if isinstance(container_cli, str) or not container_cli or any(
                 not isinstance(part, str) or not part or any(c.isspace() for c in part) for part in container_cli):
             raise ValueError("container_cli must be a nonempty argv prefix")
-        if isinstance(dockerd_fallback_args, str) or any(
-                not isinstance(part, str) or not part.startswith("--") for part in dockerd_fallback_args):
-            raise ValueError("dockerd_fallback_args must be a list of --flags")
+        for name, flags in (("dockerd_args", dockerd_args), ("dockerd_fallback_args", dockerd_fallback_args)):
+            if isinstance(flags, str) or any(not isinstance(part, str) or not part.startswith("--")
+                                             or any(c.isspace() for c in part) for part in flags):
+                raise ValueError(name + " must be a list of --flags")
         super().__init__(extra_submit_args=extra, **rjob_options)
         self._privileged = privileged
+        self._dockerd_args = tuple(dockerd_args)
         self._dockerd_fallback = tuple(dockerd_fallback_args)
         self._daemon_ready: set[str] = set()
         self._daemon_lock = threading.Lock()
@@ -139,7 +144,8 @@ class RjobContainerBackend(RjobRlaunchBackend):
             if handle in self._daemon_ready:
                 return
         result = self._trusted_run(handle, ["bash", "-c", _ENSURE_DAEMON, "rsi-ensure-dockerd",
-                                            shlex.join(self._containers.docker_bin), *self._dockerd_fallback],
+                                            shlex.join(self._containers.docker_bin), " ".join(self._dockerd_args),
+                                            *self._dockerd_fallback],
                                    120, None)
         if result.exit_code != 0:
             raise BackendError("container daemon is not available in the unit: "

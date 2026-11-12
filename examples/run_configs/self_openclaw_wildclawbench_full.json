@@ -89,6 +89,7 @@
             "options": {
               "devices": ["container"],
               "privileged": true,
+              "dockerd_args": ["--storage-driver=vfs"],
               "dockerd_fallback_args": ["--iptables=false", "--bridge=none"],
               "charged_group": "{site:container_device_charged_group}",
               "namespace": "{site:container_device_namespace}",
