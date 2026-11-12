@@ -1,0 +1,364 @@
+"""Nested containers as device capabilities: ``compute.container.*``.
+
+A task evaluator sometimes needs its own short-lived containers -- a fresh
+target per task, a second clean verifier -- and sometimes a VM inside them.
+Those are not leases: they live for one evaluation step inside a unit the
+platform already holds. So they are capabilities of a compute *device* whose
+units carry a container daemon (``Capabilities.devices`` contains
+``container``), served on one lease through the gateway, recorded like every
+other device call (docs/SCP_LAB_COMPUTE_PROFILE.md, section 10).
+
+Three pieces, none specific to a benchmark:
+
+* :func:`container_capabilities` -- the capability descriptors a backend adds
+  to its device (``compute.container.run/exec/copy_in/copy_out/stop/remove``);
+* :class:`NestedContainerOps` -- serves them with the container CLI *inside*
+  the unit, given three primitives the backend already has (run a trusted
+  command, upload a Host path, download a unit path).  The exec/cp/rm argv come
+  from :mod:`rsiplat.compute.backends.docker`;
+* :class:`LeaseContainers` -- the Host-side handle an evaluator uses: it calls
+  the capabilities through ``ComputeClient.call_device_capability``, redacts
+  output by the real secret values, and removes what it started on every exit.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import tempfile
+import threading
+from typing import Callable, Iterable, Iterator, Mapping, Sequence
+import uuid
+
+from rsiplat.compute.lease import ExecResult
+
+CONTAINER_DEVICE = "container"
+_NAME = {"type": "string", "pattern": r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"}
+_UNIT_PATH = {"type": "string", "pattern": r"^/[^\x00\r\n:,]*$", "minLength": 2}
+_TRUSTED_HOST_PATH = {"type": "string", "minLength": 1, "x-scp-caller": "trusted"}
+_EXEC = {"type": "object", "additionalProperties": False,
+         "properties": {"exit_code": {"type": "integer"}, "stdout": {"type": "string"},
+                        "stderr": {"type": "string"}, "duration_s": {"type": "number", "minimum": 0},
+                        "timed_out": {"type": "boolean"}},
+         "required": ["exit_code", "stdout", "stderr", "duration_s", "timed_out"]}
+#: ``host`` shares the unit's network; ``default`` is the daemon's own default.
+NETWORKS = ("none", "host", "default")
+#: Device name -> node handed to a nested container that asks for it.
+DEVICE_NODES = {"kvm": "/dev/kvm"}
+_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+
+
+def _inputs(properties: Mapping, required: Sequence[str]) -> dict:
+    return {"type": "object", "additionalProperties": False, "properties": dict(properties),
+            "required": list(required)}
+
+
+def container_capabilities() -> list[dict]:
+    """Descriptors for ``backend.device_capabilities()``; every one acts on one lease."""
+    from rsiplat.compute.scp_profile import declared_capability
+    name = {"name": _NAME}
+    return [
+        declared_capability(
+            "compute.container.run", "Start a detached nested container inside the unit.", "L4",
+            _inputs({**name, "image": {"type": "string", "pattern": r"^\S+$"},
+                     "cpus": {"type": "number", "exclusiveMinimum": 0},
+                     "mem_gb": {"type": "integer", "minimum": 1},
+                     "pids_limit": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
+                     "network": {"type": "string", "enum": list(NETWORKS)},
+                     "mounts": {"type": "array", "items": _inputs({"src": _UNIT_PATH, "dst": _UNIT_PATH},
+                                                                  ("src", "dst"))},
+                     "devices": {"type": "array", "items": {"type": "string", "enum": sorted(DEVICE_NODES)}},
+                     "command": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+                    ("name", "image", "cpus", "mem_gb", "network", "command")),
+            _EXEC, criteria="The container CLI accepted the container; a nonzero exit code is a refusal."),
+        declared_capability(
+            "compute.container.exec", "Run a command in a nested container; input_text is its stdin.", "L4",
+            _inputs({**name, "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                     "cwd": {"anyOf": [_UNIT_PATH, {"type": "null"}]}, "detach": {"type": "boolean"},
+                     "input_text": {"anyOf": [{"type": "string"}, {"type": "null"}], "x-scp-sensitive": True},
+                     "timeout_s": {"type": "number", "exclusiveMinimum": 0}},
+                    ("name", "argv", "timeout_s")),
+            _EXEC, criteria="The command finished or timed out; a nonzero exit code is a result."),
+        declared_capability(
+            "compute.container.copy_in", "Copy a Host path into a nested container.", "L3",
+            _inputs({**name, "src": _TRUSTED_HOST_PATH, "dst": _UNIT_PATH, "contents": {"type": "boolean"},
+                     "timeout_s": {"type": "number", "exclusiveMinimum": 0}}, ("name", "src", "dst")),
+            _EXEC),
+        declared_capability(
+            "compute.container.copy_out", "Copy a nested container path to a Host path.", "L3",
+            _inputs({**name, "src": _UNIT_PATH, "dst": _TRUSTED_HOST_PATH, "contents": {"type": "boolean"},
+                     "timeout_s": {"type": "number", "exclusiveMinimum": 0}}, ("name", "src", "dst")),
+            _EXEC),
+        declared_capability(
+            "compute.container.stop", "Stop a nested container, keeping its filesystem.", "L3",
+            _inputs({**name, "grace_s": {"type": "integer", "minimum": 0}}, ("name",)), _EXEC),
+        declared_capability(
+            "compute.container.remove", "Remove a nested container and its filesystem.", "L3",
+            _inputs(name, ("name",)), _EXEC),
+    ]
+
+
+def _result(exit_code: int, stdout: str = "", stderr: str = "", duration_s: float = 0.0,
+            timed_out: bool = False) -> dict:
+    return {"exit_code": int(exit_code), "stdout": stdout, "stderr": stderr, "duration_s": float(duration_s),
+            "timed_out": bool(timed_out)}
+
+
+def _from_exec(result: ExecResult) -> dict:
+    return _result(result.exit_code, result.stdout, result.stderr, result.duration_s, result.timed_out)
+
+
+class NestedContainerOps:
+    """Serve ``compute.container.*`` with the container CLI inside one unit.
+
+    ``run(handle, argv, timeout_s, stdin_text)`` must run a *trusted* command
+    in the unit (the CLI talks to a privileged daemon), ``put(handle, host,
+    unit)`` places a Host path at a unit path, and ``fetch(handle, unit,
+    host_dir)`` places a unit path at ``host_dir/<basename>`` -- the same
+    semantics as ``ComputeBackend.copy_in/copy_out``.
+    """
+
+    def __init__(self, run: Callable[..., ExecResult], put: Callable[..., None], fetch: Callable[..., None], *,
+                 docker_bin: Sequence[str] = ("docker",), staging_root: str = "/tmp/rsi-nested",
+                 ensure_daemon: Callable[[str], None] | None = None):
+        self._unit_run, self._unit_put, self._unit_fetch = run, put, fetch
+        self.docker_bin = [str(part) for part in docker_bin]
+        self.staging_root = staging_root
+        self._ensure_daemon = ensure_daemon
+
+    def call(self, capability_id: str, arguments: Mapping) -> dict:
+        handle = str(arguments["handle"])
+        if self._ensure_daemon is not None:
+            self._ensure_daemon(handle)
+        method = {"compute.container.run": self._start, "compute.container.exec": self._exec,
+                  "compute.container.copy_in": self._copy_in, "compute.container.copy_out": self._copy_out,
+                  "compute.container.stop": self._stop, "compute.container.remove": self._remove}.get(capability_id)
+        if method is None:
+            raise ValueError("unknown container capability " + capability_id)
+        return method(handle, arguments)
+
+    # -- argv (docker.py builders for exec/cp/rm) ----------------------------
+    def run_argv(self, arguments: Mapping) -> list[str]:
+        argv = [*self.docker_bin, "run", "-d", "--name", arguments["name"], "--cpus", str(arguments["cpus"]),
+                "--memory", str(int(arguments["mem_gb"])) + "g"]
+        if arguments.get("pids_limit") is not None:
+            argv += ["--pids-limit", str(int(arguments["pids_limit"]))]
+        if arguments["network"] != "default":
+            argv += ["--network", arguments["network"]]
+        for mount in arguments.get("mounts", ()):
+            argv += ["--volume", mount["src"] + ":" + mount["dst"] + ":rw"]
+        for device in arguments.get("devices", ()):
+            argv += ["--device", DEVICE_NODES[device]]
+        return [*argv, arguments["image"], *arguments["command"]]
+
+    def exec_argv(self, arguments: Mapping) -> list[str]:
+        from rsiplat.compute.backends.docker import build_exec_argv
+        argv = build_exec_argv(docker_bin=self.docker_bin, container_id=arguments["name"],
+                               argv=list(arguments["argv"]), env={}, workdir=arguments.get("cwd"))
+        flags = (["-i"] if arguments.get("input_text") is not None else []) + (["-d"] if arguments.get("detach") else [])
+        position = len(self.docker_bin) + 1
+        return argv[:position] + flags + argv[position:]
+
+    # -- operations -----------------------------------------------------------
+    def _execute(self, handle: str, argv: list[str], timeout_s: float, stdin_text: str | None = None) -> dict:
+        return _from_exec(self._unit_run(handle, argv, timeout_s, stdin_text))
+
+    def _start(self, handle: str, arguments: Mapping) -> dict:
+        return self._execute(handle, self.run_argv(arguments), 300)
+
+    def _exec(self, handle: str, arguments: Mapping) -> dict:
+        return self._execute(handle, self.exec_argv(arguments), float(arguments["timeout_s"]),
+                             arguments.get("input_text"))
+
+    def _staging(self) -> str:
+        return self.staging_root + "/" + uuid.uuid4().hex
+
+    def _copy_in(self, handle: str, arguments: Mapping) -> dict:
+        from rsiplat.compute.backends.docker import build_cp_in_argv
+        staging = self._staging()
+        payload = staging + "/payload"
+        try:
+            made = self._unit_run(handle, ["mkdir", "-p", staging], 60, None)
+            if made.exit_code != 0:
+                return _from_exec(made)
+            self._unit_put(handle, str(arguments["src"]), payload)
+            source = payload + ("/." if arguments.get("contents") else "")
+            return self._execute(handle, build_cp_in_argv(docker_bin=self.docker_bin, container_id=arguments["name"],
+                                                          src=source, dst=arguments["dst"]),
+                                 float(arguments.get("timeout_s", 300)))
+        finally:
+            self._unit_run(handle, ["rm", "-rf", "--", staging], 60, None)
+
+    def _copy_out(self, handle: str, arguments: Mapping) -> dict:
+        from rsiplat.compute.backends.docker import build_cp_out_argv
+        staging = self._staging()
+        payload = staging + "/payload"
+        destination = Path(str(arguments["dst"]))
+        try:
+            made = self._unit_run(handle, ["mkdir", "-p", staging], 60, None)
+            if made.exit_code != 0:
+                return _from_exec(made)
+            source = arguments["src"].rstrip("/") + ("/." if arguments.get("contents") else "")
+            copied = self._execute(handle, build_cp_out_argv(docker_bin=self.docker_bin,
+                                                             container_id=arguments["name"], src=source,
+                                                             dst=payload), float(arguments.get("timeout_s", 300)))
+            if copied["exit_code"] != 0:
+                return copied
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".rsi-nested-", dir=destination.parent) as temporary:
+                self._unit_fetch(handle, payload, temporary)
+                fetched = Path(temporary) / "payload"
+                if arguments.get("contents"):
+                    destination.mkdir(parents=True, exist_ok=True)
+                    for item in fetched.iterdir():
+                        shutil.move(str(item), str(destination / item.name))
+                else:
+                    if destination.is_dir() and not destination.is_symlink():
+                        shutil.rmtree(destination)
+                    shutil.move(str(fetched), str(destination))
+            return copied
+        finally:
+            self._unit_run(handle, ["rm", "-rf", "--", staging], 60, None)
+
+    def _stop(self, handle: str, arguments: Mapping) -> dict:
+        grace = int(arguments.get("grace_s", 2))
+        return self._execute(handle, [*self.docker_bin, "stop", "-t", str(grace), arguments["name"]], grace + 30)
+
+    def _remove(self, handle: str, arguments: Mapping) -> dict:
+        from rsiplat.compute.backends.docker import build_rm_argv
+        return self._execute(handle, build_rm_argv(docker_bin=self.docker_bin, container_id=arguments["name"]), 60)
+
+
+# Host side --------------------------------------------------------------------
+
+
+class ContainerCommandError(RuntimeError):
+    """A nested container command failed; its text is already redacted."""
+
+
+@dataclass(frozen=True)
+class ContainerResult:
+    returncode: int
+    stdout: str = ""
+    stderr: str = ""
+    timed_out: bool = False
+
+
+def redact(value: str, secrets: Iterable[str]) -> str:
+    """Replace each real secret value (not a prefix) with ``[REDACTED]``."""
+    text = value
+    for secret in sorted({item for item in secrets if isinstance(item, str) and len(item) >= 4},
+                         key=len, reverse=True):
+        text = text.replace(secret, "[REDACTED]")
+    return text
+
+
+def _tail(value: str, limit: int = 8_000) -> str:
+    return value[-limit:] if len(value) > limit else value
+
+
+class LeaseContainers:
+    """An evaluator's nested containers on one lease of a ``container`` device.
+
+    ``call(capability_id, **arguments)`` is normally
+    ``functools.partial(compute.call_device_capability, lease)``; a test
+    passes a fake. Output is redacted by the caller's real secret values
+    before it is returned or raised, and :meth:`lease` / :meth:`close` remove
+    every container this object started.
+    """
+
+    def __init__(self, call: Callable[..., Mapping], *, label: str = "container"):
+        self._call = call
+        self.label = label
+        self._started: set[str] = set()
+        self._lock = threading.Lock()
+
+    @classmethod
+    def on_lease(cls, compute, lease, *, label: str = "container") -> "LeaseContainers":
+        from rsiplat.compute.devices import DeviceRequirementError
+        missing = sorted({capability["capability_id"] for capability in container_capabilities()}
+                         - set(compute.device_capabilities()))
+        if missing:
+            raise DeviceRequirementError("this compute device does not declare " + ", ".join(missing))
+        return cls(lambda capability_id, **arguments: compute.call_device_capability(lease, capability_id, **arguments),
+                   label=label)
+
+    def _invoke(self, operation: str, arguments: Mapping, *, secrets: Iterable[str], check: bool) -> ContainerResult:
+        body = self._call("compute.container." + operation, **dict(arguments))
+        secrets = tuple(secrets)
+        result = ContainerResult(int(body.get("exit_code", 1)), redact(str(body.get("stdout", "")), secrets),
+                                 redact(str(body.get("stderr", "")), secrets), bool(body.get("timed_out", False)))
+        if result.timed_out:
+            return ContainerResult(-1, result.stdout, result.stderr, True)
+        if check and result.returncode != 0:
+            detail = _tail(result.stderr or result.stdout)
+            raise ContainerCommandError(self.label + " container " + operation + " failed (exit "
+                                        + str(result.returncode) + ")" + (": " + detail if detail else ""))
+        return result
+
+    def start(self, name: str, image: str, *, cpus: float, mem_gb: int, pids_limit: int | None = None,
+              network: str = "default", mounts: Sequence[tuple[str, str]] = (), devices: Sequence[str] = (),
+              command: Sequence[str] = ("/bin/bash", "-lc", "tail -f /dev/null"),
+              secrets: Iterable[str] = ()) -> str:
+        if not _IDENTIFIER.fullmatch(name):
+            raise ValueError("container name is unsafe")
+        with self._lock:
+            self._started.add(name)
+        self._invoke("run", {"name": name, "image": image, "cpus": cpus, "mem_gb": int(mem_gb),
+                             "pids_limit": pids_limit, "network": network,
+                             "mounts": [{"src": src, "dst": dst} for src, dst in mounts],
+                             "devices": list(devices), "command": list(command)}, secrets=secrets, check=True)
+        return name
+
+    def exec(self, name: str, argv: Sequence[str], *, cwd: str | None = None, detach: bool = False,
+             input_text: str | None = None, timeout_s: float | None = None, secrets: Iterable[str] = (),
+             check: bool = True) -> ContainerResult:
+        return self._invoke("exec", {"name": name, "argv": list(argv), "cwd": cwd, "detach": detach,
+                                     "input_text": input_text, "timeout_s": timeout_s or 3600},
+                            secrets=secrets, check=check)
+
+    def copy_in(self, name: str, source: str | Path, destination: str, *, contents: bool = False,
+                secrets: Iterable[str] = (), timeout_s: float = 300, check: bool = True) -> ContainerResult:
+        return self._invoke("copy_in", {"name": name, "src": str(source), "dst": destination, "contents": contents,
+                                        "timeout_s": timeout_s}, secrets=secrets, check=check)
+
+    def copy_out(self, name: str, source: str, destination: str | Path, *, contents: bool = False,
+                 secrets: Iterable[str] = (), timeout_s: float = 300, check: bool = True) -> ContainerResult:
+        return self._invoke("copy_out", {"name": name, "src": source, "dst": str(destination), "contents": contents,
+                                         "timeout_s": timeout_s}, secrets=secrets, check=check)
+
+    def stop(self, name: str, *, grace_s: int = 2, secrets: Iterable[str] = ()) -> ContainerResult:
+        return self._invoke("stop", {"name": name, "grace_s": grace_s}, secrets=secrets, check=False)
+
+    def remove(self, name: str, *, secrets: Iterable[str] = ()) -> ContainerResult:
+        try:
+            return self._invoke("remove", {"name": name}, secrets=secrets, check=False)
+        finally:
+            with self._lock:
+                self._started.discard(name)
+
+    @contextmanager
+    def lease(self, name: str, image: str, *, secrets: Iterable[str] = (), **options) -> Iterator[str]:
+        """Start ``name`` and remove it on every exit, a failed start included."""
+        secrets = tuple(secrets)
+        try:
+            yield self.start(name, image, secrets=secrets, **options)
+        finally:
+            self.remove(name, secrets=secrets)
+
+    def close(self) -> None:
+        with self._lock:
+            names = sorted(self._started)
+        for name in names:
+            self.remove(name)
+
+    @property
+    def started(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(self._started)
+
+
+__all__ = ["CONTAINER_DEVICE", "DEVICE_NODES", "NETWORKS", "ContainerCommandError", "ContainerResult",
+           "LeaseContainers", "NestedContainerOps", "container_capabilities", "redact"]

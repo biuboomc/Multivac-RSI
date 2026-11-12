@@ -1,0 +1,194 @@
+"""Nested containers are an optional device capability, plugged in by a separate backend.
+
+``rjob-container`` is loaded the way a third-party device is (a ``module:attr``
+plugin reference) and declares ``kvm``/``container`` plus
+``compute.container.*``. The gateway lets only the Host call a declared
+capability, and only on its own lease's handle.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from rsiplat.compute import scp_profile
+from rsiplat.compute.backend import BackendError
+from rsiplat.compute.containers import (ContainerCommandError, LeaseContainers, NestedContainerOps,
+                                        container_capabilities, redact)
+from rsiplat.compute.lease import ExecResult
+from rsiplat.compute.resolver import ComputeBackendResolver
+from rsiplat.plugin_reference import resolve
+
+from rjob_site import rjob_site
+from test_rjob_rlaunch import FakeTransport, _req
+
+REFERENCE = "rjob-container = rsiplat.compute.backends.rjob_container:RjobContainerBackend"
+
+
+def _ops(results=None):
+    runs, puts, fetches, ensured = [], [], [], []
+
+    def run(handle, argv, timeout_s, stdin_text):
+        runs.append((handle, list(argv), stdin_text))
+        return (results or {}).get(argv[1] if len(argv) > 1 else "", ExecResult(0, "out", "", 0.1))
+
+    ops = NestedContainerOps(run, lambda h, src, dst: puts.append((h, src, dst)),
+                             lambda h, src, dst: fetches.append((h, src, dst)),
+                             staging_root="/tmp/rsi-nested", ensure_daemon=ensured.append)
+    return ops, runs, puts, fetches, ensured
+
+
+def test_capabilities_are_declared_with_a_required_handle_and_trusted_host_paths():
+    declared = {item["capability_id"]: item for item in container_capabilities()}
+    assert set(declared) == {"compute.container." + name for name in ("run", "exec", "copy_in", "copy_out",
+                                                                       "stop", "remove")}
+    for item in declared.values():
+        assert "handle" in item["input_schema"]["required"]
+        assert item[scp_profile.DECLARED_BY_BACKEND] is True
+    assert declared["compute.container.copy_in"]["input_schema"]["properties"]["src"]["x-scp-caller"] == "trusted"
+    assert declared["compute.container.exec"]["input_schema"]["properties"]["input_text"]["x-scp-sensitive"]
+
+
+def test_run_builds_a_bounded_docker_argv_in_the_unit():
+    ops, runs, *_ , ensured = _ops()
+    ops.call("compute.container.run", {"handle": "h", "name": "box", "image": "img", "cpus": 2, "mem_gb": 4,
+                                       "pids_limit": 64, "network": "none", "devices": ["kvm"],
+                                       "mounts": [{"src": "/workspace/b", "dst": "/bridge"}],
+                                       "command": ["sleep", "9"]})
+    assert ensured == ["h"]
+    argv = runs[0][1]
+    assert argv[:2] == ["docker", "run"] and "--device" in argv and "/dev/kvm" in argv
+    assert "--network" in argv and argv[argv.index("--network") + 1] == "none"
+    assert argv[-3:] == ["img", "sleep", "9"]
+
+
+def test_exec_sends_stdin_and_never_puts_it_in_argv():
+    ops, runs, *_ = _ops()
+    ops.call("compute.container.exec", {"handle": "h", "name": "box", "argv": ["cat"], "input_text": "secret-in",
+                                        "timeout_s": 5})
+    handle, argv, stdin = runs[-1]
+    assert "-i" in argv and "secret-in" not in " ".join(argv) and stdin == "secret-in"
+
+
+def test_copy_in_stages_through_the_unit_and_always_cleans_up():
+    ops, runs, puts, *_ = _ops(results={"cp": ExecResult(1, "", "no such container", 0.1)})
+    body = ops.call("compute.container.copy_in", {"handle": "h", "name": "box", "src": "/host/x", "dst": "/in",
+                                                  "contents": False})
+    assert body["exit_code"] == 1
+    staged = puts[0][2]
+    assert staged.startswith("/tmp/rsi-nested/")
+    assert runs[-1][1] == ["rm", "-rf", "--", staged.rsplit("/", 1)[0]]
+
+
+def test_lease_containers_redact_real_secrets_and_remove_on_failure():
+    calls = []
+
+    def call(capability_id, **arguments):
+        calls.append(capability_id)
+        if capability_id.endswith("exec"):
+            return {"exit_code": 2, "stdout": "", "stderr": "token=abcd-secret leaked"}
+        return {"exit_code": 0}
+
+    boxes = LeaseContainers(call, label="t")
+    with pytest.raises(ContainerCommandError) as raised:
+        with boxes.lease("box-1", "img", cpus=1, mem_gb=1):
+            boxes.exec("box-1", ["false"], secrets=("abcd-secret",))
+    assert "abcd-secret" not in str(raised.value) and "[REDACTED]" in str(raised.value)
+    assert calls == ["compute.container.run", "compute.container.exec", "compute.container.remove"]
+    assert not boxes.started
+    assert redact("abc", ("abc",)) == "abc"  # too short to be a real secret
+
+
+def test_on_lease_refuses_a_device_without_the_container_capabilities():
+    from rsiplat.compute.devices import DeviceRequirementError
+    compute = SimpleNamespace(device_capabilities=lambda: frozenset())
+    with pytest.raises(DeviceRequirementError, match="compute.container.run"):
+        LeaseContainers.on_lease(compute, "lease-1")
+
+
+@pytest.fixture
+def identity(tmp_path: Path) -> Path:
+    path = tmp_path / "id_ed25519"
+    path.write_text("fake-key\n", encoding="utf-8")
+    return path
+
+
+def _device(identity, tmp_path, **options):
+    entry, = resolve("rsiplat.backends", (REFERENCE,))
+    transport = FakeTransport()
+    backend = ComputeBackendResolver({entry.name: entry.load()}).create({"backend": "rjob-container", "options": {
+        **rjob_site(transport=transport, identity_file=identity, ready_timeout_s=5, poll_interval_s=0.05,
+                    rsi_host_root=tmp_path / "rsi"),
+        "devices": ["container", "kvm"], "privileged": True, **options}})
+    return backend, transport
+
+
+def test_the_device_is_plugged_in_through_a_plugin_reference(identity, tmp_path):
+    backend, transport = _device(identity, tmp_path)
+    caps = backend.capabilities()
+    assert caps.name == "rjob-container" and caps.devices == frozenset({"container", "kvm"})
+    descriptor = scp_profile.describe("d", backend)
+    assert descriptor["model_id"] == "rjob-container" and descriptor["compute"]["devices"] == ["container", "kvm"]
+    assert {"compute.container.run", "compute.exec"} <= {c["capability_id"] for c in descriptor["capabilities"]}
+    (tmp_path / "rsi").mkdir()
+    backend._channel_for = lambda _job: SimpleNamespace(run=lambda *a, **k: ExecResult(0, "", "", 0),
+                                                        close=lambda: None)
+    handle = backend.provision(_req())
+    submitted = " ".join(next(call for call in transport.calls if call[1] == "submit"))
+    assert "--privileged true" in submitted
+    backend.destroy(handle)
+
+
+def test_the_device_refuses_unsafe_declarations(identity, tmp_path):
+    with pytest.raises(ValueError, match="kvm only for privileged"):
+        _device(identity, tmp_path, privileged=False)
+    with pytest.raises(ValueError, match="sets --privileged"):
+        _device(identity, tmp_path, extra_submit_args=["--privileged", "true"])
+    with pytest.raises(ValueError, match="proc_runtime_writes"):
+        _device(identity, tmp_path, proc_runtime_writes=True)
+    backend, _ = _device(identity, tmp_path, devices=["container"])
+    with pytest.raises(BackendError, match="does not offer"):
+        backend.call_device_capability("compute.container.run", {"handle": "h", "devices": ["kvm"]})
+
+
+def test_only_the_host_calls_a_declared_capability_and_only_on_its_lease(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from conftest import make_task
+    from rsiplat.compute.backends.local import LocalProcessBackend
+    from rsiplat.compute.lease import LeaseSpec, Requester, Role
+    from rsiplat.host import Host
+
+    seen = []
+
+    class Local(LocalProcessBackend):
+        def capabilities(self):
+            return replace(super().capabilities(), devices=frozenset({"container"}))
+
+        def device_capabilities(self):
+            return container_capabilities()
+
+        def call_device_capability(self, capability_id, arguments):
+            seen.append((capability_id, dict(arguments)))
+            return {"exit_code": 0, "stdout": "", "stderr": "", "timed_out": False}
+
+    task = make_task(strict=False, train_gpu=0)
+    host = Host.create(task, Local(tmp_path / "units"), tmp_path / "run")
+    try:
+        compute = host.host_compute()
+        assert "compute.container.run" in compute.device_capabilities()
+        lease = compute.request(LeaseSpec(Role.WORKER, "img", 60))
+        compute.wait(lease, timeout_s=30)
+        compute.call_device_capability(lease, "compute.container.stop", name="box")
+        assert seen[-1][0] == "compute.container.stop" and seen[-1][1]["handle"]
+        with pytest.raises(Exception, match="handle"):
+            compute.call_device_capability(lease, "compute.container.stop", name="box", handle="other")
+        with pytest.raises(Exception, match="does not declare"):
+            compute.call_device_capability(lease, "compute.container.teleport", name="box")
+        agent = type(compute)(host.gateway, Requester.AGENT)
+        with pytest.raises(Exception, match="Host"):
+            agent.call_device_capability(lease, "compute.container.stop", name="box")
+        compute.release(lease)
+    finally:
+        host.close()
