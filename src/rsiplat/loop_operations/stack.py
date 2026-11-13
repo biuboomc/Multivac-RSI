@@ -284,7 +284,9 @@ class LowerRun(ProcessCycle):
     def __init__(self, stack):
         self.stack = stack
 
-    def start(self) -> Mapping[str, Any]:
+    def start(self, adopt: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
+        if adopt is not None:
+            return {"lower_id": self.stack.adopt_lower(adopt)}
         return {"lower_id": self.stack.spawn_lower()}
 
     def lap(self, call: Mapping[str, Any]) -> Mapping[str, Any]:

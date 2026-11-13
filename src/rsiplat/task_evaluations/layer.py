@@ -50,7 +50,8 @@ ADAPTER = "layer"
 #: says. The stack's height is unchanged either way; only where zero is moves.
 ACCEPTED = ("base", "top")
 CANDIDATE_KIND = "layer_harness"
-_SOURCES = ("task_evaluations/layer.py", "layer_link.py", "loop_operations/layer.py", "child_runs.py")
+_SOURCES = ("task_evaluations/layer.py", "layer_link.py", "loop_operations/layer.py", "child_runs.py",
+            "loop_operations/stack.py", "loop_operations/relay.py")
 _PLATFORM_KEYS = ("run_dir", "child_control")
 
 
@@ -137,7 +138,7 @@ class LayerEvaluation:
 
     def __init__(self, *, base_config, layers, base_patch=None, layer_harness=None, propagate_up=True,
                  lower_ssh=True, final_review=True, budget=None, limits=None, poll_s=10.0, python=None,
-                 accepted="base"):
+                 accepted="base", driver_relay=None):
         from rsiplat.child_runs import overlay_list
         from rsiplat.loop_operations.layer import declare
         if isinstance(base_config, str):
@@ -189,6 +190,10 @@ class LayerEvaluation:
         if isinstance(poll_s, bool) or not isinstance(poll_s, (int, float)) or poll_s <= 0:
             raise ValueError("poll_s must be positive")
         self.poll_s, self.python = float(poll_s), python
+        #: Test-fixture mode for the driver lease: lend the run below to an
+        #: op-only relay layer for a span of rounds (``loop_operations.relay``).
+        from rsiplat.loop_operations.relay import check_relay
+        self.driver_relay = check_relay(driver_relay)
         self.coordinator = None
 
     # ---- configured task protocol
@@ -196,6 +201,7 @@ class LayerEvaluation:
         root = Path(__file__).parents[1]
         manifest = {"base_config": self.base_config, "base_patch": self.base_patch, "layers": self.layers,
                     "propagate_up": self.propagate_up, "lower_ssh": self.lower_ssh, "budget": self.budget,
+                    **({"driver_relay": self.driver_relay} if self.driver_relay else {}),
                     "sources": {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in _SOURCES}}
         self.fingerprint = "layer@sha256:" + hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
         return {"adapter": ADAPTER, "candidate_kind": CANDIDATE_KIND,
@@ -287,7 +293,7 @@ class LayerEvaluation:
         registry.register("evaluation_backend", ADAPTER, backend)
 
         source, patches, harness, _lower_is_layer = self._lower(host)
-        service = ChildRunService(host, source=source, patch=patches, budget=self.budget,
+        service = ChildRunService(host, source=source, patch=patches, budget=self.budget, label=f"L{self.level}",
                                   limits=ChildLimits(ssh=self.lower_ssh, **self.limits), python=self.python)
         link = host.layer_link
         config = host.run_config
@@ -303,6 +309,11 @@ class LayerEvaluation:
             lower_object=self._lower_object(host))
         host.bind_layer_action(LayerAction(self.coordinator))
         self.coordinator.start()
+        if self.driver_relay:
+            from rsiplat.loop_operations.relay import RelayStack
+            self.coordinator.relay = RelayStack(
+                host, owner_service=service, child_id=self.coordinator.lower_id, declaration=self.structure,
+                index=self.index, **self.driver_relay)
 
     def final(self, context, broker):
         c = self.coordinator

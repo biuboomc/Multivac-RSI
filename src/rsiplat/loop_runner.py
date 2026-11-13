@@ -154,7 +154,9 @@ class ProcessCycle:
     * :meth:`finish` -- the other process has ended; called with its record.
     """
 
-    def start(self) -> Mapping[str, Any]:
+    def start(self, adopt: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
+        """Spawn the other process, or with ``adopt`` (a child reference its
+        owner handed out) drive one that already runs, without starting it."""
         raise NotImplementedError
 
     def lap(self, call: Mapping[str, Any]) -> Mapping[str, Any]:

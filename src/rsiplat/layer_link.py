@@ -58,6 +58,11 @@ ROUND_START_OPS = frozenset({"eval.submit_attempt", "train.submit", "train.evalu
 CYCLE_KINDS = ("agent_session", "configured_loop")
 #: How much of a new ``AGENTS.md`` travels in a boundary notice.
 NOTICE_HARNESS_CHARS = 16000
+#: A driver other than the owner that has not heartbeaten for this long loses
+#: the lease back to the owner (``LayerLink.driver_ttl_s``). Heartbeats come
+#: from the driver's service thread, never from its Agent, so a long
+#: activation does not let the lease lapse.
+DRIVER_TTL_S = 120.0
 _POLL_CAP_S = 50.0
 
 
@@ -173,6 +178,88 @@ class LayerLink:
         self.opdefs = None
         self._define = None
         self._cond = threading.Condition()
+        #: The driver lease (``child_runs`` "Owner and driver"): the owner's
+        #: token, set by its claim at the first boundary, and who drives now.
+        #: Tokens never leave this object; ``status`` shows the holder only.
+        self.owner: dict | None = None
+        self.driver: dict | None = None
+        #: How long a driver other than the owner keeps the lease without a
+        #: heartbeat before it falls back to the owner.
+        self.driver_ttl_s = DRIVER_TTL_S
+
+    # -- the driver lease
+    def _held(self, what: str) -> None:
+        if self.boundary is None or self.boundary["state"] != "held":
+            raise LayerError(f"{what} only while this layer holds at a boundary", "policy")
+
+    def _expire(self) -> None:
+        """Called under the lock: a silent driver gives the lease back to the owner."""
+        driver, owner = self.driver, self.owner
+        if driver is None or owner is None or driver["token"] == owner["token"]:
+            return
+        if time.monotonic() - driver["beat"] <= self.driver_ttl_s:
+            return
+        self.driver = {**owner, "beat": time.monotonic(), "since_round": (self.boundary or {}).get("round")}
+        self.host.trajectory_journal().append(
+            "driver_transferred", child_id=owner.get("child_id"), round=(self.boundary or {}).get("round"),
+            to=owner["holder"], reason="expired", **{"from": driver["holder"]})
+
+    def claim(self, token: str, holder: str, *, child_id: str | None = None) -> dict:
+        """The owner opens the lease. Only while held, and only once."""
+        if len(token) < 16:
+            raise LayerError("a driver token is at least 16 characters", "invalid")
+        with self._cond:
+            self._held("a driver lease is claimed")
+            self._expire()
+            if self.owner is not None:
+                if self.driver is not None and self.driver["token"] == token:
+                    return {"driver": self.driver["holder"], "claimed": False}
+                raise LayerError("this run already has a driver; the lease moves only by handoff from it",
+                                 "driver_held")
+            round_ = self.boundary["round"]
+            self.owner = {"token": token, "holder": holder, "child_id": child_id}
+            self.driver = {**self.owner, "beat": time.monotonic(), "since_round": round_}
+        self.host.trajectory_journal().append("driver_claimed", child_id=child_id, holder=holder, round=round_)
+        return {"driver": holder, "claimed": True}
+
+    def handoff(self, from_token: str, to_token: str, to: str, *, child_id: str | None = None) -> dict:
+        """The driver gives the lease to another holder. Only while held."""
+        if len(to_token) < 16 or not to:
+            raise LayerError("a handoff names the new holder and its token", "invalid")
+        with self._cond:
+            self._held("the driver lease is handed over")
+            self._expire()
+            if self.driver is None or from_token != self.driver["token"]:
+                raise LayerError("only the current driver hands the lease over", "not_driver")
+            before, round_ = self.driver["holder"], self.boundary["round"]
+            self.driver = {"token": to_token, "holder": to, "child_id": child_id,
+                           "beat": time.monotonic(), "since_round": round_}
+        self.host.trajectory_journal().append("driver_transferred", child_id=child_id, to=to, round=round_,
+                                              reason="handoff", **{"from": before})
+        return {"driver": to, "from": before, "round": round_}
+
+    def heartbeat(self, token: str) -> dict:
+        with self._cond:
+            self._expire()
+            if self.driver is None or token != self.driver["token"]:
+                return {"driver": False, "holder": (self.driver or {}).get("holder")}
+            self.driver["beat"] = time.monotonic()
+            return {"driver": True, "holder": self.driver["holder"]}
+
+    def check_driver(self, token, op: str) -> None:
+        """Refuse ``op`` unless it carries the current driver's token.
+
+        A run nobody has claimed is driven tokenless, as every run was before
+        there were drivers, so a parent from an older release still releases
+        its child.
+        """
+        with self._cond:
+            self._expire()
+            if self.owner is None:
+                return
+            if not isinstance(token, str) or token != self.driver["token"]:
+                raise LayerError(f"{op} needs the current driver's token; {self.driver['holder']} "
+                                 "drives this run now", "not_driver")
 
     def attach_structure(self, chain, *, package_root=None, allowed=None, opdefs=None) -> None:
         """Say which structure this run walks, so patches have a base to meet."""
@@ -205,6 +292,10 @@ class LayerLink:
                    "released_round": self.released_round, "rounds": self.rounds_source(),
                    "propagations": list(self.propagations), "harness_version": self.profile.version,
                    "finished": self.finished}
+            if self.driver is not None:
+                self._expire()
+                out["driver"] = {"holder": self.driver["holder"], "since_round": self.driver.get("since_round"),
+                                 "owner": (self.owner or {}).get("holder")}
             structure = self._structure_view()
         if structure is not None:
             out["structure"] = structure

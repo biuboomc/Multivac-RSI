@@ -183,7 +183,15 @@ class StalledActivation:
         return max(scores[-self.patience:]) <= max(scores[:-self.patience])
 
 
-BUILTIN_ACTIVATIONS = {"schedule": ScheduleActivation, "stalled": StalledActivation}
+class NeverActivation:
+    """Never active: a layer that only performs operations, with no Agent turn."""
+
+    def active(self, view: Mapping[str, Any]) -> bool:
+        return False
+
+
+BUILTIN_ACTIVATIONS = {"schedule": ScheduleActivation, "stalled": StalledActivation,
+                       "never": NeverActivation}
 
 
 def load_activation(spec: Mapping | None):
@@ -515,6 +523,11 @@ class LayerCoordinator:
         #: the layer above released it: nothing is released or recorded then.
         self.abandoned = False
         self._released_round: int | None = None
+        #: The driver lease on the run below (``child_runs``, "Owner and
+        #: driver"): claimed at the first boundary; and the relay this layer
+        #: lends it to, in the ``driver_relay`` fixture mode.
+        self._claimed = False
+        self.relay = None
         if link is not None:
             link.index = index
             link.rounds_source = lambda: list(self.rounds)
@@ -564,6 +577,8 @@ class LayerCoordinator:
         self._stop.set()
         with self._cond:
             self._cond.notify_all()
+        if self.relay is not None:
+            self.relay.close()
         self.service.close()
 
     def lower_record(self) -> dict:
@@ -673,6 +688,27 @@ class LayerCoordinator:
         except Exception:  # noqa: BLE001 - the deadline still governs
             return True
 
+    @property
+    def driver_label(self) -> str:
+        return f"L{self.level}"
+
+    def adopt_lower(self, ref) -> str:
+        """``ProcessCycle.start(adopt=...)``: drive a lower run somebody else started."""
+        return self.service.adopt(ref)
+
+    def _claim_driver(self, round_: int) -> None:
+        """Open the driver lease on the run below, once, while its boundary is held."""
+        if self._claimed or not callable(getattr(self.service, "claim", None)):
+            return
+        self._claimed = True
+        try:
+            self.service.claim(self.lower_id, holder=self.driver_label)
+        except ChildRunError as error:
+            # A lower run from before driver leases does not know the op and is
+            # driven tokenless, as it always was.
+            self.host.trajectory_journal().append("layer_driver_claim_failed", index=self.index,
+                                                  round=round_, code=error.code)
+
     def spawn_lower(self) -> str:
         """Start the run below, on the harness version this layer holds now."""
         current = self.versions.current()
@@ -687,6 +723,16 @@ class LayerCoordinator:
         given up while waiting for the layer above is neither released nor
         recorded, as before.
         """
+        self._claim_driver(round_)
+        relay = self.relay
+        if relay is not None and relay.drives and round_ >= relay.return_round:
+            # The lease comes back before this layer decides anything at this
+            # boundary: what it commits is applied with its own token.
+            try:
+                relay.give_back(round_, to_token=self.service.token_of(self.lower_id), to=self.driver_label)
+            except ChildRunError as error:
+                self.host.trajectory_journal().append("layer_driver_return_failed", index=self.index,
+                                                      round=round_, code=error.code)
         self._apply_operator_patches(round_)
         self.abandoned = False
         self._released_round = None
@@ -723,6 +769,24 @@ class LayerCoordinator:
     def release_lower(self, round_: int) -> None:
         """Let the run below start its next round."""
         self._released_round = round_
+        relay = self.relay
+        if relay is not None and round_ == relay.take_round and not relay.drives:
+            # Fixture mode: lend the lease, and the relay's own lap releases.
+            try:
+                self.service.handoff(self.lower_id, to_token=relay.token, to=relay.label)
+            except ChildRunError as error:
+                self.host.trajectory_journal().append("layer_driver_handoff_failed", index=self.index,
+                                                      round=round_, code=error.code)
+            else:
+                try:
+                    relay.drive(round_)
+                    return
+                except ChildRunError as error:
+                    # The relay could not release: take the lease back and do it here.
+                    self.host.trajectory_journal().append("layer_relay_release_failed", index=self.index,
+                                                          round=round_, code=error.code)
+                    relay.give_back(round_, to_token=self.service.token_of(self.lower_id),
+                                    to=self.driver_label)
         try:
             self.service.control(self.lower_id).call("layer_release", round=round_, notice=None)
         except ChildRunError as error:
@@ -1558,6 +1622,7 @@ __all__ = [
     "LAYER_OPERATION",
     "LAYER_SETTINGS",
     "LayerCoordinator",
+    "NeverActivation",
     "ScheduleActivation",
     "StackService",
     "StalledActivation",
