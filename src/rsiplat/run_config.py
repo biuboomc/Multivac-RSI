@@ -474,6 +474,15 @@ class RunConfig:
             raw["invocation_levels"] = thaw_json(self.invocation_levels)
         return raw
 
+    def ignored_agent_env(self) -> dict[str, str]:
+        """``agent.env`` names in another engine's option namespace, with that engine.
+
+        The selected engine never reads them, so a value there changes nothing.
+        """
+        from rsiplat.harness_engine import foreign_engine_settings
+        agent = thaw_json(self.agent)
+        return foreign_engine_settings(AgentProcessSpec.from_mapping(agent).harness, agent.get("env") or {})
+
     def check(self):
         from rsiplat.compute.backends import available
         from rsiplat.task_package import load_task_package
@@ -481,6 +490,12 @@ class RunConfig:
         spec=AgentProcessSpec.from_mapping(thaw_json(self.agent))
         from rsiplat.harness_engine import harness_engine_class
         harness_engine_class(spec.harness)
+        ignored = self.ignored_agent_env()
+        if ignored:
+            # Reported, not refused: shared fragments carry one engine's
+            # settings into runs of another on purpose.
+            print(json.dumps({"warning": "agent_env_for_another_harness", "harness": spec.harness,
+                              "ignored": ignored}, ensure_ascii=False), file=sys.stderr)
         # No session runs without a finite inactivity bound shorter than its wall.
         from rsiplat.agent_process import check_session_waits
         check_session_waits(spec)
@@ -1436,6 +1451,9 @@ def main(argv=None):
             report = {"ok": True, "mode": "plugin_configuration_check" if args.check_plugins else "configuration_check", "task_id": package.task_spec.task_id,
                       "transport": config.transport, "backend": config.backend,
                       "driver": AgentProcessSpec.from_mapping(thaw_json(config.agent)).driver.to_dict()}
+            ignored = config.ignored_agent_env()
+            if ignored:
+                report["ignored_agent_env"] = ignored
         else:
             _install_stop_signals()
             try:

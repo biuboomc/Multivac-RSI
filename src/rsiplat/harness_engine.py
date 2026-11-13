@@ -99,6 +99,10 @@ class HarnessEngine:
     platform_skills: bool = True
     #: The engine reads a configured ``agent.harness_profile``.
     harness_profile: bool = False
+    #: Environment-name prefixes of this engine's own options (``RSI_PI_...``).
+    #: Declared on the class as ``option_prefixes``, or else the install
+    #: prefix's name without ``HOME`` (``RSI_PI_HOME`` -> ``RSI_PI_``).
+    option_prefixes: tuple[str, ...] = ()
 
     @classmethod
     def describe(cls, name: str, engine_class: type, *, entry_point: str = "",
@@ -133,6 +137,8 @@ class HarnessEngine:
             driver_proxy_routed=bool(declared("driver_proxy_routed", False)),
             platform_skills=bool(declared("platform_skills", True)),
             harness_profile=bool(declared("harness_profile", False)),
+            option_prefixes=tuple(declared("option_prefixes", ())) or _install_prefix(
+                str(declared("install_env", ""))),
         )
 
     @property
@@ -169,6 +175,40 @@ class HarnessEngine:
             "license": self.license_note,
             "builtin": self.builtin,
         }
+
+
+def _install_prefix(install_env: str) -> tuple[str, ...]:
+    return (install_env[:-len("HOME")],) if install_env.endswith("_HOME") else ()
+
+
+#: Names in one engine's namespace that the platform reads whichever engine
+#: runs: the runner's compute-hint nail, and the per-response allowance that
+#: ``generation_limits.resolve_max_tokens`` takes for every engine.
+CROSS_ENGINE_SETTINGS = frozenset({"RSI_CODEX_COMPUTE_HINT", "DSH_MAX_TOKENS", "RSI_PI_MAX_TOKENS"})
+
+
+def foreign_engine_settings(harness: str, names) -> dict[str, str]:
+    """Which of ``names`` belong to another engine's options, and to which engine.
+
+    Options for each engine live in its own environment namespace
+    (``RSI_CODEX_*``, ``RSI_OPENCODE_*``, ``RSI_PI_*``, ...), and an engine
+    reads only its own. A run that selects Pi and sets ``RSI_CODEX_SANDBOX``
+    therefore sets nothing, and nothing said so. This names them so a check
+    can report them; it does not refuse them, because shared configuration
+    fragments carry one engine's settings into runs of another on purpose.
+    """
+    engines = harness_engines()
+    selected = (harness or "").strip().lower()
+    own = engines[selected].option_prefixes if selected in engines else ()
+    found: dict[str, str] = {}
+    for name in sorted(str(item) for item in names):
+        if name in CROSS_ENGINE_SETTINGS or any(name.startswith(prefix) for prefix in own):
+            continue
+        owners = [(len(prefix), other) for other, engine in engines.items() if other != selected
+                  for prefix in engine.option_prefixes if name.startswith(prefix)]
+        if owners:
+            found[name] = max(owners)[1]
+    return found
 
 
 _CLASSES: dict[str, type] | None = None
@@ -358,8 +398,10 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = [
     "BUILTIN_ENGINES",
+    "CROSS_ENGINE_SETTINGS",
     "ENTRY_POINT_GROUP",
     "HarnessEngine",
+    "foreign_engine_settings",
     "harness_engine_class",
     "harness_engine_classes",
     "harness_engine_names",

@@ -344,3 +344,40 @@ def test_a_pty_command_given_no_prompt_reads_end_of_file(tmp_path, monkeypatch):
     reader.chmod(0o755)
     proc = harness.invoke([str(reader)], timeout_s=20)
     assert proc.returncode == 0 and "eof:''" in proc.stdout
+
+
+# ------------------------------------------------------------------ 5. options
+def test_an_option_meant_for_another_engine_is_reported_not_silently_ignored(tmp_path, capsys):
+    """Each engine reads only its own namespace, so RSI_CODEX_SANDBOX on a Pi run set nothing."""
+    from rsiplat.run_config import RunConfig, main
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    raw["agent"]["harness"] = "pi"
+    raw["agent"].setdefault("env", {}).update({
+        "RSI_CODEX_SANDBOX": "danger-full-access",     # Codex's: Pi never reads it
+        "RSI_OPENCODE_RESUME": "0",                     # OpenCode's
+        "DSH_PERMISSION_MODE": "bypass",                # DSH's SDK name
+        "RSI_PI_RESUME": "0",                           # Pi's own
+        "RSI_CODEX_COMPUTE_HINT": "0",                  # read by the runner for every engine
+        "RSI_PI_MAX_TOKENS": "4096",                    # read for every engine's allowance
+    })
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    config = RunConfig.load(path)
+    expected = {"DSH_PERMISSION_MODE": "dsh", "RSI_CODEX_SANDBOX": "codex", "RSI_OPENCODE_RESUME": "opencode"}
+    assert config.ignored_agent_env() == expected
+    config.check()
+    warning = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
+    assert warning["warning"] == "agent_env_for_another_harness" and warning["ignored"] == expected
+
+    assert main([str(path), "--check"]) == 0
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert report["ignored_agent_env"] == expected
+
+
+def test_an_engines_own_options_are_not_reported():
+    from rsiplat.harness_engine import foreign_engine_settings
+
+    assert foreign_engine_settings("dsh", ["DSH_PERMISSION_MODE", "RSI_DSH_FILE_TOOLS"]) == {}
+    assert foreign_engine_settings("codex", ["RSI_CODEX_SANDBOX", "RSI_MAX_TOKENS"]) == {}
+    assert foreign_engine_settings("claude-code", ["RSI_DSH_FILE_TOOLS"]) == {"RSI_DSH_FILE_TOOLS": "dsh"}

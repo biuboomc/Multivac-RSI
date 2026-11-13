@@ -195,6 +195,8 @@ class DshHarness(CliHarnessGlue):
     license_note = "DeepSeek Harness — MIT (deepseek-harness-sdk / dsh)"
     binary_candidates = ("dsh",)
     install_env = "RSI_DSH_HOME"
+    #: DSH reads both its platform names and its SDK's own ``DSH_*`` names.
+    option_prefixes = ("RSI_DSH_", "DSH_")
     driver_settings = {"base_url": ("DSH_BASE_URL", "DEEPSEEK_BASE_URL", "OPENAI_BASE_URL"),
                        "model": ("DSH_MODEL", "OPENAI_MODEL"),
                        "provider": ("DSH_PROVIDER",),
