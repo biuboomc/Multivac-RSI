@@ -83,7 +83,7 @@ def test_opencode_and_pi_argv(tmp_path: Path, monkeypatch):
     for cls, needle in ((OpenCodeHarness, "run"), (PiHarness, "-p")):
         calls = []
 
-        def fake_invoke(self, argv, *, timeout_s=None, _c=calls):
+        def fake_invoke(self, argv, *, timeout_s=None, _c=calls, **kwargs):
             _c.append(list(argv))
             class P:
                 returncode = 0
@@ -739,13 +739,13 @@ def test_codex_reads_the_harness_profile_resumes_its_session_and_exports_it(tmp_
     assert harness.run_turn("again", session_id="s").error_kind == "driver_upstream_failed"
 
 
-def test_an_engine_keeps_the_prompt_off_the_command_line_unless_it_needs_a_tty():
+def test_an_engine_keeps_the_prompt_off_the_command_line():
     """A prompt in argv is readable from /proc by everything in the sandbox.
 
     A tasr26 turn killed itself that way: the Agent swept /proc for command lines
     matching the task's own run.sh, and its harness argv carried the task prompt.
-    Only a CLI that hangs without a TTY has an excuse, because invoke() cannot
-    allocate a PTY and feed a stdin pipe at the same time.
+    OpenCode and Pi kept theirs there because invoke() could not allocate a PTY
+    and feed stdin at once; it can now, so no shipped engine has an excuse.
     """
     from rsiplat.runner import engines
     from rsiplat.runner.cli_glue import CliHarnessGlue
@@ -756,11 +756,7 @@ def test_an_engine_keeps_the_prompt_off_the_command_line_unless_it_needs_a_tty()
     assert len(classes) >= 5, [c.__name__ for c in classes]
     for cls in classes:
         mode = cls.prompt_delivery
-        assert mode in {"stdin", "argv", "sdk"}, (cls.engine_id, mode)
-        if mode == "argv":
-            assert cls.needs_pty, f"{cls.engine_id} could pipe its prompt but puts it in argv"
-        if mode == "stdin":
-            assert not cls.needs_pty, f"{cls.engine_id} cannot pipe a prompt under a PTY"
+        assert mode in {"stdin", "sdk"}, (cls.engine_id, mode)
 
 
 # One configuration shape for every harness -------------------------------------

@@ -990,10 +990,11 @@ class OpenCodeHarness(CliHarnessGlue):
                        "output_limit_parameter": ("RSI_AGENT_OUTPUT_LIMIT_PARAMETER",)}
     driver_defaults = {"provider": "newapi", "output_limit_parameter": OUTPUT_LIMIT_FIELD}
     driver_required = ("model",)
-    # OpenCode hangs on a non-TTY pipe, and invoke() cannot both allocate a PTY
-    # and feed stdin, so this one prompt stays on the command line.
-    prompt_delivery = "argv"
-    # OpenCode hangs on non-TTY pipes (capture_output); needs a PTY.
+    # ``opencode run`` with no message reads it from a non-terminal stdin
+    # (measured on 1.18.31), so the prompt is kept out of /proc: the PTY
+    # carries only its output (see CliHarnessGlue._invoke_pty).
+    prompt_delivery = "stdin"
+    # OpenCode's output is a terminal UI; it is kept on a PTY.
     needs_pty = True
     # A leased worker reaches the control host and nothing else: a direct
     # connection to the configured gateway times out there, measured at 25 s,
@@ -1254,9 +1255,8 @@ class OpenCodeHarness(CliHarnessGlue):
                 argv.extend(["--session", native])
             elif turns > 0:
                 argv.append("--continue")
-        argv.append(prompt)
         try:
-            proc = self.invoke(argv)
+            proc = self.invoke_with_prompt(argv, prompt)
             self._opencode_turn_count = turns + 1
             if resume:
                 self._pinned_session(binary)
@@ -1287,9 +1287,10 @@ class PiHarness(CliHarnessGlue):
     driver_defaults = {"provider": "openai", "api_protocol": "chat_completions",
                        "output_limit_parameter": "max_tokens"}
     driver_required = ("model",)
-    # Pi needs a TTY too; see OpenCodeHarness.prompt_delivery.
-    prompt_delivery = "argv"
-    # Pi (Node) hangs on non-TTY pipes without a PTY — same class as OpenCode.
+    # ``pi -p`` reads piped stdin as the prompt when it is given no message
+    # (measured on 0.85.1); see OpenCodeHarness.prompt_delivery.
+    prompt_delivery = "stdin"
+    # Pi (Node) keeps its output on a PTY, as OpenCode does.
     needs_pty = True
     # A leased worker reaches the control host and nothing else: a direct
     # connection to the configured gateway times out there, measured at 25 s,
@@ -1451,9 +1452,8 @@ class PiHarness(CliHarnessGlue):
             argv.extend(["--provider", provider])
             if model:
                 argv.extend(["--model", model])
-        argv.extend(["--", prompt])
         try:
-            proc = self.invoke(argv)
+            proc = self.invoke_with_prompt(argv, prompt, argv_tail=("--", prompt))
             self._pi_turn_count = turns + 1
             turn = self._result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files,

@@ -315,3 +315,32 @@ def test_a_turn_the_session_deadline_ended_still_leaves_its_native_trace(tmp_pat
     assert receipt["ok"] and receipt["native_records"] >= 2
     text = "".join(payload for name, payload in members.items() if name != "manifest.json")
     assert "running" in text or "toolCall" in text
+
+
+# ------------------------------------------------------------- 4. PTY stdin
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_prompt_arrives_on_stdin_and_the_terminal_carries_only_output(tmp_path, monkeypatch, engine):
+    """The PTY slave was the turn's stdin and nothing ever wrote to the master.
+
+    A reader of the engine's stdin -- the engine, or anything it handed that
+    stdin to -- would wait for good; and the prompt was in argv, readable from
+    /proc by every process in the sandbox.
+    """
+    harness, calls = _fake(tmp_path, monkeypatch, engine)
+    prompt = "solve the task -- and leave run.sh alone\nsecond line"
+    assert harness.run_turn(prompt, session_id="agent-s").status == "ok"
+    (turn,) = calls()
+    assert turn["stdout_tty"] is True
+    assert turn["stdin_tty"] is False and turn["stdin"] == prompt
+    assert not any("solve the task" in arg for arg in turn["argv"])
+
+
+def test_a_pty_command_given_no_prompt_reads_end_of_file(tmp_path, monkeypatch):
+    """Nothing a PTY engine starts can block on a terminal that never answers."""
+    harness, _ = _fake(tmp_path, monkeypatch, "pi")
+    reader = tmp_path / "reader"
+    reader.write_text("#!" + sys.executable + "\nimport os, sys\n"
+                      "print('tty' if os.isatty(0) else 'eof:%r' % sys.stdin.read())\n")
+    reader.chmod(0o755)
+    proc = harness.invoke([str(reader)], timeout_s=20)
+    assert proc.returncode == 0 and "eof:''" in proc.stdout

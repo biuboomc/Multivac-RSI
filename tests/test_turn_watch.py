@@ -57,11 +57,17 @@ def _turn(harness, limit_s=60):
     return out.get("result"), time.monotonic() - started
 
 
+#: A read that never returns and never spends CPU: a pipe whose writer is this process.
+SILENT_READ = "import os; r, w = os.pipe(); os.read(r, 1)"
+
+
 def test_a_turn_waiting_on_its_terminal_is_ended_and_says_why(tmp_path, monkeypatch):
-    # The engine (or a tool it started) reads its terminal; nothing will ever answer.
+    # The engine (or a tool it started) waits on a read nothing will ever answer.
+    # Its terminal no longer is one -- a PTY engine's stdin is its prompt or
+    # /dev/null (cli_glue._invoke_pty) -- so the stand-in is a pipe nobody writes.
     monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "1983600")
     monkeypatch.setenv(ENV, "2")
-    harness = watched(PtyEngine(tmp_path, "import sys; sys.stdin.read()"))
+    harness = watched(PtyEngine(tmp_path, SILENT_READ))
     result, took = _turn(harness)
     assert result is not None, "the turn was still waiting on its terminal"
     assert took < 30
@@ -115,7 +121,7 @@ def test_the_runner_puts_every_turn_under_the_bound(tmp_path, monkeypatch, capsy
     from rsiplat.runner.trace_evidence import AgentEvidenceSpec
 
     monkeypatch.setenv(ENV, "2")
-    engine = PtyEngine(tmp_path, "import sys; sys.stdin.read()")
+    engine = PtyEngine(tmp_path, SILENT_READ)
     engine.stop = lambda: None
     caps = HarnessCapabilities(name="pty-test", open_source=True)
     out = {}
