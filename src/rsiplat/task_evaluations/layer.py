@@ -63,13 +63,15 @@ def _patch_file(item):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def structure_replacements(run_dir) -> int | None:
+def structure_replacements(run_dir, event: str = "loop_structure_replaced") -> int | None:
     """``loop_structure_replaced`` events in a run's trajectory; None when unreadable.
 
     v02bfix-a3-20261113c: the child trajectory has two of them (rounds 2 and 3)
     and the layer's ``task_finalization`` said nothing about either, so whether
     a layered result came from the configured cycle or a replaced one was only
-    findable by opening the child's journal.
+    findable by opening the child's journal. ``event`` counts another kind of
+    structure change the same way -- ``loop_structure_patched`` for the typed
+    edits of ``rsiplat.loop_patch``.
     """
     if not run_dir:
         return None
@@ -81,13 +83,13 @@ def structure_replacements(run_dir) -> int | None:
     count = 0
     with stream:
         for line in stream:
-            if "loop_structure_replaced" not in line:
+            if event not in line:
                 continue
             try:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(row, dict) and row.get("event") == "loop_structure_replaced":
+            if isinstance(row, dict) and row.get("event") == event:
                 count += 1
     return count
 
@@ -334,6 +336,9 @@ class LayerEvaluation:
                 # lower run's own loop_structure_replaced events -- the record of
                 # a structure actually taking effect, not of a commit asking for it.
                 "structure_replacements": structure_replacements(lower.get("run_dir")),
+                # And how many typed edits took effect, counted the same way.
+                "structure_patches": structure_replacements(lower.get("run_dir"),
+                                                            "loop_structure_patched"),
                 "base": base}
 
     def close(self, context):

@@ -229,8 +229,9 @@ class ChildControlServer:
 
     Listens on the Unix socket the parent chose (in a 0700 directory). Ops:
     ``status`` (with this run's layer boundary), ``trace`` (the Agent's live
-    event log), ``layer_release``, ``layer_apply_harness`` and
-    ``layer_apply_loop`` (the parent's decision at a boundary), and with
+    event log), ``layer_release``, ``layer_apply_harness``,
+    ``layer_apply_loop`` and ``layer_apply_patch`` (the parent's decision at a
+    boundary), and with
     ``ssh`` the ``ssh_grant``/``ssh_revoke``/``ssh_tunnel`` ops on this run's
     own units.
     """
@@ -337,19 +338,25 @@ class ChildControlServer:
                     "units": [{key: row[key] for key in ("lease_id", "role", "state")}
                               for row in gateway.monitor_snapshot()],
                     "layer": link.status() if link is not None else None}
-        if op in {"layer_release", "layer_apply_harness", "layer_apply_loop"}:
+        if op in {"layer_release", "layer_apply_harness", "layer_apply_loop", "layer_apply_patch"}:
             link = getattr(self.host, "layer_link", None)
             if link is None:
                 raise ChildRunError("this run is not a layer of a stack", "not_configured")
             if op == "layer_release":
                 notice = request.get("notice")
                 return link.release(int(request.get("round") or 0), notice if isinstance(notice, str) else None)
+            if op == "layer_apply_patch":
+                # A typed edit of the loop this run walks (``rsiplat.loop_patch``),
+                # checked against the structure it was written for.
+                return link.apply_patch(request.get("patch") or {}, str(request.get("note") or ""),
+                                        str(request.get("author") or "layer_above"))
             if op == "layer_apply_loop":
                 # The loop travels as the declaration itself, not as a path: a
                 # structure is what a configuration writes, and the only thing
                 # the parent could hand over as a directory is a copy of it.
                 return link.apply_loop(request.get("loop") or {}, str(request.get("version") or ""),
-                                       str(request.get("note") or ""))
+                                       str(request.get("note") or ""),
+                                       str(request.get("author") or "layer_above"))
             return link.apply_harness(str(request.get("path") or ""), str(request.get("version") or ""),
                                       str(request.get("note") or ""))
         if op == "trace":

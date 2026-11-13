@@ -159,7 +159,23 @@ class LayerLink:
         self.finished: dict | None = None
         self._pending_harness: dict | None = None
         self._pending_loop: dict | None = None
+        #: The run's structure version chain (``loop_patch.StructureChain``),
+        #: the package root a committed structure resolves against, and the
+        #: plugin allow-list -- attached by ``loop_host`` when the run walks a
+        #: configured loop. Without them a loop handed down is still checked
+        #: for shape, but no base version can be compared and nothing is
+        #: resolved.
+        self.structure_chain = None
+        self.package_root = None
+        self.allowed = None
         self._cond = threading.Condition()
+
+    def attach_structure(self, chain, *, package_root=None, allowed=None) -> None:
+        """Say which structure this run walks, so patches have a base to meet."""
+        with self._cond:
+            self.structure_chain = chain
+            self.package_root = package_root
+            self.allowed = allowed
 
     def declare_cycle(self, cycle: str) -> None:
         """Say what this run walks in its rounds (:data:`CYCLE_KINDS`).
@@ -177,11 +193,39 @@ class LayerLink:
     # -- status for the layer above
     def status(self) -> dict:
         with self._cond:
-            return {"schema_version": LAYER_SCHEMA, "index": self.index, "cycle": self.cycle,
-                    "boundary": dict(self.boundary) if self.boundary else None,
-                    "released_round": self.released_round, "rounds": self.rounds_source(),
-                    "propagations": list(self.propagations), "harness_version": self.profile.version,
-                    "finished": self.finished}
+            out = {"schema_version": LAYER_SCHEMA, "index": self.index, "cycle": self.cycle,
+                   "boundary": dict(self.boundary) if self.boundary else None,
+                   "released_round": self.released_round, "rounds": self.rounds_source(),
+                   "propagations": list(self.propagations), "harness_version": self.profile.version,
+                   "finished": self.finished}
+            structure = self._structure_view()
+        if structure is not None:
+            out["structure"] = structure
+        return out
+
+    def _structure_view(self) -> dict | None:
+        """The structure a patch is written against: what is running, or pending.
+
+        ``base_version`` is this ``digest``. A patch committed at this boundary
+        is already the base of the next one at the same boundary, so a second
+        patch need not wait a round to see the first.
+        """
+        chain = self.structure_chain
+        if chain is None:
+            return None
+        row = chain.current()
+        if row is None:
+            return None
+        view = {"version": row["version"], "digest": row["digest"], "pending": False}
+        try:
+            view["loop"] = chain.structure(row["version"]).to_dict()
+        except (OSError, ValueError):
+            view["loop"] = None
+        pending = self._pending_loop
+        if pending is not None:
+            view.update(digest=pending["digest"], pending=True, loop=pending["loop"],
+                        next_version=chain.next_version())
+        return view
 
     # -- this run
     def open_boundary(self, round_: int) -> dict:
@@ -238,7 +282,7 @@ class LayerLink:
                                               source="layer_above")
         return {"installed": version, "files": files}
 
-    def apply_loop(self, raw: Mapping, version: str, note: str) -> dict:
+    def apply_loop(self, raw: Mapping, version: str, note: str, author: str = "layer_above") -> dict:
         """The loop the layer above gives this run for the round after this one.
 
         Checked exactly as a run configuration's own loop is checked at launch
@@ -255,6 +299,7 @@ class LayerLink:
         loop replaced under a running lap would leave that lap's accounting
         describing a structure that no longer exists.
         """
+        from rsiplat.loop_patch import PATCH_SCHEMA
         from rsiplat.loop_structure import parse_declared_loop, require_total
         with self._cond:
             if self.boundary is None or self.boundary["state"] != "held":
@@ -265,13 +310,102 @@ class LayerLink:
                                       where="the loop from the layer above")
         except (ValueError, TypeError) as error:
             raise LayerError("loop rejected: " + str(error), "invalid") from None
-        record = {"version": str(version), "note": scrub(str(note))[:4000],
-                  "loop": structure.to_dict()}
+        # A whole structure is the patch that replaces everything, written
+        # against whatever this run holds now: commit_loop never named a base,
+        # and a layer replacing the loop wholesale has nothing to merge with.
+        patch = {"schema_version": PATCH_SCHEMA, "base_version": self._base_digest() or "sha256:none",
+                 "ops": [{"op": "replace_structure", "structure": structure.to_dict()}]}
+        record = self._install(patch, note=note, author=str(author or "layer_above"),
+                               kind="replace", version=str(version), check_base=False,
+                               label="loop rejected")
+        return {"installed": str(version), "depth": record["depth"]}
+
+    def _base_digest(self) -> str | None:
+        view = self._structure_view()
+        return view["digest"] if view else None
+
+    def apply_patch(self, patch: Mapping, note: str, author: str = "layer_above") -> dict:
+        """A typed edit of this run's loop, applied at the round after this one.
+
+        The same rule as :meth:`apply_loop` -- only while held -- and the same
+        checks on the *result*, plus the one a whole structure did not need:
+        ``base_version`` must be the structure this run is walking (or has
+        pending from an earlier commit at this boundary). Anything else is
+        refused as ``conflict`` and nothing changes, so the run goes on with
+        what it had and the author gets the digest to write against.
+        """
+        with self._cond:
+            if self.boundary is None or self.boundary["state"] != "held":
+                raise LayerError(
+                    "a loop patch is applied only while this layer holds at a boundary", "policy")
+        if self.structure_chain is None:
+            raise LayerError("this run walks no configured loop, so there is no structure to patch",
+                             "not_configured")
+        record = self._install(dict(patch or {}), note=note, author=str(author or "layer_above"),
+                               kind="patch", version="", check_base=True, label="patch rejected")
+        return {"installed": record["version"], "digest": record["digest"],
+                "base_version": record["base_version"], "next_version": record.get("next_version"),
+                "ops": record["ops"], "depth": record["depth"], "loop": record["loop"]}
+
+    def _install(self, patch: Mapping, *, note: str, author: str, kind: str, version: str,
+                 check_base: bool, label: str) -> dict:
+        """Apply ``patch`` to what this run holds, check the result, and hold it pending."""
+        from rsiplat.loop_patch import (LoopPatchError, apply_patch, check_committed, digest,
+                                        ops_text, read_patch)
+        from rsiplat.loop_structure import LoopStructure
+        round_ = (self.boundary or {}).get("round")
+        journal = self.host.trajectory_journal()
+        chain = self.structure_chain
+        base = None
+        try:
+            patch = read_patch(patch)
+            with self._cond:
+                pending = self._pending_loop
+            current = chain.current() if chain is not None else None
+            if pending is not None:
+                base_structure = LoopStructure.from_dict(dict(pending["loop"]))
+                base = pending.get("digest") or digest(base_structure)
+            elif current is not None:
+                base_structure = chain.structure(current["version"])
+                base = current["digest"]
+            else:
+                base_structure = LoopStructure()
+            if check_base and patch["base_version"] != base:
+                raise LoopPatchError(
+                    f"this patch was written against {patch['base_version']}, and the loop here is "
+                    f"{base}" + (" (a patch committed at this boundary is pending)" if pending else "")
+                    + "; nothing was changed. Read the current structure with `rsiplat layer status` "
+                    "and write the patch against its digest", code="conflict")
+            result = apply_patch(base_structure, patch, define=self._define)
+            check_committed(result.structure, package_root=self.package_root,
+                            resolve=self.package_root is not None, allowed=self.allowed)
+        except LoopPatchError as error:
+            journal.append("loop_patch_refused", round=round_, author=author, kind=kind,
+                           op_index=error.op_index, code=error.code,
+                           reason=scrub(error.describe())[:600])
+            raise LayerError(f"{label}: " + scrub(error.describe())[:1500], error.code) from None
+        except (ValueError, TypeError, OSError) as error:
+            journal.append("loop_patch_refused", round=round_, author=author, kind=kind,
+                           op_index=None, code="invalid", reason=scrub(str(error))[:600])
+            raise LayerError(f"{label}: " + scrub(str(error))[:1500], "invalid") from None
+        structure = result.structure
+        record = {"version": version or (chain.next_version() if chain is not None else ""),
+                  "note": scrub(str(note))[:4000], "loop": structure.to_dict(), "kind": kind,
+                  "author": author, "patch": patch if kind == "patch" else None,
+                  "base_version": base, "digest": digest(structure), "ops": result.ops,
+                  "depth": structure.depth, "definitions": dict(result.definitions)}
+        if chain is not None:
+            record["next_version"] = chain.next_version()
         with self._cond:
             self._pending_loop = record
-        self.host.trajectory_journal().append("layer_loop_installed", version=str(version),
-                                              depth=structure.depth, source="layer_above")
-        return {"installed": str(version), "depth": structure.depth}
+        journal.append("layer_loop_installed", version=record["version"], depth=structure.depth,
+                       source="layer_above", kind=kind, digest=record["digest"],
+                       base_version=base, ops=ops_text(result.ops) if kind == "patch" else None)
+        return record
+
+    #: Op definitions are not accepted yet: ``loop_patch.apply_patch`` refuses
+    #: ``define_op`` as unsupported when this is None.
+    _define = None
 
     def finish(self, result: Mapping) -> None:
         with self._cond:
@@ -372,7 +506,7 @@ class LayerAction:
     """
 
     OPERATIONS = ("describe", "status", "history", "trajectory", "trace", "files", "read", "commit",
-                  "commit_loop", "pass",
+                  "commit_loop", "commit_patch", "pass",
                   "revert", "ssh_grant", "ssh_revoke", "await", "turn_end")
 
     def __init__(self, coordinator):
@@ -410,6 +544,8 @@ class LayerAction:
             return c.commit(str(payload.get("message") or ""))
         if op == "commit_loop":
             return c.commit_loop(str(payload.get("message") or ""), payload.get("loop") or {})
+        if op == "commit_patch":
+            return c.commit_patch(str(payload.get("message") or ""), payload.get("patch") or {})
         if op == "pass":
             return c.pass_(str(payload.get("message") or ""))
         if op == "revert":

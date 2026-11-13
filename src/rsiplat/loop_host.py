@@ -104,6 +104,7 @@ from rsiplat.loop_runner import (
     resolve_one,
 )
 from rsiplat.evaluation_backend import TERMINAL_STATES
+from rsiplat.loop_patch import StructureChain, ops_text
 from rsiplat.human_step import OutsideDesk, desk_for_run
 from rsiplat.loop_structure import (
     CYCLE_ORDER,
@@ -725,6 +726,63 @@ def _append(path: Path, row: Mapping[str, Any]) -> None:
                                 default=str) + "\n")
 
 
+def apply_operator_patches(loop_dir: Path, chain: Any, journal: Any, *, round_: int,
+                           package_root: Any = None, allowed: Any = None) -> list[dict[str, Any]]:
+    """Apply what ``rsiplat run patch-loop`` queued, in the order it was queued.
+
+    The operator is one more author, held to the same rule as a layer: the
+    patch is written against a digest, and when that is not the structure
+    this run is walking it is refused as ``conflict`` and the run goes on with
+    what it had. Each file is moved to ``patches/applied`` or
+    ``patches/refused`` beside an outcome record; nothing is deleted.
+    """
+    from rsiplat.loop_patch import (LoopPatchError, apply_patch, check_committed,
+                                    pending_operator_patches, settle_operator_patch)
+
+    out: list[dict[str, Any]] = []
+    for path in pending_operator_patches(loop_dir):
+        author = "operator"
+        try:
+            queued = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(queued, Mapping):
+                raise LoopPatchError("a queued patch file is an object holding 'patch'")
+            author = str(queued.get("author") or "operator")
+            patch = queued.get("patch")
+            current = chain.current()
+            base = chain.structure(current["version"])
+            if not isinstance(patch, Mapping) or patch.get("base_version") != current["digest"]:
+                raise LoopPatchError(
+                    f"written against {patch.get('base_version') if isinstance(patch, Mapping) else None}, "
+                    f"and this run walks {current['version']} ({current['digest']})", code="conflict")
+            result = apply_patch(base, patch)
+            check_committed(result.structure, package_root=package_root,
+                            resolve=package_root is not None, allowed=allowed)
+        except LoopPatchError as error:
+            journal.append("loop_patch_refused", round=round_, author=author, kind="patch",
+                           op_index=error.op_index, code=error.code,
+                           reason=error.describe()[:600], source="operator")
+            settle_operator_patch(loop_dir, path, applied=False,
+                                  detail={"code": error.code, "op_index": error.op_index,
+                                          "reason": error.describe(), "round": round_})
+            continue
+        except (OSError, ValueError, TypeError) as error:
+            journal.append("loop_patch_refused", round=round_, author=author, kind="patch",
+                           op_index=None, code="invalid", reason=str(error)[:600],
+                           source="operator")
+            settle_operator_patch(loop_dir, path, applied=False,
+                                  detail={"code": "invalid", "reason": str(error), "round": round_})
+            continue
+        row = chain.record(result.structure, kind="patch", author=author, round_=round_,
+                           patch=dict(patch), note=str(queued.get("note") or patch.get("note") or ""))
+        journal.append("loop_structure_patched", round=round_, version=row["version"],
+                       parent=row["parent"], digest=row["digest"], author=author,
+                       ops=ops_text(result.ops), source="operator")
+        settle_operator_patch(loop_dir, path, applied=True,
+                              detail={"version": row["version"], "round": round_})
+        out.append({"structure": result.structure, "row": row, "ops": result.ops})
+    return out
+
+
 def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                         structure: LoopStructure | None = None) -> dict[str, Any] | None:
     """Execute the run's declared loop, lap by lap, before the Agent session.
@@ -766,6 +824,18 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                                # Once per run, not once per lap.
                                "reference": False}
 
+    def step_row(outcome: OperationOutcome) -> dict[str, Any]:
+        """One ``steps.jsonl`` row: the outcome, and the structure it ran under."""
+        row = outcome.to_dict()
+        row["structure_version"] = walking["version"]
+        try:
+            operation = runner.structure.operation_at(outcome.position, outcome.step.index)
+        except Exception:  # noqa: BLE001 - a nested or synthetic step has no row here
+            operation = None
+        if operation is not None and operation.name == outcome.operation and operation.plugin:
+            row["plugin"] = operation.plugin
+        return row
+
     def before_step(step, operation):
         current["round"] = step.round
         journal.append("loop_step_started", step=step.id,
@@ -773,7 +843,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                        performer=operation.performer.value)
 
     def after_step(outcome: OperationOutcome) -> Mapping[str, Any] | None:
-        _append(steps_log, outcome.to_dict())
+        _append(steps_log, step_row(outcome))
         produced = outcome.produced
         if not outcome.nested and produced.get("candidate") is not None:
             current["candidate"] = produced["candidate"]
@@ -904,6 +974,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             "performer": "framework",
             "attempt_id": gate.get("attempt_id"),
             "seconds": round(time.monotonic() - started, 3),
+            "structure_version": walking["version"],
             "note": "framework-owned; no stage name and no Performer value for it"})
         journal.append("loop_framework_evaluation", step=step_id, ok=True,
                        attempt_id=str(gate.get("attempt_id") or ""))
@@ -927,6 +998,14 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                                            "policy": outside_policy(host)})
 
     runner = build_runner(structure)
+    # Every structure this run walks is a version in loop/structures/, and the
+    # layer above writes its patches against the digest of the current one.
+    chain = StructureChain(loop_dir / "structures")
+    walking: dict[str, Any] = dict(chain.ensure_initial(structure))
+    package_root = getattr(config, "package", None)
+    attach = getattr(getattr(host, "layer_link", None), "attach_structure", None)
+    if callable(attach):
+        attach(chain, package_root=package_root)
     rounds = config.loop_rounds()
     if rounds is None:
         # Declared "until_stop": the lap count is the stop policy's. Both ways
@@ -956,6 +1035,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                                for p, row in structure.unoccupied.items()})
     laps = []
     replacements: list[dict[str, Any]] = []
+    patches: list[dict[str, Any]] = []
     ended = ""
     closed = ""
     carried: dict[str, Any] = {}
@@ -985,19 +1065,50 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 ended = "controller_stop"
                 break
             handed = released.get("loop") or {}
+            changed = False
             if handed:
-                # ``apply_loop`` validated this and stored the structure's own
-                # serialisation, so reading it back is ``from_dict`` and not a
-                # second parse of a configuration form.
+                # ``apply_loop`` / ``apply_patch`` validated this and stored the
+                # structure's own serialisation, so reading it back is
+                # ``from_dict`` and not a second parse of a configuration form.
                 structure = LoopStructure.from_dict(dict(handed["loop"]))
-                replacements.append({"round": index, "version": handed.get("version"),
-                                     "depth": structure.depth,
-                                     "note": handed.get("note") or ""})
-                journal.append("loop_structure_replaced", round=index,
-                               version=handed.get("version"), depth=structure.depth,
-                               operations=sorted(
-                                   op.name for _p, ops in structure.operations.items()
-                                   for op in ops))
+                kind = str(handed.get("kind") or "replace")
+                row = chain.record(structure, kind=kind,
+                                   author=str(handed.get("author") or "layer_above"),
+                                   round_=index, patch=handed.get("patch"),
+                                   note=str(handed.get("note") or ""),
+                                   ledger_version=handed.get("version") or None)
+                walking = dict(row)
+                if kind == "patch":
+                    patches.append({"round": index, "version": row["version"],
+                                    "parent": row["parent"], "author": row["author"],
+                                    "ops": list(handed.get("ops") or ())})
+                    journal.append("loop_structure_patched", round=index,
+                                   version=row["version"], parent=row["parent"],
+                                   digest=row["digest"], author=row["author"],
+                                   ops=ops_text(handed.get("ops") or ()))
+                else:
+                    replacements.append({"round": index, "version": handed.get("version"),
+                                         "depth": structure.depth,
+                                         "note": handed.get("note") or ""})
+                    journal.append("loop_structure_replaced", round=index,
+                                   version=handed.get("version"), depth=structure.depth,
+                                   structure_version=row["version"], parent=row["parent"],
+                                   operations=sorted(
+                                       op.name for _p, ops in structure.operations.items()
+                                       for op in ops))
+                changed = True
+            # An operator's patches (``rsiplat run patch-loop``) take effect at
+            # the same boundary, after the layer's, each against what is
+            # current by then -- so a stale one is refused, not merged.
+            for applied in apply_operator_patches(loop_dir, chain, journal, round_=index,
+                                                  package_root=package_root):
+                structure = applied["structure"]
+                walking = dict(applied["row"])
+                patches.append({"round": index, "version": walking["version"],
+                                "parent": walking["parent"], "author": walking["author"],
+                                "ops": applied["ops"]})
+                changed = True
+            if changed:
                 runner = build_runner(structure)
         current.update(round=index, candidate=None, evaluated=False, invalid=None)
         lap = runner.lap(index, carried=carried)
@@ -1030,6 +1141,11 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                # rows are what say so rather than leaving a reader to find the
                # difference.
                "structure_replacements": replacements,
+               # The typed edits, and every version the run walked.
+               "structure_patches": patches,
+               "structure_versions": [{key: row.get(key) for key in
+                                       ("version", "parent", "digest", "author", "round", "kind")}
+                                      for row in chain.records()],
                "resolved_operations": sorted(runner.operations),
                "coverage": {position.value: {"operations": list(row["operations"]),
                                              "anchor": row["anchor"].value,
@@ -1054,6 +1170,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             # report is the one most likely to compare the operations below
             # against the configuration and find them different.
             "structure_replacements": replacements,
+            "structure_patches": patches,
+            "structure_version": walking["version"],
             "resolved_operations": sorted(runner.operations),
             "free_positions": [p.value for p in structure.free_positions()],
             "agent_positions": [p.value for p in structure.agent_positions],

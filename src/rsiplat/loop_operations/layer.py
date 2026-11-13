@@ -450,6 +450,10 @@ class LayerCoordinator:
         #: loop runner walks it, which is the whole reason the lower run says.
         #: ``None`` until a status has been observed.
         self.lower_cycle: str | None = None
+        #: The structure the configured loop below is walking, as its own
+        #: status reports it: version, digest and the declaration. What a
+        #: patch is written against; ``None`` until observed.
+        self.lower_structure: dict | None = None
         self.policy = load_activation(self.settings.get("activation"))
         self.max_turns = int(self.settings.get("max_turns_per_activation", DEFAULT_MAX_TURNS))
         self.activation_timeout_s = float(self.settings.get("activation_timeout_s",
@@ -592,6 +596,9 @@ class LayerCoordinator:
         cycle = status.get("cycle")
         if isinstance(cycle, str) and cycle:
             self.lower_cycle = cycle
+        structure = status.get("structure")
+        if isinstance(structure, Mapping) and structure.get("digest"):
+            self.lower_structure = dict(structure)
         if not (self.propagate_up and self.lower_is_layer):
             return
         for item in status.get("propagations") or ():
@@ -995,6 +1002,16 @@ class LayerCoordinator:
                 "activation exactly as a commit would. A structure speaks for all six positions of one cycle, "
                 "never declares the Agent at experiment, and carries no rounds and no driver -- those stay the "
                 "lower run's own configuration.")
+            seen = self.lower_structure or {}
+            if seen.get("digest"):
+                lines.append(
+                    f"The loop below is at structure version {seen.get('version')}, digest {seen['digest']}. "
+                    "For a change smaller than a whole structure -- one operation's options, one plugin, one "
+                    "operation inserted or removed -- end the activation with `rsiplat layer commit-patch -m "
+                    "\"<what and why>\" --patch <file.json>` (or `--patch-from-inventory <key>`), a "
+                    "rsiplat.loop_patch.v1 object whose base_version is that digest (`--base-version <digest>` "
+                    "sets it). A patch written against another version is refused as a conflict and changes "
+                    "nothing; read `rsiplat layer status` for the current digest and write it again.")
             if not self.lower_object:
                 lines.append(
                     "A loop commit will be refused until this layer names the improvement object of the cycle "
@@ -1156,10 +1173,98 @@ class LayerCoordinator:
         except ImprovementObjectError as error:
             raise LayerError("loop rejected: " + scrub(str(error))[:400], "invalid") from None
         self.service.control(self.lower_id).call(
-            "layer_apply_loop", loop=structure.to_dict(), version=version.version_id, note=note)
+            "layer_apply_loop", loop=structure.to_dict(), version=version.version_id, note=note,
+            author=f"L{self.level}")
         self._close(act, {"kind": "loop", "version": version.version_id, "note": note})
         return {"committed": version.version_id, "depth": structure.depth,
                 "object": declaration.object_id, "inner_object": self.lower_object}
+
+    def commit_patch(self, note: str, patch: Mapping) -> dict:
+        """Commit a typed edit of the cycle below (``rsiplat.loop_patch``).
+
+        The finer-grained sibling of :meth:`commit_loop`: the same
+        preconditions -- the cycle below is a configured loop and this layer
+        names its improvement object -- and the same ledger record, of the
+        structure the patch produces. The patch itself is applied by the lower
+        run against the structure it is walking, which is the only place the
+        ``base_version`` can be compared truthfully; a refusal there comes
+        back as this call's error with its code (``conflict`` for a stale
+        base), and the activation stays open so the Agent can write it again
+        or decide otherwise.
+        """
+        from rsiplat.loop_patch import LoopPatchError, read_patch
+        act = self._open("round")
+        if not isinstance(note, str) or not note.strip():
+            raise LayerError("commit_patch needs a message with what you changed and why", "invalid")
+        self._loop_below_or_refuse()
+        journal = self.host.trajectory_journal()
+        try:
+            patch = read_patch(dict(patch or {}))
+        except LoopPatchError as error:
+            journal.append("loop_patch_refused", index=self.index, round=act["round"],
+                           author=f"L{self.level}", op_index=error.op_index, code=error.code,
+                           reason=scrub(error.describe())[:600], source="layer")
+            raise LayerError("patch rejected: " + scrub(error.describe())[:1500], error.code) from None
+        note = scrub(note)[:4000]
+        try:
+            applied = self.service.control(self.lower_id).call(
+                "layer_apply_patch", patch=patch, note=note, author=f"L{self.level}")
+        except ChildRunError as error:
+            journal.append("loop_patch_refused", index=self.index, round=act["round"],
+                           author=f"L{self.level}", op_index=None, code=error.code,
+                           reason=scrub(str(error))[:600], source="layer")
+            raise LayerError(scrub(str(error))[:2000], error.code) from None
+        number = len(self.activations)
+        root = Path(self.workspace) / "layer" / f"a{number:03d}" / "lower_loop"
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "loop.json").write_text(
+            json.dumps(applied.get("loop") or {}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        (root / "patch.json").write_text(json.dumps(patch, indent=2, sort_keys=True) + "\n",
+                                         encoding="utf-8")
+        decision = {"kind": "patch", "note": note, "structure_digest": applied.get("digest"),
+                    "base_version": applied.get("base_version"),
+                    "structure_version": applied.get("next_version"),
+                    "ops": applied.get("ops")}
+        try:
+            version = self.ledger.commit_boundary(
+                self._loop_declaration(), root, produced_by=f"L{self.level}/a{number:03d}",
+                author=f"L{self.level}", note=note)
+            decision["version"] = version.version_id
+        except ImprovementObjectError as error:
+            # The lower run already holds the patch; the ledger row is the
+            # record of it, and its absence is said rather than hidden.
+            decision["ledger_error"] = scrub(str(error))[:400]
+        self.lower_structure = {**(self.lower_structure or {}), "digest": applied.get("digest"),
+                                "pending": True}
+        self._close(act, decision)
+        return {"committed": decision.get("version"), "structure_digest": applied.get("digest"),
+                "structure_version": applied.get("next_version"), "ops": applied.get("ops"),
+                "object": f"L{self.level}-lower-loop", "inner_object": self.lower_object}
+
+    def _loop_declaration(self) -> ObjectDeclaration:
+        return ObjectDeclaration(
+            object_id=f"L{self.level}-lower-loop", kind=ObjectKind.LOOP,
+            inner_object_id=self.lower_object, declared_by="algorithm",
+            note=f"the cycle L{self.level - 1} runs, as L{self.level} declares it",
+            parts=(ObjectPart(name="declaration", role=PartRole.CONFIG,
+                              location="loop.json", mutable=True),))
+
+    def _loop_below_or_refuse(self) -> None:
+        """The two preconditions of any decision about the cycle below's loop."""
+        if not self.lower_is_loop:
+            below = ("another layer, whose cycle is its own declaration and its own Agent's decisions"
+                     if self.lower_is_layer else
+                     "an Agent session working the base task, which runs no declared loop")
+            raise LayerError(
+                f"the cycle below L{self.level} is {below}, not a configured loop, so a committed "
+                "loop would be carried down and never applied. Decide on its harness instead "
+                "(`rsiplat layer commit -m ...`), or end the activation with `rsiplat layer pass -m ...`",
+                "policy")
+        if not self.lower_object:
+            raise LayerError(
+                "this layer cannot name the improvement object of the cycle below it, so it "
+                "cannot commit a loop: declare primary_object in the lower run's "
+                "configuration, or improvement_objects with exactly one entry", "policy")
 
     def revert(self, version: str, note: str) -> dict:
         self._open("round")

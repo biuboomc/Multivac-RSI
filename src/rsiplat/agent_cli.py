@@ -652,6 +652,93 @@ def _layer_loop(args: argparse.Namespace) -> dict[str, Any]:
     return loop
 
 
+def _layer_patch(args: argparse.Namespace) -> dict[str, Any]:
+    """The patch ``layer commit-patch`` hands down: a file or an inventory entry.
+
+    Read in the Agent's own workspace, like ``commit-loop``'s structure, and
+    sent as the object. ``--base-version`` fills or overrides ``base_version``,
+    so a ready patch in the inventory can be written against whatever digest
+    the brief or ``rsiplat layer status`` shows right now.
+    """
+    if args.patch is None:
+        key, path = args.patch_from_inventory, _inventory_path()
+        try:
+            inventory = json.loads(path.read_text(encoding="utf-8"))
+        except OSError as error:
+            raise RuntimeError(f"no inventory to take a patch from: {error}") from None
+        except ValueError as error:
+            raise RuntimeError(f"{path} is not readable JSON: {error}") from None
+        if not isinstance(inventory, dict) or key not in inventory:
+            held = ", ".join(sorted(inventory)) if isinstance(inventory, dict) and inventory else "(nothing)"
+            raise RuntimeError(f"{path} has no {key!r}; it holds: {held}")
+        patch, where = inventory[key], f"{path} [{key}]"
+    else:
+        source = Path(args.patch)
+        try:
+            patch = json.loads(source.read_text(encoding="utf-8"))
+        except OSError as error:
+            raise RuntimeError(f"cannot read the patch: {error}") from None
+        except ValueError as error:
+            raise RuntimeError(f"{source} is not readable JSON: {error}") from None
+        where = str(source)
+    if not isinstance(patch, dict):
+        raise RuntimeError(f"{where} is not a loop patch: that is a JSON object of schema_version "
+                           "rsiplat.loop_patch.v1, base_version and ops")
+    patch = dict(patch)
+    if args.base_version:
+        patch["base_version"] = args.base_version
+    patch.setdefault("schema_version", "rsiplat.loop_patch.v1")
+    return patch
+
+
+def cmd_run_patch_loop(args: argparse.Namespace) -> int:
+    """``rsiplat run patch-loop``: the operator's way to edit a running loop.
+
+    Purely local: it reads the run's structure chain and writes one file into
+    ``loop/patches/inbox``, which the run's controller applies at its next round
+    boundary and journals as ``loop_structure_patched`` (author ``operator``) or
+    ``loop_patch_refused``. The patch is checked here against the current
+    version first, so a stale or malformed one is refused before it is queued;
+    the controller checks it again when it applies it, because the structure
+    may have moved in between.
+    """
+    from rsiplat.loop_patch import LoopPatchError, StructureChain, apply_patch, queue_operator_patch
+
+    loop_dir = Path(args.run_dir) / "loop"
+    chain = StructureChain(loop_dir / "structures")
+    current = chain.current()
+    if current is None:
+        print(json.dumps({"ok": False, "error": f"{loop_dir}/structures records no structure; this run "
+                                                "walks no configured loop (yet)"}))
+        return EXIT_ERROR
+    try:
+        patch = json.loads(Path(args.patch).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(json.dumps({"ok": False, "error": f"cannot read the patch: {error}"}))
+        return EXIT_ERROR
+    if not isinstance(patch, dict):
+        print(json.dumps({"ok": False, "error": "a loop patch is a JSON object"}))
+        return EXIT_ERROR
+    if args.base_version:
+        patch["base_version"] = args.base_version
+    patch.setdefault("schema_version", "rsiplat.loop_patch.v1")
+    try:
+        if patch.get("base_version") != current["digest"]:
+            raise LoopPatchError(f"written against {patch.get('base_version')}, and the run walks "
+                                 f"{current['version']} ({current['digest']})", code="conflict")
+        result = apply_patch(chain.structure(current["version"]), patch)
+    except LoopPatchError as error:
+        print(json.dumps({"ok": False, "code": error.code, "op_index": error.op_index,
+                          "error": error.describe(), "current_version": current["version"],
+                          "current_digest": current["digest"]}))
+        return EXIT_ERROR
+    queued = queue_operator_patch(loop_dir, patch, note=args.message, author="operator")
+    print(json.dumps({"ok": True, "queued": str(queued), "base_version": current["digest"],
+                      "base": current["version"], "ops": result.ops,
+                      "applies": "at the run's next round boundary"}))
+    return 0
+
+
 def cmd_layer(args: argparse.Namespace) -> int:
     op = args.layer_cmd
     payload: dict[str, Any] = {}
@@ -665,12 +752,14 @@ def cmd_layer(args: argparse.Namespace) -> int:
         payload["path"] = args.path
         if op == "read":
             payload.update(offset=args.offset, limit=args.limit)
-    elif op in {"commit", "commit-loop", "pass", "revert"}:
+    elif op in {"commit", "commit-loop", "commit-patch", "pass", "revert"}:
         payload["message"] = args.message
         if op == "revert":
             payload["version"] = args.version
         if op == "commit-loop":
             payload["loop"] = _layer_loop(args)
+        if op == "commit-patch":
+            payload["patch"] = _layer_patch(args)
     # A subcommand is spelled with a hyphen and the gate operation it reaches
     # with an underscore (``layer_link.LayerAction.OPERATIONS``); that is the
     # only place the two names differ.
@@ -930,6 +1019,8 @@ def build_parser() -> argparse.ArgumentParser:
                           ("commit", "apply your edited lower harness and end this activation"),
                           ("commit-loop", "give the cycle below a different loop structure and end this "
                                           "activation (when that cycle is a configured loop)"),
+                          ("commit-patch", "give the cycle below a typed edit of its loop structure "
+                                           "(rsiplat.loop_patch.v1) and end this activation"),
                           ("pass", "end this activation without a change"),
                           ("revert", "give the lower layer an earlier harness version and end this activation")):
         operation = layer_sub.add_parser(command, help=text)
@@ -959,7 +1050,16 @@ def build_parser() -> argparse.ArgumentParser:
                                 help="a JSON file holding the loop structure to hand down")
             source.add_argument("--loop-from-inventory", metavar="KEY",
                                 help="a ready structure under this key of .rsi/inventory.json")
-        if command in {"commit", "commit-loop", "pass", "revert"}:
+        if command == "commit-patch":
+            source = operation.add_mutually_exclusive_group(required=True)
+            source.add_argument("--patch", metavar="PATH",
+                                help="a JSON file holding the rsiplat.loop_patch.v1 patch")
+            source.add_argument("--patch-from-inventory", metavar="KEY",
+                                help="a ready patch under this key of .rsi/inventory.json")
+            operation.add_argument("--base-version", metavar="DIGEST", default=None,
+                                   help="the digest of the structure the patch is written against "
+                                        "(sets base_version; see `rsiplat layer status`)")
+        if command in {"commit", "commit-loop", "commit-patch", "pass", "revert"}:
             operation.add_argument("-m", "--message", required=True, help="what you decided and why")
         operation.add_argument("--timeout", type=float, default=300)
         operation.set_defaults(func=cmd_layer)
@@ -972,6 +1072,18 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("lease", "grant_id"):
         layer_proxy.add_argument(name)
     layer_proxy.set_defaults(func=cmd_layer_ssh_proxy)
+    run = sub.add_parser("run", help="operator commands on a run directory of this control host")
+    run_sub = run.add_subparsers(dest="run_cmd", required=True)
+    patch_loop = run_sub.add_parser(
+        "patch-loop", help="queue a typed loop patch (rsiplat.loop_patch.v1) that the run applies at its "
+                           "next round boundary, as author operator")
+    patch_loop.add_argument("run_dir", help="the run directory whose configured loop to patch "
+                                            "(a layered run's lower loop is children/<id>/run)")
+    patch_loop.add_argument("patch", help="a JSON file holding the patch")
+    patch_loop.add_argument("-m", "--message", default="", help="why")
+    patch_loop.add_argument("--base-version", metavar="DIGEST", default=None,
+                            help="sets base_version (default: the patch's own)")
+    patch_loop.set_defaults(func=cmd_run_patch_loop)
     action = sub.add_parser("action", help="configured task actions selected before startup")
     action_sub = action.add_subparsers(dest="action_cmd", required=True)
     listing = action_sub.add_parser("list", help="declared actions and actual capabilities")

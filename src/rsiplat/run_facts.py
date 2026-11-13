@@ -735,6 +735,7 @@ def cycle(run: Path) -> dict:
     def compute():
         started = finished = None
         replacements: list = []
+        patches: list = []
         steps: list = []
         for row in stream_lines(run / "monitor_trajectory.jsonl"):
             event = str(row.get("event") or "")
@@ -742,6 +743,14 @@ def cycle(run: Path) -> dict:
                 started = started if started is not None else row
             elif event == "loop_finished":
                 finished = row
+            elif event == "loop_structure_patched":
+                patches.append({
+                    "round": _number(row.get("round")),
+                    "version": str(row.get("version") or ""),
+                    "parent": str(row.get("parent") or ""),
+                    "author": str(row.get("author") or ""),
+                    "when": clock(row.get("ts"), "%m-%d %H:%M:%S"),
+                    "ops": [str(op) for op in (row.get("ops") or ())]})
             elif event == "loop_structure_replaced":
                 replacements.append({
                     "round": _number(row.get("round")),
@@ -779,7 +788,7 @@ def cycle(run: Path) -> dict:
                     "laps_seen": 0, "stopped": "", "finished": False,
                     "at": None, "at_round": None, "at_step": None, "of": CYCLE_LENGTH,
                     "operations": [], "unreached": [], "accounted": False,
-                    "replacements": []}
+                    "replacements": [], "patches": []}
 
         own = [step for step in steps if not step["nested"]]
         free = {str(name) for name in (started.get("free_positions") or ())}
@@ -843,6 +852,7 @@ def cycle(run: Path) -> dict:
             # a round boundary, so the positions above are not necessarily the
             # ones the configuration asked for. These rows are what says so.
             "replacements": replacements,
+            "patches": patches,
             "positions": positions,
             "steps": steps}
 
