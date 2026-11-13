@@ -41,6 +41,6 @@ def test_copy_in_transfers_full_frozen_model_directory(tmp_path,monkeypatch,dire
 def test_agent_logs_do_not_include_adapter_control_history(tmp_path,monkeypatch):
     transport=FakeTransport()
     backend=RjobRlaunchBackend(**rjob_site(transport=transport))
-    monkeypatch.setattr(backend,'_job',lambda _:SimpleNamespace(job_name='private-job'))
+    monkeypatch.setattr(backend,'_job',lambda _:SimpleNamespace(job_name='private-job', namespace=''))
     monkeypatch.setattr(backend,'_run_rjob',lambda *a,**k:('loss=0.2\nworker completed',''))
     assert list(backend.agent_logs('lease')) == ['loss=0.2','worker completed']

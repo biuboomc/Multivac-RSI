@@ -270,6 +270,18 @@ class _Job:
     platform_runtime_installed: bool = False
     network: NetworkMode = NetworkMode.OPEN
     offline_loopback: bool = False
+    # The namespace this job was submitted into. Every later call about this
+    # job (get/logs/stop/delete) must resolve the same one, or it reads a
+    # namespace where the job does not exist.
+    namespace: str = ""
+
+
+#: Raw job/replica states after which the workload holds no cluster resources.
+#: ``STOPPING`` is deliberately absent: the pod (and its cards) are still there.
+_RELEASED_STATES = frozenset({
+    "STOPPED", "SUCCEEDED", "SUCCEED", "SUCCESS", "FAILED", "ERROR",
+    "DELETED", "PREEMPTED",
+})
 
 
 class RjobRlaunchBackend:
@@ -323,6 +335,7 @@ class RjobRlaunchBackend:
         transfer_temp_root: str | Path | None = None,
         direct_ssh_port: int | None = None,
         placeholder_max_s: int | None = None,
+        release_confirm_timeout_s: float = 180.0,
     ) -> None:
         self._transport = transport or LocalTransport()
         # How long a job's placeholder may keep it alive (rsiplat.compute.placeholder).
@@ -463,6 +476,9 @@ class RjobRlaunchBackend:
         # False does not mean delete. Default release is rjob stop.
         self._keep_job_on_destroy = bool(keep_job_on_destroy)
         self._delete_job_on_destroy = bool(delete_job_on_destroy)
+        # How long destroy waits for the scheduler to show the job stopped.
+        # Past it the release is reported unconfirmed, never gone.
+        self._release_confirm_timeout_s = max(0.0, float(release_confirm_timeout_s))
         self._extra_submit_args = tuple(extra_submit_args)
         # Platform-owned RSI directory. The agent never supplies this path.
         self._rsi_host_root = Path(_required_option(
@@ -549,20 +565,24 @@ class RjobRlaunchBackend:
         )
 
     # ---------------------------------------------------------------- helpers
-    def _rjob_env(self) -> dict[str, str] | None:
+    def _rjob_env(self, namespace: str | None = None) -> dict[str, str] | None:
         """Namespace environment for *every* rjob call, not just submit.
 
         ``rjob list``/``get``/``events``/``logs``/``delete``/``stop`` have no
         namespace flag at all. They resolve it from ``KUBEBRAIN_NAMESPACE``
         (``brainpp/rjob/client.py``), so a job created elsewhere is simply
         invisible to them and ``rjob delete`` answers "non-existent".
-        Observation has to carry the same namespace the submit used.
+        Observation has to carry the same namespace the submit used, which
+        for a carded lease of a split deployment is ``gpu_namespace``, not
+        ``namespace``: pass the job's own ``namespace``.
         """
-        if not self._namespace:
+        chosen = self._namespace if namespace is None else namespace
+        if not chosen:
             return None
-        return {"KUBEBRAIN_NAMESPACE": self._namespace}
+        return {"KUBEBRAIN_NAMESPACE": chosen}
 
-    def _run_rjob(self, args: list[str], *, timeout_s: float, offline_loopback: bool = False) -> tuple[str, str]:
+    def _run_rjob(self, args: list[str], *, timeout_s: float, offline_loopback: bool = False,
+                  namespace: str | None = None) -> tuple[str, str]:
         argv = [self._rjob, *args]
         if args and args[0] == "submit" and not self._automount_service_account_token:
             # The installed CLI has no flag for this Pod field. Use its own
@@ -573,7 +593,7 @@ class RjobRlaunchBackend:
             program = program.replace('BOOTSTRAP_CAPABILITIES = []',
                 'BOOTSTRAP_CAPABILITIES = '+json.dumps(list(self._worker_bootstrap_capabilities)), 1)
             argv = [self._control_python, "-c", program, *args]
-        res = self._transport.run(argv, timeout_s=timeout_s, env=self._rjob_env())
+        res = self._transport.run(argv, timeout_s=timeout_s, env=self._rjob_env(namespace))
         if res.timed_out:
             raise BackendError(f"rjob timed out: {' '.join(args[:4])}...")
         if res.exit_code != 0:
@@ -788,7 +808,7 @@ class RjobRlaunchBackend:
         )
 
     def _refresh(self, job: _Job) -> BackendState:
-        out, err = self._run_rjob(["get", job.job_name], timeout_s=60)
+        out, err = self._run_rjob(["get", job.job_name], timeout_s=60, namespace=job.namespace)
         text = (out or "") + "\n" + (err or "")
         job_state, replica, replica_state = self._parse_get(text)
         st = self._map_state(job_state, replica_state)
@@ -1098,12 +1118,14 @@ class RjobRlaunchBackend:
             ssh_host=self._ssh_gateway,
             network=req.policy.network,
             offline_loopback=self._offline_loopback and req.policy.network is NetworkMode.NONE,
+            namespace=namespace,
         )
         with self._lock:
             self._jobs[str(h)] = job
 
         try:
-            out, err = self._run_rjob(args, timeout_s=120, offline_loopback=True) if job.offline_loopback else self._run_rjob(args, timeout_s=120)
+            out, err = (self._run_rjob(args, timeout_s=120, offline_loopback=True, namespace=namespace)
+                        if job.offline_loopback else self._run_rjob(args, timeout_s=120, namespace=namespace))
             text = (out or "") + "\n" + (err or "")
             actual = None
             m = _CREATED_NAME_RE.search(text) or _META_NAME_RE.search(text)
@@ -1140,7 +1162,7 @@ class RjobRlaunchBackend:
                 if not self._keep_job_on_destroy:
                     self._transport.run(
                         self._cluster_teardown_argv(job.job_name), timeout_s=60,
-                        env=self._rjob_env(),
+                        env=self._rjob_env(job.namespace),
                     )
             except Exception:
                 pass
@@ -1360,7 +1382,8 @@ class RjobRlaunchBackend:
         with job.lock:
             lines.extend(line for ts, line in job.log_lines if since is None or ts >= since)
         try:
-            out, _ = self._run_rjob(["logs", "job", job.job_name, "--tail", "100"], timeout_s=60)
+            out, _ = self._run_rjob(["logs", "job", job.job_name, "--tail", "100"], timeout_s=60,
+                                     namespace=job.namespace)
             lines.extend((out or "").splitlines())
         except BackendError:
             pass
@@ -1377,7 +1400,8 @@ class RjobRlaunchBackend:
     def agent_logs(self, h: Handle, since: float | None = None) -> Iterator[str]:
         """Worker output only; submit commands and adapter diagnostics are private."""
         job = self._job(h)
-        output, _ = self._run_rjob(["logs", "job", job.job_name, "--tail", "100"], timeout_s=60)
+        output, _ = self._run_rjob(["logs", "job", job.job_name, "--tail", "100"], timeout_s=60,
+                                     namespace=job.namespace)
         return iter((output or "").splitlines())
 
 
@@ -1392,21 +1416,93 @@ class RjobRlaunchBackend:
         verb = "delete" if self._delete_job_on_destroy else "stop"
         return [self._rjob, verb, job_name]
 
+    def _released_observation(self, job: _Job) -> tuple[bool, BackendState | None, str]:
+        """One ``rjob get`` in the job's namespace: has the workload let go?
+
+        Returns ``(released, state, why)``. Only a listing that names *this*
+        job in a state that holds nothing counts as released. An empty
+        listing is what ``rjob get`` prints, with exit 0, for a job it cannot
+        see -- including one in another namespace -- so it is never read as
+        released, except after ``delete`` of a job that was visible before.
+        """
+        try:
+            out, err = self._run_rjob(["get", job.job_name], timeout_s=60, namespace=job.namespace)
+        except BackendError as error:
+            return False, None, f"get failed: {error}"
+        text = (out or "") + "\n" + (err or "")
+        m = _JOB_STATE_RE.search(text)
+        named = m is not None and m.group("name") == job.job_name
+        job_state, _replica, replica_state = self._parse_get(text) if named else (None, None, None)
+        if not named:
+            return False, None, "the scheduler lists no such job"
+        state = self._map_state(job_state, replica_state)
+        held = [s for s in (job_state, replica_state) if s and s not in _RELEASED_STATES]
+        if job_state in _RELEASED_STATES and not held:
+            return True, state, f"job={job_state} replica={replica_state}"
+        return False, state, f"job={job_state} replica={replica_state}"
+
     def destroy(self, h: Handle) -> DestroyReport:
+        """Stop (or delete) the job and report GONE only once the scheduler agrees.
+
+        ``rjob stop``/``delete`` exit 0 even when they did nothing: the CLI
+        logs ``non-existent rjob to stop`` and returns success for a job it
+        cannot see, and swallows API errors the same way. So the exit code
+        is not evidence. The release is confirmed by ``rjob get`` in the
+        job's namespace showing it stopped; until then the report carries the
+        last state the scheduler showed (``RUNNING`` when it showed nothing),
+        which the device records as an unconfirmed release. The job is not
+        marked destroyed then, so a later ``destroy`` tries again.
+        """
         key = str(h)
         with self._lock:
             job = self._jobs.get(key)
         if job is None:
             return DestroyReport(handle=h, usage=Usage(), final_state=BackendState.GONE)
         usage = self.usage(h)
-        if not self._keep_job_on_destroy and not job.destroyed:
-            argv = self._cluster_teardown_argv(job.job_name)
-            res = self._transport.run(argv, timeout_s=120, env=self._rjob_env())
-            self._log(job, f"[rjob {argv[1]}] rc={res.exit_code}")
+        if job.destroyed:
+            return DestroyReport(handle=h, usage=usage, final_state=BackendState.GONE)
+        if self._keep_job_on_destroy:
+            # Hold: the job is deliberately left running and the handle retired.
+            with job.lock:
+                job.destroyed = True
+                job.state = BackendState.GONE
+            return DestroyReport(handle=h, usage=usage, final_state=BackendState.GONE)
+        before, _, before_why = self._released_observation(job)
+        if before:
+            # Already let go (e.g. its bounded placeholder ended): nothing to stop.
+            self._log(job, f"[rjob release confirmed] before teardown: {before_why}")
+            with job.lock:
+                job.destroyed = True
+                job.state = BackendState.GONE
+            return DestroyReport(handle=h, usage=usage, final_state=BackendState.GONE)
+        visible_before = before_why.startswith("job=")
+        argv = self._cluster_teardown_argv(job.job_name)
+        res = self._transport.run(argv, timeout_s=120, env=self._rjob_env(job.namespace))
+        self._log(job, f"[rjob {argv[1]}] ns={job.namespace or '-'} rc={res.exit_code} "
+                       f"timed_out={res.timed_out} out={((res.stdout or '') + (res.stderr or ''))[-300:]}")
+        deadline = time.monotonic() + self._release_confirm_timeout_s
+        last_state: BackendState | None = None
+        while True:
+            released, state, why = self._released_observation(job)
+            if not released and argv[1] == "delete" and visible_before and why == "the scheduler lists no such job":
+                released, why = True, "deleted: no longer listed"
+            if released:
+                self._log(job, f"[rjob release confirmed] {why}")
+                with job.lock:
+                    job.destroyed = True
+                    job.state = BackendState.GONE
+                return DestroyReport(handle=h, usage=usage, final_state=BackendState.GONE)
+            if state is not None:
+                last_state = state
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(self._poll_interval_s)
+        final = last_state if last_state not in (None, BackendState.GONE, BackendState.EXITED) \
+            else BackendState.RUNNING
+        self._log(job, f"[rjob release unconfirmed] {why}; reporting {final.value}")
         with job.lock:
-            job.destroyed = True
-            job.state = BackendState.GONE
-        return DestroyReport(handle=h, usage=usage, final_state=BackendState.GONE)
+            job.state = final
+        return DestroyReport(handle=h, usage=usage, final_state=final)
 
     def open_channel(self, h: Handle) -> SessionChannel:
         job = self._job(h)

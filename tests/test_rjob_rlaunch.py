@@ -118,6 +118,17 @@ class FakeTransport:
         # One entry per entry of ``calls``, same index.
         self.envs: list[dict[str, str] | None] = []
         self._get_body = get_body
+        # What the scheduler has been told: stop/delete change what get shows,
+        # as on the cluster, so a release can be confirmed by observation.
+        self.stopped: set[str] = set()
+        self.deleted: set[str] = set()
+
+    def stopped_body(self, name: str) -> str:
+        return (
+            f"09-17 22:40:00 [INFO] rjob {name}: Stopped\n"
+            f"09-17 22:40:00 [INFO]   |- task t0: 1 replicas\n"
+            f"09-17 22:40:00 [INFO]        |- replica {name}-vtjd7: STOPPED, gpu-host\n"
+        )
 
     def run(self, argv, timeout_s=120, env=None, cwd=None):
         self.wire_calls.append(list(argv))
@@ -132,6 +143,10 @@ class FakeTransport:
             req_name = next((a.split("=",1)[1] for a in argv if a.startswith("--name=")), "job")
             actual = req_name + "-99999999"
             return CmdResult(0, f"created rjob_name: {actual}\n", "", 0.01)
+        if cmd == "get" and name in self.deleted:
+            return CmdResult(0, "", "", 0.01)
+        if cmd == "get" and name in self.stopped:
+            return CmdResult(0, self.stopped_body(name), "", 0.01)
         if cmd == "get":
             body = self._get_body or (
                 f"09-17 22:34:53 [INFO] rjob {name}: Running\n"
@@ -140,6 +155,7 @@ class FakeTransport:
             )
             return CmdResult(0, body, "", 0.01)
         if cmd in ("delete", "stop"):
+            (self.deleted if cmd == "delete" else self.stopped).update(argv[2:])
             return CmdResult(0, f"{cmd}\n", "", 0.01)
         if cmd == "logs":
             return CmdResult(0, "line1\n", "", 0.01)
@@ -417,7 +433,7 @@ def test_provision_returns_while_starting(identity: Path) -> None:
     class Starting(FakeTransport):
         def run(self, argv, timeout_s=120, env=None, cwd=None):
             cmd = argv[1] if len(argv) > 1 else ""
-            if cmd == "get":
+            if cmd == "get" and (argv[2] if len(argv) > 2 else "job") not in self.stopped:
                 name = argv[2] if len(argv) > 2 else "job"
                 body = (
                     f"09-23 01:51:56 [INFO] rjob {name}: Unknown\n"
