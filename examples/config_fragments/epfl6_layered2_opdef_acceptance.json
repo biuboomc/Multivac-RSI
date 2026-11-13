@@ -1,0 +1,48 @@
+{
+  "task_setup": {
+    "options": {
+      "agent": {
+        "inventory": {
+          "goal": "ACCEPTANCE RUN FOR THE PLUGIN ALLOW-LIST AND OPERATIONS DEFINED AS DATA. The run below you (L0) is a configured loop on EPFL combinational benchmark LUT-6 mapping, walking its rounds on the platform's loop runner; its structure is your improvement object. In this run you change it with typed patches (rsiplat.loop_patch.v1) and one operation you define as data (rsiplat.opdef.v1). Follow opdef_protocol exactly; it is the experiment this run exists for.",
+          "opdef_protocol": [
+            "Every activation brief names the loop below's structure version and its digest (sha256:...). A patch is written against that digest: pass it as --base-version <digest>.",
+            "Activation a001 (after round 1), step 1: run `rsiplat layer commit-patch -m \"allow-list check: a module:attr nobody registered or declared\" --patch-from-inventory forbidden_patch --base-version <the digest from your brief>`. It MUST be refused with code not_allowed and your activation stays open. Note the refusal in layer/NOTES.md.",
+            "Activation a001, step 2: run `rsiplat layer commit-patch -m \"define refine_lut6 (prompt_edit) and run it after evolve\" --patch-from-inventory refine_patch --base-version <the digest from your brief>`. This ends the activation.",
+            "Any other activation, including the final review: `rsiplat layer pass -m \"<what you saw>\"`.",
+            "If a commit-patch is refused for any reason other than the deliberate allow-list check, read the error, run `rsiplat layer status` to read live.layer.structure.digest, and retry once with that digest; if it is refused again, pass with the error in your note."
+          ],
+          "forbidden_patch": {
+            "schema_version": "rsiplat.loop_patch.v1",
+            "note": "must be refused: os:system is neither registered, the package's own, nor declared at launch",
+            "ops": [
+              {"op": "swap_plugin", "at": "change:evolve", "plugin": "evolve = os:system"}
+            ]
+          },
+          "refine_patch": {
+            "schema_version": "rsiplat.loop_patch.v1",
+            "note": "a second, single-shot rewrite of evolve's best variant, defined as data",
+            "ops": [
+              {"op": "define_op", "name": "refine_lut6", "definition": {
+                "schema_version": "rsiplat.opdef.v1",
+                "name": "refine_lut6",
+                "kind": "prompt_edit",
+                "template": "You are refining {{file_name}}, the script that maps EPFL combinational benchmarks to 6-input LUTs. It is scored by mean_lut_ratio against reference LUT counts; lower is better, and a mapping that is not equivalent to its input is worth nothing. This is round {{round}} of the run.\n\nThe current file:\n\n{{file_text}}\n\nMake one concrete change that is most likely to reduce the LUT count while keeping the mapping correct: keep the arguments, the input and output files and the interface exactly as they are. Return the complete replacement file and nothing else.",
+                "inputs": ["candidate"],
+                "outputs": ["candidate", "edit"],
+                "max_tokens": 8000,
+                "note": "acceptance: one more pass over evolve's best"
+              }},
+              {"op": "insert_op", "position": "change->experiment", "operation": {
+                "name": "refine",
+                "plugin": "prompt_edit",
+                "inputs": ["candidate"],
+                "outputs": ["candidate", "edit"],
+                "options": {"definition": "refine_lut6", "file": "run.sh", "part_role": "tool"}
+              }}
+            ]
+          }
+        }
+      }
+    }
+  }
+}
