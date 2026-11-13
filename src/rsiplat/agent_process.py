@@ -111,6 +111,12 @@ def configured_agent_env(spec: AgentProcessSpec, *, credential_override: str | N
     env["RSI_AGENT_TIMEOUT_S"] = str(spec.driver.timeout_s)
     env["RSI_AGENT_API_KEY_ENV"] = runtime_driver["api_key_env"]
     env["RSI_TURN_TIMEOUT_S"] = str(spec.timeout_s)
+    # The runner ends a silent turn itself, a little before the transport would
+    # give up on the whole session, so the session still reports.
+    from rsiplat.runner.turn_watch import ENV as TURN_INACTIVITY_ENV, turn_bound_for
+    env.pop(TURN_INACTIVITY_ENV, None)
+    if spec.inactivity_timeout_s:
+        env[TURN_INACTIVITY_ENV] = str(turn_bound_for(spec.inactivity_timeout_s))
     env["RSI_CODEX_COMPUTE_HINT"] = "0"
     env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"agent_driver": runtime_driver, "loop_ownership": "agent_owned"})
     env[CONFIG_ENV] = json.dumps(spec.evidence.to_dict())

@@ -68,7 +68,7 @@ LAYER_DECISION_NOTICE = (
 def _failure_stop(result):
     kind=getattr(result,'error_kind',None)
     return kind if kind in {'provider_refusal','budget_exhausted','driver_usage_unresolved','driver_service_unavailable',
-        'driver_request_already_sent','driver_upstream_failed'} else 'turn_error'
+        'driver_request_already_sent','driver_upstream_failed','turn_inactive'} else 'turn_error'
 
 
 def _text(value: Any) -> str | None:
