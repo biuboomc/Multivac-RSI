@@ -541,10 +541,24 @@ _CODEX_DISABLED_FEATURES = ("remote_compaction_v2", "browser_use", "browser_use_
                             "tool_suggest")
 
 
+def _on_unless_off(name: str, environ=None) -> bool:
+    raw = ((environ if environ is not None else os.environ).get(name) or "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 def codex_resume_enabled(environ=None) -> bool:
     """Whether Codex turns continue one session (``RSI_CODEX_RESUME``, default on)."""
-    raw = ((environ if environ is not None else os.environ).get("RSI_CODEX_RESUME") or "1").strip().lower()
-    return raw not in {"0", "false", "no", "off"}
+    return _on_unless_off("RSI_CODEX_RESUME", environ)
+
+
+def opencode_resume_enabled(environ=None) -> bool:
+    """Whether OpenCode turns continue one session (``RSI_OPENCODE_RESUME``, default on)."""
+    return _on_unless_off("RSI_OPENCODE_RESUME", environ)
+
+
+def pi_resume_enabled(environ=None) -> bool:
+    """Whether Pi turns continue one session (``RSI_PI_RESUME``, default on)."""
+    return _on_unless_off("RSI_PI_RESUME", environ)
 
 
 class CodexHarness(CliHarnessGlue):
@@ -1011,6 +1025,7 @@ class OpenCodeHarness(CliHarnessGlue):
         os.environ.setdefault("XDG_STATE_HOME", str(xdg / "state"))
         # Same-session multi-turn: track completed turns for ``--continue``.
         self._opencode_turn_count = 0
+        self._opencode_session = None
         self._install_profile()
 
     def _config_dir(self) -> Path:
@@ -1025,6 +1040,58 @@ class OpenCodeHarness(CliHarnessGlue):
         """
         if self._surface is not None:
             _render_profile(self._surface.paths.profile, self._config_dir(), "AGENTS.md")
+
+    def _cli(self, binary: str, *args: str, timeout_s: int = 120) -> str | None:
+        """Stdout of an OpenCode housekeeping command, or None when it fails.
+
+        Not a turn: no PTY, no prompt, stdin closed. ``session list`` and
+        ``export`` read OpenCode's local database and answer in about a second.
+        """
+        import subprocess
+        try:
+            proc = subprocess.run([binary, *args], capture_output=True, text=True, timeout=timeout_s,
+                                  stdin=subprocess.DEVNULL, cwd=str(self._workdir), env=self._engine_env())
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+        return proc.stdout if proc.returncode == 0 else None
+
+    def _sessions(self, binary: str | None = None) -> list[dict]:
+        """OpenCode's sessions in this workdir, oldest first."""
+        binary = binary or self._binary
+        if not binary or self._workdir is None:
+            return []
+        out = self._cli(binary, "session", "list", "--format", "json") or ""
+        start = out.find("[")
+        try:
+            rows = json.loads(out[start:]) if start >= 0 else []
+        except ValueError:
+            return []
+        here = Path(self._workdir).resolve()
+        mine = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or not str(row.get("id") or "").startswith("ses_"):
+                continue
+            try:
+                if Path(str(row.get("directory") or "")).resolve() != here:
+                    continue
+            except OSError:
+                continue
+            mine.append(row)
+        return sorted(mine, key=lambda row: (row.get("created") or 0, str(row["id"])))
+
+    def _pinned_session(self, binary: str | None = None) -> str | None:
+        """The OpenCode session this Agent session continues, once one exists.
+
+        The oldest session in the workdir: the first turn creates it, and a
+        subagent session created later is never mistaken for it. A restarted
+        runner finds the same one in the same OpenCode data directory.
+        """
+        pinned = getattr(self, "_opencode_session", None)
+        if not pinned:
+            sessions = self._sessions(binary)
+            pinned = str(sessions[0]["id"]) if sessions else None
+            self._opencode_session = pinned
+        return pinned
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
@@ -1127,19 +1194,26 @@ class OpenCodeHarness(CliHarnessGlue):
             if "/" not in model:
                 model = self.driver_setting("provider") + "/" + model
             argv.extend(["-m", model])
-        # Resume same OpenCode conversation across HarnessExecutor.run_turn.
-        # Prefer explicit --session when caller passes a real OpenCode id;
-        # otherwise --continue after the first turn (RSI_SESSION_ID is a Host
-        # id and must NOT be passed as --session or OpenCode errors).
-        if os.environ.get("RSI_OPENCODE_RESUME") == "1":
-            if session_id and not str(session_id).startswith(("full-loop-", "rsi-", "session-", "gpqa-")):
-                argv.extend(["--session", session_id])
-            elif int(getattr(self, "_opencode_turn_count", 0) or 0) > 0:
+        # One OpenCode session per Agent session, by default, as for Codex
+        # (703e5309): without it every turn was a new conversation, so a
+        # continuation turn reached a model that had never seen the task.
+        # RSI_OPENCODE_RESUME=0 keeps the old per-turn session. A Host session
+        # id is never an OpenCode id (those are ``ses_...``), so the session is
+        # the one OpenCode itself created in this workdir.
+        resume = opencode_resume_enabled()
+        turns = int(getattr(self, "_opencode_turn_count", 0) or 0)
+        if resume:
+            native = str(session_id) if str(session_id or "").startswith("ses_") else self._pinned_session(binary)
+            if native:
+                argv.extend(["--session", native])
+            elif turns > 0:
                 argv.append("--continue")
         argv.append(prompt)
         try:
             proc = self.invoke(argv)
-            self._opencode_turn_count = int(getattr(self, "_opencode_turn_count", 0) or 0) + 1
+            self._opencode_turn_count = turns + 1
+            if resume:
+                self._pinned_session(binary)
             turn = self._result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files,
             )
@@ -1205,6 +1279,17 @@ class PiHarness(CliHarnessGlue):
         """Render the harness profile as Pi's global ``AGENTS.md`` and skills, every turn."""
         if self._surface is not None:
             _render_profile(self._surface.paths.profile, self._agent_dir(), "AGENTS.md")
+
+    def _session_dir(self) -> Path:
+        """Where Pi keeps this Agent's sessions: one directory per Agent workdir."""
+        assert self._workdir is not None
+        return Path(self._workdir) / ".rsi" / "pi-sessions"
+
+    def _session_uuid(self, session_id: str | None, turn: int | None = None) -> str:
+        """Pi's session id for an Agent session; per turn when continuation is off."""
+        import uuid
+        name = "rsiplat-pi:" + (session_id or "default") + ("" if turn is None else f":turn-{turn}")
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
@@ -1288,7 +1373,16 @@ class PiHarness(CliHarnessGlue):
     ) -> HarnessTurnResult:
         assert self._workdir is not None
         self._install_profile()
-        argv = [binary, "-p", "--no-approve", "--thinking", "off"]
+        # One Pi session per Agent session, by default, as for Codex and Claude
+        # Code: ``--session-id`` names it exactly and creates it when missing,
+        # so the second turn -- and a restarted runner -- continues the first
+        # turn's conversation instead of starting a model that never saw the
+        # task. Measured on pi 0.85.1: the second turn's request carries the
+        # first turn's messages. RSI_PI_RESUME=0 gives each turn its own.
+        turns = int(getattr(self, "_pi_turn_count", 0) or 0)
+        native = self._session_uuid(session_id, None if pi_resume_enabled() else turns)
+        argv = [binary, "-p", "--no-approve", "--thinking", "off",
+                "--session-dir", str(self._session_dir()), "--session-id", native]
         base_url = self._pi_base_url()
         provider = self._pi_provider()
         model = self._pi_model()
@@ -1303,6 +1397,7 @@ class PiHarness(CliHarnessGlue):
         argv.extend(["--", prompt])
         try:
             proc = self.invoke(argv)
+            self._pi_turn_count = turns + 1
             turn = self._result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files,
             )

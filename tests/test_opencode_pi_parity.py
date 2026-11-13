@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,7 +28,12 @@ def _profile(root: Path, rules: str, skills: dict[str, str]) -> Path:
 
 
 def _gateway_env(monkeypatch, tmp_path: Path) -> None:
-    for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR"):
+    # Set, not deleted: OpenCode's start() fills unset XDG names into the
+    # process environment, and a deleted name would not be restored.
+    for name in ("config", "data", "state"):
+        monkeypatch.setenv("XDG_%s_HOME" % name.upper(), str(tmp_path / ".xdg" / name))
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    for name in ("RSI_OPENCODE_RESUME", "RSI_PI_RESUME", "RSI_SESSION_DEADLINE_AT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("OPENAI_BASE_URL", "http://gateway.example/v1")
@@ -112,3 +118,148 @@ def test_a_self_iteration_generation_may_carry_an_outer_agent_harness_for_the_en
 
     profile = _profile(tmp_path / "p", "# rules\n", {"check": "Check answers"})
     assert validate_harness(profile, runtime=engine, scope="outer_rsi_agent") == ["AGENTS.md", "skills/check.md"]
+
+
+# ------------------------------------------------------------ fake CLIs
+#: Stand-ins for the two CLIs, keeping just the behaviour the glue relies on:
+#: where the prompt arrives, which session a turn joins, and what each keeps
+#: on disk. The real behaviour they copy was measured against opencode-ai
+#: 1.18.31 and pi 0.85.1 driven by a scripted chat-completions server.
+FAKE_OPENCODE = r"""
+import json, os, sys
+state = os.path.join(os.environ["XDG_DATA_HOME"], "fake-opencode.json")
+db = json.load(open(state)) if os.path.exists(state) else {"sessions": []}
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(json.dumps({"argv": args, "stdin_tty": os.isatty(0), "stdout_tty": os.isatty(1),
+                          "stdin": None if os.isatty(0) else sys.stdin.read()}) + "\n")
+if args[:2] == ["session", "list"]:
+    print(json.dumps([{"id": s["id"], "directory": s["directory"], "created": s["created"],
+                       "updated": s["created"], "title": "t"} for s in db["sessions"]], indent=2))
+    sys.exit(0)
+if args[:1] == ["export"]:
+    sys.stderr.write("Exporting session: %s\n" % args[1])
+    s = [x for x in db["sessions"] if x["id"] == args[1]][0]
+    print(json.dumps({"info": {"id": s["id"], "directory": s["directory"]}, "messages": s["messages"]}, indent=2))
+    sys.exit(0)
+assert args[0] == "run", args
+if "--session" in args:
+    s = [x for x in db["sessions"] if x["id"] == args[args.index("--session") + 1]][0]
+elif "--continue" in args:
+    s = db["sessions"][-1]
+else:
+    n = len(db["sessions"]) + 1
+    s = {"id": "ses_%03d" % n, "directory": args[args.index("--dir") + 1], "created": n, "messages": []}
+    db["sessions"].append(s)
+s["messages"].append({"info": {"role": "user"}, "parts": [{"type": "tool", "state": {"status": "running"}}]})
+json.dump(db, open(state, "w"))
+print("reply in " + s["id"])
+if os.environ.get("FAKE_HANG"):
+    import time
+    time.sleep(600)
+"""
+
+FAKE_PI = r"""
+import json, os, sys, time
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(json.dumps({"argv": args, "stdin_tty": os.isatty(0), "stdout_tty": os.isatty(1),
+                          "stdin": None if os.isatty(0) else sys.stdin.read()}) + "\n")
+folder = args[args.index("--session-dir") + 1] if "--session-dir" in args else None
+sid = args[args.index("--session-id") + 1] if "--session-id" in args else None
+if folder and sid:
+    os.makedirs(folder, exist_ok=True)
+    found = [n for n in os.listdir(folder) if n.endswith("_" + sid + ".jsonl")]
+    path = os.path.join(folder, found[0] if found else "2026-11-13T00-00-00-000Z_%s.jsonl" % sid)
+    with open(path, "a") as out:
+        if not found:
+            out.write(json.dumps({"type": "session", "version": 3, "id": sid}) + "\n")
+        out.write(json.dumps({"type": "message", "message": {"role": "user"}}) + "\n")
+        out.write(json.dumps({"type": "message", "message": {"role": "assistant",
+                                                              "content": [{"type": "toolCall"}]}}) + "\n")
+print("pi reply")
+if os.environ.get("FAKE_HANG"):
+    time.sleep(600)
+"""
+
+
+def _fake(tmp_path: Path, monkeypatch, engine: str):
+    """A started engine whose CLI is the fake above; returns (harness, log reader)."""
+    _gateway_env(monkeypatch, tmp_path)
+    binary = tmp_path / "bin" / engine
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text("#!" + sys.executable + "\n" + (FAKE_OPENCODE if engine == "opencode" else FAKE_PI))
+    binary.chmod(0o755)
+    log = tmp_path / "fake.log"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    harness = load_harness(engine)
+    monkeypatch.setattr(type(harness), "resolve_binary", lambda self: str(binary))
+    harness.start(workdir=tmp_path, config={})
+
+    def calls(kind: str = "turn") -> list[dict]:
+        rows = [json.loads(line) for line in log.read_text().splitlines()] if log.is_file() else []
+        turn = (lambda row: row["argv"][:1] == ["run"]) if engine == "opencode" else (lambda row: True)
+        return [row for row in rows if turn(row)] if kind == "turn" else rows
+
+    return harness, calls
+
+
+# ---------------------------------------------------------- 2. continuation
+def test_pi_turns_continue_one_native_session_by_default(tmp_path, monkeypatch):
+    """Pi's argv carried no session flag, so every turn was a new conversation."""
+    harness, calls = _fake(tmp_path, monkeypatch, "pi")
+    assert harness.run_turn("first", session_id="agent-s").status == "ok"
+    assert harness.run_turn("second", session_id="agent-s").status == "ok"
+    first, second = (row["argv"] for row in calls())
+    ids = [argv[argv.index("--session-id") + 1] for argv in (first, second)]
+    assert ids[0] == ids[1]
+    assert first[first.index("--session-dir") + 1] == str(tmp_path / ".rsi" / "pi-sessions")
+    sessions = list((tmp_path / ".rsi" / "pi-sessions").glob("*_" + ids[0] + ".jsonl"))
+    assert len(sessions) == 1 and len(sessions[0].read_text().splitlines()) == 5
+
+    # A restarted runner (a new adapter on the same workdir) joins the same session.
+    again = load_harness("pi")
+    monkeypatch.setattr(type(again), "resolve_binary", lambda self: harness._binary)
+    again.start(workdir=tmp_path, config={})
+    again.run_turn("third", session_id="agent-s")
+    third = calls()[-1]["argv"]
+    assert third[third.index("--session-id") + 1] == ids[0]
+
+
+def test_pi_continuation_can_be_switched_off(tmp_path, monkeypatch):
+    harness, calls = _fake(tmp_path, monkeypatch, "pi")
+    monkeypatch.setenv("RSI_PI_RESUME", "0")
+    harness.run_turn("first", session_id="agent-s")
+    harness.run_turn("second", session_id="agent-s")
+    ids = [row["argv"][row["argv"].index("--session-id") + 1] for row in calls()]
+    assert len(set(ids)) == 2
+
+
+def test_opencode_turns_continue_one_native_session_by_default(tmp_path, monkeypatch):
+    """Continuation was opt-in (RSI_OPENCODE_RESUME=1); Codex made it the default in 703e5309."""
+    harness, calls = _fake(tmp_path, monkeypatch, "opencode")
+    for prompt in ("first", "second", "third"):
+        assert harness.run_turn(prompt, session_id="agent-s").status == "ok"
+    turns = [row["argv"] for row in calls()]
+    assert "--session" not in turns[0] and "--continue" not in turns[0]
+    assert all(argv[argv.index("--session") + 1] == "ses_001" for argv in turns[1:])
+    state = json.loads((tmp_path / ".xdg/data/fake-opencode.json").read_text())
+    assert [len(s["messages"]) for s in state["sessions"]] == [3]
+
+    # A restarted runner continues the session OpenCode already holds for this workdir.
+    again = load_harness("opencode")
+    monkeypatch.setattr(type(again), "resolve_binary", lambda self: harness._binary)
+    again.start(workdir=tmp_path, config={})
+    again.run_turn("fourth", session_id="agent-s")
+    fourth = calls()[-1]["argv"]
+    assert fourth[fourth.index("--session") + 1] == "ses_001"
+
+
+def test_opencode_continuation_can_be_switched_off(tmp_path, monkeypatch):
+    harness, calls = _fake(tmp_path, monkeypatch, "opencode")
+    monkeypatch.setenv("RSI_OPENCODE_RESUME", "0")
+    harness.run_turn("first", session_id="agent-s")
+    harness.run_turn("second", session_id="agent-s")
+    assert not any("--session" in row["argv"] or "--continue" in row["argv"] for row in calls())
+    state = json.loads((tmp_path / ".xdg/data/fake-opencode.json").read_text())
+    assert len(state["sessions"]) == 2
