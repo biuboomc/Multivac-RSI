@@ -539,7 +539,7 @@ class LayerCoordinator:
         except (ChildRunError, KeyError):
             return {}
         self.lower_result = {key: record.get(key)
-                             for key in ("state", "returncode", "result", "usage")}
+                             for key in ("state", "returncode", "result", "usage", "run_dir")}
         try:
             self.host.trajectory_journal().append(
                 "layer_lower_finished", index=self.index, state=str(record.get("state") or ""),
@@ -886,7 +886,7 @@ class LayerCoordinator:
         """
         state = str(record.get("state") or "")
         completed = state == "completed"
-        self.lower_result = {key: record.get(key) for key in ("state", "returncode", "result", "usage")}
+        self.lower_result = {key: record.get(key) for key in ("state", "returncode", "result", "usage", "run_dir")}
         self.host.trajectory_journal().append("layer_lower_finished", index=self.index, state=state,
                                               ok=(record.get("result") or {}).get("ok"))
         with self._cond:

@@ -1765,3 +1765,31 @@ def test_the_lower_run_says_what_its_rounds_are_and_the_layer_reads_it(tmp_path)
     assert LayerAction(coordinator).describe()["lower_cycle"] == "configured_loop"
     with pytest.raises(ValueError, match="one of"):
         base.layer_link.declare_cycle("something else")
+
+
+def test_a_layered_finalization_counts_the_structure_replacements_below_it(tmp_path):
+    """v02bfix-a3-20261113c: two loop_structure_replaced events in the child's
+    trajectory and no count in the layer's task_finalization. The count is read
+    from the lower run's own events, through the record the layer keeps."""
+    from rsiplat.task_evaluations.layer import LayerEvaluation
+    base = _Host(tmp_path / "L0", broker=_Broker())
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    service = _Service(base, lambda: True)
+    coordinator = LayerCoordinator(
+        host, structure=_declare(1, {"activation": {"plugin": "schedule",
+                                                    "options": {"first_round": 99}}}),
+        index=1, service=service, lower_harness=_harness(tmp_path / "lh"),
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", _harness(tmp_path / "ph")),
+        link=None, poll_s=0.02)
+    coordinator.lower_id = service.child.id
+    coordinator.close()
+    trajectory = Path(base.run_dir) / "monitor_trajectory.jsonl"
+    with trajectory.open("a", encoding="utf-8") as stream:
+        for round_ in (2, 3):
+            stream.write(json.dumps({"event": "loop_structure_replaced", "round": round_,
+                                     "version": f"L0-lower-loop@v{round_:04d}", "depth": 1}) + "\n")
+    assert coordinator.lower_record()["run_dir"] == str(base.run_dir)
+    evaluation = LayerEvaluation.__new__(LayerEvaluation)
+    evaluation.coordinator, evaluation.accepted = coordinator, "top"
+    assert evaluation.final(None, None)["structure_replacements"] == 2

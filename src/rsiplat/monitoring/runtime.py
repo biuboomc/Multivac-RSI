@@ -7,6 +7,19 @@ import threading
 import uuid
 
 
+def structure_replacement_count(report) -> int | None:
+    """How often the run's loop structure was replaced, where the report says.
+
+    A layered run counts it in ``task_finalization`` (from the lower run's
+    events); a configured loop lists its replacements under ``loop``.
+    """
+    finalization = report.get("task_finalization")
+    if isinstance(finalization, dict) and type(finalization.get("structure_replacements")) is int:
+        return finalization["structure_replacements"]
+    rows = (report.get("loop") or {}).get("structure_replacements") if isinstance(report.get("loop"), dict) else None
+    return len(rows) if isinstance(rows, list) else None
+
+
 class RuntimeObserver:
     def __init__(self, host, *, interval_s=5):
         if interval_s <= 0:
@@ -56,6 +69,9 @@ class RuntimeObserver:
         # No raw provider errors, environment or private evaluator output.
         result = {"schema_version": "rsiplat.monitor.result.v1", "ok": report.get("ok") is True and not failed,
                   "stop": report.get("stop"), "task_finalization": report.get("task_finalization")}
+        replaced = structure_replacement_count(report)
+        if replaced is not None:
+            result["structure_replacements"] = replaced
         if failure_stage is not None:
             # Which stage of the worker session raised (agent_cpu.SESSION_FAILURE_STOPS).
             result["failure_stage"] = failure_stage
