@@ -1007,6 +1007,9 @@ class OpenCodeHarness(CliHarnessGlue):
     # from its config directory ($XDG_CONFIG_HOME/opencode), so a configured
     # profile is rendered there before every turn, as for Codex.
     harness_profile = True
+    # Sessions live in OpenCode's local database; ``opencode export`` writes
+    # each as JSON, which trace_sources turns into JSONL under the workdir.
+    native_trace_export = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1092,6 +1095,49 @@ class OpenCodeHarness(CliHarnessGlue):
             pinned = str(sessions[0]["id"]) if sessions else None
             self._opencode_session = pinned
         return pinned
+
+    def _trace_dir(self) -> Path:
+        assert self._workdir is not None
+        return Path(self._workdir) / ".rsi" / "opencode-trace"
+
+    def _export_session(self, binary: str, session: str) -> None:
+        """Rewrite one session's export as JSONL: a ``session`` row, then a ``message`` row each.
+
+        ``opencode export`` prints one pretty-printed JSON document; the trace
+        evidence reads JSON objects one per line, so the document is split at
+        its own message boundaries and nothing inside a message is changed.
+        Works on a session whose turn was killed: the export of one that the
+        deadline ended still shows the tool call that was running.
+        """
+        out = self._cli(binary, "export", session)
+        start = (out or "").find("{")
+        try:
+            document = json.loads(out[start:]) if out and start >= 0 else None
+        except ValueError:
+            document = None
+        if not isinstance(document, dict) or not isinstance(document.get("messages"), list):
+            return
+        rows = [{"type": "session", "info": document.get("info")}]
+        rows.extend({"type": "message", **message} for message in document["messages"]
+                    if isinstance(message, dict))
+        folder = self._trace_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / (re.sub(r"[^A-Za-z0-9_-]", "_", session) + ".jsonl")
+        temporary = target.with_suffix(".jsonl.partial")
+        temporary.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        os.replace(temporary, target)
+
+    def trace_sources(self, session_id: str) -> tuple:
+        """This workdir's OpenCode sessions, exported now; the last export when that fails."""
+        from rsiplat.runner.trace_evidence import TraceSource
+        if self._workdir is None:
+            return ()
+        if self._binary:
+            for session in self._sessions(self._binary):
+                self._export_session(self._binary, str(session["id"]))
+        folder = self._trace_dir()
+        return tuple(TraceSource(folder, path.name, f"native/opencode-{path.name}")
+                     for path in sorted(folder.glob("*.jsonl")))
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
@@ -1257,6 +1303,8 @@ class PiHarness(CliHarnessGlue):
     # agent directory (PI_CODING_AGENT_DIR, default ~/.pi/agent), so a
     # configured profile is rendered there before every turn, as for Codex.
     harness_profile = True
+    # Pi appends each session to a JSONL file in --session-dir as it goes.
+    native_trace_export = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1284,6 +1332,15 @@ class PiHarness(CliHarnessGlue):
         """Where Pi keeps this Agent's sessions: one directory per Agent workdir."""
         assert self._workdir is not None
         return Path(self._workdir) / ".rsi" / "pi-sessions"
+
+    def trace_sources(self, session_id: str) -> tuple:
+        """Pi's session files: one session directory per Agent workdir, as Codex's CODEX_HOME."""
+        from rsiplat.runner.trace_evidence import TraceSource
+        if self._workdir is None:
+            return ()
+        folder = self._session_dir()
+        return tuple(TraceSource(folder, path.name, f"native/pi-{path.name}")
+                     for path in sorted(folder.glob("*.jsonl")))
 
     def _session_uuid(self, session_id: str | None, turn: int | None = None) -> str:
         """Pi's session id for an Agent session; per turn when continuation is off."""

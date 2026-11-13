@@ -101,7 +101,7 @@ SHIPPED = {
         "platform_skills": True,
         "harness_profile": True,
         "driver_proxy_routed": True,
-        "native_trace_export": False,
+        "native_trace_export": True,
         "open_source": True,
     },
     "pi": {
@@ -115,7 +115,7 @@ SHIPPED = {
         "platform_skills": True,
         "harness_profile": True,
         "driver_proxy_routed": True,
-        "native_trace_export": False,
+        "native_trace_export": True,
         "open_source": True,
     },
     "claude-code": {

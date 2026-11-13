@@ -263,3 +263,55 @@ def test_opencode_continuation_can_be_switched_off(tmp_path, monkeypatch):
     assert not any("--session" in row["argv"] or "--continue" in row["argv"] for row in calls())
     state = json.loads((tmp_path / ".xdg/data/fake-opencode.json").read_text())
     assert len(state["sessions"]) == 2
+
+
+# ------------------------------------------------------------ 3. native trace
+def _archive(harness, tmp_path: Path, name: str) -> tuple[dict, dict]:
+    import tarfile
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, export_native_trace
+
+    destination = tmp_path / "evidence" / (name + ".tar.gz")
+    receipt = export_native_trace(harness, session_id="agent-s", destination=destination,
+                                  spec=AgentEvidenceSpec(native_trace="required"), secrets=("fixture-key",))
+    with tarfile.open(destination) as archive:
+        members = {member.name: archive.extractfile(member).read().decode() for member in archive.getmembers()}
+    return receipt, members
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_session_is_exported_as_a_native_trace(tmp_path, monkeypatch, engine):
+    """Neither engine declared native trace export, so a required trace stopped the run
+    and an optional one left only the PTY transcript tail."""
+    harness, _ = _fake(tmp_path, monkeypatch, engine)
+    assert harness.capabilities().native_trace_export
+    harness.run_turn("first", session_id="agent-s")
+    harness.run_turn("second", session_id="agent-s")
+    receipt, members = _archive(harness, tmp_path, "end")
+    assert receipt["ok"] and receipt["files"] == 1
+    (label,) = [name for name in members if name != "manifest.json"]
+    assert label.startswith(f"native/{engine}-") and label.endswith(".jsonl")
+    rows = [json.loads(line) for line in members[label].splitlines()]
+    assert rows[0]["type"] == "session"
+    assert [row["type"] for row in rows[1:]] == ["message"] * (len(rows) - 1) and len(rows) >= 3
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_turn_the_session_deadline_ended_still_leaves_its_native_trace(tmp_path, monkeypatch, engine):
+    """The evidence the runner exports after a deadline (or a silent turn) names the running tool.
+
+    v02acc-g2-pi-epfl6-20261112a sat inside one pi turn for ten hours and,
+    with no native trace, which command it was running could not be recovered.
+    """
+    import time
+
+    harness, _ = _fake(tmp_path, monkeypatch, engine)
+    monkeypatch.setenv("FAKE_HANG", "1")
+    monkeypatch.setenv("RSI_SESSION_DEADLINE_AT", str(time.time() + 3))
+    started = time.monotonic()
+    turn = harness.run_turn("go", session_id="agent-s")
+    assert turn.status == "error" and time.monotonic() - started < 30
+    monkeypatch.delenv("RSI_SESSION_DEADLINE_AT")
+    receipt, members = _archive(harness, tmp_path, "deadline")
+    assert receipt["ok"] and receipt["native_records"] >= 2
+    text = "".join(payload for name, payload in members.items() if name != "manifest.json")
+    assert "running" in text or "toolCall" in text
