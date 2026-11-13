@@ -50,6 +50,8 @@ ADAPTER = "layer"
 #: says. The stack's height is unchanged either way; only where zero is moves.
 ACCEPTED = ("base", "top")
 CANDIDATE_KIND = "layer_harness"
+#: A stack host's own settings: it never opens an activation (it has no Agent).
+HOST_SETTINGS = {"activation": {"plugin": "never"}}
 _SOURCES = ("task_evaluations/layer.py", "layer_link.py", "loop_operations/layer.py", "child_runs.py",
             "loop_operations/stack.py", "loop_operations/relay.py", "stack_host.py")
 _PLATFORM_KEYS = ("run_dir", "child_control")
@@ -199,9 +201,17 @@ class LayerEvaluation:
         #: layer it inserts: drive that run instead of starting one.
         from rsiplat.stack_host import check_stack
         self.stack = check_stack(stack)
-        if self.stack is not None and self.stack["host"] == "platform":
-            raise ValueError("stack.host: platform is not available yet; this release edits root-is-top "
-                             "stacks below their top")
+        #: ``stack.host: platform`` -- this run is the stack host: a root with
+        #: no Agent above the top layer, which it starts from the template.
+        self.agentless = self.stack is not None and self.stack["host"] == "platform"
+        if self.agentless:
+            if adopt_lower is not None or driver_relay is not None:
+                raise ValueError("a stack host adopts nothing and lends nothing; its layers do")
+            self.index = len(self.layers) + 1
+            self.origin = self.index - 1 if accepted == "top" else 0
+            self.level = self.index - self.origin
+            self.final_review = self.propagate_up = False
+            self.structure = declare([*self.layers, HOST_SETTINGS])
         if adopt_lower is not None:
             if not isinstance(adopt_lower, dict) or set(adopt_lower) != {"ref_file"} or not Path(
                     str(adopt_lower["ref_file"])).is_absolute():
@@ -314,6 +324,11 @@ class LayerEvaluation:
             adopt = {**lent["ref"], "token": lent["token"]}
             harness = Path(str(lent["ref"]["root"])) / "harness"
             service = ChildRunService.adopter(host, label=str(lent.get("label") or f"L{self.level}"))
+        elif self.agentless:
+            # The stack host starts its top layer from the template, like every
+            # layer it will insert; the service is the template's.
+            service, harness = self._template_service(host, self.layers), Path(
+                self.stack["layer_template"]["harness"])
         else:
             source, patches, harness, _lower_is_layer = self._lower(host)
             service = ChildRunService(host, source=source, patch=patches, budget=self.budget,
@@ -355,7 +370,7 @@ class LayerEvaluation:
         from rsiplat.loop_operations.stack import StackTree
         from rsiplat.stack_host import FlatOwnership, StackEditor
         mode = self.stack["host"]
-        below = self.index - 1 if mode == "legacy" else self.index
+        below = len(self.layers) - (1 if mode == "legacy" else 0)
         rows = []
         for position in range(below + 1):
             absolute = below - position
@@ -366,21 +381,58 @@ class LayerEvaluation:
         template = self.stack["layer_template"]
         if template is None:
             return service, StackEditor(tree)
+        if self.agentless:
+            return FlatOwnership(service), StackEditor(tree, template_service=service, template=template)
+        grown = self._template_service(host)
+        return FlatOwnership(service, grown), StackEditor(tree, template_service=grown, template=template)
+
+    def _template_service(self, host, top_layers=None):
+        """The service that starts layers from ``stack.layer_template``.
+
+        ``top_layers`` is set for a stack host's own top layer: the template
+        configuration with those layers and no stack of its own. A layer the
+        root inserts gets its layers with the start (``StackEditor``).
+        """
+        from rsiplat.child_runs import ChildLimits, ChildRunService, overlay_list
+        from rsiplat.config_snapshot import thaw_json
+        template = self.stack["layer_template"]
         config = host.run_config
         source = template.get("config") or (config.source_path if config is not None else None)
+        # (the host's own configuration file by default: one file declares the
+        # stack and, with ``stack`` removed, every layer in it)
         if source is None:
             raise ValueError("stack.layer_template.config is needed where the run has no config file")
         inherited = [{key: value for key, value in item.items() if key not in _PLATFORM_KEYS}
                      for item in thaw_json(config.source_overlay or ())] if config is not None else []
         height = self.stack["max_height"] or 1
-        grown = ChildRunService(host, source=source,
-                                patch=[*(item for item in inherited if item),
-                                       *overlay_list(template.get("patch") or [], "layer_template.patch")],
-                                budget=template.get("budget") or self.budget, label=f"L{self.level}",
-                                limits=ChildLimits(ssh=self.lower_ssh, max_children=2 * height,
-                                                   max_concurrent=height, **self.limits),
-                                python=self.python)
-        return FlatOwnership(service, grown), StackEditor(tree, template_service=grown, template=template)
+        own = [{"task_setup": {"options": {"evaluation": {"options": {
+            "layers": list(top_layers), "stack": None}}}}}] if top_layers is not None else []
+        return ChildRunService(host, source=source,
+                               patch=[*(item for item in inherited if item),
+                                      *overlay_list(template.get("patch") or [], "layer_template.patch"), *own],
+                               budget=template.get("budget") or self.budget,
+                               label="host" if self.agentless else f"L{self.level}",
+                               limits=ChildLimits(ssh=self.lower_ssh, max_children=2 * height + 1,
+                                                  max_concurrent=height + 1, **self.limits),
+                               python=self.python)
+
+    def run_host(self, context) -> dict:
+        """A stack host's main path, in place of an Agent session: wait for the stack.
+
+        Returns when the top layer's run has ended, as a session report would;
+        ``final`` then reads the verdict from it like any layer run's.
+        """
+        c = self.coordinator
+        if c is None:
+            raise ValueError("the stack host did not start its top layer")
+        with c._cond:
+            while not c.finished and not c._stop.is_set():
+                # Woken by the end of the top layer; the timeout keeps signals
+                # (a controller stop) deliverable to this thread.
+                c._cond.wait(5.0)
+        lower = c.lower_record()
+        return {"ok": str(lower.get("state") or "") == "completed", "stop": "stack_finished",
+                "host": "platform", "height": c.stack_editor.tree.height if c.stack_editor else None}
 
     def final(self, context, broker):
         c = self.coordinator

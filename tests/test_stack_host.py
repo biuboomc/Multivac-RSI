@@ -385,3 +385,108 @@ def test_the_cli_queues_a_stack_edit_for_a_layer_run_only(tmp_path, capsys):
         code = agent_cli.main(["run", "patch-loop", str(run_dir), str(path), "-m", "grow"])
         out = json.loads(capsys.readouterr().out)
         assert (code == 0) is ok and out["ok"] is ok
+
+
+# ------------------------------------------------------------- the stack host (5c)
+def _host_evaluation(tmp_path, **kw):
+    from rsiplat.task_evaluations.layer import LayerEvaluation
+    base = tmp_path / "base.json"
+    base.write_text("{}")
+    stack = {"host": "platform", "max_height": 2, "layer_template": {"harness": str(tmp_path / "tpl")}}
+    return LayerEvaluation(base_config=str(base), layers=[S1], stack=stack, **kw)
+
+
+def test_a_stack_host_is_a_root_without_an_agent_above_the_top(tmp_path):
+    from rsiplat.loop_operations.layer import declare
+    from rsiplat.loop_patch import digest
+    from rsiplat.task_evaluations.layer import HOST_SETTINGS
+    ev = _host_evaluation(tmp_path)
+    assert ev.agentless and (ev.index, ev.level, ev.origin) == (2, 2, 0)
+    assert ev.final_review is False and ev.propagate_up is False
+    assert digest(ev.structure) == digest(declare([S1, HOST_SETTINGS]))
+    top = _host_evaluation(tmp_path, accepted="top")
+    assert (top.origin, top.level) == (1, 1)
+    for bad in ({"adopt_lower": {"ref_file": str(tmp_path / "r.json")}},
+                {"driver_relay": {"take_round": 1, "return_round": 2}}):
+        with pytest.raises(ValueError):
+            _host_evaluation(tmp_path, **bad)
+    from rsiplat.task_evaluations.layer import LayerEvaluation
+    assert getattr(LayerEvaluation(base_config=str(tmp_path / "base.json"), layers=[S1]), "agentless") is False
+
+
+def test_the_shipped_stack_host_config_starts_one_high_from_its_template(tmp_path):
+    from types import SimpleNamespace
+    from rsiplat.task_evaluations.layer import LayerEvaluation
+    config = (__import__("pathlib").Path(__file__).parents[1]
+              / "examples/run_configs/stack_host_loop_epfl_lut6_synthesis.json")
+    raw = json.loads(config.read_text().replace("{config_dir}", str(config.parent)))
+    options = raw["task_setup"]["options"]["evaluation"]["options"]
+    ev = LayerEvaluation(**options)
+    assert ev.agentless and ev.stack["max_height"] == 2
+    host = SimpleNamespace(run_config=SimpleNamespace(source_path=config, source_overlay=()),
+                           run_dir=tmp_path / "run")
+    service = ev._template_service(host, ev.layers)
+    try:
+        own = service.patches[-1]["task_setup"]["options"]["evaluation"]["options"]
+        assert own == {"layers": options["layers"], "stack": None}
+        wrapped, editor = ev._stack_editor(host, service)
+        assert editor.tree.paths() == ["L1", "L1/L0"] and editor.tree.height == 1
+        assert editor.template_service is service and wrapped.primary is service
+        assert editor.tree.check({"op": "insert_layer", "above": "L1", "settings": S2},
+                                 author="operator")["position"] == 0
+    finally:
+        service.close()
+
+
+class _Coordinator:
+    def __init__(self):
+        import threading
+        self._cond, self._stop, self.finished, self.stack_editor = threading.Condition(), threading.Event(), False, None
+
+    def lower_record(self):
+        return {"state": "completed"}
+
+
+def test_run_host_returns_when_the_top_layer_has_ended(tmp_path):
+    import threading
+    ev = _host_evaluation(tmp_path)
+    ev.coordinator = _Coordinator()
+
+    def finish():
+        time.sleep(0.2)
+        with ev.coordinator._cond:
+            ev.coordinator.finished = True
+            ev.coordinator._cond.notify_all()
+    threading.Thread(target=finish).start()
+    assert ev.run_host(None) == {"ok": True, "stop": "stack_finished", "host": "platform", "height": None}
+
+
+def test_run_agentless_binds_on_the_host_workspace_and_runs_the_plugin(tmp_path):
+    from types import SimpleNamespace
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    bound = []
+    setup = SimpleNamespace(writable=[("layer", 0o777)], context="ctx",
+                            plugin=SimpleNamespace(run_host=lambda context: {"ok": True, "ctx": context}),
+                            _bind_evaluation=lambda host, package, mount, resume: bound.append((mount, resume)))
+    host = SimpleNamespace(workspace=tmp_path / "ws")
+    (tmp_path / "ws").mkdir()
+    assert ConfiguredTaskSetup.run_agentless(setup, host, "pkg") == {"ok": True, "ctx": "ctx"}
+    assert bound == [(tmp_path / "ws", False)] and (tmp_path / "ws/layer").is_dir()
+
+
+def test_the_main_path_runs_an_agentless_plugin_instead_of_a_session():
+    import inspect
+    from rsiplat import run_config
+    source = inspect.getsource(run_config)
+    hook = source.index('agentless = getattr(getattr(setup, "plugin", None), "agentless", False) is True')
+    assert source.index("setup.run_agentless(host, package)") > hook
+    # Nothing after the hook starts a session or a worker for it.
+    assert "if agentless:\n            pass\n        elif config.transport" in source
+
+
+def test_a_stack_host_drives_as_host(tmp_path):
+    from test_layers import _stack_of_one
+    coordinator, *_ = _stack_of_one(tmp_path, settings=NEVER)
+    assert coordinator.driver_label == "L1"
+    coordinator.host_mode = "platform"
+    assert coordinator.driver_label == "host"

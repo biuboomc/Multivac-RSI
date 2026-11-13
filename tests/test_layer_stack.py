@@ -51,6 +51,7 @@ DECLARATION_DIGESTS = {
     "layered_miplib2017_primal.json": "b95e6735",
     "layered_roadef2020_rte_maintenance.json": "b95e6735",
     "layered_roadef2026_segment_routing.json": "b95e6735",
+    "stack_host_loop_epfl_lut6_synthesis.json": "b645fe87",
     "val_ai4ai_double_codex.json": "da96382e",
     "val_tasr26_double_dsh.json": "da96382e",
 }

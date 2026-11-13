@@ -699,7 +699,7 @@ class LayerCoordinator:
 
     @property
     def driver_label(self) -> str:
-        return f"L{self.level}"
+        return "host" if self.host_mode == "platform" else f"L{self.level}"
 
     def adopt_lower(self, ref) -> str:
         """``ProcessCycle.start(adopt=...)``: drive a lower run somebody else started.

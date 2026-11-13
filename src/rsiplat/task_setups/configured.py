@@ -799,6 +799,21 @@ class ConfiguredTaskSetup:
         self._bind_evaluation(host, package, mount, resume=False)
         (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount)}) + "\n", encoding="utf-8")
 
+    def run_agentless(self, host, package):
+        """A run whose plugin has no Agent (a stack host): bind here and run its main path.
+
+        The evaluation is bound on the Host workspace instead of a worker
+        lease's mount -- there is no worker -- and the plugin's ``run_host``
+        stands where the Agent session would, returning a session-shaped report
+        that finalization reads as usual.
+        """
+        mount = Path(host.workspace)
+        for rel, mode in self.writable:
+            (mount / rel).mkdir(parents=True, exist_ok=True)
+            (mount / rel).chmod(mode)
+        self._bind_evaluation(host, package, mount, resume=False)
+        return dict(self.plugin.run_host(self.context))
+
     def _open_probe_set(self, host, package, mount):
         """The session that measures the levels naming a second set, if any.
 
