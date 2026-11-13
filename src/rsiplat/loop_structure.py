@@ -325,25 +325,18 @@ class Performer(str, enum.Enum):
 class Placement(str, enum.Enum):
     """Where an operation runs. A property of the step, not of the run.
 
-    ``PROCESS`` is **declarable and implemented nowhere**. A configuration that
-    asks for it is stored, serialised and parsed, and then
-    :meth:`rsiplat.loop_runner.LoopRunner.perform` **refuses it** when the lap
-    reaches that step -- it does *not* run inline like everything else, which is
-    what this docstring used to claim. Refusing is the correct behaviour, since
-    accepting it would claim a capability that exists nowhere; the cost is only
-    that the refusal lands at the step rather than at configuration load, which
-    is recorded in ``docs/KNOWN_ISSUES.md``.
+    ``INLINE`` is a step run in this process. ``PROCESS`` is a ``newloop``
+    whose cycle another operating-system process walks -- a layer's lower
+    run is the case that exists -- and it is declarable **only on a newloop**:
+    a plugin cannot be "another process" without a cycle for that process to
+    walk, so one that asks is refused when the structure is built.
 
-    The runner reaches the placement as ``operation.placement.value`` and
-    compares it to the string, so the name ``Placement`` still appears in no
-    other module under ``src/rsiplat/``. That is a fact about one import, not
-    about whether anything reads this enum, and
-    ``tests/test_loop_structure.py`` now asserts the refusal as well, because
-    the name count on its own gave a false assurance.
-
-    Recorded here rather than removed, because removing it would silently
-    change what an existing configuration deserialises to; what it must not do
-    is read as a capability.
+    The runner executes a process newloop through a
+    :class:`rsiplat.loop_runner.ProcessCycle` the host registered under the
+    operation's name (its ``start`` / ``lap`` / ``finish`` hooks), and still
+    **refuses it** at the step when no host registered one, rather than walking
+    the nested cycle here as if it were inline: that would execute another
+    process's lap in this one.
     """
 
     INLINE = "inline"
@@ -564,6 +557,10 @@ class Operation:
                            {p: covers[p] for p in CYCLE_ORDER if p in covers})
         if int(self.fanout) < 1:
             raise LoopStructureError(f"operation {self.name!r} fanout must be at least 1")
+        if self.placement is Placement.PROCESS and self.newloop is None:
+            raise LoopStructureError(
+                f"operation {self.name!r} asks for placement process, which only a newloop "
+                "can have: it says another process walks that cycle, and a plugin has none")
         if self.performer is Performer.PLUGIN:
             if bool(self.plugin.strip()) == (self.newloop is not None):
                 raise LoopStructureError(

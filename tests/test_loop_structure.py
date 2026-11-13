@@ -135,8 +135,8 @@ def test_a_plugin_operation_names_exactly_one_of_a_plugin_or_a_newloop():
 
 
 def test_an_operation_declares_its_inputs_outputs_fanout_and_placement():
-    rollout = op("rollout", inputs=("candidate",), outputs=("scores",), fanout=8,
-                 placement=Placement.PROCESS)
+    rollout = Operation(name="rollout", newloop=LoopStructure.empty(), inputs=("candidate",),
+                        outputs=("scores",), fanout=8, placement=Placement.PROCESS)
     assert rollout.inputs == ("candidate",) and rollout.outputs == ("scores",)
     assert rollout.fanout == 8 and rollout.placement is Placement.PROCESS
     with pytest.raises(LoopStructureError, match="fanout"):
@@ -315,33 +315,29 @@ def test_a_partly_scheduled_loop_says_which_positions_nobody_has_spoken_for():
         tuple(p for p in CYCLE_ORDER if p is not Position.EXPERIMENT_TO_OBSERVE)
 
 
-def test_process_placement_is_declarable_and_refused_at_the_step():
-    """Kept so configurations deserialise, and refused so it is not a capability.
+def test_process_placement_is_a_newloop_run_by_a_registered_cycle():
+    """PROCESS is real now, and only where it means something.
 
-    The name count below is weaker than it looks: ``loop_runner`` reads
-    ``operation.placement.value`` without naming the class, so "no other module
-    mentions Placement" was true while the runner was already reading it. The
-    refusal itself is the assertion that matters, so it is made first.
+    It names a newloop whose lap another process walks -- a layer's lower run.
+    On a plain operation it would mean nothing the platform implements, so it
+    is refused at declaration; on a newloop with no cycle registered for it,
+    it is refused at the step rather than walked inline in the wrong process.
     """
     from rsiplat.loop_runner import LoopRunError, LoopRunner
 
-    structure = LoopStructure(operations={
-        Position.CHANGE: (op("mutate", placement=Placement.PROCESS),)})
+    with pytest.raises(LoopStructureError, match="only a newloop can have"):
+        op("mutate", placement=Placement.PROCESS)
+    lower = Operation(name="L0", newloop=LoopStructure.empty(), placement=Placement.PROCESS)
+    structure = LoopStructure(operations={Position.CHANGE: (lower,)})
     step, = structure.steps(1)
-    operation, = structure.operations[Position.CHANGE]
-    with pytest.raises(LoopRunError, match="only inline is implemented"):
-        LoopRunner(structure=structure, operations={}).perform(step, operation, {})
+    with pytest.raises(LoopRunError, match="registered no process cycle"):
+        LoopRunner(structure=structure, operations={}).perform(step, lower, {})
+    assert LoopStructure.from_dict(structure.to_dict()) == structure
 
     source = (Path(__file__).parents[1] / "src" / "rsiplat" / "loop_structure.py") \
         .read_text(encoding="utf-8")
-    assert "implemented nowhere" in source
-    assert "refuses it" in source, (
-        "the docstring must say the runner refuses PROCESS, not that it runs inline")
-    users = [path.name for path in
-             (Path(__file__).parents[1] / "src" / "rsiplat").rglob("*.py")
-             if "Placement" in path.read_text(encoding="utf-8")]
-    assert users == ["loop_structure.py"], (
-        "if another module now names Placement, check whether PROCESS became real")
+    assert "implemented nowhere" not in source
+    assert "ProcessCycle" in source, "the docstring names what executes PROCESS"
 
 
 def test_a_stage_name_outside_the_nine_says_to_name_a_position():
