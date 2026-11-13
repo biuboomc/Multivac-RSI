@@ -183,6 +183,173 @@ def check_stack_patch(base: LoopStructure, patch: Mapping[str, Any], result: Loo
             raise LoopPatchError(f"{plugin}: {error}") from None
 
 
+# ------------------------------------------------------ the stack as a tree
+#: Where ``insert_layer`` takes a new layer's agent, driver, harness, image and
+#: budget from: never the op, only the run configuration's template.
+TEMPLATE_REF = "template"
+HOST_MODES = ("legacy", "platform")
+
+
+class StackTree:
+    """The runs of a stack below its root, top to bottom, as edits see them.
+
+    ``rows`` are ``(key, settings, owned)`` from the run directly below the
+    root down to the base run (L0 of ``accepted: base``), which is last.
+    ``owned`` says whether the root started that run (flat ownership), which is
+    what lets the root adopt it again when the layer over it is removed.
+
+    ``mode`` is the root's: ``legacy`` (root-is-top: the root *is* the top
+    layer, with an Agent, and counts in the height) or ``platform`` (the
+    stack host: a root without an Agent above the top layer). Paths name the
+    process newloops from the root down by their current level names, so
+    ``L1/L0`` is the newloop L1 runs its lower run in.
+
+    Pure: :meth:`check` refuses an edit with a
+    :class:`~rsiplat.loop_patch.LoopPatchError`, and :meth:`inserted` /
+    :meth:`removed` return the tree after one; nothing is spawned here.
+    """
+
+    def __init__(self, rows, *, mode: str = "legacy", accepted: str = "base",
+                 max_height: int | None = None, root_settings: Mapping[str, Any] | None = None):
+        if mode not in HOST_MODES:
+            raise ValueError("stack.host is " + " or ".join(HOST_MODES))
+        self.rows = [(str(key), dict(settings or {}), bool(owned)) for key, settings, owned in rows]
+        if len(self.rows) < 1:
+            raise ValueError("a stack holds at least its base run")
+        self.mode, self.accepted = mode, accepted
+        self.max_height = max_height
+        self.root_settings = dict(root_settings or {})
+
+    def _copy(self, rows) -> "StackTree":
+        return StackTree(rows, mode=self.mode, accepted=self.accepted, max_height=self.max_height,
+                         root_settings=self.root_settings)
+
+    @property
+    def height(self) -> int:
+        """Upper layers, the root counted when it is the top layer."""
+        return len(self.rows) - 1 + (1 if self.mode == "legacy" else 0)
+
+    def _index(self, position: int) -> int:
+        return len(self.rows) - 1 - position
+
+    @property
+    def origin(self) -> int:
+        return self.height if self.accepted == "top" else 0
+
+    def name(self, position: int) -> str:
+        """The current level name of the run at ``position`` (-1 is a legacy root)."""
+        index = self.height if position < 0 else self._index(position)
+        return f"L{index - self.origin}"
+
+    def paths(self) -> list[str]:
+        names = [self.name(position) for position in range(len(self.rows))]
+        return ["/".join(names[:position + 1]) for position in range(len(names))]
+
+    def levels(self) -> dict:
+        origin = self.origin
+        root = ({"index": self.height, "level": self.height - origin}
+                if self.mode == "legacy" else None)
+        return {"origin": origin, "root": root,
+                "layers": [{"key": key, "index": self._index(position),
+                            "level": self._index(position) - origin}
+                           for position, (key, _settings, _owned) in enumerate(self.rows)]}
+
+    def settings_below_root(self) -> list[dict]:
+        """The ``layers`` array of the top run below the root, from L1 up."""
+        return [dict(settings) for _key, settings, _owned in reversed(self.rows[:-1])]
+
+    def _author(self, author: str) -> int | None:
+        """The author's position; None for the operator."""
+        from rsiplat.loop_patch import LoopPatchError
+        if author == "operator":
+            return None
+        names = {self.name(position): position for position in range(len(self.rows))}
+        if self.mode == "legacy":
+            names[self.name(-1)] = -1
+        if author not in names:
+            raise LoopPatchError(f"{author!r} is not a layer of this stack (it holds "
+                                 + ", ".join(sorted(names)) + ")", code="not_allowed")
+        position = names[author]
+        if position == len(self.rows) - 1:
+            raise LoopPatchError(f"{author} is the base run (L0 of the stack's own numbering), which "
+                                 "has no edit rights on the stack", code="not_allowed")
+        return position
+
+    def _locate(self, path, what: str) -> int:
+        from rsiplat.loop_patch import LoopPatchError
+        paths = self.paths()
+        if self.mode == "legacy" and path == self.name(-1):
+            raise LoopPatchError(
+                f"{path} is the root of a root-is-top stack: nothing can be inserted above it or "
+                "removed from it, because the root is the process the stack runs in. A stack that "
+                "grows at its top runs under the platform host (stack.host: platform)",
+                code="not_allowed")
+        if path not in paths:
+            raise LoopPatchError(f"{what} names a process newloop of this stack ("
+                                 + ", ".join(paths) + f"), not {path!r}")
+        return paths.index(path)
+
+    def check(self, op: Mapping[str, Any], *, author: str) -> dict:
+        """The edit ``op`` as this stack would execute it, or a refusal."""
+        from rsiplat.loop_operations.layer import LAYER_SETTINGS, check_settings
+        from rsiplat.loop_patch import LoopPatchError
+        kind = op.get("op")
+        if kind not in ("insert_layer", "remove_layer"):
+            raise LoopPatchError(f"{kind!r} is not an edit of the stack")
+        mover = self._author(str(author))
+        position = self._locate(op.get("above" if kind == "insert_layer" else "at"),
+                                "insert_layer above" if kind == "insert_layer" else "remove_layer at")
+        if mover is not None and not mover < position:
+            raise LoopPatchError(f"{author} edits only strictly below itself (design §3.7); "
+                                 f"{kind} at {self.paths()[position]} is not below it",
+                                 code="not_allowed")
+        if kind == "remove_layer" and position == len(self.rows) - 1:
+            raise LoopPatchError("the base run is never removed: it is the run the stack exists for",
+                                 code="not_allowed")
+        if position != 0:
+            raise LoopPatchError(
+                f"{kind} at {self.paths()[position]} is executed by the layer that runs that newloop; "
+                "this step edits only the root's own lower run (forwarding an edit down the "
+                "stack is a later step)", code="unsupported")
+        if kind == "remove_layer":
+            if not self.rows[position + 1][2]:
+                raise LoopPatchError(
+                    f"removing {self.name(position)} hands its lower run to the root, and the root "
+                    f"never owned {self.name(position + 1)} ({self.name(position)} started it), so it "
+                    "cannot adopt it again", code="unsupported")
+            return {"op": "remove_layer", "position": position}
+        if self.max_height is None or self.height + 1 > self.max_height:
+            raise LoopPatchError(f"the stack is {self.height} high and stack.max_height is "
+                                 f"{self.max_height}; insert_layer would exceed it", code="not_allowed")
+        template = ("a new layer's agent, driver, harness, image and budget come from the run "
+                    "configuration's stack.layer_template only")
+        if op.get("layer", TEMPLATE_REF) != TEMPLATE_REF:
+            raise LoopPatchError(f"insert_layer takes layer: {TEMPLATE_REF!r}; {template}",
+                                 code="not_allowed")
+        settings = op.get("settings") or {}
+        if not isinstance(settings, Mapping):
+            raise LoopPatchError("insert_layer settings is an object of the layer's own settings")
+        foreign = set(settings) - set(LAYER_SETTINGS)
+        if foreign:
+            raise LoopPatchError(f"insert_layer settings may set {', '.join(LAYER_SETTINGS)}, not "
+                                 f"{', '.join(sorted(foreign))}: {template}", code="not_allowed")
+        try:
+            settings = check_settings(settings, "insert_layer settings")
+        except (ValueError, TypeError) as error:
+            raise LoopPatchError(str(error)) from None
+        return {"op": "insert_layer", "position": position, "settings": settings}
+
+    def inserted(self, position: int, key: str, settings: Mapping[str, Any]) -> "StackTree":
+        rows = list(self.rows)
+        rows.insert(position, (key, dict(settings), True))
+        return self._copy(rows)
+
+    def removed(self, position: int) -> "StackTree":
+        rows = list(self.rows)
+        del rows[position]
+        return self._copy(rows)
+
+
 # ----------------------------------------------------------- the operations
 def _stack(call: Mapping[str, Any]):
     stack = call.get(STACK_SERVICE)
@@ -302,6 +469,6 @@ class LowerRun(ProcessCycle):
 
 __all__ = ["ACCEPT", "ACTIVATION", "AGENT_ACTIVATION", "AWAIT_ABOVE", "CARRIED", "LOWER_OUTPUTS",
            "LowerRun", "OBSERVE_LOWER", "PATCHABLE", "PROPAGATE_UP", "RECORD", "STACK_OPERATIONS",
-           "STACK_SERVICE", "VALIDATE_DECISION", "accept", "activation", "agent_activation",
+           "STACK_SERVICE", "StackTree", "TEMPLATE_REF", "VALIDATE_DECISION", "accept", "activation", "agent_activation",
            "await_above", "check_stack_patch", "compile_stack", "is_stack", "observe_lower",
            "process_newloop", "propagate_up", "record", "validate_decision"]

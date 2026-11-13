@@ -105,7 +105,13 @@ CHAIN_SCHEMA = "rsiplat.loop_structure_versions.v1"
 #: The operations a patch may carry, in the order the spec lists them.
 PATCH_OPS: tuple[str, ...] = ("set_options", "swap_plugin", "replace_op", "insert_op",
                               "remove_op", "set_position", "define_op",
-                              "replace_structure")
+                              "replace_structure", "insert_layer", "remove_layer")
+
+#: The ops that edit a stack's tree of process newloops rather than one loop
+#: structure (design §3.4). They are read like every op here and checked by
+#: :meth:`rsiplat.loop_operations.stack.StackTree.check`; the run whose own
+#: lower run they change executes them, so :func:`apply_patch` never does.
+STACK_OPS: frozenset[str] = frozenset({"insert_layer", "remove_layer"})
 
 #: The keys a patch carries. Anything else is refused: a patch that says more
 #: than this says something nothing reads.
@@ -121,6 +127,8 @@ OP_KEYS: Mapping[str, frozenset[str]] = {
     "set_position": frozenset({"position", "declaration"}),
     "define_op": frozenset({"name", "definition", "sha256"}),
     "replace_structure": frozenset({"structure"}),
+    "insert_layer": frozenset({"above", "layer", "settings"}),
+    "remove_layer": frozenset({"at"}),
 }
 
 #: Prefix of every digest this module writes.
@@ -363,6 +371,10 @@ def _pin_definitions(positions: Mapping[str, Any], definitions: Mapping[str, Any
 def _apply_one(raw: dict[str, Any], op: Mapping[str, Any], *, define: Any,
                definitions: dict[str, Any]) -> None:
     kind = op["op"]
+    if kind in STACK_OPS:
+        raise LoopPatchError(f"{kind} edits the stack, not a loop structure: the layer run whose own "
+                             "lower run it changes executes it at a held boundary",
+                             code="unsupported")
     if kind == "set_options":
         rows, index = _locate(raw, op.get("at"))
         merge, remove = op.get("merge"), op.get("remove")
@@ -754,6 +766,7 @@ __all__ = [
     "PatchResult",
     "PluginAllowlist",
     "REFUSED",
+    "STACK_OPS",
     "StructureChain",
     "apply_patch",
     "canonical",
