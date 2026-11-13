@@ -702,7 +702,9 @@ def cmd_run_patch_loop(args: argparse.Namespace) -> int:
     the controller checks it again when it applies it, because the structure
     may have moved in between.
     """
-    from rsiplat.loop_patch import LoopPatchError, StructureChain, apply_patch, queue_operator_patch
+    from rsiplat.loop_patch import (LoopPatchError, PluginAllowlist, StructureChain, apply_patch,
+                                    check_committed, queue_operator_patch)
+    from rsiplat.op_definitions import OpDefStore, definer
 
     loop_dir = Path(args.run_dir) / "loop"
     chain = StructureChain(loop_dir / "structures")
@@ -726,7 +728,15 @@ def cmd_run_patch_loop(args: argparse.Namespace) -> int:
         if patch.get("base_version") != current["digest"]:
             raise LoopPatchError(f"written against {patch.get('base_version')}, and the run walks "
                                  f"{current['version']} ({current['digest']})", code="conflict")
-        result = apply_patch(chain.structure(current["version"]), patch)
+        store = OpDefStore(loop_dir / "opdefs")
+        result = apply_patch(chain.structure(current["version"]), patch, define=definer(store))
+        known = dict(result.definitions)
+        # The allow-list the controller applies is the launch structure's, so
+        # the same refusal is given here before anything is queued. Resolving
+        # needs the run's package, which only the controller has.
+        check_committed(result.structure, resolve=False,
+                        allowed=PluginAllowlist.for_launch(chain.structure(chain.records()[0]["version"])),
+                        definitions=lambda ref: known[ref] if ref in known else store.get(ref))
     except LoopPatchError as error:
         print(json.dumps({"ok": False, "code": error.code, "op_index": error.op_index,
                           "error": error.describe(), "current_version": current["version"],

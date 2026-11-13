@@ -102,9 +102,11 @@ from rsiplat.loop_runner import (
     CandidateRefused,
     StopLap,
     resolve_one,
+    selection_name,
 )
 from rsiplat.evaluation_backend import TERMINAL_STATES
 from rsiplat.loop_patch import StructureChain, ops_text
+from rsiplat.op_definitions import OpDefStore
 from rsiplat.human_step import OutsideDesk, desk_for_run
 from rsiplat.loop_structure import (
     CYCLE_ORDER,
@@ -726,8 +728,39 @@ def _append(path: Path, row: Mapping[str, Any]) -> None:
                                 default=str) + "\n")
 
 
+def store_definitions(store: Any, journal: Any, definitions: Mapping[str, Any], *,
+                      author: str, round_: int) -> list[str]:
+    """Write what a patch defined into ``loop/opdefs`` and journal each one."""
+    refs = []
+    for ref, definition in dict(definitions or {}).items():
+        stored, new = store.put(definition, author=author, round_=round_)
+        name, _, digest = stored.partition("@")
+        journal.append("loop_op_defined", round=round_, name=name, digest=digest, ref=stored,
+                       kind=definition.get("kind"), author=author, new=bool(new))
+        refs.append(stored)
+    return refs
+
+
+def run_allowlist(chain: Any, config: Any) -> Any:
+    """The plugin allow-list, fixed from the launch structure (``v0000``)."""
+    from rsiplat.loop_patch import PluginAllowlist
+    try:
+        launch = chain.structure(chain.records()[0]["version"])
+    except (IndexError, KeyError, OSError, ValueError):
+        launch = None
+    extra = []
+    try:
+        declared = dict(config.loop_selection() or {})
+    except Exception:  # noqa: BLE001 - a config without a selection declares none
+        declared = {}
+    if isinstance(declared.get("plugin"), str):
+        extra.append(declared["plugin"])
+    return PluginAllowlist.for_launch(launch, extra=extra)
+
+
 def apply_operator_patches(loop_dir: Path, chain: Any, journal: Any, *, round_: int,
-                           package_root: Any = None, allowed: Any = None) -> list[dict[str, Any]]:
+                           package_root: Any = None, allowed: Any = None,
+                           opdefs: Any = None) -> list[dict[str, Any]]:
     """Apply what ``rsiplat run patch-loop`` queued, in the order it was queued.
 
     The operator is one more author, held to the same rule as a layer: the
@@ -754,9 +787,14 @@ def apply_operator_patches(loop_dir: Path, chain: Any, journal: Any, *, round_: 
                 raise LoopPatchError(
                     f"written against {patch.get('base_version') if isinstance(patch, Mapping) else None}, "
                     f"and this run walks {current['version']} ({current['digest']})", code="conflict")
-            result = apply_patch(base, patch)
+            from rsiplat.op_definitions import definer
+            result = apply_patch(base, patch,
+                                 define=definer(opdefs) if opdefs is not None else None)
+            known = dict(result.definitions)
             check_committed(result.structure, package_root=package_root,
-                            resolve=package_root is not None, allowed=allowed)
+                            resolve=package_root is not None, allowed=allowed,
+                            definitions=(lambda ref: known[ref] if ref in known
+                                         else opdefs.get(ref)) if opdefs is not None else None)
         except LoopPatchError as error:
             journal.append("loop_patch_refused", round=round_, author=author, kind="patch",
                            op_index=error.op_index, code=error.code,
@@ -772,6 +810,8 @@ def apply_operator_patches(loop_dir: Path, chain: Any, journal: Any, *, round_: 
             settle_operator_patch(loop_dir, path, applied=False,
                                   detail={"code": "invalid", "reason": str(error), "round": round_})
             continue
+        if result.definitions:
+            store_definitions(opdefs, journal, result.definitions, author=author, round_=round_)
         row = chain.record(result.structure, kind="patch", author=author, round_=round_,
                            patch=dict(patch), note=str(queued.get("note") or patch.get("note") or ""))
         journal.append("loop_structure_patched", round=round_, version=row["version"],
@@ -834,6 +874,13 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             operation = None
         if operation is not None and operation.name == outcome.operation and operation.plugin:
             row["plugin"] = operation.plugin
+            pinned = (operation.options or {}).get("definition")
+            if isinstance(pinned, str) and "@" in pinned:
+                # A defined operation is its interpreter *and* the definition's
+                # address: "prompt_edit@sha256:...".
+                row["definition"] = pinned
+                row["plugin_ref"] = (selection_name(operation.plugin) + "@"
+                                     + pinned.partition("@")[2])
         return row
 
     def before_step(step, operation):
@@ -1003,9 +1050,13 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     chain = StructureChain(loop_dir / "structures")
     walking: dict[str, Any] = dict(chain.ensure_initial(structure))
     package_root = getattr(config, "package", None)
+    # Fixed here from the launch structure, so no committed structure widens
+    # what the next one may select.
+    allowed = run_allowlist(chain, config)
+    opdefs = OpDefStore(loop_dir / "opdefs")
     attach = getattr(getattr(host, "layer_link", None), "attach_structure", None)
     if callable(attach):
-        attach(chain, package_root=package_root)
+        attach(chain, package_root=package_root, allowed=allowed, opdefs=opdefs)
     rounds = config.loop_rounds()
     if rounds is None:
         # Declared "until_stop": the lap count is the stop policy's. Both ways
@@ -1072,6 +1123,10 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 # ``from_dict`` and not a second parse of a configuration form.
                 structure = LoopStructure.from_dict(dict(handed["loop"]))
                 kind = str(handed.get("kind") or "replace")
+                if handed.get("definitions"):
+                    store_definitions(opdefs, journal, handed["definitions"],
+                                      author=str(handed.get("author") or "layer_above"),
+                                      round_=index)
                 row = chain.record(structure, kind=kind,
                                    author=str(handed.get("author") or "layer_above"),
                                    round_=index, patch=handed.get("patch"),
@@ -1101,7 +1156,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             # the same boundary, after the layer's, each against what is
             # current by then -- so a stale one is refused, not merged.
             for applied in apply_operator_patches(loop_dir, chain, journal, round_=index,
-                                                  package_root=package_root):
+                                                  package_root=package_root, allowed=allowed,
+                                                  opdefs=opdefs):
                 structure = applied["structure"]
                 walking = dict(applied["row"])
                 patches.append({"round": index, "version": walking["version"],

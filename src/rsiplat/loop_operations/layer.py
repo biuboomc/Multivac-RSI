@@ -1011,7 +1011,13 @@ class LayerCoordinator:
                     "\"<what and why>\" --patch <file.json>` (or `--patch-from-inventory <key>`), a "
                     "rsiplat.loop_patch.v1 object whose base_version is that digest (`--base-version <digest>` "
                     "sets it). A patch written against another version is refused as a conflict and changes "
-                    "nothing; read `rsiplat layer status` for the current digest and write it again.")
+                    "nothing; read `rsiplat layer status` for the current digest and write it again. A "
+                    "committed loop selects only allowlisted plugins: names the platform registers, the task "
+                    "package's own code, and module:attr targets the run configuration declared; any other "
+                    "module:attr is refused (not_allowed). A new kind of step is a define_op carrying an "
+                    "rsiplat.opdef.v1 definition (kind prompt or prompt_edit, a template, inputs, outputs) "
+                    "selected with plugin prompt / prompt_edit and options.definition = its name, which the "
+                    "patch pins to name@sha256.")
             if not self.lower_object:
                 lines.append(
                     "A loop commit will be refused until this layer names the improvement object of the cycle "

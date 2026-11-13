@@ -192,6 +192,35 @@ def declared_selections(structure: LoopStructure) -> tuple[str, ...]:
     return tuple(seen.values())
 
 
+def registered_forms(selections, group: str = OPERATION_GROUP) -> tuple[str, ...]:
+    """Bare names the platform registers, spelled where their code is.
+
+    A source snapshot has no distribution metadata, so a bare ``prompt_edit``
+    would find no entry point there. A bare name that no installed
+    distribution declares and :data:`rsiplat.loop_operations.REGISTERED_OPERATIONS`
+    does is resolved as ``name = module:attr`` from that table; every other
+    selection is passed through unchanged.
+    """
+    selections = tuple(selections)
+    if group != OPERATION_GROUP:
+        return selections
+    from rsiplat.loop_operations import REGISTERED_OPERATIONS
+    from rsiplat.plugin_reference import installed
+
+    found = None
+    out = []
+    for selection in selections:
+        text = str(selection)
+        name = text.strip()
+        if "=" not in text and name in REGISTERED_OPERATIONS:
+            if found is None:
+                found = {entry.name for entry in installed(group)}
+            if name not in found:
+                text = f"{name} = {REGISTERED_OPERATIONS[name]}"
+        out.append(text)
+    return tuple(out)
+
+
 def resolve_operations(structure: LoopStructure, *, package_root: Path | str | None = None,
                        group: str = OPERATION_GROUP) -> dict[str, Any]:
     """Resolve and load every operation the structure names.
@@ -204,7 +233,7 @@ def resolve_operations(structure: LoopStructure, *, package_root: Path | str | N
     """
     from rsiplat.plugin_reference import resolve
 
-    selections = declared_selections(structure)
+    selections = registered_forms(declared_selections(structure), group)
     if not selections:
         return {}
     entries = resolve(group, selections, package_root=package_root)
@@ -230,7 +259,7 @@ def resolve_one(selection: str, *, package_root: Path | str | None = None,
     """
     from rsiplat.plugin_reference import resolve
 
-    for entry in resolve(group, (selection,), package_root=package_root):
+    for entry in resolve(group, registered_forms((selection,), group), package_root=package_root):
         operator = entry.load()
         if not callable(operator):
             raise LoopRunError(

@@ -50,9 +50,23 @@ structure schema has no field for any of them and refuses unknown keys -- so a
 patch cannot touch them either. ``replace_structure`` goes through the same
 parse and is refused for the same reason when it tries.
 
-``define_op`` is reserved here: op definitions as data arrive with the
-plugin allow-list, and until then a patch that carries one is refused with
-code ``unsupported`` rather than ignored.
+``define_op`` carries an operation *definition* as data
+(:mod:`rsiplat.op_definitions`): it is checked, addressed by its sha256, and a
+``prompt`` / ``prompt_edit`` operation in the same patch whose
+``options.definition`` names it by its bare name is pinned to that address. A
+receiver that stores no definitions refuses it with code ``unsupported``
+rather than ignoring it.
+
+What a committed structure may select
+-------------------------------------
+:class:`PluginAllowlist`. A selection is one of: a name the platform registers
+(:data:`rsiplat.loop_operations.REGISTERED_OPERATIONS`) or an installed
+distribution declares; code the task package carries (``package:``); or a
+``module:attr`` whose target is registered or was declared by the run's own
+configuration at launch. Anything else -- ``evolve = os:system`` -- is refused
+with code ``not_allowed`` and the reason, before it is imported. The list is
+built from the launch structure, never from a committed one, so no layer can
+widen it.
 
 The version chain
 -----------------
@@ -319,11 +333,31 @@ def apply_patch(structure: LoopStructure, patch: Mapping[str, Any], *,
             raise
         except (LoopStructureError, ValueError, TypeError, KeyError) as error:
             raise LoopPatchError(str(error), op_index=index) from None
+    if definitions:
+        _pin_definitions(raw.get("positions") or {}, definitions)
     try:
         result = require_total(parse_declared_loop(raw), where="the patched loop")
     except (LoopStructureError, ValueError, TypeError) as error:
         raise LoopPatchError("the patched loop is refused: " + str(error)) from None
     return PatchResult(structure=result, ops=summary(patch), definitions=definitions)
+
+
+def _pin_definitions(positions: Mapping[str, Any], definitions: Mapping[str, Any]) -> None:
+    """Pin ``options.definition: <name>`` to the address this patch defined it at."""
+    by_name = {ref.partition("@")[0]: ref for ref in definitions}
+    for rows in positions.values():
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            nested = row.get("newloop")
+            if isinstance(nested, dict):
+                _pin_definitions(nested.get("positions") or {}, definitions)
+            options = row.get("options")
+            if (interpreter_of(row.get("plugin")) and isinstance(options, dict)
+                    and options.get("definition") in by_name):
+                options["definition"] = by_name[options["definition"]]
 
 
 def _apply_one(raw: dict[str, Any], op: Mapping[str, Any], *, define: Any,
@@ -437,13 +471,137 @@ def layer_selections(structure: LoopStructure, path: str = "") -> list[str]:
     return layer_operations(structure, path)
 
 
+def walk_operations(structure: LoopStructure, path: str = ""):
+    """``(address, operation)`` for every operation, nested ones included."""
+    for position in CYCLE_ORDER:
+        for operation in structure.at(position):
+            where = f"{path}{position.value}:{operation.name}"
+            yield where, operation
+            if operation.newloop is not None:
+                yield from walk_operations(operation.newloop, where + "/")
+
+
+def _split_selection(selection: Any) -> tuple[str, str]:
+    name, separator, value = str(selection or "").partition("=")
+    return name.strip(), (value.strip() if separator else "")
+
+
+def interpreter_of(selection: Any) -> str:
+    """``prompt`` / ``prompt_edit`` when this selection is a definition interpreter, else ``""``."""
+    from rsiplat.loop_operations import REGISTERED_OPERATIONS
+    from rsiplat.op_definitions import INTERPRETERS
+
+    name, value = _split_selection(selection)
+    for kind in INTERPRETERS:
+        if (not value and name == kind) or (value and value == REGISTERED_OPERATIONS[kind]):
+            return kind
+    return ""
+
+
+class PluginAllowlist:
+    """What a committed or patched structure may select, fixed at launch.
+
+    ``registered`` is the platform's table plus installed entry points (an
+    installed name never replaces a registered one); ``declared`` are the
+    ``module:attr`` targets the run configuration itself selected. A
+    ``package:`` reference is the task package's own code and is allowed.
+    """
+
+    def __init__(self, *, declared: Sequence[str] = (), registered: Mapping[str, str] | None = None,
+                 group: str = "rsiplat.loop_operations"):
+        from rsiplat.loop_operations import REGISTERED_OPERATIONS
+
+        names = dict(REGISTERED_OPERATIONS if registered is None else registered)
+        if registered is None:
+            try:
+                from rsiplat.plugin_reference import installed
+                for entry in installed(group):
+                    names.setdefault(entry.name, entry.value)
+            except Exception:  # noqa: BLE001 - no metadata is no installed names
+                pass
+        self.names: dict[str, str] = names
+        targets = set(names.values())
+        for selection in declared:
+            _name, value = _split_selection(selection)
+            if value and not value.startswith("package:"):
+                targets.add(value)
+        self.targets: frozenset[str] = frozenset(targets)
+
+    @classmethod
+    def for_launch(cls, structure: LoopStructure | None, *, extra: Sequence[str] = (),
+                   registered: Mapping[str, str] | None = None) -> "PluginAllowlist":
+        """The list a run fixes from its launch structure and declared selection."""
+        declared = [op.plugin for _where, op in walk_operations(structure)
+                    if op.plugin] if structure is not None else []
+        return cls(declared=[*declared, *[s for s in extra if s]], registered=registered)
+
+    def why_not(self, selection: str) -> str:
+        """Why one selection is refused, or ``""`` when it is allowed."""
+        name, value = _split_selection(selection)
+        if not value:
+            if name in self.names:
+                return ""
+            return (f"{name!r} is not a registered loop operation (registered: "
+                    + ", ".join(sorted(self.names)) + ")")
+        if value.startswith("package:") or value in self.targets:
+            return ""
+        return (f"{name} = {value} names code that is neither registered with the platform, "
+                "nor the task package's own (package:...), nor declared by this run's "
+                "configuration at launch; a committed loop may only select allowlisted plugins")
+
+    def check(self, structure: LoopStructure) -> None:
+        for where, operation in walk_operations(structure):
+            if not operation.plugin:
+                continue
+            reason = self.why_not(operation.plugin)
+            if reason:
+                raise LoopPatchError(f"{where}: {reason}", code="not_allowed")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"names": sorted(self.names), "targets": sorted(self.targets)}
+
+
+def check_definitions(structure: LoopStructure, lookup: Any) -> None:
+    """Every interpreter operation pins a definition of its kind that fits it.
+
+    ``lookup(ref)`` returns the stored or just-defined definition, or raises.
+    """
+    from rsiplat.op_definitions import OpDefError, parse_reference
+
+    for where, operation in walk_operations(structure):
+        kind = interpreter_of(operation.plugin)
+        if not kind:
+            continue
+        ref = (operation.options or {}).get("definition")
+        try:
+            parse_reference(ref)
+        except OpDefError:
+            raise LoopPatchError(f"{where}: a {kind} operation pins its definition as "
+                                 f"options.definition = <name>@sha256:<hex>; it has {ref!r}") from None
+        try:
+            definition = lookup(ref)
+        except (OpDefError, KeyError, OSError) as error:
+            raise LoopPatchError(f"{where}: {error}") from None
+        if definition.get("kind") != kind:
+            raise LoopPatchError(f"{where}: {ref} is a {definition.get('kind')} definition and "
+                                 f"{operation.plugin} interprets {kind}")
+        extra = [name for name in operation.outputs if name not in definition.get("outputs", ())]
+        if extra:
+            raise LoopPatchError(f"{where} declares outputs {extra} that {ref} does not produce")
+        unread = [name for name in definition.get("inputs", ()) if name not in operation.inputs]
+        if unread:
+            raise LoopPatchError(f"{where}: {ref} reads inputs {unread} the operation does not declare")
+
+
 def check_committed(structure: LoopStructure, *, package_root: Path | str | None = None,
-                    resolve: bool = True, allowed: Any = None) -> LoopStructure:
+                    resolve: bool = True, allowed: Any = None,
+                    definitions: Any = None) -> LoopStructure:
     """The checks a committed structure passes before any run walks it.
 
     Totality, inputs produced before they are read, no ``layer`` operation,
-    the plugin allow-list when ``allowed`` is given, and a trial resolve of
-    every selection. Raises :class:`LoopPatchError`.
+    the plugin allow-list when ``allowed`` is given, pinned definitions when
+    ``definitions`` (a ``ref -> definition`` lookup) is given, and a trial
+    resolve of every selection. Raises :class:`LoopPatchError`.
     """
     try:
         require_total(structure, where="the committed loop")
@@ -462,6 +620,8 @@ def check_committed(structure: LoopStructure, *, package_root: Path | str | None
             "Layers are stacked in the run configuration, not committed")
     if allowed is not None:
         allowed.check(structure)
+    if definitions is not None:
+        check_definitions(structure, definitions)
     if resolve:
         from rsiplat.loop_runner import resolve_operations
         try:
@@ -592,16 +752,20 @@ __all__ = [
     "PATCH_OPS",
     "PATCH_SCHEMA",
     "PatchResult",
+    "PluginAllowlist",
     "REFUSED",
     "StructureChain",
     "apply_patch",
     "canonical",
     "check_committed",
+    "check_definitions",
     "digest",
+    "interpreter_of",
     "ops_text",
     "pending_operator_patches",
     "queue_operator_patch",
     "read_patch",
     "settle_operator_patch",
     "summary",
+    "walk_operations",
 ]

@@ -168,14 +168,21 @@ class LayerLink:
         self.structure_chain = None
         self.package_root = None
         self.allowed = None
+        #: The run's op-definition store (``op_definitions.OpDefStore``); with
+        #: none, ``define_op`` is refused as unsupported.
+        self.opdefs = None
+        self._define = None
         self._cond = threading.Condition()
 
-    def attach_structure(self, chain, *, package_root=None, allowed=None) -> None:
+    def attach_structure(self, chain, *, package_root=None, allowed=None, opdefs=None) -> None:
         """Say which structure this run walks, so patches have a base to meet."""
+        from rsiplat.op_definitions import definer
         with self._cond:
             self.structure_chain = chain
             self.package_root = package_root
             self.allowed = allowed
+            self.opdefs = opdefs
+            self._define = definer(opdefs) if opdefs is not None else None
 
     def declare_cycle(self, cycle: str) -> None:
         """Say what this run walks in its rounds (:data:`CYCLE_KINDS`).
@@ -377,8 +384,12 @@ class LayerLink:
                     + "; nothing was changed. Read the current structure with `rsiplat layer status` "
                     "and write the patch against its digest", code="conflict")
             result = apply_patch(base_structure, patch, define=self._define)
+            # A definition is known when this patch defines it, a patch already
+            # pending at this boundary did, or the run's store holds it.
+            known = {**dict((pending or {}).get("definitions") or {}), **dict(result.definitions)}
             check_committed(result.structure, package_root=self.package_root,
-                            resolve=self.package_root is not None, allowed=self.allowed)
+                            resolve=self.package_root is not None, allowed=self.allowed,
+                            definitions=self._lookup(known))
         except LoopPatchError as error:
             journal.append("loop_patch_refused", round=round_, author=author, kind=kind,
                            op_index=error.op_index, code=error.code,
@@ -393,7 +404,7 @@ class LayerLink:
                   "note": scrub(str(note))[:4000], "loop": structure.to_dict(), "kind": kind,
                   "author": author, "patch": patch if kind == "patch" else None,
                   "base_version": base, "digest": digest(structure), "ops": result.ops,
-                  "depth": structure.depth, "definitions": dict(result.definitions)}
+                  "depth": structure.depth, "definitions": known}
         if chain is not None:
             record["next_version"] = chain.next_version()
         with self._cond:
@@ -403,9 +414,18 @@ class LayerLink:
                        base_version=base, ops=ops_text(result.ops) if kind == "patch" else None)
         return record
 
-    #: Op definitions are not accepted yet: ``loop_patch.apply_patch`` refuses
-    #: ``define_op`` as unsupported when this is None.
-    _define = None
+    def _lookup(self, known: Mapping):
+        """``ref -> definition``: what this boundary defined, then the run's store."""
+        from rsiplat.op_definitions import OpDefError
+        store = self.opdefs
+
+        def lookup(ref):
+            if ref in known:
+                return known[ref]
+            if store is None:
+                raise OpDefError(f"no op definition {ref} is known to this run")
+            return store.get(ref)
+        return lookup
 
     def finish(self, result: Mapping) -> None:
         with self._cond:
