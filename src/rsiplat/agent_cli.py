@@ -731,6 +731,17 @@ def cmd_run_patch_loop(args: argparse.Namespace) -> int:
         store = OpDefStore(loop_dir / "opdefs")
         result = apply_patch(chain.structure(current["version"]), patch, define=definer(store))
         known = dict(result.definitions)
+        from rsiplat.loop_operations.stack import check_stack_patch, is_stack
+        if is_stack(chain.structure(current["version"])):
+            # A layer run's own cycle: only what a layer structure takes, and
+            # never through check_committed, which refuses layer operations in
+            # a structure a lower run would walk.
+            check_stack_patch(chain.structure(current["version"]), patch, result.structure)
+            queued = queue_operator_patch(loop_dir, patch, note=args.message, author="operator")
+            print(json.dumps({"ok": True, "queued": str(queued), "base_version": current["digest"],
+                              "base": current["version"], "ops": result.ops,
+                              "applies": "at the layer's next round boundary"}))
+            return 0
         # The allow-list the controller applies is the launch structure's, so
         # the same refusal is given here before anything is queued. Resolving
         # needs the run's package, which only the controller has.

@@ -57,13 +57,19 @@ One lap per boundary
 --------------------
 
 :class:`LayerCoordinator` follows its lower run and, at each held boundary,
-executes **one lap** of its own level through
-:class:`~rsiplat.loop_runner.LoopRunner`: the ``newloop`` step hands over what
-the lower run produced, and the ``experiment->observe`` step is this module's
-:func:`layer`, resolved out of the entry-point group like any operator. Each
-lap lands in ``control/layer/laps.jsonl`` as a
+executes **one lap** of its own cycle through
+:class:`~rsiplat.loop_runner.LoopRunner`. That cycle is no longer
+:func:`own_level`'s single ``layer`` operation beside an empty newloop: it is
+:func:`rsiplat.loop_operations.stack.compile_stack`'s structure of registered
+layer operations -- await the layer above, observe the run below, consult the
+activation policy, open the Agent's activation, check its decision, run the
+lower cycle as a ``placement: process`` newloop, record -- and the coordinator
+is the ``stack`` service those operations are handed. The declaration
+:func:`declare` makes is unchanged and is still what a run records. Each lap
+lands in ``control/layer/laps.jsonl`` as a
 :class:`~rsiplat.loop_runner.LapOutcome`, so what a boundary did is recorded in
-the same shape every other configured loop records.
+the same shape every other configured loop records. :func:`layer` and the
+``layer_engine`` service remain, deprecated, for one release.
 
 Whether layering helps is a separate, open question that this structure does
 not answer and does not presume on.
@@ -269,7 +275,12 @@ def declare(layers: Sequence[Mapping[str, Any]]) -> LoopStructure:
 
 
 def layer_operations(structure: LoopStructure, path: str = "") -> list[str]:
-    """Where ``structure`` selects the registered ``layer`` operation, at any depth."""
+    """Where ``structure`` selects a layer operation, at any depth.
+
+    The registered ``layer`` object, and the ``layer.*`` operations of a
+    layer's own cycle (:mod:`rsiplat.loop_operations.stack`): none of them runs
+    without the stack a layer run hands it.
+    """
     found: list[str] = []
     for position, ops in structure.operations.items():
         for op in ops:
@@ -277,7 +288,9 @@ def layer_operations(structure: LoopStructure, path: str = "") -> list[str]:
             name = plugin.split("=", 1)[0].strip()
             target = plugin.split("=", 1)[-1].replace(" ", "")
             where = f"{path}{position.value}:{op.name}"
-            if name == "layer" or target.endswith("rsiplat.loop_operations.layer:layer"):
+            if (name == "layer" or name.startswith("layer.")
+                    or target.endswith("rsiplat.loop_operations.layer:layer")
+                    or target.startswith("rsiplat.loop_operations.stack:")):
                 found.append(where)
             if op.newloop is not None:
                 found.extend(layer_operations(op.newloop, where + "/"))
@@ -407,11 +420,14 @@ class LayerCoordinator:
 
     It starts the lower layer run once, follows its boundaries, waits for the
     layer above (when there is one) to release each boundary first, and then
-    executes **one lap of its own level** through
-    :class:`~rsiplat.loop_runner.LoopRunner`. The lap's ``experiment->observe``
-    step is :func:`layer`, resolved from ``rsiplat.loop_operations``, which is
-    where the activation policy is consulted and the Agent is activated. The
-    outcome is applied to the lower layer and the lower layer is released.
+    executes **one lap of its own cycle** through
+    :class:`~rsiplat.loop_runner.LoopRunner`: the structure
+    :func:`~rsiplat.loop_operations.stack.compile_stack` makes of the
+    declaration, whose registered ``layer.*`` operations are handed this
+    coordinator as the ``stack`` service (:data:`StackService`). The waiting
+    for the layer above, the activation policy, the Agent's activation, the
+    release of the lower run (a ``placement: process`` newloop) and the record
+    are each one step of that lap.
 
     Everything about **this layer** comes out of ``structure``: the cycle below
     it, whether that cycle is another layer or the agent-driven base run, and
@@ -488,6 +504,17 @@ class LayerCoordinator:
         self._cond = threading.Condition()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        #: The cycle this layer executes at each boundary: registered layer
+        #: operations around its lower run as a process newloop. Compiled from
+        #: the declaration, versioned in ``loop/structures`` from the start.
+        from rsiplat.loop_operations.stack import LowerRun, compile_stack
+        self.executed = compile_stack(structure, index=index, propagate_up=propagate_up)
+        self.lower_run = LowerRun(self)
+        self.structure_chain = None
+        #: Set by ``layer.await_above`` when the boundary was given up before
+        #: the layer above released it: nothing is released or recorded then.
+        self.abandoned = False
+        self._released_round: int | None = None
         if link is not None:
             link.index = index
             link.rounds_source = lambda: list(self.rounds)
@@ -505,21 +532,29 @@ class LayerCoordinator:
         return not self.lower_is_layer and self.lower_cycle == "configured_loop"
 
     # ---- lifecycle
+    def _runner(self, structure: LoopStructure):
+        from rsiplat.loop_operations.stack import STACK_SERVICE, process_newloop
+        from rsiplat.loop_runner import PROCESS_CYCLES, LoopRunner
+        return LoopRunner(structure, run_dir=self.host.run_dir,
+                          services={STACK_SERVICE: self, "layer_engine": self,
+                                    PROCESS_CYCLES: {process_newloop(structure).name: self.lower_run}})
+
     def start(self) -> "LayerCoordinator":
-        from rsiplat.loop_runner import LoopRunner
+        from rsiplat.loop_patch import StructureChain
         # Resolved before the lower layer starts: an operation nobody installed
         # must fail before a stack has spent anything.
-        self.runner = LoopRunner(own_level(self.structure), run_dir=self.host.run_dir,
-                                 services={"layer_engine": self})
+        self.runner = self._runner(self.executed)
         initial = self.versions.add(self.lower_harness, round_=0, kind="initial", note="initial harness of L"
                                     + str(self.index - 1), author="config")
         self._mirror(initial)
-        self.lower_id = self.service.start(purpose="layer", harness=self.versions.path(initial["version"]))
+        self.lower_id = self.lower_run.start()["lower_id"]
         self.host.trajectory_journal().append("layer_started", index=self.index, level=self.level,
                                               origin=self.origin, lower=self.lower_id,
                                               lower_version=initial["version"],
                                               depth=self.structure.depth,
                                               operations=sorted(self.runner.operations))
+        self.structure_chain = StructureChain(Path(self.host.run_dir) / "loop/structures")
+        self.structure_chain.ensure_initial(self.executed, author="config")
         self._write_history()
         self._thread = threading.Thread(target=self._run, daemon=True, name=f"layer-L{self.level}")
         self._thread.start()
@@ -575,7 +610,7 @@ class LayerCoordinator:
             try:
                 child = self.service.get(self.lower_id)
                 if child.state != "running":
-                    self._lower_finished(child.record())
+                    self.lower_run.finish(child.record())
                     return
                 try:
                     status = self.service.control(self.lower_id).call("status").get("layer") or {}
@@ -638,21 +673,56 @@ class LayerCoordinator:
         except Exception:  # noqa: BLE001 - the deadline still governs
             return True
 
+    def spawn_lower(self) -> str:
+        """Start the run below, on the harness version this layer holds now."""
+        current = self.versions.current()
+        return self.service.start(purpose="layer", harness=self.versions.path(current["version"]))
+
     def _boundary(self, round_: int) -> None:
-        if self.link is not None:
-            self.link.open_boundary(round_)
-            while True:
-                released = self.link.wait_release(round_, 30.0)
-                if released is not None:
-                    break
-                if self._stop.is_set() or self.service.get(self.lower_id).state != "running":
-                    return
-            if released.get("harness"):
-                harness = released["harness"]
-                self.own_updates.append({"source": f"L{self.level + 1} (the layer above you)", **harness})
-            if released.get("notice"):
-                self.own_updates.append({"source": f"L{self.level + 1} notice", "note": released["notice"]})
+        """One held boundary of the run below: one lap of this layer's cycle.
+
+        The lap releases the run below itself (its process newloop). If the lap
+        failed before getting there the boundary is still released here: a
+        layer that cannot decide must not wedge the run below it. A boundary
+        given up while waiting for the layer above is neither released nor
+        recorded, as before.
+        """
+        self._apply_operator_patches(round_)
+        self.abandoned = False
+        self._released_round = None
         self._lap(round_)
+        if self.abandoned:
+            return
+        if self._released_round != round_:
+            self.release_lower(round_)
+        if self.handled_round != round_:
+            self.handled_round = round_
+            self._write_history()
+
+    def await_above(self, round_: int) -> dict | None:
+        """Hold for the layer above; what it released, ``{}`` at the top, None if given up."""
+        if self.link is None:
+            return {}
+        self.link.open_boundary(round_)
+        while True:
+            released = self.link.wait_release(round_, 30.0)
+            if released is not None:
+                break
+            if self._stop.is_set() or self.service.get(self.lower_id).state != "running":
+                return None
+        if released.get("harness"):
+            harness = released["harness"]
+            self.own_updates.append({"source": f"L{self.level + 1} (the layer above you)", **harness})
+        if released.get("notice"):
+            self.own_updates.append({"source": f"L{self.level + 1} notice", "note": released["notice"]})
+        return {"round": released.get("round"),
+                "harness_version": (released.get("harness") or {}).get("version"),
+                "loop_version": (released.get("loop") or {}).get("version"),
+                "notice": bool(released.get("notice"))}
+
+    def release_lower(self, round_: int) -> None:
+        """Let the run below start its next round."""
+        self._released_round = round_
         try:
             self.service.control(self.lower_id).call("layer_release", round=round_, notice=None)
         except ChildRunError as error:
@@ -660,15 +730,73 @@ class LayerCoordinator:
             # Nothing is left to release, and this is not a coordinator fault.
             self.host.trajectory_journal().append("layer_release_unreachable", index=self.index,
                                                   round=round_, code=error.code)
+
+    def handled(self, round_: int, decision: Mapping | None, lower_version) -> dict:
+        """``layer.record``: the boundary is handled, and the history says so."""
         self.handled_round = round_
         self._write_history()
+        decision = dict(decision or {})
+        return {"round": round_, "decision": decision.get("kind"), "version": decision.get("version"),
+                "lower_version": lower_version}
+
+    def propagated_since(self, round_: int) -> int:
+        """``layer.propagate_up``: how many harness changes have moved up so far."""
+        return len(self.link.propagations) if self.link is not None else 0
+
+    def _apply_operator_patches(self, round_: int) -> None:
+        """The operator's queued patches of this layer's own structure.
+
+        ``rsiplat run patch-loop <this run>`` queues them; they take effect at
+        the next boundary, held to :func:`~rsiplat.loop_operations.stack.check_stack_patch`.
+        """
+        from rsiplat.loop_patch import (LoopPatchError, apply_patch, ops_text,
+                                        pending_operator_patches, settle_operator_patch)
+        from rsiplat.loop_operations.stack import check_stack_patch
+        chain = self.structure_chain
+        if chain is None:
+            return
+        loop_dir = Path(self.host.run_dir) / "loop"
+        journal = self.host.trajectory_journal()
+        for path in pending_operator_patches(loop_dir):
+            author = "operator"
+            try:
+                queued = json.loads(path.read_text(encoding="utf-8"))
+                author = str(queued.get("author") or "operator")
+                patch = queued.get("patch")
+                current = chain.current()
+                base = chain.structure(current["version"])
+                if not isinstance(patch, Mapping) or patch.get("base_version") != current["digest"]:
+                    raise LoopPatchError(
+                        f"written against {patch.get('base_version') if isinstance(patch, Mapping) else None}, "
+                        f"and this layer walks {current['version']} ({current['digest']})", code="conflict")
+                result = apply_patch(base, patch)
+                check_stack_patch(base, patch, result.structure)
+                runner = self._runner(result.structure)
+            except (LoopPatchError, OSError, ValueError, TypeError) as error:
+                code = getattr(error, "code", "invalid")
+                reason = error.describe() if isinstance(error, LoopPatchError) else str(error)
+                journal.append("loop_patch_refused", index=self.index, round=round_, author=author,
+                               kind="patch", op_index=getattr(error, "op_index", None), code=code,
+                               reason=scrub(reason)[:600], source="operator")
+                settle_operator_patch(loop_dir, path, applied=False,
+                                      detail={"code": code, "reason": reason, "round": round_})
+                continue
+            row = chain.record(result.structure, kind="patch", author=author, round_=round_,
+                               patch=dict(patch), note=str(queued.get("note") or patch.get("note") or ""))
+            self.executed, self.runner = result.structure, runner
+            journal.append("loop_structure_patched", index=self.index, round=round_,
+                           version=row["version"], parent=row["parent"], digest=row["digest"],
+                           author=author, ops=ops_text(result.ops), source="operator")
+            settle_operator_patch(loop_dir, path, applied=True,
+                                  detail={"version": row["version"], "round": round_})
 
     def _lap(self, round_: int) -> None:
         """One lap of this layer's own cycle, on the platform's loop runner.
 
-        A lap that raises is recorded and the boundary is still released: a
-        layer that cannot decide must not wedge the run below it, which would
-        hold a lease on a stack that has stopped deciding anything.
+        A lap that raises is recorded and the boundary is still released (by
+        :meth:`_boundary`): a layer that cannot decide must not wedge the run
+        below it, which would hold a lease on a stack that has stopped deciding
+        anything.
         """
         carried = {"lower_rounds": list(self.rounds), "lower_result": self.lower_result}
         try:
@@ -677,26 +805,22 @@ class LayerCoordinator:
             self.host.trajectory_journal().append("layer_lap_error", index=self.index, round=round_,
                                                   error_type=type(error).__name__)
             return
+        if self.abandoned:
+            return
         _append(self.root / "laps.jsonl", lap.to_dict())
         if lap.stopped:
             self.host.trajectory_journal().append("layer_lap_stopped", index=self.index, round=round_,
                                                   reason=lap.stopped)
 
-    def decide(self, *, round_: int, step: str, rounds: Sequence[Mapping[str, Any]],
-               options: Mapping[str, Any]) -> dict:
-        """The layer's work at one boundary: look, then act or decline.
-
-        This is what :func:`layer` is called to do, so it takes the lap's step
-        id and the ``lower_rounds`` the lap handed over rather than reading them
-        off the coordinator: the operation's inputs are the operation's.
-        """
+    def view(self, round_: int, step: str, rounds: Sequence[Mapping[str, Any]] | None = None) -> dict:
+        """``layer.observe_lower``: the run below as the activation policy reads it."""
         if isinstance(rounds, list):
             self.rounds = rounds
         # The round boundary *is* the experiment-to-observe connection, so the
         # view carries the step that names it. Widening is additive: schedule
         # and stalled read round / rounds / last_activation_round and are
         # untouched.
-        view = widen_boundary_view(
+        return widen_boundary_view(
             {"layer": self.level, "round": round_, "rounds": list(self.rounds),
              "activations": [a["round"] for a in self.activations if a["kind"] == "round"],
              "last_activation_round": next((a["round"] for a in reversed(self.activations)
@@ -705,7 +829,14 @@ class LayerCoordinator:
             last_verdict=next((a.get("decision") for a in reversed(self.activations)
                                if a.get("decision") is not None), None),
             step=step)
-        policy = self.policy if options == self.settings else load_activation(dict(options).get("activation"))
+
+    def consult(self, view: Mapping[str, Any], options: Mapping[str, Any]) -> bool:
+        """``layer.activation``: whether the policy activates this layer now."""
+        spec = options.get("activation") if "activation" in options else self.settings.get("activation")
+        same = json.dumps(spec, sort_keys=True) == json.dumps(
+            self.settings.get("activation") or {"plugin": "schedule"}, sort_keys=True) or (
+            spec == self.settings.get("activation"))
+        policy = self.policy if same else load_activation(spec)
         try:
             active = bool(policy.active(view))
         except Exception as error:  # noqa: BLE001 - a broken policy must not stall the stack
@@ -713,14 +844,33 @@ class LayerCoordinator:
                                                   error_type=type(error).__name__)
             active = False
         if not active:
-            self.host.trajectory_journal().append("layer_inactive", index=self.index, round=round_)
+            self.host.trajectory_journal().append("layer_inactive", index=self.index,
+                                                  round=int(view["round"]))
+        return active
+
+    def activate(self, round_: int, kind: str, *, max_turns=None, timeout_s=None) -> dict:
+        """``layer.agent_activation``: open one, under the operation's own bounds."""
+        if max_turns is not None:
+            self.max_turns = int(max_turns)
+        if timeout_s is not None:
+            self.activation_timeout_s = float(timeout_s)
+        return self._activate(round_, kind)
+
+    def decide(self, *, round_: int, step: str, rounds: Sequence[Mapping[str, Any]],
+               options: Mapping[str, Any]) -> dict:
+        """Deprecated: the single ``layer`` operation's whole boundary in one call.
+
+        Kept for one release for a structure that still selects ``layer``
+        (:func:`own_level`); a layer run now walks
+        :func:`~rsiplat.loop_operations.stack.compile_stack`'s operations.
+        """
+        view = self.view(round_, step, list(rounds) if isinstance(rounds, list) else None)
+        spec = {"activation": dict(options).get("activation")} if options != self.settings else {}
+        if not self.consult(view, spec):
             return {"lower_harness": None, "lower_loop": None}
         act = self._activate(round_, "round")
         decision = act.get("decision") or {}
         version = decision.get("version")
-        # One decision closes one activation, so a loop commit and a harness
-        # commit are alternatives: the round says which it was rather than
-        # leaving a reader to infer it from the version alone.
         if decision.get("kind") == "loop":
             return {"lower_harness": None, "lower_loop": version}
         return {"lower_harness": version, "lower_loop": None}
@@ -1395,6 +1545,9 @@ def layer(call: Mapping[str, Any]) -> dict:
                          options=dict(call.get("options") or {}))
 
 
+#: The layer's coordinator is the ``stack`` service its operations are handed.
+StackService = LayerCoordinator
+
 __all__ = [
     "ACTIVATION_GROUP",
     "BUILTIN_ACTIVATIONS",
@@ -1406,6 +1559,7 @@ __all__ = [
     "LAYER_SETTINGS",
     "LayerCoordinator",
     "ScheduleActivation",
+    "StackService",
     "StalledActivation",
     "boundary_operation",
     "check_settings",

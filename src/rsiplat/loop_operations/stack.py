@@ -1,0 +1,305 @@
+"""A layer's own cycle, as a structure of registered operations.
+
+Until this module a layer's work at a boundary was one operation (``layer``,
+at experiment->observe) wrapped in Python: waiting for the layer above,
+observing the run below, consulting the activation policy, opening the
+Agent's activation, checking its decision, releasing the run below and
+recording what happened all lived in :class:`LayerCoordinator` methods, and
+the lower cycle was ``LoopStructure.empty()`` -- a newloop that did nothing.
+
+Here each of those is a registered operation at the position it belongs to,
+and the lower run is a real ``placement: process`` newloop:
+
+=====================  ==========================  ==============================
+position               operation                    inputs -> outputs
+=====================  ==========================  ==============================
+observe                ``layer.await_above``        -> above_release
+observe                ``layer.observe_lower``      lower_rounds -> view
+observe->change        ``layer.activation``         view -> active, activation_kind
+change                 ``layer.agent_activation``   view, active, above_release -> decision
+change->experiment     ``layer.validate_decision``  decision -> validated
+change->experiment     ``L{k-1}`` (process newloop) validated -> lower_rounds, lower_result,
+                                                    lower_version; covers experiment
+experiment->observe    ``layer.record``             decision, lower_version -> history_row
+experiment->observe    ``layer.propagate_up``       decision -> propagated (only with propagate_up)
+=====================  ==========================  ==============================
+
+and acceptance (``accepted: base|top``) is :func:`accept`, which
+``LayerEvaluation.final`` calls once.
+
+:func:`compile_stack` turns a configuration's ``layers`` array -- through the
+declaration :func:`rsiplat.loop_operations.layer.declare` already made of it,
+which is unchanged and is still what a run records as its declaration -- into
+this structure. Every operation receives the run's ``stack`` service (the
+layer's :class:`~rsiplat.loop_operations.layer.LayerCoordinator`), which holds
+the child-run service, the link upwards, the harness versions, the ledger and
+the activation store; the per-round sequence is the structure's, walked by
+:class:`~rsiplat.loop_runner.LoopRunner` like any configured loop's.
+
+What a layer's own structure may be patched with
+------------------------------------------------
+A layer edits only what is strictly below it (design §3.7), so no gate path
+lets a layer's Agent change its own structure. The operator may, through the
+same inbox as any configured loop (``rsiplat run patch-loop``), and for now
+only with ``set_options`` on ``layer.activation`` (the policy) and
+``layer.agent_activation`` (turn cap and timeout): :func:`check_stack_patch`.
+Inserting or removing layers is a later step.
+"""
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from rsiplat.loop_runner import ProcessCycle, StopLap
+from rsiplat.loop_structure import (LoopStructure, Operation, Placement, Position,
+                                    newloop_operation)
+
+#: The registered operations of a layer's cycle, by plugin name.
+AWAIT_ABOVE = "layer.await_above"
+OBSERVE_LOWER = "layer.observe_lower"
+ACTIVATION = "layer.activation"
+AGENT_ACTIVATION = "layer.agent_activation"
+VALIDATE_DECISION = "layer.validate_decision"
+RECORD = "layer.record"
+PROPAGATE_UP = "layer.propagate_up"
+ACCEPT = "layer.accept"
+STACK_OPERATIONS = (AWAIT_ABOVE, OBSERVE_LOWER, ACTIVATION, AGENT_ACTIVATION, VALIDATE_DECISION,
+                    RECORD, PROPAGATE_UP, ACCEPT)
+
+#: The service every layer operation is handed.
+STACK_SERVICE = "stack"
+#: What the process newloop hands back each lap, and what is in hand before the first.
+LOWER_OUTPUTS = ("lower_rounds", "lower_result", "lower_version")
+CARRIED = ("lower_rounds", "lower_result")
+#: The options of the two operations an operator may patch, by operation.
+PATCHABLE = {ACTIVATION: frozenset({"activation"}),
+             AGENT_ACTIVATION: frozenset({"max_turns_per_activation", "activation_timeout_s"})}
+
+
+def compile_stack(declaration: LoopStructure, *, index: int, propagate_up: bool) -> LoopStructure:
+    """The executed cycle of the layer ``declaration`` describes.
+
+    ``declaration`` is :func:`~rsiplat.loop_operations.layer.declare`'s output
+    for this layer; its boundary operation's options are the layer's settings
+    and its change newloop is the cycle below, which becomes this structure's
+    process newloop unchanged.
+    """
+    from rsiplat.loop_operations.layer import DEFAULT_ACTIVATION_TIMEOUT_S, DEFAULT_MAX_TURNS
+    from rsiplat.loop_operations.layer import boundary_operation, nested_cycle
+
+    settings = dict(boundary_operation(declaration).options)
+    below = nested_cycle(declaration)
+    activation = {"activation": dict(settings.get("activation") or {"plugin": "schedule"})}
+    agent = {"max_turns_per_activation": int(settings.get("max_turns_per_activation",
+                                                          DEFAULT_MAX_TURNS)),
+             "activation_timeout_s": float(settings.get("activation_timeout_s",
+                                                        DEFAULT_ACTIVATION_TIMEOUT_S))}
+    lower = newloop_operation(
+        f"L{index - 1}", below, inputs=("validated",), outputs=LOWER_OUTPUTS,
+        covers={Position.CHANGE_TO_EXPERIMENT: ("lower_version",),
+                Position.EXPERIMENT: ("lower_result",)},
+        placement=Placement.PROCESS, declared_by="algorithm")
+    record = [Operation(name=RECORD, plugin=RECORD, inputs=("decision", "lower_version"),
+                        outputs=("history_row",), declared_by="algorithm")]
+    if propagate_up:
+        record.append(Operation(name=PROPAGATE_UP, plugin=PROPAGATE_UP, inputs=("decision",),
+                                outputs=("propagated",), declared_by="algorithm"))
+    return LoopStructure(
+        operations={
+            Position.OBSERVE: (
+                Operation(name=AWAIT_ABOVE, plugin=AWAIT_ABOVE, outputs=("above_release",),
+                          declared_by="algorithm"),
+                Operation(name=OBSERVE_LOWER, plugin=OBSERVE_LOWER, inputs=("lower_rounds",),
+                          outputs=("view",), declared_by="algorithm")),
+            Position.OBSERVE_TO_CHANGE: (
+                Operation(name=ACTIVATION, plugin=ACTIVATION, inputs=("view",),
+                          outputs=("active", "activation_kind"), declared_by="algorithm",
+                          options=activation),),
+            Position.CHANGE: (
+                Operation(name=AGENT_ACTIVATION, plugin=AGENT_ACTIVATION,
+                          inputs=("view", "active", "above_release"), outputs=("decision",),
+                          declared_by="algorithm", options=agent),),
+            Position.CHANGE_TO_EXPERIMENT: (
+                Operation(name=VALIDATE_DECISION, plugin=VALIDATE_DECISION, inputs=("decision",),
+                          outputs=("validated",), declared_by="algorithm"),
+                lower),
+            Position.EXPERIMENT_TO_OBSERVE: tuple(record)},
+        available=CARRIED,
+        note=(f"L{index} of a layer stack, as registered operations. Its lap is one round boundary: "
+              f"wait for the layer above, observe L{index - 1}, consult the activation policy, open "
+              f"the Agent's activation, check its decision, let L{index - 1} (another process) run "
+              "its next round, and record. Compiled from the configuration's layers array by "
+              "rsiplat.loop_operations.stack.compile_stack."))
+
+
+def is_stack(structure: LoopStructure) -> bool:
+    """Whether ``structure`` is a layer's own cycle (it selects the stack operations)."""
+    return any(op.plugin == AWAIT_ABOVE for op in structure.at(Position.OBSERVE))
+
+
+def process_newloop(structure: LoopStructure) -> Operation:
+    rows = [op for op in structure.at(Position.CHANGE_TO_EXPERIMENT)
+            if op.newloop is not None and op.placement is Placement.PROCESS]
+    if len(rows) != 1:
+        raise ValueError("a layer's cycle holds exactly one process newloop, its lower run")
+    return rows[0]
+
+
+def check_stack_patch(base: LoopStructure, patch: Mapping[str, Any], result: LoopStructure) -> None:
+    """What may be patched in a layer's own structure, and that it still is one.
+
+    Raises :class:`~rsiplat.loop_patch.LoopPatchError` (``not_allowed`` for an op
+    outside what a layer structure takes, ``invalid`` for options that would
+    not load).
+    """
+    from rsiplat.loop_operations.layer import check_settings, load_activation
+    from rsiplat.loop_patch import LoopPatchError, canonical, read_patch
+
+    patch = read_patch(patch)
+    allowed = {f"{Position.OBSERVE_TO_CHANGE.value}:{ACTIVATION}",
+               f"{Position.CHANGE.value}:{AGENT_ACTIVATION}"}
+    for index, op in enumerate(patch["ops"]):
+        if op.get("op") != "set_options" or op.get("at") not in allowed:
+            raise LoopPatchError(
+                f"a layer's own structure takes set_options at {' or '.join(sorted(allowed))} "
+                f"only; {op.get('op')} at {op.get('at')!r} would change the stack itself, which is "
+                "not editable yet (insert_layer / remove_layer are a later step), and a layer never "
+                "edits its own structure", code="not_allowed", op_index=index)
+    if canonical(process_newloop(base).to_dict()) != canonical(process_newloop(result).to_dict()):
+        raise LoopPatchError("the lower run's process newloop is fixed by the run configuration",
+                             code="not_allowed")
+    for position, plugin in ((Position.OBSERVE_TO_CHANGE, ACTIVATION),
+                             (Position.CHANGE, AGENT_ACTIVATION)):
+        options = dict(next(op for op in result.at(position) if op.plugin == plugin).options)
+        unknown = set(options) - PATCHABLE[plugin]
+        if unknown:
+            raise LoopPatchError(f"{plugin} takes " + ", ".join(sorted(PATCHABLE[plugin]))
+                                 + "; not " + ", ".join(sorted(unknown)))
+        try:
+            if plugin == ACTIVATION:
+                load_activation(options.get("activation"))
+            else:
+                check_settings(options, plugin)
+        except (ValueError, TypeError) as error:
+            raise LoopPatchError(f"{plugin}: {error}") from None
+
+
+# ----------------------------------------------------------- the operations
+def _stack(call: Mapping[str, Any]):
+    stack = call.get(STACK_SERVICE)
+    if stack is None:
+        raise ValueError("a layer operation runs in a layer run, which hands it the stack it drives "
+                         "as the 'stack' service; a loop with no stack below it has nothing for it to do")
+    return stack
+
+
+def await_above(call: Mapping[str, Any]) -> dict:
+    """Hold this boundary for the layer above, and take what it released."""
+    stack = _stack(call)
+    released = stack.await_above(int(call["round"]))
+    if released is None:
+        stack.abandoned = True
+        raise StopLap("the layer above never released this boundary before the run stopped or "
+                      "the run below ended")
+    return {"above_release": released}
+
+
+def observe_lower(call: Mapping[str, Any]) -> dict:
+    """The run below as this boundary sees it."""
+    stack = _stack(call)
+    rounds = call["inputs"].get("lower_rounds")
+    return {"view": stack.view(int(call["round"]), str(call["step"]),
+                               rounds if isinstance(rounds, list) else None)}
+
+
+def activation(call: Mapping[str, Any]) -> dict:
+    """Whether this layer acts at this boundary: its activation policy."""
+    stack = _stack(call)
+    active = stack.consult(call["inputs"]["view"], dict(call.get("options") or {}))
+    return {"active": active, "activation_kind": "round" if active else None}
+
+
+def agent_activation(call: Mapping[str, Any]) -> dict:
+    """Open the Agent's activation and wait for its decision (or none)."""
+    stack = _stack(call)
+    if not call["inputs"].get("active"):
+        return {"decision": None}
+    options = dict(call.get("options") or {})
+    act = stack.activate(int(call["round"]), "round",
+                         max_turns=options.get("max_turns_per_activation"),
+                         timeout_s=options.get("activation_timeout_s"))
+    return {"decision": dict(act.get("decision") or {}), "activation": act.get("id")}
+
+
+def validate_decision(call: Mapping[str, Any]) -> dict:
+    """What the decision hands the run below.
+
+    The checks themselves ran when the Agent made it -- a refusal belongs in
+    its own gate reply, where it can still write the decision again -- so what
+    reaches here was accepted; this names which object it changed.
+    """
+    decision = call["inputs"].get("decision") or {}
+    kind = str(decision.get("kind") or "")
+    version = decision.get("version")
+    loop = kind in ("loop", "patch")
+    return {"validated": {"kind": kind or None,
+                          "lower_harness": None if loop or not kind else version,
+                          "lower_loop": version if loop else None}}
+
+
+def record(call: Mapping[str, Any]) -> dict:
+    """The boundary is handled: say so in the layer's history."""
+    stack = _stack(call)
+    return {"history_row": stack.handled(int(call["round"]), call["inputs"].get("decision"),
+                                         call["inputs"].get("lower_version"))}
+
+
+def propagate_up(call: Mapping[str, Any]) -> dict:
+    """What of this layer's harness change moved up the stack this boundary."""
+    stack = _stack(call)
+    return {"propagated": stack.propagated_since(int(call["round"]))}
+
+
+def accept(call: Mapping[str, Any]) -> dict:
+    """The acceptance criterion: the stack's verdict, read at the declared origin.
+
+    ``accepted: base`` reads the base run's sealed ``task_finalization.ok``
+    (recursively, through each lower layer's own ``final()``); ``accepted: top``
+    reads this layer's own work, which is done when the run below it reached
+    a terminal state.
+    """
+    lower = dict(call.get("lower") or {})
+    result = lower.get("result") or {}
+    finalization = result.get("task_finalization") or {}
+    if call.get("accepted") == "top":
+        ok = str(lower.get("state") or "") == "completed"
+    else:
+        ok = bool(finalization.get("ok"))
+    base = finalization.get("base") if call.get("lower_is_layer") else finalization
+    return {"ok": ok, "base": base}
+
+
+class LowerRun(ProcessCycle):
+    """The run below this layer: another process, walking its own cycle."""
+
+    def __init__(self, stack):
+        self.stack = stack
+
+    def start(self) -> Mapping[str, Any]:
+        return {"lower_id": self.stack.spawn_lower()}
+
+    def lap(self, call: Mapping[str, Any]) -> Mapping[str, Any]:
+        stack = self.stack
+        stack.release_lower(int(call["round"]))
+        current = stack.versions.current() or {}
+        return {"lower_rounds": list(stack.rounds), "lower_result": stack.lower_result,
+                "lower_version": current.get("version")}
+
+    def finish(self, record: Mapping[str, Any]) -> None:
+        self.stack._lower_finished(record)
+
+
+__all__ = ["ACCEPT", "ACTIVATION", "AGENT_ACTIVATION", "AWAIT_ABOVE", "CARRIED", "LOWER_OUTPUTS",
+           "LowerRun", "OBSERVE_LOWER", "PATCHABLE", "PROPAGATE_UP", "RECORD", "STACK_OPERATIONS",
+           "STACK_SERVICE", "VALIDATE_DECISION", "accept", "activation", "agent_activation",
+           "await_above", "check_stack_patch", "compile_stack", "is_stack", "observe_lower",
+           "process_newloop", "propagate_up", "record", "validate_decision"]

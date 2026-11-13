@@ -310,22 +310,17 @@ class LayerEvaluation:
             return {"ok": False, "reason": "the layer did not start its lower layer"}
         lower = c.lower_record()
         result = lower.get("result") or {}
-        finalization = result.get("task_finalization") or {}
-        base = finalization.get("base") if c.lower_is_layer else finalization
-        if self.accepted == "top":
-            # L0 is this layer, so the verdict is this layer's own: it did its
-            # work if the run below it -- L-1, a component of this measurement
-            # now -- reached a terminal state, because that is what makes the
-            # rounds this layer decided on real ones. What that run sealed is
-            # reported under ``lower`` and ``base``, and does not decide this.
-            ok = str(lower.get("state") or "") == "completed"
-        else:
-            # L0 is the base run, so the verdict is the one that run sealed:
-            # its ``task_finalization.ok``, not merely that its session ended.
-            # A nested stack recurses by construction, because a lower layer's
-            # ``task_finalization`` is its own ``final()`` under the same rule,
-            # so this reads the innermost run's verdict however tall the stack.
-            ok = bool(finalization.get("ok"))
+        # The acceptance criterion is the registered ``layer.accept`` operation
+        # (rsiplat.loop_operations.stack.accept). ``accepted: top`` -- L0 is
+        # this layer, so the verdict is this layer's own: it did its work if the
+        # run below it (L-1, a component of this measurement now) reached a
+        # terminal state; what that run sealed is reported under ``lower`` and
+        # ``base`` and does not decide this. ``accepted: base`` -- L0 is the
+        # base run, so the verdict is the one it sealed, ``task_finalization.ok``,
+        # which recurses through each lower layer's own ``final()``.
+        from rsiplat.loop_operations.stack import accept
+        verdict = accept({"lower": lower, "accepted": self.accepted, "lower_is_layer": c.lower_is_layer})
+        ok, base = verdict["ok"], verdict["base"]
         return {"ok": ok, "accepted": self.accepted, "layer": c.level, "height": c.index,
                 "rounds": c.rounds,
                 "activations": [{key: a.get(key) for key in ("id", "round", "kind", "decision")}

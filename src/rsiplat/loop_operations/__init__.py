@@ -32,7 +32,8 @@ A layer may now commit a structure, or patch one, into the run below it, and
 the lower controller then imports and calls what that structure names. So
 "which code may a committed structure name" stopped being the operator's
 question alone. :data:`REGISTERED_OPERATIONS` is the platform's answer for the
-code it ships: the layer itself, the two interpreters of data-defined
+code it ships: the layer itself and the operations of a layer's own cycle
+(:mod:`rsiplat.loop_operations.stack`), the two interpreters of data-defined
 operations (:mod:`rsiplat.loop_operations.declared`), and the operations of the
 adapted algorithms that live in this package -- which shipped inventories
 already selected by ``module:attr`` and which therefore had to be named
@@ -57,6 +58,14 @@ from typing import Mapping
 #: Name -> ``module:attr`` of every loop operation this distribution carries.
 REGISTERED_OPERATIONS: Mapping[str, str] = MappingProxyType({
     "layer": "rsiplat.loop_operations.layer:layer",
+    "layer.await_above": "rsiplat.loop_operations.stack:await_above",
+    "layer.observe_lower": "rsiplat.loop_operations.stack:observe_lower",
+    "layer.activation": "rsiplat.loop_operations.stack:activation",
+    "layer.agent_activation": "rsiplat.loop_operations.stack:agent_activation",
+    "layer.validate_decision": "rsiplat.loop_operations.stack:validate_decision",
+    "layer.record": "rsiplat.loop_operations.stack:record",
+    "layer.propagate_up": "rsiplat.loop_operations.stack:propagate_up",
+    "layer.accept": "rsiplat.loop_operations.stack:accept",
     "prompt": "rsiplat.loop_operations.declared:prompt",
     "prompt_edit": "rsiplat.loop_operations.declared:prompt_edit",
     "flashrsi.evolve": "rsiplat.loop_operations.flashrsi:evolve",
