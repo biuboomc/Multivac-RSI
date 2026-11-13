@@ -346,18 +346,20 @@ class ChildControlServer:
     def _handle(self, op, request, peer_pid: int | None = None):
         from rsiplat.compute.lease import Requester
         gateway = self.host.gateway
-        if op in {"layer_claim", "layer_handoff", "layer_heartbeat"}:
+        if op in {"layer_claim", "layer_handoff", "layer_heartbeat", "layer_reclaim"}:
             link = getattr(self.host, "layer_link", None)
             if link is None:
                 raise ChildRunError("this run is not a layer of a stack", "not_configured")
             child_id = self.control["child_id"]
-            if op == "layer_claim":
-                # The lease is opened by the owner, the process this child's
-                # parent watch already trusts; where the peer can be read it
-                # must be that process.
+            if op in ("layer_claim", "layer_reclaim"):
+                # The lease is opened (and taken back) by the owner, the process
+                # this child's parent watch already trusts; where the peer can
+                # be read it must be that process.
                 if peer_pid is not None and peer_pid != self.control["parent_pid"]:
                     raise ChildRunError("only the run that started this child claims its driver lease",
                                         "not_owner")
+                if op == "layer_reclaim":
+                    return link.reclaim(str(request.get("token") or ""), child_id=child_id)
                 return link.claim(str(request.get("token") or ""), str(request.get("holder") or "owner"),
                                   child_id=child_id)
             if op == "layer_handoff":
@@ -646,7 +648,8 @@ class ChildRunService:
             raise ChildRunError("the run's wall budget is exhausted", "budget")
 
     # ---- lifecycle
-    def start(self, *, purpose: str, harness: Path, name: str | None = None) -> str:
+    def start(self, *, purpose: str, harness: Path, name: str | None = None,
+              extra_patch=None) -> str:
         from rsiplat.artifacts import path_identity
         from rsiplat.self_iteration import validate_harness
         if purpose not in PURPOSES:
@@ -673,7 +676,7 @@ class ChildRunService:
             if self.budget:
                 platform["task_setup"] = {"options": {"overrides": {"budget": self.budget}}}
             # The config author's patches, then this platform binding.
-            overlay = [*self.patches, platform]
+            overlay = [*self.patches, *overlay_list(extra_patch or [], "extra patch"), platform]
             source = self.source_path
             if source is None:
                 source = root / "source.json"
@@ -755,14 +758,17 @@ class ChildRunService:
                 "harness_sha256": child.harness_sha256, "started_at": child.started_at,
                 "owner": self.label}
 
-    def adopt(self, child_ref: Mapping, *, owner=None) -> str:
+    def adopt(self, child_ref: Mapping, *, owner=None, token: str | None = None) -> str:
         """Drive a child another service started, without starting anything.
 
         The handle has no process: liveness is the pid the owner recorded plus
         the owner's ``child.json``, and the end is read from what the owner
         writes there. ``owner`` is the owning service (or anything with a
         ``stop(child_id, reason=...)``): an adopter's stop is routed to it,
-        because only the owner may signal the process it started.
+        because only the owner may signal the process it started. ``token``
+        is the driver token the owner already lent the lease to, when the
+        owner drew it (a stack edit, ``rsiplat.stack_host``); otherwise one is
+        drawn here and the owner hands the lease to it later.
         """
         ref = dict(child_ref)
         child_id = str(ref.get("child_id") or "")
@@ -775,7 +781,7 @@ class ChildRunService:
             child = _Child(child_id, str(ref.get("purpose") or "layer"), Path(str(ref["root"])),
                            str(ref.get("harness_sha256") or ""), str(ref["socket"]),
                            float(ref.get("started_at") or time.time()), state="running",
-                           token=secrets.token_hex(16), adopted=True, pid=pid,
+                           token=str(token) if token else secrets.token_hex(16), adopted=True, pid=pid,
                            owner=str(ref.get("owner") or ""))
             if not _alive(pid):
                 raise ChildRunError("the child to adopt is not running", "not_running")
@@ -811,6 +817,13 @@ class ChildRunService:
         child = self.get(child_id)
         return self.control(child_id).call("layer_claim", token=child.token,
                                            holder=str(holder or self.label))
+
+    def reclaim(self, child_id: str) -> dict:
+        """The owner takes the lease back from whoever drives (while held)."""
+        child = self.get(child_id)
+        if child.adopted:
+            raise ChildRunError("only the run that started a child takes its lease back", "policy")
+        return self.control(child_id).call("layer_reclaim", token=child.token)
 
     def handoff(self, child_id: str, *, to_token: str, to: str) -> dict:
         """Give the lease this service holds on ``child_id`` to the holder of ``to_token``."""

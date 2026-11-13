@@ -528,6 +528,13 @@ class LayerCoordinator:
         #: lends it to, in the ``driver_relay`` fixture mode.
         self._claimed = False
         self.relay = None
+        #: Executes ``insert_layer`` / ``remove_layer`` on this run's own lower
+        #: run (``rsiplat.stack_host.StackEditor``); None where the run
+        #: configuration declares no ``stack``.
+        self.stack_editor = None
+        #: ``legacy`` (root-is-top: this layer is the top) or ``platform``
+        #: (a stack host above the top layer, with no Agent).
+        self.host_mode = "legacy"
         if link is not None:
             link.index = index
             link.rounds_source = lambda: list(self.rounds)
@@ -552,7 +559,7 @@ class LayerCoordinator:
                           services={STACK_SERVICE: self, "layer_engine": self,
                                     PROCESS_CYCLES: {process_newloop(structure).name: self.lower_run}})
 
-    def start(self) -> "LayerCoordinator":
+    def start(self, adopt: Mapping[str, Any] | None = None) -> "LayerCoordinator":
         from rsiplat.loop_patch import StructureChain
         # Resolved before the lower layer starts: an operation nobody installed
         # must fail before a stack has spent anything.
@@ -560,7 +567,7 @@ class LayerCoordinator:
         initial = self.versions.add(self.lower_harness, round_=0, kind="initial", note="initial harness of L"
                                     + str(self.index - 1), author="config")
         self._mirror(initial)
-        self.lower_id = self.lower_run.start()["lower_id"]
+        self.lower_id = self.lower_run.start(adopt=adopt)["lower_id"]
         self.host.trajectory_journal().append("layer_started", index=self.index, level=self.level,
                                               origin=self.origin, lower=self.lower_id,
                                               lower_version=initial["version"],
@@ -579,6 +586,8 @@ class LayerCoordinator:
             self._cond.notify_all()
         if self.relay is not None:
             self.relay.close()
+        if self.stack_editor is not None:
+            self.stack_editor.close()
         self.service.close()
 
     def lower_record(self) -> dict:
@@ -693,14 +702,23 @@ class LayerCoordinator:
         return f"L{self.level}"
 
     def adopt_lower(self, ref) -> str:
-        """``ProcessCycle.start(adopt=...)``: drive a lower run somebody else started."""
-        return self.service.adopt(ref)
+        """``ProcessCycle.start(adopt=...)``: drive a lower run somebody else started.
+
+        A ``token`` beside the reference is the one its owner already lent the
+        lease to (an inserted layer, ``rsiplat.stack_host``).
+        """
+        ref = dict(ref)
+        token = ref.pop("token", None)
+        return self.service.adopt(ref, token=token) if token else self.service.adopt(ref)
 
     def _claim_driver(self, round_: int) -> None:
         """Open the driver lease on the run below, once, while its boundary is held."""
         if self._claimed or not callable(getattr(self.service, "claim", None)):
             return
         self._claimed = True
+        if getattr(self.service.get(self.lower_id), "adopted", False):
+            # Only the owner opens a lease; an adopter drives on the one lent to it.
+            return
         try:
             self.service.claim(self.lower_id, holder=self.driver_label)
         except ChildRunError as error:
@@ -733,7 +751,13 @@ class LayerCoordinator:
             except ChildRunError as error:
                 self.host.trajectory_journal().append("layer_driver_return_failed", index=self.index,
                                                       round=round_, code=error.code)
-        self._apply_operator_patches(round_)
+        if self._apply_operator_patches(round_):
+            # The stack was edited at this boundary: the run that held it was
+            # lent to a new layer or taken back from a removed one, and is not
+            # released here. The boundary is handled for whichever run this
+            # layer drives now, at its own next hold.
+            self._write_history()
+            return
         self.abandoned = False
         self._released_round = None
         self._lap(round_)
@@ -807,18 +831,55 @@ class LayerCoordinator:
         """``layer.propagate_up``: how many harness changes have moved up so far."""
         return len(self.link.propagations) if self.link is not None else 0
 
-    def _apply_operator_patches(self, round_: int) -> None:
+    def retarget(self, child_id: str, round_: int, *, claimed: bool) -> None:
+        """Drive ``child_id`` from now on, from its hold at ``round_`` (a stack edit)."""
+        self.lower_id = child_id
+        self.handled_round = round_ - 1
+        self._claimed = claimed
+
+    def _restack(self, round_: int, author: str, done: list) -> dict:
+        """Recompile this run's own cycle from the edited tree, and renumber it."""
+        from rsiplat.loop_operations.stack import compile_stack
+        tree = self.stack_editor.tree
+        self.lower_is_layer = len(tree.rows) > 1
+        layers = tree.settings_below_root()
+        if self.host_mode == "legacy":
+            layers.append(dict(self.settings))
+        self.structure = declare(layers + ([dict(self.settings)] if self.host_mode == "platform" else []))
+        self.index = len(layers) + (1 if self.host_mode == "platform" else 0)
+        levels = tree.levels()
+        self.origin = levels["origin"]
+        self.level = self.index - self.origin
+        if self.link is not None:
+            self.link.index = self.index
+        self.executed = compile_stack(self.structure, index=self.index, propagate_up=self.propagate_up)
+        self.runner = self._runner(self.executed)
+        row = self.structure_chain.record(self.executed, kind="stack_edit", author=author, round_=round_,
+                                          note="; ".join(f"{item['event']} {item['label']}" for item in done))
+        journal = self.host.trajectory_journal()
+        for item in done:
+            journal.append(item["event"], **{key: value for key, value in item.items() if key != "event"},
+                           height=tree.height, version=row["version"])
+        journal.append("stack_levels_recomputed", round=round_, index=self.index, level=self.level,
+                       origin=self.origin, height=tree.height, layers=levels["layers"],
+                       paths=tree.paths())
+        return row
+
+    def _apply_operator_patches(self, round_: int) -> bool:
         """The operator's queued patches of this layer's own structure.
 
         ``rsiplat run patch-loop <this run>`` queues them; they take effect at
         the next boundary, held to :func:`~rsiplat.loop_operations.stack.check_stack_patch`.
+        A patch of ``insert_layer`` / ``remove_layer`` ops edits the stack
+        instead (:class:`rsiplat.stack_host.StackEditor`); True when one did.
         """
-        from rsiplat.loop_patch import (LoopPatchError, apply_patch, ops_text,
-                                        pending_operator_patches, settle_operator_patch)
+        from rsiplat.loop_patch import (STACK_OPS, LoopPatchError, apply_patch, ops_text,
+                                        pending_operator_patches, read_patch, settle_operator_patch)
         from rsiplat.loop_operations.stack import check_stack_patch
         chain = self.structure_chain
         if chain is None:
-            return
+            return False
+        edited = False
         loop_dir = Path(self.host.run_dir) / "loop"
         journal = self.host.trajectory_journal()
         for path in pending_operator_patches(loop_dir):
@@ -833,10 +894,24 @@ class LayerCoordinator:
                     raise LoopPatchError(
                         f"written against {patch.get('base_version') if isinstance(patch, Mapping) else None}, "
                         f"and this layer walks {current['version']} ({current['digest']})", code="conflict")
+                kinds = {op["op"] for op in read_patch(patch)["ops"]}
+                if kinds & STACK_OPS:
+                    if kinds - STACK_OPS:
+                        raise LoopPatchError("a patch edits the stack or this layer's own cycle, not both")
+                    if self.stack_editor is None:
+                        raise LoopPatchError("this run declares no stack, so insert_layer and "
+                                             "remove_layer have nothing to edit", code="not_allowed")
+                    done = self.stack_editor.apply(self, round_, read_patch(patch)["ops"], author=author)
+                    row = self._restack(round_, author, done)
+                    settle_operator_patch(loop_dir, path, applied=True,
+                                          detail={"version": row["version"], "round": round_,
+                                                  "edits": done})
+                    edited = True
+                    continue
                 result = apply_patch(base, patch)
                 check_stack_patch(base, patch, result.structure)
                 runner = self._runner(result.structure)
-            except (LoopPatchError, OSError, ValueError, TypeError) as error:
+            except (LoopPatchError, ChildRunError, OSError, ValueError, TypeError) as error:
                 code = getattr(error, "code", "invalid")
                 reason = error.describe() if isinstance(error, LoopPatchError) else str(error)
                 journal.append("loop_patch_refused", index=self.index, round=round_, author=author,
@@ -853,6 +928,7 @@ class LayerCoordinator:
                            author=author, ops=ops_text(result.ops), source="operator")
             settle_operator_patch(loop_dir, path, applied=True,
                                   detail={"version": row["version"], "round": round_})
+        return edited
 
     def _lap(self, round_: int) -> None:
         """One lap of this layer's own cycle, on the platform's loop runner.

@@ -51,7 +51,7 @@ ADAPTER = "layer"
 ACCEPTED = ("base", "top")
 CANDIDATE_KIND = "layer_harness"
 _SOURCES = ("task_evaluations/layer.py", "layer_link.py", "loop_operations/layer.py", "child_runs.py",
-            "loop_operations/stack.py", "loop_operations/relay.py")
+            "loop_operations/stack.py", "loop_operations/relay.py", "stack_host.py")
 _PLATFORM_KEYS = ("run_dir", "child_control")
 
 
@@ -138,7 +138,7 @@ class LayerEvaluation:
 
     def __init__(self, *, base_config, layers, base_patch=None, layer_harness=None, propagate_up=True,
                  lower_ssh=True, final_review=True, budget=None, limits=None, poll_s=10.0, python=None,
-                 accepted="base", driver_relay=None):
+                 accepted="base", driver_relay=None, stack=None, adopt_lower=None):
         from rsiplat.child_runs import overlay_list
         from rsiplat.loop_operations.layer import declare
         if isinstance(base_config, str):
@@ -194,6 +194,19 @@ class LayerEvaluation:
         #: op-only relay layer for a span of rounds (``loop_operations.relay``).
         from rsiplat.loop_operations.relay import check_relay
         self.driver_relay = check_relay(driver_relay)
+        #: ``stack``: the root's host mode, its layer template and height cap
+        #: (``rsiplat.stack_host``); and ``adopt_lower``, set by a root on a
+        #: layer it inserts: drive that run instead of starting one.
+        from rsiplat.stack_host import check_stack
+        self.stack = check_stack(stack)
+        if self.stack is not None and self.stack["host"] == "platform":
+            raise ValueError("stack.host: platform is not available yet; this release edits root-is-top "
+                             "stacks below their top")
+        if adopt_lower is not None:
+            if not isinstance(adopt_lower, dict) or set(adopt_lower) != {"ref_file"} or not Path(
+                    str(adopt_lower["ref_file"])).is_absolute():
+                raise ValueError("adopt_lower names the ref_file its root wrote; a configuration never sets it")
+        self.adopt_lower = adopt_lower
         self.coordinator = None
 
     # ---- configured task protocol
@@ -202,6 +215,7 @@ class LayerEvaluation:
         manifest = {"base_config": self.base_config, "base_patch": self.base_patch, "layers": self.layers,
                     "propagate_up": self.propagate_up, "lower_ssh": self.lower_ssh, "budget": self.budget,
                     **({"driver_relay": self.driver_relay} if self.driver_relay else {}),
+                    **({"stack": self.stack} if self.stack else {}),
                     "sources": {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in _SOURCES}}
         self.fingerprint = "layer@sha256:" + hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
         return {"adapter": ADAPTER, "candidate_kind": CANDIDATE_KIND,
@@ -292,9 +306,22 @@ class LayerEvaluation:
         registry.register("evaluation", ADAPTER, adapter)
         registry.register("evaluation_backend", ADAPTER, backend)
 
-        source, patches, harness, _lower_is_layer = self._lower(host)
-        service = ChildRunService(host, source=source, patch=patches, budget=self.budget, label=f"L{self.level}",
-                                  limits=ChildLimits(ssh=self.lower_ssh, **self.limits), python=self.python)
+        adopt = None
+        if self.adopt_lower is not None:
+            # Inserted by the root above a run it owns: drive that run, on the
+            # lease the root already lent to the token it drew for this layer.
+            lent = json.loads(Path(self.adopt_lower["ref_file"]).read_text(encoding="utf-8"))
+            adopt = {**lent["ref"], "token": lent["token"]}
+            harness = Path(str(lent["ref"]["root"])) / "harness"
+            service = ChildRunService.adopter(host, label=str(lent.get("label") or f"L{self.level}"))
+        else:
+            source, patches, harness, _lower_is_layer = self._lower(host)
+            service = ChildRunService(host, source=source, patch=patches, budget=self.budget,
+                                      label=f"L{self.level}",
+                                      limits=ChildLimits(ssh=self.lower_ssh, **self.limits), python=self.python)
+        editor = None
+        if self.stack is not None:
+            service, editor = self._stack_editor(host, service)
         link = host.layer_link
         config = host.run_config
         profile = link.profile if link is not None else AgentProfile(
@@ -308,12 +335,52 @@ class LayerEvaluation:
             final_review=self.final_review, poll_s=self.poll_s,
             lower_object=self._lower_object(host))
         host.bind_layer_action(LayerAction(self.coordinator))
-        self.coordinator.start()
+        if editor is not None:
+            self.coordinator.stack_editor = editor
+            self.coordinator.host_mode = self.stack["host"]
+        self.coordinator.start(adopt=adopt)
+        if editor is not None:
+            key, settings, owned = editor.tree.rows[0]
+            editor.tree.rows[0] = (self.coordinator.lower_id, settings, owned)
         if self.driver_relay:
             from rsiplat.loop_operations.relay import RelayStack
             self.coordinator.relay = RelayStack(
                 host, owner_service=service, child_id=self.coordinator.lower_id, declaration=self.structure,
                 index=self.index, **self.driver_relay)
+
+    def _stack_editor(self, host, service):
+        """The root's stack: its tree as configured, and the template it grows from."""
+        from rsiplat.child_runs import ChildLimits, ChildRunService, overlay_list
+        from rsiplat.config_snapshot import thaw_json
+        from rsiplat.loop_operations.stack import StackTree
+        from rsiplat.stack_host import FlatOwnership, StackEditor
+        mode = self.stack["host"]
+        below = self.index - 1 if mode == "legacy" else self.index
+        rows = []
+        for position in range(below + 1):
+            absolute = below - position
+            key = "lower" if position == 0 else "base" if absolute == 0 else f"L{absolute}"
+            rows.append((key, self.layers[absolute - 1] if absolute >= 1 else {}, position == 0))
+        tree = StackTree(rows, mode=mode, accepted=self.accepted, max_height=self.stack["max_height"],
+                         root_settings=self.layers[-1] if mode == "legacy" else {})
+        template = self.stack["layer_template"]
+        if template is None:
+            return service, StackEditor(tree)
+        config = host.run_config
+        source = template.get("config") or (config.source_path if config is not None else None)
+        if source is None:
+            raise ValueError("stack.layer_template.config is needed where the run has no config file")
+        inherited = [{key: value for key, value in item.items() if key not in _PLATFORM_KEYS}
+                     for item in thaw_json(config.source_overlay or ())] if config is not None else []
+        height = self.stack["max_height"] or 1
+        grown = ChildRunService(host, source=source,
+                                patch=[*(item for item in inherited if item),
+                                       *overlay_list(template.get("patch") or [], "layer_template.patch")],
+                                budget=template.get("budget") or self.budget, label=f"L{self.level}",
+                                limits=ChildLimits(ssh=self.lower_ssh, max_children=2 * height,
+                                                   max_concurrent=height, **self.limits),
+                                python=self.python)
+        return FlatOwnership(service, grown), StackEditor(tree, template_service=grown, template=template)
 
     def final(self, context, broker):
         c = self.coordinator

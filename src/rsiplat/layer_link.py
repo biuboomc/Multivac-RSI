@@ -238,6 +238,26 @@ class LayerLink:
                                               reason="handoff", **{"from": before})
         return {"driver": to, "from": before, "round": round_}
 
+    def reclaim(self, token: str, *, child_id: str | None = None) -> dict:
+        """The owner takes the lease back from the driver it lent it to. Only while held.
+
+        What removing a layer does (``rsiplat.stack_host``): the layer that
+        drove this run goes away, and the run that started this one drives it
+        again without waiting for the lent lease to expire.
+        """
+        with self._cond:
+            self._held("the driver lease is taken back")
+            if self.owner is None or token != self.owner["token"]:
+                raise LayerError("only the owner takes the driver lease back", "not_owner")
+            before, round_ = self.driver["holder"], self.boundary["round"]
+            lent = self.driver["token"] != self.owner["token"]
+            self.driver = {**self.owner, "beat": time.monotonic(), "since_round": round_}
+        if lent:
+            self.host.trajectory_journal().append("driver_transferred", child_id=child_id,
+                                                  to=self.owner["holder"], round=round_, reason="reclaimed",
+                                                  **{"from": before})
+        return {"driver": self.owner["holder"], "from": before, "round": round_}
+
     def heartbeat(self, token: str) -> dict:
         with self._cond:
             self._expire()

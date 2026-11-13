@@ -1,0 +1,387 @@
+"""Step 5b: executing ``insert_layer`` / ``remove_layer`` on the root's own lower run.
+
+Insert: the new layer is started from the template only, told to adopt the
+root's lower run with a token the root drew, and the root lends that run's
+lease to the token while it is held -- the run below is not released and not
+restarted. Remove: the root takes the lease of the run below back as its
+owner, stops the removed layer as its owner, and drives the run below again.
+"""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import time
+
+import pytest
+
+from rsiplat.child_runs import ChildControlClient, ChildControlServer, ChildRunError, ChildRunService
+from rsiplat.layer_link import AgentProfile, LayerError, LayerLink
+from rsiplat.loop_operations.layer import LayerCoordinator
+from rsiplat.loop_operations.stack import StackTree
+from rsiplat.loop_patch import LoopPatchError, StructureChain, queue_operator_patch
+from rsiplat.stack_host import FlatOwnership, StackEditor, check_stack
+
+from test_child_runs import _running, _service, parent, recorded_parent, socket_folder  # noqa: F401
+from test_driver_lease import OTHER, OWNER, _LeaseControl, _LeaseService, _events, _link
+from test_layers import _Broker, _harness, _Host, _declare, _one_round
+from test_self_iteration import _harness as _child_harness
+
+S1 = {"activation": {"plugin": "schedule", "options": {"first_round": 1}}}
+S2 = {"activation": {"plugin": "schedule", "options": {"first_round": 2}}}
+NEVER = {"activation": {"plugin": "never"}}
+
+
+# ------------------------------------------------------------- reclaim
+def test_the_owner_takes_a_lent_lease_back_only_while_held(tmp_path):
+    host, link = _link(tmp_path)
+    link.open_boundary(1)
+    link.claim(OWNER, "L1", child_id="l001-abc")
+    link.handoff(OWNER, OTHER, "L2", child_id="l001-abc")
+    with pytest.raises(LayerError) as stranger:
+        link.reclaim(OTHER)
+    assert stranger.value.code == "not_owner"
+    assert link.reclaim(OWNER, child_id="l001-abc") == {"driver": "L1", "from": "L2", "round": 1}
+    reclaimed, = [row for row in _events(host, "driver_transferred") if row["reason"] == "reclaimed"]
+    assert reclaimed == {"child_id": "l001-abc", "to": "L1", "round": 1, "reason": "reclaimed", "from": "L2"}
+    with pytest.raises(LayerError):
+        link.check_driver(OTHER, "layer_release")
+    link.check_driver(OWNER, "layer_release")
+    link.release(1, None)
+    with pytest.raises(LayerError) as early:
+        link.reclaim(OWNER)
+    assert early.value.code == "policy"
+
+
+def test_only_the_owner_process_reclaims_over_the_wire(parent, socket_folder, recorded_parent, tmp_path):
+    parent.layer_link = LayerLink(parent, AgentProfile(parent, "dsh", _harness(tmp_path / "h")), index=0)
+    control = {"child_id": "l001-abcdef", "purpose": "layer", "socket": str(socket_folder / "c.sock"),
+               "parent_pid": recorded_parent}
+    server = ChildControlServer(parent, control, workdir="/workspace", poll_s=3600).start()
+    try:
+        parent.layer_link.open_boundary(1)
+        parent.layer_link.claim(OWNER, "L1")
+        with pytest.raises(ChildRunError) as refused:
+            ChildControlClient(control["socket"]).call("layer_reclaim", token=OWNER)
+        assert refused.value.code == "not_owner"
+    finally:
+        server.close()
+
+
+def test_an_adopter_takes_the_token_its_owner_lent(parent, tmp_path):
+    owner = _service(parent, tmp_path, label="L1")
+    child = owner.start(purpose="layer", harness=_child_harness(tmp_path / "sleep", "SLEEP"))
+    _running(owner, child)
+    adopter = ChildRunService.adopter(parent, label="L2", poll_s=0.05)
+    adopter.adopt(owner.child_ref(child), token=OTHER)
+    assert adopter.token_of(child) == OTHER
+    with pytest.raises(ChildRunError) as refused:
+        adopter.reclaim(child)
+    assert refused.value.code == "policy"
+    adopter.close()
+    owner.close()
+
+
+def test_a_child_takes_the_roots_extra_patch(parent, tmp_path):
+    owner = _service(parent, tmp_path, label="L1")
+    extra = {"agent": {"env": {"RSI_EXTRA_FROM_ROOT": "1"}}}
+    child = owner.start(purpose="layer", harness=_child_harness(tmp_path / "sleep", "SLEEP"),
+                        extra_patch=[extra])
+    overlay = json.loads((owner.get(child).root / "overlay.json").read_text())
+    assert overlay[-2] == extra and "child_control" in overlay[-1]
+    owner.close()
+
+
+def test_check_stack():
+    assert check_stack(None) is None
+    assert check_stack({"max_height": 2}) == {"host": "legacy", "max_height": 2, "layer_template": None}
+    for bad in ({"host": "cloud"}, {"max_height": 0}, {"layer_template": {"config": "/x.json"}},
+                {"layer_template": {"harness": "relative"}}, {"host": "platform"}, {"extra": 1}):
+        with pytest.raises(ValueError):
+            check_stack(bad)
+
+
+# ------------------------------------------------------------- the editor, on fakes
+class _Kid:
+    def __init__(self, child_id):
+        self.id, self.state, self.adopted, self.socket = child_id, "running", False, None
+
+
+class _Owned:
+    """A service that owns some children and records what it is asked."""
+
+    def __init__(self, *ids, fail_start=None, fail_handoff=False):
+        self.kids = {child_id: _Kid(child_id) for child_id in ids}
+        self.calls, self.fail_start, self.fail_handoff = [], fail_start, fail_handoff
+        self.label = "L1"
+
+    def get(self, child_id):
+        if child_id not in self.kids:
+            raise ChildRunError("unknown child of this run", "policy")
+        return self.kids[child_id]
+
+    def start(self, *, purpose, harness, extra_patch=None):
+        if self.fail_start:
+            raise ChildRunError("the run's GPU budget cannot carve another child budget", self.fail_start)
+        self.calls.append(("start", purpose, str(harness), extra_patch))
+        self.kids["l002-new"] = _Kid("l002-new")
+        return "l002-new"
+
+    def child_ref(self, child_id):
+        return {"child_id": child_id, "pid": 4242, "root": f"/runs/children/{child_id}", "owner": "L1"}
+
+    def handoff(self, child_id, *, to_token, to):
+        if self.fail_handoff:
+            raise ChildRunError("not held", "policy")
+        self.calls.append(("handoff", child_id, to_token, to))
+
+    def reclaim(self, child_id):
+        self.calls.append(("reclaim", child_id))
+
+    def stop(self, child_id, *, reason="parent"):
+        self.calls.append(("stop", child_id, reason))
+        self.kids[child_id].state = "stopped"
+
+    def close(self):
+        pass
+
+
+class _Root:
+    def __init__(self, tmp_path, service):
+        self.host = _Host(tmp_path / "root")
+        self.service, self.lower_id, self.driver_label = service, "l001-top", "L2"
+        self.retargets = []
+
+    def retarget(self, child_id, round_, *, claimed):
+        self.retargets.append((child_id, round_, claimed))
+        self.lower_id = child_id
+
+
+def _legacy(max_height=3):
+    # Root L2 (root-is-top) over L1 (which the root started) over the base run.
+    return StackTree([("l001-top", S1, True), ("base", {}, False)], mode="legacy",
+                     root_settings=S2, max_height=max_height)
+
+
+def _insert(**extra):
+    return {"op": "insert_layer", "above": "L1", "layer": "template", "settings": S2, **extra}
+
+
+def test_insert_starts_from_the_template_and_lends_the_held_run(tmp_path):
+    primary, grown = _Owned("l001-top"), _Owned()
+    root = _Root(tmp_path, FlatOwnership(primary, grown))
+    editor = StackEditor(_legacy(), template_service=grown, template={"harness": "/tpl/harness"})
+    done, = editor.apply(root, 2, [_insert()], author="operator")
+    (_, purpose, harness, extra), = grown.calls
+    assert purpose == "layer" and harness == "/tpl/harness"
+    options = extra[0]["task_setup"]["options"]["evaluation"]["options"]
+    # The new layer's stack is the one below it plus itself; agent config is
+    # the template's only, and it never inherits the root's own stack.
+    assert options["layers"] == [S1, S2] and options["stack"] is None
+    assert options["layer_harness"] == "/runs/children/l001-top/harness"
+    ref_file = options["adopt_lower"]["ref_file"]
+    assert stat.S_IMODE(os.stat(ref_file).st_mode) == 0o600
+    lent = json.loads(open(ref_file).read())
+    assert lent["ref"]["child_id"] == "l001-top" and lent["label"] == "L2"
+    assert primary.calls == [("handoff", "l001-top", lent["token"], "L2")]
+    assert root.retargets == [("l002-new", 2, False)]
+    assert done["event"] == "layer_added" and done["adopted"] == "l001-top"
+    assert [key for key, _s, _o in editor.tree.rows] == ["l002-new", "l001-top", "base"]
+    assert editor.tree.levels()["root"] == {"index": 3, "level": 3}
+    editor.close()
+
+
+def test_a_budget_refusal_spawns_nothing_and_lends_nothing(tmp_path):
+    primary, grown = _Owned("l001-top"), _Owned(fail_start="budget")
+    root = _Root(tmp_path, FlatOwnership(primary, grown))
+    editor = StackEditor(_legacy(), template_service=grown, template={"harness": "/tpl/harness"})
+    with pytest.raises(LoopPatchError) as refused:
+        editor.apply(root, 2, [_insert()], author="operator")
+    assert refused.value.code == "budget"
+    assert primary.calls == [] and root.retargets == [] and len(editor.tree.rows) == 2
+
+
+def test_a_failed_lend_stops_the_new_layer(tmp_path):
+    primary, grown = _Owned("l001-top", fail_handoff=True), _Owned()
+    root = _Root(tmp_path, FlatOwnership(primary, grown))
+    editor = StackEditor(_legacy(), template_service=grown, template={"harness": "/tpl/harness"})
+    with pytest.raises(LoopPatchError) as refused:
+        editor.apply(root, 2, [_insert()], author="operator")
+    assert refused.value.code == "conflict"
+    assert ("stop", "l002-new", "layer_insert_failed") in grown.calls and root.retargets == []
+
+
+def test_no_template_no_insert(tmp_path):
+    root = _Root(tmp_path, _Owned("l001-top"))
+    with pytest.raises(LoopPatchError) as refused:
+        StackEditor(_legacy()).apply(root, 2, [_insert()], author="operator")
+    assert refused.value.code == "not_allowed"
+
+
+def test_removal_hands_the_token_down_and_stops_through_the_owner(tmp_path):
+    primary, grown = _Owned("l001-top"), _Owned()
+    root = _Root(tmp_path, FlatOwnership(primary, grown))
+    editor = StackEditor(_legacy(), template_service=grown, template={"harness": "/tpl/harness"})
+    editor.apply(root, 1, [_insert()], author="operator")
+    done, = editor.apply(root, 3, [{"op": "remove_layer", "at": "L2"}], author="operator")
+    assert primary.calls[-1] == ("reclaim", "l001-top")
+    assert grown.calls[-1] == ("stop", "l002-new", "layer_removed")
+    assert root.retargets[-1] == ("l001-top", 3, True)
+    assert done == {"event": "layer_removed", "round": 3, "child_id": "l002-new", "label": "L2",
+                    "at": "L2", "lower": "l001-top", "adopted_by": "L2", "author": "operator"}
+    assert [key for key, _s, _o in editor.tree.rows] == ["l001-top", "base"]
+
+
+# ------------------------------------------------------------- on a real coordinator
+class _ReclaimControl(_LeaseControl):
+    def call(self, op, **fields):
+        if op == "layer_reclaim":
+            return self.host.layer_link.reclaim(fields["token"], child_id="lx-L0")
+        return super().call(op, **fields)
+
+
+class _Base(_LeaseService):
+    """The root's own lower run (the base run here), with the owner's token."""
+
+    def get(self, child_id):
+        if child_id != self.child.id:
+            raise ChildRunError("unknown child of this run", "policy")
+        return self.child
+
+    def child_ref(self, child_id):
+        return {**super().child_ref(child_id), "root": str(self.lower.run_dir.parent)}
+
+    def control(self, child_id):
+        return _ReclaimControl(self.lower, self.token)
+
+    def reclaim(self, child_id):
+        return self.control(child_id).call("layer_reclaim", token=self.token)
+
+    def stop(self, child_id, *, reason="parent"):
+        raise AssertionError("the base run is never stopped by a stack edit")
+
+
+class _NewLayerControl:
+    def __init__(self, layer):
+        self.layer = layer
+
+    def call(self, op, **fields):
+        self.layer.ops.append(op)
+        if op == "status":
+            if not self.layer.held:
+                raise ChildRunError("not up yet", "not_running")
+            return {"layer": {"boundary": {"state": "held", "round": self.layer.held}, "rounds": []}}
+        return {"ok": True}
+
+
+class _Template(_Owned):
+    def __init__(self):
+        super().__init__()
+        self.held, self.ops = 0, []
+
+    def control(self, child_id):
+        return _NewLayerControl(self)
+
+    def claim(self, child_id, *, holder=None):
+        return self.control(child_id).call("layer_claim")
+
+    def token_of(self, child_id):
+        return "n" * 32
+
+
+def _wait(predicate, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_insert_then_remove_on_a_running_coordinator(tmp_path):
+    """Root-is-top L1 over the base run: insert above the base run at round 1,
+    remove at round 2's hold of the new layer. The base run is never released
+    by the edit and never restarted, and the root drives it again after."""
+    broker = _Broker()
+    base = _Host(tmp_path / "L0", broker=broker)
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    primary = _Base(base, lambda: False, token=OWNER, label="L1")
+    template = _Template()
+    coordinator = LayerCoordinator(host, structure=_declare(1, NEVER), index=1,
+                                   service=FlatOwnership(primary, template), lower_harness=tmp_path / "bh",
+                                   workspace=host.workspace, profile=AgentProfile(host, "dsh", None),
+                                   link=None, poll_s=0.02)
+    tree = StackTree([("lower", {}, True)], mode="legacy", root_settings=NEVER, max_height=2)
+    coordinator.stack_editor = StackEditor(tree, template_service=template,
+                                           template={"harness": str(tmp_path / "bh")})
+    coordinator.start()
+    coordinator.stack_editor.tree.rows[0] = (coordinator.lower_id, {}, True)
+    chain = StructureChain(host.run_dir / "loop/structures")
+    insert = {"schema_version": "rsiplat.loop_patch.v1", "base_version": chain.current()["digest"],
+              "ops": [{"op": "insert_layer", "above": "L0", "layer": "template", "settings": S2}]}
+    queue_operator_patch(host.run_dir / "loop", insert)
+    _one_round(base, broker, base.run_dir / "monitor_trajectory.jsonl")
+    recomputed = lambda n: sum(event == "stack_levels_recomputed" for event, _ in host.journal.events) >= n  # noqa: E731
+    assert _wait(lambda: recomputed(1))
+    # Lent, not released: the base run is still held at round 1, driven by L1 (the new layer).
+    status = base.layer_link.status()
+    assert status["boundary"] == {**status["boundary"], "state": "held", "round": 1}
+    assert status["driver"]["holder"] == "L1" and status["driver"]["owner"] == "L1"
+    added, = [fields for event, fields in host.journal.events if event == "layer_added"]
+    assert added["child_id"] == "l002-new" and added["adopted"] == "lx-L0" and added["height"] == 2
+    levels = [fields for event, fields in host.journal.events if event == "stack_levels_recomputed"]
+    assert levels[-1]["index"] == 2 and levels[-1]["paths"] == ["L1", "L1/L0"]
+    assert (coordinator.index, coordinator.level) == (2, 2)
+    assert chain.records()[-1]["kind"] == "stack_edit"
+    # The new layer comes up and holds at round 1 (it saw the base held): the
+    # root claims it, and this time an operator removal is waiting.
+    remove = {"schema_version": "rsiplat.loop_patch.v1", "base_version": chain.current()["digest"],
+              "ops": [{"op": "remove_layer", "at": "L1"}]}
+    queue_operator_patch(host.run_dir / "loop", remove)
+    template.held = 1
+    assert _wait(lambda: recomputed(2))
+    assert "layer_claim" in template.ops
+    assert ("stop", "l002-new", "layer_removed") in template.calls
+    # The root drives the base run again, with its own token, and releases round 1.
+    assert _wait(lambda: base.layer_link.status()["boundary"]["state"] != "held")
+    lease = [fields.get("reason") for event, fields in base.journal.events if event == "driver_transferred"]
+    assert lease == ["handoff", "reclaimed"]
+    removed, = [fields for event, fields in host.journal.events if event == "layer_removed"]
+    assert removed["lower"] == "lx-L0" and removed["height"] == 1
+    assert (coordinator.index, coordinator.level) == (1, 1)
+    assert [event for event, _ in base.journal.events].count("layer_boundary_released") == 1
+    coordinator.close()
+
+
+def test_a_stack_patch_on_a_run_without_a_stack_is_refused(tmp_path):
+    from test_layers import _stack_of_one
+    coordinator, base, host, broker, _ = _stack_of_one(tmp_path, settings=NEVER)
+    coordinator.start()
+    chain = StructureChain(host.run_dir / "loop/structures")
+    queue_operator_patch(host.run_dir / "loop", {
+        "schema_version": "rsiplat.loop_patch.v1", "base_version": chain.current()["digest"],
+        "ops": [{"op": "insert_layer", "above": "L0", "layer": "template", "settings": S2}]})
+    _one_round(base, broker, base.run_dir / "monitor_trajectory.jsonl")
+    assert _wait(lambda: coordinator.handled_round == 1)
+    refused, = [fields for event, fields in host.journal.events if event == "loop_patch_refused"]
+    assert refused["code"] == "not_allowed"
+    coordinator.close()
+
+
+def test_the_cli_queues_a_stack_edit_for_a_layer_run_only(tmp_path, capsys):
+    from rsiplat import agent_cli
+    from rsiplat.loop_operations.layer import declare
+    from rsiplat.loop_operations.stack import compile_stack
+    from rsiplat.loop_structure import LoopStructure
+
+    path = tmp_path / "p.json"
+    for name, structure, ok in (("layer", compile_stack(declare([S1]), index=1, propagate_up=False), True),
+                                ("loop", LoopStructure.all_free(), False)):
+        run_dir = tmp_path / name
+        row = StructureChain(run_dir / "loop/structures").ensure_initial(structure)
+        path.write_text(json.dumps({"base_version": row["digest"], "ops": [
+            {"op": "insert_layer", "above": "L0", "layer": "template", "settings": S2}]}))
+        code = agent_cli.main(["run", "patch-loop", str(run_dir), str(path), "-m", "grow"])
+        out = json.loads(capsys.readouterr().out)
+        assert (code == 0) is ok and out["ok"] is ok

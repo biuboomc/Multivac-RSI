@@ -43,7 +43,8 @@ lets a layer's Agent change its own structure. The operator may, through the
 same inbox as any configured loop (``rsiplat run patch-loop``), and for now
 only with ``set_options`` on ``layer.activation`` (the policy) and
 ``layer.agent_activation`` (turn cap and timeout): :func:`check_stack_patch`.
-Inserting or removing layers is a later step.
+The stack itself is edited by ``insert_layer`` / ``remove_layer``, checked by
+:class:`StackTree` and executed by :mod:`rsiplat.stack_host`.
 """
 from __future__ import annotations
 
@@ -162,7 +163,7 @@ def check_stack_patch(base: LoopStructure, patch: Mapping[str, Any], result: Loo
             raise LoopPatchError(
                 f"a layer's own structure takes set_options at {' or '.join(sorted(allowed))} "
                 f"only; {op.get('op')} at {op.get('at')!r} would change the stack itself, which is "
-                "not editable yet (insert_layer / remove_layer are a later step), and a layer never "
+                "edited only by insert_layer / remove_layer (rsiplat.stack_host), and a layer never "
                 "edits its own structure", code="not_allowed", op_index=index)
     if canonical(process_newloop(base).to_dict()) != canonical(process_newloop(result).to_dict()):
         raise LoopPatchError("the lower run's process newloop is fixed by the run configuration",

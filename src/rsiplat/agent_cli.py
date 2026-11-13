@@ -728,6 +728,22 @@ def cmd_run_patch_loop(args: argparse.Namespace) -> int:
         if patch.get("base_version") != current["digest"]:
             raise LoopPatchError(f"written against {patch.get('base_version')}, and the run walks "
                                  f"{current['version']} ({current['digest']})", code="conflict")
+        from rsiplat.loop_patch import STACK_OPS, read_patch
+        kinds = {op["op"] for op in read_patch(patch)["ops"]}
+        if kinds & STACK_OPS:
+            # An edit of the stack is checked against the live tree (height,
+            # authority, ownership) by the run itself, at its next boundary.
+            from rsiplat.loop_operations.stack import is_stack
+            if kinds - STACK_OPS:
+                raise LoopPatchError("a patch edits the stack or a cycle, not both")
+            if not is_stack(chain.structure(current["version"])):
+                raise LoopPatchError("this run is not a layer of a stack, so it has no stack to edit",
+                                     code="not_allowed")
+            queued = queue_operator_patch(loop_dir, patch, note=args.message, author="operator")
+            print(json.dumps({"ok": True, "queued": str(queued), "base_version": current["digest"],
+                              "base": current["version"], "ops": sorted(kinds),
+                              "applies": "at the run's next round boundary, against the live stack"}))
+            return 0
         store = OpDefStore(loop_dir / "opdefs")
         result = apply_patch(chain.structure(current["version"]), patch, define=definer(store))
         known = dict(result.definitions)
