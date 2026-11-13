@@ -179,7 +179,14 @@ class StackEditor:
         # The token is a capability on the run below: readable by this user only.
         fd = os.open(ref_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump({"ref": ref, "token": token, "label": label}, stream)
+            json.dump({"ref": ref, "token": token, "label": label,
+                       # What is actually below the new layer, from the live
+                       # stack: its brief and inventory are derived from this,
+                       # never from the template's text.
+                       "stack": {"self": label, "height": grown.height, "paths": grown.paths(),
+                                 "below": {"label": grown.name(edit["position"] + 1), "child_id": below,
+                                           "kind": "layer" if len(grown.rows) > edit["position"] + 2
+                                           else "base"}}}, stream)
         overlay = {"task_setup": {"options": {"evaluation": {"options": {
             "layers": grown.settings_below_root(),
             "layer_harness": str(Path(str(ref["root"])) / "harness"),
@@ -201,7 +208,7 @@ class StackEditor:
         if socket:
             self._bridges[below] = _Bridge(socket, token, self.heartbeat_s)
         self.tree = self.tree.inserted(edit["position"], new_id, edit["settings"])
-        coordinator.retarget(new_id, round_, claimed=False)
+        coordinator.retarget(new_id, round_, claimed=False, harness=Path(self.template["harness"]))
         return {"event": "layer_added", "round": round_, "child_id": new_id, "label": label,
                 "above": op.get("above"), "adopted": below, "author": author}
 

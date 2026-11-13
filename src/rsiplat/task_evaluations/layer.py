@@ -55,6 +55,9 @@ HOST_SETTINGS = {"activation": {"plugin": "never"}}
 _SOURCES = ("task_evaluations/layer.py", "layer_link.py", "loop_operations/layer.py", "child_runs.py",
             "loop_operations/stack.py", "loop_operations/relay.py", "stack_host.py")
 _PLATFORM_KEYS = ("run_dir", "child_control")
+#: Inventory keys the platform writes, which an inserted layer keeps.
+_PLATFORM_INVENTORY = frozenset({"package_id", "layer", "iteration_stop", "compute_access",
+                                 "required_submission_fields"})
 
 
 def _patch_file(item):
@@ -233,6 +236,50 @@ class LayerEvaluation:
                 "required_capabilities": ["asynchronous"],
                 "metrics": [{"id": "base_score", "direction": "maximize", "minimum_delta": 0.0}],
                 "evaluator_runtime": {"fingerprint": self.fingerprint, "timeout_s": 60}}
+
+    def _lent(self) -> dict | None:
+        if self.adopt_lower is None:
+            return None
+        return json.loads(Path(self.adopt_lower["ref_file"]).read_text(encoding="utf-8"))
+
+    def inventory(self, context, inventory: dict) -> dict:
+        """The Agent's inventory. A layer its root inserted is told what is below it.
+
+        The configuration it was started from is the stack's layer template,
+        whose inventory describes the template's own lower run (for the
+        shipped one, "L0 is a configured loop" and a loop to hand down).
+        Inserted above another run, that text is false, so the template's
+        descriptive keys are replaced by what the live stack says.
+        """
+        lent = self._lent()
+        if lent is None or not isinstance(lent.get("stack"), dict):
+            return inventory
+        stack = lent["stack"]
+        below = stack["below"]
+        kept = {key: value for key, value in inventory.items()
+                if key in _PLATFORM_INVENTORY}
+        what = ("another layer: an Agent that improves the harness of the run below it"
+                if below["kind"] == "layer" else "the base run of the stack")
+        return {**kept, "stack": stack, "lower_cycle": "layer" if below["kind"] == "layer" else "base_run",
+                "lower_object": f"{below['label']}-harness",
+                "goal": (f"You are {stack['self']}, inserted into a running stack {stack['height']} high "
+                         f"({', '.join(stack['paths'])}). The run below you is {below['label']} "
+                         f"({below['child_id']}), {what}. Your improvement object is its harness: "
+                         "AGENTS.md and skills/*.md of its Agent, which you change between its rounds."),
+                "layer_commands": ("rsiplat layer describe|status|history|trajectory|trace|files|read|ssh to "
+                                   "observe; rsiplat layer pass|commit|revert to end an activation")}
+
+    def opening_brief(self, context, package_brief: str, parts: list) -> list:
+        """The opening brief. An inserted layer gets the package's and the live stack's, not the template's."""
+        lent = self._lent()
+        if lent is None or not isinstance(lent.get("stack"), dict):
+            return parts
+        stack, below = lent["stack"], lent["stack"]["below"]
+        return [package_brief.rstrip(),
+                f"## Where you are\n\nYou are {stack['self']}. The root of this stack inserted you while it "
+                f"ran, above {below['label']} ({below['child_id']}), which kept running: it was not restarted, "
+                f"and its next round waits for your first boundary. The stack is now {stack['height']} high: "
+                + ", ".join(stack["paths"]) + ". Each activation's brief says what has happened since."]
 
     def freeze(self, context):
         from rsiplat.loop_operations.layer import LAYER_OPERATION

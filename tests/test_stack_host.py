@@ -152,8 +152,9 @@ class _Root:
         self.service, self.lower_id, self.driver_label = service, "l001-top", "L2"
         self.retargets = []
 
-    def retarget(self, child_id, round_, *, claimed):
+    def retarget(self, child_id, round_, *, claimed, harness=None):
         self.retargets.append((child_id, round_, claimed))
+        self.harnesses = getattr(self, "harnesses", []) + [harness]
         self.lower_id = child_id
 
 
@@ -183,6 +184,10 @@ def test_insert_starts_from_the_template_and_lends_the_held_run(tmp_path):
     assert stat.S_IMODE(os.stat(ref_file).st_mode) == 0o600
     lent = json.loads(open(ref_file).read())
     assert lent["ref"]["child_id"] == "l001-top" and lent["label"] == "L2"
+    # What is below the new layer, from the live stack, for its brief and inventory.
+    assert lent["stack"] == {"self": "L2", "height": 3, "paths": ["L2", "L2/L1", "L2/L1/L0"],
+                             "below": {"label": "L1", "child_id": "l001-top", "kind": "layer"}}
+    assert str(root.harnesses[-1]) == "/tpl/harness"
     assert primary.calls == [("handoff", "l001-top", lent["token"], "L2")]
     assert root.retargets == [("l002-new", 2, False)]
     assert done["event"] == "layer_added" and done["adopted"] == "l001-top"
@@ -334,6 +339,14 @@ def test_insert_then_remove_on_a_running_coordinator(tmp_path):
     assert levels[-1]["index"] == 2 and levels[-1]["paths"] == ["L1", "L1/L0"]
     assert (coordinator.index, coordinator.level) == (2, 2)
     assert chain.records()[-1]["kind"] == "stack_edit"
+    # The root's own brief follows its new lower run: the layer it holds a
+    # harness for is the inserted one, and the next activation says so.
+    assert [row["kind"] for row in coordinator.versions.records()] == ["initial", "stack_edit"]
+    brief = coordinator._brief({"round": 2, "id": "a", "kind": "round", "workdir": "w"},
+                               list(coordinator.own_updates))
+    assert "The layer below you is L1, the layer Agent" in brief
+    assert "your lower run is L1 (a layer, run l002-new)" in brief
+    assert "layer added: L1 (l002-new)" in brief
     # The new layer comes up and holds at round 1 (it saw the base held): the
     # root claims it, and this time an operator removal is waiting.
     remove = {"schema_version": "rsiplat.loop_patch.v1", "base_version": chain.current()["digest"],
@@ -350,6 +363,12 @@ def test_insert_then_remove_on_a_running_coordinator(tmp_path):
     removed, = [fields for event, fields in host.journal.events if event == "layer_removed"]
     assert removed["lower"] == "lx-L0" and removed["height"] == 1
     assert (coordinator.index, coordinator.level) == (1, 1)
+    # Driving the base run again, the root holds the version the base run ran.
+    records = coordinator.versions.records()
+    assert [row["kind"] for row in records] == ["initial", "stack_edit", "stack_edit"]
+    assert records[-1]["sha256"] == records[0]["sha256"]
+    brief = coordinator._brief({"round": 2, "id": "b", "kind": "round", "workdir": "w"}, [])
+    assert "your lower run is L0 (the base run, run lx-L0)" in brief
     assert [event for event, _ in base.journal.events].count("layer_boundary_released") == 1
     coordinator.close()
 
@@ -490,3 +509,59 @@ def test_a_stack_host_drives_as_host(tmp_path):
     assert coordinator.driver_label == "L1"
     coordinator.host_mode = "platform"
     assert coordinator.driver_label == "host"
+
+
+# ------------------------------------------------------------- an inserted layer's own brief
+TEMPLATE_INVENTORY = {"package_id": "rsi_layer", "iteration_stop": {"mode": "attempts"},
+                      "goal": "The run below you (L0) is not an Agent session: it is a configured loop",
+                      "lower_cycle": "configured_loop", "lower_object": "epfl6-solver-harness",
+                      "replacement_loop": {"positions": {}}, "commit_loop_recipe": "rsiplat layer commit-loop"}
+
+
+def _inserted(tmp_path):
+    from rsiplat.task_evaluations.layer import LayerEvaluation
+    ref = tmp_path / "lent.json"
+    ref.write_text(json.dumps({"ref": {"child_id": "l001-top", "root": str(tmp_path)}, "token": "t" * 32,
+                               "label": "L2", "stack": {
+                                   "self": "L2", "height": 2, "paths": ["L2", "L2/L1", "L2/L1/L0"],
+                                   "below": {"label": "L1", "child_id": "l001-top", "kind": "layer"}}}))
+    (tmp_path / "base.json").write_text("{}")
+    harness = tmp_path / "h"
+    harness.mkdir()
+    return LayerEvaluation(base_config=str(tmp_path / "base.json"), layers=[S1, S2],
+                           layer_harness=str(_harness(harness)), adopt_lower={"ref_file": str(ref)})
+
+
+def test_an_inserted_layer_is_told_what_is_below_it_not_the_templates_text(tmp_path):
+    ev = _inserted(tmp_path)
+    inventory = ev.inventory(None, dict(TEMPLATE_INVENTORY))
+    assert inventory["lower_cycle"] == "layer" and inventory["lower_object"] == "L1-harness"
+    assert "configured loop" not in json.dumps(inventory)
+    assert "replacement_loop" not in inventory and "commit_loop_recipe" not in inventory
+    assert inventory["package_id"] == "rsi_layer" and inventory["iteration_stop"] == {"mode": "attempts"}
+    assert "L1 (l001-top), another layer" in inventory["goal"]
+    parts = ev.opening_brief(None, "PACKAGE BRIEF\n", ["# Protocol for a layer over a configured loop"])
+    assert parts[0] == "PACKAGE BRIEF" and "configured loop" not in "\n".join(parts)
+    assert "above L1 (l001-top)" in parts[1] and "L2/L1/L0" in parts[1]
+
+
+def test_a_layer_that_was_not_inserted_keeps_its_configured_brief(tmp_path):
+    from rsiplat.task_evaluations.layer import LayerEvaluation
+    (tmp_path / "base.json").write_text("{}")
+    ev = LayerEvaluation(base_config=str(tmp_path / "base.json"), layers=[S1])
+    assert ev.inventory(None, dict(TEMPLATE_INVENTORY)) == TEMPLATE_INVENTORY
+    assert ev.opening_brief(None, "P", ["x"]) == ["x"]
+
+
+def test_the_configured_setup_gives_the_plugin_the_last_word(tmp_path):
+    import inspect
+    from types import SimpleNamespace
+    from rsiplat.task_setups import configured
+    plugin = SimpleNamespace(inventory=lambda c, inv: {**inv, "derived": c},
+                             opening_brief=lambda c, pkg, parts: [pkg, *parts, c])
+    assert configured.plugin_inventory(plugin, "ctx", {"a": 1}) == {"a": 1, "derived": "ctx"}
+    assert configured.plugin_opening_brief(plugin, "ctx", "P", ["x"]) == ["P", "x", "ctx"]
+    assert configured.plugin_inventory(SimpleNamespace(), None, {"a": 1}) == {"a": 1}
+    source = inspect.getsource(configured.ConfiguredTaskSetup.prepare_agent)
+    assert "plugin_inventory(self.plugin" in source and "plugin_opening_brief(self.plugin" in source
+    assert source.index("plugin_inventory(") < source.index('(rsi / "inventory.json").write_text')

@@ -532,6 +532,8 @@ class LayerCoordinator:
         #: run (``rsiplat.stack_host.StackEditor``); None where the run
         #: configuration declares no ``stack``.
         self.stack_editor = None
+        #: The harness version each lower run this layer drove last ran.
+        self._lower_versions: dict[str, str] = {}
         #: ``legacy`` (root-is-top: this layer is the top) or ``platform``
         #: (a stack host above the top layer, with no Agent).
         self.host_mode = "legacy"
@@ -831,11 +833,33 @@ class LayerCoordinator:
         """``layer.propagate_up``: how many harness changes have moved up so far."""
         return len(self.link.propagations) if self.link is not None else 0
 
-    def retarget(self, child_id: str, round_: int, *, claimed: bool) -> None:
-        """Drive ``child_id`` from now on, from its hold at ``round_`` (a stack edit)."""
+    def retarget(self, child_id: str, round_: int, *, claimed: bool, harness: Path | None = None) -> None:
+        """Drive ``child_id`` from now on, from its hold at ``round_`` (a stack edit).
+
+        What this layer knows about its lower run is about that run, so it moves
+        with it: what the run said it walks is observed again, and the harness
+        version this layer holds is the one the new lower run runs -- the one
+        it last ran when this layer drove it before (a removal hands it back),
+        otherwise ``harness`` (the layer template's, for an inserted layer).
+        """
+        current = self.versions.current()
+        if current is not None and self.lower_id is not None:
+            self._lower_versions[self.lower_id] = current["version"]
+        previous = self.lower_id
         self.lower_id = child_id
         self.handled_round = round_ - 1
         self._claimed = claimed
+        self.lower_cycle = None
+        self.lower_structure = None
+        if child_id in self._lower_versions:
+            source = self.versions.path(self._lower_versions[child_id])
+            note = f"{child_id} drives on again with the harness it last ran under this layer"
+        elif harness is not None:
+            source, note = Path(harness), f"initial harness of {child_id}, inserted over {previous}"
+        else:
+            return
+        record = self.versions.add(source, round_=round_, kind="stack_edit", note=note, author="stack")
+        self._mirror(record)
 
     def _restack(self, round_: int, author: str, done: list) -> dict:
         """Recompile this run's own cycle from the edited tree, and renumber it."""
@@ -863,7 +887,20 @@ class LayerCoordinator:
         journal.append("stack_levels_recomputed", round=round_, index=self.index, level=self.level,
                        origin=self.origin, height=tree.height, layers=levels["layers"],
                        paths=tree.paths())
+        # The Agent's next brief is generated from the edited stack; this says
+        # what changed, once, beside it.
+        self.own_updates.append({"source": "the stack (an operator edit)", "note": "; ".join(
+            f"{item['event'].replace('_', ' ')}: {item['label']} ({item['child_id']})" for item in done)
+            + f". You are L{self.level} now and your lower run is {self.stack_below()}."})
         return row
+
+    def stack_below(self) -> str:
+        """The run below this layer, as the live stack names it."""
+        tree = self.stack_editor.tree if self.stack_editor is not None else None
+        if tree is None:
+            return f"L{self.level - 1}"
+        kind = "a layer" if len(tree.rows) > 1 else "the base run"
+        return f"{tree.name(0)} ({kind}, run {self.lower_id})"
 
     def _apply_operator_patches(self, round_: int) -> bool:
         """The operator's queued patches of this layer's own structure.
@@ -1251,6 +1288,10 @@ class LayerCoordinator:
             f"The run of {whose} has finished. This is your final review; nothing you decide now "
             "can reach it.")]
         lines.append(f"The layer below you is {lower}.")
+        if self.stack_editor is not None:
+            tree = self.stack_editor.tree
+            lines.append(f"The stack as it stands: {tree.height} high, process newloops "
+                         + ", ".join(tree.paths()) + f"; your lower run is {self.stack_below()}.")
         lines.append(f"Rounds of {whose} so far (round, attempt, score as it was measured):"
                      if loop_below else
                      "Base task rounds so far (round, attempt, score as the base Agent saw it):")
