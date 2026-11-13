@@ -1052,14 +1052,25 @@ class OpenCodeHarness(CliHarnessGlue):
 
         Not a turn: no PTY, no prompt, stdin closed. ``session list`` and
         ``export`` read OpenCode's local database and answer in about a second.
+
+        Stdout is a regular file, not a pipe: OpenCode (Bun) exits before a
+        pipe drains, so a pipe returned the first 131072 bytes of a long
+        session's export (measured on 1.18.31) -- JSON that does not parse,
+        and a required trace lost after a 7.5 h session
+        (v02ocpi-opencode-20261113a). A file receives every byte.
         """
         import subprocess
+        import tempfile
         try:
-            proc = subprocess.run([binary, *args], capture_output=True, text=True, timeout=timeout_s,
-                                  stdin=subprocess.DEVNULL, cwd=str(self._workdir), env=self._engine_env())
+            with tempfile.TemporaryFile() as output:
+                proc = subprocess.run([binary, *args], stdout=output, stderr=subprocess.DEVNULL,
+                                      timeout=timeout_s, stdin=subprocess.DEVNULL,
+                                      cwd=str(self._workdir), env=self._engine_env())
+                output.seek(0)
+                text = output.read().decode("utf-8", errors="replace")
         except (OSError, subprocess.SubprocessError, ValueError):
             return None
-        return proc.stdout if proc.returncode == 0 else None
+        return text if proc.returncode == 0 else None
 
     def _sessions(self, binary: str | None = None) -> list[dict]:
         """OpenCode's sessions in this workdir, oldest first."""

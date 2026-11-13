@@ -133,14 +133,23 @@ args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(json.dumps({"argv": args, "stdin_tty": os.isatty(0), "stdout_tty": os.isatty(1),
                           "stdin": None if os.isatty(0) else sys.stdin.read()}) + "\n")
+def emit(text):
+    # opencode (Bun) exits before a pipe drains: FAKE_PIPE_LIMIT copies that
+    # (131072 bytes measured on 1.18.31); a regular file gets everything.
+    import stat
+    limit = os.environ.get("FAKE_PIPE_LIMIT")
+    if limit and stat.S_ISFIFO(os.fstat(1).st_mode):
+        text = text[:int(limit)]
+    sys.stdout.write(text)
+    sys.stdout.flush()
 if args[:2] == ["session", "list"]:
-    print(json.dumps([{"id": s["id"], "directory": s["directory"], "created": s["created"],
-                       "updated": s["created"], "title": "t"} for s in db["sessions"]], indent=2))
+    emit(json.dumps([{"id": s["id"], "directory": s["directory"], "created": s["created"],
+                      "updated": s["created"], "title": "t"} for s in db["sessions"]], indent=2) + "\n")
     sys.exit(0)
 if args[:1] == ["export"]:
     sys.stderr.write("Exporting session: %s\n" % args[1])
     s = [x for x in db["sessions"] if x["id"] == args[1]][0]
-    print(json.dumps({"info": {"id": s["id"], "directory": s["directory"]}, "messages": s["messages"]}, indent=2))
+    emit(json.dumps({"info": {"id": s["id"], "directory": s["directory"]}, "messages": s["messages"]}, indent=2) + "\n")
     sys.exit(0)
 assert args[0] == "run", args
 if "--session" in args:
@@ -293,6 +302,26 @@ def test_the_session_is_exported_as_a_native_trace(tmp_path, monkeypatch, engine
     rows = [json.loads(line) for line in members[label].splitlines()]
     assert rows[0]["type"] == "session"
     assert [row["type"] for row in rows[1:]] == ["message"] * (len(rows) - 1) and len(rows) >= 3
+
+
+def test_a_long_opencode_session_is_exported_whole(tmp_path, monkeypatch):
+    """``opencode export`` exits before a pipe drains, so a long session's JSON arrived cut off.
+
+    v02ocpi-opencode-20261113a: a 7.5 h session, a required native trace, and
+    "selected Harness has no native session sources" -- the export read from a
+    pipe stopped at 131072 bytes, did not parse, and nothing was written. A
+    small session fits in the pipe, which is why every short run passed.
+    """
+    harness, calls = _fake(tmp_path, monkeypatch, "opencode")
+    monkeypatch.setenv("FAKE_PIPE_LIMIT", "64")
+    harness.run_turn("first", session_id="agent-s")
+    harness.run_turn("second", session_id="agent-s")
+    assert "--session" in calls()[-1]["argv"]
+    receipt, members = _archive(harness, tmp_path, "long")
+    assert receipt["ok"] and receipt["files"] == 1
+    (label,) = [name for name in members if name != "manifest.json"]
+    rows = [json.loads(line) for line in members[label].splitlines()]
+    assert rows[0]["type"] == "session" and len(rows) == 3
 
 
 @pytest.mark.parametrize("engine", ENGINES)
