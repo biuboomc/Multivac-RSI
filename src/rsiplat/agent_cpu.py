@@ -93,6 +93,26 @@ def resolve_agent_runner_image(image: str | None = None) -> str:
     return assert_image_digest_pinned(raw)
 
 
+def exec_inactivity_s(compute, quiet, *, required: bool = True) -> int:
+    """The inactivity bound to put on the session's exec.
+
+    A configured bound is always passed, so a backend that cannot apply it
+    refuses the session rather than silently not applying it. The platform
+    default is passed only to a backend that declares ``exec_inactivity_bound``;
+    elsewhere the runner's own turn bound (``RSI_TURN_INACTIVITY_S``, set from
+    the same number) is what ends a silent session.
+    """
+    quiet = max(0, int(quiet or 0))
+    if not quiet or required:
+        return quiet
+    backend = getattr(getattr(compute, "_gw", None), "backend", None)
+    try:
+        applies = bool(backend.capabilities().exec_inactivity_bound)
+    except Exception:
+        applies = False
+    return quiet if applies else 0
+
+
 def default_session_grace_s(timeout_s) -> int:
     """Time a runner keeps after its session deadline to report and exit."""
     return min(900, max(1, int(timeout_s) // 10))
@@ -732,6 +752,7 @@ def _run_agent_cpu_worker(
     lease_role: Role = Role.WORKER,
     session_grace_s: int | None = None,
     session_inactivity_timeout_s: int = 0,
+    inactivity_required: bool = True,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -881,7 +902,8 @@ def _run_agent_cpu_worker(
                     ),
                     timeout_s=session_s,
                     env=merged or None,
-                    inactivity_timeout_s=max(0, int(session_inactivity_timeout_s or 0)),
+                    inactivity_timeout_s=exec_inactivity_s(
+                        compute, session_inactivity_timeout_s, required=inactivity_required),
                 )
             finally:
                 if streaming is not None:

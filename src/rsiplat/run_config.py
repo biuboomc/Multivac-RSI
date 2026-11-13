@@ -481,6 +481,9 @@ class RunConfig:
         spec=AgentProcessSpec.from_mapping(thaw_json(self.agent))
         from rsiplat.harness_engine import harness_engine_class
         harness_engine_class(spec.harness)
+        # No session runs without a finite inactivity bound shorter than its wall.
+        from rsiplat.agent_process import check_session_waits
+        check_session_waits(spec)
         if self.self_iteration:
             # The generation's Driver drives the Agent: a served model through
             # the managed service, or the external endpoint itself.

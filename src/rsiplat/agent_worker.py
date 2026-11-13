@@ -85,7 +85,8 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
             runtime_source_root=continuation['runtime_source_root'] if continuation is not None else worker.get("runtime_source_root"), on_ready=on_ready,
             native_evidence=spec.evidence, artifacts_resolve=getattr(getattr(host, "artifacts", None), "resolve", None),
             lease_role=lease_role, session_grace_s=spec.session_grace_s,
-            session_inactivity_timeout_s=spec.inactivity_timeout_s or 0,
+            session_inactivity_timeout_s=spec.session_inactivity_s or 0,
+            inactivity_required=spec.inactivity_timeout_s is not None,
             **continuation_args,
             **worker["resources"],
         )

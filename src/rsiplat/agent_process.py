@@ -24,6 +24,15 @@ from rsiplat.runner.session_liveness import SCHEMA as HEARTBEAT_SCHEMA
 
 DRIVER_CREDENTIAL_ENV = "RSI_AGENT_DRIVER_API_KEY"
 
+#: The platform's own inactivity bound for an Agent session whose run config
+#: names none. Neutral -- an hour of a session doing nothing visible, under a
+#: heartbeat every minute -- and only a default: ``agent.inactivity_timeout_s``
+#: replaces it. It is not a site's lease-lifetime rule (that is the site
+#: profile's ``placeholder_max_s``, applied to the unit and not to a session).
+#: v02acc-g2-pi-epfl6-20261112a is the run without one: a 23-day wall, no
+#: bound, and ten silent hours on a held lease before a person noticed.
+DEFAULT_INACTIVITY_TIMEOUT_S = 3600
+
 
 @dataclass(frozen=True)
 class AgentProcessSpec:
@@ -47,6 +56,8 @@ class AgentProcessSpec:
     #: where it is waiting rather than working. So silence here means stuck,
     #: and `ac001-val-ai4ai-double-20261107a` is the run that showed what the
     #: absence costs: 7h26m holding a lease after its channel went quiet.
+    #: None now means the platform default (:data:`DEFAULT_INACTIVITY_TIMEOUT_S`);
+    #: see :attr:`session_inactivity_s`.
     inactivity_timeout_s: int | None = None
 
     def __post_init__(self) -> None:
@@ -75,6 +86,18 @@ class AgentProcessSpec:
                 f"declaring {self.driver.api_protocol!r} cannot reach a model: the driver proxy "
                 f"opens the one operation the declared protocol names and every turn would get "
                 f"404 unsupported_operation")
+
+    @property
+    def session_inactivity_s(self) -> int | None:
+        """The inactivity bound this session runs under.
+
+        The configured one, else the platform default. None only when the wall
+        itself is no longer than the default, because the wall then ends a
+        silent session first and a second, longer bound would never fire.
+        """
+        if self.inactivity_timeout_s is not None:
+            return self.inactivity_timeout_s
+        return DEFAULT_INACTIVITY_TIMEOUT_S if DEFAULT_INACTIVITY_TIMEOUT_S < self.timeout_s else None
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, object]) -> "AgentProcessSpec":
@@ -115,12 +138,32 @@ def configured_agent_env(spec: AgentProcessSpec, *, credential_override: str | N
     # give up on the whole session, so the session still reports.
     from rsiplat.runner.turn_watch import ENV as TURN_INACTIVITY_ENV, turn_bound_for
     env.pop(TURN_INACTIVITY_ENV, None)
-    if spec.inactivity_timeout_s:
-        env[TURN_INACTIVITY_ENV] = str(turn_bound_for(spec.inactivity_timeout_s))
+    if spec.session_inactivity_s:
+        env[TURN_INACTIVITY_ENV] = str(turn_bound_for(spec.session_inactivity_s))
     env["RSI_CODEX_COMPUTE_HINT"] = "0"
     env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"agent_driver": runtime_driver, "loop_ownership": "agent_owned"})
     env[CONFIG_ENV] = json.dumps(spec.evidence.to_dict())
     return env
+
+
+def check_session_waits(spec: AgentProcessSpec) -> int | None:
+    """Refuse a session whose silence nothing would end before its wall.
+
+    Returns the inactivity bound the session will run under. A bound that
+    fires only after the runner's own session deadline (the wall less its
+    grace) is no bound: the session would sit silent for as long as the wall
+    allows, which is what an unbounded wait is.
+    """
+    from rsiplat.agent_cpu import default_session_grace_s
+    quiet = spec.session_inactivity_s
+    grace = spec.session_grace_s if spec.session_grace_s is not None else default_session_grace_s(spec.timeout_s)
+    if quiet is not None and quiet >= spec.timeout_s - grace:
+        raise ValueError(
+            f"agent.inactivity_timeout_s {quiet} s is effectively unbounded: it cannot fire before "
+            f"the session's own deadline ({spec.timeout_s} s wall less {grace} s grace), so a silent "
+            f"session would hold its lease for the whole wall; set a bound well below it, or leave it "
+            f"unset for the platform default of {DEFAULT_INACTIVITY_TIMEOUT_S} s")
+    return quiet
 
 
 def bind_agent_runtime_authority(host, environment):
