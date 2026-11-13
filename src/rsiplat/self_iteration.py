@@ -402,6 +402,12 @@ def profile_engines() -> tuple[str, ...]:
     return tuple(name for name, engine in harness_engines().items() if engine.harness_profile)
 
 
+def _profile_refusal(engine: str) -> str:
+    """Why ``engine`` cannot take a harness profile, naming the engines that can."""
+    return (f"a configured harness profile supports the {', '.join(profile_engines())} harnesses, "
+            f"not {engine!r}")
+
+
 def __getattr__(name):
     if name == "PROFILE_ENGINES":
         return profile_engines()
@@ -414,7 +420,7 @@ def seed_harness(state: Mapping, mount_root: Path, engine: str) -> list[str]:
     if harness is None or harness.get("scope") != "outer_rsi_agent":
         return []
     if engine not in profile_engines():
-        raise ValueError("a configured harness profile supports the DSH, Claude Code and Codex harnesses")
+        raise ValueError(_profile_refusal(engine))
     if harness.get("runtime") != engine:
         raise ValueError("the outer RSI Agent harness runtime must match agent.harness")
     return install_harness(harness["path"], mount_root, engine)
@@ -429,7 +435,7 @@ def install_harness(path, mount_root: Path, engine: str) -> list[str]:
     CLI's own configuration before each turn. Runner seeding keeps existing files.
     """
     if engine not in profile_engines():
-        raise ValueError("a configured harness profile supports the DSH, Claude Code and Codex harnesses")
+        raise ValueError(_profile_refusal(engine))
     files = validate_harness(path, runtime=engine, scope="outer_rsi_agent")
     root = Path(mount_root)
     profile = root / "harness" / engine / "profile"

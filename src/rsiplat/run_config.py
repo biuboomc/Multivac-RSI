@@ -497,9 +497,11 @@ class RunConfig:
                     and generation_harness.get("runtime") != spec.harness):
                 raise ValueError("the outer RSI Agent generation harness must match agent.harness")
         if self.harness_profile is not None:
-            from rsiplat.self_iteration import PROFILE_ENGINES, validate_harness
-            if self.transport != "compute_worker" or spec.harness not in PROFILE_ENGINES:
-                raise ValueError("agent.harness_profile requires the DSH, Claude Code or Codex harness on a Compute worker")
+            from rsiplat.self_iteration import profile_engines, validate_harness
+            engines = profile_engines()
+            if self.transport != "compute_worker" or spec.harness not in engines:
+                raise ValueError("agent.harness_profile requires a harness that reads a profile ("
+                                 + ", ".join(engines) + ") on a Compute worker")
             generation_harness = (self.self_iteration["state"]["generation"].get("harness")
                                   if self.self_iteration else None)
             if generation_harness is not None and generation_harness.get("scope") == "outer_rsi_agent":

@@ -989,6 +989,10 @@ class OpenCodeHarness(CliHarnessGlue):
     # did, reporting only that it could not connect.  Routed, it is handed
     # the proxy's own endpoint on the control host instead.
     driver_proxy_routed = True
+    # OpenCode reads a global ``AGENTS.md`` and ``skills/<name>/SKILL.md``
+    # from its config directory ($XDG_CONFIG_HOME/opencode), so a configured
+    # profile is rendered there before every turn, as for Codex.
+    harness_profile = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1007,6 +1011,20 @@ class OpenCodeHarness(CliHarnessGlue):
         os.environ.setdefault("XDG_STATE_HOME", str(xdg / "state"))
         # Same-session multi-turn: track completed turns for ``--continue``.
         self._opencode_turn_count = 0
+        self._install_profile()
+
+    def _config_dir(self) -> Path:
+        """OpenCode's global config directory, where it reads AGENTS.md and skills/."""
+        return self.gateway_config_path().parent
+
+    def _install_profile(self) -> None:
+        """Render the harness profile as OpenCode's global ``AGENTS.md`` and skills, every turn.
+
+        A layer above may replace the profile between turns, so it is rendered
+        again before each one; skills the profile no longer has are removed.
+        """
+        if self._surface is not None:
+            _render_profile(self._surface.paths.profile, self._config_dir(), "AGENTS.md")
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
@@ -1093,6 +1111,7 @@ class OpenCodeHarness(CliHarnessGlue):
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
         assert self._workdir is not None
+        self._install_profile()
         try:
             self.write_gateway_config()
         except ValueError as e:
@@ -1160,6 +1179,10 @@ class PiHarness(CliHarnessGlue):
     # did, reporting only that its request timed out.  Routed, it is handed
     # the proxy's own endpoint on the control host instead.
     driver_proxy_routed = True
+    # Pi reads a global ``AGENTS.md`` and ``skills/<name>/SKILL.md`` from its
+    # agent directory (PI_CODING_AGENT_DIR, default ~/.pi/agent), so a
+    # configured profile is rendered there before every turn, as for Codex.
+    harness_profile = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1172,11 +1195,24 @@ class PiHarness(CliHarnessGlue):
         home = Path(workdir) / ".home"
         home.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault("HOME", str(home))
+        self._install_profile()
+
+    def _agent_dir(self) -> Path:
+        """Pi's agent directory: models.json, the global AGENTS.md and skills/."""
+        return self.gateway_config_path().parent
+
+    def _install_profile(self) -> None:
+        """Render the harness profile as Pi's global ``AGENTS.md`` and skills, every turn."""
+        if self._surface is not None:
+            _render_profile(self._surface.paths.profile, self._agent_dir(), "AGENTS.md")
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
         assert self._surface is not None
         env.setdefault("PI_SKILLS_DIR", str(self._surface.paths.skills))
+        # The directory the profile and the gateway document were written to,
+        # named rather than left to Pi's own HOME lookup.
+        env["PI_CODING_AGENT_DIR"] = str(self._agent_dir())
         # libatomic for vendored Node/Pi when extracted to host cache.
         lib = os.environ.get("RSI_HARNESS_LIB") or "/tmp/rsi-harness-bin/lib"
         if Path(lib).is_dir():
@@ -1251,6 +1287,7 @@ class PiHarness(CliHarnessGlue):
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
         assert self._workdir is not None
+        self._install_profile()
         argv = [binary, "-p", "--no-approve", "--thinking", "off"]
         base_url = self._pi_base_url()
         provider = self._pi_provider()
