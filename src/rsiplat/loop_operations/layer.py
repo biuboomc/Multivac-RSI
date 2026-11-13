@@ -268,6 +268,22 @@ def declare(layers: Sequence[Mapping[str, Any]]) -> LoopStructure:
     return structure
 
 
+def layer_operations(structure: LoopStructure, path: str = "") -> list[str]:
+    """Where ``structure`` selects the registered ``layer`` operation, at any depth."""
+    found: list[str] = []
+    for position, ops in structure.operations.items():
+        for op in ops:
+            plugin = str(op.plugin or "").strip()
+            name = plugin.split("=", 1)[0].strip()
+            target = plugin.split("=", 1)[-1].replace(" ", "")
+            where = f"{path}{position.value}:{op.name}"
+            if name == "layer" or target.endswith("rsiplat.loop_operations.layer:layer"):
+                found.append(where)
+            if op.newloop is not None:
+                found.extend(layer_operations(op.newloop, where + "/"))
+    return found
+
+
 def nested_cycle(structure: LoopStructure) -> LoopStructure:
     """The cycle of the layer below the one ``structure`` describes."""
     return _one(structure, Position.CHANGE).newloop
@@ -1085,6 +1101,20 @@ class LayerCoordinator:
         if not isinstance(note, str) or not note.strip():
             raise LayerError("commit_loop needs a message with what you changed and why",
                              "invalid")
+        if not self.lower_is_loop:
+            # The lower run would accept it at its boundary and hand it down
+            # with the release, and nothing there would read it: only a run
+            # whose rounds the loop runner walks (loop_host) applies a loop.
+            # At L1 and above _lower_object always names an L{n}-lower-loop,
+            # so the object check below cannot stand in for this one.
+            below = ("another layer, whose cycle is its own declaration and its own Agent's decisions"
+                     if self.lower_is_layer else
+                     "an Agent session working the base task, which runs no declared loop")
+            raise LayerError(
+                f"the cycle below L{self.level} is {below}, not a configured loop, so a committed "
+                "loop would be carried down and never applied. Decide on its harness instead "
+                "(`rsiplat layer commit -m ...`), or end the activation with `rsiplat layer pass -m ...`",
+                "policy")
         if not self.lower_object:
             raise LayerError(
                 "this layer cannot name the improvement object of the cycle below it, so it "
@@ -1095,6 +1125,18 @@ class LayerCoordinator:
                                       where=f"the loop L{self.level} commits")
         except (ValueError, TypeError) as error:
             raise LayerError("loop rejected: " + scrub(str(error))[:400], "invalid") from None
+        stacked = layer_operations(structure)
+        if stacked:
+            # It would pass every check above and fail in the lower run at the
+            # round it took effect: the layer operation is executed only by a
+            # layer run, which hands it the stack it drives ("a layer with
+            # nothing below it", :func:`layer`). A configured loop has none.
+            raise LayerError(
+                "loop rejected: it selects the 'layer' operation at " + ", ".join(stacked)
+                + "; that operation runs only in a layer run with a stack below it, and the "
+                "configured loop below this layer has none, so it would fail at the first round "
+                "it took effect. Layers are stacked in the run configuration, not committed",
+                "invalid")
         note = scrub(note)[:4000]
         number = len(self.activations)
         root = Path(self.workspace) / "layer" / f"a{number:03d}" / "lower_loop"
