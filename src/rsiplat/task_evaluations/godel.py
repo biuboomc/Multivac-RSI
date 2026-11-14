@@ -144,6 +144,9 @@ class GodelSolverEvaluation:
             run_cap = self.policy_model["max_total_tokens"]
         task = replace(package.task_spec, budget=replace(package.task_spec.budget, llm_tokens=run_cap))
         self.eval_host = Host.create(task, self.backend, host.run_dir / "evaluator_host")
+        from rsiplat.execution_accounting import record_private_scope
+        # Its own budget, so its leases are in its ledger; the root's says where.
+        record_private_scope(host, self.eval_host, purpose="evaluator_host")
         self.runner = GodelLeaseRunner(self.eval_host, None, gpqa_data=self.data["gpqa"], drop_data=self.data["drop"],
             protocol=self.protocol, forbidden_agent_root=workspace,
             model_call=lambda prompt: provider_model_call(self.policy_model, self._provider_key, prompt))

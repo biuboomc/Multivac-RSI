@@ -297,6 +297,9 @@ class SolverCheckerEvaluation:
         task = replace(task, budget=replace(task.budget, lease_count=self.limits["max_evaluator_leases"],
             max_concurrent_leases=max(task.budget.max_concurrent_leases, self.shards)))
         self.eval_host = Host.create(task, self.backend, context.host.run_dir / "evaluator_host")
+        from rsiplat.execution_accounting import record_private_scope
+        # Its own budget, so its leases are in its ledger; the root's says where.
+        record_private_scope(context.host, self.eval_host, purpose="evaluator_host")
         runner = SolverCheckerRunner(self.eval_host, self.protocol, splits_root=self.private / "splits",
                                      checker_root=self.private / "checker")
         register_solver_checker_evaluation(registry, runner=runner, protocol=self.protocol)
