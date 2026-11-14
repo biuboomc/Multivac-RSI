@@ -69,6 +69,42 @@ def _patch_file(item):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+_STACK_EDIT_EVENTS = {"layer_added": "insert", "layer_removed": "remove"}
+
+
+def stack_edits(run_dir) -> dict | None:
+    """The stack edits that took effect at a stack root, from its own journal.
+
+    v02lay-s5-20261114a inserted L2 at round 1 and removed it at round 3, and
+    the host's result said ``structure_patches: 0`` -- right, because that
+    counts edits of a layer's loop, yet nothing in the result said the stack
+    had changed. A ``layer_added`` / ``layer_removed`` event is written once
+    the edit has been carried out, so this is the record of it taking effect.
+    None when the journal cannot be read.
+    """
+    if not run_dir:
+        return None
+    path = Path(str(run_dir)) / "monitor_trajectory.jsonl"
+    try:
+        stream = path.open(encoding="utf-8")
+    except OSError:
+        return None
+    edits = []
+    with stream:
+        for line in stream:
+            if "layer_added" not in line and "layer_removed" not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            op = _STACK_EDIT_EVENTS.get(row.get("event")) if isinstance(row, dict) else None
+            if op is not None:
+                edits.append({"round": row.get("round"), "op": op, "label": row.get("label"),
+                              "version": row.get("version"), "author": row.get("author")})
+    return {"count": len(edits), "edits": edits}
+
+
 def structure_replacements(run_dir, event: str = "loop_structure_replaced") -> int | None:
     """``loop_structure_replaced`` events in a run's trajectory; None when unreadable.
 
@@ -511,7 +547,11 @@ class LayerEvaluation:
                 # And how many typed edits took effect, counted the same way.
                 "structure_patches": structure_replacements(lower.get("run_dir"),
                                                             "loop_structure_patched"),
-                "base": base}
+                "base": base,
+                # A stack root's own edits of the stack (insert/remove a layer),
+                # kept apart from structure_patches, which counts loop edits.
+                **({"stack_edits": stack_edits(getattr(c.host, "run_dir", None))}
+                   if self.stack is not None else {})}
 
     def close(self, context):
         if self.coordinator is not None:
