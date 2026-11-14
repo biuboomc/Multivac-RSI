@@ -577,7 +577,7 @@ class LayerEvaluation:
                     **stack_timeline(getattr(c.host, "run_dir", None),
                                      getattr(getattr(getattr(c, "stack_editor", None), "tree", None),
                                              "height", None))}
-                   if self.stack is not None else {})}
+                   if getattr(self, "stack", None) is not None else {})}
 
     def close(self, context):
         if self.coordinator is not None:
