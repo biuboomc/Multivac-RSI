@@ -571,13 +571,15 @@ class LayerEvaluation:
                 "structure_patches": structure_replacements(lower.get("run_dir"),
                                                             "loop_structure_patched"),
                 "base": base,
-                # A stack root's own edits of the stack (insert/remove a layer),
-                # kept apart from structure_patches, which counts loop edits.
-                **({"stack_edits": stack_edits(getattr(c.host, "run_dir", None)),
-                    **stack_timeline(getattr(c.host, "run_dir", None),
-                                     getattr(getattr(getattr(c, "stack_editor", None), "tree", None),
-                                             "height", None))}
-                   if getattr(self, "stack", None) is not None else {})}
+                # The stack's own edits (insert/remove a layer), kept apart from
+                # structure_patches, which counts loop edits; and every layer's
+                # structure chain with the height over rounds. Every layered
+                # result carries them: v02lay-s67 patched its loop twice with no
+                # stack host, and its result named neither version.
+                "stack_edits": stack_edits(getattr(getattr(c, "host", None), "run_dir", None)),
+                **stack_timeline(getattr(getattr(c, "host", None), "run_dir", None),
+                                 getattr(getattr(getattr(c, "stack_editor", None), "tree", None),
+                                         "height", None) or getattr(c, "index", None))}
 
     def close(self, context):
         if self.coordinator is not None:

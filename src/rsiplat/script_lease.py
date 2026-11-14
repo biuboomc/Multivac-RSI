@@ -44,6 +44,10 @@ JOB = "/job"
 OUTPUT_BYTES_CAP = 1_000_000
 #: How long a lease may take to become usable (rjob provisioning included).
 READY_TIMEOUT_S = 1800
+#: How long the lease is kept for each evaluation a script may ask for: the
+#: lease is held while the run measures them between phase 1 and phase 2, and
+#: one probe evaluation of an EPFL candidate took ~22 min in v02lay-s67.
+EVALUATION_ALLOWANCE_S = 3600
 RECORD = "loop/script_leases.jsonl"
 
 
@@ -71,7 +75,8 @@ class ScriptSession:
         definition = self.definition
         spec = LeaseSpec(role=Role.ENV, image=self.owner.image, gpu=0,
                          cpu=float(definition["cpu"]), mem_gb=int(definition["mem_gb"]), disk_gb=5,
-                         timeout_s=READY_TIMEOUT_S + 2 * int(definition["timeout_s"]) + 300,
+                         timeout_s=READY_TIMEOUT_S + 2 * int(definition["timeout_s"]) + 300
+                         + int(definition.get("max_evaluations") or 0) * EVALUATION_ALLOWANCE_S,
                          label="script:" + str(definition["name"]))
         self.spec = spec
         self.lease = self.owner.compute.request(spec)
@@ -210,14 +215,21 @@ class ScriptLeases:
 
 
 def for_host(host: Any) -> ScriptLeases | None:
-    """The run's script leases: its host compute, artifacts and ``env`` policy. None without compute."""
+    """The run's script leases: its host compute, artifacts and ``env`` policy. None without compute.
+
+    The image is the run's ``lease_images.env``, else ``lease_images.worker``
+    (the image the part already runs on), else the package's ``default_image``.
+    """
     try:
         compute = host.host_compute()
         artifacts = host.artifacts
         task = host.task
     except Exception:  # noqa: BLE001 - a host without compute has no script leases
         return None
-    image = getattr(task, "default_image", None)
+    # The run's configured image for env leases, else the one its research
+    # leases run on: a package's default_image is a name, not always pullable.
+    images = dict((getattr(task, "extra", None) or {}).get("lease_images") or {})
+    image = images.get(Role.ENV.value) or images.get(Role.WORKER.value) or getattr(task, "default_image", None)
     if not image:
         return None
     roles = getattr(task, "roles", None) or {}
@@ -228,4 +240,4 @@ def for_host(host: Any) -> ScriptLeases | None:
                         max_cpu=float(cap) if isinstance(cap, (int, float)) and cap > 0 else SCRIPT_MAX_CPU)
 
 
-__all__ = ["ScriptLeaseError", "ScriptLeases", "ScriptSession", "for_host"]
+__all__ = ["EVALUATION_ALLOWANCE_S", "READY_TIMEOUT_S", "ScriptLeaseError", "ScriptLeases", "ScriptSession", "for_host"]

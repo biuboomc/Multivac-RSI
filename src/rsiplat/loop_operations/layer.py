@@ -1374,7 +1374,13 @@ class LayerCoordinator:
                     "module:attr is refused (not_allowed). A new kind of step is a define_op carrying an "
                     "rsiplat.opdef.v1 definition (kind prompt or prompt_edit, a template, inputs, outputs) "
                     "selected with plugin prompt / prompt_edit and options.definition = its name, which the "
-                    "patch pins to name@sha256.")
+                    "patch pins to name@sha256. A definition of kind script carries code instead (files, "
+                    "an entry, argv, cpu <= 4, mem_gb, timeout_s, max_evaluations): selected with plugin "
+                    "script, it runs in its own CPU-only, offline lease that sees the candidate part and "
+                    "its inputs and nothing of the evaluator, and returns candidate_text and its declared "
+                    "outputs; with max_evaluations > 0 it may ask for that many measurements, made at "
+                    "options.evaluate_level, which must be an unbilled level. A script that names an "
+                    "evaluator-side path is refused when it is defined.")
             if not self.lower_object:
                 lines.append(
                     "A loop commit will be refused until this layer names the improvement object of the cycle "

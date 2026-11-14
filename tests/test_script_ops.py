@@ -352,3 +352,38 @@ def test_the_run_handle_takes_the_env_policy_and_the_run_cpu_cap(tmp_path):
     def no_compute():
         raise AttributeError("gateway")
     assert for_host(SimpleNamespace(host_compute=no_compute)) is None
+
+
+def test_the_script_lease_runs_on_the_run_s_configured_env_image(tmp_path):
+    """A package's default_image need not be pullable; the run's lease_images are."""
+    from rsiplat.script_lease import for_host
+    from rsiplat.spec import strict_role_table
+
+    def host(extra):
+        return SimpleNamespace(
+            host_compute=lambda: "compute", artifacts="artifacts", run_dir=tmp_path,
+            trajectory_journal=lambda: Journal(),
+            task=SimpleNamespace(default_image="agent-runner@sha256:" + "f" * 64, extra=extra,
+                                 roles=strict_role_table(), budget=SimpleNamespace(max_cpu_per_lease=4)))
+    env, worker = "registry.example/env@sha256:" + "1" * 64, "registry.example/w@sha256:" + "2" * 64
+    assert for_host(host({"lease_images": {"env": env, "worker": worker}})).image == env
+    assert for_host(host({"lease_images": {"worker": worker}})).image == worker
+    assert for_host(host({})).image == "agent-runner@sha256:" + "f" * 64
+
+
+def test_the_lease_outlives_the_evaluations_it_waits_on(world, tmp_path):  # noqa: F811
+    """The lease is held while the run measures what phase 1 asked for; in
+    v02lay-s67 three probe evaluations took ~22 min each, longer than a lease
+    sized for the script's own two phases, so phase 2 found its lease gone."""
+    from rsiplat.loop_operations.declared import script
+    from rsiplat.script_lease import EVALUATION_ALLOWANCE_S, READY_TIMEOUT_S
+    ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(SWEEP, author="L1", round_=1)
+    runner, compute, _journal = _runner(tmp_path)
+    script(_call(world, tmp_path, ref, runner, evaluate=Evaluator(_scores)))
+    (spec,) = compute.specs
+    assert spec.timeout_s >= READY_TIMEOUT_S + 2 * SWEEP["timeout_s"] + 2 * EVALUATION_ALLOWANCE_S
+    assert EVALUATION_ALLOWANCE_S >= 3600
+    ref2, _ = OpDefStore(tmp_path / "b/run/loop/opdefs").put(REPORT_ONLY, author="L1", round_=1)
+    runner2, compute2, _ = _runner(tmp_path / "b")
+    script(_call(world, tmp_path / "b", ref2, runner2))
+    assert compute2.specs[0].timeout_s < READY_TIMEOUT_S + 2 * REPORT_ONLY["timeout_s"] + EVALUATION_ALLOWANCE_S

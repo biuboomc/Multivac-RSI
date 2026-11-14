@@ -59,6 +59,6 @@ def test_no_edits_is_zero_and_an_unreadable_journal_is_unknown(tmp_path):
     assert stack_edits(None) is None
 
 
-def test_a_layer_without_a_stack_keeps_its_result_keys(tmp_path):
+def test_a_layer_without_a_stack_reports_its_stack_edits_too(tmp_path):
     run = _journal(tmp_path / "plain", [ADDED])
-    assert "stack_edits" not in _sealed(run, stack=None)
+    assert _sealed(run, stack=None)["stack_edits"]["count"] == 1

@@ -439,6 +439,15 @@ def test_a_layer_commits_a_patch_and_a_stale_one_leaves_its_activation_open(tmp_
     assert coordinator.ledger.versions("L1-lower-loop")[0].author == "L1"
 
 
+
+def test_the_brief_names_every_kind_of_definition_a_patch_may_carry(tmp_path, monkeypatch):
+    """A layer is told about script ops too: code run in its own CPU-only, offline lease."""
+    from rsiplat.op_definitions import KINDS
+    _base, coordinator, _chain = committer(tmp_path, monkeypatch)
+    brief = coordinator._brief(coordinator.current, [])
+    assert all(kind in brief for kind in KINDS) and "plugin script" in brief
+    assert "evaluate_level" in brief and "unbilled" in brief
+
 def test_the_cli_sends_a_patch_with_the_base_version_it_was_given(tmp_path, monkeypatch):
     from rsiplat import agent_cli
     sent = []
