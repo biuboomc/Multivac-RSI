@@ -1054,6 +1054,15 @@ class PolicyGateway:
             self._persist_retained(live)
             return res
 
+    @staticmethod
+    def _tracked_execution_running(live) -> bool:
+        """True when a tracked execution on ``live`` has not been observed terminal."""
+        tracker = live.execution_tracker
+        if tracker is None:
+            return False
+        return any(not (entry.get('observation') is not None and entry['observation'].terminal)
+                   for entry in tracker._requests.values())
+
     def require_tracked_execution(self):
         if self._caps.tracked_executions is not True or any(not callable(getattr(self.backend,name,None))
                 for name in ('begin_execution','lookup_execution','observe_execution','cancel_execution')):
@@ -1326,7 +1335,12 @@ class PolicyGateway:
             try:
                 self.backend.copy_out(h, src, str(tmp))
             except BackendError as e:
-                self._fail(live, str(e))
+                # While a tracked (detached) execution runs, the unit's state is
+                # what observe_execution reports; one transfer that could not
+                # reach it -- an evidence snapshot pulled during a cut -- must not
+                # destroy the lease the session is still running on.
+                if not self._tracked_execution_running(live):
+                    self._fail(live, str(e))
                 raise
             items = list(tmp.iterdir())
             if len(items) != 1:

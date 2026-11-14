@@ -62,6 +62,7 @@ def test_configured_bootstrap_capabilities_are_private_sdk_configuration():
     backend = RjobRlaunchBackend(**rjob_site(transport=transport, worker_bootstrap_capabilities=['SYS_ADMIN']))
     backend._run_rjob(['submit','--gpu=0'], timeout_s=30)
     assert 'BOOTSTRAP_CAPABILITIES = ["SYS_ADMIN"]' in transport.wire_calls[-1][2]
-    assert not backend.capabilities().tracked_executions and not backend.capabilities().retained_resources
+    # Detached sessions give tracked executions; nothing here retains a resource.
+    assert backend.capabilities().tracked_executions and not backend.capabilities().retained_resources
     with pytest.raises(ValueError, match='no service account'):
         RjobRlaunchBackend(**rjob_site(worker_bootstrap_capabilities=['SYS_ADMIN'],automount_service_account_token=True))

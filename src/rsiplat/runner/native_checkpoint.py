@@ -133,3 +133,54 @@ def install_native_checkpoint(path,*,profile,session_id,max_bytes,secrets=()):
     with destination.open('xb') as output:
         os.chmod(destination,0o600);output.write(raw)
     return {key:verified[key] for key in ('session_id','session_relative_path','session_sha256','minimum_seq')}
+
+
+#: Where the worker leaves the newest checkpoint while the session runs, beside
+#: the native-trace stream snapshot (runner.trace_evidence.STREAM_ARCHIVE_REL).
+STREAM_ARCHIVE_REL='.rsi/native_checkpoint_stream.tar.gz'
+STREAM_RECEIPT_REL='.rsi/native_checkpoint_stream_receipt.json'
+
+
+def export_native_checkpoint_snapshot(harness,*,session_id,workdir,max_bytes,secrets=()):
+    """Write the newest checkpoint of this session at a turn boundary, atomically.
+
+    The end-of-session checkpoint is the only one a lost channel used to leave
+    nothing of (agent_cpu fell back to a trace snapshot but had no checkpoint
+    snapshot). The archive is renamed into place before its receipt, as the
+    trace stream does, so a reader sees a matching pair or discards a mismatch.
+    """
+    workdir=Path(workdir);archive=workdir/STREAM_ARCHIVE_REL
+    archive.parent.mkdir(parents=True,exist_ok=True)
+    staging=archive.with_suffix(archive.suffix+'.partial')
+    if staging.exists():staging.unlink()
+    receipt=export_native_checkpoint(harness,session_id=session_id,destination=staging,max_bytes=max_bytes,secrets=secrets)
+    os.replace(staging,archive);os.chmod(archive,0o600)
+    path=workdir/STREAM_RECEIPT_REL;temporary=path.with_suffix(path.suffix+'.partial')
+    with temporary.open('w',encoding='utf-8') as output:
+        os.chmod(temporary,0o600);json.dump(receipt,output);output.write('\n')
+    os.replace(temporary,path)
+    return receipt
+
+
+def checkpoint_snapshot_writer(harness,*,session_id,workdir,spec,secrets=(),clock=None):
+    """A per-turn callable writing a checkpoint snapshot at most once per stream interval.
+
+    Never raises: a snapshot is evidence beside the session. A turn that is
+    still running is refused by the export itself, so a snapshot only ever
+    holds whole turns.
+    """
+    import time
+    clock=clock or time.monotonic
+    written=[0.0]
+    def write(turn=0):
+        if spec.native_checkpoint=='disabled' or spec.stream_interval_s<=0:return False
+        now=clock()
+        if written[0] and now-written[0]<spec.stream_interval_s:return False
+        try:
+            export_native_checkpoint_snapshot(harness,session_id=session_id,workdir=workdir,
+                max_bytes=spec.max_bytes,secrets=secrets)
+        except Exception:
+            return False
+        written[0]=now
+        return True
+    return write

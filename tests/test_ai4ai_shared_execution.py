@@ -90,11 +90,20 @@ def test_tracked_replay_refuses_unsupported_backend_before_allocation():
 
 
 def test_configured_tracked_replay_rejects_before_agent_preparation(tmp_path):
+    # rjob tracks original commands only through its sshd sessions.
     task=setup(tmp_path)
     task.plugin.replay_execution['mode']='tracked'
+    task.plugin.formal_compute['options']['enable_sshd']=False
     with pytest.raises(ValueError,match='backend original command identities'):
         task.prepare_package(load_task_package(PACKAGE))
     assert task.plugin.formal_host is None and not (tmp_path/'run').exists()
+
+
+def test_configured_tracked_replay_accepts_rjob_with_sessions(tmp_path):
+    task=setup(tmp_path)
+    task.plugin.replay_execution['mode']='tracked'
+    assert task.plugin.formal_compute['options'].get('enable_sshd',True) is not False
+    task.prepare_package(load_task_package(PACKAGE))
 
 
 def test_formal_host_never_selects_an_implicit_scheduler(tmp_path):
