@@ -36,7 +36,7 @@ SPEC_OPTIONAL = {"fixed_recipe_cmd"}
 MANIFEST_FIELDS = {"schema_version", "package_kind", "package_id", "task_spec", "opening_brief",
                    "target_scope", "score_backend", "evaluation_config", "monitor_rules",
                    "readable_files", "harness_model", "target_model"}
-MANIFEST_OPTIONAL = {"eval_profiles", "improvement_objects"}
+MANIFEST_OPTIONAL = {"eval_profiles", "improvement_objects", "observations"}
 
 EVALUATION_FIELDS = {"schema_version", "config_id", "benchmark", "ownership", "baseline", "targets"}
 

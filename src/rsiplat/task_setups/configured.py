@@ -429,7 +429,8 @@ class ConfiguredTaskSetup:
                                for name, spec in dict(sources or {}).items()}
         if any("/" in name or not name for name in self.sources_config):
             raise ValueError("source names must be non-empty and contain no '/'")
-        self.agent_config = _keys(dict(agent or {}), ("brief", "inventory", "files", "package_brief"), "agent")
+        self.agent_config = _keys(dict(agent or {}), ("brief", "inventory", "files", "package_brief", "observations"),
+                                  "agent")
         if not isinstance(self.agent_config.get("package_brief", True), bool):
             raise ValueError("agent.package_brief must be a boolean")
         if self.agent_config.get("package_brief") is False and not self.agent_config.get("brief"):
@@ -489,6 +490,17 @@ class ConfiguredTaskSetup:
         for destination, ref in self.agent_config.get("files", {}).items():
             _relative(destination, "agent.files destination")
             _split_ref(ref, "agent.files source", ("package", "source", "private"))
+        # Image observations are declared by the package (``rsiplat.observations``);
+        # a run only chooses each stepped channel's history inside the package's
+        # ceiling and names the material that must stay sealed from the Agent.
+        observations = _keys(dict(self.agent_config.get("observations") or {}), ("sealed", "history"),
+                             "agent.observations")
+        if not isinstance(observations.get("sealed", []), (list, tuple)):
+            raise ValueError("agent.observations.sealed lists path references")
+        for ref in observations.get("sealed", ()):
+            _split_ref(ref, "agent.observations.sealed", ("package", "source", "private"))
+        if not isinstance(observations.get("history", {}), Mapping):
+            raise ValueError("agent.observations.history maps channel ids to keep_last")
         for seed in self.workspace_config.get("seed", ()):
             _keys(seed, ("from", "to", "generation", "verify", "mode", "file_mode"), "workspace.seed")
             _relative(seed["to"], "workspace.seed.to")
@@ -773,6 +785,9 @@ class ConfiguredTaskSetup:
         hook = getattr(self.plugin, "stage", None)
         if hook is not None:
             hook(self.context, stage)
+        observed = self._index_observations(package, stage)
+        if observed is not None:
+            facts["observations"] = observed
         inventory = {"package_id": package.agent.package_id, **thaw_json(self.agent_config.get("inventory", {})), **facts}
         inventory.setdefault("iteration_stop", thaw_json(package.host.run_intent.stop))
         if any(key in self.overrides for key in _ACCESS):
@@ -791,6 +806,28 @@ class ConfiguredTaskSetup:
         parts = plugin_opening_brief(self.plugin, self.context, package.agent.opening_brief, parts)
         (rsi / "opening_brief.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
         return stage
+
+    def _index_observations(self, package, stage):
+        """Check the staged image observations and write the Agent's index of them.
+
+        Runs after everything that stages Agent material, so it sees the stage
+        the Agent will get. Returns the inventory fact, or None when the package
+        declares no observations.
+        """
+        from rsiplat.observations import (INDEX_PATH, apply_run_overrides, index_observations,
+                                          load_package_declaration, sealed_digests)
+        declared = load_package_declaration(package.root, package.host.manifest)
+        configured = thaw_json(self.agent_config.get("observations") or {})
+        if declared is None:
+            if configured:
+                raise ValueError("agent.observations is configured but the task package declares no observations")
+            return None
+        declared = apply_run_overrides(declared, configured)
+        sealed = sealed_digests(self._resolve(ref) for ref in configured.get("sealed", ()))
+        index = index_observations(stage, declared, sealed=sealed)
+        return {"index": INDEX_PATH,
+                "channels": {c["id"]: c["count"] for c in index["channels"]},
+                "sealed_files_checked": len(sealed)}
 
     def restore_agent(self, host, package):
         """Reuse the retained stage and private protocol; never re-stage assets."""

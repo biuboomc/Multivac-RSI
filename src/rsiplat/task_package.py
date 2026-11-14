@@ -527,6 +527,13 @@ def load_task_package(path: str | Path) -> TaskPackage:
         evaluation_goals=(evaluation_config.agent_projection() if evaluation_config else {}),
         run_intent=run_intent.agent_projection(),
     )
+    # A declared observation channel is checked here, at load, so a malformed
+    # declaration fails before any run is configured around it.
+    from rsiplat.observations import ObservationError, load_package_declaration
+    try:
+        load_package_declaration(root, manifest)
+    except ObservationError as error:
+        raise TaskPackageError(str(error)) from error
     # Enforce agent/host split at load time (Review gate): reject packages that
     # smuggle host-only markers into the agent-visible surface or opening brief.
     assert_no_host_leak(agent.to_dict(), context="task package agent view")
