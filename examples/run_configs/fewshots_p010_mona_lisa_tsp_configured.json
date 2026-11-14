@@ -24,8 +24,8 @@
     "timeout_s": 72000,
     "session_id": "p010-agent",
     "evidence": {
-      "native_trace": "required",
-      "native_checkpoint": "required",
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
       "max_bytes": 67108864
     },
     "driver": {

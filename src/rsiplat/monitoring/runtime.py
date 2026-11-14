@@ -47,7 +47,7 @@ class RuntimeObserver:
         while not self._stop.wait(self.interval):
             self._write()
 
-    def close(self, *, report=None, failed=False):
+    def close(self, *, report=None, failed=False, failure_stage=None):
         self._stop.set()
         self._thread.join(timeout=max(1, self.interval + 1))
         self.phase = "finished"
@@ -56,6 +56,9 @@ class RuntimeObserver:
         # No raw provider errors, environment or private evaluator output.
         result = {"schema_version": "rsiplat.monitor.result.v1", "ok": report.get("ok") is True and not failed,
                   "stop": report.get("stop"), "task_finalization": report.get("task_finalization")}
+        if failure_stage is not None:
+            # Which stage of the worker session raised (agent_cpu.SESSION_FAILURE_STOPS).
+            result["failure_stage"] = failure_stage
         try:
             path = self.path.with_name("monitor_result.json")
             temporary = path.with_suffix(".tmp")

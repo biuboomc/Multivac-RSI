@@ -109,6 +109,31 @@ def accepted_native_trace_snapshot(destination: Path) -> dict | None:
         return None
 
 
+def _worker_receipt(compute, lease, path: str, resolver, fact: dict):
+    """The worker's export receipt, noting in ``fact`` what it says about the session.
+
+    ``fact`` gets ``worker_receipt: "missing"`` when the worker wrote none (its
+    runner never reached its export), and ``native_session: False`` plus the
+    runner's ``startup_stop`` when the worker says no native session existed.
+    The session's end reads these to keep the session's own stop rather than
+    an evidence stop; see agent_process.finish_session.
+    """
+    try:
+        receipt_path = _resolve(compute, compute.get(lease, path), resolver)
+        size = receipt_path.stat().st_size
+    except FileNotFoundError:
+        fact["worker_receipt"] = "missing"
+        raise
+    if size > 512 * 1024:
+        raise TraceEvidenceError("worker evidence receipt exceeds limit")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if isinstance(receipt, dict) and receipt.get("native_session") is False:
+        fact["native_session"] = False
+        if isinstance(receipt.get("startup_stop"), str):
+            fact["startup_stop"] = receipt["startup_stop"][:80]
+    return receipt, receipt_path
+
+
 def retain_worker_native_trace(compute, lease, *, workdir: str, destination: Path,
                                engine: str, session_id: str, spec: AgentEvidenceSpec,
                                secrets=(), resolver=None) -> dict:
@@ -117,12 +142,10 @@ def retain_worker_native_trace(compute, lease, *, workdir: str, destination: Pat
     destination.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(destination, 0o700)
     worker_error = None
+    session_fact = {}
     try:
-        receipt_ref = compute.get(lease, str(PurePosixPath(workdir) / RECEIPT_REL))
-        receipt_path = _resolve(compute, receipt_ref, resolver)
-        if receipt_path.stat().st_size > 512 * 1024:
-            raise TraceEvidenceError("worker evidence receipt exceeds limit")
-        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        receipt, receipt_path = _worker_receipt(compute, lease, str(PurePosixPath(workdir) / RECEIPT_REL),
+                                                resolver, session_fact)
         if receipt.get("engine") != engine or receipt.get("session_id") != session_id or receipt.get("ok") is not True:
             if isinstance(receipt.get("error"), str):
                 worker_error = receipt["error"][:300]
@@ -157,6 +180,7 @@ def retain_worker_native_trace(compute, lease, *, workdir: str, destination: Pat
             result["error"] = str(error)
             if worker_error is not None:
                 result["worker_error"] = worker_error
+        result.update(session_fact)
     status = destination / "retention_receipt.json"
     with status.open("w", encoding="utf-8") as stream:
         os.chmod(status, 0o600)
@@ -181,11 +205,9 @@ def retain_worker_native_checkpoint(compute,lease,*,workdir,destination,engine,s
     from rsiplat.runner.native_checkpoint import ARCHIVE_REL as CHECKPOINT_ARCHIVE, RECEIPT_REL as CHECKPOINT_RECEIPT, validate_native_checkpoint
     if spec.native_checkpoint=='disabled':return {'retained':False,'mode':'disabled'}
     destination=Path(destination);destination.mkdir(parents=True,exist_ok=True,mode=0o700);os.chmod(destination,0o700)
+    session_fact={}
     try:
-        receipt_ref=compute.get(lease,str(PurePosixPath(workdir)/CHECKPOINT_RECEIPT))
-        receipt_path=_resolve(compute,receipt_ref,resolver)
-        if receipt_path.stat().st_size>512*1024:raise TraceEvidenceError('checkpoint receipt exceeds limit')
-        receipt=json.loads(receipt_path.read_text(encoding='utf-8'))
+        receipt,receipt_path=_worker_receipt(compute,lease,str(PurePosixPath(workdir)/CHECKPOINT_RECEIPT),resolver,session_fact)
         if engine!='dsh' or receipt.get('ok') is not True or receipt.get('engine')!=engine or receipt.get('session_id')!=session_id:
             raise TraceEvidenceError('worker did not export selected native checkpoint')
         ref=compute.get(lease,str(PurePosixPath(workdir)/CHECKPOINT_ARCHIVE))
@@ -204,7 +226,7 @@ def retain_worker_native_checkpoint(compute,lease,*,workdir,destination,engine,s
         result={**verified,'retained':True,'mode':spec.native_checkpoint,'artifact_id':getattr(ref,'id',None)}
     except Exception as error:
         result={'ok':False,'retained':False,'mode':spec.native_checkpoint,'engine':engine,'session_id':session_id,
-            'error_type':type(error).__name__,'reason':'native checkpoint retention failed'}
+            'error_type':type(error).__name__,'reason':'native checkpoint retention failed',**session_fact}
     path=destination/'retention_receipt.json'
     with path.open('w',encoding='utf-8') as output:
         os.chmod(path,0o600);json.dump(result,output,indent=2);output.write('\n')

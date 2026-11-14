@@ -294,6 +294,11 @@ def run_owned_session(
         completed = int(state.get("completed_attempts") or 0)
         feedback_read = state.get("feedback_read") is True
         if getattr(result, "status", None) != "ok":
+            # A turn the deadline ended (turn_deadline) is the deadline's stop.
+            reason = time_stop()
+            if reason:
+                return {"stop": reason, "turns": turn, "completed_attempts": completed,
+                        "turn_error": getattr(result, "error", None)}
             return {
                 "stop": _failure_stop(result),
                 "turns": turn,
@@ -442,6 +447,10 @@ def run_layer_session(
                 ending["error_kind"] = getattr(result, "error_kind", None)
                 ending["error"] = getattr(result, "error", None)
             ended = call(ending)
+            # Between turns of one activation as well as between activations:
+            # a turn that ran to the deadline must not be followed by another.
+            if session_deadline_at is not None and clock() >= session_deadline_at:
+                return {"stop": "session_time", "turns": turns, "activations": activations}
             if getattr(result, "status", None) != "ok" and getattr(result, "error_kind", None) in {
                     "budget_exhausted", "driver_usage_unresolved", "driver_service_unavailable"}:
                 return {"stop": _failure_stop(result), "turns": turns, "activations": activations,

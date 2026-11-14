@@ -289,6 +289,56 @@ def _layer_hold(sleep=time.sleep):
     return hold
 
 
+def _write_private_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as stream:
+        os.chmod(path, 0o600)
+        json.dump(value, stream)
+        stream.write("\n")
+
+
+def _startup_exit(workdir: Path, *, session_id: str, harness: str | None, stop: str,
+                  error: str, **fields) -> int:
+    """End a runner whose harness session never started, with the cause on record.
+
+    Four runs (epfl6-single-20261104j among them) ended in the runner before
+    any session existed -- "unknown harness 'claude-code'" from a wheel without
+    entry points, "harness not open source", a settings file that would not
+    parse. Those exits returned before the evidence ``finally`` and wrote no
+    receipt, so the Host got FileNotFoundError fetching it and the run was
+    recorded as an evidence failure. Here the cause is printed as the session's
+    report and both evidence receipts are written saying no native session
+    ever existed, so the Host keeps the startup error as the stop.
+    """
+    print(json.dumps({"ok": False, "stop": stop, "harness": harness, "error_kind": "startup",
+                      "error": error, **fields}, ensure_ascii=False), flush=True)
+    from rsiplat.runner.native_checkpoint import RECEIPT_REL as CHECKPOINT_RECEIPT
+    from rsiplat.runner.trace_evidence import RECEIPT_REL
+    receipt = {"ok": False, "engine": harness, "session_id": session_id, "native_session": False,
+               "startup_stop": stop, "reason": "runner ended before the harness session started"}
+    for relative in (RECEIPT_REL, CHECKPOINT_RECEIPT):
+        try:
+            _write_private_json(workdir / relative, receipt)
+        except OSError:
+            pass
+    return 2
+
+
+def _native_sources(harness, session_id: str):
+    """The harness's native sources for this session; None when they cannot be listed."""
+    try:
+        return tuple(harness.trace_sources(session_id))
+    except Exception:
+        return None
+
+
+def _redacted(text: str, secrets) -> str:
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[REDACTED]")
+    return text[:300]
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="rsi-agent-runner", description="RSI agent runner (pluggable open-source harness)")
     p.add_argument("--harness", default=os.environ.get("RSI_HARNESS"),
@@ -341,13 +391,15 @@ def main(argv: list[str] | None = None) -> int:
         _live_path, live_payload = dump_worker_live_env(workdir)
     except OSError as e:
         print(json.dumps({"ok": False, "error": f"worker_live_env dump failed: {e}"}), file=sys.stderr)
-        return 2
+        return _startup_exit(workdir, session_id=args.session_id, harness=args.harness,
+                             stop="configuration_error", error="worker live environment could not be recorded")
     print(live_env_stdout_line(live_payload), flush=True)
     try:
         assert_pack1_nails_effective()
     except RuntimeError as e:
         print(json.dumps({"ok": False, "error": str(e)}), file=sys.stderr)
-        return 2
+        return _startup_exit(workdir, session_id=args.session_id, harness=args.harness,
+                             stop="configuration_error", error="worker policy nails are not effective")
 
     from rsiplat.gate_relay import worker_tool_gate_transport
     from rsiplat.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV, credential_values
@@ -355,37 +407,63 @@ def main(argv: list[str] | None = None) -> int:
     try:
         evidence = AgentEvidenceSpec.from_mapping(json.loads(os.environ.get(CONFIG_ENV, '{"native_trace":"disabled"}')))
     except (TypeError, ValueError):
-        print(json.dumps({"ok": False, "stop": "evidence_configuration_error"}))
-        return 2
+        return _startup_exit(workdir, session_id=args.session_id, harness=args.harness,
+                             stop="evidence_configuration_error", error="evidence configuration is invalid")
     sensitive = credential_values(os.environ)  # Before the relay removes the upstream token.
     with ExitStack() as resources:
         try:
             resources.enter_context(worker_tool_gate_transport(os.environ.get("RSI_AGENT_TOOL_GATE_TRANSPORT", "direct")))
         except (ValueError, RuntimeError, OSError):
-            print(json.dumps({"ok": False, "stop": "gate_transport_error", "error_kind": "infrastructure",
-                              "harness": args.harness, "error": "worker tool Gate transport could not initialize"}))
-            return 2
+            return _startup_exit(workdir, session_id=args.session_id, harness=args.harness,
+                                 stop="gate_transport_error", error="worker tool Gate transport could not initialize",
+                                 error_kind="infrastructure")
         return _run_harness(args, workdir, evidence=evidence, sensitive=sensitive)
 
 
 def _run_harness(args, workdir, *, evidence=None, sensitive=()):
-    harness = load_harness(args.harness)
-    caps = harness.capabilities()
     from rsiplat.runner.trace_evidence import AgentEvidenceSpec
     evidence = evidence or AgentEvidenceSpec(native_trace="disabled")
+    session_id = getattr(args, "session_id", None)
+
+    def startup_exit(stop, error, name=args.harness, **fields):
+        return _startup_exit(Path(workdir), session_id=session_id, harness=name, stop=stop,
+                             error=error, **fields)
+
+    try:
+        harness = load_harness(args.harness)
+        caps = harness.capabilities()
+    except Exception as error:
+        return startup_exit("configuration_error", _redacted(str(error), sensitive),
+                            error_type=type(error).__name__)
     if evidence.native_trace == "required" and not getattr(caps, "native_trace_export", False):
-        print(json.dumps({"ok": False, "stop": "evidence_capability_error", "harness": caps.name}))
-        return 2
+        return startup_exit("evidence_capability_error", "harness does not declare native trace export", caps.name)
     if evidence.native_checkpoint == 'required' and caps.name != 'dsh':
-        print(json.dumps({'ok':False,'stop':'checkpoint_capability_error','harness':caps.name}))
-        return 2
+        return startup_exit("checkpoint_capability_error", "harness has no native checkpoint", caps.name)
     from rsiplat.runner.harness import accepted_proprietary_harnesses, require_open_source
     try:
         require_open_source(caps, accepted=accepted_proprietary_harnesses(os.environ))
     except ValueError:
         print(json.dumps({"ok": False, "error": "harness not open source", "name": caps.name}), file=sys.stderr)
-        return 2
+        return startup_exit("configuration_error", "harness not open source", caps.name)
+    try:
+        start_cfg = _start_config(args)
+    except Exception as error:
+        return startup_exit("configuration_error", _redacted(str(error), sensitive), caps.name,
+                            error_type=type(error).__name__)
+    try:
+        harness.start(workdir=workdir, config=start_cfg)
+    except Exception as error:
+        try:
+            harness.stop()
+        except Exception:
+            pass
+        return startup_exit("harness_start_error", _redacted(str(error), sensitive), caps.name,
+                            error_type=type(error).__name__)
+    return _run_started(harness, caps, args, workdir, start_cfg, evidence=evidence, sensitive=sensitive)
 
+
+def _start_config(args) -> dict:
+    """The harness start configuration from the runner's environment."""
     gate = os.environ.get("RSI_AGENT_GATE")
     # Production default mount root. If absent, HarnessSurface falls back to workdir/harness.
     # Unit tests omit mount_root so they never accidentally follow a host /workspace/mount_space.
@@ -408,7 +486,10 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
         from rsiplat.agent_driver import AgentDriverSpec
         driver_env = {**os.environ, "RSI_AGENT_TIMEOUT_S": os.environ.get("RSI_AGENT_TIMEOUT_S", "7200")}
         start_cfg["agent_driver"] = AgentDriverSpec.from_env(driver_env).to_dict()
-    harness.start(workdir=workdir, config=start_cfg)
+    return start_cfg
+
+
+def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive):
     try:
         from rsiplat.initialization import load_opening_brief, prepare_turn_prompt, write_opening_brief
 
@@ -513,6 +594,13 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
         pending_exception = sys.exc_info()[0] is not None
         harness.stop()
         checkpoint_failed = False
+        # A session that never produced native data has nothing to export, and
+        # failing it for that replaced its own stop: nine runs (for example
+        # layered2-loop-epfl6-20261109b, a layer whose lower run failed before
+        # its first turn, stop "lower_finished") were recorded as
+        # "checkpoint_capture_error". The receipts say so instead, and the
+        # session's own report stays the last report line.
+        sources = _native_sources(harness, args.session_id) if evidence.native_trace != "disabled" or evidence.native_checkpoint != "disabled" else None
         if evidence.native_checkpoint != 'disabled':
             from rsiplat.runner.native_checkpoint import ARCHIVE_REL as CHECKPOINT_ARCHIVE, RECEIPT_REL as CHECKPOINT_RECEIPT, export_native_checkpoint
             try:
@@ -521,10 +609,13 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
             except Exception as error:
                 checkpoint = {'ok':False,'engine':caps.name,'session_id':args.session_id,
                     'error_type':type(error).__name__,'reason':'native checkpoint export failed'}
+                if sources is not None and not any(source.kind == 'native_jsonl' for source in sources):
+                    checkpoint['native_session'] = False
             path=workdir/CHECKPOINT_RECEIPT;path.parent.mkdir(parents=True,exist_ok=True)
             with path.open('w',encoding='utf-8') as output:
                 os.chmod(path,0o600);json.dump(checkpoint,output);output.write('\n')
-            checkpoint_failed = not checkpoint['ok'] and evidence.native_checkpoint == 'required'
+            checkpoint_failed = (not checkpoint['ok'] and evidence.native_checkpoint == 'required'
+                                 and checkpoint.get('native_session') is not False)
         if evidence.native_trace != "disabled":
             from rsiplat.runner.trace_evidence import ARCHIVE_REL, RECEIPT_REL, TraceEvidenceError, export_native_trace
             try:
@@ -536,13 +627,15 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                 if isinstance(error, TraceEvidenceError):
                     # Its messages are fixed text naming the failed check, never values.
                     receipt["error"] = str(error)
+                if sources == ():
+                    receipt["native_session"] = False
             path = workdir / RECEIPT_REL
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("w", encoding="utf-8") as stream:
                 os.chmod(path, 0o600)
                 json.dump(receipt, stream)
                 stream.write("\n")
-            if not receipt["ok"] and evidence.native_trace == "required":
+            if not receipt["ok"] and evidence.native_trace == "required" and receipt.get("native_session") is not False:
                 print(json.dumps({"ok": False, "stop": "evidence_capture_error", "harness": caps.name,
                                   "error_kind": "evidence", "error": "required native trace was not exported"}))
                 if not pending_exception:

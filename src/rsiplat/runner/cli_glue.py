@@ -20,6 +20,7 @@ try:
 except ImportError:  # Windows has no termios/PTY; use the pipe path below.
     pty = None
 
+from rsiplat.runner.turn_deadline import capped_limit
 from rsiplat.runner.harness import (
     HarnessCapabilities,
     HarnessMessage,
@@ -353,7 +354,8 @@ class CliHarnessGlue:
             assert stdin_text is None, "stdin_text needs the pipe path"
             return self._invoke_pty(argv, timeout_s=timeout_s)
         # Close stdin: several CLIs (e.g. codex exec) otherwise wait for piped input.
-        limit = self._normalize_invoke_limit(timeout_s, fallback=self.turn_timeout_s())
+        # Never past the session deadline: see rsiplat.runner.turn_deadline.
+        limit = capped_limit(self._normalize_invoke_limit(timeout_s, fallback=self.turn_timeout_s()))
         return subprocess.run(
             list(argv),
             capture_output=True,
@@ -398,7 +400,8 @@ class CliHarnessGlue:
         """Run argv under a PTY so CLIs that require a TTY do not hang on pipes."""
         assert self._workdir is not None
         # H1: limit<=0 / None → unbounded. Never ``max(1, int(0))`` → 1s kill.
-        limit = self._normalize_invoke_limit(timeout_s, fallback=self.turn_timeout_s())
+        # Never past the session deadline: see rsiplat.runner.turn_deadline.
+        limit = capped_limit(self._normalize_invoke_limit(timeout_s, fallback=self.turn_timeout_s()))
         unbounded = limit is None
         master, slave = pty.openpty()
         try:

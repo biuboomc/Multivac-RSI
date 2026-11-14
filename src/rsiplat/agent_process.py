@@ -209,6 +209,135 @@ def _report_absent(heartbeat: Mapping | None) -> dict[str, object]:
             "last_heartbeat_turns": heartbeat.get("turns")}
 
 
+def _evidence_failure(report: Mapping, stop: str) -> dict[str, object]:
+    """``report`` failed by an evidence stop, keeping the session's own stop.
+
+    epfl6-layered-20261102b read agent_session_end stop_reason
+    "evidence_capture_error" at every level, and the real cause -- a layer
+    whose image had no claude, so "driver_unavailable" -- was only in the
+    agent process stdout, four files away. An evidence failure is a second
+    fact about the session, not a replacement for the first: the session's
+    report stays in "agent_report" and its stop in "agent_stop". A stop an
+    earlier wrap (agent_cpu's stdout marker) already displaced is kept.
+    """
+    return {**report, "ok": False, "stop": stop,
+            "agent_report": report.get("agent_report", dict(report)),
+            "agent_stop": report.get("agent_stop") or report.get("stop")}
+
+
+#: Stops that only say a required native evidence capture failed.
+EVIDENCE_STOPS = ("evidence_capture_error", "checkpoint_capture_error")
+
+#: Stops a runner reports when it ended before its harness session started
+#: (rsiplat.runner.main._startup_exit).
+STARTUP_STOPS = ("configuration_error", "harness_start_error", "evidence_capability_error",
+                 "checkpoint_capability_error", "evidence_configuration_error", "gate_transport_error")
+
+
+def _session_cause(report: Mapping) -> dict[str, object]:
+    """The session's own report under any evidence stops wrapped around it."""
+    cause = dict(report)
+    while cause.get("stop") in EVIDENCE_STOPS and isinstance(cause.get("agent_report"), Mapping):
+        cause = dict(cause["agent_report"])
+    return cause
+
+
+def _no_native_session(report: Mapping, receipt: Mapping | None) -> bool:
+    """Whether this evidence failure is only that no native session ever existed.
+
+    Either the worker said so in its receipt, or it wrote no receipt at all and
+    the session's own report shows the runner never got to start one (an old
+    runner that exited early, or a process that never reported).
+    """
+    receipt = receipt or {}
+    if receipt.get("native_session") is False:
+        return True
+    return (receipt.get("worker_receipt") == "missing"
+            and _session_cause(report).get("stop") in (*STARTUP_STOPS, "missing_session_report"))
+
+
+def _evidence_absent(report: Mapping, stop: str, receipt: Mapping | None) -> dict[str, object]:
+    """``report`` failed because required evidence of a session that never existed is missing.
+
+    Nine runs (layered2-loop-epfl6-20261109b among them: a layer whose lower
+    run failed before the layer's first turn, stop "lower_finished") and four
+    whose runner failed at startup ("unknown harness 'claude-code'", "harness
+    not open source") were recorded as "checkpoint_capture_error" /
+    "evidence_capture_error", sending each investigation to evidence retention.
+    With no native session there was nothing to capture: the stop stays the
+    session's own, the run is still not ok (the evidence policy was not met),
+    and the evidence failure is listed in "evidence_failures".
+    """
+    cause = _session_cause(report)
+    failures = [*report.get("evidence_failures", ()), {
+        "stop": stop, "reason": "no_native_session",
+        **{key: (receipt or {})[key] for key in ("startup_stop", "worker_receipt", "error", "worker_error")
+           if key in (receipt or {})}}]
+    return {**cause, "ok": False, "returncode": report.get("returncode", cause.get("returncode")),
+            "session_id": report.get("session_id", cause.get("session_id")),
+            "evidence_failures": failures}
+
+
+def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapping, *,
+                   trace: Mapping | None = None, snapshot: Mapping | None = None,
+                   checkpoint: Mapping | None = None) -> dict[str, object]:
+    """The one end of an Agent session, for every transport.
+
+    The transport retrieves the evidence its own way and passes the receipts:
+    ``trace`` and ``checkpoint`` are the retention receipts (``None`` reads as
+    not retained), ``snapshot`` an accepted mid-session native-trace snapshot.
+    Here the configured ``required`` policies are applied, the evidence rows
+    and ``agent_session_end`` are journalled and ``report.json`` is written.
+    """
+    report = dict(report)
+    trace_failed = False
+    if spec.evidence.native_trace != "disabled":
+        native = dict(trace or {"ok": False, "retained": False})
+        # A snapshot pulled while the session ran is a complete, validated
+        # archive of a *prefix* of the session, so a transport that dies at the
+        # end costs the tail rather than the whole; agent_cpu already declines
+        # to fail the session over that and this has to agree.
+        if spec.evidence.native_trace == "required" and native.get("retained") is not True and snapshot is None:
+            if _no_native_session(report, native):
+                report = _evidence_absent(report, "evidence_capture_error", native)
+            else:
+                report, trace_failed = _evidence_failure(report, "evidence_capture_error"), True
+        # A run saved by a snapshot has to say so where a person will read it.
+        # ok alone cannot carry the distinction: the trace is a prefix of the
+        # session, not the session's own export, and no console shows evidence
+        # completeness (runs.py and run_facts.py have no such field).
+        report["native_evidence"] = native if snapshot is None else {**native, "snapshot": dict(snapshot)}
+        journal.append("native_trace_retained", session_id=spec.session_id, engine=spec.harness,
+            ok=native.get("retained") is True or snapshot is not None,
+            archive_sha256=native.get("archive_sha256"),
+            native_records=native.get("native_records"), artifact_id=native.get("artifact_id"),
+            from_snapshot=snapshot is not None,
+            snapshot_is_prefix_of_session=bool(snapshot and snapshot.get("is_prefix_of_session")),
+            snapshot_archive_sha256=(snapshot or {}).get("archive_sha256"),
+            snapshot_pulled_at=(snapshot or {}).get("pulled_at"))
+    if spec.evidence.native_checkpoint != "disabled":
+        retained = dict(checkpoint or {"ok": False, "retained": False})
+        if spec.evidence.native_checkpoint == "required" and retained.get("retained") is not True:
+            if _no_native_session(report, retained) and not trace_failed:
+                report = _evidence_absent(report, "checkpoint_capture_error", retained)
+            else:
+                report = _evidence_failure(report, "checkpoint_capture_error")
+        report["native_checkpoint"] = {key: retained[key] for key in
+            ("ok", "retained", "archive_sha256", "session_sha256", "minimum_seq") if key in retained}
+        journal.append("native_checkpoint_retained", session_id=spec.session_id, engine=spec.harness,
+            ok=retained.get("retained") is True, archive_sha256=retained.get("archive_sha256"),
+            minimum_seq=retained.get("minimum_seq"))
+    # The cause an evidence failure displaced is in "agent_stop"; carry it onto
+    # the row too, so a reader of the trajectory alone sees it without report.json.
+    displaced = report.get("agent_stop")
+    absent = [item["stop"] for item in report.get("evidence_failures", ())]
+    journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"],
+        stop_reason=report["stop"], **({"agent_stop": displaced} if displaced else {}),
+        **({"evidence_failures": absent} if absent else {}))
+    (evidence / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
 def run_agent_process(host: object, spec: AgentProcessSpec) -> dict[str, object]:
     from rsiplat.driver_transport import configured_driver_transport
     with configured_driver_transport(host,spec) as binding:
@@ -255,30 +384,17 @@ def _run_agent_process(host: object, spec: AgentProcessSpec, *, credential_overr
             return {"ok": False, "stop": "process_timeout", "session_id": spec.session_id}
     report = session_report((evidence / "stdout.log").read_text(encoding="utf-8"), proc.returncode,
                             session_id=spec.session_id)
+    from rsiplat.runner.trace_evidence import credential_values, TraceEvidenceError
+    native = checkpoint = None
     if spec.evidence.native_trace != "disabled":
-        from rsiplat.runner.trace_evidence import credential_values, TraceEvidenceError
         from rsiplat.trace_retention import retain_local_native_trace
         try:
             native = retain_local_native_trace(host.workspace, destination=evidence / "native_trace",
                 engine=spec.harness, session_id=spec.session_id, spec=spec.evidence, secrets=credential_values(env))
         except TraceEvidenceError:
             native = json.loads((evidence / "native_trace/retention_receipt.json").read_text())
-            # Keep the session's own stop next to the evidence failure.
-            # epfl6-layered-20261102b read agent_session_end stop_reason
-            # "evidence_capture_error" at every level, and the real cause --
-            # a layer whose image had no claude, so "driver_unavailable" --
-            # was only in the agent process stdout, four files away. An
-            # evidence failure is a second fact about the session, not a
-            # replacement for the first.
-            report = {"ok": False, "stop": "evidence_capture_error", "session_id": spec.session_id,
-                      "agent_report": report, "agent_stop": (report or {}).get("stop")}
-        report["native_evidence"] = native
-        journal.append("native_trace_retained", session_id=spec.session_id, engine=spec.harness,
-            ok=native.get("retained") is True, archive_sha256=native.get("archive_sha256"),
-            native_records=native.get("native_records"))
     if spec.evidence.native_checkpoint != 'disabled':
         from rsiplat.trace_retention import retain_worker_native_checkpoint
-        from rsiplat.runner.trace_evidence import credential_values,TraceEvidenceError
         class LocalFiles:
             def get(self,lease,path):return Path(path)
         try:
@@ -286,15 +402,5 @@ def _run_agent_process(host: object, spec: AgentProcessSpec, *, credential_overr
                 destination=evidence/'native_checkpoint',engine=spec.harness,session_id=spec.session_id,
                 spec=spec.evidence,secrets=credential_values(env),resolver=lambda path:path)
         except TraceEvidenceError:
-            checkpoint={'ok':False,'retained':False}
-            report={**report,'ok':False,'stop':'checkpoint_capture_error','agent_report':dict(report)}
-        report['native_checkpoint']={key:checkpoint[key] for key in ('ok','retained','archive_sha256','session_sha256','minimum_seq') if key in checkpoint}
-        journal.append('native_checkpoint_retained',session_id=spec.session_id,engine=spec.harness,
-            ok=checkpoint.get('retained') is True,archive_sha256=checkpoint.get('archive_sha256'),minimum_seq=checkpoint.get('minimum_seq'))
-    # The cause an evidence failure displaced is in "agent_stop" (see above);
-    # carry it onto the row so the trajectory names it without report.json.
-    displaced = report.get("agent_stop")
-    journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"],
-        stop_reason=report["stop"], **({"agent_stop": displaced} if displaced else {}))
-    (evidence / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return report
+            checkpoint=json.loads((evidence/'native_checkpoint/retention_receipt.json').read_text())
+    return finish_session(journal, evidence, spec, report, trace=native, checkpoint=checkpoint)

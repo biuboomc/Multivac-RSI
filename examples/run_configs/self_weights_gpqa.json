@@ -23,8 +23,8 @@
     "timeout_s": 259200,
     "session_id": "self-weights-agent",
     "evidence": {
-      "native_trace": "required",
-      "native_checkpoint": "required",
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
       "max_bytes": 67108864
     },
     "driver": {

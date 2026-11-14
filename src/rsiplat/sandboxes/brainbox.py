@@ -89,13 +89,22 @@ def environment_spec(image: str, *, cpu: str, memory: str, lifecycle_minutes: in
                      name_prefix: str = "sandbox", request_cpu: str | None = None,
                      request_memory: str | None = None, entrypoint: Sequence[str] | None = None,
                      ports: Sequence[Mapping[str, Any]] | None = None, instance_capacity: int = 100,
-                     prewarm_size: int = 0) -> dict[str, Any]:
-    """An environment template whose name is derived from its immutable fields."""
+                     prewarm_size: int = 0, placeholder_max_s: int | None = None) -> dict[str, Any]:
+    """An environment template whose name is derived from its immutable fields.
+
+    Without an ``entrypoint`` the sandbox is kept alive by a finite sleep
+    bounded by its lifecycle (``rsiplat.compute.placeholder``).
+    """
     if not 3 <= int(lifecycle_minutes) <= 1440:
         raise ValueError("lifecycle_minutes must be in range 3..1440")
     if bool(request_cpu) != bool(request_memory):
         raise ValueError("request_cpu and request_memory must be given together")
-    command = [str(item) for item in (entrypoint or ("sleep", "inf"))]
+    if entrypoint:
+        command = [str(item) for item in entrypoint]
+    else:
+        from rsiplat.compute.placeholder import PlaceholderBound
+        bound = PlaceholderBound.from_options(placeholder_max_s)
+        command = bound.argv(int(lifecycle_minutes) * 60)
     if not command or not all(item.strip() for item in command):
         raise ValueError("entrypoint must contain non-empty arguments")
     port_list = [dict(item) for item in (ports or ())]

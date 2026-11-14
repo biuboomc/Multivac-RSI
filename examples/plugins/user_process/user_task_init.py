@@ -110,7 +110,7 @@ def prepare(output, *, base_url, model, driver_kind='local_serve', max_tokens=12
         'compute': {'backend': 'user-process', 'options': {'root': '{run_dir}/units', 'python': sys.executable}},
         'plugins': {'compute': ['user-process'], 'adapters': ['evaluation_backend.source_solver_accuracy']},
         'agent': {'transport': 'local_process', 'harness': 'dsh', 'timeout_s': 7200,
-            'session_id': task_id, 'evidence': {'native_trace': 'required', 'max_bytes': 67108864},
+            'session_id': task_id, 'evidence': {'native_trace': 'optional', 'max_bytes': 67108864},
             'driver': {'kind': driver_kind, 'base_url': base_url, 'model': model,
                 'api_key_env': 'RSI_DRIVER_KEY', 'timeout_s': 7200},
             'env': {'DSH_PERMISSION_MODE': 'danger-full-access', 'RSI_MAX_TOKENS': str(max_tokens)}}})
