@@ -66,6 +66,12 @@ class _MeteredLLM:
             raise ValueError('driver request budget belongs to a different Agent context')
         self._request_metered = owner is budget
         self._request_owner = owner
+        # A driver that resends a transient failure records each retry here, so
+        # a 502 it recovered from is still in the run's ledger.
+        observe = getattr(inner, 'observe_retries', None)
+        ledger = getattr(budget, 'ledger', None)
+        if callable(observe) and ledger is not None:
+            observe(ledger, ref=self._ref)
 
     def complete(self, prompt: str, *, system: str | None = None, max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
         if getattr(self._inner, 'request_budget_owner', None) is not self._request_owner:
