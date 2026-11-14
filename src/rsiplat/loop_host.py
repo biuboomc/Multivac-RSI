@@ -1042,6 +1042,12 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         except EvalBrokerError as error:
             journal.append("loop_framework_evaluation", step=step_id,
                            ok=False, error=str(error))
+            if getattr(error, "infrastructure_failure", None) is not None:
+                # Not a refusal of this candidate: the evaluator's leases failed
+                # before they could run it, after their fresh leases. Ending the
+                # lap would carry on as if the candidate had been judged; the
+                # run ends instead, legibly (``stop: infrastructure_failure``).
+                raise
             raise StopLap("framework evaluation refused: " + str(error)) from error
         current["evaluated"] = True
         gate = candidate_evaluated(broker, journal, submission, step_id=step_id,
