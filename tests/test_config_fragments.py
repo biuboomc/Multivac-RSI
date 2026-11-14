@@ -41,6 +41,8 @@ COUPLED = {
                         "pod land there still fails on that node",
     "rjob_avoid_nodes_layer": "a layer stack's top and its base run each submit their own "
                               "pods; avoiding the node in one of them alone still lands on it",
+    "rjob_avoid_nodes_osworld": "an OSWorld run whose agent pod avoids a bad node but whose VM "
+                                "container unit lands there still fails on that node",
 }
 
 
