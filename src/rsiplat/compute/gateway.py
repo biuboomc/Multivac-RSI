@@ -48,6 +48,7 @@ from rsiplat.compute.lease import (
     LeaseId,
     MachineEntry,
     LeaseReceipt,
+    LeaseNotReady,
     LeaseRecord,
     LeaseRejected,
     LeaseSpec,
@@ -205,6 +206,18 @@ DEFAULT_PROVISIONING_TIMEOUT_S = 3600.0
 #: surface it yet -- rather than a shorter clock on every queue.
 DEFAULT_QUEUE_TIMEOUT_S = 86400.0
 
+#: Fresh leases ``request_ready`` asks for after one that failed before READY,
+#: unless the task says otherwise (``TaskSpec.extra["lease_ready_retries"]``,
+#: from ``overrides.lease_ready_retries``). A lease that never became READY ran
+#: nothing and is not billed, so asking again is safe; it is small because each
+#: retry still spends one of the scope's ``lease_count``. The case it is for is
+#: v02cpu-flashrsi-20261114c: two evaluator submissions the scheduler's
+#: admission webhook timed out on ended a one-hour run.
+DEFAULT_LEASE_READY_RETRIES = 2
+
+#: Backend text kept in a lease-failure note; the rest is the scheduler's log.
+_FAILURE_REASON_CHARS = 2000
+
 
 # Env keys an agent may never set on exec(); policy always wins.
 RESERVED_ENV_PREFIXES = ("RSIPLAT_", "LD_PRELOAD", "PYTHONSTARTUP", "SSH_", "AWS_", "HF_TOKEN", "OPENAI_", "ANTHROPIC_")
@@ -236,6 +249,10 @@ class _Live:
     ssh_grants: dict = field(default_factory=dict)      # grant_id -> public key sha256
     ssh_tunnels: list = field(default_factory=list)
     ssh_activity: float | None = None
+    #: Why the lease failed, in the backend's own words (Host-private), and
+    #: where the scheduler had placed it, when it had (``backend.node_of``).
+    failure_reason: str | None = None
+    node: str | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
     ssh_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -362,6 +379,10 @@ class PolicyGateway:
         self._provisioning_timeout_s = seconds("provisioning_timeout_s", provisioning_timeout_s,
                                                DEFAULT_PROVISIONING_TIMEOUT_S)
         self._queue_timeout_s = seconds("queue_timeout_s", queue_timeout_s, DEFAULT_QUEUE_TIMEOUT_S)
+        retries = task.extra.get("lease_ready_retries", DEFAULT_LEASE_READY_RETRIES)
+        if type(retries) is not int or retries < 0:
+            raise ValueError("lease_ready_retries must be a nonnegative integer")
+        self.lease_ready_retries = retries
         self._live: dict[LeaseId, _Live] = {}
         self._research_closed: str | None = None
         _LIVE_GATEWAYS.add(self)
@@ -818,9 +839,39 @@ class PolicyGateway:
             usage = self._destroy(live).usage if live.handle else None
         except BackendError:
             usage = None
+        live.failure_reason = reason
+        node = self._placement(live)
         rec.transition(LeaseState.FAILED)
         self._receipt(live, infra_failure=True, usage=usage)
+        # The zero-cost diagnostic keeps its exact shape -- uncharged, no data --
+        # because that shape is what ``Budget._is_infra_diagnostic`` and run
+        # nodes recognise; a data field would make it count as a second lease.
+        # Who failed, where and why goes on the note beside it, so a reader can
+        # map the lease to the scheduler's job and node without the backend log.
         self.budget.ledger.record(LedgerKind.INFRA_FAILURE, ref=str(rec.id), charged=False, note=reason)
+        self.budget.ledger.record(LedgerKind.NOTE, ref=str(rec.id), charged=False,
+            note="lease failure", data={
+                "operation": "lease_failed", "lease_id": str(rec.id), "role": rec.spec.role.value,
+                "label": rec.spec.label, "handle": str(live.handle) if live.handle else None,
+                "node": node, "became_ready": any(state in (LeaseState.READY, LeaseState.RUNNING)
+                                                  for state, _at in rec.state_history),
+                "backend_reason": str(reason)[:_FAILURE_REASON_CHARS]})
+
+    def _placement(self, live: _Live) -> str | None:
+        """The node the scheduler placed this lease's unit on, when the backend says.
+
+        Optional (``node_of``); a backend that cannot tell, or a unit the
+        scheduler never placed, gives None. Never raises: it only labels.
+        """
+        if live.node is None and live.handle is not None:
+            node_of = getattr(self.backend, "node_of", None)
+            if callable(node_of):
+                try:
+                    found = node_of(live.handle)
+                except Exception:  # noqa: BLE001 - a label, never a failure of its own
+                    found = None
+                live.node = str(found) if found else None
+        return live.node
 
     def _live_of(self, lid: LeaseId) -> _Live:
         for candidate in lease_lookup_ids(str(lid)):
@@ -953,10 +1004,16 @@ class PolicyGateway:
                     if st in (LeaseState.READY, LeaseState.RUNNING) or st == LeaseState.TIMEOUT:
                         # TIMEOUT here is the placeholder expiring: the unit is done.
                         return st
-                if st.terminal:
+                if st.terminal and until != "READY":
                     raise RuntimeError(
                         f"lease {lid} reached terminal state {st.value} before {until}"
                     )
+                if st.terminal:
+                    raise LeaseNotReady(
+                        f"lease {lid} reached terminal state {st.value} before {until}",
+                        lease_id=str(live.rec.id), state=st.value, reason=live.failure_reason,
+                        handle=str(live.handle) if live.handle else None,
+                        node=self._placement(live))
             if time.monotonic() >= deadline:
                 st = live.rec.state
                 if last_observation_error is not None:
@@ -966,6 +1023,76 @@ class PolicyGateway:
                     f"(state={st.value})"
                 )
             time.sleep(poll_s)
+
+    #: Seconds between a lease that failed before READY and the fresh one asked
+    #: for in its place, times the retry's number. A scheduler blip (the
+    #: admission webhook timing out) clears in seconds; this is not a queue.
+    lease_retry_backoff_s = 10.0
+
+    def request_ready(self, spec: LeaseSpec, requester: Requester = Requester.HOST, *,
+                      timeout_s: float = 3600, retries: int | None = None) -> LeaseId:
+        """Request a lease and wait until it is READY, replacing one that fails first.
+
+        A lease that FAILED before READY ran nothing and is not billed (it is
+        an ``infra_failure``), so it is released and a fresh lease is
+        requested in its place, up to ``retries`` times (the task's
+        ``lease_ready_retries``, default :data:`DEFAULT_LEASE_READY_RETRIES`).
+        When the failed lease had been placed on a node and the backend can
+        steer away from one (``avoid_node``), the next submission avoids it.
+
+        Only that failure is retried. A refusal (``LeaseRejected``), a wait
+        that timed out while the lease was still coming up, or an observation
+        error is raised at once, and the lease is released. When every attempt
+        failed the last :class:`LeaseNotReady` is raised, carrying
+        ``attempts`` and ``failed_leases``.
+        """
+        attempts = (self.lease_ready_retries if retries is None else int(retries)) + 1
+        failed: list[str] = []
+        for attempt in range(1, attempts + 1):
+            lid = self.request(spec, requester)
+            try:
+                self.wait(lid, "READY", timeout_s, requester=requester)
+                return lid
+            except LeaseNotReady as error:
+                failed.append(error.lease_id)
+                self._release_quietly(lid, requester)
+                if error.state != LeaseState.FAILED.value:
+                    # KILLED, TIMEOUT, REJECTED: somebody ended it on purpose
+                    # (a controller stop, research closing, its own deadline);
+                    # a replacement would undo that rather than recover.
+                    error.attempts, error.failed_leases = attempt, list(failed)
+                    raise
+                avoided = self._avoid_node(error.node)
+                if attempt >= attempts:
+                    error.attempts, error.failed_leases = attempt, list(failed)
+                    raise
+                self.budget.ledger.record(LedgerKind.NOTE, ref=error.lease_id, charged=False,
+                    note="lease failed before READY; requesting a fresh lease", data={
+                        "operation": "lease_ready_retry", "failed_lease": error.lease_id,
+                        "attempt": attempt, "attempts": attempts, "role": spec.role.value,
+                        "label": spec.label, "handle": error.handle, "node": error.node,
+                        "avoiding_node": avoided})
+                time.sleep(self.lease_retry_backoff_s * attempt)
+            except BaseException:
+                self._release_quietly(lid, requester)
+                raise
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _release_quietly(self, lid: LeaseId, requester: Requester) -> None:
+        try:
+            self.release(lid, requester)
+        except Exception:  # noqa: BLE001 - the original failure is the one to report
+            pass
+
+    def _avoid_node(self, node: str | None) -> bool:
+        """Ask the backend to place later units elsewhere; whether it agreed."""
+        avoid = getattr(self.backend, "avoid_node", None) if node else None
+        if not callable(avoid):
+            return False
+        try:
+            return bool(avoid(node))
+        except Exception:  # noqa: BLE001 - steering is best effort, never a failure
+            return False
 
     def _observe_phase(self, live: _Live, st: BackendState) -> None:
         """Credit the time since the last observation to the phase it was in.

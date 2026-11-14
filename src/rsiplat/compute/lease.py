@@ -120,6 +120,35 @@ class LeaseRejected(PermissionError):
         self.code = code  # "policy" | "capability" | "budget" | "quota" | "resource_limit" | "authz"
 
 
+class LeaseNotReady(RuntimeError):
+    """An admitted lease reached a terminal state before it became usable.
+
+    Infrastructure, never a verdict on whatever was going to run on the lease:
+    nothing ran. Until this existed ``PolicyGateway.wait`` raised a bare
+    ``RuntimeError``, and an evaluator that let it escape had its evaluation
+    recorded as ``failure: {kind: unknown, retryable: false}`` --
+    v02cpu-flashrsi-20261114c lost a one-hour run to one rjob submission the
+    scheduler's admission webhook timed out on.
+
+    ``reason`` is the backend's private text (Host-side diagnostics only);
+    ``handle`` and ``node`` are None when the scheduler never created a unit
+    or never placed it.
+    """
+
+    infrastructure = True
+
+    def __init__(self, message: str, *, lease_id: str, state: str, reason: str | None = None,
+                 handle: str | None = None, node: str | None = None):
+        super().__init__(message)
+        self.lease_id, self.state, self.reason = str(lease_id), str(state), reason
+        self.handle, self.node = handle, node
+
+    def detail(self) -> dict[str, object]:
+        """Host-side identity of the failure: no backend text, so it may travel to run reports."""
+        return {"lease_id": self.lease_id, "lease_state": self.state,
+                "handle": self.handle, "node": self.node}
+
+
 def lease_refusal(error: BaseException) -> dict[str, object] | None:
     """The admission refusal behind a failed service operation, as the Agent may see it.
 

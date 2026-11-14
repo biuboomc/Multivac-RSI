@@ -79,6 +79,14 @@ class ComputeClient:
     def release(self, lease: LeaseId) -> LeaseReceipt:
         return self._gw.release(lease, requester=self._requester)
 
+    def request_ready(self, spec: LeaseSpec, timeout_s: float = 3600, *, retries: int | None = None) -> LeaseId:
+        """``request`` + ``wait(READY)``; a lease that fails before READY is replaced.
+
+        See :meth:`rsiplat.compute.gateway.PolicyGateway.request_ready`. Raises
+        ``LeaseNotReady`` once the configured fresh leases have failed too.
+        """
+        return self._gw.request_ready(spec, self._requester, timeout_s=timeout_s, retries=retries)
+
     def state(self, lease: LeaseId) -> LeaseState:
         """Refresh status; an observation error retains the original lease."""
         return self._gw.state(lease, requester=self._requester)

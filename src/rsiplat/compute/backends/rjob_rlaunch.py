@@ -197,9 +197,15 @@ with tarfile.open(fileobj=sys.stdin.buffer,mode='r|') as archive:
 RSI_MOUNT_DST = "/workspace/mount_space"
 RSI_FUSE_ARG = ("--custom-resources", "brainpp.cn/fuse=1")
 _FORBIDDEN_RSI_NAMES = frozenset({"", ".", "..", "test_mount"})
+#: rjob's submit flag for tags a job's node must not carry (one comma-separated value).
+_NEGATIVE_TAGS = "--negative-tags"
 
 _REPLICA_RE = re.compile(
-    r"replica\s+(?P<name>[A-Za-z0-9._-]+)\s*:\s*(?P<state>[A-Za-z]+)",
+    r"replica\s+(?P<name>[A-Za-z0-9._-]+)\s*:\s*(?P<state>[A-Za-z]+)"
+    # ``rjob get`` names the node a placed replica runs on after its state:
+    # "replica <name>: STOPPED, gpu-...-1869.host.<domain>". A replica the
+    # scheduler has not placed has no node, so the group is optional.
+    r"(?:\s*,\s*(?P<node>[A-Za-z0-9][A-Za-z0-9._-]*))?",
     re.IGNORECASE,
 )
 _JOB_STATE_RE = re.compile(
@@ -260,6 +266,7 @@ class _Job:
     gpu: int
     platform_rsi_name: str = ""
     replica: str | None = None
+    node: str | None = None  # where the scheduler placed the replica, once it has
     ssh_user: str | None = None
     ssh_host: str = ""
     state: BackendState = BackendState.PENDING
@@ -339,6 +346,7 @@ class RjobRlaunchBackend:
         direct_ssh_port: int | None = None,
         placeholder_max_s: int | None = None,
         release_confirm_timeout_s: float = 180.0,
+        avoid_node_tag: str | None = None,
     ) -> None:
         self._transport = transport or LocalTransport()
         # How long a job's placeholder may keep it alive (rsiplat.compute.placeholder).
@@ -483,6 +491,16 @@ class RjobRlaunchBackend:
         # Past it the release is reported unconfirmed, never gone.
         self._release_confirm_timeout_s = max(0.0, float(release_confirm_timeout_s))
         self._extra_submit_args = tuple(extra_submit_args)
+        # The scheduler tag that names one node, with a ``{node}`` placeholder
+        # -- e.g. ``"node/{node}"`` -- for keeping later submissions off a node
+        # a lease failed on. Deployment configuration, because the tag form is
+        # the cluster's; with none declared ``avoid_node`` declines and no
+        # submission changes.
+        if avoid_node_tag is not None and (not isinstance(avoid_node_tag, str)
+                                           or "{node}" not in avoid_node_tag or "," in avoid_node_tag):
+            raise ValueError("avoid_node_tag must be one tag containing the {node} placeholder")
+        self._avoid_node_tag = avoid_node_tag
+        self._avoided_nodes: list[str] = []
         # Platform-owned RSI directory. The agent never supplies this path.
         self._rsi_host_root = Path(_required_option(
             "rsi_host_root", rsi_host_root, "run config compute options, e.g. {run_dir}")).resolve()
@@ -776,17 +794,65 @@ class RjobRlaunchBackend:
         return job
 
     def _parse_get(self, text: str) -> tuple[str | None, str | None, str | None]:
+        job_state, replica, replica_state, _node = self._parse_get_placed(text)
+        return job_state, replica, replica_state
+
+    def _parse_get_placed(self, text: str) -> tuple[str | None, str | None, str | None, str | None]:
+        """``_parse_get`` and the node the replica is on (None until placed)."""
         job_state = None
         m = _JOB_STATE_RE.search(text)
         if m:
             job_state = m.group("state").upper()
-        replica = None
-        replica_state = None
+        replica = replica_state = node = None
         for rm in _REPLICA_RE.finditer(text):
             replica = rm.group("name")
             replica_state = rm.group("state").upper()
+            node = rm.group("node")
             break
-        return job_state, replica, replica_state
+        return job_state, replica, replica_state, node
+
+    def node_of(self, h: Handle) -> str | None:
+        """The node the scheduler placed this job's replica on, as last observed.
+
+        No scheduler call: it is what the last ``rjob get`` said, so a job that
+        was never created (a refused submission) or never placed has none.
+        """
+        with self._lock:
+            job = self._jobs.get(str(h))
+        return None if job is None else job.node
+
+    def avoid_node(self, node: str) -> bool:
+        """Keep later submissions of this backend off ``node``; whether it can.
+
+        Declines (False) when the deployment declared no ``avoid_node_tag``.
+        """
+        node = str(node or "").strip()
+        if not self._avoid_node_tag or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}", node):
+            return False
+        with self._lock:
+            if node not in self._avoided_nodes:
+                self._avoided_nodes.append(node)
+        return True
+
+    def _with_avoided_nodes(self, extra: Sequence[str]) -> list[str]:
+        """``extra`` with every avoided node's tag added to the one negative-tags flag.
+
+        rjob takes its negative tags as one comma-separated value, so a node a
+        deployment already excludes (``extra_submit_args``) and a node a lease
+        failed on go in the same flag: a second flag could replace the first.
+        """
+        args = [str(argument) for argument in extra]
+        with self._lock:
+            tags = [self._avoid_node_tag.replace("{node}", node) for node in self._avoided_nodes]
+        if not tags:
+            return args
+        for index, argument in enumerate(args):
+            if argument.startswith(_NEGATIVE_TAGS + "="):
+                present = [tag for tag in argument.split("=", 1)[1].split(",") if tag]
+                args[index] = _NEGATIVE_TAGS + "=" + ",".join(
+                    [*present, *(tag for tag in tags if tag not in present)])
+                return args
+        return [*args, _NEGATIVE_TAGS + "=" + ",".join(tags)]
 
     def _map_state(self, job_state: str | None, replica_state: str | None) -> BackendState:
         rs = (replica_state or job_state or "").upper()
@@ -815,12 +881,14 @@ class RjobRlaunchBackend:
     def _refresh(self, job: _Job) -> BackendState:
         out, err = self._run_rjob(["get", job.job_name], timeout_s=60, namespace=job.namespace)
         text = (out or "") + "\n" + (err or "")
-        job_state, replica, replica_state = self._parse_get(text)
+        job_state, replica, replica_state, node = self._parse_get_placed(text)
         st = self._map_state(job_state, replica_state)
         with job.lock:
             if replica:
                 job.replica = replica
                 job.ssh_user = self._ssh_user_for(replica, job.gpu)
+            if node:
+                job.node = node
             job.state = st
             self._log(job, f"[rjob get] job={job_state} replica={replica}:{replica_state}")
         return st
@@ -1127,7 +1195,7 @@ class RjobRlaunchBackend:
                         f"{int(req.spec.gpu)}-card lease; refuse (no silent "
                         "pool remap)"
                     )
-        args.extend(self._extra_submit_args)
+        args.extend(self._with_avoided_nodes(self._extra_submit_args))
         # Platform RSI directory. Not from the lease command, not from the agent.
         # DEPLOY / TRAIN / INFER remount the existing RSI dir; WORKER still
         # creates a new child.
