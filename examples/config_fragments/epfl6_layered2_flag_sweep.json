@@ -1,0 +1,83 @@
+{
+  "task_setup": {
+    "options": {
+      "agent": {
+        "inventory": {
+          "replacement_loop_note": "This run accepts script operations. At your FIRST activation (after round 1), do this and nothing else: read the loop's current structure digest with `rsiplat layer status`, then end the activation with `rsiplat layer commit-patch -m \"insert flag_sweep: a script op that measures two ABC-script variants of run.sh at the unbilled probe level and keeps the better\" --patch-from-inventory flag_sweep_patch --base-version <that digest>`. flag_sweep_patch below defines the script op flag_sweep (kind script; the platform runs it in its own CPU-only, offline lease) and inserts it at change right after evolve, taking evolve's candidate. If the patch is refused, read the reason, fix only what it names, and commit again. From your second activation on, decide from the evidence: pass, a patch, or replacement_loop below (GEPA in place of FlashRSI's evolve).",
+          "flag_sweep_patch": {
+            "ops": [
+              {
+                "op": "define_op",
+                "name": "flag_sweep",
+                "definition": {
+                  "schema_version": "rsiplat.opdef.v1",
+                  "name": "flag_sweep",
+                  "kind": "script",
+                  "files": {
+                    "sweep.py": "\"\"\"flag_sweep: try ABC script variants of the candidate's run.sh, keep the best.\n\nPhase 1 reads run.sh from --part, finds the yosys-abc -c \"...\" script and asks\nfor up to two variants to be measured (evaluate_requests). Phase 2 gets their\nprojected metrics back as \"evaluations\" and returns the variant with the lowest\nmean_lut_ratio as candidate_text. Nothing else is read or written.\n\"\"\"\nimport argparse\nimport json\nimport pathlib\nimport re\n\nap = argparse.ArgumentParser()\nap.add_argument(\"--inputs\")\nap.add_argument(\"--part\")\nap.add_argument(\"--out\")\nap.add_argument(\"--extra-rounds\", default=\"1,2\")\na = ap.parse_args()\ninputs = json.loads(pathlib.Path(a.inputs).read_text())\npart = pathlib.Path(a.part)\nfound = sorted(part.rglob(\"run.sh\")) if part.is_dir() else [part]\nrun_sh = found[0].read_text() if found else \"\"\nROUND = \"mfs2; strash; dch -f; if -K 6 -a\"\nmatch = re.search(r'(-c\\s+\")([^\"]*)(\")', run_sh)\n\n\ndef variant(extra):\n    script = match.group(2)\n    tail = \"; write_blif\"\n    at = script.rfind(tail)\n    if at < 0:\n        return None\n    return run_sh[:match.start(2)] + script[:at] + (\"; \" + ROUND) * extra + script[at:] + run_sh[match.end(2):]\n\n\nevaluations = inputs.get(\"evaluations\")\nif not match or not run_sh:\n    out = {\"candidate_text\": run_sh, \"report\": {\"phase\": 1, \"found_abc_script\": False}}\nelif evaluations is None:\n    rounds = [int(x) for x in a.extra_rounds.split(\",\") if x.strip()][:2]\n    requests = [{\"text\": variant(n), \"note\": \"extra_rounds=%d\" % n} for n in rounds if variant(n)]\n    out = {\"evaluate_requests\": requests, \"candidate_text\": run_sh,\n           \"report\": {\"phase\": 1, \"found_abc_script\": True, \"asked\": len(requests)}}\nelse:\n    scored = [(e.get(\"metrics\", {}).get(\"mean_lut_ratio\"), e.get(\"note\", \"\")) for e in evaluations]\n    scored = [(m, n) for m, n in scored if isinstance(m, (int, float))]\n    if scored:\n        best_metric, best_note = min(scored)\n        n = int(best_note.split(\"=\")[1])\n        text = variant(n)\n    else:\n        best_metric, best_note, text = None, None, run_sh\n    out = {\"candidate_text\": text,\n           \"report\": {\"phase\": 2, \"picked\": best_note, \"metric\": best_metric,\n                      \"seen\": [{\"note\": n, \"mean_lut_ratio\": m} for m, n in scored]}}\npathlib.Path(a.out).write_text(json.dumps(out))\n"
+                  },
+                  "entry": "sweep.py",
+                  "argv": [
+                    "--extra-rounds",
+                    "1,2"
+                  ],
+                  "inputs": [
+                    "candidate"
+                  ],
+                  "outputs": [
+                    "candidate",
+                    "report"
+                  ],
+                  "cpu": 2,
+                  "mem_gb": 4,
+                  "timeout_s": 600,
+                  "max_evaluations": 2,
+                  "note": "try ABC script variants of run.sh (one or two extra mfs2/dch/if rounds) at the unbilled probe level and keep the best"
+                }
+              },
+              {
+                "op": "insert_op",
+                "position": "change",
+                "index": 1,
+                "operation": {
+                  "name": "flag_sweep",
+                  "plugin": "script",
+                  "inputs": [
+                    "candidate"
+                  ],
+                  "outputs": [
+                    "candidate",
+                    "report"
+                  ],
+                  "options": {
+                    "definition": "flag_sweep",
+                    "evaluate_level": "probe",
+                    "part_role": "tool",
+                    "file": "run.sh",
+                    "metric": "mean_lut_ratio",
+                    "objective": "minimize"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "evaluation": {
+        "options": {
+          "base_config": {
+            "task_setup": {
+              "options": {
+                "overrides": {
+                  "lease_images": {
+                    "env": "{site:user_images}@sha256:5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
