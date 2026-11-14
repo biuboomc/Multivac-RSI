@@ -55,12 +55,15 @@ class RolePolicySpec:
     read_only_root: bool = False
     writable_paths: tuple[str, ...] = ()
     direct_ssh: bool = False                  # agent ssh with its own key; no per-command denylist
+    devices: tuple[str, ...] = ()             # named unit devices (rsiplat.compute.devices), e.g. ("kvm",)
 
     def __post_init__(self) -> None:
         validate_filesystem_scope(self.read_only_root, self.writable_paths, self.ro_mounts + self.rw_mounts)
         if self.direct_ssh and not self.allow_session:
             raise ValueError("direct_ssh requires allow_session")
         object.__setattr__(self, "writable_paths", tuple(self.writable_paths))
+        from rsiplat.compute.devices import validate_devices
+        object.__setattr__(self, "devices", validate_devices(self.devices))
 
 
 @dataclass(frozen=True)
@@ -291,6 +294,10 @@ class TaskSpec:
             p["network"] = NetworkMode(p["network"]).value
             if not p["direct_ssh"]:
                 del p["direct_ssh"]  # specs and their digests from before the field stay unchanged
+            if not p["devices"]:
+                del p["devices"]  # likewise for a role that requires no device
+            else:
+                p["devices"] = list(p["devices"])
         return d
 
     @classmethod
@@ -301,7 +308,7 @@ class TaskSpec:
             p["network"] = NetworkMode(p["network"])
             for key in ("ro_mounts", "rw_mounts"):
                 p[key] = tuple(Mount(**m) if isinstance(m, dict) else m for m in p.get(key, ()))
-            for key in ("egress_whitelist", "gpu_types", "secret_names", "command_denylist", "writable_paths"):
+            for key in ("egress_whitelist", "gpu_types", "secret_names", "command_denylist", "writable_paths", "devices"):
                 p[key] = tuple(p.get(key, ()))
             roles[Role(k)] = RolePolicySpec(**p)
         hidden = d.get("hidden", {})

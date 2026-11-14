@@ -1,6 +1,6 @@
 """Configured Host-owned driver transport and transient worker credentials."""
 from contextlib import contextmanager,nullcontext
-from dataclasses import dataclass,replace
+from dataclasses import dataclass,field,replace
 from collections.abc import Mapping
 import ipaddress
 import os
@@ -12,6 +12,10 @@ from rsiplat.driver_proxy import DriverStreamProxy,validate_request_identity
 GROUP='rsiplat.driver_bounds'
 BOUND_VERSION='rsiplat.driver_bound.v1'
 SCOPE_ENV='RSI_DRIVER_PROXY_SCOPE_ID'
+#: How a consumer reaches the budgeted proxy: ``tcp`` connects to it;
+#: ``shared_file`` exchanges the same scoped requests through a directory both
+#: sides see (rsiplat.driver_file_bridge), for consumers with no route to the Host.
+DELIVERIES=('tcp','shared_file')
 
 
 def _worker_proxy_bypass_env(env,host_name):
@@ -39,7 +43,7 @@ def _worker_proxy_bypass_env(env,host_name):
 
 def validate_transport(value):
     if not value:return {}
-    if not isinstance(value,Mapping) or set(value)-{'kind','bounds_plugin','options','listen_host','advertise_host','port','service_binding','service_identity','request_identity_header','request_identity_namespace'}:
+    if not isinstance(value,Mapping) or set(value)-{'kind','bounds_plugin','options','listen_host','advertise_host','port','service_binding','service_identity','request_identity_header','request_identity_namespace','delivery'}:
         raise ValueError('invalid configured driver transport fields')
     result=dict(value)
     validate_request_identity(result.get('request_identity_header'),result.get('request_identity_namespace'))
@@ -59,6 +63,8 @@ def validate_transport(value):
             except ValueError:raise ValueError('invalid driver proxy IPv6 address') from None
     port=result.get('port',0)
     if type(port) is not int or not 0<=port<=65535:raise ValueError('invalid driver proxy port')
+    if result.get('delivery','tcp') not in DELIVERIES:
+        raise ValueError('driver transport delivery must be one of '+', '.join(DELIVERIES))
     return result
 
 
@@ -135,6 +141,8 @@ def configured_driver_transport(host,spec,*,worker=None):
         role=Role(worker.get('role','agent'))
         if role not in {Role.AGENT,Role.WORKER} or host.gateway.task.roles[role].network is not NetworkMode.OPEN:
             raise ValueError('driver proxy worker requires a connected runtime role')
+    if config.get('delivery','tcp')!='tcp':
+        raise ValueError('an Agent harness reaches its driver proxy over tcp; shared_file delivery is for evaluator consumers')
     proxy=None
     with configured_model_client(host,spec.driver,config) as driver:
         try:
@@ -155,3 +163,63 @@ def configured_driver_transport(host,spec,*,worker=None):
             yield DriverTransportBinding(transient,proxy.api_key,spec.driver.api_key_env)
         finally:
             if proxy is not None:proxy.close()
+
+
+@dataclass(frozen=True)
+class BudgetedEndpoint:
+    """What one consumer of the budgeted proxy is given; ``api_key`` is the scoped token, never the upstream key."""
+    base_url: str
+    api_key: str = field(repr=False)
+    model: str = ''
+    scope_id: str = ''
+    operation: str = '/chat/completions'
+    delivery: str = 'tcp'
+    #: For ``shared_file``: the bridge directory as the consumer sees it.
+    bridge_root: str | None = field(default=None, repr=False)
+
+
+@contextmanager
+def budgeted_endpoint(host,driver_spec,transport,*,shared_root=None,consumer_shared_root=None,purpose='evaluator',
+                      on_failure=None,on_rejection=None):
+    """One short-lived scoped endpoint on the Host's budgeted proxy, for any task.
+
+    ``transport`` is a configured ``budgeted_proxy`` transport. With
+    ``delivery: shared_file`` the caller supplies ``shared_root``, a Host
+    directory the consumer also sees -- for a compute lease, its
+    ``host_mount_path`` -- and ``consumer_shared_root``, the same directory
+    as the consumer names it (``agent_mount_path``). The bridge lives in a fresh
+    random child of it and is removed with the endpoint.
+    """
+    from rsiplat.driver_file_bridge import SharedFileDriverBridge
+    config=validate_transport(transport)
+    if not config:raise ValueError('a budgeted endpoint needs a configured budgeted_proxy transport')
+    delivery=config.get('delivery','tcp')
+    if delivery=='shared_file' and shared_root is None:
+        raise ValueError('shared_file delivery needs a directory the Host and its consumer both see')
+    try:journal=host.trajectory_journal()
+    except (AttributeError,TypeError):journal=None
+    def failure(**fields):
+        if on_failure is not None:on_failure(**fields)
+        if journal is not None:journal.append('driver_upstream_failure',purpose=purpose,**fields)
+    def rejection(**fields):
+        if on_rejection is not None:on_rejection(**fields)
+        if journal is not None:journal.append('driver_request_rejected',purpose=purpose,**fields)
+    with configured_model_client(host,driver_spec,config) as client:
+        proxy=DriverStreamProxy(client,host=config.get('listen_host','0.0.0.0'),port=config.get('port',0),
+                                on_failure=failure)
+        proxy.start()
+        bridge=None
+        try:
+            name=config.get('advertise_host') or '127.0.0.1'
+            name='['+name+']' if ':' in name else name
+            consumer_root=None
+            if delivery=='shared_file':
+                bridge=SharedFileDriverBridge(client,api_key=proxy.api_key,scope_id=proxy.scope_id,root_parent=shared_root,
+                                              on_failure=failure,on_rejection=rejection).start()
+                consumer_root=(str(bridge.root) if consumer_shared_root is None
+                               else str(consumer_shared_root).rstrip('/')+'/'+bridge.root.name)
+            yield BudgetedEndpoint('http://'+name+':'+str(proxy.server.server_port)+'/v1',proxy.api_key,driver_spec.model,
+                                   proxy.scope_id,driver_spec.operation,delivery,consumer_root)
+        finally:
+            if bridge is not None:bridge.close()
+            proxy.close()

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator, Mapping
 
+from rsiplat.compute.devices import detect_host_devices
 from rsiplat.compute.backend import (
     BackendError,
     BackendState,
@@ -145,6 +146,8 @@ class LocalProcessBackend:
             measures_gpu_time=False,
             measures_gpu_idle=False,
             notes="dev only; no isolation; python rewritten to host interpreter",
+            # A local process sees this machine's devices directly.
+            devices=detect_host_devices(),
         )
 
     # ---- helpers -----------------------------------------------------------

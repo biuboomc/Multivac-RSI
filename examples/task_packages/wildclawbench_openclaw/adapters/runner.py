@@ -17,12 +17,14 @@ import re
 import shlex
 import shutil
 import stat
-import subprocess
 import tempfile
 import time
 import uuid
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 from urllib.parse import urlsplit
+
+from rsiplat.compute.containers import ContainerCommandError, redact as _redact
+from rsiplat.driver_file_bridge import TARGET_RELAY_SOURCE, relay_config
 
 
 _ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,127}\Z")
@@ -43,118 +45,17 @@ _DRIVER_RELAY_LOG_PATH = "/tmp/.rsi_wildclaw_driver_relay.log"
 _MAX_TREE_FILES = 65_536
 _CONTROLLED_ENV_NAMES = frozenset({"OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "JUDGE_MODEL"})
 
-# A target-local HTTP adapter for the Host-owned shared-file bridge. It carries
-# the scoped proxy credential only in its mode-0600 configuration file, never
-# in a container argv. The bridge directory itself is untrusted transport, so
-# Host-side validation remains authoritative.
-_FILE_RELAY_SOURCE = r'''
-import base64
-import hmac
-import json
-import os
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-import sys
-import time
-from uuid import uuid4
-
-config_path, port = sys.argv[1], int(sys.argv[2])
-config = json.loads(Path(config_path).read_text(encoding="utf-8"))
-root = Path(config["root"])
-requests, responses = root / "requests", root / "responses"
-api_key, operation, scope = config["api_key"], config["operation"], config["scope_id"]
-deadline_s, max_body = float(config["timeout_s"]), int(config["max_body_bytes"])
-
-def write_request(request_id, value):
-    temporary = requests / ("." + request_id + "." + uuid4().hex + ".tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    descriptor = os.open(temporary, flags, 0o600)
-    try:
-        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        view = memoryview(encoded)
-        while view:
-            written = os.write(descriptor, view)
-            view = view[written:]
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-    os.replace(temporary, requests / (request_id + ".json"))
-
-def error_body(code):
-    return json.dumps({"error": {"type": "platform_driver_error", "code": code,
-                                   "message": code + " scope=" + scope}}, separators=(",", ":")).encode("utf-8")
-
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-    def log_message(self, *args):
-        pass
-    def reply(self, status, body, content_type="application/json"):
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(body)
-        self.close_connection = True
-    def do_GET(self):
-        if self.path == "/health":
-            self.reply(200, b"ok", "text/plain")
-        else:
-            self.reply(404, error_body("unsupported_operation"))
-    def do_POST(self):
-        if self.path != operation:
-            self.reply(404, error_body("unsupported_operation")); return
-        supplied = self.headers.get("Authorization", "")
-        if not hmac.compare_digest(supplied.encode(), ("Bearer " + api_key).encode()):
-            self.reply(401, error_body("unauthorized")); return
-        if self.headers.get("Transfer-Encoding") is not None:
-            self.reply(400, error_body("unsupported_request_encoding")); return
-        lengths = self.headers.get_all("Content-Length", [])
-        if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
-            self.reply(400, error_body("invalid_request_length")); return
-        length = int(lengths[0])
-        if not 0 < length <= max_body:
-            self.reply(413, error_body("request_body_limit")); return
-        payload = self.rfile.read(length)
-        if len(payload) != length:
-            self.reply(400, error_body("truncated_request")); return
-        request_id = uuid4().hex
-        try:
-            write_request(request_id, {"authorization": supplied, "path": self.path,
-                                       "body_b64": base64.b64encode(payload).decode("ascii")})
-        except Exception:
-            self.reply(502, error_body("bridge_write_failed")); return
-        response_path = responses / (request_id + ".json")
-        end = time.monotonic() + deadline_s
-        while time.monotonic() < end:
-            try:
-                raw = response_path.read_bytes()
-                response_path.unlink()
-                reply = json.loads(raw)
-                status = reply.get("status")
-                encoded = reply.get("body_b64")
-                content_type = reply.get("content_type", "application/json")
-                if type(status) is not int or not isinstance(encoded, str) or not isinstance(content_type, str):
-                    raise ValueError("invalid bridge response")
-                body = base64.b64decode(encoded.encode("ascii"), validate=True)
-                if not body and status >= 400:
-                    body = error_body(reply.get("code") if isinstance(reply.get("code"), str) else "driver_upstream_failed")
-                self.reply(status, body, content_type)
-                return
-            except FileNotFoundError:
-                time.sleep(0.02)
-            except Exception:
-                self.reply(502, error_body("bridge_response_invalid")); return
-        self.reply(504, error_body("bridge_response_timeout"))
-
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
-'''
 
 
-class DockerCommandError(RuntimeError):
-    """A Host-owned Docker command failed before a task could be scored."""
+#: A container command failed before a task could be scored.  Containers are
+#: nested containers on a ``container`` compute device, driven through the
+#: gateway's ``compute.container.*`` capabilities
+#: (:class:`rsiplat.compute.containers.LeaseContainers`); this runner never
+#: shells out to a container CLI itself.
+DockerCommandError = ContainerCommandError
+#: Task network -> nested-container network.  ``open`` shares the unit's own
+#: network, which works whether or not the unit's daemon has a bridge.
+_CONTAINER_NETWORK = {"open": "host", "none": "none"}
 
 
 @dataclass(frozen=True)
@@ -217,7 +118,6 @@ class TaskSpec:
 class RunnerSettings:
     image: str
     proxy_advertise_host: str
-    container_engine: str = "docker"
     cpu: float = 2.0
     mem_gb: int = 8
     pids_limit: int = 512
@@ -235,10 +135,10 @@ class RunnerSettings:
     model_max_tokens: int = 8192
     grader_timeout_s: int = 180
     driver_relay_port: int = 18790
-    # ``shared_file`` is for VM arrangements where target containers cannot
-    # route TCP to the Host; it still uses a Host-owned model client.
+    # The platform driver transport's ``delivery``: ``shared_file`` is for
+    # containers that cannot route TCP to the Host. Its directory is the
+    # container lease's own Host-shared mount, so it has no setting here.
     proxy_transport: str = "tcp"
-    shared_proxy_root: str = ""
     input_max_bytes: int = 8 << 30
     output_max_bytes: int = 256 << 20
     network: str = "open"
@@ -251,15 +151,6 @@ class RunnerSettings:
             raise ValueError("WildClaw runner network must be none or open")
         if self.proxy_transport not in {"tcp", "shared_file"}:
             raise ValueError("WildClaw runner proxy_transport must be tcp or shared_file")
-        if self.proxy_transport == "shared_file":
-            shared_root = Path(self.shared_proxy_root)
-            if (not self.shared_proxy_root or not shared_root.is_absolute() or shared_root.is_symlink()
-                    or not shared_root.is_dir() or any(char in self.shared_proxy_root for char in ("\r", "\n", "\x00", ":"))):
-                raise ValueError("WildClaw shared_file proxy requires an existing safe absolute shared_proxy_root")
-        elif self.shared_proxy_root:
-            raise ValueError("WildClaw TCP proxy must not set shared_proxy_root")
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", self.container_engine):
-            raise ValueError("WildClaw runner container_engine is unsafe")
         if (not isinstance(self.proxy_advertise_host, str) or not self.proxy_advertise_host
                 or any(char in self.proxy_advertise_host for char in ("/", "\\", "\r", "\n", " ", "@", "?", "#"))):
             raise ValueError("WildClaw runner requires a safe proxy_advertise_host")
@@ -286,7 +177,6 @@ class RunnerSettings:
         """A credential-free description used in evaluator fingerprints."""
         return {
             "image": self.image,
-            "container_engine": self.container_engine,
             "proxy_advertise_host": self.proxy_advertise_host,
             "cpu": self.cpu,
             "mem_gb": self.mem_gb,
@@ -299,7 +189,6 @@ class RunnerSettings:
             "grader_timeout_s": self.grader_timeout_s,
             "driver_relay_port": self.driver_relay_port,
             "proxy_transport": self.proxy_transport,
-            "shared_proxy_root": self.shared_proxy_root,
             "input_max_bytes": self.input_max_bytes,
             "output_max_bytes": self.output_max_bytes,
             "network": self.network,
@@ -682,13 +571,6 @@ def apply_workspace_delta(complete_input: str | Path, target_output: str | Path,
     return destination
 
 
-def _redact(value: str, secrets: Iterable[str]) -> str:
-    text = value
-    for secret in sorted({item for item in secrets if isinstance(item, str) and len(item) >= 4}, key=len, reverse=True):
-        text = text.replace(secret, "[REDACTED]")
-    return text
-
-
 def _tail(value: str, *, limit: int = 8_000) -> str:
     return value[-limit:] if len(value) > limit else value
 
@@ -723,82 +605,46 @@ class WildClawOpenClawRunner:
     _ENV_EXEC = 'set -a; . "$1"; set +a; shift; exec "$@"'
 
     def __init__(self, settings: RunnerSettings, *, source_root: str | Path,
-                 transcript_loader: str | Path | None = None,
-                 command_runner: Callable[..., Any] | None = None):
+                 transcript_loader: str | Path | None = None, containers=None):
         self.settings = settings
         self.source_root = Path(source_root).resolve()
         self.transcript_loader = (Path(transcript_loader).resolve() if transcript_loader is not None
                                   else self.source_root / "src/utils/transcript_loader.py")
         if not self.transcript_loader.is_file():
             raise ValueError("WildClaw transcript loader is missing")
-        self._command_runner = command_runner or subprocess.run
-
-    def _run(self, argv: Sequence[str], *, timeout_s: float | None = None, input_text: str | None = None,
-             secrets: Iterable[str] = (), check: bool = True) -> CommandResult:
-        try:
-            raw = self._command_runner(list(argv), capture_output=True, text=True, input=input_text,
-                                       timeout=timeout_s, check=False)
-        except subprocess.TimeoutExpired:
-            return CommandResult(returncode=-1, timed_out=True)
-        stdout = _redact(str(getattr(raw, "stdout", "") or ""), secrets)
-        stderr = _redact(str(getattr(raw, "stderr", "") or ""), secrets)
-        result = CommandResult(int(getattr(raw, "returncode", 1)), stdout, stderr)
-        if check and result.returncode != 0:
-            detail = _tail(result.stderr or result.stdout)
-            raise DockerCommandError("WildClaw container command failed (exit " + str(result.returncode) + ")"
-                                     + (": " + detail if detail else ""))
-        return result
+        # The device, its daemon, output redaction and container cleanup are
+        # the platform's; this runner only says which image, files and
+        # commands one WildClaw task needs.
+        self.containers = containers
 
     def _container_name(self, purpose: str, task: TaskSpec) -> str:
         return "rsi-wildclaw-" + purpose + "-" + task.id.lower()[:40] + "-" + uuid.uuid4().hex[:12]
 
-    def _start(self, name: str, *, network: str, secrets: Iterable[str], bridge_root: str | None = None) -> None:
-        command = [self.settings.container_engine, "run", "-d", "--name", name,
-                   "--cpus", str(self.settings.cpu), "--memory", str(self.settings.mem_gb) + "g",
-                   "--pids-limit", str(self.settings.pids_limit)]
-        if network == "none":
-            command += ["--network", "none"]
-        if bridge_root is not None:
-            root = Path(bridge_root)
-            if root.is_symlink() or not root.is_dir() or any(char in bridge_root for char in ("\r", "\n", "\x00", ":")):
-                raise ValueError("WildClaw shared driver bridge root is invalid")
-            command += ["--volume", bridge_root + ":" + _DRIVER_BRIDGE_PATH + ":rw"]
-        command += [self.settings.image, "/bin/bash", "-lc", "tail -f /dev/null"]
-        self._run(command, timeout_s=60, secrets=secrets)
+    def _container(self, name: str, *, network: str, secrets: Iterable[str], bridge_root: str | None = None):
+        """A platform container lease: started now, removed on every exit."""
+        return self.containers.lease(
+            name, self.settings.image, cpus=self.settings.cpu, mem_gb=self.settings.mem_gb,
+            pids_limit=self.settings.pids_limit, network=_CONTAINER_NETWORK[network], secrets=secrets,
+            mounts=((bridge_root, _DRIVER_BRIDGE_PATH),) if bridge_root is not None else ())
 
     def _stop(self, name: str, *, secrets: Iterable[str]) -> None:
-        self._run([self.settings.container_engine, "stop", "-t", "2", name], timeout_s=20,
-                  secrets=secrets, check=False)
-
-    def _remove(self, name: str, *, secrets: Iterable[str]) -> None:
-        self._run([self.settings.container_engine, "rm", "-f", name], timeout_s=30,
-                  secrets=secrets, check=False)
+        self.containers.stop(name, secrets=secrets)
 
     def _exec(self, name: str, argv: Sequence[str], *, cwd: str | None = None, detach: bool = False,
               timeout_s: float | None = None, input_text: str | None = None,
               secrets: Iterable[str] = (), check: bool = True) -> CommandResult:
-        command = [self.settings.container_engine, "exec"]
-        if input_text is not None:
-            command.append("-i")
-        if detach:
-            command.append("-d")
-        if cwd:
-            command += ["-w", cwd]
-        command += [name, *argv]
-        return self._run(command, timeout_s=timeout_s, input_text=input_text, secrets=secrets, check=check)
+        result = self.containers.exec(name, argv, cwd=cwd, detach=detach, timeout_s=timeout_s,
+                                      input_text=input_text, secrets=secrets, check=check)
+        return CommandResult(result.returncode, result.stdout, result.stderr, result.timed_out)
 
     def _copy_to(self, name: str, source: Path, destination: str, *, secrets: Iterable[str]) -> None:
-        self._run([self.settings.container_engine, "cp", str(source) + "/.", name + ":" + destination],
-                  timeout_s=180, secrets=secrets)
+        self.containers.copy_in(name, source, destination, contents=True, secrets=secrets)
 
     def _copy_from(self, name: str, source: str, destination: Path, *, secrets: Iterable[str]) -> None:
-        destination.mkdir(parents=True, exist_ok=True)
-        self._run([self.settings.container_engine, "cp", name + ":" + source.rstrip("/") + "/.", str(destination)],
-                  timeout_s=180, secrets=secrets)
+        self.containers.copy_out(name, source, destination, contents=True, secrets=secrets)
 
     def _copy_file_to(self, name: str, source: Path, destination: str, *, secrets: Iterable[str]) -> None:
-        self._run([self.settings.container_engine, "cp", str(source), name + ":" + destination],
-                  timeout_s=180, secrets=secrets)
+        self.containers.copy_in(name, source, destination, secrets=secrets)
 
     def _put_text(self, name: str, destination: str, value: str, *, secrets: Iterable[str]) -> None:
         self._exec(name, ["/bin/bash", "-lc", 'umask 077; cat > "$1"; chmod 600 "$1"',
@@ -840,18 +686,13 @@ class WildClawOpenClawRunner:
     def _start_file_relay(self, name: str, proxy: ProxyEndpoint, task: TaskSpec, *, secrets: Iterable[str]) -> None:
         if proxy.transport != "shared_file":
             return
-        config = {
-            "root": _DRIVER_BRIDGE_PATH,
-            "api_key": proxy.api_key,
-            "operation": "/v1" + proxy.operation,
-            "scope_id": proxy.scope_id,
-            "timeout_s": min(task.timeout_seconds, self.settings.task_timeout_s),
-            "max_body_bytes": 16 << 20,
-        }
+        config = relay_config(root=_DRIVER_BRIDGE_PATH, api_key=proxy.api_key, operation=proxy.operation,
+                              scope_id=proxy.scope_id,
+                              timeout_s=min(task.timeout_seconds, self.settings.task_timeout_s))
         self._put_text(name, _DRIVER_RELAY_CONFIG_PATH,
                        json.dumps(config, ensure_ascii=False, separators=(",", ":")), secrets=secrets)
         command = 'exec python3 -c "$1" "$2" "$3" >"$4" 2>&1'
-        self._exec(name, ["/bin/bash", "-lc", command, "rsi-wildclaw-relay", _FILE_RELAY_SOURCE,
+        self._exec(name, ["/bin/bash", "-lc", command, "rsi-wildclaw-relay", TARGET_RELAY_SOURCE,
                           _DRIVER_RELAY_CONFIG_PATH, str(self.settings.driver_relay_port), _DRIVER_RELAY_LOG_PATH],
                    detach=True, timeout_s=30, secrets=secrets)
         probe = ('exec env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u all_proxy -u ALL_PROXY '
@@ -1020,8 +861,8 @@ class WildClawOpenClawRunner:
 
     def _collect_transcript(self, name: str, destination: Path, *, secrets: Iterable[str]) -> bool:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        result = self._run([self.settings.container_engine, "cp", name + ":" + _TRANSCRIPT_PATH, str(destination)],
-                           timeout_s=120, secrets=secrets, check=False)
+        result = self.containers.copy_out(name, _TRANSCRIPT_PATH, destination, timeout_s=120, secrets=secrets,
+                                          check=False)
         if result.returncode != 0 or not destination.is_file():
             destination.write_text("", encoding="utf-8")
             return False
@@ -1084,10 +925,12 @@ class WildClawOpenClawRunner:
     def evaluate(self, candidate: str | Path, tasks: Sequence[TaskSpec], proxy: ProxyEndpoint, *,
                  evidence_dir: str | Path) -> list[TaskResult]:
         """Evaluate a frozen candidate sequentially, keeping all credentials transient."""
-        from rsiplat.openclaw_workspace import validate_openclaw_harness
+        from .openclaw_harness import validate_openclaw_harness
 
         candidate = Path(candidate).resolve()
         validate_openclaw_harness(candidate)
+        if self.containers is None:
+            raise ValueError("WildClaw evaluation needs nested containers on a container compute device")
         if not tasks:
             raise ValueError("WildClaw evaluation needs at least one task")
         evidence_root = Path(evidence_dir)
@@ -1100,7 +943,6 @@ class WildClawOpenClawRunner:
                                                              loopback_proxy=proxy.transport == "shared_file")
             secrets = tuple({proxy.api_key, *task_secrets})
             started = time.monotonic()
-            target = verifier = None
             transcript_sha = None
             score: dict[str, object] = {}
             delta: dict[str, object] = {}
@@ -1112,14 +954,15 @@ class WildClawOpenClawRunner:
             agent_output: str | None = None
             gateway_output: str | None = None
             try:
-                with tempfile.TemporaryDirectory(prefix="rsi-wildclaw-task-") as temporary:
+                with tempfile.TemporaryDirectory(prefix="rsi-wildclaw-task-") as temporary, ExitStack() as containers:
                     root = Path(temporary)
                     public_input = stage_public_workspace(task.workspace, root / "public")
                     target_output = root / "target-output"
                     transcript = root / "transcript.jsonl"
-                    target = self._container_name("target", task)
-                    self._start(target, network=self.settings.network, secrets=secrets,
-                                bridge_root=proxy.bridge_root if proxy.transport == "shared_file" else None)
+                    bridge_root = proxy.bridge_root if proxy.transport == "shared_file" else None
+                    target = containers.enter_context(self._container(
+                        self._container_name("target", task), network=self.settings.network, secrets=secrets,
+                        bridge_root=bridge_root))
                     self._copy_to(target, public_input, _APP_PATH, secrets=secrets)
                     self._prepare_workspace(target, copy_from_app=True, secrets=secrets)
                     self._copy_to(target, candidate, "/root", secrets=secrets)
@@ -1151,14 +994,14 @@ class WildClawOpenClawRunner:
                                                                   output_max_bytes=self.settings.output_max_bytes)
                         install_private_gt(task.workspace_root, verifier_workspace,
                                            max_bytes=self.settings.input_max_bytes)
-                        verifier = self._container_name("verifier", task)
                         # A semantic task checker may make a judge request.
                         # In shared-file mode it needs its own target-local
                         # loopback relay just like the evaluated container;
                         # the scoped credential still terminates at the same
                         # Host-owned bridge.
-                        self._start(verifier, network=self.settings.verifier_network, secrets=secrets,
-                                    bridge_root=proxy.bridge_root if proxy.transport == "shared_file" else None)
+                        verifier = containers.enter_context(self._container(
+                            self._container_name("verifier", task), network=self.settings.verifier_network,
+                            secrets=secrets, bridge_root=bridge_root))
                         self._copy_to(verifier, task.workspace, _APP_PATH, secrets=secrets)
                         self._start_file_relay(verifier, proxy, task, secrets=secrets)
                         score, _ = self._grade(verifier, task, verifier_workspace, transcript, task_env=task_env,
@@ -1175,11 +1018,6 @@ class WildClawOpenClawRunner:
                 error = _redact(str(failure), secrets)
                 score = {"overall_score": 0.0, "error": error}
                 overall, scored = 0.0, False
-            finally:
-                if target is not None:
-                    self._remove(target, secrets=secrets)
-                if verifier is not None:
-                    self._remove(verifier, secrets=secrets)
             result = TaskResult(task.id, overall, scored, None if agent_result.timed_out else agent_result.returncode,
                                 agent_result.timed_out, error, time.monotonic() - started, score, delta, transcript_sha)
             self._write_evidence(task_evidence, result=result, transcript_text=transcript_text,

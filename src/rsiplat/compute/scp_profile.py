@@ -210,6 +210,8 @@ def _policy_schema(caps: Capabilities) -> dict:
         "read_only_root": {"type": "boolean"},
         "writable_paths": _STRINGS,
         "direct_ssh": {"type": "boolean"},
+        "devices": ({"type": "array", "items": {"type": "string", "enum": sorted(caps.devices)}}
+                    if caps.devices else {"type": "array", "maxItems": 0}),
     }, ("network",), **{"x-scp-caller": "trusted"})
     if not caps.sessions:
         policy["properties"]["allow_session"]["const"] = False
@@ -362,7 +364,61 @@ def capability_catalog(backend) -> list[dict]:
             "compute.session_entry", "Connection entry for an interactive session; never carries keys.", "L3",
             _object({"handle": _HANDLE, "lease_id": {"type": "string"}}, ("handle",)),
             {"type": "object"}, occupies_device=False))
+    catalog += declared_capabilities(backend, {item["capability_id"] for item in catalog})
     return catalog
+
+
+# ------------------------------------------------- backend-declared capabilities
+#: Extension field on a capability the backend itself declared (section 7.12).
+DECLARED_BY_BACKEND = "declared_by_backend"
+
+
+def declared_capability(capability_id: str, description: str, level: str, inputs: Mapping, result: Mapping, *,
+                        occupies_device: bool = True, criteria: str | None = None) -> dict:
+    """Build one capability for ``backend.device_capabilities()``.
+
+    A device-specific capability acts on one live resource of the device, so
+    its input must carry ``handle``; the gateway fills it from the lease and a
+    caller can never name another unit. Mark secret inputs with
+    ``"x-scp-sensitive": True`` so records keep only their digest.
+    """
+    properties = dict(inputs.get("properties", {}))
+    properties["handle"] = _HANDLE
+    body = _object(properties, tuple(sorted({"handle", *inputs.get("required", ())})))
+    capability = _capability(capability_id, description, level, body, dict(result),
+                             occupies_device=occupies_device, criteria=criteria)
+    capability[DECLARED_BY_BACKEND] = True
+    return capability
+
+
+def declared_capabilities(backend, taken: set[str] | frozenset[str] = frozenset()) -> list[dict]:
+    """The capabilities a backend adds beyond the profile, checked.
+
+    A backend opts in with two methods: ``device_capabilities()`` returns the
+    descriptors (built with :func:`declared_capability`) and
+    ``call_device_capability(capability_id, arguments)`` serves them and
+    returns the result object. Ids stay in the ``compute.`` namespace and
+    may not shadow a profile capability.
+    """
+    declare = getattr(backend, "device_capabilities", None)
+    if not callable(declare):
+        return []
+    if not callable(getattr(backend, "call_device_capability", None)):
+        raise ValueError("a backend that declares device capabilities must implement call_device_capability")
+    declared, seen = [], set(taken)
+    for capability in declare():
+        identifier = capability.get("capability_id") if isinstance(capability, Mapping) else None
+        if not isinstance(identifier, str) or not re.fullmatch(r"compute\.[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+",
+                                                                  identifier):
+            raise ValueError(f"declared capability id {identifier!r} must be compute.<group>.<name>")
+        if identifier in seen:
+            raise ValueError(f"declared capability {identifier!r} duplicates another capability")
+        if capability.get(DECLARED_BY_BACKEND) is not True or "handle" not in capability["input_schema"].get(
+                "required", ()):
+            raise ValueError(f"declared capability {identifier!r} must be built with declared_capability")
+        seen.add(identifier)
+        declared.append(dict(capability))
+    return declared
 
 
 # --------------------------------------------------------------------- descriptor
@@ -403,6 +459,7 @@ def describe(device_id: str, backend, *, options: Mapping | None = None, executi
     compute = {name: value for name, value in asdict(caps).items()
                if name not in ("name", "notes", "max_gpu_per_lease", "network_modes", "gpu_types")}
     compute["gpu_types"] = sorted(caps.gpu_types)
+    compute["devices"] = sorted(caps.devices)
     return {
         "schema_version": DESCRIPTOR_SCHEMA,
         "device_id": device_id,
@@ -433,9 +490,11 @@ def lease_arguments(resolved: ResolvedLease) -> dict:
     policy = asdict(resolved.policy)
     policy["network"] = resolved.policy.network.value
     policy["env"] = dict(resolved.policy.env)
-    for name in ("egress_whitelist", "command_denylist", "writable_paths"):
+    for name in ("egress_whitelist", "command_denylist", "writable_paths", "devices"):
         policy[name] = list(policy[name])
     policy["mounts"] = [asdict(mount) for mount in resolved.policy.mounts]
+    if not policy["devices"]:
+        del policy["devices"]  # recorded arguments of a lease that needs no device stay as they were
     return {"lease_id": resolved.id, "spec": spec, "policy": policy,
             "requester": resolved.requester.value, "task_id": resolved.task_id, "run_id": resolved.run_id}
 
@@ -444,7 +503,7 @@ def resolved_lease(arguments: Mapping) -> ResolvedLease:
     policy = dict(arguments["policy"])
     policy["network"] = NetworkMode(policy["network"])
     policy["mounts"] = tuple(Mount(**mount) for mount in policy.get("mounts", ()))
-    for name in ("egress_whitelist", "command_denylist", "writable_paths"):
+    for name in ("egress_whitelist", "command_denylist", "writable_paths", "devices"):
         policy[name] = tuple(policy.get(name, ()))
     return ResolvedLease(id=arguments["lease_id"], spec=LeaseSpec(**arguments["spec"]), policy=Policy(**policy),
                          requester=Requester(arguments["requester"]), task_id=arguments["task_id"],

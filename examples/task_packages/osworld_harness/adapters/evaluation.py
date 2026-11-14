@@ -260,6 +260,27 @@ class OsWorldHarnessEvaluation:
         self.fingerprint = ""
         self.scorer: OsWorldHarnessScorer | None = None
 
+    @property
+    def required_host_devices(self) -> tuple[str, ...]:
+        """The upstream Docker provider runs its VM on the control host itself.
+
+        ``allow_software_emulation`` is the explicit opt-out; any other
+        provider brings its own machine.
+        """
+        if self.settings.provider_name == "docker" and not self.settings.allow_software_emulation:
+            return ("kvm",)
+        return ()
+
+    def check_host_devices(self) -> None:
+        from rsiplat.compute.devices import detect_host_devices, require_devices
+        require_devices(self.required_host_devices, detect_host_devices(),
+                        where="the control host (OSWorld provider_name=docker runs its VM here; "
+                              "set allow_software_emulation to opt out)")
+
+    def validate_backend(self, backend):
+        """Launch preflight: refuse before any lease, proxy or VM exists."""
+        self.check_host_devices()
+
     def prepare(self, context):
         source = Path(context.sources[self.source_name]).resolve()
         if not (source / "evaluation_examples" / "examples").is_dir():

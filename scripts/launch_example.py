@@ -283,10 +283,16 @@ def _bind_rjob(section: dict, site: dict) -> None:
         options.setdefault(name, value)
 
 
+#: Backends that reach the cluster through the site's rjob access path. A
+#: device built on it (``rjob-container``) shares the gateway, user and GPFS
+#: bases and states its own pool, image and namespace, which take precedence.
+RJOB_SITE_BACKENDS = ("rjob", "rjob-container")
+
+
 def _walk_compute(value, site):
     """Bind every rjob section: the run compute and any task-setup evaluator compute."""
     if isinstance(value, dict):
-        if value.get("backend") == "rjob":
+        if value.get("backend") in RJOB_SITE_BACKENDS:
             _bind_rjob(value, site)
         for item in value.values():
             _walk_compute(item, site)

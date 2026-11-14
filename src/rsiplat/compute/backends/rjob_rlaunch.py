@@ -276,6 +276,7 @@ class _Job:
     # job (get/logs/stop/delete) must resolve the same one, or it reads a
     # namespace where the job does not exist.
     namespace: str = ""
+    placeholder_s: int = 0  # how long this job's finite placeholder keeps it alive
 
 
 #: Raw job/replica states after which the workload holds no cluster resources.
@@ -979,6 +980,42 @@ class RjobRlaunchBackend:
         policy['offline_loopback'] = getattr(job, 'offline_loopback', False)
         return ConfinedSshChannel(channel,job.boundary_python,policy,self._process_boundary_source)
 
+    def run_trusted(self, h: Handle, argv: Sequence[str], timeout_s: float, *,
+                    stdin_text: str | None = None) -> ExecResult:
+        """A Host-trusted command in the unit, outside the research process boundary.
+
+        For a backend built on this adapter that drives unit infrastructure
+        itself (``rjob-container`` runs its container daemon this way), with
+        the same unwrapping ``install_platform_runtime`` does. Never reachable
+        from a requester: it is not a profile capability, and its output is not
+        recorded, so ``stdin_text`` may carry a Host-held credential.
+        """
+        job = self._job(h)
+        self._wait_running(job)
+        channel = self._channel_for(job)
+        raw = channel.inner if isinstance(channel, ConfinedSshChannel) else channel
+        try:
+            return raw.run(list(argv), max(1, int(timeout_s)), stdin_text=stdin_text)
+        finally:
+            channel.close()
+
+    def run_trusted_io(self, h: Handle, argv: Sequence[str], timeout_s: float, *,
+                       input_path: Path | None = None, output_path: Path | None = None) -> ExecResult:
+        """``run_trusted`` with a binary stream: ``input_path`` feeds stdin, stdout lands in ``output_path``.
+
+        For moving bytes into or out of unit directories the research boundary
+        may not enter (``rjob-container`` stages copies inside its fenced
+        daemon root this way).
+        """
+        job = self._job(h)
+        self._wait_running(job)
+        channel = self._channel_for(job)
+        raw = channel.inner if isinstance(channel, ConfinedSshChannel) else channel
+        try:
+            return raw.run_io(list(argv), max(1, int(timeout_s)), input_path=input_path, output_path=output_path)
+        finally:
+            channel.close()
+
     # -------------------------------------------------------------- lifecycle
     def install_platform_runtime(self, h: Handle, archive: str, digest: str, destination: str) -> ExecResult:
         job = self._job(h)
@@ -1123,6 +1160,7 @@ class RjobRlaunchBackend:
             network=req.policy.network,
             offline_loopback=self._offline_loopback and req.policy.network is NetworkMode.NONE,
             namespace=namespace,
+            placeholder_s=placeholder_s,
         )
         with self._lock:
             self._jobs[str(h)] = job

@@ -46,6 +46,7 @@ from rsiplat.compute.backend import (
     ResolvedLease,
     SessionChannel,
 )
+from rsiplat.compute.devices import detect_host_devices
 from rsiplat.compute.lease import ExecResult, Usage
 from rsiplat.compute.placeholder import PlaceholderBound
 
@@ -63,19 +64,23 @@ def default_runner_image() -> str:
     return os.environ.get(_ENV_RUNNER_IMAGE, DEFAULT_RUNNER_IMAGE)
 
 
-def detect_docker_argv() -> list[str]:
-    """Return the argv prefix that can talk to the local Docker daemon.
+def detect_docker_argv(engine: str = "docker") -> list[str]:
+    """Return the argv prefix that can talk to the local container daemon.
 
-    Tries ``docker`` then ``sudo -n docker`` (passwordless). Raises
-    ``BackendError`` if neither works — callers that only need argv
-    construction in unit tests can inject ``docker_bin`` instead.
+    Tries ``<engine>`` then ``sudo -n <engine>`` (passwordless); ``engine``
+    defaults to ``docker``. Raises ``BackendError`` if neither works — callers
+    that only need argv construction in unit tests can inject ``docker_bin``
+    instead.
     """
-    candidates = (["docker"], ["sudo", "-n", "docker"])
+    candidates = ([engine], ["sudo", "-n", engine])
+    # ``--format {{.Server.Version}}`` makes ``docker version`` fail when only
+    # the client is present; other CLIs are probed with their plain form.
+    probe = ["version", "--format", "{{.Server.Version}}"] if engine == "docker" else ["version"]
     errors: list[str] = []
     for prefix in candidates:
         try:
             proc = subprocess.run(
-                [*prefix, "version", "--format", "{{.Server.Version}}"],
+                [*prefix, *probe],
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -91,7 +96,7 @@ def detect_docker_argv() -> list[str]:
         err = (proc.stderr or proc.stdout or "").strip()
         errors.append(f"{' '.join(prefix)}: exit {proc.returncode} {err[:200]}")
     raise BackendError(
-        "docker CLI not available on host (tried docker and sudo -n docker): "
+        f"{engine} CLI not available on host (tried {engine} and sudo -n {engine}): "
         + "; ".join(errors)
     )
 
@@ -123,6 +128,7 @@ def build_run_argv(
     workdir: str = "/workspace",
     read_only_root: bool = False,
     writable_paths: Sequence[str] = (),
+    devices: Sequence[str] = (),
     sleep_s: int,
 ) -> list[str]:
     """Construct ``docker run -d ...`` argv for a long-lived work unit.
@@ -169,6 +175,12 @@ def build_run_argv(
         for path in writable_paths:
             if not any(not mount.read_only and mount.dst == path for mount in mounts):
                 argv.extend(["--tmpfs", f"{path}:rw,nosuid,nodev"])
+
+    for device in devices:
+        # Named devices only (rsiplat.compute.devices); never a raw host path.
+        if device != "kvm":
+            raise BackendError(f"docker backend cannot pass device {device!r} to a sibling container")
+        argv.extend(["--device", "/dev/kvm"])
 
     if gpu > 0:
         # Best-effort; daemon without the nvidia runtime will fail at provision.
@@ -408,6 +420,9 @@ class DockerSiblingBackend:
                 "docker.sock into the agent; no --privileged / host-network; "
                 "usage.gpu_* not measured (None)"
             ),
+            # A sibling container receives /dev/kvm (``--device``) only when its
+            # role requires it, and only if this Host has it to give.
+            devices=detect_host_devices(),
         )
 
     # ---- docker CLI helpers ----------------------------------------------
@@ -519,6 +534,7 @@ class DockerSiblingBackend:
             workdir=self._workdir,
             read_only_root=req.policy.read_only_root,
             writable_paths=req.policy.writable_paths,
+            devices=req.policy.devices,
             sleep_s=self._placeholder.seconds(req.spec.timeout_s),
         )
         proc = self._run_cli(argv, timeout_s=120)

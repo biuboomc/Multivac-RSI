@@ -151,6 +151,14 @@ class ComputeClient:
         """Host setup's public side of the backend-owned workspace mapping."""
         return self._gw.agent_mount_path(lease, requester=self._requester)
 
+    def device_capabilities(self) -> frozenset[str]:
+        """Backend-declared capabilities of this compute device (see ``scp_profile.declared_capability``)."""
+        return self._gw.device_capabilities()
+
+    def call_device_capability(self, lease: LeaseId, capability_id: str, **arguments) -> dict:
+        """Host-only: one backend-declared capability on this lease's unit."""
+        return self._gw.call_device_capability(lease, capability_id, arguments, requester=self._requester)
+
     def connect_exec(self, lease: LeaseId, argv: list[str], timeout_s: int = 60) -> ExecResult:
         """One-shot command through the Host connect proxy (no SSH keys)."""
         return self._gw.connect_exec(lease, argv, timeout_s, requester=self._requester)

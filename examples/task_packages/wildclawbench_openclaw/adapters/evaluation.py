@@ -45,13 +45,15 @@ def _sha256(path: Path) -> str:
 
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     """Pin code plus task bytes/configuration, never a provider credential."""
-    from rsiplat import openclaw_workspace
+    from rsiplat import driver_file_bridge
+    from rsiplat.compute import containers
 
     sources = {
         "evaluation.py": _sha256(Path(__file__)),
         "runner.py": _sha256(Path(__file__).with_name("runner.py")),
-        "file_bridge.py": _sha256(Path(__file__).with_name("file_bridge.py")),
-        "openclaw_harness_layout.py": _sha256(Path(openclaw_workspace.__file__)),
+        "openclaw_harness.py": _sha256(Path(__file__).with_name("openclaw_harness.py")),
+        "rsiplat/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
+        "rsiplat/compute/containers.py": _sha256(Path(containers.__file__)),
     }
     manifest = {"sources": sources, "protocol": dict(protocol)}
     encoded = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -147,14 +149,68 @@ def _validate_profile_source_coverage(profile: Mapping[str, object], source_root
         raise ValueError("WildClaw all_upstream_tasks profile differs from pinned source tasks")
 
 
+def container_device_config(container_compute, container_unit, *, cpu: float, mem_gb: float):
+    """Validate the evaluator's own container device: ``{backend, options}`` plus its lease shape."""
+    if (not isinstance(container_compute, Mapping) or not isinstance(container_compute.get("backend"), str)
+            or not isinstance(container_compute.get("options", {}), Mapping)):
+        raise ValueError("WildClaw container_compute must name the container device: {backend, options}")
+    unit = dict(container_unit or {})
+    if (set(unit) - {"image", "cpu", "mem_gb", "wall_s", "ready_timeout_s", "max_leases"}
+            or not isinstance(unit.get("image"), str)):
+        raise ValueError("WildClaw container_unit takes image, cpu, mem_gb, wall_s, ready_timeout_s, max_leases")
+    # A container-device lease is held for one whole evaluation; <=4 CPU unless the task asks for more.
+    unit = {"cpu": 4, "mem_gb": 16, "wall_s": 6 * 3600, "ready_timeout_s": 3600, "max_leases": 64, **unit}
+    for name in ("cpu", "mem_gb", "wall_s", "ready_timeout_s", "max_leases"):
+        if isinstance(unit[name], bool) or not isinstance(unit[name], (int, float)) or unit[name] <= 0:
+            raise ValueError("WildClaw container_unit." + name + " must be positive")
+    if cpu > unit["cpu"] or mem_gb > unit["mem_gb"]:
+        raise ValueError("WildClaw task containers must fit inside container_unit")
+    return ({"backend": container_compute["backend"], "options": dict(container_compute.get("options", {}))}, unit)
+
+
+def create_container_backend(resolver, container_compute):
+    """The device, created through the run's compute plugins and refused unless it offers containers."""
+    from rsiplat.compute.devices import require_devices
+    from rsiplat.compute.resolver import ComputeBackendResolver
+
+    backend = (resolver or ComputeBackendResolver()).create(container_compute)
+    caps = backend.capabilities()
+    require_devices(("container",), getattr(caps, "devices", frozenset()),
+                    where="WildClaw container_compute backend " + repr(caps.name))
+    return backend
+
+
+def bind_container_host(context, backend, unit):
+    """An evaluator Host on the container device, charged to the run's accounting."""
+    from dataclasses import replace
+
+    from rsiplat.compute.lease import Role
+    from rsiplat.host import Host
+
+    task = context.package.task_spec
+    roles = dict(task.roles)
+    roles[Role.WORKER] = replace(roles[Role.WORKER], devices=("container",))
+    task = replace(task, roles=roles, budget=replace(task.budget, lease_count=int(unit["max_leases"]),
+                                                      max_concurrent_leases=max(1, task.budget.max_concurrent_leases)))
+    return Host.create(task, backend, context.host.run_dir / "container_host", accounting_host=context.host)
+
+
 class WildClawBenchScorer:
-    """Host-only candidate runner with one short-lived scoped proxy per eval."""
+    """Host-only candidate runner: one container lease and one scoped proxy per eval.
+
+    The target and verifier containers run nested in a lease on the
+    evaluator's own container device (``compute.container.*``); this package
+    never runs a container engine on the control host.
+    """
 
     def __init__(self, host, *, source_root: str | Path, tasks: Sequence[TaskSpec], settings: RunnerSettings,
                  input_manifest: Mapping[str, object], driver: Mapping[str, object],
                  driver_transport: Mapping[str, object], forbidden_agent_root: str | Path | None = None,
-                 runner_factory: Callable[..., WildClawOpenClawRunner] = WildClawOpenClawRunner):
+                 runner_factory: Callable[..., WildClawOpenClawRunner] = WildClawOpenClawRunner,
+                 container_host=None, container_unit: Mapping[str, object] | None = None):
         self.host = host
+        self.container_host = container_host
+        self.container_unit = dict(container_unit or {})
         self.source_root = Path(source_root).resolve()
         self.tasks = tuple(tasks)
         self.settings = settings
@@ -167,7 +223,8 @@ class WildClawBenchScorer:
 
     def candidate_digest(self, path: str | Path) -> str:
         from rsiplat.monitor import payload_digest
-        from rsiplat.openclaw_workspace import validate_openclaw_harness
+
+        from .openclaw_harness import validate_openclaw_harness
 
         validate_openclaw_harness(path)
         # Evaluation receipts carry the broker's candidate identity, not the
@@ -182,47 +239,43 @@ class WildClawBenchScorer:
             raise ValueError("WildClaw task source changed after the evaluator was prepared")
 
     @contextmanager
-    def _session_driver(self):
-        from rsiplat.agent_driver import AgentDriverSpec
-        from rsiplat.driver_proxy import DriverStreamProxy
-        from rsiplat.driver_transport import configured_model_client
-        from .file_bridge import SharedFileDriverBridge
+    def _container_lease(self):
+        """One lease on the container device, released whatever happens."""
+        from rsiplat.compute.containers import LeaseContainers
+        from rsiplat.compute.lease import LeaseSpec, Role
+        from rsiplat.compute.readiness import wait_compute_ready
 
-        spec = AgentDriverSpec(**self.driver)
-        transport = self.driver_transport
+        if self.container_host is None:
+            raise RuntimeError("WildClaw scorer has no container device bound")
+        unit = self.container_unit
+        compute = self.container_host.host_compute()
+        lease = compute.request(LeaseSpec(Role.WORKER, unit["image"], int(unit["wall_s"]), cpu=unit["cpu"],
+                                          mem_gb=unit["mem_gb"], label="wildclaw-containers"))
         try:
-            journal = self.host.trajectory_journal()
-        except (AttributeError, TypeError):
-            journal = None
-
-        def on_failure(**fields):
-            if journal is not None:
-                journal.append("driver_upstream_failure", purpose="wildclawbench_openclaw", **fields)
-
-        def on_rejection(**fields):
-            if journal is not None:
-                journal.append("driver_request_rejected", purpose="wildclawbench_openclaw", **fields)
-
-        with configured_model_client(self.host, spec, transport) as client:
-            proxy = DriverStreamProxy(client, host=transport.get("listen_host", "0.0.0.0"),
-                                      port=transport.get("port", 0), on_failure=on_failure)
-            proxy.start()
-            bridge = None
+            wait_compute_ready(compute, lease, unit["ready_timeout_s"])
+            boxes = LeaseContainers.on_lease(compute, lease, label="wildclaw")
             try:
-                host = self.settings.proxy_advertise_host
-                host_part = "[" + host + "]" if ":" in host else host
-                if self.settings.proxy_transport == "shared_file":
-                    bridge = SharedFileDriverBridge(client, api_key=proxy.api_key, scope_id=proxy.scope_id,
-                                                     root_parent=self.settings.shared_proxy_root,
-                                                     on_failure=on_failure, on_rejection=on_rejection).start()
-                yield ProxyEndpoint("http://" + host_part + ":" + str(proxy.server.server_port) + "/v1",
-                                    proxy.api_key, spec.model, proxy.scope_id, operation=spec.operation,
-                                    transport=self.settings.proxy_transport,
-                                    bridge_root=str(bridge.root) if bridge is not None else None)
+                yield compute, lease, boxes
             finally:
-                if bridge is not None:
-                    bridge.close()
-                proxy.close()
+                boxes.close()
+        finally:
+            compute.release(lease)
+
+    @contextmanager
+    def _session_driver(self, compute=None, lease=None):
+        from rsiplat.agent_driver import AgentDriverSpec
+        from rsiplat.driver_transport import budgeted_endpoint
+
+        shared = {}
+        if self.driver_transport.get("delivery") == "shared_file":
+            # The lease's own Host-shared mount carries the bridge; nothing site-specific.
+            shared = {"shared_root": compute.host_mount_path(lease),
+                      "consumer_shared_root": compute.agent_mount_path(lease)}
+        with budgeted_endpoint(self.host, AgentDriverSpec(**self.driver), self.driver_transport,
+                               purpose=ADAPTER, **shared) as endpoint:
+            yield ProxyEndpoint(endpoint.base_url, endpoint.api_key, endpoint.model, endpoint.scope_id,
+                                operation=endpoint.operation, transport=endpoint.delivery,
+                                bridge_root=endpoint.bridge_root)
 
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path) -> list[TaskResult]:
         candidate = Path(candidate).resolve()
@@ -233,8 +286,8 @@ class WildClawBenchScorer:
         elif self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
         self._assert_inputs_unchanged()
-        with self._session_driver() as endpoint:
-            runner = self.runner_factory(self.settings, source_root=self.source_root)
+        with self._container_lease() as (compute, lease, boxes), self._session_driver(compute, lease) as endpoint:
+            runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
             return runner.evaluate(candidate, self.tasks, endpoint, evidence_dir=run_dir)
 
 
@@ -358,11 +411,12 @@ class WildClawBenchEvaluation:
                  driver: Mapping[str, object], driver_transport: Mapping[str, object],
                  task_paths: Sequence[str] = (), task_profile: str | None = None,
                  target_runtime: str = TARGET_RUNTIME,
-                 container_engine: str = "docker", cpu: float = 2.0, mem_gb: int = 8, pids_limit: int = 512,
+                 container_compute: Mapping[str, object] | None = None,
+                 container_unit: Mapping[str, object] | None = None,
+                 cpu: float = 2.0, mem_gb: int = 8, pids_limit: int = 512,
                  gateway_port: int = 18789, gateway_ready_s: float = 2.0, task_timeout_s: int = 900,
                  model_timeout_s: int = 120, model_max_tokens: int = 8192,
                  grader_timeout_s: int = 180, driver_relay_port: int = 18790,
-                 proxy_transport: str = "tcp", shared_proxy_root: str = "",
                  input_max_bytes: int = 8 << 30, output_max_bytes: int = 256 << 20,
                  network: str = "open", verifier_network: str = "open", grade_on_agent_error: bool = False,
                  ambient_env_names: Sequence[str] = ()):
@@ -391,16 +445,21 @@ class WildClawBenchEvaluation:
         transport = validate_transport(driver_transport)
         if not transport or not transport.get("advertise_host") or transport.get("service_binding"):
             raise ValueError("WildClaw OpenClaw evaluation needs a metered external driver transport")
+        self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
+                                                                              cpu=cpu, mem_gb=mem_gb)
+        self.resolver = None
+        self.container_backend = None
+        self.container_host = None
         self.source_name, self.task_paths, self.split = source, tuple(task_paths), split
         self.task_profile = profile
         self.target_runtime = target_runtime
         self.settings = RunnerSettings(
-            image=image, proxy_advertise_host=proxy_advertise_host, container_engine=container_engine,
+            image=image, proxy_advertise_host=proxy_advertise_host,
             cpu=cpu, mem_gb=mem_gb, pids_limit=pids_limit, gateway_port=gateway_port,
             gateway_ready_s=gateway_ready_s, task_timeout_s=task_timeout_s, model_timeout_s=model_timeout_s,
             model_max_tokens=model_max_tokens,
             grader_timeout_s=grader_timeout_s, driver_relay_port=driver_relay_port,
-            proxy_transport=proxy_transport, shared_proxy_root=shared_proxy_root,
+            proxy_transport=transport.get("delivery", "tcp"),
             input_max_bytes=input_max_bytes, output_max_bytes=output_max_bytes, network=network,
             verifier_network=verifier_network, grade_on_agent_error=grade_on_agent_error,
             ambient_env_names=tuple(ambient_env_names),
@@ -414,8 +473,14 @@ class WildClawBenchEvaluation:
         self.fingerprint = ""
         self.scorer: WildClawBenchScorer | None = None
 
+    def configure_compute(self, resolver):
+        self.resolver = resolver
+
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
+
+        # Refused here, before any source, proxy or lease exists.
+        self.container_backend = create_container_backend(self.resolver, self.container_compute)
 
         self.settings = RunnerSettings(**{**self.settings.__dict__, "image": assert_image_digest_pinned(self.settings.image)})
         source = Path(context.sources[self.source_name]).resolve()
@@ -491,10 +556,12 @@ class WildClawBenchEvaluation:
     def bind(self, context, registry, workspace):
         if self.source_root is None or not self.fingerprint:
             raise RuntimeError("WildClaw evaluator was not prepared")
+        self.container_host = bind_container_host(context, self.container_backend, self.container_unit)
         self.scorer = WildClawBenchScorer(context.host, source_root=self.source_root, tasks=self.tasks,
                                           settings=self.settings, input_manifest=self.input_manifest,
                                           driver=self.driver, driver_transport=self.driver_transport,
-                                          forbidden_agent_root=workspace)
+                                          forbidden_agent_root=workspace, container_host=self.container_host,
+                                          container_unit=self.container_unit)
         register_wildclawbench_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint, split=self.split,
                                           baseline_receipt_path=context.host.run_dir / "heval/baseline_receipt.json")
 
@@ -507,14 +574,20 @@ class WildClawBenchEvaluation:
 
     def candidate_digest(self, path):
         from rsiplat.monitor import payload_digest
-        from rsiplat.openclaw_workspace import validate_openclaw_harness
+
+        from .openclaw_harness import validate_openclaw_harness
 
         validate_openclaw_harness(path)
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
+
+    def close(self, context):
+        if self.container_host is not None:
+            self.container_host.close()
 
 
 __all__ = [
     "ADAPTER", "CANDIDATE_KIND", "WildClawBenchAdapter", "WildClawBenchEvaluation", "WildClawBenchScorer",
     "TARGET_RUNTIME", "TASK_PROFILE_SCHEMA", "_load_task_profile", "_validate_profile_source_coverage",
+    "bind_container_host", "container_device_config", "create_container_backend",
     "evaluator_fingerprint", "register_wildclawbench_evaluation",
 ]

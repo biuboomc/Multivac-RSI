@@ -1,10 +1,22 @@
-"""Host-owned model transport over an explicitly mounted shared directory.
+"""Shared-file delivery for the Host's budgeted model proxy (``delivery: shared_file``).
 
-This is a narrow fallback for local VM runtimes where a task container cannot
-reach a Host TCP listener (notably some Podman-on-macOS arrangements).  It is
-not a credential handoff: the target sees only the same short-lived scoped
-token it would receive from :class:`DriverStreamProxy`; the upstream provider
-key remains in the Host process.
+Some consumers of the budgeted driver proxy (``driver_proxy.DriverStreamProxy``)
+cannot open a TCP connection to the Host: a container inside a VM runtime
+(Podman on macOS), or a nested container on a compute unit whose network does
+not route to the control host. They can still see a directory the Host also
+sees. This module carries the same scoped requests over that directory:
+
+* :class:`SharedFileDriverBridge` runs on the Host, next to the proxy's model
+  client; it treats the directory as an untrusted peer and forwards only
+  bounded requests that carry the proxy's own scoped credential;
+* :data:`TARGET_RELAY_SOURCE` is a stdlib-only loopback HTTP relay a consumer
+  runs on its side (``python3 -c TARGET_RELAY_SOURCE CONFIG PORT``), so the
+  consumer keeps speaking ordinary OpenAI-compatible HTTP to ``127.0.0.1``.
+
+It is not a credential handoff: the consumer sees only the short-lived scoped
+token the TCP proxy would have given it; the upstream key stays in the Host.
+A run selects it with ``driver_transport.delivery = "shared_file"``
+(:func:`rsiplat.driver_transport.budgeted_endpoint`).
 """
 from __future__ import annotations
 
@@ -64,6 +76,123 @@ def _request_shape(request: dict[str, object]) -> dict[str, object]:
     }
 
 
+# A consumer-side loopback relay for the bridge. It carries the scoped proxy
+# credential only in its mode-0600 configuration file, never in an argv. The
+# bridge directory itself is untrusted transport, so Host-side validation in
+# SharedFileDriverBridge remains authoritative.
+TARGET_RELAY_SOURCE = r'''
+import base64
+import hmac
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import sys
+import time
+from uuid import uuid4
+
+config_path, port = sys.argv[1], int(sys.argv[2])
+config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+root = Path(config["root"])
+requests, responses = root / "requests", root / "responses"
+api_key, operation, scope = config["api_key"], config["operation"], config["scope_id"]
+deadline_s, max_body = float(config["timeout_s"]), int(config["max_body_bytes"])
+
+def write_request(request_id, value):
+    temporary = requests / ("." + request_id + "." + uuid4().hex + ".tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(temporary, flags, 0o600)
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        view = memoryview(encoded)
+        while view:
+            written = os.write(descriptor, view)
+            view = view[written:]
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    os.replace(temporary, requests / (request_id + ".json"))
+
+def error_body(code):
+    return json.dumps({"error": {"type": "platform_driver_error", "code": code,
+                                   "message": code + " scope=" + scope}}, separators=(",", ":")).encode("utf-8")
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *args):
+        pass
+    def reply(self, status, body, content_type="application/json"):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
+    def do_GET(self):
+        if self.path == "/health":
+            self.reply(200, b"ok", "text/plain")
+        else:
+            self.reply(404, error_body("unsupported_operation"))
+    def do_POST(self):
+        if self.path != operation:
+            self.reply(404, error_body("unsupported_operation")); return
+        supplied = self.headers.get("Authorization", "")
+        if not hmac.compare_digest(supplied.encode(), ("Bearer " + api_key).encode()):
+            self.reply(401, error_body("unauthorized")); return
+        if self.headers.get("Transfer-Encoding") is not None:
+            self.reply(400, error_body("unsupported_request_encoding")); return
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+            self.reply(400, error_body("invalid_request_length")); return
+        length = int(lengths[0])
+        if not 0 < length <= max_body:
+            self.reply(413, error_body("request_body_limit")); return
+        payload = self.rfile.read(length)
+        if len(payload) != length:
+            self.reply(400, error_body("truncated_request")); return
+        request_id = uuid4().hex
+        try:
+            write_request(request_id, {"authorization": supplied, "path": self.path,
+                                       "body_b64": base64.b64encode(payload).decode("ascii")})
+        except Exception:
+            self.reply(502, error_body("bridge_write_failed")); return
+        response_path = responses / (request_id + ".json")
+        end = time.monotonic() + deadline_s
+        while time.monotonic() < end:
+            try:
+                raw = response_path.read_bytes()
+                response_path.unlink()
+                reply = json.loads(raw)
+                status = reply.get("status")
+                encoded = reply.get("body_b64")
+                content_type = reply.get("content_type", "application/json")
+                if type(status) is not int or not isinstance(encoded, str) or not isinstance(content_type, str):
+                    raise ValueError("invalid bridge response")
+                body = base64.b64decode(encoded.encode("ascii"), validate=True)
+                if not body and status >= 400:
+                    body = error_body(reply.get("code") if isinstance(reply.get("code"), str) else "driver_upstream_failed")
+                self.reply(status, body, content_type)
+                return
+            except FileNotFoundError:
+                time.sleep(0.02)
+            except Exception:
+                self.reply(502, error_body("bridge_response_invalid")); return
+        self.reply(504, error_body("bridge_response_timeout"))
+
+ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+'''
+
+
+def relay_config(*, root: str, api_key: str, operation: str, scope_id: str, timeout_s: float,
+                 max_body_bytes: int = 16 << 20) -> dict[str, object]:
+    """The consumer relay's configuration; write it mode 0600, it holds the scoped token."""
+    return {"root": root, "api_key": api_key, "operation": "/v1" + operation, "scope_id": scope_id,
+            "timeout_s": timeout_s, "max_body_bytes": max_body_bytes}
+
+
 class SharedFileDriverBridge:
     """Serve bounded proxy requests without making a Host TCP port reachable.
 
@@ -89,7 +218,7 @@ class SharedFileDriverBridge:
         self.api_key, self.scope_id = api_key, scope_id
         self.max_body_bytes, self.poll_s = max_body_bytes, float(poll_s)
         self.on_failure, self.on_rejection = on_failure, on_rejection
-        self.root = Path(tempfile.mkdtemp(prefix="rsiplat-wildclaw-driver-", dir=parent))
+        self.root = Path(tempfile.mkdtemp(prefix="rsiplat-driver-", dir=parent))
         self.requests = self.root / "requests"
         self.claims = self.root / "claims"
         self.responses = self.root / "responses"
@@ -108,7 +237,7 @@ class SharedFileDriverBridge:
     def start(self):
         if self._thread is not None:
             return self
-        self._thread = Thread(target=self._serve, name="wildclaw-shared-driver-bridge", daemon=True)
+        self._thread = Thread(target=self._serve, name="rsiplat-shared-driver-bridge", daemon=True)
         self._thread.start()
         return self
 

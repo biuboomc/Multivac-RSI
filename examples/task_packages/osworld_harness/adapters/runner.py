@@ -10,7 +10,6 @@ from dataclasses import asdict, dataclass
 import base64
 import hashlib
 import json
-import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
@@ -345,8 +344,12 @@ class OsWorldVisualRunner:
         self.source_root = Path(source_root).resolve()
 
     def _desktop_env(self):
-        if self.settings.provider_name == "docker" and not self.settings.allow_software_emulation and not os.path.exists("/dev/kvm"):
-            raise OsWorldProviderUnavailable("osworld_kvm_required")
+        if self.settings.provider_name == "docker" and not self.settings.allow_software_emulation:
+            # The launch preflight already refused a control host without
+            # KVM; this guards the device disappearing afterwards.
+            from rsiplat.compute.devices import detect_host_devices
+            if "kvm" not in detect_host_devices():
+                raise OsWorldProviderUnavailable("osworld_kvm_required")
         source = str(self.source_root)
         inserted = source not in sys.path
         if inserted:
