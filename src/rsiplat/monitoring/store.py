@@ -135,6 +135,12 @@ class RunStore:
             run = run.parents[2]  # <parent>/children/<id>/run
         return run
 
+    def structure(self, key):
+        """How the loop and the stack of the stack ``key`` belongs to changed (run_facts.structure)."""
+        from rsiplat.run_facts import structure
+        root = self.stack_root(self.run(key))
+        return {**structure(root), "root": self.name(root)}
+
     def steps(self, key):
         """Step chart of the stack ``key`` belongs to: best score so far against the stack's tokens."""
         root = self.stack_root(self.run(key))

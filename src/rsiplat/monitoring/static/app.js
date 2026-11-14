@@ -26,7 +26,7 @@
     });
     box.append(node('p', `覆盖 ${known.length} / ${state.runs.length} 个运行的有效账本；合计包含历史运行。预留含结果不明请求，卡时为持有时长，不是 GPU 利用率。`, 'muted'));
   }
-  async function select(id) { state.selected = id; state.metric = null; state.source = null; $('raw-rows').replaceChildren(); $('score-receipt').hidden=true; render(); renderSteps(); loadSteps();
+  async function select(id) { state.selected = id; state.metric = null; state.source = null; $('raw-rows').replaceChildren(); $('score-receipt').hidden=true; render(); renderSteps(); loadSteps(); loadStructure();
     try {const detail=await api('/api/runs/'+id);if(state.selected!==id)return;state.runs=state.runs.map(r=>r.id===id?detail:r);render();if(state.tab==='raw')loadSources();}catch(e){error(e);}}
   function error(e) { $('error').hidden = false; $('error').textContent = '观测不可用：' + e.message + '。保留最后画面，不推断任务停止。'; }
   function render() {
@@ -166,6 +166,56 @@
     const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag, out = [];
     for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) out.push(+v.toFixed(10));
     return out;
+  }
+  // How the loop and the stack changed: run_facts.structure of the stack the selected run belongs to.
+  async function loadStructure() {
+    const id = state.selected; if (!id) return;
+    try { const data = await api(`/api/runs/${id}/structure`); if (id !== state.selected) return; state.structure = data; }
+    catch (e) { if (id !== state.selected) return; state.structure = { error: e.message }; }
+    state.structureFor = id; renderStructure();
+  }
+  function renderStructure() {
+    const body = $('structure-body'), d = state.structureFor === state.selected ? state.structure : null;
+    $('structure-panel').hidden = !state.selected; body.replaceChildren();
+    if (!d) { body.append(node('p', '正在读取结构记录…', 'muted')); return; }
+    if (d.error) { body.append(node('p', '结构记录暂不可用：' + d.error, 'muted')); return; }
+    $('structure-title').textContent = '结构与栈' + (d.root ? ' · ' + d.root : '');
+    const section = (title, rows, empty, line) => {
+      body.append(node('h3', title));
+      if (!rows || !rows.length) { body.append(node('p', empty, 'muted')); return; }
+      const list = node('ol'); rows.forEach(r => list.append(node('li', line(r)))); body.append(list);
+    };
+    if ((d.flagged || []).length) body.append(node('p', '需要关注：' + d.flagged.length + ' 条操作定义或脚本租约越出边界（路径扫描命中，或 CPU>4 / GPU / 挂载）', 'warn'));
+    section('栈编辑', d.stack_edits, '没有栈编辑：栈高保持启动时的样子。',
+      e => `第 ${e.round} 轮 ${e.op === 'insert' ? '插入' : '移除'} ${e.label}（${e.child_id || '?'}）→ ${e.version || '?'} · ${e.author || '?'} · 高度 ${e.height ?? '未知'}`);
+    section('栈拓扑', d.topology, '没有重算层级的记录。',
+      t => `第 ${t.round} 轮 高度 ${t.height ?? '未知'}：` + (t.layers || []).map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' › '));
+    section('谁驱动谁', d.drivers, '驱动权没有转手。',
+      r => [r.when, r.event, r.run, r.round == null ? '' : '第 ' + r.round + ' 轮', r.from || r.to ? `${r.from || '?'} → ${r.to || '?'}` : '',
+            r.holder ? '持有 ' + r.holder : '', r.adopter ? `${r.owner || '?'} 借给 ${r.adopter}` : '', r.reason || ''].filter(Boolean).join(' · '));
+    body.append(node('h3', '版本时间线'));
+    if (!(d.layers || []).length) body.append(node('p', '没有结构版本记录。', 'muted'));
+    (d.layers || []).forEach(layer => {
+      body.append(node('p', layer.run, 'muted'));
+      const list = node('ol');
+      layer.versions.forEach(v => {
+        const item = node('li'), more = document.createElement('details'), head = document.createElement('summary');
+        head.textContent = `${v.version} · ${v.kind} · ${v.author || '?'} · 第 ${v.round ?? '-'} 轮 · ${v.diff.length} 处变化`;
+        more.append(head);
+        if (v.note) more.append(node('p', v.note, 'muted'));
+        v.diff.forEach(c => more.append(node('div', `${c.position}：${c.change} ${c.operation}` + (c.plugin ? ' · ' + c.plugin : '') + (c.from ? ` · ${c.from} → ${c.to}` : ''))));
+        item.append(more); list.append(item);
+      });
+      body.append(list);
+    });
+    section('每轮的操作', d.operations, '还没有计划内的操作运行。',
+      o => `${o.run} · 第 ${o.round ?? '-'} 轮 ${o.position} · ${o.operation} · ${o.definition || o.plugin} · ${o.structure_version}` + (o.options_digest ? ' · options ' + o.options_digest : ''));
+    section('操作定义', d.definitions, '没有以数据定义的操作。',
+      x => `第 ${x.round ?? '-'} 轮 ${x.name} · ${x.kind} · ${x.author} · ${x.run} · ` + (x.flags == null ? '未审查' : x.flags.length ? '命中：' + x.flags.map(f => f.names).join('、') : '审查通过'));
+    section('脚本租约', d.script_leases, '没有脚本租约。',
+      l => `${l.lease_id || '-'} · CPU ${l.cpu} · GPU ${l.gpu} · 网络 ${l.network || '未知'} · 挂载 ${(l.mounts || []).length} · ${l.phases} 段 · ${l.ok ? '成功' : (l.error || '失败')}`);
+    section('被拒绝的补丁', d.refused, '没有补丁被拒绝。',
+      r => `${r.when} · 第 ${r.round ?? '-'} 轮 · ${r.author} · ${r.code} · ${r.error}`);
   }
   async function loadSteps() {
     const id = state.selected; if (!id) return; state.stepsAt = Date.now();

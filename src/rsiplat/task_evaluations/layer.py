@@ -105,6 +105,29 @@ def stack_edits(run_dir) -> dict | None:
     return {"count": len(edits), "edits": edits}
 
 
+def stack_timeline(run_dir, height_now) -> dict:
+    """``structure_versions`` (a chain per layer of the tree) and ``height_timeline``.
+
+    Read with :func:`rsiplat.run_facts.structure`, the reader the consoles use,
+    so the result and the consoles cannot disagree. The height at round 0 is
+    the one before the first edit (an insert raised it by one, a remove lowered
+    it), or the stack's height now when it was never edited.
+    """
+    from rsiplat.run_facts import structure
+    facts = structure(Path(str(run_dir))) if run_dir else {"layers": [], "stack_edits": []}
+    edits = facts["stack_edits"]
+    if edits:
+        first = edits[0]
+        start = (first.get("height") or 0) + (-1 if first["op"] == "insert" else 1)
+    else:
+        start = height_now
+    timeline = [{"round": 0, "height": start}]
+    timeline += [{"round": edit.get("round"), "height": edit.get("height")} for edit in edits]
+    return {"structure_versions": {layer["run"]: [version["version"] for version in layer["versions"]]
+                                   for layer in facts["layers"]},
+            "height_timeline": timeline}
+
+
 def structure_replacements(run_dir, event: str = "loop_structure_replaced") -> int | None:
     """``loop_structure_replaced`` events in a run's trajectory; None when unreadable.
 
@@ -550,7 +573,10 @@ class LayerEvaluation:
                 "base": base,
                 # A stack root's own edits of the stack (insert/remove a layer),
                 # kept apart from structure_patches, which counts loop edits.
-                **({"stack_edits": stack_edits(getattr(c.host, "run_dir", None))}
+                **({"stack_edits": stack_edits(getattr(c.host, "run_dir", None)),
+                    **stack_timeline(getattr(c.host, "run_dir", None),
+                                     getattr(getattr(getattr(c, "stack_editor", None), "tree", None),
+                                             "height", None))}
                    if self.stack is not None else {})}
 
     def close(self, context):

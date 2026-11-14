@@ -109,6 +109,8 @@ def create_server(store, *, port=8765, host="127.0.0.1"):
                         return self.send({"sources": store.sources(key)})
                     if parts[3:] == ["steps"]:
                         return self.send(store.steps(key))
+                    if parts[3:] == ["structure"]:
+                        return self.send(store.structure(key))
                     if len(parts) == 5 and parts[3] == "sources":
                         run, source, info = store.source(key, parts[4])
                         after, limit = int(query.get("after", ["0"])[0]), int(query.get("limit", ["100"])[0])

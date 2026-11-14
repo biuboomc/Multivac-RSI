@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from rsiplat.run_facts import RunFacts, chart, read_facts
+from rsiplat.run_facts import RunFacts, chart, read_facts, structure
 
 
 def _points(curve: dict) -> list[dict]:
@@ -34,6 +34,20 @@ def reference(curve: dict) -> float | None:
         if point.get("kind") == "reference" and point.get("score") is not None:
             return float(point["score"])
     return None
+
+
+def changed(run: Path) -> dict:
+    """What a run changed about its own loop and stack on the way (run_facts.structure).
+
+    Not a reason two runs are incomparable -- the curves still share an axis --
+    but part of what differs between them, so it is stated rather than left to
+    be found in the journals. ``structure_versions`` counts versions after each
+    layer's first.
+    """
+    facts = structure(Path(run))
+    return {"structure_versions": sum(max(0, len(layer["versions"]) - 1) for layer in facts["layers"]),
+            "stack_edits": len(facts["stack_edits"]), "refused_patches": len(facts["refused"]),
+            "definitions": len(facts["definitions"]), "script_leases": len(facts["script_leases"])}
 
 
 def series(run: Path, facts: RunFacts | None = None) -> dict:
@@ -74,6 +88,7 @@ def series(run: Path, facts: RunFacts | None = None) -> dict:
         "attempts": len([p for p in curve.get("points") or [] if p.get("kind") != "reference"]),
         "improved": len([p for p in curve.get("points") or [] if p.get("improved")]),
         "tokens": curve.get("total_tokens"),
+        "changed": changed(Path(run)),
         "points": [{"tokens": point.get("stack_tokens") or 0, "best": point["best"],
                     "score": point.get("score"), "improved": bool(point.get("improved")),
                     "kind": point.get("kind"), "label": point.get("label") or ""}
@@ -111,6 +126,9 @@ def compare(runs, facts_by_name: dict | None = None) -> dict:
         "task": next(iter(tasks)) if len(tasks) == 1 else None,
         "comparable": not reasons and len(scored) > 1,
         "reasons": reasons,
+        # The runs whose loop or stack changed while they ran: comparable, and
+        # still worth saying.
+        "changed": [line["run"] for line in scored if any((line.get("changed") or {}).values())],
         "scored": len(scored), "asked": len(lines),
     }
 
@@ -176,4 +194,4 @@ def rollup(facts_list) -> list[dict]:
     return out
 
 
-__all__ = ["compare", "reference", "rollup", "series"]
+__all__ = ["changed", "compare", "reference", "rollup", "series"]

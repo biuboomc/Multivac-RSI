@@ -36,7 +36,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from rsiplat import storage
 from rsiplat.run_compare import compare, rollup
-from rsiplat.run_facts import (budget, chart, counts, cycle, human, leases, list_facts,
+from rsiplat.run_facts import (budget, chart, counts, cycle, human, leases, list_facts, structure,
                                live_runs, highlights, narrative, read_facts, receipts, spend,
                                stream_lines)
 
@@ -681,6 +681,12 @@ def _handler(service: Service):
                     # panel and the terminal console's screen read one run the
                     # same way; the page below only lays it out.
                     "cycle": cycle(facts.path),
+                    # How the loop and the stack changed: every layer's
+                    # structure versions with their diffs, the stack's edits
+                    # and topology, who drove whom, op definitions with their
+                    # review and script leases, and refused patches. Shaped in
+                    # run_facts.structure, as the cycle is.
+                    "structure": structure(facts.path),
                     # What was measured, on what, at what scale. A score is
                     # carried beside its split, its instance count and its kind
                     # because none of the three is optional for reporting it.
@@ -1579,6 +1585,78 @@ function loopPanel(loop) {
       </li>`).join("") : '<li class="dim">no step recorded yet</li>'}</ol>`;
 }
 
+// --- how the loop and the stack changed -------------------------------------
+
+// run_facts.structure's sections, laid out. A section with nothing in it says
+// so in one line rather than drawing an empty table.
+function structurePanel(st) {
+  if (!st) return `<p class="note">no structure records</p>`;
+  const none = what => `<p class="note">${esc(what)}</p>`;
+  const flagged = (st.flagged || []).length
+    ? `<p class="note error">flagged: ${st.flagged.map(f => esc(f.name || f.definition || "?")).join(", ")}
+       — an op definition named an evaluator-side path, or a script lease ran outside cpu &le; 4,
+       gpu 0, no mounts</p>` : "";
+  const edits = (st.stack_edits || []).length ? `<table><thead><tr><th class="num">round</th><th>edit</th>
+      <th>layer</th><th>child</th><th>version</th><th>by</th><th class="num">height</th></tr></thead><tbody>
+      ${st.stack_edits.map(e => `<tr><td class="num">${e.round}</td><td>${esc(e.op)}</td><td>${esc(e.label)}</td>
+        <td>${esc(e.child_id || "")}</td><td>${esc(e.version || "")}</td><td>${esc(e.author || "")}</td>
+        <td class="num">${e.height == null ? "-" : e.height}</td></tr>`).join("")}</tbody></table>`
+    : none("no stack edits: the stack kept the height it was launched with");
+  const topology = (st.topology || []).length ? `<ol class="traj">${st.topology.map(t => `
+      <li class="said"><span class="when">r${t.round}</span><span class="what">height ${t.height}</span>
+      <span class="field">${esc((t.layers || []).map(x => typeof x === "string" ? x : JSON.stringify(x)).join(" › "))}</span></li>`).join("")}</ol>` : "";
+  const drivers = (st.drivers || []).length ? `<ol class="traj">${st.drivers.map(d => `
+      <li class="said"><span class="when">${esc(d.when)}</span><span class="what">${esc(d.event)}</span>
+      <span class="field">${esc(d.run)}</span>${d.round == null ? "" : `<span class="field">r${d.round}</span>`}
+      ${d.from || d.to ? `<span class="field">${esc(d.from || "?")} → ${esc(d.to || "?")}</span>` : ""}
+      ${d.holder ? `<span class="field">holder ${esc(d.holder)}</span>` : ""}
+      ${d.adopter ? `<span class="field">${esc(d.owner || "?")} lends to ${esc(d.adopter)}</span>` : ""}
+      ${d.reason ? `<span class="field">${esc(d.reason)}</span>` : ""}</li>`).join("")}</ol>`
+    : none("no driver lease changed hands");
+  const timeline = (st.layers || []).length ? st.layers.map(layer => `
+      <p class="note"><b>${esc(layer.run)}</b></p><ol class="traj">${layer.versions.map(v => `
+      <li class="said"><details><summary><span class="what">${esc(v.version)}</span>
+        <span class="field">${esc(v.kind)}</span><span class="field">by ${esc(v.author || "?")}</span>
+        <span class="field">r${v.round == null ? "-" : v.round}</span>
+        <span class="field">${v.diff.length} change${v.diff.length === 1 ? "" : "s"}</span></summary>
+        ${v.note ? `<p class="note">${esc(v.note)}</p>` : ""}
+        ${v.diff.length ? `<ul>${v.diff.map(c => `<li>${esc(c.position)}: ${esc(c.change)} ${esc(c.operation)}
+          ${c.plugin ? `<span class="dim">${esc(c.plugin)}</span>` : ""}${c.from
+            ? `<span class="dim">${esc(c.from)} → ${esc(c.to)}</span>` : ""}</li>`).join("")}</ul>`
+          : `<p class="note">${v.parent ? "same operations as " + esc(v.parent) : "as declared"}</p>`}
+      </details></li>`).join("")}</ol>`).join("") : none("no structure versions recorded");
+  const ops = (st.operations || []).length ? `<table><thead><tr><th>run</th><th class="num">round</th>
+      <th>position</th><th>operation</th><th class="clip">plugin / definition</th><th>version</th>
+      <th>options</th></tr></thead><tbody>${st.operations.map(o => `<tr><td>${esc(o.run)}</td>
+      <td class="num">${o.round == null ? "-" : o.round}</td><td>${esc(o.position)}</td><td>${esc(o.operation)}</td>
+      <td class="clip" title="${esc(o.definition || o.plugin)}">${esc(o.definition || o.plugin)}</td>
+      <td>${esc(o.structure_version)}</td><td>${esc(o.options_digest || "-")}</td></tr>`).join("")}</tbody></table>`
+    : none("no planned operation has run");
+  const defs = (st.definitions || []).length ? `<ol class="traj">${st.definitions.map(d => `
+      <li class="${(d.flags || []).length ? "error" : "said"}"><span class="when">r${d.round == null ? "-" : d.round}</span>
+      <span class="what">${esc(d.name)}</span><span class="field">${esc(d.kind)}</span>
+      <span class="field">by ${esc(d.author)}</span><span class="field">${esc(d.run)}</span>
+      <span class="field">${d.flags == null ? "not reviewed" : d.flags.length
+        ? "flagged: " + d.flags.map(f => esc(f.names)).join(", ") : "review clean"}</span></li>`).join("")}</ol>`
+    : none("no op was defined as data");
+  const scripts = (st.script_leases || []).length ? `<ol class="traj">${st.script_leases.map(l => `
+      <li class="${l.ok ? "said" : "error"}"><span class="what">${esc(l.lease_id || "-")}</span>
+      <span class="field">cpu ${l.cpu} · gpu ${l.gpu} · network ${esc(l.network || "?")}
+        · mounts ${(l.mounts || []).length}</span><span class="field">${l.phases} phase${l.phases === 1 ? "" : "s"}</span>
+      <span class="field">${esc(l.ok ? "ok" : (l.error || "failed"))}</span></li>`).join("")}</ol>` : "";
+  const refused = (st.refused || []).length ? `<ol class="traj">${st.refused.map(r => `
+      <li class="error"><span class="when">${esc(r.when)}</span><span class="what">${esc(r.code)}</span>
+      <span class="field">r${r.round == null ? "-" : r.round} by ${esc(r.author)}</span>
+      <span class="field">${esc(r.error)}</span></li>`).join("")}</ol>` : none("no patch was refused");
+  return `${flagged}
+    <h4>stack edits</h4>${edits}${topology}
+    <h4>who drives whom</h4>${drivers}
+    <h4>version timeline</h4>${timeline}
+    <h4>operations per lap</h4>${ops}
+    <h4>op definitions</h4>${defs}${scripts}
+    <h4>refused patches</h4>${refused}`;
+}
+
 // Every receipt beside the scale its number is on. A score without its split,
 // its instance count and its kind is not reportable, so the three travel with
 // the metric and the page never shows one without the others.
@@ -1616,6 +1694,8 @@ function drawDetail(data) {
     ${curve(data.chart)}
     <h3>where it is in the loop</h3>
     ${loopPanel(data.cycle)}
+    <h3>how its loop and stack changed</h3>
+    ${structurePanel(data.structure)}
     <h3>what it measured</h3>
     ${measuredPanel(data.receipts)}
     <h3>what it charged</h3>

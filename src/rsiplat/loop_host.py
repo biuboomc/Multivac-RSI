@@ -88,6 +88,7 @@ performed rather than silently skipped, exactly as the runner already does.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -887,6 +888,10 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             operation = None
         if operation is not None and operation.name == outcome.operation and operation.plugin:
             row["plugin"] = operation.plugin
+            # Which options this lap ran with, comparable across laps and
+            # versions without copying them (a definition ref is among them).
+            row["options_digest"] = hashlib.sha256(json.dumps(
+                operation.options or {}, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
             pinned = (operation.options or {}).get("definition")
             if isinstance(pinned, str) and "@" in pinned:
                 # A defined operation is its interpreter *and* the definition's
