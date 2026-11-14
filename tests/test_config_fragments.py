@@ -41,6 +41,9 @@ COUPLED = {
                         "pod land there still fails on that node",
     "rjob_avoid_nodes_layer": "a layer stack's top and its base run each submit their own "
                               "pods; avoiding the node in one of them alone still lands on it",
+    "rjob_avoid_failed_nodes": "the evaluator submits its leases through its own backend; steering "
+                               "only the agent's would let an evaluator's replacement lease land "
+                               "on the node its last one failed on",
 }
 
 
