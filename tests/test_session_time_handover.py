@@ -202,7 +202,9 @@ def test_handover_triggers_is_a_declared_list(tmp_path):
     for bad in ("session_time", ["session_time", "session_time"], ["budget"], [True], None):
         with pytest.raises(ValueError, match="handover_triggers must be a list"):
             configured._check_finalization({"handover_triggers": bad})
-    assert configured.DEFAULT_HANDOVER_TRIGGERS == ("session_time",)
+    configured._check_finalization({"handover_triggers": ["infrastructure_failure"]})
+    # Both platform-imposed endings hand over by default (test_infrastructure_ending).
+    assert configured.DEFAULT_HANDOVER_TRIGGERS == ("session_time", "infrastructure_failure")
 
 
 # ------------------------------------------------------- the run's labels

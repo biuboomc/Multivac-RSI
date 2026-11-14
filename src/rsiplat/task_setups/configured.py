@@ -43,6 +43,13 @@ wrong place for a number that belongs to one run:
     healthy provisioning here takes 52 to 198 seconds, and the arms that
     produced this setting sat on that condition for 50072.
 
+``lease_ready_retries``
+    How many fresh leases replace one that failed before it became READY
+    (``PolicyGateway.request_ready``; default 2, ``0`` turns replacement off).
+    Such a lease ran nothing and is not billed, so an evaluation simply
+    continues on its replacement; each one still counts against the scope's
+    ``lease_count``.
+
 ``outside_step``
     The policy for a position the platform does not perform
     (``rsiplat.human_step``): ``deadline_s`` is how long the lap waits for an
@@ -74,7 +81,12 @@ reached a selection. It is on by default -- ``["session_time"]`` -- for the
 reason the loop deadline's hand-over is: the platform ended the research, not
 the Agent, and handing over what the gate measured is reporting, not choosing
 for it. ``[]`` turns it off and restores the earlier ``task_finalization_failed``
-ending. v02cpu-flashrsi-20261114b ended this way with seven billed, scored
+ending. ``infrastructure_failure`` is the second trigger, also on by default:
+evaluator infrastructure ended the run (an evaluation the Host waited on failed
+on its leases after ``lease_ready_retries`` fresh ones), which is the platform
+ending the research as surely as a clock is. The run still reports ``ok:
+false`` with ``stop: infrastructure_failure``; the hand-over only means the
+held-out number for what the gate had measured is not lost with it. v02cpu-flashrsi-20261114b ended this way with seven billed, scored
 attempts (best 1.4319610123507471 on validation) and reported nothing.
 
 ``improvement_objects`` binds each object the task package declares
@@ -111,7 +123,8 @@ _ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "
 #: ``final_reserve_s`` is the run wall the Agent session leaves unspent for
 #: finalization: the session's budget deadline comes that much before the run's,
 #: so the fixed final protocol still has budget to measure in.
-_LIMITS = ("provisioning_timeout_s", "queue_timeout_s", "outside_step", "final_reserve_s")
+_LIMITS = ("provisioning_timeout_s", "queue_timeout_s", "lease_ready_retries", "outside_step",
+           "final_reserve_s")
 #: Agent session stops that mean a run budget ran out (wall through the
 #: session's budget deadline, tokens through the driver), not the Agent's choice.
 BUDGET_STOPS = frozenset({"budget_exhausted"})
@@ -123,10 +136,16 @@ _FINALIZATION = ("unselected_fallback", "handover_triggers")
 _FALLBACKS = ("none", "best_scored")
 #: Session endings the platform imposed on the Agent, on which finalization
 #: hands over the gate's best scored attempt (``overrides.handover_triggers``).
-#: ``session_time`` is the Agent session's own wall clock. The loop deadline is
-#: not listed: declaring ``loop.deadline`` is already its switch.
-HANDOVER_TRIGGERS = ("session_time",)
-DEFAULT_HANDOVER_TRIGGERS = ("session_time",)
+#: ``session_time`` is the Agent session's own wall clock;
+#: ``infrastructure_failure`` is evaluator infrastructure ending the run (an
+#: evaluation the Host waited on failed on its leases after their fresh
+#: replacements). The loop deadline is not listed: declaring ``loop.deadline``
+#: is already its switch.
+HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure")
+DEFAULT_HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure")
+#: The run stop the controller gives an infrastructure ending
+#: (``run_config.INFRASTRUCTURE_FAILURE_STOP``).
+INFRASTRUCTURE_STOP = "infrastructure_failure"
 #: The run's stop when a session-time hand-over was measured: distinct from
 #: ``selected`` (the Agent chose) and from ``loop_wall_deadline``.
 SESSION_HANDOVER_STOP = "session_handover"
@@ -231,6 +250,10 @@ def _check_limits(overrides):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
                 raise ValueError("overrides." + name + " must be a non-negative number"
                                  " of seconds, or 0 to disable the deadline")
+    if "lease_ready_retries" in overrides:
+        value = overrides["lease_ready_retries"]
+        if type(value) is not int or not 0 <= value <= 10:
+            raise ValueError("overrides.lease_ready_retries must be an integer from 0 to 10")
     if "final_reserve_s" in overrides:
         value = overrides["final_reserve_s"]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
@@ -1098,6 +1121,31 @@ class ConfiguredTaskSetup:
     def _handover_triggers(self):
         return tuple(self.overrides.get("handover_triggers", DEFAULT_HANDOVER_TRIGGERS))
 
+    def hands_over(self, trigger):
+        """Whether finalization hands over the gate's best attempt on ``trigger``.
+
+        The controller asks before finalizing a run it is aborting
+        (``run_config._infrastructure_ending``); the decision is the run's
+        ``handover_triggers``, never the controller's.
+        """
+        return (trigger in HANDOVER_TRIGGERS and trigger in self._handover_triggers()
+                and self.final_config is not None and self.broker is not None)
+
+    def _hand_over_on_infrastructure(self, host, report):
+        """Hand over the best measured candidate because evaluator infrastructure ended the run.
+
+        The reasoning of :meth:`_hand_over_on_deadline` once more: the platform
+        ended the research -- the evaluator's leases failed after their fresh
+        replacements -- and the Agent never reached its selection. Its own
+        trigger (``infrastructure_failure``, journalled
+        ``infrastructure_handover_*``) so a reader can tell it from the other
+        three; ``overrides.handover_triggers`` without it turns it off.
+        """
+        return self._designate_best_scored(
+            host, events="infrastructure_handover", trigger=INFRASTRUCTURE_STOP,
+            agent_stop=report.get("agent_stop"),
+            extra={"infrastructure_failure": report.get("infrastructure_failure")})
+
     def _hand_over_on_session_time(self, host, report):
         """Hand over the best measured candidate because the session's clock ran out.
 
@@ -1138,13 +1186,21 @@ class ConfiguredTaskSetup:
             # Agent that then selected something is not this branch at all:
             # the selection stands and nothing is designated.
             deadline = _loop_wall_deadline(report)
-            budget_ended = not deadline and report.get("stop") in BUDGET_STOPS
+            # Evaluator infrastructure ended the run, when the run lets it hand
+            # over. Before the others: the controller reports this stop only
+            # for that abort, and no clock or budget ended this run.
+            infrastructure = (report.get("stop") == INFRASTRUCTURE_STOP
+                              and INFRASTRUCTURE_STOP in self._handover_triggers())
+            deadline = None if infrastructure else deadline
+            budget_ended = not infrastructure and not deadline and report.get("stop") in BUDGET_STOPS
             # The session's own clock, when the run lets it hand over. The loop
             # deadline goes first: its session is held to the reserve and ends
             # on session_time too, and that ending belongs to the deadline.
-            session_time = (not deadline and not budget_ended and _session_wall_clock(report)
+            session_time = (not infrastructure and not deadline and not budget_ended
+                            and _session_wall_clock(report)
                             and "session_time" in self._handover_triggers())
-            fallback = (self._hand_over_on_deadline(host, report) if deadline
+            fallback = (self._hand_over_on_infrastructure(host, report) if infrastructure
+                        else self._hand_over_on_deadline(host, report) if deadline
                         else self._hand_over_on_budget(host, report) if budget_ended
                         else self._hand_over_on_session_time(host, report) if session_time
                         else self._fall_back_to_best_scored(host, report))
@@ -1158,7 +1214,9 @@ class ConfiguredTaskSetup:
                 # is the same refusal the fallback already makes for a task
                 # with no final protocol, for the same reason.
                 return {"ok": False,
-                        "reason": ("the loop's wall deadline ended the run and no "
+                        "reason": ("evaluator infrastructure ended the run and no measured "
+                                   "candidate could be handed over" if infrastructure else
+                                   "the loop's wall deadline ended the run and no "
                                    "measured candidate could be handed over"
                                    if deadline else
                                    "a run budget ended the Agent session and no measured "
@@ -1167,7 +1225,8 @@ class ConfiguredTaskSetup:
                                    "measured candidate could be handed over"
                                    if session_time else
                                    "Agent did not finish and select a completed candidate"),
-                        **({"trigger": "session_time"} if session_time else {}),
+                        **({"trigger": "session_time"} if session_time else
+                           {"trigger": INFRASTRUCTURE_STOP} if infrastructure else {}),
                         **self.scored_so_far()}
         hook = getattr(self.plugin, "final", None)
         if hook is not None:
