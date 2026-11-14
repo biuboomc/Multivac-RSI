@@ -188,6 +188,7 @@ shell 里留下的旧变量悄悄换掉。
   （`Dockerfile.claude-code` 叠在 `Dockerfile.tools` 叠在 `:full` 上），仓库里没有任何一个
   Dockerfile 能产出它，`--target full` 重建出来的镜像仍然起不了 claude-code。现在 `:full`
   自己就装 `claude`，只有 ssh/rsync 那层还是派生的——因为只有它需要联网 apt。
+- **任务包里一个能拉取的 runner 名字（已知不一致，暂不改）。** 任务包的 `default_image`（部分包还有 `roles.*.lease_images` 的 env/worker）写的是 `rsiplat-agent-runner@sha256:<摘要>`：一个不带 registry 的仓库名加摘要。2026-11-15 起唯一的 runner `@sha256:14705c4c` 推在本部署自己的用户镜像仓库里（原 `rsiplat-agent-runner` 仓库拒绝了推送），所以这个字符串指向一个根本没有这份摘要的仓库；f94bbcf9 时代它也不带 registry，同样拉不下来，只是仓库名碰巧对。运行本身不受影响：Agent 的 worker 镜像来自 `{site:agent_runner_image}`，script lease 自 6140d6c7 起先用运行的 `lease_images.env`/`worker`。但凡退回到包的 `default_image` 的路径（`services.py` 里未指定镜像的 train/infer/env lease、没有 `lease_images` 的 script lease）都会在拉镜像时失败，而且只在 lease 变成 FAILED 时才看得到。可选的修法：任务包也写 `{site:agent_runner_image}` 并让包加载时绑定站点值；或者包里只写摘要、仓库由站点配置给。在决定之前不改这些字符串，只保证摘要与 `THE_RUNNER` 一致。
 - **模型凭据。** 五个引擎都要你自己的 API key，只经站点配置的 `credential_files` 进控制
   器环境，不进镜像层、不进 argv、不进日志。
 
