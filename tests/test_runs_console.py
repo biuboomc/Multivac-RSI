@@ -1635,3 +1635,19 @@ def test_a_child_is_titled_by_where_it_is_and_one_line_stays_one_line(tmp_path):
     assert not any("\n" in line for line in drawn)
     assert any("child run closed by r" in line for line in drawn)
     assert any("no_decision no decision within 40 turns" in line for line in drawn)
+
+
+def test_the_journal_signature_marks_a_missing_file_absent(tmp_path):
+    """``_cached`` skips its cache when none of a journal's files exist yet.
+
+    v02/console-fixes and v02/loop-defined-layers each added a module-level
+    ``_signature`` to run_facts; the later one shadowed the first and never
+    returns an all-false signature, so the console cached a pass over files
+    that were not there.
+    """
+    from rsiplat import run_facts
+    present = tmp_path / "present.jsonl"
+    present.write_text("{}\n", encoding="utf-8")
+    assert run_facts._signature([tmp_path / "missing.jsonl"]) == (None,)
+    assert run_facts._signature([present])[0] == (present.stat().st_size, present.stat().st_mtime)
+    assert not any(run_facts._signature([tmp_path / "a", tmp_path / "b"]))

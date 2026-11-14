@@ -1162,7 +1162,13 @@ def _layer_label(item) -> str:
     return str(item)
 
 
-def _signature(paths) -> tuple:
+def _structure_signature(paths) -> tuple:
+    """Path, size and mtime of each file, for the structure view's cache key.
+
+    Not :func:`_signature`: that one marks a missing file ``None`` so that
+    ``_cached`` can tell "nothing there yet" from a change, and a second
+    definition under the same name silently replaced it module-wide.
+    """
     out = []
     for path in paths:
         try:
@@ -1251,7 +1257,7 @@ def structure(run: Path) -> dict:
     files = [path / name for _label, path in tree
              for name in ("monitor_trajectory.jsonl", "loop/structures/versions.jsonl",
                           "loop/opdefs/opdefs.jsonl", "loop/script_leases.jsonl", "loop/steps.jsonl")]
-    key = ("structure", _signature(files))
+    key = ("structure", _structure_signature(files))
     if key in _cache:
         return _cache[key]
     layers, events, refused, defined, reviewed, patched = [], [], [], [], {}, []
