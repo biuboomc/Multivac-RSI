@@ -1,0 +1,18 @@
+{
+  "task_setup": {
+    "options": {
+      "overrides": {
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 2,
+          "max_attempts": 6
+        },
+        "budget": {
+          "wall_s": 28800,
+          "llm_tokens": 15000000,
+          "max_cpu_per_lease": 4
+        }
+      }
+    }
+  }
+}
