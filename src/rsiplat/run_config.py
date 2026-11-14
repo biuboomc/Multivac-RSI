@@ -1193,7 +1193,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if not stage.is_dir():
             raise ValueError("task setup must provide an Agent staging directory")
         spec = AgentProcessSpec.from_mapping(thaw_json(config.agent))
-        if config.driver_service:
+        # A stack host (stack.host: platform) has no Agent: its main path is
+        # the plugin's, and nothing below starts a session or a worker lease.
+        agentless = getattr(getattr(setup, "plugin", None), "agentless", False) is True
+        if agentless:
+            host.trajectory_journal().append("stack_host_started", session="none")
+            report = setup.run_agentless(host, package)
+        elif config.driver_service:
             from rsiplat.managed_driver import prepare_managed_driver
             service = launch_factories["driver_service"](**thaw_json(config.driver_service.get('options', {})))
             spec = prepare_managed_driver(host, service, spec)
@@ -1203,7 +1209,9 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         elif config.self_iteration:
             from rsiplat import self_iteration
             self_iteration.attach_external_driver(host, thaw_json(config.self_iteration["state"]))
-        if config.transport == "local_process":
+        if agentless:
+            pass
+        elif config.transport == "local_process":
             if stage.resolve() != host.workspace.resolve():
                 raise ValueError("local_process setup must prepare the Host workspace")
             if config.training:

@@ -50,8 +50,14 @@ ADAPTER = "layer"
 #: says. The stack's height is unchanged either way; only where zero is moves.
 ACCEPTED = ("base", "top")
 CANDIDATE_KIND = "layer_harness"
-_SOURCES = ("task_evaluations/layer.py", "layer_link.py", "loop_operations/layer.py", "child_runs.py")
+#: A stack host's own settings: it never opens an activation (it has no Agent).
+HOST_SETTINGS = {"activation": {"plugin": "never"}}
+_SOURCES = ("task_evaluations/layer.py", "layer_link.py", "loop_operations/layer.py", "child_runs.py",
+            "loop_operations/stack.py", "loop_operations/relay.py", "stack_host.py")
 _PLATFORM_KEYS = ("run_dir", "child_control")
+#: Inventory keys the platform writes, which an inserted layer keeps.
+_PLATFORM_INVENTORY = frozenset({"package_id", "layer", "iteration_stop", "compute_access",
+                                 "required_submission_fields"})
 
 
 def _patch_file(item):
@@ -63,13 +69,74 @@ def _patch_file(item):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def structure_replacements(run_dir) -> int | None:
+_STACK_EDIT_EVENTS = {"layer_added": "insert", "layer_removed": "remove"}
+
+
+def stack_edits(run_dir) -> dict | None:
+    """The stack edits that took effect at a stack root, from its own journal.
+
+    v02lay-s5-20261114a inserted L2 at round 1 and removed it at round 3, and
+    the host's result said ``structure_patches: 0`` -- right, because that
+    counts edits of a layer's loop, yet nothing in the result said the stack
+    had changed. A ``layer_added`` / ``layer_removed`` event is written once
+    the edit has been carried out, so this is the record of it taking effect.
+    None when the journal cannot be read.
+    """
+    if not run_dir:
+        return None
+    path = Path(str(run_dir)) / "monitor_trajectory.jsonl"
+    try:
+        stream = path.open(encoding="utf-8")
+    except OSError:
+        return None
+    edits = []
+    with stream:
+        for line in stream:
+            if "layer_added" not in line and "layer_removed" not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            op = _STACK_EDIT_EVENTS.get(row.get("event")) if isinstance(row, dict) else None
+            if op is not None:
+                edits.append({"round": row.get("round"), "op": op, "label": row.get("label"),
+                              "version": row.get("version"), "author": row.get("author")})
+    return {"count": len(edits), "edits": edits}
+
+
+def stack_timeline(run_dir, height_now) -> dict:
+    """``structure_versions`` (a chain per layer of the tree) and ``height_timeline``.
+
+    Read with :func:`rsiplat.run_facts.structure`, the reader the consoles use,
+    so the result and the consoles cannot disagree. The height at round 0 is
+    the one before the first edit (an insert raised it by one, a remove lowered
+    it), or the stack's height now when it was never edited.
+    """
+    from rsiplat.run_facts import structure
+    facts = structure(Path(str(run_dir))) if run_dir else {"layers": [], "stack_edits": []}
+    edits = facts["stack_edits"]
+    if edits:
+        first = edits[0]
+        start = (first.get("height") or 0) + (-1 if first["op"] == "insert" else 1)
+    else:
+        start = height_now
+    timeline = [{"round": 0, "height": start}]
+    timeline += [{"round": edit.get("round"), "height": edit.get("height")} for edit in edits]
+    return {"structure_versions": {layer["run"]: [version["version"] for version in layer["versions"]]
+                                   for layer in facts["layers"]},
+            "height_timeline": timeline}
+
+
+def structure_replacements(run_dir, event: str = "loop_structure_replaced") -> int | None:
     """``loop_structure_replaced`` events in a run's trajectory; None when unreadable.
 
     v02bfix-a3-20261113c: the child trajectory has two of them (rounds 2 and 3)
     and the layer's ``task_finalization`` said nothing about either, so whether
     a layered result came from the configured cycle or a replaced one was only
-    findable by opening the child's journal.
+    findable by opening the child's journal. ``event`` counts another kind of
+    structure change the same way -- ``loop_structure_patched`` for the typed
+    edits of ``rsiplat.loop_patch``.
     """
     if not run_dir:
         return None
@@ -81,13 +148,13 @@ def structure_replacements(run_dir) -> int | None:
     count = 0
     with stream:
         for line in stream:
-            if "loop_structure_replaced" not in line:
+            if event not in line:
                 continue
             try:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(row, dict) and row.get("event") == "loop_structure_replaced":
+            if isinstance(row, dict) and row.get("event") == event:
                 count += 1
     return count
 
@@ -135,7 +202,7 @@ class LayerEvaluation:
 
     def __init__(self, *, base_config, layers, base_patch=None, layer_harness=None, propagate_up=True,
                  lower_ssh=True, final_review=True, budget=None, limits=None, poll_s=10.0, python=None,
-                 accepted="base"):
+                 accepted="base", driver_relay=None, stack=None, adopt_lower=None):
         from rsiplat.child_runs import overlay_list
         from rsiplat.loop_operations.layer import declare
         if isinstance(base_config, str):
@@ -187,6 +254,31 @@ class LayerEvaluation:
         if isinstance(poll_s, bool) or not isinstance(poll_s, (int, float)) or poll_s <= 0:
             raise ValueError("poll_s must be positive")
         self.poll_s, self.python = float(poll_s), python
+        #: Test-fixture mode for the driver lease: lend the run below to an
+        #: op-only relay layer for a span of rounds (``loop_operations.relay``).
+        from rsiplat.loop_operations.relay import check_relay
+        self.driver_relay = check_relay(driver_relay)
+        #: ``stack``: the root's host mode, its layer template and height cap
+        #: (``rsiplat.stack_host``); and ``adopt_lower``, set by a root on a
+        #: layer it inserts: drive that run instead of starting one.
+        from rsiplat.stack_host import check_stack
+        self.stack = check_stack(stack)
+        #: ``stack.host: platform`` -- this run is the stack host: a root with
+        #: no Agent above the top layer, which it starts from the template.
+        self.agentless = self.stack is not None and self.stack["host"] == "platform"
+        if self.agentless:
+            if adopt_lower is not None or driver_relay is not None:
+                raise ValueError("a stack host adopts nothing and lends nothing; its layers do")
+            self.index = len(self.layers) + 1
+            self.origin = self.index - 1 if accepted == "top" else 0
+            self.level = self.index - self.origin
+            self.final_review = self.propagate_up = False
+            self.structure = declare([*self.layers, HOST_SETTINGS])
+        if adopt_lower is not None:
+            if not isinstance(adopt_lower, dict) or set(adopt_lower) != {"ref_file"} or not Path(
+                    str(adopt_lower["ref_file"])).is_absolute():
+                raise ValueError("adopt_lower names the ref_file its root wrote; a configuration never sets it")
+        self.adopt_lower = adopt_lower
         self.coordinator = None
 
     # ---- configured task protocol
@@ -194,6 +286,8 @@ class LayerEvaluation:
         root = Path(__file__).parents[1]
         manifest = {"base_config": self.base_config, "base_patch": self.base_patch, "layers": self.layers,
                     "propagate_up": self.propagate_up, "lower_ssh": self.lower_ssh, "budget": self.budget,
+                    **({"driver_relay": self.driver_relay} if self.driver_relay else {}),
+                    **({"stack": self.stack} if self.stack else {}),
                     "sources": {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in _SOURCES}}
         self.fingerprint = "layer@sha256:" + hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
         return {"adapter": ADAPTER, "candidate_kind": CANDIDATE_KIND,
@@ -201,6 +295,50 @@ class LayerEvaluation:
                 "required_capabilities": ["asynchronous"],
                 "metrics": [{"id": "base_score", "direction": "maximize", "minimum_delta": 0.0}],
                 "evaluator_runtime": {"fingerprint": self.fingerprint, "timeout_s": 60}}
+
+    def _lent(self) -> dict | None:
+        if self.adopt_lower is None:
+            return None
+        return json.loads(Path(self.adopt_lower["ref_file"]).read_text(encoding="utf-8"))
+
+    def inventory(self, context, inventory: dict) -> dict:
+        """The Agent's inventory. A layer its root inserted is told what is below it.
+
+        The configuration it was started from is the stack's layer template,
+        whose inventory describes the template's own lower run (for the
+        shipped one, "L0 is a configured loop" and a loop to hand down).
+        Inserted above another run, that text is false, so the template's
+        descriptive keys are replaced by what the live stack says.
+        """
+        lent = self._lent()
+        if lent is None or not isinstance(lent.get("stack"), dict):
+            return inventory
+        stack = lent["stack"]
+        below = stack["below"]
+        kept = {key: value for key, value in inventory.items()
+                if key in _PLATFORM_INVENTORY}
+        what = ("another layer: an Agent that improves the harness of the run below it"
+                if below["kind"] == "layer" else "the base run of the stack")
+        return {**kept, "stack": stack, "lower_cycle": "layer" if below["kind"] == "layer" else "base_run",
+                "lower_object": f"{below['label']}-harness",
+                "goal": (f"You are {stack['self']}, inserted into a running stack {stack['height']} high "
+                         f"({', '.join(stack['paths'])}). The run below you is {below['label']} "
+                         f"({below['child_id']}), {what}. Your improvement object is its harness: "
+                         "AGENTS.md and skills/*.md of its Agent, which you change between its rounds."),
+                "layer_commands": ("rsiplat layer describe|status|history|trajectory|trace|files|read|ssh to "
+                                   "observe; rsiplat layer pass|commit|revert to end an activation")}
+
+    def opening_brief(self, context, package_brief: str, parts: list) -> list:
+        """The opening brief. An inserted layer gets the package's and the live stack's, not the template's."""
+        lent = self._lent()
+        if lent is None or not isinstance(lent.get("stack"), dict):
+            return parts
+        stack, below = lent["stack"], lent["stack"]["below"]
+        return [package_brief.rstrip(),
+                f"## Where you are\n\nYou are {stack['self']}. The root of this stack inserted you while it "
+                f"ran, above {below['label']} ({below['child_id']}), which kept running: it was not restarted, "
+                f"and its next round waits for your first boundary. The stack is now {stack['height']} high: "
+                + ", ".join(stack["paths"]) + ". Each activation's brief says what has happened since."]
 
     def freeze(self, context):
         from rsiplat.loop_operations.layer import LAYER_OPERATION
@@ -284,9 +422,27 @@ class LayerEvaluation:
         registry.register("evaluation", ADAPTER, adapter)
         registry.register("evaluation_backend", ADAPTER, backend)
 
-        source, patches, harness, _lower_is_layer = self._lower(host)
-        service = ChildRunService(host, source=source, patch=patches, budget=self.budget,
-                                  limits=ChildLimits(ssh=self.lower_ssh, **self.limits), python=self.python)
+        adopt = None
+        if self.adopt_lower is not None:
+            # Inserted by the root above a run it owns: drive that run, on the
+            # lease the root already lent to the token it drew for this layer.
+            lent = json.loads(Path(self.adopt_lower["ref_file"]).read_text(encoding="utf-8"))
+            adopt = {**lent["ref"], "token": lent["token"]}
+            harness = Path(str(lent["ref"]["root"])) / "harness"
+            service = ChildRunService.adopter(host, label=str(lent.get("label") or f"L{self.level}"))
+        elif self.agentless:
+            # The stack host starts its top layer from the template, like every
+            # layer it will insert; the service is the template's.
+            service, harness = self._template_service(host, self.layers), Path(
+                self.stack["layer_template"]["harness"])
+        else:
+            source, patches, harness, _lower_is_layer = self._lower(host)
+            service = ChildRunService(host, source=source, patch=patches, budget=self.budget,
+                                      label=f"L{self.level}",
+                                      limits=ChildLimits(ssh=self.lower_ssh, **self.limits), python=self.python)
+        editor = None
+        if self.stack is not None:
+            service, editor = self._stack_editor(host, service)
         link = host.layer_link
         config = host.run_config
         profile = link.profile if link is not None else AgentProfile(
@@ -300,7 +456,89 @@ class LayerEvaluation:
             final_review=self.final_review, poll_s=self.poll_s,
             lower_object=self._lower_object(host))
         host.bind_layer_action(LayerAction(self.coordinator))
-        self.coordinator.start()
+        if editor is not None:
+            self.coordinator.stack_editor = editor
+            self.coordinator.host_mode = self.stack["host"]
+        self.coordinator.start(adopt=adopt)
+        if editor is not None:
+            key, settings, owned = editor.tree.rows[0]
+            editor.tree.rows[0] = (self.coordinator.lower_id, settings, owned)
+        if self.driver_relay:
+            from rsiplat.loop_operations.relay import RelayStack
+            self.coordinator.relay = RelayStack(
+                host, owner_service=service, child_id=self.coordinator.lower_id, declaration=self.structure,
+                index=self.index, **self.driver_relay)
+
+    def _stack_editor(self, host, service):
+        """The root's stack: its tree as configured, and the template it grows from."""
+        from rsiplat.child_runs import ChildLimits, ChildRunService, overlay_list
+        from rsiplat.config_snapshot import thaw_json
+        from rsiplat.loop_operations.stack import StackTree
+        from rsiplat.stack_host import FlatOwnership, StackEditor
+        mode = self.stack["host"]
+        below = len(self.layers) - (1 if mode == "legacy" else 0)
+        rows = []
+        for position in range(below + 1):
+            absolute = below - position
+            key = "lower" if position == 0 else "base" if absolute == 0 else f"L{absolute}"
+            rows.append((key, self.layers[absolute - 1] if absolute >= 1 else {}, position == 0))
+        tree = StackTree(rows, mode=mode, accepted=self.accepted, max_height=self.stack["max_height"],
+                         root_settings=self.layers[-1] if mode == "legacy" else {})
+        template = self.stack["layer_template"]
+        if template is None:
+            return service, StackEditor(tree)
+        if self.agentless:
+            return FlatOwnership(service), StackEditor(tree, template_service=service, template=template)
+        grown = self._template_service(host)
+        return FlatOwnership(service, grown), StackEditor(tree, template_service=grown, template=template)
+
+    def _template_service(self, host, top_layers=None):
+        """The service that starts layers from ``stack.layer_template``.
+
+        ``top_layers`` is set for a stack host's own top layer: the template
+        configuration with those layers and no stack of its own. A layer the
+        root inserts gets its layers with the start (``StackEditor``).
+        """
+        from rsiplat.child_runs import ChildLimits, ChildRunService, overlay_list
+        from rsiplat.config_snapshot import thaw_json
+        template = self.stack["layer_template"]
+        config = host.run_config
+        source = template.get("config") or (config.source_path if config is not None else None)
+        # (the host's own configuration file by default: one file declares the
+        # stack and, with ``stack`` removed, every layer in it)
+        if source is None:
+            raise ValueError("stack.layer_template.config is needed where the run has no config file")
+        inherited = [{key: value for key, value in item.items() if key not in _PLATFORM_KEYS}
+                     for item in thaw_json(config.source_overlay or ())] if config is not None else []
+        height = self.stack["max_height"] or 1
+        own = [{"task_setup": {"options": {"evaluation": {"options": {
+            "layers": list(top_layers), "stack": None}}}}}] if top_layers is not None else []
+        return ChildRunService(host, source=source,
+                               patch=[*(item for item in inherited if item),
+                                      *overlay_list(template.get("patch") or [], "layer_template.patch"), *own],
+                               budget=template.get("budget") or self.budget,
+                               label="host" if self.agentless else f"L{self.level}",
+                               limits=ChildLimits(ssh=self.lower_ssh, max_children=2 * height + 1,
+                                                  max_concurrent=height + 1, **self.limits),
+                               python=self.python)
+
+    def run_host(self, context) -> dict:
+        """A stack host's main path, in place of an Agent session: wait for the stack.
+
+        Returns when the top layer's run has ended, as a session report would;
+        ``final`` then reads the verdict from it like any layer run's.
+        """
+        c = self.coordinator
+        if c is None:
+            raise ValueError("the stack host did not start its top layer")
+        with c._cond:
+            while not c.finished and not c._stop.is_set():
+                # Woken by the end of the top layer; the timeout keeps signals
+                # (a controller stop) deliverable to this thread.
+                c._cond.wait(5.0)
+        lower = c.lower_record()
+        return {"ok": str(lower.get("state") or "") == "completed", "stop": "stack_finished",
+                "host": "platform", "height": c.stack_editor.tree.height if c.stack_editor else None}
 
     def final(self, context, broker):
         c = self.coordinator
@@ -308,22 +546,17 @@ class LayerEvaluation:
             return {"ok": False, "reason": "the layer did not start its lower layer"}
         lower = c.lower_record()
         result = lower.get("result") or {}
-        finalization = result.get("task_finalization") or {}
-        base = finalization.get("base") if c.lower_is_layer else finalization
-        if self.accepted == "top":
-            # L0 is this layer, so the verdict is this layer's own: it did its
-            # work if the run below it -- L-1, a component of this measurement
-            # now -- reached a terminal state, because that is what makes the
-            # rounds this layer decided on real ones. What that run sealed is
-            # reported under ``lower`` and ``base``, and does not decide this.
-            ok = str(lower.get("state") or "") == "completed"
-        else:
-            # L0 is the base run, so the verdict is the one that run sealed:
-            # its ``task_finalization.ok``, not merely that its session ended.
-            # A nested stack recurses by construction, because a lower layer's
-            # ``task_finalization`` is its own ``final()`` under the same rule,
-            # so this reads the innermost run's verdict however tall the stack.
-            ok = bool(finalization.get("ok"))
+        # The acceptance criterion is the registered ``layer.accept`` operation
+        # (rsiplat.loop_operations.stack.accept). ``accepted: top`` -- L0 is
+        # this layer, so the verdict is this layer's own: it did its work if the
+        # run below it (L-1, a component of this measurement now) reached a
+        # terminal state; what that run sealed is reported under ``lower`` and
+        # ``base`` and does not decide this. ``accepted: base`` -- L0 is the
+        # base run, so the verdict is the one it sealed, ``task_finalization.ok``,
+        # which recurses through each lower layer's own ``final()``.
+        from rsiplat.loop_operations.stack import accept
+        verdict = accept({"lower": lower, "accepted": self.accepted, "lower_is_layer": c.lower_is_layer})
+        ok, base = verdict["ok"], verdict["base"]
         return {"ok": ok, "accepted": self.accepted, "layer": c.level, "height": c.index,
                 "rounds": c.rounds,
                 "activations": [{key: a.get(key) for key in ("id", "round", "kind", "decision")}
@@ -334,7 +567,17 @@ class LayerEvaluation:
                 # lower run's own loop_structure_replaced events -- the record of
                 # a structure actually taking effect, not of a commit asking for it.
                 "structure_replacements": structure_replacements(lower.get("run_dir")),
-                "base": base}
+                # And how many typed edits took effect, counted the same way.
+                "structure_patches": structure_replacements(lower.get("run_dir"),
+                                                            "loop_structure_patched"),
+                "base": base,
+                # A stack root's own edits of the stack (insert/remove a layer),
+                # kept apart from structure_patches, which counts loop edits.
+                **({"stack_edits": stack_edits(getattr(c.host, "run_dir", None)),
+                    **stack_timeline(getattr(c.host, "run_dir", None),
+                                     getattr(getattr(getattr(c, "stack_editor", None), "tree", None),
+                                             "height", None))}
+                   if getattr(self, "stack", None) is not None else {})}
 
     def close(self, context):
         if self.coordinator is not None:

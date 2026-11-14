@@ -58,6 +58,11 @@ ROUND_START_OPS = frozenset({"eval.submit_attempt", "train.submit", "train.evalu
 CYCLE_KINDS = ("agent_session", "configured_loop")
 #: How much of a new ``AGENTS.md`` travels in a boundary notice.
 NOTICE_HARNESS_CHARS = 16000
+#: A driver other than the owner that has not heartbeaten for this long loses
+#: the lease back to the owner (``LayerLink.driver_ttl_s``). Heartbeats come
+#: from the driver's service thread, never from its Agent, so a long
+#: activation does not let the lease lapse.
+DRIVER_TTL_S = 120.0
 _POLL_CAP_S = 50.0
 
 
@@ -159,7 +164,132 @@ class LayerLink:
         self.finished: dict | None = None
         self._pending_harness: dict | None = None
         self._pending_loop: dict | None = None
+        #: The run's structure version chain (``loop_patch.StructureChain``),
+        #: the package root a committed structure resolves against, and the
+        #: plugin allow-list -- attached by ``loop_host`` when the run walks a
+        #: configured loop. Without them a loop handed down is still checked
+        #: for shape, but no base version can be compared and nothing is
+        #: resolved.
+        self.structure_chain = None
+        self.package_root = None
+        self.allowed = None
+        #: The run's op-definition store (``op_definitions.OpDefStore``); with
+        #: none, ``define_op`` is refused as unsupported.
+        self.opdefs = None
+        self._define = None
         self._cond = threading.Condition()
+        #: The driver lease (``child_runs`` "Owner and driver"): the owner's
+        #: token, set by its claim at the first boundary, and who drives now.
+        #: Tokens never leave this object; ``status`` shows the holder only.
+        self.owner: dict | None = None
+        self.driver: dict | None = None
+        #: How long a driver other than the owner keeps the lease without a
+        #: heartbeat before it falls back to the owner.
+        self.driver_ttl_s = DRIVER_TTL_S
+
+    # -- the driver lease
+    def _held(self, what: str) -> None:
+        if self.boundary is None or self.boundary["state"] != "held":
+            raise LayerError(f"{what} only while this layer holds at a boundary", "policy")
+
+    def _expire(self) -> None:
+        """Called under the lock: a silent driver gives the lease back to the owner."""
+        driver, owner = self.driver, self.owner
+        if driver is None or owner is None or driver["token"] == owner["token"]:
+            return
+        if time.monotonic() - driver["beat"] <= self.driver_ttl_s:
+            return
+        self.driver = {**owner, "beat": time.monotonic(), "since_round": (self.boundary or {}).get("round")}
+        self.host.trajectory_journal().append(
+            "driver_transferred", child_id=owner.get("child_id"), round=(self.boundary or {}).get("round"),
+            to=owner["holder"], reason="expired", **{"from": driver["holder"]})
+
+    def claim(self, token: str, holder: str, *, child_id: str | None = None) -> dict:
+        """The owner opens the lease. Only while held, and only once."""
+        if len(token) < 16:
+            raise LayerError("a driver token is at least 16 characters", "invalid")
+        with self._cond:
+            self._held("a driver lease is claimed")
+            self._expire()
+            if self.owner is not None:
+                if self.driver is not None and self.driver["token"] == token:
+                    return {"driver": self.driver["holder"], "claimed": False}
+                raise LayerError("this run already has a driver; the lease moves only by handoff from it",
+                                 "driver_held")
+            round_ = self.boundary["round"]
+            self.owner = {"token": token, "holder": holder, "child_id": child_id}
+            self.driver = {**self.owner, "beat": time.monotonic(), "since_round": round_}
+        self.host.trajectory_journal().append("driver_claimed", child_id=child_id, holder=holder, round=round_)
+        return {"driver": holder, "claimed": True}
+
+    def handoff(self, from_token: str, to_token: str, to: str, *, child_id: str | None = None) -> dict:
+        """The driver gives the lease to another holder. Only while held."""
+        if len(to_token) < 16 or not to:
+            raise LayerError("a handoff names the new holder and its token", "invalid")
+        with self._cond:
+            self._held("the driver lease is handed over")
+            self._expire()
+            if self.driver is None or from_token != self.driver["token"]:
+                raise LayerError("only the current driver hands the lease over", "not_driver")
+            before, round_ = self.driver["holder"], self.boundary["round"]
+            self.driver = {"token": to_token, "holder": to, "child_id": child_id,
+                           "beat": time.monotonic(), "since_round": round_}
+        self.host.trajectory_journal().append("driver_transferred", child_id=child_id, to=to, round=round_,
+                                              reason="handoff", **{"from": before})
+        return {"driver": to, "from": before, "round": round_}
+
+    def reclaim(self, token: str, *, child_id: str | None = None) -> dict:
+        """The owner takes the lease back from the driver it lent it to. Only while held.
+
+        What removing a layer does (``rsiplat.stack_host``): the layer that
+        drove this run goes away, and the run that started this one drives it
+        again without waiting for the lent lease to expire.
+        """
+        with self._cond:
+            self._held("the driver lease is taken back")
+            if self.owner is None or token != self.owner["token"]:
+                raise LayerError("only the owner takes the driver lease back", "not_owner")
+            before, round_ = self.driver["holder"], self.boundary["round"]
+            lent = self.driver["token"] != self.owner["token"]
+            self.driver = {**self.owner, "beat": time.monotonic(), "since_round": round_}
+        if lent:
+            self.host.trajectory_journal().append("driver_transferred", child_id=child_id,
+                                                  to=self.owner["holder"], round=round_, reason="reclaimed",
+                                                  **{"from": before})
+        return {"driver": self.owner["holder"], "from": before, "round": round_}
+
+    def heartbeat(self, token: str) -> dict:
+        with self._cond:
+            self._expire()
+            if self.driver is None or token != self.driver["token"]:
+                return {"driver": False, "holder": (self.driver or {}).get("holder")}
+            self.driver["beat"] = time.monotonic()
+            return {"driver": True, "holder": self.driver["holder"]}
+
+    def check_driver(self, token, op: str) -> None:
+        """Refuse ``op`` unless it carries the current driver's token.
+
+        A run nobody has claimed is driven tokenless, as every run was before
+        there were drivers, so a parent from an older release still releases
+        its child.
+        """
+        with self._cond:
+            self._expire()
+            if self.owner is None:
+                return
+            if not isinstance(token, str) or token != self.driver["token"]:
+                raise LayerError(f"{op} needs the current driver's token; {self.driver['holder']} "
+                                 "drives this run now", "not_driver")
+
+    def attach_structure(self, chain, *, package_root=None, allowed=None, opdefs=None) -> None:
+        """Say which structure this run walks, so patches have a base to meet."""
+        from rsiplat.op_definitions import definer
+        with self._cond:
+            self.structure_chain = chain
+            self.package_root = package_root
+            self.allowed = allowed
+            self.opdefs = opdefs
+            self._define = definer(opdefs) if opdefs is not None else None
 
     def declare_cycle(self, cycle: str) -> None:
         """Say what this run walks in its rounds (:data:`CYCLE_KINDS`).
@@ -177,11 +307,43 @@ class LayerLink:
     # -- status for the layer above
     def status(self) -> dict:
         with self._cond:
-            return {"schema_version": LAYER_SCHEMA, "index": self.index, "cycle": self.cycle,
-                    "boundary": dict(self.boundary) if self.boundary else None,
-                    "released_round": self.released_round, "rounds": self.rounds_source(),
-                    "propagations": list(self.propagations), "harness_version": self.profile.version,
-                    "finished": self.finished}
+            out = {"schema_version": LAYER_SCHEMA, "index": self.index, "cycle": self.cycle,
+                   "boundary": dict(self.boundary) if self.boundary else None,
+                   "released_round": self.released_round, "rounds": self.rounds_source(),
+                   "propagations": list(self.propagations), "harness_version": self.profile.version,
+                   "finished": self.finished}
+            if self.driver is not None:
+                self._expire()
+                out["driver"] = {"holder": self.driver["holder"], "since_round": self.driver.get("since_round"),
+                                 "owner": (self.owner or {}).get("holder")}
+            structure = self._structure_view()
+        if structure is not None:
+            out["structure"] = structure
+        return out
+
+    def _structure_view(self) -> dict | None:
+        """The structure a patch is written against: what is running, or pending.
+
+        ``base_version`` is this ``digest``. A patch committed at this boundary
+        is already the base of the next one at the same boundary, so a second
+        patch need not wait a round to see the first.
+        """
+        chain = self.structure_chain
+        if chain is None:
+            return None
+        row = chain.current()
+        if row is None:
+            return None
+        view = {"version": row["version"], "digest": row["digest"], "pending": False}
+        try:
+            view["loop"] = chain.structure(row["version"]).to_dict()
+        except (OSError, ValueError):
+            view["loop"] = None
+        pending = self._pending_loop
+        if pending is not None:
+            view.update(digest=pending["digest"], pending=True, loop=pending["loop"],
+                        next_version=chain.next_version())
+        return view
 
     # -- this run
     def open_boundary(self, round_: int) -> dict:
@@ -238,7 +400,7 @@ class LayerLink:
                                               source="layer_above")
         return {"installed": version, "files": files}
 
-    def apply_loop(self, raw: Mapping, version: str, note: str) -> dict:
+    def apply_loop(self, raw: Mapping, version: str, note: str, author: str = "layer_above") -> dict:
         """The loop the layer above gives this run for the round after this one.
 
         Checked exactly as a run configuration's own loop is checked at launch
@@ -255,6 +417,7 @@ class LayerLink:
         loop replaced under a running lap would leave that lap's accounting
         describing a structure that no longer exists.
         """
+        from rsiplat.loop_patch import PATCH_SCHEMA
         from rsiplat.loop_structure import parse_declared_loop, require_total
         with self._cond:
             if self.boundary is None or self.boundary["state"] != "held":
@@ -265,13 +428,115 @@ class LayerLink:
                                       where="the loop from the layer above")
         except (ValueError, TypeError) as error:
             raise LayerError("loop rejected: " + str(error), "invalid") from None
-        record = {"version": str(version), "note": scrub(str(note))[:4000],
-                  "loop": structure.to_dict()}
+        # A whole structure is the patch that replaces everything, written
+        # against whatever this run holds now: commit_loop never named a base,
+        # and a layer replacing the loop wholesale has nothing to merge with.
+        patch = {"schema_version": PATCH_SCHEMA, "base_version": self._base_digest() or "sha256:none",
+                 "ops": [{"op": "replace_structure", "structure": structure.to_dict()}]}
+        record = self._install(patch, note=note, author=str(author or "layer_above"),
+                               kind="replace", version=str(version), check_base=False,
+                               label="loop rejected")
+        return {"installed": str(version), "depth": record["depth"]}
+
+    def _base_digest(self) -> str | None:
+        view = self._structure_view()
+        return view["digest"] if view else None
+
+    def apply_patch(self, patch: Mapping, note: str, author: str = "layer_above") -> dict:
+        """A typed edit of this run's loop, applied at the round after this one.
+
+        The same rule as :meth:`apply_loop` -- only while held -- and the same
+        checks on the *result*, plus the one a whole structure did not need:
+        ``base_version`` must be the structure this run is walking (or has
+        pending from an earlier commit at this boundary). Anything else is
+        refused as ``conflict`` and nothing changes, so the run goes on with
+        what it had and the author gets the digest to write against.
+        """
+        with self._cond:
+            if self.boundary is None or self.boundary["state"] != "held":
+                raise LayerError(
+                    "a loop patch is applied only while this layer holds at a boundary", "policy")
+        if self.structure_chain is None:
+            raise LayerError("this run walks no configured loop, so there is no structure to patch",
+                             "not_configured")
+        record = self._install(dict(patch or {}), note=note, author=str(author or "layer_above"),
+                               kind="patch", version="", check_base=True, label="patch rejected")
+        return {"installed": record["version"], "digest": record["digest"],
+                "base_version": record["base_version"], "next_version": record.get("next_version"),
+                "ops": record["ops"], "depth": record["depth"], "loop": record["loop"]}
+
+    def _install(self, patch: Mapping, *, note: str, author: str, kind: str, version: str,
+                 check_base: bool, label: str) -> dict:
+        """Apply ``patch`` to what this run holds, check the result, and hold it pending."""
+        from rsiplat.loop_patch import (LoopPatchError, apply_patch, check_committed, digest,
+                                        ops_text, read_patch)
+        from rsiplat.loop_structure import LoopStructure
+        round_ = (self.boundary or {}).get("round")
+        journal = self.host.trajectory_journal()
+        chain = self.structure_chain
+        base = None
+        try:
+            patch = read_patch(patch)
+            with self._cond:
+                pending = self._pending_loop
+            current = chain.current() if chain is not None else None
+            if pending is not None:
+                base_structure = LoopStructure.from_dict(dict(pending["loop"]))
+                base = pending.get("digest") or digest(base_structure)
+            elif current is not None:
+                base_structure = chain.structure(current["version"])
+                base = current["digest"]
+            else:
+                base_structure = LoopStructure()
+            if check_base and patch["base_version"] != base:
+                raise LoopPatchError(
+                    f"this patch was written against {patch['base_version']}, and the loop here is "
+                    f"{base}" + (" (a patch committed at this boundary is pending)" if pending else "")
+                    + "; nothing was changed. Read the current structure with `rsiplat layer status` "
+                    "and write the patch against its digest", code="conflict")
+            result = apply_patch(base_structure, patch, define=self._define)
+            # A definition is known when this patch defines it, a patch already
+            # pending at this boundary did, or the run's store holds it.
+            known = {**dict((pending or {}).get("definitions") or {}), **dict(result.definitions)}
+            check_committed(result.structure, package_root=self.package_root,
+                            resolve=self.package_root is not None, allowed=self.allowed,
+                            definitions=self._lookup(known))
+        except LoopPatchError as error:
+            journal.append("loop_patch_refused", round=round_, author=author, kind=kind,
+                           op_index=error.op_index, code=error.code,
+                           reason=scrub(error.describe())[:600])
+            raise LayerError(f"{label}: " + scrub(error.describe())[:1500], error.code) from None
+        except (ValueError, TypeError, OSError) as error:
+            journal.append("loop_patch_refused", round=round_, author=author, kind=kind,
+                           op_index=None, code="invalid", reason=scrub(str(error))[:600])
+            raise LayerError(f"{label}: " + scrub(str(error))[:1500], "invalid") from None
+        structure = result.structure
+        record = {"version": version or (chain.next_version() if chain is not None else ""),
+                  "note": scrub(str(note))[:4000], "loop": structure.to_dict(), "kind": kind,
+                  "author": author, "patch": patch if kind == "patch" else None,
+                  "base_version": base, "digest": digest(structure), "ops": result.ops,
+                  "depth": structure.depth, "definitions": known}
+        if chain is not None:
+            record["next_version"] = chain.next_version()
         with self._cond:
             self._pending_loop = record
-        self.host.trajectory_journal().append("layer_loop_installed", version=str(version),
-                                              depth=structure.depth, source="layer_above")
-        return {"installed": str(version), "depth": structure.depth}
+        journal.append("layer_loop_installed", version=record["version"], depth=structure.depth,
+                       source="layer_above", kind=kind, digest=record["digest"],
+                       base_version=base, ops=ops_text(result.ops) if kind == "patch" else None)
+        return record
+
+    def _lookup(self, known: Mapping):
+        """``ref -> definition``: what this boundary defined, then the run's store."""
+        from rsiplat.op_definitions import OpDefError
+        store = self.opdefs
+
+        def lookup(ref):
+            if ref in known:
+                return known[ref]
+            if store is None:
+                raise OpDefError(f"no op definition {ref} is known to this run")
+            return store.get(ref)
+        return lookup
 
     def finish(self, result: Mapping) -> None:
         with self._cond:
@@ -377,7 +642,7 @@ class LayerAction:
     """
 
     OPERATIONS = ("describe", "status", "history", "trajectory", "trace", "files", "read", "commit",
-                  "commit_loop", "pass",
+                  "commit_loop", "commit_patch", "pass",
                   "revert", "ssh_grant", "ssh_revoke", "await", "turn_end")
 
     def __init__(self, coordinator):
@@ -420,6 +685,8 @@ class LayerAction:
             return c.commit(str(payload.get("message") or ""))
         if op == "commit_loop":
             return c.commit_loop(str(payload.get("message") or ""), payload.get("loop") or {})
+        if op == "commit_patch":
+            return c.commit_patch(str(payload.get("message") or ""), payload.get("patch") or {})
         if op == "pass":
             return c.pass_(str(payload.get("message") or ""))
         if op == "revert":

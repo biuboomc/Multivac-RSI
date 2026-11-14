@@ -11,6 +11,19 @@ units when the stack allows it.
 The parent charges the finished child's ledger usage to its own budget. A child
 controller stops when its parent controller is gone; the parent stops its child
 when it stops.
+
+Owner and driver
+----------------
+The **owner** is the run that started the child (``Popen``): it reaps it,
+charges it and is the parent its ``_watch_parent`` checks, and that never
+moves. The **driver** is whoever may release the child's boundary and apply
+a harness, loop or patch to it -- a lease on the child's ``LayerLink`` held by
+a token (``layer_claim`` / ``layer_handoff``, accepted only while the boundary
+is held). The owner claims it at the first boundary and may hand it to an
+**adopter**: another service that built a handle on the same child with
+:meth:`ChildRunService.adopt`, without starting anything. An adopter drives,
+heartbeats, and cannot reap or stop; its ``stop`` is routed to the owner. A
+driver that stops heartbeating loses the lease back to the owner.
 """
 from __future__ import annotations
 
@@ -21,6 +34,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -41,6 +55,9 @@ SSH_ROLES = frozenset({"agent", "worker", "train", "infer"})
 _ID = re.compile(r"[a-z][a-z0-9-]{2,40}")
 _SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})")
 _READ_LIMIT = 262144
+#: Control ops that act on the child's boundary, and so carry the driver token.
+DRIVER_OPS = frozenset({"layer_release", "layer_apply_harness", "layer_apply_loop", "layer_apply_patch",
+                        "layer_heartbeat"})
 
 
 #: How far a run's children are followed. A layered run nests one level per
@@ -229,8 +246,9 @@ class ChildControlServer:
 
     Listens on the Unix socket the parent chose (in a 0700 directory). Ops:
     ``status`` (with this run's layer boundary), ``trace`` (the Agent's live
-    event log), ``layer_release``, ``layer_apply_harness`` and
-    ``layer_apply_loop`` (the parent's decision at a boundary), and with
+    event log), ``layer_release``, ``layer_apply_harness``,
+    ``layer_apply_loop`` and ``layer_apply_patch`` (the parent's decision at a
+    boundary), and with
     ``ssh`` the ``ssh_grant``/``ssh_revoke``/``ssh_tunnel`` ops on this run's
     own units.
     """
@@ -314,7 +332,7 @@ class ChildControlServer:
             if op == "ssh_tunnel":
                 self._tunnel(conn, request)
                 return
-            _send(conn, {"ok": True, "result": self._handle(op, request)})
+            _send(conn, {"ok": True, "result": self._handle(op, request, peer_pid=_peer_pid(conn))})
         except ChildRunError as error:
             _send(conn, {"ok": False, "error": {"code": error.code, "message": str(error)}})
         except Exception as error:  # noqa: BLE001 - only the type leaves the child
@@ -325,9 +343,29 @@ class ChildControlServer:
             except OSError:
                 pass
 
-    def _handle(self, op, request):
+    def _handle(self, op, request, peer_pid: int | None = None):
         from rsiplat.compute.lease import Requester
         gateway = self.host.gateway
+        if op in {"layer_claim", "layer_handoff", "layer_heartbeat", "layer_reclaim"}:
+            link = getattr(self.host, "layer_link", None)
+            if link is None:
+                raise ChildRunError("this run is not a layer of a stack", "not_configured")
+            child_id = self.control["child_id"]
+            if op in ("layer_claim", "layer_reclaim"):
+                # The lease is opened (and taken back) by the owner, the process
+                # this child's parent watch already trusts; where the peer can
+                # be read it must be that process.
+                if peer_pid is not None and peer_pid != self.control["parent_pid"]:
+                    raise ChildRunError("only the run that started this child claims its driver lease",
+                                        "not_owner")
+                if op == "layer_reclaim":
+                    return link.reclaim(str(request.get("token") or ""), child_id=child_id)
+                return link.claim(str(request.get("token") or ""), str(request.get("holder") or "owner"),
+                                  child_id=child_id)
+            if op == "layer_handoff":
+                return link.handoff(str(request.get("from_token") or ""), str(request.get("to_token") or ""),
+                                    str(request.get("to") or ""), child_id=child_id)
+            return link.heartbeat(str(request.get("token") or ""))
         if op == "status":
             ready = self.host.run_dir / "control/agent_lease_ready.json"
             agent = json.loads(ready.read_text(encoding="utf-8"))["lease_id"] if ready.is_file() else None
@@ -337,19 +375,28 @@ class ChildControlServer:
                     "units": [{key: row[key] for key in ("lease_id", "role", "state")}
                               for row in gateway.monitor_snapshot()],
                     "layer": link.status() if link is not None else None}
-        if op in {"layer_release", "layer_apply_harness", "layer_apply_loop"}:
+        if op in {"layer_release", "layer_apply_harness", "layer_apply_loop", "layer_apply_patch"}:
             link = getattr(self.host, "layer_link", None)
             if link is None:
                 raise ChildRunError("this run is not a layer of a stack", "not_configured")
+            # Whoever drives this child now; a run that never claimed is driven
+            # tokenless, as before there were drivers.
+            link.check_driver(request.get("token"), op)
             if op == "layer_release":
                 notice = request.get("notice")
                 return link.release(int(request.get("round") or 0), notice if isinstance(notice, str) else None)
+            if op == "layer_apply_patch":
+                # A typed edit of the loop this run walks (``rsiplat.loop_patch``),
+                # checked against the structure it was written for.
+                return link.apply_patch(request.get("patch") or {}, str(request.get("note") or ""),
+                                        str(request.get("author") or "layer_above"))
             if op == "layer_apply_loop":
                 # The loop travels as the declaration itself, not as a path: a
                 # structure is what a configuration writes, and the only thing
                 # the parent could hand over as a directory is a copy of it.
                 return link.apply_loop(request.get("loop") or {}, str(request.get("version") or ""),
-                                       str(request.get("note") or ""))
+                                       str(request.get("note") or ""),
+                                       str(request.get("author") or "layer_above"))
             return link.apply_harness(str(request.get("path") or ""), str(request.get("version") or ""),
                                       str(request.get("note") or ""))
         if op == "trace":
@@ -379,9 +426,25 @@ class ChildControlServer:
         _pump(conn, tunnel)
 
 
+def _peer_pid(conn: socket.socket) -> int | None:
+    """The pid on the other end of a Unix socket, where the platform says (Linux)."""
+    option = getattr(socket, "SO_PEERCRED", None)
+    if option is None:
+        return None
+    try:
+        import struct
+        raw = conn.getsockopt(socket.SOL_SOCKET, option, struct.calcsize("3i"))
+        return struct.unpack("3i", raw)[0]
+    except (OSError, ValueError):
+        return None
+
+
 class ChildControlClient:
-    def __init__(self, path: str | Path, timeout_s: float = 120.0):
+    """A connection to a child's control socket, carrying a driver token when it has one."""
+
+    def __init__(self, path: str | Path, timeout_s: float = 120.0, *, token: str | None = None):
         self.path, self.timeout_s = str(path), timeout_s
+        self.token = token
 
     def _connect(self) -> socket.socket:
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -394,6 +457,8 @@ class ChildControlClient:
         return conn
 
     def call(self, op: str, **fields) -> dict:
+        if self.token and op in DRIVER_OPS and "token" not in fields:
+            fields["token"] = self.token
         conn = self._connect()
         try:
             _send(conn, {"op": op, **fields})
@@ -468,6 +533,14 @@ class _Child:
     usage: dict = field(default_factory=dict)
     stop_requested: bool = False
     done: threading.Event = field(default_factory=threading.Event)
+    #: This service's driver token for the child: the owner's from ``start``,
+    #: an adopter's own from ``adopt``.
+    token: str | None = None
+    #: Set on a child this service adopted rather than started: it has no
+    #: process to poll or signal, only the pid the owner recorded.
+    adopted: bool = False
+    pid: int | None = None
+    owner: str | None = None
 
     @property
     def run_dir(self) -> Path:
@@ -477,7 +550,7 @@ class _Child:
         return {"schema_version": CHILD_SCHEMA, "child_id": self.id, "purpose": self.purpose,
                 "state": self.state, "harness_sha256": self.harness_sha256,
                 "started_at": self.started_at, "ended_at": self.ended_at, "returncode": self.returncode,
-                "pid": self.process.pid if self.process is not None else None,
+                "pid": self.process.pid if self.process is not None else self.pid,
                 "result": self.result, "usage": self.usage, "run_dir": str(self.run_dir)}
 
 
@@ -524,14 +597,21 @@ class ChildRunService:
     """
 
     def __init__(self, host, *, source, patch=None, budget=None, limits: ChildLimits | None = None,
-                 python: str | None = None, poll_s: float = 5.0):
+                 python: str | None = None, poll_s: float = 5.0, label: str = ""):
         from rsiplat.run_config import RunConfig
         self.host = host
+        #: How this service names itself as a driver (``driver_transferred``,
+        #: ``child_adopted``).
+        self.label = str(label or "owner")
+        self._stop_routes: dict[str, Any] = {}
         self.limits = limits or ChildLimits()
         self.python = python or sys.executable
         self.patches = overlay_list(patch or [], "child patch")
         self.budget = dict(budget or {})
-        if isinstance(source, Mapping):
+        if source is None:
+            # An adopter: it drives children somebody else started.
+            self.source_raw, self.source_path = None, None
+        elif isinstance(source, Mapping):
             self.source_raw, self.source_path = json.loads(json.dumps(source)), None
         else:
             self.source_path = Path(source).resolve()
@@ -545,6 +625,11 @@ class ChildRunService:
         self._poll_s = poll_s
         self._reaper = threading.Thread(target=self._reap, daemon=True, name="child-reaper")
         self._reaper.start()
+
+    @classmethod
+    def adopter(cls, host, *, label: str, poll_s: float = 5.0) -> "ChildRunService":
+        """A service that starts nothing and drives children it adopts."""
+        return cls(host, source=None, poll_s=poll_s, label=label)
 
     # ---- admission
     def _admit(self, purpose: str) -> None:
@@ -616,11 +701,14 @@ class ChildRunService:
         return budget
 
     # ---- lifecycle
-    def start(self, *, purpose: str, harness: Path, name: str | None = None) -> str:
+    def start(self, *, purpose: str, harness: Path, name: str | None = None,
+              extra_patch=None) -> str:
         from rsiplat.artifacts import path_identity
         from rsiplat.self_iteration import validate_harness
         if purpose not in PURPOSES:
             raise ChildRunError("unknown child purpose", "invalid")
+        if self.source_raw is None:
+            raise ChildRunError("an adopting service starts no children of its own", "policy")
         validate_harness(harness)
         with self._lock:
             self._admit(purpose)
@@ -642,7 +730,7 @@ class ChildRunService:
             if budget:
                 platform["task_setup"] = {"options": {"overrides": {"budget": budget}}}
             # The config author's patches, then this platform binding.
-            overlay = [*self.patches, platform]
+            overlay = [*self.patches, *overlay_list(extra_patch or [], "extra patch"), platform]
             source = self.source_path
             if source is None:
                 source = root / "source.json"
@@ -653,7 +741,8 @@ class ChildRunService:
             except (ValueError, KeyError, TypeError, OSError) as error:
                 shutil.rmtree(folder, ignore_errors=True)
                 raise ChildRunError("child configuration rejected: " + scrub(str(error))[:500], "invalid") from None
-            child = _Child(child_id, purpose, root, path_identity(frozen)["sha256"], control["socket"], time.time())
+            child = _Child(child_id, purpose, root, path_identity(frozen)["sha256"], control["socket"], time.time(),
+                           token=secrets.token_hex(16), owner=self.label)
             env = {key: value for key, value in os.environ.items()
                    if not key.startswith("RSI_AGENT_GATE") and key != "RSIPLAT_SSH_DIR"}
             with (root / "controller.out").open("w") as out, (root / "controller.log").open("w") as err:
@@ -682,6 +771,9 @@ class ChildRunService:
             with self._lock:
                 running = [c for c in self._children.values() if c.state == "running"]
             for child in running:
+                if child.adopted:
+                    self._watch_adopted(child)
+                    continue
                 code = child.process.poll()
                 if code is None and time.time() - child.started_at > self.limits.timeout_s:
                     self.stop(child.id, reason="timeout")
@@ -710,6 +802,93 @@ class ChildRunService:
                 gpu_s=child.usage["gpu_s"], tokens=child.usage["tokens"])
             child.done.set()
 
+    # ---- drivers
+    def child_ref(self, child_id: str) -> dict:
+        """What another service needs to adopt this child: never its token."""
+        child = self.get(child_id)
+        if child.adopted:
+            raise ChildRunError("only the owner hands out a child to adopt", "policy")
+        return {"child_id": child.id, "purpose": child.purpose, "root": str(child.root),
+                "socket": child.socket, "pid": child.process.pid if child.process is not None else None,
+                "harness_sha256": child.harness_sha256, "started_at": child.started_at,
+                "owner": self.label}
+
+    def adopt(self, child_ref: Mapping, *, owner=None, token: str | None = None) -> str:
+        """Drive a child another service started, without starting anything.
+
+        The handle has no process: liveness is the pid the owner recorded plus
+        the owner's ``child.json``, and the end is read from what the owner
+        writes there. ``owner`` is the owning service (or anything with a
+        ``stop(child_id, reason=...)``): an adopter's stop is routed to it,
+        because only the owner may signal the process it started. ``token``
+        is the driver token the owner already lent the lease to, when the
+        owner drew it (a stack edit, ``rsiplat.stack_host``); otherwise one is
+        drawn here and the owner hands the lease to it later.
+        """
+        ref = dict(child_ref)
+        child_id = str(ref.get("child_id") or "")
+        pid = ref.get("pid")
+        if not _ID.fullmatch(child_id) or type(pid) is not int or pid < 2:
+            raise ChildRunError("a child to adopt names its id and the pid its owner started", "invalid")
+        with self._lock:
+            if child_id in self._children:
+                raise ChildRunError("this service already holds that child", "invalid")
+            child = _Child(child_id, str(ref.get("purpose") or "layer"), Path(str(ref["root"])),
+                           str(ref.get("harness_sha256") or ""), str(ref["socket"]),
+                           float(ref.get("started_at") or time.time()), state="running",
+                           token=str(token) if token else secrets.token_hex(16), adopted=True, pid=pid,
+                           owner=str(ref.get("owner") or ""))
+            if not _alive(pid):
+                raise ChildRunError("the child to adopt is not running", "not_running")
+            self._children[child_id] = child
+            if owner is not None:
+                self._stop_routes[child_id] = owner
+        self.host.trajectory_journal().append("child_adopted", child_id=child_id, owner=child.owner,
+                                              adopter=self.label, pid=pid)
+        return child_id
+
+    def _watch_adopted(self, child: _Child) -> None:
+        """An adopted child ended when its pid is gone or its owner wrote an end."""
+        recorded = {}
+        try:
+            recorded = json.loads((child.root / "child.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        state = str(recorded.get("state") or "")
+        if _alive(child.pid) and state in {"", "starting", "running"}:
+            return
+        with self._lock:
+            if child.state != "running":
+                return
+            child.state = state if state and state != "running" else "ended"
+            child.returncode = recorded.get("returncode")
+            child.ended_at = recorded.get("ended_at") or time.time()
+            child.result = dict(recorded.get("result") or {}) or child_result(child.run_dir)
+        # Nothing is charged here: the owner charges the run it started.
+        child.done.set()
+
+    def claim(self, child_id: str, *, holder: str | None = None) -> dict:
+        """Open the child's driver lease with this owner's token (while its boundary is held)."""
+        child = self.get(child_id)
+        return self.control(child_id).call("layer_claim", token=child.token,
+                                           holder=str(holder or self.label))
+
+    def reclaim(self, child_id: str) -> dict:
+        """The owner takes the lease back from whoever drives (while held)."""
+        child = self.get(child_id)
+        if child.adopted:
+            raise ChildRunError("only the run that started a child takes its lease back", "policy")
+        return self.control(child_id).call("layer_reclaim", token=child.token)
+
+    def handoff(self, child_id: str, *, to_token: str, to: str) -> dict:
+        """Give the lease this service holds on ``child_id`` to the holder of ``to_token``."""
+        child = self.get(child_id)
+        return self.control(child_id).call("layer_handoff", from_token=child.token, to_token=to_token, to=to)
+
+    def token_of(self, child_id: str) -> str:
+        """This service's own token for ``child_id``: what a driver hands the lease back to."""
+        return str(self.get(child_id).token or "")
+
     def wait(self, child_id: str, timeout_s: float | None = None) -> dict:
         child = self.get(child_id)
         if not child.done.wait(timeout_s):
@@ -718,6 +897,14 @@ class ChildRunService:
 
     def stop(self, child_id: str, *, reason: str = "parent") -> None:
         child = self.get(child_id)
+        if child.adopted:
+            owner = self._stop_routes.get(child.id)
+            if owner is None:
+                raise ChildRunError("an adopted child is stopped by the run that started it", "policy")
+            self.host.trajectory_journal().append("child_run_stop_routed", child_id=child.id, reason=reason,
+                                                  owner=child.owner, adopter=self.label)
+            owner.stop(child.id, reason=f"{reason} (asked by {self.label})")
+            return
         with self._lock:
             if child.state != "running" or child.stop_requested:
                 return
@@ -755,7 +942,8 @@ class ChildRunService:
         """
         with self._lock:
             self._closed = True
-            running = [c for c in self._children.values() if c.state == "running"]
+            # An adopter leaves the children it adopted to their owner.
+            running = [c for c in self._children.values() if c.state == "running" and not c.adopted]
         finalizing = [c for c in running if self._past_its_agent_session(c)]
         if finalizing:
             deadline = time.time() + self.limits.finalize_grace_s
@@ -766,7 +954,7 @@ class ChildRunService:
             for child in finalizing:
                 child.done.wait(max(0.0, deadline - time.time()))
             with self._lock:
-                running = [c for c in self._children.values() if c.state == "running"]
+                running = [c for c in self._children.values() if c.state == "running" and not c.adopted]
         for child in running:
             self.stop(child.id, reason="parent_closing")
         deadline = time.time() + self.limits.stop_grace_s + 60
@@ -798,7 +986,19 @@ class ChildRunService:
         child = self.get(child_id)
         if child.state != "running":
             raise ChildRunError("child run is not running", "not_running")
-        return ChildControlClient(child.socket)
+        return ChildControlClient(child.socket, token=child.token)
+
+
+def _alive(pid: int | None) -> bool:
+    if pid is None:
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 _SOCKET_DIR_ENV = "RSIPLAT_SOCKET_DIR"

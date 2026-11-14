@@ -83,9 +83,11 @@ What this runner still does not do
   has no coordinate for the *n*-th sibling of a fanned-out operation, so eight
   siblings would record the same ``produced_by`` and be indistinguishable in
   the ledger. Refusing says so; running once said nothing.
-* The placement an operation declares is read and must be ``inline``: a step is
-  run in this process. The other value is implemented nowhere, and a runner
-  that accepted it would be claiming a capability that does not exist.
+* A step is run in this process unless it is a ``newloop`` declared
+  ``placement: process``. That cycle is walked by another process, and the
+  runner executes it only through a :class:`ProcessCycle` the host registered
+  under the operation's name in the ``process_cycles`` service; without one the
+  step is refused rather than walked inline.
 * ``EXPERIMENT`` is :data:`~rsiplat.loop_structure.FRAMEWORK_OWNED_POSITION`.
   Evaluating the candidate is not an operator position in either framework this
   was built against, so the runner does not invent an operation for it; a host
@@ -128,6 +130,40 @@ RESERVED_CALL_KEYS: tuple[str, ...] = ("step", "position", "round", "options",
 
 class LoopRunError(RuntimeError):
     """A step the loop cannot execute as declared."""
+
+
+#: The service a host registers its :class:`ProcessCycle` objects under, by
+#: the name of the ``placement: process`` newloop each one executes.
+PROCESS_CYCLES = "process_cycles"
+
+
+class ProcessCycle:
+    """A ``newloop`` whose cycle another operating-system process walks.
+
+    The runner cannot walk it: its positions are being walked elsewhere, by
+    another run. What this run does with that cycle is three things, and they
+    are the hooks:
+
+    * :meth:`start` -- bring the other process into being (spawn it, or adopt
+      one that already runs) before the first lap; what it hands back is what
+      the outer structure's ``available`` declares.
+    * :meth:`lap` -- this lap's step: hand the cycle what the earlier steps
+      decided and let it run its next round. Called with the step's call
+      mapping, and returns the operation's declared outputs, exactly like a
+      plugin.
+    * :meth:`finish` -- the other process has ended; called with its record.
+    """
+
+    def start(self, adopt: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
+        """Spawn the other process, or with ``adopt`` (a child reference its
+        owner handed out) drive one that already runs, without starting it."""
+        raise NotImplementedError
+
+    def lap(self, call: Mapping[str, Any]) -> Mapping[str, Any]:
+        raise NotImplementedError
+
+    def finish(self, record: Mapping[str, Any]) -> None:
+        raise NotImplementedError
 
 
 class StopLap(Exception):
@@ -192,6 +228,35 @@ def declared_selections(structure: LoopStructure) -> tuple[str, ...]:
     return tuple(seen.values())
 
 
+def registered_forms(selections, group: str = OPERATION_GROUP) -> tuple[str, ...]:
+    """Bare names the platform registers, spelled where their code is.
+
+    A source snapshot has no distribution metadata, so a bare ``prompt_edit``
+    would find no entry point there. A bare name that no installed
+    distribution declares and :data:`rsiplat.loop_operations.REGISTERED_OPERATIONS`
+    does is resolved as ``name = module:attr`` from that table; every other
+    selection is passed through unchanged.
+    """
+    selections = tuple(selections)
+    if group != OPERATION_GROUP:
+        return selections
+    from rsiplat.loop_operations import REGISTERED_OPERATIONS
+    from rsiplat.plugin_reference import installed
+
+    found = None
+    out = []
+    for selection in selections:
+        text = str(selection)
+        name = text.strip()
+        if "=" not in text and name in REGISTERED_OPERATIONS:
+            if found is None:
+                found = {entry.name for entry in installed(group)}
+            if name not in found:
+                text = f"{name} = {REGISTERED_OPERATIONS[name]}"
+        out.append(text)
+    return tuple(out)
+
+
 def resolve_operations(structure: LoopStructure, *, package_root: Path | str | None = None,
                        group: str = OPERATION_GROUP) -> dict[str, Any]:
     """Resolve and load every operation the structure names.
@@ -204,7 +269,7 @@ def resolve_operations(structure: LoopStructure, *, package_root: Path | str | N
     """
     from rsiplat.plugin_reference import resolve
 
-    selections = declared_selections(structure)
+    selections = registered_forms(declared_selections(structure), group)
     if not selections:
         return {}
     entries = resolve(group, selections, package_root=package_root)
@@ -230,7 +295,7 @@ def resolve_one(selection: str, *, package_root: Path | str | None = None,
     """
     from rsiplat.plugin_reference import resolve
 
-    for entry in resolve(group, (selection,), package_root=package_root):
+    for entry in resolve(group, registered_forms((selection,), group), package_root=package_root):
         operator = entry.load()
         if not callable(operator):
             raise LoopRunError(
@@ -543,14 +608,23 @@ class LoopRunner:
                 f"{int(operation.fanout)}; Step.id has no coordinate for the "
                 "n-th sibling of a fanned-out operation, so every sibling "
                 "would record the same produced_by")
+        cycle = None
         if operation.placement.value != "inline":
-            raise LoopRunError(
-                f"{step.id} ({operation.name!r}) asks to run "
-                f"{operation.placement.value}; only inline is implemented, and "
-                "accepting the other value would claim a capability that is "
-                "declarable and implemented nowhere")
+            cycle = (self.services.get(PROCESS_CYCLES) or {}).get(operation.name)
+            if operation.newloop is None or cycle is None:
+                raise LoopRunError(
+                    f"{step.id} ({operation.name!r}) asks to run "
+                    f"{operation.placement.value}, and this run registered no process cycle "
+                    f"under that name in {PROCESS_CYCLES!r}; only inline runs without one, and "
+                    "walking another process's cycle here would execute its lap in the wrong "
+                    "process")
         inputs = self.hand_over(step, operation, pool)
         started = time.monotonic()
+        if cycle is not None:
+            returned = cycle.lap(OperationCall(step=step, operation=operation, inputs=inputs,
+                                               run_dir=self.run_dir,
+                                               services=self.services).to_mapping())
+            return self.finish(step, operation, inputs, returned, started)
         if operation.newloop is not None:
             return self.perform_newloop(step, operation, inputs, started)
         if operation.performer is Performer.AGENT and self.session is not None:
@@ -761,7 +835,9 @@ __all__ = [
     "OPERATION_GROUP",
     "OperationCall",
     "OperationOutcome",
+    "PROCESS_CYCLES",
     "PositionCredit",
+    "ProcessCycle",
     "RESERVED_CALL_KEYS",
     "SCHEMA_VERSION",
     "StopLap",

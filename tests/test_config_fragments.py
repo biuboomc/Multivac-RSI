@@ -37,6 +37,10 @@ COUPLED = {
     "startup_node": "a startup node is recorded from the baseline that runs before the Agent",
     "rjob_cpu_shared_pool": "an agent pod in one namespace whose evaluator pod stays in another "
                              "submits fine and strands the evaluation hours later",
+    "rjob_avoid_nodes": "a run that keeps its agent pod off a bad node but lets its evaluator "
+                        "pod land there still fails on that node",
+    "rjob_avoid_nodes_layer": "a layer stack's top and its base run each submit their own "
+                              "pods; avoiding the node in one of them alone still lands on it",
 }
 
 

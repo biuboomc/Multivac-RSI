@@ -383,6 +383,18 @@ def _copy(source, destination):
         shutil.copy2(source, destination)
 
 
+def plugin_inventory(plugin, context, inventory: dict) -> dict:
+    """The plugin's last word on the Agent's inventory (``inventory(context, inventory)``), if it has one."""
+    hook = getattr(plugin, "inventory", None)
+    return dict(hook(context, inventory)) if callable(hook) else inventory
+
+
+def plugin_opening_brief(plugin, context, package_brief: str, parts: list) -> list:
+    """The plugin's last word on the opening brief's parts, if it has one."""
+    hook = getattr(plugin, "opening_brief", None)
+    return list(hook(context, package_brief, list(parts))) if callable(hook) else parts
+
+
 class ConfiguredTaskSetup:
     evaluation_binding = "worker_ready"
     finalization_phases = ("final",)
@@ -768,6 +780,7 @@ class ConfiguredTaskSetup:
         required = list(package.host.monitor_rules.required_submission_fields)
         if required:
             inventory.setdefault("required_submission_fields", required)
+        inventory = plugin_inventory(self.plugin, self.context, inventory)
         (rsi / "inventory.json").write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         (rsi / "run_intent.json").write_text(json.dumps(package.host.run_intent.agent_projection(), indent=2) + "\n",
                                              encoding="utf-8")
@@ -775,6 +788,7 @@ class ConfiguredTaskSetup:
         # replaces the package's own opening brief with its configured one.
         parts = [package.agent.opening_brief.rstrip()] if self.agent_config.get("package_brief", True) else []
         parts += [self._resolve(ref).read_text(encoding="utf-8").rstrip() for ref in self.agent_config.get("brief", ())]
+        parts = plugin_opening_brief(self.plugin, self.context, package.agent.opening_brief, parts)
         (rsi / "opening_brief.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
         return stage
 
@@ -841,6 +855,21 @@ class ConfiguredTaskSetup:
             (mount / rel).chmod(mode)
         self._bind_evaluation(host, package, mount, resume=False)
         (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount)}) + "\n", encoding="utf-8")
+
+    def run_agentless(self, host, package):
+        """A run whose plugin has no Agent (a stack host): bind here and run its main path.
+
+        The evaluation is bound on the Host workspace instead of a worker
+        lease's mount -- there is no worker -- and the plugin's ``run_host``
+        stands where the Agent session would, returning a session-shaped report
+        that finalization reads as usual.
+        """
+        mount = Path(host.workspace)
+        for rel, mode in self.writable:
+            (mount / rel).mkdir(parents=True, exist_ok=True)
+            (mount / rel).chmod(mode)
+        self._bind_evaluation(host, package, mount, resume=False)
+        return dict(self.plugin.run_host(self.context))
 
     def _open_probe_set(self, host, package, mount):
         """The session that measures the levels naming a second set, if any.

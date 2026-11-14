@@ -1,0 +1,11 @@
+{
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "driver_relay": {"take_round": 1, "return_round": 2, "heartbeat_s": 10}
+        }
+      }
+    }
+  }
+}

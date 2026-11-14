@@ -234,10 +234,49 @@ def test_fanout_above_one_is_refused_rather_than_quietly_run_once():
 
 
 def test_the_other_run_location_is_refused_rather_than_run_inline():
+    """A process newloop runs only through a cycle the run registered for it."""
+    from rsiplat.loop_structure import LoopStructureError, newloop_operation
+
+    with pytest.raises(LoopStructureError, match="only a newloop can have"):
+        op("mutate", placement="process")
     structure = LoopStructure(operations={
-        Position.CHANGE: (op("mutate", placement="process"),)})
-    with pytest.raises(LoopRunError, match="only inline is implemented"):
-        runner(structure, {"mutate": record()}).lap(1)
+        Position.CHANGE: (newloop_operation("L0", LoopStructure.empty(), outputs=("x",),
+                                            placement="process"),)})
+    with pytest.raises(LoopRunError, match="registered no process cycle"):
+        runner(structure, {}).lap(1)
+
+
+def test_a_process_newloop_is_one_lap_of_the_cycle_registered_for_it():
+    """The other process's round is the step: its cycle is handed the call and
+    returns the declared outputs, which are checked and credited like a plugin's."""
+    from rsiplat.loop_runner import PROCESS_CYCLES, ProcessCycle
+    from rsiplat.loop_structure import newloop_operation
+
+    class Lower(ProcessCycle):
+        def __init__(self):
+            self.calls = []
+
+        def lap(self, call):
+            self.calls.append(call)
+            return {"result": call["inputs"]["decision"] * 2}
+
+    lower = Lower()
+    structure = LoopStructure(operations={
+        Position.CHANGE: (op("decide", outputs=("decision",)),),
+        Position.CHANGE_TO_EXPERIMENT: (newloop_operation(
+            "L0", LoopStructure.all_free(), inputs=("decision",), outputs=("result",),
+            covers={Position.CHANGE_TO_EXPERIMENT: ("result",), Position.EXPERIMENT: ("result",)},
+            placement="process"),)})
+    lap = runner(structure, {"decide": record(decision=21)},
+                 services={PROCESS_CYCLES: {"L0": lower}}).lap(3)
+    assert lap.carried["result"] == 42 and lower.calls[0]["round"] == 3
+    assert lap.steps[1].nested == ()
+    assert {row.position.value: row.operation for row in lap.satisfied()}["experiment"] == "L0"
+    missing = Lower()
+    missing.lap = lambda call: {}
+    with pytest.raises(LoopRunError, match="declares output"):
+        runner(structure, {"decide": record(decision=1)},
+               services={PROCESS_CYCLES: {"L0": missing}}).lap(1)
 
 
 def test_an_unresolved_selection_names_the_group_it_was_looked_for_in():

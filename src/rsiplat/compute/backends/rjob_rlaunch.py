@@ -1134,8 +1134,9 @@ class RjobRlaunchBackend:
         with self._lock:
             previous_platform_name = self._platform_rsi_name
             platform_name = self._resolve_platform_rsi_dir(req.spec.role)
-            if req.spec.role is Role.HEVAL:
-                # A sealed evaluator has its own child mount. It must not
+            if req.spec.role in (Role.HEVAL, Role.ENV):
+                # A sealed evaluator has its own child mount, and so does an
+                # ``env`` sandbox (a script operation's lease). Neither may
                 # become the target of a later research TRAIN/INFER remount.
                 self._platform_rsi_name = previous_platform_name
         platform_mount = self._platform_rsi_mount(platform_name)

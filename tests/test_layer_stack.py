@@ -1,0 +1,229 @@
+"""A layer's own cycle as a structure of registered operations (design step 3).
+
+The behaviour of a layer stack must not change: the same events in the same
+order, the same declaration (and so the same digest) for every shipped
+configuration, the same verdict. What changes is that the cycle a layer walks
+at a boundary is a :class:`LoopStructure` of ``layer.*`` operations, its lower
+run is a ``placement: process`` newloop, and the operator can patch the
+layer's own activation settings through the step-1 patch path -- and nothing
+else of it.
+"""
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from rsiplat.loop_operations import REGISTERED_OPERATIONS
+from rsiplat.loop_operations.layer import declare, layer_operations, nested_cycle
+from rsiplat.loop_operations.stack import (ACTIVATION, AGENT_ACTIVATION, STACK_OPERATIONS, accept,
+                                           check_stack_patch, compile_stack, is_stack,
+                                           process_newloop, validate_decision)
+from rsiplat.loop_patch import (LoopPatchError, StructureChain, apply_patch, digest,
+                                queue_operator_patch)
+from rsiplat.loop_structure import LoopStructure, Placement, Position
+
+from tests.test_layers import _one_round, _stack_of_one
+
+ROOT = Path(__file__).parents[1]
+
+#: The declaration digest of every shipped layered configuration, read from
+#: the base commit (4f945375) before this step. The declaration is what a run
+#: records, so it must not move when the executed cycle does.
+DECLARATION_DIGESTS = {
+    "framing_budget_fewshots_p008_aes_sbox_circuit.json": "da96382e",
+    "framing_fewshots_p006_labs_100.json": "da96382e",
+    "framing_fewshots_p008_aes_sbox_circuit.json": "da96382e",
+    "layered2_ai4ai_dpo.json": "da96382e",
+    "layered2_budget_fewshots_p008_aes_sbox_circuit.json": "da96382e",
+    "layered2_fewshots_p006_labs_100.json": "da96382e",
+    "layered2_fewshots_p008_aes_sbox_circuit.json": "da96382e",
+    "layered2_loop_epfl_lut6_synthesis.json": "b645fe87",
+    "layered2_loop_epfl_lut6_synthesis_accepted_top.json": "b645fe87",
+    "layered_aime26.json": "cc09db3c",
+    "layered_epfl_lut6_synthesis.json": "b95e6735",
+    "layered_fewshots_p003_ramsey_r46.json": "b95e6735",
+    "layered_fewshots_p005_cap_set_8d.json": "b95e6735",
+    "layered_fewshots_p006_labs_100.json": "b95e6735",
+    "layered_fewshots_p008_aes_sbox_circuit.json": "b95e6735",
+    "layered_gpqa.json": "cc09db3c",
+    "layered_iea37_wind_layout.json": "b95e6735",
+    "layered_miplib2017_primal.json": "b95e6735",
+    "layered_roadef2020_rte_maintenance.json": "b95e6735",
+    "layered_roadef2026_segment_routing.json": "b95e6735",
+    "stack_host_loop_epfl_lut6_synthesis.json": "b645fe87",
+    "val_ai4ai_double_codex.json": "da96382e",
+    "val_tasr26_double_dsh.json": "da96382e",
+}
+
+
+def _shipped_layers():
+    out = {}
+    for path in sorted((ROOT / "examples/run_configs").glob("*.json")):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        evaluation = ((raw.get("task_setup") or {}).get("options") or {}).get("evaluation") or {}
+        layers = (evaluation.get("options") or {}).get("layers")
+        if evaluation.get("plugin") == "layer" and layers:
+            out[path.name] = (layers, (evaluation.get("options") or {}).get("propagate_up", True))
+    return out
+
+
+def test_every_shipped_layered_config_compiles_and_keeps_its_declaration():
+    shipped = _shipped_layers()
+    assert sorted(shipped) == sorted(DECLARATION_DIGESTS)
+    for name, (layers, propagate_up) in shipped.items():
+        declaration = declare(layers)
+        assert digest(declaration).split(":")[1][:8] == DECLARATION_DIGESTS[name], name
+        for height in range(1, len(layers) + 1):
+            own = declare(layers[:height])
+            executed = compile_stack(own, index=height, propagate_up=propagate_up)
+            assert is_stack(executed), name
+            lower = process_newloop(executed)
+            assert lower.name == f"L{height - 1}" and lower.placement is Placement.PROCESS
+            assert lower.newloop == nested_cycle(own), "the cycle below is carried unchanged"
+            assert LoopStructure.from_dict(executed.to_dict()) == executed
+            agent, = executed.at(Position.CHANGE)
+            settings = layers[height - 1]
+            if "max_turns_per_activation" in settings:
+                assert agent.options["max_turns_per_activation"] == settings["max_turns_per_activation"]
+            assert executed.at(Position.OBSERVE_TO_CHANGE)[0].options["activation"] == \
+                (settings.get("activation") or {"plugin": "schedule"})
+
+
+def test_the_layer_operations_are_registered_and_kept_out_of_a_lower_loop():
+    for name in STACK_OPERATIONS:
+        assert REGISTERED_OPERATIONS[name] == "rsiplat.loop_operations.stack:" + name.split(".", 1)[1]
+    executed = compile_stack(declare([{}]), index=1, propagate_up=True)
+    # A configured loop below may not select them: they need a stack to drive.
+    assert len(layer_operations(executed)) == 7
+    with pytest.raises(Exception, match="only a newloop"):
+        type(process_newloop(executed))(name="x", plugin="p", placement="process")
+
+
+def test_validate_decision_names_the_object_the_decision_changed():
+    def validated(decision):
+        return validate_decision({"inputs": {"decision": decision}})["validated"]
+    assert validated({"kind": "commit", "version": "v002"})["lower_harness"] == "v002"
+    assert validated({"kind": "revert", "version": "v000"})["lower_harness"] == "v000"
+    assert validated({"kind": "loop", "version": "v0001"}) == {"kind": "loop", "lower_harness": None,
+                                                             "lower_loop": "v0001"}
+    assert validated({"kind": "pass"})["lower_harness"] is None
+    assert validated(None) == {"kind": None, "lower_harness": None, "lower_loop": None}
+
+
+def test_accept_reads_the_declared_origin():
+    completed = {"state": "completed", "result": {"task_finalization": {"ok": False, "base": {"b": 1}}}}
+    assert accept({"lower": completed, "accepted": "top", "lower_is_layer": True}) == \
+        {"ok": True, "base": {"b": 1}}
+    assert accept({"lower": completed, "accepted": "base", "lower_is_layer": True})["ok"] is False
+    sealed = {"state": "completed", "result": {"task_finalization": {"ok": True}}}
+    assert accept({"lower": sealed, "accepted": "base", "lower_is_layer": False}) == \
+        {"ok": True, "base": {"ok": True}}
+    assert accept({"lower": {"state": "failed"}, "accepted": "top"})["ok"] is False
+
+
+# ------------------------------------------------- patching a layer's own cycle
+def _executed():
+    return compile_stack(declare([{"max_turns_per_activation": 24}]), index=1, propagate_up=True)
+
+
+def _patch(base, *ops):
+    return {"schema_version": "rsiplat.loop_patch.v1", "base_version": digest(base), "ops": list(ops)}
+
+
+def test_the_operator_may_set_the_activation_settings_of_a_layer():
+    base = _executed()
+    patch = _patch(base, {"op": "set_options", "at": f"change:{AGENT_ACTIVATION}",
+                          "merge": {"max_turns_per_activation": 25}},
+                   {"op": "set_options", "at": f"observe->change:{ACTIVATION}",
+                    "merge": {"activation": {"plugin": "schedule", "options": {"every": 2}}}})
+    result = apply_patch(base, patch)
+    check_stack_patch(base, patch, result.structure)
+    assert result.structure.at(Position.CHANGE)[0].options["max_turns_per_activation"] == 25
+
+
+@pytest.mark.parametrize("op,code", [
+    ({"op": "swap_plugin", "at": "change:layer.agent_activation", "plugin": "os:system"}, "not_allowed"),
+    ({"op": "remove_op", "at": "experiment->observe:layer.record"}, "not_allowed"),
+    ({"op": "set_options", "at": "change->experiment:L0", "merge": {"x": 1}}, "not_allowed"),
+    ({"op": "set_options", "at": "change:layer.agent_activation", "merge": {"shell": "rm"}}, "invalid"),
+    ({"op": "set_options", "at": "change:layer.agent_activation",
+      "merge": {"max_turns_per_activation": -3}}, "invalid"),
+    ({"op": "set_options", "at": "observe->change:layer.activation",
+      "merge": {"activation": {"plugin": "nobody_registered_this"}}}, "invalid"),
+])
+def test_everything_else_of_a_layer_structure_is_refused(op, code):
+    base = _executed()
+    patch = _patch(base, op)
+    with pytest.raises(LoopPatchError) as caught:
+        check_stack_patch(base, patch, apply_patch(base, patch).structure)
+    assert caught.value.code == code
+
+
+def test_an_operator_patch_takes_effect_at_the_next_boundary(tmp_path):
+    """The step-1 inbox, applied by the layer itself, journaled like a loop's."""
+    coordinator, base, host, broker, _ = _stack_of_one(
+        tmp_path, settings={"max_turns_per_activation": 24, "activation_timeout_s": 30})
+    coordinator.start()
+    chain = StructureChain(host.run_dir / "loop/structures")
+    v0 = chain.current()
+    good = {"schema_version": "rsiplat.loop_patch.v1", "base_version": v0["digest"],
+            "ops": [{"op": "set_options", "at": f"change:{AGENT_ACTIVATION}",
+                     "merge": {"max_turns_per_activation": 25}}]}
+    # Written against the version the good patch makes: refused for what it
+    # asks, not for being stale.
+    after = digest(apply_patch(chain.structure(v0["version"]), good).structure)
+    bad = {"schema_version": "rsiplat.loop_patch.v1", "base_version": after,
+           "ops": [{"op": "swap_plugin", "at": f"change:{AGENT_ACTIVATION}", "plugin": "os:system"}]}
+    queue_operator_patch(host.run_dir / "loop", good, note="one more turn")
+    time.sleep(1.1)  # the inbox is ordered by its timestamped names
+    queue_operator_patch(host.run_dir / "loop", bad)
+    _one_round(base, broker, base.run_dir / "monitor_trajectory.jsonl")
+    assert coordinator.await_activation(5)["state"] == "activation"
+    assert coordinator.max_turns == 25
+    coordinator.pass_("nothing to change")
+    events = [(event, fields) for event, fields in host.journal.events
+              if event in ("loop_structure_patched", "loop_patch_refused")]
+    assert [event for event, _ in events] == ["loop_structure_patched", "loop_patch_refused"]
+    assert events[0][1]["version"] == "v0001" and events[0][1]["source"] == "operator"
+    assert events[1][1]["code"] == "not_allowed"
+    assert [row["version"] for row in chain.records()] == ["v0000", "v0001"]
+    assert is_stack(chain.structure("v0001"))
+    coordinator.close()
+
+
+def test_a_lap_that_fails_still_releases_the_run_below(tmp_path, monkeypatch):
+    """The deadlock guard: a broken operation must not wedge the lower run."""
+    coordinator, base, host, broker, _ = _stack_of_one(tmp_path)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("observe broke")
+
+    monkeypatch.setattr(coordinator, "view", broken)
+    coordinator.start()
+    _one_round(base, broker, base.run_dir / "monitor_trajectory.jsonl")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and coordinator.handled_round < 1:
+        time.sleep(0.02)
+    assert coordinator.handled_round == 1
+    events = [event for event, _ in host.journal.events]
+    assert "layer_lap_error" in events
+    assert base.layer_link.status()["boundary"]["state"] != "held"
+    coordinator.close()
+
+
+def test_the_cli_queues_a_layer_patch_and_refuses_what_a_layer_may_not_take(tmp_path, capsys):
+    from rsiplat import agent_cli
+
+    run_dir = tmp_path / "run"
+    chain = StructureChain(run_dir / "loop/structures")
+    row = chain.ensure_initial(_executed())
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"base_version": row["digest"], "ops": [
+        {"op": "set_options", "at": f"change:{AGENT_ACTIVATION}", "merge": {"max_turns_per_activation": 25}}]}))
+    assert agent_cli.main(["run", "patch-loop", str(run_dir), str(path), "-m", "x"]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    path.write_text(json.dumps({"base_version": row["digest"], "ops": [
+        {"op": "set_options", "at": "change->experiment:L0", "merge": {"x": 1}}]}))
+    assert agent_cli.main(["run", "patch-loop", str(run_dir), str(path), "-m", "x"]) != 0
+    assert json.loads(capsys.readouterr().out)["code"] == "not_allowed"

@@ -1,0 +1,33 @@
+{
+  "task_setup": {
+    "options": {
+      "agent": {
+        "inventory": {
+          "goal": "ACCEPTANCE RUN FOR TYPED LOOP PATCHES. The run below you (L0) is a configured loop on EPFL combinational benchmark LUT-6 mapping, walking its rounds on the platform's loop runner; its structure is your improvement object. In this run you change it with typed patches (rsiplat.loop_patch.v1), not with commit-loop. Follow patch_protocol exactly; it is the experiment this run exists for.",
+          "patch_protocol": [
+            "Every activation brief names the loop below's structure version and its digest (sha256:...). A patch is written against that digest: pass it as --base-version <digest>.",
+            "Activation a001 (after round 1), step 1: run `rsiplat layer commit-patch -m \"stale-base check: written against a digest that is not the loop below\" --patch-from-inventory population_patch --base-version sha256:0000000000000000000000000000000000000000000000000000000000000000`. It MUST be refused with code conflict and your activation stays open. Note the refusal in layer/NOTES.md.",
+            "Activation a001, step 2: run `rsiplat layer commit-patch -m \"population 2 -> 3: one more variant per lap\" --patch-from-inventory population_patch --base-version <the digest from your brief>`. This ends the activation.",
+            "Activation a002 (after round 2): run `rsiplat layer commit-patch -m \"population back to 2: the wider lap did not pay for itself\" --patch-from-inventory second_patch --base-version <the digest from your brief or from rsiplat layer status; it changed after your first patch>`. This ends the activation.",
+            "Any other activation, including the final review: `rsiplat layer pass -m \"<what you saw>\"`.",
+            "If a commit-patch is refused for any reason other than the deliberate stale-base check, read the error, run `rsiplat layer status` to read live.layer.structure.digest, and retry once with that digest; if it is refused again, pass with the error in your note."
+          ],
+          "population_patch": {
+            "schema_version": "rsiplat.loop_patch.v1",
+            "note": "one more variant per lap of FlashRSI's evolve",
+            "ops": [
+              {"op": "set_options", "at": "change:evolve", "merge": {"population": 3}}
+            ]
+          },
+          "second_patch": {
+            "schema_version": "rsiplat.loop_patch.v1",
+            "note": "population back to 2",
+            "ops": [
+              {"op": "set_options", "at": "change:evolve", "merge": {"population": 2}}
+            ]
+          }
+        }
+      }
+    }
+  }
+}

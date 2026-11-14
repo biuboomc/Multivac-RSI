@@ -51,6 +51,7 @@
     "container_device_private_machine": "group",
     "container_device_ssh_namespace": "example-container-ssh-namespace",
     "container_device_image": "registry.example.org/project/rsiplat-container-device@sha256:0000000000000000000000000000000000000000000000000000000000000000",
-    "container_device_registry_credential": "/home/operator/.docker/config.json"
+    "container_device_registry_credential": "/home/operator/.docker/config.json",
+    "rjob_avoid_nodes": "example-node-1,example-node-2"
   }
 }

@@ -1298,16 +1298,18 @@ def _stack_of_one(tmp_path, *, ended="completed", returncode=0, finished=None, f
 def test_each_boundary_is_one_lap_of_the_declared_cycle(tmp_path):
     """The boundary runs on the platform's loop runner, not beside it.
 
-    The layer's work at a boundary is the ``experiment->observe`` step of its
-    own cycle, executed through the one operation contract: the registered
-    ``layer`` object is resolved out of ``rsiplat.loop_operations``, handed
-    exactly its declared ``lower_rounds``, and checked for the
-    ``lower_harness`` it declared. The lap is recorded the way every other
-    configured loop records one.
+    The layer's work at a boundary is one lap of its own cycle -- registered
+    ``layer.*`` operations around the lower run, which is a ``placement:
+    process`` newloop -- executed through the one operation contract: each
+    operation is resolved out of ``rsiplat.loop_operations``, handed exactly
+    its declared inputs, and checked for the outputs it declared. The lap is
+    recorded the way every other configured loop records one.
     """
     coordinator, base, host, broker, _ = _stack_of_one(tmp_path)
     coordinator.start()
-    assert sorted(coordinator.runner.operations) == ["layer"]
+    assert sorted(coordinator.runner.operations) == [
+        "layer.activation", "layer.agent_activation", "layer.await_above", "layer.observe_lower",
+        "layer.propagate_up", "layer.record", "layer.validate_decision"]
     _one_round(base, broker, base.run_dir / "monitor_trajectory.jsonl")
     assert coordinator.await_activation(5)["state"] == "activation"
     coordinator.commit("# base v1 written by the layer")
@@ -1316,20 +1318,36 @@ def test_each_boundary_is_one_lap_of_the_declared_cycle(tmp_path):
     while time.monotonic() < deadline and not laps.is_file():
         time.sleep(0.02)
     lap, = [json.loads(line) for line in laps.read_text().splitlines()]
-    assert [row["step"] for row in lap["steps"]] == ["L1/round/1/change/0",
-                                                     "L1/round/1/experiment->observe/0"]
-    # The lower cycle is another process, so what it produced was handed over.
-    assert lap["steps"][0]["inputs"] == ["lower_rounds", "lower_result"]
-    assert lap["steps"][0]["nested"] == [] and lap["steps"][1]["inputs"] == ["lower_rounds"]
-    assert {row["position"]: row["operation"] for row in lap["satisfied"]} == {
-        "change": "L0", "experiment": "L0", "experiment->observe": "L1"}
-    assert sorted(lap["free_positions"]) == ["change->experiment", "observe", "observe->change"]
-    # And the version the operation produced is the one the layer committed.
-    # Both of the boundary's outputs are carried: this round committed a
-    # harness, so ``lower_loop`` is present and empty rather than absent --
-    # a reader can tell "no loop was committed" from "loops are not a thing
-    # here" only if the name is there either way.
-    assert lap["carried"] == ["lower_harness", "lower_loop", "lower_result", "lower_rounds"]
+    assert [(row["step"], row["operation"]) for row in lap["steps"]] == [
+        ("L1/round/1/observe/0", "layer.await_above"),
+        ("L1/round/1/observe/1", "layer.observe_lower"),
+        ("L1/round/1/observe->change/0", "layer.activation"),
+        ("L1/round/1/change/0", "layer.agent_activation"),
+        ("L1/round/1/change->experiment/0", "layer.validate_decision"),
+        ("L1/round/1/change->experiment/1", "L0"),
+        ("L1/round/1/experiment->observe/0", "layer.record"),
+        ("L1/round/1/experiment->observe/1", "layer.propagate_up")]
+    # The lower cycle is another process: its step is that process's round,
+    # handed the validated decision, and nothing of it is walked here.
+    lower = lap["steps"][5]
+    assert lower["inputs"] == ["validated"] and lower["nested"] == []
+    assert lower["outputs"] == ["lower_result", "lower_rounds", "lower_version"]
+    assert lap["steps"][4]["stated"]["validated"] == {"kind": "commit", "lower_harness": "v001",
+                                                      "lower_loop": None}
+    assert lower["stated"]["lower_version"] == "v001"
+    credited = {(row["position"], row["operation"]) for row in lap["satisfied"]}
+    assert {("change->experiment", "L0"), ("experiment", "L0"),
+            ("change", "layer.agent_activation"), ("experiment->observe", "layer.record")} <= credited
+    assert lap["free_positions"] == []
+    assert lap["carried"] == ["above_release", "activation_kind", "active", "decision",
+                              "history_row", "lower_result", "lower_rounds", "lower_version",
+                              "propagated", "validated", "view"]
+    # The executed structure is versioned like any configured loop's, from v0000.
+    from rsiplat.loop_patch import StructureChain
+    from rsiplat.loop_operations.stack import is_stack
+    chain = StructureChain(host.run_dir / "loop/structures")
+    assert [row["version"] for row in chain.records()] == ["v0000"]
+    assert is_stack(chain.structure("v0000"))
     coordinator.close()
 
 

@@ -910,6 +910,7 @@ def cycle(run: Path) -> dict:
     def compute():
         started = finished = None
         replacements: list = []
+        patches: list = []
         steps: list = []
         for row in stream_lines(run / "monitor_trajectory.jsonl"):
             event = str(row.get("event") or "")
@@ -917,6 +918,14 @@ def cycle(run: Path) -> dict:
                 started = started if started is not None else row
             elif event == "loop_finished":
                 finished = row
+            elif event == "loop_structure_patched":
+                patches.append({
+                    "round": _number(row.get("round")),
+                    "version": str(row.get("version") or ""),
+                    "parent": str(row.get("parent") or ""),
+                    "author": str(row.get("author") or ""),
+                    "when": clock(row.get("ts"), "%m-%d %H:%M:%S"),
+                    "ops": [str(op) for op in (row.get("ops") or ())]})
             elif event == "loop_structure_replaced":
                 replacements.append({
                     "round": _number(row.get("round")),
@@ -954,7 +963,7 @@ def cycle(run: Path) -> dict:
                     "laps_seen": 0, "stopped": "", "finished": False,
                     "at": None, "at_round": None, "at_step": None, "of": CYCLE_LENGTH,
                     "operations": [], "unreached": [], "accounted": False,
-                    "replacements": []}
+                    "replacements": [], "patches": []}
 
         own = [step for step in steps if not step["nested"]]
         free = {str(name) for name in (started.get("free_positions") or ())}
@@ -1018,6 +1027,7 @@ def cycle(run: Path) -> dict:
             # a round boundary, so the positions above are not necessarily the
             # ones the configuration asked for. These rows are what says so.
             "replacements": replacements,
+            "patches": patches,
             "positions": positions,
             "steps": steps}
 
@@ -1106,3 +1116,219 @@ __all__ = ["AttemptSummaries", "OPERATOR_STOP", "STOP_REQUEST", "ZONE", "attempt
            "ago", "budget", "chart", "clock", "counts", "cycle", "highlights", "human",
            "leases", "LEASE_KINDS", "list_facts", "live_runs", "narrative", "quiet_row", "read_facts",
            "receipts", "spend", "stream_lines", "tail_lines"]
+
+
+# ----------------------------------------------------- structure, stack, opdefs
+
+#: Events of the stack, from every journal of a run's tree.
+STACK_EVENTS = ("layer_added", "layer_removed", "stack_levels_recomputed", "child_adopted",
+                "driver_claimed", "driver_transferred", "driver_released", "child_run_started",
+                "child_run_finished")
+#: How deep below a run its child runs are read (root, L1, L0 and one more).
+TREE_DEPTH = 4
+
+
+def _tree(run: Path, depth: int = TREE_DEPTH) -> list:
+    """``(label, run_dir)`` for a run and its child runs, top first."""
+    out = [("", run)]
+    if depth <= 0:
+        return out
+    children = run / "children"
+    try:
+        names = sorted(path.name for path in children.iterdir() if (path / "run").is_dir())
+    except OSError:
+        names = []
+    for name in names:
+        for label, path in _tree(children / name / "run", depth - 1):
+            out.append((name + (">" + label if label else ""), path))
+    return out
+
+
+def _layer_label(item) -> str:
+    """One level of ``stack_levels_recomputed.layers`` as "L2 l002-946a35".
+
+    The journal has carried these as the repr of a dict, so a string that reads
+    as one is parsed (literally, never evaluated) before it is labelled.
+    """
+    if isinstance(item, str) and item.startswith("{"):
+        import ast
+        try:
+            item = ast.literal_eval(item)
+        except (ValueError, SyntaxError):
+            return item
+    if isinstance(item, dict):
+        level = item.get("level")
+        return (f"L{level} " if level is not None else "") + str(item.get("key") or "?")
+    return str(item)
+
+
+def _signature(paths) -> tuple:
+    out = []
+    for path in paths:
+        try:
+            info = path.stat()
+            out.append((str(path), info.st_size, info.st_mtime))
+        except OSError:
+            out.append((str(path), None, None))
+    return tuple(out)
+
+
+def _operations_by_position(loop: dict) -> dict:
+    """position -> [(name, plugin, options digest)], from a stored structure."""
+    import hashlib
+    out = {}
+    for position, rows in dict((loop or {}).get("positions") or {}).items():
+        named = []
+        for row in rows or ():
+            if not isinstance(row, dict):
+                continue
+            options = json.dumps(row.get("options") or {}, sort_keys=True, default=str)
+            named.append((str(row.get("name") or ""), str(row.get("plugin") or ""),
+                          hashlib.sha256(options.encode("utf-8")).hexdigest()[:8]))
+        out[str(position)] = named
+    return out
+
+
+def structure_diff(before: dict | None, after: dict | None) -> list:
+    """What changed between two stored structures, position by position."""
+    a, b = _operations_by_position(before or {}), _operations_by_position(after or {})
+    changes = []
+    for position in [*a, *[name for name in b if name not in a]]:
+        old = {name: (plugin, options) for name, plugin, options in a.get(position, [])}
+        new = {name: (plugin, options) for name, plugin, options in b.get(position, [])}
+        for name in new:
+            if name not in old:
+                changes.append({"position": position, "change": "added", "operation": name,
+                                "plugin": new[name][0]})
+            elif new[name][0] != old[name][0]:
+                changes.append({"position": position, "change": "plugin", "operation": name,
+                                "from": old[name][0], "to": new[name][0]})
+            elif new[name][1] != old[name][1]:
+                changes.append({"position": position, "change": "options", "operation": name})
+        for name in old:
+            if name not in new:
+                changes.append({"position": position, "change": "removed", "operation": name,
+                                "plugin": old[name][0]})
+    return changes
+
+
+def _chain(run: Path) -> list:
+    """The run's structure versions, each with what changed from its parent."""
+    root = run / "loop/structures"
+    rows = [row for row in stream_lines(root / "versions.jsonl")]
+    structures = {}
+    for row in rows:
+        version = str(row.get("version") or "")
+        structures[version] = _load(root / f"{version}.json") if version else None
+    out = []
+    for row in rows:
+        version = str(row.get("version") or "")
+        parent = str(row.get("parent") or "")
+        # The chain names its parent by version; a digest is accepted too.
+        parent_version = parent if parent in structures else next(
+            (str(item.get("version")) for item in rows if parent and item.get("digest") == parent), "")
+        out.append({"version": version, "digest": str(row.get("digest") or "")[:19],
+                    "kind": str(row.get("kind") or ""), "author": str(row.get("author") or ""),
+                    "round": _number(row.get("round")), "note": str(row.get("note") or ""),
+                    "parent": parent_version,
+                    "diff": structure_diff(structures.get(parent_version),
+                                           structures.get(version)) if parent_version else []})
+    return out
+
+
+def structure(run: Path) -> dict:
+    """How a run's loop and stack changed: what a reader needs to replay a layered run.
+
+    Every layer of the tree (this run and its child runs) contributes its
+    structure version chain, each version with its diff from the parent; the
+    stack's own edits and recomputed levels give the topology over rounds;
+    ``child_adopted`` and the ``driver_*`` events say who drove whom; op
+    definitions come with the review each got and the leases their scripts ran
+    in; refused patches come with their reason. Nothing new is recorded for
+    this -- it is all already in the journals and ``loop/`` files.
+    """
+    tree = _tree(run)
+    files = [path / name for _label, path in tree
+             for name in ("monitor_trajectory.jsonl", "loop/structures/versions.jsonl",
+                          "loop/opdefs/opdefs.jsonl", "loop/script_leases.jsonl", "loop/steps.jsonl")]
+    key = ("structure", _signature(files))
+    if key in _cache:
+        return _cache[key]
+    layers, events, refused, defined, reviewed, patched = [], [], [], [], {}, []
+    leases_run, op_rows = [], []
+    for label, path in tree:
+        chain = _chain(path)
+        if chain:
+            layers.append({"run": label or "(this run)", "versions": chain})
+        for row in stream_lines(path / "monitor_trajectory.jsonl"):
+            event = str(row.get("event") or "")
+            where = label or "(this run)"
+            when = clock(row.get("ts"), "%m-%d %H:%M:%S")
+            if event in STACK_EVENTS:
+                events.append({"ts": row.get("ts"), "when": when, "run": where, "event": event,
+                               "round": _number(row.get("round")),
+                               **{name: row[name] for name in (
+                                   "child_id", "label", "version", "author", "height", "index",
+                                   "level", "from", "to", "holder", "reason", "owner", "adopter",
+                                   "pid", "state", "layers", "paths") if name in row}})
+            elif event == "loop_patch_refused":
+                refused.append({"when": when, "run": where, "round": _number(row.get("round")),
+                                "author": str(row.get("author") or ""), "code": str(row.get("code") or ""),
+                                "op_index": row.get("op_index"),
+                                "error": str(row.get("error") or row.get("reason") or "")[:300]})
+            elif event == "loop_op_defined":
+                defined.append({"when": when, "run": where, "round": _number(row.get("round")),
+                                "name": str(row.get("name") or ""), "ref": str(row.get("ref") or ""),
+                                "kind": str(row.get("kind") or ""), "author": str(row.get("author") or ""),
+                                "new": bool(row.get("new"))})
+            elif event == "loop_op_reviewed":
+                reviewed[str(row.get("ref") or "")] = list(row.get("flags") or [])
+            elif event == "loop_structure_patched":
+                patched.append({"when": when, "run": where, "round": _number(row.get("round")),
+                                "version": str(row.get("version") or ""),
+                                "author": str(row.get("author") or ""),
+                                "ops": [str(op) for op in (row.get("ops") or ())]})
+        for row in stream_lines(path / "loop/script_leases.jsonl"):
+            leases_run.append({"run": label or "(this run)", **{name: row.get(name) for name in (
+                "round", "definition", "lease_id", "role", "cpu", "gpu", "mem_gb", "network", "mounts",
+                "phases", "exit_codes", "ok", "error")}})
+        for row in stream_lines(path / "loop/steps.jsonl"):
+            if not row.get("plugin"):
+                continue
+            place = _place(row.get("step"))
+            op_rows.append({"run": label or "(this run)", "step": str(row.get("step") or ""),
+                            "round": place[0] if place else None,
+                            "position": place[1].value if place else "",
+                            "operation": str(row.get("operation") or ""),
+                            "plugin": str(row.get("plugin") or ""),
+                            "definition": str(row.get("definition") or ""),
+                            "structure_version": str(row.get("structure_version") or ""),
+                            "options_digest": str(row.get("options_digest") or "")})
+    events.sort(key=lambda item: str(item.get("ts") or ""))
+    for item in defined:
+        item["flags"] = reviewed.get(item["ref"])
+    edits = [{"round": item.get("round"), "op": "insert" if item["event"] == "layer_added" else "remove",
+              "label": item.get("label"), "child_id": item.get("child_id"),
+              "version": item.get("version"), "author": item.get("author"),
+              "height": item.get("height"), "when": item["when"]}
+             for item in events
+             if item["event"] in ("layer_added", "layer_removed") and item["run"] == "(this run)"]
+    topology = [{"round": item.get("round"), "when": item["when"], "height": item.get("height"),
+                 "index": item.get("index"),
+                 "layers": [_layer_label(layer) for layer in (item.get("layers") or ())],
+                 "paths": item.get("paths")}
+                for item in events if item["event"] == "stack_levels_recomputed" and item["run"] == "(this run)"]
+    drivers = [{key: item.get(key) for key in ("when", "run", "event", "round", "child_id", "from", "to",
+                                               "holder", "reason", "owner", "adopter")}
+               for item in events if item["event"].startswith("driver_") or item["event"] == "child_adopted"]
+    result = {"layers": layers, "stack_edits": edits, "topology": topology, "drivers": drivers,
+              "events": [{key: value for key, value in item.items() if key != "ts"} for item in events],
+              "patches": patched, "refused": refused, "definitions": defined,
+              "script_leases": leases_run, "operations": op_rows,
+              "flagged": [item for item in defined if item.get("flags")]
+                         + [item for item in leases_run if item.get("gpu") or (item.get("cpu") or 0) > 4
+                            or item.get("mounts")]}
+    if len(_cache) > 256:
+        _cache.clear()
+    _cache[key] = result
+    return result
