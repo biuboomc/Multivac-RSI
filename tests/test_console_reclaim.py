@@ -83,3 +83,37 @@ def test_a_plan_is_shown_with_every_part_it_frees_counted_once():
 def test_a_plan_missing_a_part_still_counts():
     assert reclaim_freed_bytes({"deleted_bytes": 5}) == 5
     assert reclaim_freed_bytes({}) == 0
+
+
+def _runs(tmp_path):
+    import json
+    import os
+    root = tmp_path / "runs"
+    for name in ("a-run", "b-run", "c-pinned"):
+        (root / name / "control").mkdir(parents=True)
+        (root / name / "ledger.jsonl").write_text(json.dumps({"ts": 1.0}) + "\n", encoding="utf-8")
+        os.utime(root / name / "ledger.jsonl", (1.0, 1.0))
+    (root / "c-pinned/control/storage_pin.json").write_text("{}", encoding="utf-8")
+    (root / "leftover").mkdir()
+    (tmp_path / "store/objects").mkdir(parents=True)
+    return root
+
+
+def test_the_outline_names_every_run_and_its_refusal_without_sizing_any(tmp_path, monkeypatch):
+    root = _runs(tmp_path)
+    monkeypatch.setattr(storage, "_files", lambda path: pytest.fail("the outline walked a run"))
+    outline = storage.reclaim_outline(root, quiet_s=60.0, active=lambda run: False)
+    by_name = {row["run"]: row for row in outline}
+    assert set(by_name) == {"a-run", "b-run", "c-pinned", "leftover"}
+    assert by_name["a-run"]["refused"] == "" and by_name["leftover"]["stray"] is True
+    assert "pinned" in by_name["c-pinned"]["refused"]
+
+
+def test_the_exact_plan_says_where_it_has_got_to(tmp_path):
+    root = _runs(tmp_path)
+    seen = []
+    storage.reclaim(root, tmp_path / "store", quiet_s=60.0, active=lambda run: False,
+                    progress=lambda done, total, name: seen.append((done, total, name)))
+    assert [name for _done, _total, name in seen] == [
+        "a-run", "b-run", "c-pinned", "leftover", "collecting the store"]
+    assert seen[0][:2] == (0, 4) and seen[-1][:2] == (4, 4)

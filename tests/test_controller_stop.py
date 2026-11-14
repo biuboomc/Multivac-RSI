@@ -194,3 +194,44 @@ def test_stopped_driver_proxy_does_not_wait_for_a_stalled_client():
         assert time.monotonic() - began < 10
     finally:
         client.close()
+
+
+def test_an_operator_stop_is_recorded_as_one_with_who_and_when(tmp_path, monkeypatch):
+    """The two runs stopped from the consoles on 11-12 ended with stop null and
+    a ControllerStop with no stage, and both consoles listed one as active."""
+    import json
+    from rsiplat.run_facts import read_facts
+    path, _raw = setup_config(tmp_path)
+    config = RunConfig.load(path)
+
+    def interrupted(host, spec):
+        request = config.run_dir / "control/stop_request.json"
+        request.write_text(json.dumps({"reason": "operator_stop", "by": "someone",
+                                       "via": "web console", "at": 1762398420.0}),
+                           encoding="utf-8")
+        raise ControllerStop("SIGTERM")
+
+    monkeypatch.setattr("rsiplat.run_config.run_agent_process", interrupted)
+    with pytest.raises(ControllerStop):
+        run_from_config(config)
+    result = json.loads((config.run_dir / "control/monitor_result.json").read_text(encoding="utf-8"))
+    assert result["stop"] == "operator_stop" and result["ok"] is False
+    assert result["stop_request"]["by"] == "someone" and result["stop_request"]["via"] == "web console"
+    rows = [json.loads(line) for line in
+            (config.run_dir / "monitor_trajectory.jsonl").read_text(encoding="utf-8").splitlines()]
+    stopped = [row for row in rows if row.get("event") == "controller_stop"]
+    assert stopped and stopped[-1]["stop"] == "operator_stop" and stopped[-1]["stopped_by"] == "someone"
+    facts = read_facts(config.run_dir)
+    assert facts.state == "stopped" and facts.stop == "operator_stop"
+
+
+def test_a_signal_nobody_recorded_is_still_named(tmp_path, monkeypatch):
+    import json
+    path, _raw = setup_config(tmp_path)
+    config = RunConfig.load(path)
+    monkeypatch.setattr("rsiplat.run_config.run_agent_process",
+                        lambda host, spec: (_ for _ in ()).throw(ControllerStop("SIGTERM")))
+    with pytest.raises(ControllerStop):
+        run_from_config(config)
+    result = json.loads((config.run_dir / "control/monitor_result.json").read_text(encoding="utf-8"))
+    assert result["stop"] == "controller_signal"

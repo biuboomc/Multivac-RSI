@@ -707,3 +707,19 @@ def test_a_snapshot_archived_before_this_is_completed_rather_than_refused(tmp_pa
     # Read-only again afterwards, as a snapshot is -- the generated files included.
     for path in list(snapshot_metadata.generated_files(target)) + ["src/snapfx/__init__.py"]:
         assert (target / path).stat().st_mode & 0o222 == 0, path
+
+
+def test_a_missing_site_value_is_a_configuration_failure_in_the_usual_summary(tmp_path, monkeypatch,
+                                                                              capsys):
+    """It ended in a raw traceback; a console could show only its last lines."""
+    module = launcher()
+    profile = _staged_launch(module, monkeypatch, tmp_path)
+    profile["values"] = {name: value for name, value in profile["values"].items()
+                         if name != "user_images"}
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "run-cfg"]) == 1
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["check_ok"] is False and summary["recorded"] is False
+    assert summary["failure_stage"] == "configuration_error"
+    assert summary["missing"] == "values.user_images"
+    assert summary["placeholder"] == "{site:user_images}"
+    assert not (Path(profile["records_root"]) / "run-cfg").exists()

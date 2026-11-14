@@ -50,6 +50,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -488,6 +489,26 @@ def resolve_site(explicit: Path | None, repo: Path | None = None) -> Path:
     return profiles[0]
 
 
+#: A binding refusal names what was missing; this pulls the name out of it.
+MISSING_SITE_VALUE = re.compile(r"(\{[a-z_:]+\}|\{site:[A-Za-z0-9_]+\}) needs the site profile's ([A-Za-z0-9_.]+)")
+
+
+def configuration_failure(args, commit: str, snap: Path, error: ValueError) -> dict:
+    """The launch summary for a configuration that could not be bound.
+
+    The binding messages name a placeholder and a site field and never a value
+    (``site_profile.bind_values``), so the message itself is safe to print.
+    """
+    message = str(error)
+    found = MISSING_SITE_VALUE.search(message)
+    return {"run_id": args.run_id, "example": args.example, "commit": commit, "snapshot": str(snap),
+            "check_ok": False, "recorded": False, "failure_stage": "configuration_error",
+            "missing": found.group(2) if found else None,
+            "placeholder": found.group(1) if found else None,
+            "error": message, "patches": args.patch, "parent_run": args.parent_run,
+            "from_node": args.from_node}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--site", type=Path,
@@ -523,7 +544,16 @@ def main(argv=None) -> int:
     site = load_site(args.site)
     storage = storage_check(site)
     snap, commit = snapshot(site)
-    config = derive_launch(site, snap, args.example, args.run_id, args.parent_run, args.patch, args.from_node)
+    try:
+        config = derive_launch(site, snap, args.example, args.run_id, args.parent_run, args.patch,
+                               args.from_node)
+    except ValueError as error:
+        # A site profile without a value the example names is a configuration
+        # failure, reported in the same JSON summary a failed check prints --
+        # it used to end in a raw traceback, which a console could only show
+        # as its last three lines and a script could not read at all.
+        print(json.dumps(configuration_failure(args, commit, snap, error)))
+        return 1
     launch_dir = Path(site["records_root"]) / args.run_id
     if launch_dir.exists():
         raise SystemExit(f"a launch record of that run id already exists: {launch_dir}")

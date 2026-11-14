@@ -36,9 +36,9 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from rsiplat import storage
 from rsiplat.run_compare import compare, rollup
-from rsiplat.run_facts import (budget, chart, counts, cycle, human, leases, list_facts,
-                               live_runs, highlights, narrative, read_facts, receipts, spend,
-                               stream_lines)
+from rsiplat.run_facts import (ZONE, AttemptSummaries, budget, chart, clock, counts, cycle,
+                               human, leases, list_facts, live_runs, highlights, narrative,
+                               read_facts, receipts, spend, stream_lines)
 
 #: A run directory name, as the only thing a request may name.  Anything else
 #: cannot reach the filesystem: no request builds a path from request text.
@@ -69,9 +69,17 @@ def ssh_session() -> bool:
 
 
 def describe(facts, live: set) -> dict:
-    """One run as the page lists it: descriptive fields only, no payload read."""
-    best = max(facts.scores) if facts.scores else None
-    first = facts.scores[0] if facts.scores else None
+    """One run as the page lists it: descriptive fields only, no payload read.
+
+    ``best``, ``first`` and ``delta`` are the step chart's (see
+    ``run_facts.attempt_summary``), so the list and the detail page count the
+    same attempts and name the same best; ``delta`` is the gain in the declared
+    direction, so a positive one is an improvement for a minimised metric too.
+    Until the chart has been read they are absent rather than guessed.
+    """
+    summary = facts.attempts or {}
+    best = summary.get("best")
+    first = summary.get("first")
     return {
         "name": facts.name,
         "task": facts.task,
@@ -87,9 +95,14 @@ def describe(facts, live: set) -> dict:
         "idle_s": facts.idle_s,
         "scores": list(facts.scores),
         "rounds": len(facts.rounds),
+        "attempts": summary.get("attempts"),
+        "summarised": facts.attempts is not None,
+        "direction": summary.get("direction"),
+        "metric": summary.get("metric"),
         "best": best,
         "first": first,
-        "delta": None if best is None or first is None else best - first,
+        "delta": summary.get("gain"),
+        "verdict": dict(facts.verdict),
         "children": facts.children,
         "activations": len(facts.activations),
         "pinned": facts.pinned,
@@ -259,6 +272,7 @@ class Catalog:
         self.live: set = set()
         self.at = 0.0
         self.scan = None
+        self.summaries = AttemptSummaries()
         self.remembered = load_sizes(cache) if (cache and sizes) else {}
         self.show_sizes = False
         self._site = None
@@ -279,6 +293,7 @@ class Catalog:
                 item.reclaim_bytes = (self.remembered.get("reclaim") or {}).get(item.name)
             if self.scan is not None:
                 self.scan.apply_to(self.facts)
+            self.summaries.apply_to(self.facts)
 
     def measure(self, on: bool) -> None:
         """Start or stop the volume scan, which is the only thing here that reads the disk."""
@@ -311,8 +326,11 @@ class Catalog:
     def listing(self) -> dict:
         self.refresh()
         with self.lock:
+            # What the summary worker has finished since the last refresh.
+            self.summaries.apply_to(self.facts)
             return {
                 "runs": [describe(item, self.live) for item in self.facts],
+                "zone": ZONE,
                 "roots": {"runs": str(self.runs_root), "store": str(self.store)},
                 "sizes": {"on": self.show_sizes,
                           "progress": self.scan.progress() if self.scan else "",
@@ -643,7 +661,13 @@ def _handler(service: Service):
                     control, inputs = controller(site, name), launch_inputs(site, name)
                 except Exception:  # noqa: BLE001 - a console without a site still lists runs
                     pass
+                # The detail draws the chart anyway, so its summary is read
+                # here rather than waited for: the header and the list then
+                # agree from the first time the panel opens.
+                from rsiplat.run_facts import attempt_summary
+                facts.attempts = attempt_summary(facts.path)
                 self._json(200, {
+                    "zone": ZONE,
                     "facts": describe(facts, self.catalog.live),
                     # A layered run's work is in its children, and the ids here
                     # are what /api/journal/<run>?child=<id> takes.
@@ -671,6 +695,11 @@ def _handler(service: Service):
                     # opinion about what a row is about.
                     "trajectory": [{
                         "ts": entry.get("ts"), "event": entry.get("event"),
+                        # Formatted by the one formatter both consoles use, in
+                        # ZONE and with its date: a bare HH:MM:SS read
+                        # "12:27:44" after "23:03:29" with nothing to say a
+                        # day had passed.
+                        "when": clock(entry.get("ts"), "%m-%d %H:%M:%S"),
                         "quiet": bool(entry.get("quiet")),
                         "highlights": [list(pair) for pair in highlights(entry)],
                     } for entry in narrative(
@@ -850,7 +879,7 @@ def _handler(service: Service):
                     if str(payload.get("confirm") or "") != name:
                         self._json(400, {"error": "type the run's name to confirm"})
                         return
-                    result = stop(site, name)
+                    result = stop(site, name, via="web console")
             except ControlError as error:
                 self._json(409, {"error": str(error)})
                 return
@@ -1318,17 +1347,20 @@ const COLUMNS = [
   { key: "task", label: "task", clip: true, cell: r => esc(r.task) },
   { key: "driver", label: "driver", clip: true, cell: r => esc(r.driver) },
   { key: "layers", label: "L", num: true, low: true, cell: r => r.layers },
-  { key: "started", label: "started", low: true, cell: r => stamp(r.started) },
+  { key: "started", label: "started", zoned: true, low: true, cell: r => stamp(r.started) },
   { key: "hours", label: "h", num: true, low: true,
     cell: r => r.hours == null ? "-" : r.hours.toFixed(1) },
-  { key: "rounds", label: "scored", num: true, cell: r => r.rounds || "" },
-  { key: "best", label: "best", num: true, cell: r => r.best == null ? "" : fmt(r.best) },
+  { key: "attempts", label: "scored", num: true,
+    cell: r => r.attempts != null ? (r.attempts || "") : (r.summarised ? "" : "\u2026") },
+  { key: "best", label: "best", num: true, cell: r => r.best == null ? ""
+      : `<span title="${esc((r.metric || "score") + ", " + (r.direction || ""))}">${fmt(r.best)}`
+        + `${r.direction === "minimize" ? " \u2193" : r.direction === "maximize" ? " \u2191" : ""}</span>` },
   { key: "delta", label: "Δ", num: true, cell: r => r.delta == null ? ""
       : `<span class="${r.delta > 0 ? "up" : r.delta < 0 ? "down" : "dim"}">${signed(r.delta)}</span>` },
   { key: "total_bytes", label: "size", num: true, sizes: true, cell: r => r.total_human },
   { key: "reclaim_bytes", label: "free", num: true, sizes: true, cell: r => r.reclaim_human },
 ];
-const state = { runs: [], sort: "started", desc: true, group: "none", filter: "",
+const state = { zone: "UTC", acting: 0, runs: [], sort: "started", desc: true, group: "none", filter: "",
                 selected: null, sizes: false, detail: null, busy: false, view: "runs",
                 picked: new Set(), tasks: null, comparison: null, canLaunch: false,
                 canRelease: false, options: null, storage: null, bulk: null,
@@ -1341,7 +1373,10 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
 const fmt = n => n == null ? "-" : Math.abs(n) >= 1000 || Number.isInteger(n)
   ? String(n) : Number(n.toPrecision(4)).toString();
 const signed = n => (n > 0 ? "+" : "") + fmt(n);
+// Every time on the page is in one zone, the one run_facts.clock formats in
+// (state.zone, from the server), and the zone is printed beside it.
 const stamp = t => t ? new Date(t * 1000).toISOString().slice(5, 16).replace("T", " ") : "-";
+const isoWhen = ts => ts ? String(ts).slice(5, 19).replace("T", " ") : "-";
 const big = n => n == null ? "-" : n.toLocaleString();
 
 function bytes(n) {
@@ -1401,7 +1436,8 @@ const classOf = c => [c.num ? "num" : c.clip ? "clip" : c.pick ? "pick" : "",
 
 function drawHead() {
   document.getElementById("head").innerHTML = columns().map(column =>
-    `<th class="${classOf(column)}" data-key="${column.key}">` + esc(column.label)
+    `<th class="${classOf(column)}" data-key="${column.key}">`
+    + esc(column.label + (column.zoned ? " " + state.zone : ""))
     + (state.sort === column.key ? (state.desc ? " ▾" : " ▴") : "") + "</th>").join("");
 }
 
@@ -1409,11 +1445,14 @@ function drawRows() {
   const cols = columns();
   const html = visible().map(row => {
     if (row.heading !== undefined) {
-      const best = row.members.map(m => m.best).filter(v => v != null);
+      // One best for a heading only when its runs agree on which way is better.
+      const ways = new Set(row.members.filter(m => m.best != null).map(m => m.direction));
+      const best = ways.size === 1 ? row.members.map(m => m.best).filter(v => v != null) : [];
+      const pickBest = ways.has("minimize") ? Math.min : Math.max;
       const free = row.members.reduce((t, m) => t + (m.reclaim_bytes || 0), 0);
       return `<tr class="group"><td colspan="${cols.length}">${esc(row.heading)}`
         + ` <span class="dim">${row.members.length} runs`
-        + (best.length ? `, best ${fmt(Math.max(...best))}` : "")
+        + (best.length ? `, best ${fmt(pickBest(...best))}` : "")
         + (state.sizes && free ? `, ${esc(bytes(free))} reclaimable` : "")
         + `</span>`
         + (state.canRelease
@@ -1612,6 +1651,16 @@ function drawDetail(data) {
     <p class="note"><span class="pill ${f.state}">${f.state}</span>
       ${esc(f.task)} · ${esc(f.driver)} · ${f.layers} layer${f.layers === 1 ? "" : "s"}
       ${f.pinned ? "· pinned" : ""}${f.released ? "· released" : ""}</p>
+    <p class="note" id="verdict"><b>verdict</b> ${f.verdict && f.verdict.line
+      ? `<span class="${f.verdict.ok ? "ok" : f.verdict.ok === false ? "error" : ""}">${esc(f.verdict.line)}</span>`
+      : '<span class="dim">no result yet</span>'}</p>
+    <p class="note" id="best">${f.best != null
+      ? `best ${esc(f.metric || "score")} ${esc(fmt(f.best))} (${esc(f.direction)})
+         over ${f.attempts} scored attempt${f.attempts === 1 ? "" : "s"}${f.delta != null
+           ? `, ${esc(signed(f.delta))} on the first` : ""}`
+      : `${f.attempts || 0} scored attempt${f.attempts === 1 ? "" : "s"}${f.attempts && !f.direction
+           ? "; the task declares no direction, so no best is named" : ""}`}
+      · times in ${esc(data.zone || state.zone)}</p>
     <h3>curve</h3>
     ${curve(data.chart)}
     <h3>where it is in the loop</h3>
@@ -1698,7 +1747,7 @@ function drawDetail(data) {
     <h3>what happened</h3>
     <ol class="traj">${data.trajectory.length ? data.trajectory.map(entry => `
       <li class="${entry.quiet ? "wait" : "said"}">
-        <span class="when">${esc(entry.quiet ? "\u22ef" : (entry.ts || "").slice(11, 19))}</span>
+        <span class="when">${esc(entry.quiet ? "\u22ef" : (entry.when || isoWhen(entry.ts)))}</span>
         <span class="what">${esc(entry.quiet ? "waiting" : (entry.event || ""))}</span>
         ${entry.highlights.map(([name, text]) => `
           <span class="field"><b>${esc(name)}</b> ${esc(text)}</span>`).join("")}
@@ -1749,7 +1798,7 @@ function rawRow(item) {
   const fields = Object.entries(row).filter(([key]) => !ENVELOPE.includes(key));
   return `<li class="${failed ? "failed" : ""}">
     <span class="n">#${item.n}</span>
-    <span class="when">${esc(String(row.ts || "").slice(11, 19) || "-")}</span>
+    <span class="when">${esc(isoWhen(row.ts))}</span>
     <span class="what">${esc(String(row.event || "?"))}</span>
     ${failed ? '<span class="pill">failed</span>' : ""}
     ${fields.length ? `<dl class="fields">${fields.map(([key, value]) =>
@@ -1839,6 +1888,10 @@ async function pinNode(name, node, kept) {
 
 async function act(what, name) {
   const plan = document.getElementById("plan");
+  // A plan or a stop can take a while to answer, and a redraw in the meantime
+  // replaced #plan: the answer was then written into a node no longer on the
+  // page. holding() keeps the panel while one is in flight.
+  state.acting += 1;
   try {
     if (what === "pin") { await api("api/pin", { run: name }); await openRun(name); return; }
     if (what === "compare") { pick(name, !state.picked.has(name)); await openRun(name); return; }
@@ -1910,6 +1963,8 @@ async function act(what, name) {
     }
   } catch (error) {
     plan.innerHTML = `<p class="error">${esc(error.message)}</p>`;
+  } finally {
+    state.acting -= 1;
   }
 }
 
@@ -2096,11 +2151,19 @@ async function doLaunch(checkOnly) {
         ${result.check_ok ? "passed" : "failed"}; nothing has started.</p>`
         + (result.check_ok
           ? `<div class="row"><button class="danger" id="launch-go">launch ${esc(args.run_id)}</button></div>`
-          : `<p class="note">the check log is beside the launch record.</p>`);
+          : `<p class="note">${result.failure_stage
+              ? esc(result.failure_stage) + (result.missing ? ": the site profile has no "
+                + esc(result.missing) : "") : esc((result.check_tail || []).join(" / ")
+                || "the check printed nothing")}</p>`);
       const go = document.getElementById("launch-go");
       if (go) go.addEventListener("click", () => doLaunch(false));
     } else {
-      out.innerHTML = `<p class="ok">launched ${esc(args.run_id)}${result.pid ? `, pid ${result.pid}` : ""}</p>`;
+      out.innerHTML = `<p class="ok">launched ${esc(args.run_id)}${result.pid ? `, pid ${result.pid}` : ""}
+        \u2014 it is listed once its controller has made the run directory.</p>`;
+      // Done with the form: a run id left typed in it would hold the refresh
+      // (see holding()), and the list would never show the run just started.
+      const typed = document.getElementById("run-id");
+      if (typed) { typed.value = ""; typed.blur(); }
       await load();
     }
   } catch (error) {
@@ -2385,6 +2448,7 @@ async function load() {
   try {
     const data = await api("api/runs");
     state.lastListing = data;
+    state.zone = data.zone || state.zone;
     state.runs = data.runs;
     state.sizes = data.sizes.on;
     state.canLaunch = !!data.can_launch;
@@ -2476,8 +2540,26 @@ document.addEventListener("keydown", event => {
 measureHeader();
 addEventListener("resize", measureHeader);
 load();
+// Something the reader is in the middle of. The refresh redraws the list and
+// the run panel, and a redraw took a typed stop confirmation away about 3.6 s
+// after it opened: an open confirmation, a focused field, or a field with text
+// in it holds the refresh until it is finished or cancelled.
+function holding() {
+  if (state.acting > 0) return true;
+  if (document.querySelector("#plan input, #plan textarea")) return true;
+  const active = document.activeElement;
+  if (active && active.matches && active.matches("input, textarea, select")
+      && active.closest("#detail, #launcher, #desk")) return true;
+  for (const field of document.querySelectorAll(
+      "#detail input[type=text], #detail input:not([type]), #detail textarea,"
+      + " #launcher input:not([type=checkbox]), #launcher textarea, #desk input, #desk textarea")) {
+    if (field.value) return true;
+  }
+  return false;
+}
+
 setInterval(() => {
-  if (document.hidden || state.view !== "runs") return;
+  if (document.hidden || state.view !== "runs" || holding()) return;
   load();
   if (state.selected) openRun(state.selected);
 }, 4000);

@@ -72,6 +72,11 @@ class RuntimeObserver:
         replaced = structure_replacement_count(report)
         if replaced is not None:
             result["structure_replacements"] = replaced
+        # Why it stopped, where the report says: the agent's own stop behind a
+        # failed finalization, and who asked for an operator's stop.
+        for name in ("agent_stop", "stop_request"):
+            if report.get(name):
+                result[name] = report[name]
         if failure_stage is not None:
             # Which stage of the worker session raised (agent_cpu.SESSION_FAILURE_STOPS).
             result["failure_stage"] = failure_stage

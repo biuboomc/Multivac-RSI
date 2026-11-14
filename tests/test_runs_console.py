@@ -1398,3 +1398,240 @@ def test_every_operation_the_listing_offers_has_a_key(tmp_path):
     for key, what in (('ord("G")', "restore"), ('ord("c")', "pick for compare"),
                       ('ord("C")', "the compare screen"), ('ord("P")', "pin a node")):
         assert key in body, f"{what} has no key on the listing"
+
+
+# --- the console defects found driving both consoles on 11-12 ----------------
+
+
+def minimised_run(root: Path, name: str = "gap-demo", scores=(1.5, 1.2, 1.3)) -> Path:
+    """A run whose metric improves downwards, scored three times after its reference."""
+    run = root / name
+    write(run / "control/run_config.json",
+          {"package": "/somewhere/examples/task_packages/epfl_lut6_synthesis",
+           "agent": {"harness": "claude-code", "driver": {"model": "claude-opus-5-5"}}})
+    write(run / "task_spec.json",
+          {"task_id": "epfl6", "extra": {"evaluation_goals": {
+              "baseline": {"metric": "relative_gap"},
+              "targets": [{"metrics": [{"id": "relative_gap", "direction": "minimize"}]}]}}})
+    rows = [{"ts": "2026-11-06T03:00:00Z", "event": "reference_completed", "ok": True,
+             "attempt_id": "ref-1", "metrics": {"relative_gap": 1.9}}]
+    for n, score in enumerate(scores, 1):
+        at = f"2026-11-06T0{3 + n}:20:04Z"
+        rows += [{"ts": at, "event": "submit", "ok": True, "attempt_id": f"att-{n}",
+                  "aggregate": score},
+                 {"ts": at, "event": "eval.last_result", "ok": True, "attempt_id": f"att-{n}",
+                  "aggregate": score}]
+    journal(run / "monitor_trajectory.jsonl", rows)
+    journal(run / "ledger.jsonl", [{"ts": 1762398000.0, "kind": "note", "wall_s": 0.0}])
+    return run
+
+
+def test_the_list_best_follows_the_declared_direction_and_is_the_detail_pages_best(tmp_path):
+    """gepa listed best 2.116 (the largest) for a minimised metric whose detail
+    page said 1.279; the list and the detail now read one attempt set."""
+    from rsiplat.run_facts import AttemptSummaries, attempt_summary, chart
+    run = minimised_run(tmp_path)
+    curve = chart(run)
+    attempts = [p["score"] for p in curve["points"] if p["kind"] != "reference"]
+    summary = attempt_summary(run)
+    assert summary["direction"] == "minimize"
+    assert summary["attempts"] == len(attempts) == 3
+    assert summary["best"] == min(attempts) == 1.2
+    assert summary["gain"] == pytest.approx(0.3), "an improvement is positive in either direction"
+
+    facts = list_facts(tmp_path)
+    summaries = AttemptSummaries()
+    summaries.apply_to(facts)
+    summaries.wait()
+    summaries.apply_to(facts)
+    assert facts[0].attempts == summary
+    assert score_text(facts[0]) == "3 best 1.2↓"
+
+
+def test_every_console_time_is_in_one_zone_whatever_the_process_zone(tmp_path, monkeypatch):
+    """The page listed 03:07 and the terminal 11:07 for one start; the terminal's
+    attempts were UTC beside a local window. One zone, printed beside it."""
+    from rsiplat.run_facts import ZONE, clock
+    monkeypatch.setenv("TZ", "Asia/Shanghai")
+    time.tzset()
+    try:
+        assert ZONE == "UTC"
+        assert clock(1762398420.0) == "11-06 03:07"
+        assert clock("2026-11-06T03:07:00Z") == "11-06 03:07", "seconds and ISO text agree"
+        console = Console(tmp_path, tmp_path, quiet_s=0.0)
+        minimised_run(tmp_path)
+        console.reload()
+        screen = Screen(height=60, width=160)
+        console.draw_list(screen)
+        assert "started UTC" in screen.lines[1]
+        console.draw_run(screen, console.facts[0])
+        drawn = "\n".join(screen.lines.values())
+        assert "11-06 03:00 →" in drawn and " UTC" in drawn
+        assert "11-06 04:20" in drawn, "an attempt's time is the same zone as the window"
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()
+
+
+def test_the_list_finds_a_run_launched_from_it_once_the_run_appears(tmp_path, monkeypatch):
+    """The launch returns before the controller makes the run directory, so the
+    one reload after it found nothing and the new run was missing until r."""
+    from rsiplat import run_control
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    plain_run(runs)
+    monkeypatch.setattr(run_control, "launch", lambda *args, **rest: {"check_ok": True, "ok": True})
+    monkeypatch.setattr(run_control, "examples", lambda repo=None: ["demo-config"])
+    console = Console(runs, store, quiet_s=0.0)
+    monkeypatch.setattr(console, "site", lambda: (tmp_path / "site.json", {}))
+    monkeypatch.setattr(console, "draw_list", lambda window: None)
+    answers = ["demo-config", "fresh-run", "", "", "", "yes"]
+    monkeypatch.setattr(console, "ask", lambda window, prompt: answers.pop(0))
+    monkeypatch.setattr(curses, "doupdate", lambda: None)
+    console.start_run(None)
+    assert console.expecting and console.expecting[0] == "fresh-run"
+    assert "fresh-run" not in [item.name for item in console.facts]
+    plain_run(runs, "fresh-run")  # the controller gets there
+    console.look_for_launch()
+    assert console.selected_run is not None and console.selected_run.name == "fresh-run"
+    assert console.expecting is None
+
+
+def test_keys_typed_for_a_prompt_that_never_opened_are_not_shortcuts(tmp_path, monkeypatch):
+    """A stop on a row whose controller was gone asked nothing, and the run
+    name typed for it went to the list: t regrouped it, s re-sorted it."""
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    plain_run(runs)
+    console = Console(runs, store, quiet_s=0.0)
+    monkeypatch.setattr(console, "site", lambda: (tmp_path / "site.json",
+                                                  {"records_root": str(tmp_path / "records")}))
+    flushed = []
+    monkeypatch.setattr(curses, "flushinp", lambda: flushed.append(True))
+    asked = []
+    monkeypatch.setattr(console, "ask", lambda window, prompt: asked.append(prompt) or "")
+    console.stop_run(None, console.facts[0])
+    assert not asked and flushed, "refused without a prompt, and the typed-ahead keys dropped"
+
+
+def test_a_prompt_hands_the_list_back_its_refresh_pace(monkeypatch):
+    """ask() left the window non-blocking with no timeout, so after any prompt
+    getch returned at once and the list redrew as fast as it could."""
+    from rsiplat.runs import REFRESH_MS
+
+    class Window(Screen):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+
+        def refresh(self):
+            pass
+
+        def nodelay(self, on):
+            self.calls.append(("nodelay", on))
+
+        def timeout(self, ms):
+            self.calls.append(("timeout", ms))
+
+        def getstr(self, y, x, n):
+            return b"typed"
+
+    for name in ("echo", "noecho", "curs_set"):
+        monkeypatch.setattr(curses, name, lambda *args: None)
+    window = Window()
+    assert Console.ask(Console.__new__(Console), window, "name:") == "typed"
+    assert window.calls[-1] == ("timeout", REFRESH_MS)
+
+
+def operator_stopped_run(root: Path, name: str = "stopped-demo") -> Path:
+    """What a controller from before the fix left: stop null, a ControllerStop."""
+    run = plain_run(root, name)
+    write(run / "control/monitor_result.json", {"ok": False, "stop": None})
+    write(run / "control/runtime_failure.json",
+          {"error_type": "ControllerStop", "failure_stage": None})
+    return run
+
+
+def test_a_stopped_run_lists_as_stopped_and_says_who_stopped_it(tmp_path):
+    run = operator_stopped_run(tmp_path)
+    facts = read_facts(run)
+    assert facts.state == "stopped" and facts.stop == "controller_signal"
+    write(run / "control/stop_request.json",
+          {"reason": "operator_stop", "by": "someone", "via": "terminal console",
+           "at": 1762398420.0})
+    facts = read_facts(run)
+    assert facts.state == "stopped" and facts.stop == "operator_stop"
+    assert facts.verdict["ok"] is False
+    assert "stopped by someone from the terminal console at 11-06 03:07:00 UTC" in facts.verdict["line"]
+
+
+def test_the_run_screen_shows_the_verdict_and_its_reason(tmp_path):
+    facts = read_facts(layered_run(tmp_path))
+    assert facts.verdict["line"].startswith("failed · stop task_finalization_failed")
+    console = Console(tmp_path, tmp_path, quiet_s=0.0)
+    screen = Screen(height=40, width=140)
+    console.draw_run(screen, facts)
+    drawn = "\n".join(screen.lines.values())
+    assert "verdict" in drawn and "task_finalization_failed" in drawn
+    assert "the final evaluation did not complete" in drawn
+
+
+def test_reclaiming_everything_lists_each_run_at_once_and_measures_nothing_first(tmp_path,
+                                                                               monkeypatch):
+    """D froze the screen for 17 minutes and then showed four totals. The first
+    pass now lists every run, what would refuse it and its last measured size,
+    and the exact plan is only computed when asked for."""
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir(parents=True, exist_ok=True)
+    plain_run(runs, "quiet-one")
+    plain_run(runs, "pinned-one")
+    write(runs / "pinned-one/control/storage_pin.json", {"reason": "keep"})
+    (runs / "not-a-run").mkdir()
+    for name in ("quiet-one", "pinned-one"):
+        os.utime(runs / name / "ledger.jsonl", (1.0, 1.0))
+        os.utime(runs / name / "monitor_trajectory.jsonl", (1.0, 1.0))
+    console = Console(runs, store, quiet_s=60.0)
+    console.remembered = {"measured_at": time.time() - 60, "reclaim": {"quiet-one": 5 << 30}}
+    monkeypatch.setattr(storage, "reclaim", lambda *a, **k: pytest.fail("the exact plan ran first"))
+    monkeypatch.setattr(console, "draw_list", lambda window: None)
+    monkeypatch.setattr(curses, "doupdate", lambda: None)
+    shown = []
+    monkeypatch.setattr(console, "scroll_screen",
+                        lambda window, title, make, top=False: shown.append(make(160)))
+    answers = ["trajectories", "no", ""]
+    monkeypatch.setattr(console, "ask", lambda window, prompt: answers.pop(0))
+    console.reclaim_all(None)
+    assert answers == [] and console.message == "cancelled"
+    text = "\n".join(line for line, _ink in shown[0])
+    assert "release  quiet-one" in text and "5.0G" in text
+    assert "refused  pinned-one" in text and "pinned" in text
+    assert "stray    not-a-run" in text
+
+
+def test_a_child_is_titled_by_where_it_is_and_one_line_stays_one_line(tmp_path):
+    """A child's screen was titled "run"; a ledger note with a newline drew
+    "Co20:27:44 child_run" over the next line; "no_decision" ran into its note."""
+    run = layered_run(tmp_path)
+    write(run / "control/monitor_result.json",
+          {"ok": False, "stop": "x", "task_finalization": {"activations": [
+              {"id": "a001", "kind": "round",
+               "decision": {"kind": "no_decision", "note": "no decision within 40 turns"}}]}})
+    child = run / "children/l001-abc/run"
+    write(child / "control/run_config.json", {"package": "/x/rsi_layer"})
+    journal(child / "ledger.jsonl", [{"ts": 10.0, "kind": "note", "wall_s": 0.0}])
+    journal(run / "ledger.jsonl", [
+        {"ts": 1000.0, "kind": "note", "wall_s": 0.0, "note": "Co"},
+        {"ts": 1001.0, "kind": "child_run", "wall_s": 0.0, "note": "child\nrun closed by r"}])
+    console = Console(tmp_path, tmp_path, quiet_s=0.0)
+    console.message = ""
+    parent = read_facts(run)
+    opened = console.choose_child(None, parent)
+    assert opened.name == "layered-demo/children/l001-abc/run"
+    screen = Screen(height=40, width=140)
+    console.draw_run(screen, opened)
+    assert screen.lines[0].strip().startswith("layered-demo/children/l001-abc/run")
+    console.draw_run(screen, parent)
+    drawn = list(screen.lines.values())
+    assert not any("\n" in line for line in drawn)
+    assert any("child run closed by r" in line for line in drawn)
+    assert any("no_decision no decision within 40 turns" in line for line in drawn)

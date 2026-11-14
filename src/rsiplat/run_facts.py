@@ -13,8 +13,9 @@ repeats only when the file changes.
 from __future__ import annotations
 
 import json
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from rsiplat.eval_levels import OFFICIAL_RECEIPT_ROOTS
@@ -28,6 +29,18 @@ TAIL_BYTES = 256 * 1024
 RESULT_EVENTS = ("eval.last_result", "last_result", "eval.attempt_completed")
 #: Metric names an attempt's score may arrive under, in order of preference.
 SCORE_KEYS = ("accuracy", "score", "mean_gap", "relative_gap")
+
+#: The one zone both consoles show every time in, and the label they print
+#: beside it. The trajectory and the step chart write UTC and the ledger writes
+#: epoch seconds; the list and the detail used to read the first as UTC and the
+#: second as the console's local zone, so one run showed 03:07 and 11:07 for one
+#: moment depending on the panel.
+ZONE = "UTC"
+#: What ``run_control.stop`` leaves in a run directory before it signals, so
+#: the controller and both consoles can say who stopped the run and when.
+STOP_REQUEST = "control/stop_request.json"
+#: The stop reason an operator's stop is recorded under.
+OPERATOR_STOP = "operator_stop"
 
 _cache: dict = {}
 
@@ -234,13 +247,35 @@ def _stamp(value):
         return None
 
 
-def _cached(path: Path, label: str, compute):
-    """Recompute a whole-journal pass only when that journal changed."""
-    try:
-        info = path.stat()
-        key = (str(path), label, info.st_size, info.st_mtime)
-    except OSError:
-        return compute()
+def _signature(paths) -> tuple:
+    """Size and mtime of each file that exists; a missing file counts as absent."""
+    found = []
+    for path in paths:
+        try:
+            info = path.stat()
+        except OSError:
+            found.append(None)
+            continue
+        found.append((info.st_size, info.st_mtime))
+    return tuple(found)
+
+
+def _cached(path, label: str, compute):
+    """Recompute a whole-journal pass only when that journal changed.
+
+    ``path`` may be several files, and then any of them changing recomputes.
+    """
+    if isinstance(path, (list, tuple)):
+        signature = _signature(path)
+        if not any(signature):
+            return compute()
+        key = (tuple(str(item) for item in path), label, signature)
+    else:
+        try:
+            info = path.stat()
+            key = (str(path), label, info.st_size, info.st_mtime)
+        except OSError:
+            return compute()
     if key not in _cache:
         if len(_cache) > 256:
             _cache.clear()
@@ -271,6 +306,11 @@ class RunFacts:
     # Filled in by the size scan, which runs separately because it is slow.
     total_bytes: int | None = None
     reclaim_bytes: int | None = None
+    #: How the run ended, from its own result: see :func:`verdict`.
+    verdict: dict = field(default_factory=dict)
+    #: The list's score columns, from the same step chart the detail draws;
+    #: ``None`` until :class:`AttemptSummaries` has read it.
+    attempts: dict | None = None
 
     @property
     def hours(self) -> float | None:
@@ -370,7 +410,8 @@ def read_facts(run: Path) -> RunFacts:
                              for n, score in enumerate(facts.scores))
 
     monitor = _load(run / "control" / "monitor_result.json") or {}
-    facts.stop = str(monitor.get("stop") or "")
+    facts.verdict = verdict(run, monitor)
+    facts.stop = facts.verdict.get("stop") or ""
     final = monitor.get("task_finalization") or {}
     facts.activations = tuple(item for item in (final.get("activations") or ()) if isinstance(item, dict))
 
@@ -382,6 +423,140 @@ def read_facts(run: Path) -> RunFacts:
     times = [(run / name).stat().st_mtime for name in ACTIVITY if (run / name).exists()]
     facts.last_activity = max(times, default=0.0)
     return facts
+
+
+def verdict(run: Path, monitor: dict | None = None) -> dict:
+    """How a run ended, from its own records: ``ok``, its ``stop`` and one reason line.
+
+    Empty while there is nothing to say -- a run still going has no result yet.
+    A stop is never left unnamed: a controller that predates recording the
+    operator's stop wrote ``stop: null`` with a ``ControllerStop`` failure,
+    and both consoles then listed a run an operator had stopped as active.
+    The request file ``run_control.stop`` leaves names that stop even then.
+    """
+    run = Path(run)
+    if monitor is None:
+        monitor = _load(run / "control" / "monitor_result.json") or {}
+    request = _load(run / STOP_REQUEST)
+    request = request if isinstance(request, dict) else (monitor.get("stop_request") or None)
+    failure = _load(run / "control" / "runtime_failure.json") or {}
+    if not (monitor or request or failure):
+        return {}
+    stop = str(monitor.get("stop") or "")
+    error_type = str(failure.get("error_type") or "")
+    if not stop and isinstance(request, dict):
+        stop = OPERATOR_STOP
+    elif not stop and error_type == "ControllerStop":
+        stop = "controller_signal"
+    ok = monitor.get("ok") if isinstance(monitor.get("ok"), bool) else None
+    if ok is None and (failure or stop in (OPERATOR_STOP, "controller_signal")):
+        ok = False
+    reasons = []
+    if stop == OPERATOR_STOP and isinstance(request, dict):
+        by = str(request.get("by") or "an operator")
+        via = str(request.get("via") or "")
+        reasons.append(f"stopped by {by}" + (f" from the {via}" if via else "")
+                       + (f" at {clock(request.get('at'), '%m-%d %H:%M:%S')} {ZONE}"
+                          if request.get("at") else ""))
+    elif stop == "controller_signal":
+        reasons.append("the controller was signalled; no console recorded who stopped it")
+    agent_stop = monitor.get("agent_stop")
+    if stop == "task_finalization_failed":
+        reasons.append("the final evaluation did not complete"
+                       + (f" after the agent stopped with {agent_stop}" if agent_stop else ""))
+    stage = monitor.get("failure_stage") or failure.get("failure_stage")
+    if stage:
+        reasons.append(f"failed at {stage}")
+    if error_type and error_type != "ControllerStop":
+        reasons.append(error_type + (f" (HTTP {failure['http_status']})"
+                                     if failure.get("http_status") else ""))
+    if not reasons and ok:
+        reasons.append("finished with a result" + (f": {stop}" if stop else ""))
+    word = "ok" if ok else ("failed" if ok is False else "unknown")
+    reason = "; ".join(reasons)
+    return {"ok": ok, "stop": stop, "reason": reason,
+            "line": f"{word} \u00b7 stop {stop or '-'}" + (f" \u2014 {reason}" if reason else "")}
+
+
+def _chart_files(run: Path) -> list:
+    """The journals a step chart is read from; any of them changing redraws it."""
+    return [run / "gate_audit.jsonl", run / "monitor_trajectory.jsonl", run / "ledger.jsonl"]
+
+
+def attempt_summary(run: Path) -> dict:
+    """The list's score columns, read from the same step chart the detail draws.
+
+    The list took the larger of the history's round scores, which is the worse
+    one for a minimised metric, and for a layered run it counted the rounds the
+    layer recorded rather than the attempts the base made -- "2 scored, best
+    0.8516" beside a detail page with 4 attempts and a best of 0.8594. Both now
+    come from :func:`chart`: the same attempts, the declared direction, and
+    therefore the same best. A run whose direction is not declared has no
+    best, rather than one picked by guessing which way is better.
+    """
+    curve = chart(Path(run))
+    points = [point for point in (curve.get("points") or ())
+              if point.get("kind") != "reference" and _number(point.get("score")) is not None]
+    direction = curve.get("direction") if curve.get("direction") in ("maximize", "minimize") else None
+    scores = [float(point["score"]) for point in points]
+    best = None
+    if scores and direction:
+        best = max(scores) if direction == "maximize" else min(scores)
+    first = scores[0] if scores else None
+    gain = None
+    if best is not None and first is not None:
+        gain = best - first if direction == "maximize" else first - best
+    return {"attempts": len(scores), "best": best, "first": first, "gain": gain,
+            "direction": direction, "metric": curve.get("metric"),
+            "status": curve.get("status") or "unavailable"}
+
+
+class AttemptSummaries:
+    """Fill each listed run's :func:`attempt_summary` off the drawing path.
+
+    A step chart reads a stack's journals and ledgers; for this site's 226 runs
+    the first pass is about 45 s, so neither console may compute it inside a
+    refresh. A worker reads what is missing or changed, one run at a time, and
+    each refresh applies what has landed. Until a run's summary lands, its
+    previous one (if any) is shown, and otherwise nothing.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.found: dict = {}
+        self.worker: threading.Thread | None = None
+
+    def apply_to(self, facts) -> None:
+        wanted = []
+        with self.lock:
+            for item in facts:
+                stamp = _signature(_chart_files(item.path))
+                hit = self.found.get(str(item.path))
+                if hit is not None:
+                    item.attempts = hit[1]
+                if hit is None or hit[0] != stamp:
+                    wanted.append((item.path, stamp))
+            if wanted and (self.worker is None or not self.worker.is_alive()):
+                self.worker = threading.Thread(target=self._work, args=(wanted,),
+                                               name="attempt-summaries", daemon=True)
+                self.worker.start()
+
+    def _work(self, wanted) -> None:
+        for path, stamp in wanted:
+            try:
+                summary = attempt_summary(path)
+            except Exception as error:  # noqa: BLE001 - one bad run must not stop the rest
+                summary = {"attempts": 0, "best": None, "first": None, "gain": None,
+                           "direction": None, "metric": None,
+                           "status": f"unavailable: {type(error).__name__}"}
+            with self.lock:
+                self.found[str(path)] = (stamp, summary)
+
+    def wait(self, timeout: float = 60.0) -> None:
+        """Let the worker finish; for a caller that needs every summary now."""
+        worker = self.worker
+        if worker is not None:
+            worker.join(timeout)
 
 
 def list_facts(runs_root: Path) -> list:
@@ -871,7 +1046,7 @@ def chart(run: Path) -> dict:
             return step_chart(run)
         except (OSError, ValueError, KeyError, TypeError) as error:
             return {"status": "unavailable", "reason": f"{type(error).__name__}: {error}"}
-    return _cached(run / "gate_audit.jsonl", "chart", compute)
+    return _cached(_chart_files(run), "chart", compute)
 
 
 def live_runs() -> set:
@@ -900,14 +1075,16 @@ def human(value) -> str:
 
 
 def clock(ts, fmt: str = "%m-%d %H:%M") -> str:
-    """A stamp as local time, whether it arrived as seconds or as ISO text.
+    """A stamp in :data:`ZONE`, whether it arrived as seconds or as ISO text.
 
     The ledger writes seconds and the trajectory writes ``2026-11-06T03:07:44Z``,
     and one reader shows both, so the conversion belongs here rather than in
-    each console.
+    each console. It is UTC and not the console's own zone: the trajectory and
+    the step chart are UTC already, and a console started under another TZ
+    must not print a third reading of the same moment.
     """
     stamp = _stamp(ts) if isinstance(ts, str) else ts
-    return time.strftime(fmt, time.localtime(stamp)) if stamp else "-"
+    return time.strftime(fmt, time.gmtime(stamp)) if stamp else "-"
 
 
 def ago(seconds: float) -> str:
@@ -922,7 +1099,8 @@ def ago(seconds: float) -> str:
     return f"{seconds / 86400:.1f}d"
 
 
-__all__ = ["ACTIVITY", "CYCLE_LENGTH", "ENVELOPE", "FIELD_CHARS", "FRAMEWORK_STEP", "NOTABLE",
+__all__ = ["AttemptSummaries", "OPERATOR_STOP", "STOP_REQUEST", "ZONE", "attempt_summary",
+           "verdict", "ACTIVITY", "CYCLE_LENGTH", "ENVELOPE", "FIELD_CHARS", "FRAMEWORK_STEP", "NOTABLE",
            "EVALUATOR_RECEIPT", "HELD_OUT_ROOTS", "MEASURED", "RECEIPT_ROOTS", "RunFacts",
            "SCALE", "SPENT", "STEPPED", "STEP_EVENTS", "VACANCIES",
            "ago", "budget", "chart", "clock", "counts", "cycle", "highlights", "human",

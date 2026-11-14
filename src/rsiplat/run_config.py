@@ -702,6 +702,18 @@ class ControllerStop(BaseException):
     """An operator signal stops the run: release resources instead of draining."""
 
 
+def _stop_request(run_dir) -> dict | None:
+    """The request ``run_control.stop`` left before signalling, value-free fields only."""
+    from rsiplat.run_facts import STOP_REQUEST
+    try:
+        raw = json.loads((Path(run_dir) / STOP_REQUEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    return {key: raw.get(key) for key in ("reason", "by", "via", "at") if raw.get(key) is not None}
+
+
 def _install_stop_signals():
     """SIGINT/SIGTERM unwind through cleanup once; a second signal is fatal."""
     def stop(signum, _frame):
@@ -1171,6 +1183,15 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             from rsiplat.compute.gateway import abort_active_leases
             request_stop()
             killed = abort_active_leases("controller stop: " + str(error))
+            # Who asked: run_control.stop leaves a request beside the run
+            # before it signals. Without one the signal came from somewhere
+            # else (a shell, a layer above), and the stop still gets a name.
+            stop_request = _stop_request(config.run_dir)
+            report = {"ok": False,
+                      "stop": "operator_stop" if stop_request else "controller_signal",
+                      "signal": str(error)}
+            if stop_request:
+                report["stop_request"] = stop_request
             # A stop skips finalize entirely, so without this the run says
             # nothing about what it had already measured. The base of
             # epfl6-layered-20261102b was signalled from the layer above it
@@ -1186,6 +1207,11 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             if host is not None:
                 try:
                     host.trajectory_journal().append('controller_stop', signal=str(error), killed_leases=killed,
+                                                     stop=report["stop"],
+                                                     **({"stopped_by": stop_request.get("by"),
+                                                         "stopped_via": stop_request.get("via"),
+                                                         "stop_requested_at": stop_request.get("at")}
+                                                        if stop_request else {}),
                                                      **(scored or {}))
                 except Exception:
                     pass
@@ -1439,7 +1465,9 @@ def main(argv=None):
             try:
                 report = run_from_config(config,resume=resume)
             except ControllerStop as stop:
-                report = {"ok": False, "stop": "controller_signal", "signal": str(stop)}
+                requested = _stop_request(config.run_dir)
+                report = {"ok": False, "stop": "operator_stop" if requested else "controller_signal",
+                          "signal": str(stop), **({"stop_request": requested} if requested else {})}
                 print(json.dumps(report, ensure_ascii=False))
                 _exit_abandoning_workers(130)
                 return 130
