@@ -97,7 +97,7 @@
           },
           "image": "{site:agent_runner_image}",
           "source": "data",
-          "suite": "AISLE color_001 open-loop colour matching",
+          "suite": "AISLE open-loop colour matching, disjoint targets per split",
           "splits": "splits.json",
           "checksums": "SHA256SUMS",
           "shards": 1,
@@ -112,7 +112,7 @@
               "{output}",
               "{time_limit_s}"
             ],
-            "time_limit_s": 900,
+            "time_limit_s": 300,
             "grace_s": 60,
             "output": "plan.json",
             "cpu": 2,
@@ -132,7 +132,7 @@
             "mem_gb": 8
           },
           "metric": {
-            "id": "best_delta_e_2000",
+            "id": "mean_best_delta_e_2000",
             "objective": "minimize",
             "score": "objective",
             "infeasible_score": 120.0
@@ -144,9 +144,9 @@
       },
       "sources": {
         "data": {
-          "path": "{site:rsi_root}/source/sources/aisle_color_001_openloop",
+          "path": "{site:rsi_root}/source/sources/aisle_color_openloop_multitarget",
           "files": {
-            "SHA256SUMS": "105275a60165b9953356d706d184e439bac67bf03b61788a4c230e0bff44c66d"
+            "SHA256SUMS": "e9205b675f4bbf8c0f35c27204bd8250feabc85902dc9dcf436e391bc48cc972"
           }
         }
       },
@@ -189,7 +189,7 @@
           "split": "test"
         },
         "report": {
-          "scope": "open-loop twelve-experiment plan quality on AISLE color_001's single target; the frozen simulator, the checker and the target are fixed. The test split is the same target as the gate under another instance id, so the final number confirms the selected solver rather than measuring generalisation; see the package's development_records/02_SPLITS.md"
+          "scope": "open-loop twelve-experiment plan quality with AISLE's frozen PSI-Bench simulator, averaged over a split's target colours. The validation (gate) and test (held-out) splits hold disjoint target colours drawn by one rule, so the final number measures whether the selected planning method transfers to colours it was not selected on; one fixed method's test-split mean has a seed spread of about 0.5 CIEDE2000. See the package's development_records/07_MULTITARGET.md"
         }
       },
       "overrides": {

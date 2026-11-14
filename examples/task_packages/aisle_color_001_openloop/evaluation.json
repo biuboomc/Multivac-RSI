@@ -1,12 +1,12 @@
 {
   "schema_version": "rsiplat.evaluation_config.v1",
   "config_id": "aisle-color-001-openloop",
-  "benchmark": "AISLE color_001 open-loop colour matching (frozen PSI-Bench LightGBM RGBW to Lab)",
+  "benchmark": "AISLE open-loop colour matching over disjoint target colours per split (frozen PSI-Bench LightGBM RGBW to Lab)",
   "ownership": "agent_owned",
   "baseline": {
     "required": true,
     "comparison": "matched_reference_solver",
-    "metric": "best_delta_e_2000",
+    "metric": "mean_best_delta_e_2000",
     "reference_id": "baseline-solver"
   },
   "targets": [
@@ -14,13 +14,13 @@
       "id": "aisle-color-001-openloop",
       "modality": "program",
       "adapter": "solver_checker",
-      "suite": "AISLE color_001 open-loop colour matching",
+      "suite": "AISLE open-loop colour matching, disjoint targets per split",
       "split": "validation",
       "candidate_kind": "solver_program",
       "feedback": "aggregate",
       "metrics": [
         {
-          "id": "best_delta_e_2000",
+          "id": "mean_best_delta_e_2000",
           "direction": "minimize",
           "minimum_delta": 0.0
         },

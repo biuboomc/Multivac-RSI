@@ -1,5 +1,9 @@
 # Source prepared, conversion verified, spread measured (2026-11-12)
 
+> **2026-11-14:** this record describes the first, single-target source. Its spread numbers are for
+> one target; the multi-target source, its sentinels and its per-split spread are in
+> `07_MULTITARGET.md`, which also records that this source put the model in the solver's lease.
+
 This record closes items 1, 2 and 4 of `05_UNVERIFIED.md` and the measurement half of item 3.
 Preparation was run with the user's approval to execute upstream's pickle load. No recipe from
 upstream's answer-key files is quoted here.

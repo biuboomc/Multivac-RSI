@@ -109,8 +109,16 @@ def _instance(tmp_path: Path, model: dict, *, max_attempts=12, total_volume=200)
                         {"name": "Blue", "lab": [69.63, -31.35, -35.78]}],
         "sim": {"asset_sha256": "0" * 64, "dump_sha256": "1" * 64},
     }), encoding="utf-8")
-    (folder / "model_trees.json").write_text(json.dumps(model), encoding="utf-8")
+    # The model sits with the checker, never in the instance: the backend copies the
+    # whole instance directory into the solver's lease.
+    model_dir = tmp_path / "checker"
+    model_dir.mkdir(exist_ok=True)
+    (model_dir / "model_trees.json").write_text(json.dumps(model), encoding="utf-8")
     return folder
+
+
+def _score(checker, folder: Path, plan: Path) -> dict:
+    return checker.score(str(folder), str(plan), model_dir=str(folder.parent / "checker"))
 
 
 def _plan(tmp_path: Path, recipes, name="plan.json") -> Path:
@@ -223,7 +231,7 @@ def test_a_model_whose_schema_is_not_the_bundles_is_refused(checker, tmp_path):
     model["feature_columns"] = ["Green", "Red", "Blue", "water"]
     folder = _instance(tmp_path, model)
     with pytest.raises(ValueError):
-        checker.load_model(str(folder))
+        checker.load_model(str(folder.parent / "checker"))
 
 
 # --------------------------------------------------------------------------------------
@@ -246,7 +254,7 @@ def test_a_two_experiment_plan_reproduces_upstreams_own_recorded_numbers(checker
     """
     folder = _instance(tmp_path, _model((LAB_NEAR, LAB_FAR)))
     plan = _plan(tmp_path, [_recipe(10, 150, 20, 20), _recipe(10, 90, 60, 40)])
-    result = checker.score(str(folder), str(plan))
+    result = _score(checker, folder, plan)
     assert result["feasible"] is True
     assert result["accepted_samples"] == 2 and result["rejected_proposals"] == 0
     assert result["delta_e_series"][0] == pytest.approx(5.185777914096902, abs=1e-9)
@@ -260,7 +268,7 @@ def test_a_two_experiment_plan_reproduces_upstreams_own_recorded_numbers(checker
 def test_success_on_the_first_experiment_earns_the_whole_reward(checker, tmp_path):
     folder = _instance(tmp_path, _model((LAB_NEAR, LAB_FAR)))
     plan = _plan(tmp_path, [_recipe(10, 90, 60, 40)])
-    result = checker.score(str(folder), str(plan))
+    result = _score(checker, folder, plan)
     assert result["convergence_iteration"] == 1
     assert result["upstream_reward"] == pytest.approx(1.0)
 
@@ -269,7 +277,7 @@ def test_a_plan_that_never_reaches_the_threshold_is_feasible_and_scores_its_dist
     """The optimised metric is continuous on purpose; the gated reward would be flat zero here."""
     folder = _instance(tmp_path, _model((LAB_FAR, LAB_FAR)))
     plan = _plan(tmp_path, [_recipe(0, 100, 50, 50)])
-    result = checker.score(str(folder), str(plan))
+    result = _score(checker, folder, plan)
     assert result["feasible"] is True
     assert result["success"] is False
     assert result["convergence_iteration"] is None
@@ -291,7 +299,7 @@ def test_an_invalid_recipe_spends_budget_and_yields_no_sample(checker, tmp_path,
     """Upstream: 'Invalid submissions consume one attempt but produce no sample.'"""
     folder = _instance(tmp_path, _model((LAB_NEAR, LAB_FAR)))
     plan = _plan(tmp_path, [recipe, _recipe(10, 90, 60, 40)])
-    result = checker.score(str(folder), str(plan))
+    result = _score(checker, folder, plan)
     assert result["rejected_proposals"] == 1, why
     assert result["accepted_samples"] == 1
     assert result["attempts_used"] == 2
@@ -302,7 +310,7 @@ def test_an_invalid_recipe_spends_budget_and_yields_no_sample(checker, tmp_path,
 def test_a_plan_with_no_valid_recipe_is_infeasible(checker, tmp_path):
     folder = _instance(tmp_path, _model((LAB_NEAR, LAB_FAR)))
     plan = _plan(tmp_path, [_recipe(0, 0, 0, 0)] * 3)
-    result = checker.score(str(folder), str(plan))
+    result = _score(checker, folder, plan)
     assert result["feasible"] is False
     assert result["objective"] is None
     assert result["reason"] == "no_accepted_experiment"
@@ -312,7 +320,7 @@ def test_a_thirteenth_experiment_fails_the_whole_plan(checker, tmp_path):
     """Truncating would pay a plan for padding past the budget it is measured under."""
     folder = _instance(tmp_path, _model((LAB_NEAR, LAB_FAR)))
     plan = _plan(tmp_path, [_recipe(10, 90, 60, 40)] * 13)
-    result = checker.score(str(folder), str(plan))
+    result = _score(checker, folder, plan)
     assert result["feasible"] is False
     assert "13 experiments" in result["reason"] and "budget is 12" in result["reason"]
 
@@ -320,7 +328,7 @@ def test_a_thirteenth_experiment_fails_the_whole_plan(checker, tmp_path):
 def test_exactly_twelve_experiments_are_allowed(checker, tmp_path):
     folder = _instance(tmp_path, _model((LAB_NEAR, LAB_FAR)))
     plan = _plan(tmp_path, [_recipe(10, 150, 20, 20)] * 11 + [_recipe(10, 90, 60, 40)])
-    result = checker.score(str(folder), str(plan))
+    result = _score(checker, folder, plan)
     assert result["accepted_samples"] == 12
     assert result["convergence_iteration"] == 12
     assert result["upstream_reward"] == pytest.approx((80 + 20 * (1 / 12)) / 100)
@@ -331,7 +339,7 @@ def test_an_unreadable_plan_is_infeasible_rather_than_an_error(checker, tmp_path
     folder = _instance(tmp_path, _model((LAB_NEAR, LAB_FAR)))
     plan = tmp_path / "plan.json"
     plan.write_text(body, encoding="utf-8")
-    result = checker.score(str(folder), str(plan))
+    result = _score(checker, folder, plan)
     assert result["feasible"] is False
 
 
@@ -339,20 +347,22 @@ def test_a_bare_list_of_recipes_is_accepted(checker, tmp_path):
     folder = _instance(tmp_path, _model((LAB_NEAR, LAB_FAR)))
     plan = tmp_path / "plan.json"
     plan.write_text(json.dumps([_recipe(10, 90, 60, 40)]), encoding="utf-8")
-    assert checker.score(str(folder), str(plan))["accepted_samples"] == 1
+    assert _score(checker, folder, plan)["accepted_samples"] == 1
 
 
-def test_a_broken_instance_is_a_checker_error_not_an_infeasible_plan(checker, tmp_path, capsys):
-    """A checker that cannot read its own instance must not report a scored zero."""
+def test_a_broken_instance_is_a_checker_error_not_an_infeasible_plan(checker, tmp_path, capsys, monkeypatch):
+    """A checker that cannot read its own model must not report a scored zero."""
     folder = _instance(tmp_path, _model((LAB_NEAR, LAB_FAR)))
-    (folder / "model_trees.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "checker" / "model_trees.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(checker, "MODEL_DIR", str(tmp_path / "checker"))
     plan = _plan(tmp_path, [_recipe(10, 90, 60, 40)])
     assert checker.main(["score.py", str(folder), str(plan)]) == 2
     assert "checker_error" in json.loads(capsys.readouterr().out)
 
 
-def test_the_checker_prints_one_json_line_the_backend_can_read(checker, tmp_path, capsys):
+def test_the_checker_prints_one_json_line_the_backend_can_read(checker, tmp_path, capsys, monkeypatch):
     folder = _instance(tmp_path, _model((LAB_NEAR, LAB_FAR)))
+    monkeypatch.setattr(checker, "MODEL_DIR", str(tmp_path / "checker"))
     plan = _plan(tmp_path, [_recipe(10, 90, 60, 40)])
     assert checker.main(["score.py", str(folder), str(plan)]) == 0
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
@@ -372,7 +382,7 @@ def test_the_reference_solver_writes_a_plan_its_own_checker_accepts(checker, tmp
     done = subprocess.run(["sh", str(PACKAGE / "baseline/run.sh"), str(folder), str(plan), "900"],
                           capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stderr
-    result = checker.score(str(folder), str(plan))
+    result = _score(checker, folder, plan)
     assert result["feasible"] is True
     assert result["rejected_proposals"] == 0, "the reference solver must not waste budget"
     assert result["accepted_samples"] == 12
@@ -427,13 +437,13 @@ def test_the_scoring_direction_is_declared_minimize_in_both_places(checker):
     """
     evaluation = json.loads((PACKAGE / "evaluation.json").read_text(encoding="utf-8"))
     target, = evaluation["targets"]
-    primary, = [m for m in target["metrics"] if m["id"] == "best_delta_e_2000"]
+    primary, = [m for m in target["metrics"] if m["id"] == "mean_best_delta_e_2000"]
     assert primary["direction"] == "minimize"
-    assert evaluation["baseline"]["metric"] == "best_delta_e_2000"
+    assert evaluation["baseline"]["metric"] == "mean_best_delta_e_2000"
 
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
     metric = config["task_setup"]["options"]["evaluation"]["options"]["metric"]
-    assert metric == {"id": "best_delta_e_2000", "objective": "minimize", "score": "objective",
+    assert metric == {"id": "mean_best_delta_e_2000", "objective": "minimize", "score": "objective",
                       "infeasible_score": 120.0}
     # An infeasible plan must score worse than any feasible one. The largest colour difference in
     # the published records is 78.44, between the target and pure red.
@@ -444,8 +454,8 @@ def test_the_run_configuration_stages_nothing_to_the_agent(checker):
     """``agent_split: null`` is what keeps the simulator, and so the budget, out of reach.
 
     With any agent split set, ``SolverCheckerEvaluation.stage`` copies that split's instances and
-    the whole checker directory into the Agent's workspace. This task's three splits are one
-    target, so a staged dev instance would be the scored instance, with its model beside it.
+    the whole checker directory into the Agent's workspace, and the checker directory is where
+    the frozen model lives.
     """
     options = json.loads(CONFIG.read_text(encoding="utf-8"))["task_setup"]["options"]["evaluation"]["options"]
     assert options["agent_split"] is None
@@ -602,3 +612,133 @@ def test_the_open_loop_deviation_is_recorded_where_a_reader_meets_a_number():
     for name in ("README.md", "opening_brief.md", "agent_protocol.md"):
         text = (PACKAGE / name).read_text(encoding="utf-8")
         assert "minimum" in text or "extremum" in text
+
+
+# --------------------------------------------------------------------------------------
+# disjoint target colours per split (development_records/07_MULTITARGET.md)
+# --------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def preparer():
+    return _module("prepare_source.py", "aisle_openloop_preparer")
+
+
+class _LinearSimulator:
+    """Stands in for the frozen model in the target draw: linear mixing, so colours spread.
+
+    The real dump is Host-private; the draw only needs ``predict_lab``, ``valid_lab`` and
+    ``ciede2000`` from the checker, and the last two are the real ones.
+    """
+
+    def __init__(self, checker):
+        self.ciede2000, self.valid_lab = checker.ciede2000, checker.valid_lab
+        self.labs = [[67.04, 69.02, 46.97], [72.12, -83.52, 60.23], [69.63, -31.35, -35.78], [100.0, 0.0, 0.0]]
+
+    def predict_lab(self, model, recipe):
+        return [sum(recipe[name] * lab[axis] for name, lab in zip(COMPONENTS, self.labs)) / 200
+                for axis in range(3)]
+
+
+def test_a_drawn_recipe_is_a_valid_sample_and_the_draw_reaches_every_component(preparer):
+    import random
+    rng = random.Random(7)
+    drawn = [preparer.uniform_recipe(rng, 200) for _ in range(2000)]
+    assert all(len(r) == 4 and sum(r) == 200 and min(r) >= 0 for r in drawn)
+    # Uniform over compositions: each component's mean share is a quarter of 200.
+    for axis in range(4):
+        assert abs(sum(r[axis] for r in drawn) / len(drawn) - 50) < 5
+
+
+def test_drawn_targets_are_separated_reachable_and_dealt_to_disjoint_splits(preparer, checker):
+    import random
+    simulator = _LinearSimulator(checker)
+    published = [[72.41, -71.63, 32.26]]
+    rng = random.Random(11)
+    drawn, spent = preparer.draw_targets(simulator, None, rng, 20, 200, published, 5.0, 1.0)
+    assert len(drawn) == 20 and spent["draws"] >= 20
+    labs = published + [row["lab"] for row in drawn]
+    assert min(checker.ciede2000(a, b) for i, a in enumerate(labs) for b in labs[i + 1:]) >= 5.0
+    for row in drawn:
+        assert row["witness_delta_e_2000"] <= 0.01, "rounding to two decimals moves a target by less"
+        assert row["lab"] == [round(v, 2) for v in simulator.predict_lab(None, row["recipe"])]
+    dealt = preparer.deal(rng, drawn, {"dev": 4, "validation": 8, "test": 8})
+    seen = [id(row) for rows in dealt.values() for row in rows]
+    assert len(seen) == len(set(seen)) == 20
+    upstream = [preparer.target_entry("test_74", published[0], 1.0)]
+    instances = preparer.build_instances(upstream, dealt, 1.0)
+    origins = {split: {origin for _, _, origin, _ in rows} for split, rows in instances.items()}
+    assert origins["validation"] == origins["test"] == {"simulator_drawn"}, \
+        "a published target, whose winning recipe is public, must never be scored"
+    assert "upstream_published" in origins["dev"]
+    names = [name for rows in instances.values() for name, _, _, _ in rows]
+    assert len(names) == len(set(names))
+
+
+def test_the_written_source_gives_the_solver_neither_the_model_nor_a_recipe(preparer, checker, tmp_path):
+    """The backend copies a whole instance directory into the solver's lease.
+
+    So the instance directory may hold the target and nothing that answers it: the model goes to
+    the checker directory, which only the checker lease receives, and each drawn target's recipe
+    goes to ``sealed/``, which the plugin never reads.
+    """
+    import random
+    simulator = _LinearSimulator(checker)
+    rng = random.Random(3)
+    drawn, spent = preparer.draw_targets(simulator, None, rng, 6, 200, [], 5.0, 1.0)
+    dealt = preparer.deal(rng, drawn, {"dev": 2, "validation": 2, "test": 2})
+    instances = preparer.build_instances([], dealt, 1.0)
+    model = _model(([50.0, 0.0, 0.0], [60.0, 0.0, 0.0]))
+    out = tmp_path / "source"
+    out.mkdir()
+    splits, witnesses = preparer.write_source(
+        out, instances=instances, model=model,
+        base_instance={"components": list(COMPONENTS), "budget": {"max_attempts": 12, "total_volume_ul": 200},
+                       "base_colors": []},
+        checker_dir=PACKAGE / "checker", selection={"seed": 3, **spent})
+    for folder in (out / "instances").iterdir():
+        assert sorted(p.name for p in folder.iterdir()) == ["instance.json"]
+        assert not recipes_quoted((folder / "instance.json").read_text(encoding="utf-8"))
+    assert (out / "checker" / "model_trees.json").is_file() and (out / "checker" / "score.py").is_file()
+    assert set(witnesses) == {name for ids in splits.values() for name in ids}
+    sealed = json.loads((out / "sealed" / "witnesses.json").read_text(encoding="utf-8"))
+    assert all(set(row["recipe"]) == set(COMPONENTS) for row in sealed.values())
+    ids = [name for ids in splits.values() for name in ids]
+    assert len(ids) == len(set(ids)) == 6
+
+
+def test_the_checker_reads_the_model_beside_itself_and_never_from_an_instance(checker, tmp_path):
+    folder = _instance(tmp_path, _model((LAB_NEAR, LAB_FAR)))
+    # A model planted in the instance is ignored; the checker directory's model decides.
+    (folder / "model_trees.json").write_text(json.dumps(_model((LAB_FAR, LAB_FAR))), encoding="utf-8")
+    plan = _plan(tmp_path, [_recipe(10, 90, 60, 40)])
+    assert _score(checker, folder, plan)["best_delta_e_2000"] == pytest.approx(0.23573298878431567, abs=1e-9)
+    assert checker.MODEL_DIR == str((PACKAGE / "checker").resolve())
+
+
+def test_the_run_configuration_points_at_the_multi_target_source():
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    source = config["task_setup"]["options"]["sources"]["data"]
+    assert source["path"] == "{site:rsi_root}/source/sources/aisle_color_openloop_multitarget"
+    digest = source["files"]["SHA256SUMS"]
+    assert re.fullmatch(r"[0-9a-f]{64}", digest) and digest != "0" * 64
+    options = config["task_setup"]["options"]["evaluation"]["options"]
+    assert options["final_split"] == "test" and options["feedback_split"] == "validation"
+    assert "disjoint" in config["task_setup"]["options"]["final"]["report"]["scope"]
+
+
+def test_no_tracked_file_names_a_scored_target_colour():
+    """The gate's and the held-out split's colours are Host-private.
+
+    Only upstream's four published targets may appear in the package; they are in dev, which is
+    never scored in a run. A drawn colour written into a tracked file would be readable by the
+    Agent, whose runtime is installed from this repository.
+    """
+    published = {(72.41, -71.63, 32.26), (70.67, -48.25, 20.2), (66.61, -15.79, -12.81), (64.69, -30.37, 8.42)}
+    triple = re.compile(r"\[\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*\]")
+    reagents = {(67.04, 69.02, 46.97), (72.12, -83.52, 60.23), (69.63, -31.35, -35.78), (100.0, 0.0, 0.0)}
+    for path in sorted(PACKAGE.rglob("*")):
+        if not path.is_file() or path.suffix not in {".md", ".json", ".py"} or path.parent.name == "fixtures":
+            continue
+        for match in triple.finditer(path.read_text(encoding="utf-8")):
+            value = tuple(float(x) for x in match.groups())
+            assert value in published | reagents, (path.relative_to(PACKAGE).as_posix(), value)

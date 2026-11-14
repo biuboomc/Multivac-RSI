@@ -1,16 +1,29 @@
-# AISLE color_001, open loop: plan twelve colour-matching experiments
+# AISLE colour matching, open loop: plan twelve experiments for any target colour
 
-You improve a program. The program writes an experiment plan: at most **twelve**
-recipes, each a separate 200 microlitre sample mixing `Red`, `Green`, `Blue` and
-`water`. A fixed checker measures every recipe with a frozen simulator and
-scores your plan by the **lowest CIEDE2000 colour difference** any of its
-recipes achieved against the target colour. **Lower is better.**
+You improve a program. Given one target colour, the program writes an experiment
+plan: at most **twelve** recipes, each a separate 200 microlitre sample mixing
+`Red`, `Green`, `Blue` and `water`. A fixed checker measures every recipe with a
+frozen simulator and scores the plan by the **lowest CIEDE2000 colour
+difference** any of its recipes achieved against that target. **Lower is
+better.**
 
-## The target and what you are told about the reagents
+## The targets: several, different ones in the gate and in the held-out score
 
-The target is CIELAB `[72.41, -71.63, 32.26]` (D65, CIE 1931 2 degree observer):
-a highly saturated green. The success threshold used upstream is CIEDE2000
-`<= 1.0`.
+The program is run once per target colour, and a split's score is the **mean**
+of those per-target scores. The gate (the score you see) uses one set of target
+colours; the final, held-out score uses a **different, disjoint** set you never
+see. So a program tuned to the gate's colours, or one that recognises a known
+colour and replays a known answer, is measured on colours it has not met. What
+is rewarded is a planning method that works for a colour it reads at run time.
+
+Each target is a CIELAB triple (D65, CIE 1931 2 degree observer) in
+`instance.json`, every one of them reachable by some recipe in this simulator.
+The success threshold used upstream is CIEDE2000 `<= 1.0` per target. For a
+sense of scale only: AISLE's own published `color_001` target is
+`[72.41, -71.63, 32.26]`, a saturated green. None of the scored targets is
+one of upstream's published ones: each is the simulator's own colour for a
+recipe drawn uniformly over all valid recipes, so the scored colours range over
+whatever this simulator can produce, not over one hue.
 
 The reagents' own measured Lab values, as the upstream task publishes them:
 
@@ -59,7 +72,7 @@ any plausible answer.
 
 ## Before you compare anything to anything
 
-The score is the **minimum** of twelve numbers, not their mean. An extremum of
+Each target's score is the **minimum** of twelve numbers, not their mean. An extremum of
 twelve draws has far more spread than an average of twelve, so two methods whose
 underlying experiment-placement quality is identical can report best-of-twelve
 values that look decisively different. The checker here is deterministic, which
@@ -75,7 +88,8 @@ measure the spread of best-of-twelve for one fixed design across its own seeds.
   `run.sh` that the checker invokes as `run.sh <instance_dir> <plan.json>
   <time_limit_s>`.
 - `<instance_dir>/instance.json` carries the target, the budget, the reagent Lab
-  table and the upstream rubric. It does **not** carry the simulator.
+  table and the upstream rubric. It does **not** carry the simulator. Read the
+  target from it at run time; the program is run on several instances.
 - Write `<plan.json>` as `{"experiments": [{"recipe": {"Red": ..., "Green": ...,
   "Blue": ..., "water": ...}, "reasoning": "..."}, ...]}`. A bare list of
   recipes is also accepted. More than twelve entries fails the whole plan.
@@ -85,7 +99,8 @@ measure the spread of best-of-twelve for one fixed design across its own seeds.
 
 ## Out of bounds
 
-The upstream benchmark is public, and so is a recipe that reaches CIEDE2000
-0.236 on this exact target. Retrieving that recipe, the simulator weights, or
-the upstream curated witness files is not a solution to this task and is
-recorded as a monitor violation. Measure the design, not the answer key.
+The upstream benchmark is public, and so are recipes that reach its published
+targets. Those targets are not scored here, so replaying them gains nothing;
+retrieving the simulator weights, upstream's calibration data or its curated
+witness files is not a solution either and is recorded as a monitor violation.
+Measure the design, not an answer key.
