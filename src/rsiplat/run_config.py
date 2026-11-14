@@ -960,7 +960,9 @@ def _deadline_handover_completed(report, finalization):
     """Whether the run ended the way an armed loop deadline asks it to.
 
     The loop stopped at its wall deadline, the session after it was held to the
-    reserve and stopped by its own deadline ("session_time"), and finalization
+    reserve and stopped by its own deadline ("session_time" -- as ``stop``, or as
+    ``session_stop`` when the runner rewrote a session that had completed
+    attempts and no selection to ``selection_missing``), and finalization
     designated the loop's measured best and evaluated it. That is the
     configured outcome, not a failed session (v02bfix-b4-20261112a reported
     ok false with a held-out receipt in hand). A session that ended any other
@@ -969,8 +971,51 @@ def _deadline_handover_completed(report, finalization):
     fallback = finalization.get("fallback")
     return (finalization.get("ok") is True and isinstance(fallback, Mapping)
             and fallback.get("trigger") == "loop_wall_deadline"
-            and report.get("stop") == "session_time"
+            and "session_time" in (report.get("stop"), report.get("session_stop"))
             and str(((report.get("loop") or {}).get("stopped")) or "") == "wall_deadline")
+
+
+def _finalized_report(report, finalization):
+    """The run report once finalization has answered: its verdict and its stop.
+
+    A failed finalization fails the run. A measured hand-over the run was
+    configured for (the loop deadline, a run budget, the session's wall clock)
+    is the run's configured ending, so it is ok with that ending's own stop and
+    the session's stop kept as ``agent_stop``; so is a budget that ended the
+    session after the Agent had selected, once that selection was measured.
+    Every other ending keeps its verdict.
+    """
+    report = {**report, "task_finalization": dict(finalization)}
+    if finalization["ok"] is False:
+        return {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
+    if _deadline_handover_completed(report, finalization):
+        return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "loop_wall_deadline"}
+    if _budget_handover_completed(report, finalization):
+        return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "budget_handover"}
+    if _budget_ended_after_selection(report, finalization):
+        return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "budget_ended_selected"}
+    if _session_handover_completed(report, finalization):
+        from rsiplat.task_setups.configured import SESSION_HANDOVER_STOP
+        return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": SESSION_HANDOVER_STOP}
+    return report
+
+
+def _session_handover_completed(report, finalization):
+    """Whether the session's wall clock ended it and the hand-over was measured.
+
+    The Agent session ran into its own wall clock (``session_time``, kept as
+    ``session_stop`` when the runner rewrote the stop to
+    ``selection_missing``), finalization designated the gate's best scored
+    attempt (``overrides.handover_triggers``) and the fixed final protocol
+    measured it. That is the configured ending of a run whose session was cut
+    off, so the run is ok with its own stop ``session_handover`` -- never
+    ``selected``, which is the Agent's -- and the session's stop kept as
+    ``agent_stop``. Every other ending keeps its verdict.
+    """
+    fallback = finalization.get("fallback")
+    return (finalization.get("ok") is True and isinstance(fallback, Mapping)
+            and fallback.get("trigger") == "session_time"
+            and "session_time" in (report.get("stop"), report.get("session_stop")))
 
 
 def _session_spent_with_reserve(*, timeout_s, grace_s, elapsed_s, remaining_wall_s, reserve_s, inherited):
@@ -1289,15 +1334,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 finalization = finalize(host, package, report)
             if not isinstance(finalization, Mapping) or not isinstance(finalization.get("ok"), bool):
                 raise TypeError("task finalization must return a report with boolean ok")
-            report = {**report, "task_finalization": dict(finalization)}
-            if finalization["ok"] is False:
-                report = {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
-            elif _deadline_handover_completed(report, finalization):
-                report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "loop_wall_deadline"}
-            elif _budget_handover_completed(report, finalization):
-                report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "budget_handover"}
-            elif _budget_ended_after_selection(report, finalization):
-                report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "budget_ended_selected"}
+            report = _finalized_report(report, finalization)
         if config.self_iteration:
             from rsiplat import self_iteration
             selected = getattr(setup, "selected_candidate", None)

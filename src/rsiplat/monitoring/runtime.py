@@ -3,8 +3,38 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import threading
 import uuid
+
+_TURN_TIMEOUT = re.compile(r"timed out after ([0-9]+(?:\.[0-9]+)?) seconds")
+
+
+def agent_session_record(report):
+    """A value-free record of how the Agent session ended, or None.
+
+    The raw ``turn_error`` is never copied: it can carry a provider message or
+    a command line. What is kept is the session's own stops and counts and,
+    when its last turn was killed by a timeout, the seconds that turn was
+    given -- v02cpu-flashrsi-20261114b's codex turn "timed out after 15108
+    seconds" at the session's wall clock, and that existed only as text.
+    """
+    if not isinstance(report, dict):
+        return None
+    record = {key: report[key] for key in ("agent_stop", "session_stop", "turns", "completed_attempts")
+              if report.get(key) is not None}
+    if not record:
+        return None
+    if "agent_stop" not in record and report.get("stop") is not None:
+        # The run did not replace the session's stop, so it is the session's.
+        record["agent_stop"] = report["stop"]
+    error = report.get("turn_error")
+    if isinstance(error, str) and error:
+        found = _TURN_TIMEOUT.search(error)
+        record["turn_error"] = "timeout" if found else "error"
+        if found:
+            record["turn_timeout_s"] = float(found.group(1))
+    return record
 
 
 def structure_replacement_count(report) -> int | None:
@@ -80,6 +110,12 @@ class RuntimeObserver:
         if failure_stage is not None:
             # Which stage of the worker session raised (agent_cpu.SESSION_FAILURE_STOPS).
             result["failure_stage"] = failure_stage
+        session = agent_session_record(report)
+        if session is not None:
+            # How the Agent session ended, which the run's own stop may have
+            # replaced (task_finalization_failed, session_handover). Before
+            # this it survived only as text in the controller's stdout.
+            result["agent_session"] = session
         try:
             path = self.path.with_name("monitor_result.json")
             temporary = path.with_suffix(".tmp")
