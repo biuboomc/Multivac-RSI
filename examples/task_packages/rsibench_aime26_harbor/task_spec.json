@@ -165,6 +165,7 @@
     "audit_rules_ref": ""
   },
   "extra": {
+    "budget_ceilings": ["wall_s", "llm_tokens", "max_concurrent_leases", "max_gpu_per_lease", "max_concurrent_gpus"],
     "lease_images": {
       "train": "rsiplat-task-runtime@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
       "infer": "rsiplat-task-runtime@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",

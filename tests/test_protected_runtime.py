@@ -121,3 +121,22 @@ def test_host_owned_deploy_can_initialize_but_agent_owned_lease_cannot():
     with pytest.raises(LeaseRejected, match='Host-owned'):
         PolicyGateway.install_platform_runtime(gateway, 'lease', 'archive', 'digest', 'destination', Requester.HOST)
     assert len(calls) == 1
+
+
+def test_runtime_install_accepts_running_host_lease_after_parent_ssh_grant():
+    # v02acc-a3-20261111a: the parent layer's ssh grant moved the child's Host-owned
+    # agent lease READY -> RUNNING before the session staged its runtime, and the
+    # install was refused although the lease was live and Host-owned.
+    calls = []
+    live = SimpleNamespace(rec=SimpleNamespace(requester=Requester.HOST, spec=SimpleNamespace(role=Role.AGENT), state=LeaseState.RUNNING), lock=__import__('threading').RLock())
+    gateway = SimpleNamespace(_live_of=lambda lid: live, _require_ready=lambda value: 'owned-handle',
+        backend=SimpleNamespace(install_platform_runtime=lambda *args: calls.append(args) or SimpleNamespace(exit_code=0)),
+        budget=SimpleNamespace(ledger=SimpleNamespace(record=lambda *args, **kwargs: None)))
+    gateway.backend.capabilities = lambda: SimpleNamespace(protected_runtime=True)
+    PolicyGateway.install_platform_runtime(gateway, 'lease', 'archive', 'digest', 'destination', Requester.HOST)
+    assert len(calls) == 1
+    from rsiplat.compute.lease import LeaseRejected
+    live.rec.state = LeaseState.RELEASED
+    with pytest.raises(LeaseRejected, match='Host-owned'):
+        PolicyGateway.install_platform_runtime(gateway, 'lease', 'archive', 'digest', 'destination', Requester.HOST)
+    assert len(calls) == 1

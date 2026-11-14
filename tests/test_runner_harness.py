@@ -1192,3 +1192,40 @@ def test_a_malformed_harness_settings_value_is_reported_as_a_configuration_error
             os.environ.pop("RSI_HARNESS_SETTINGS", None)
         else:
             os.environ["RSI_HARNESS_SETTINGS"] = previous
+
+
+def test_codex_continues_one_session_across_turns_by_default(tmp_path: Path, monkeypatch):
+    """v02acc-b3-20261111a: without RSI_CODEX_RESUME every turn was --ephemeral, so the
+    continuation retry reached a model with no memory of the task (continuation_missing)."""
+    from rsiplat.runner.engines import CodexHarness
+
+    monkeypatch.delenv("RSI_CODEX_RESUME", raising=False)
+    monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
+    monkeypatch.setenv("RSI_CODEX_MODEL", "deepseek-v4.1-flash")
+    monkeypatch.setenv("RSI_CODEX_BASE_URL", "http://proxy.test/v1")
+    calls = []
+
+    def fake_invoke(self, argv, *, timeout_s=None, stdin_text=None, use_pty=None):
+        calls.append(list(argv))
+        class P:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+        return P()
+
+    monkeypatch.setattr(CodexHarness, "resolve_binary", lambda self: "/bin/codex")
+    monkeypatch.setattr(CodexHarness, "invoke", fake_invoke)
+    harness = CodexHarness()
+    harness.start(workdir=tmp_path, config={})
+    assert harness.run_turn("first", session_id="s").status == "ok"
+    assert harness.run_turn("continue", session_id="s").status == "ok"
+    assert "--ephemeral" not in calls[0]
+    assert "resume" in calls[1] and "--last" in calls[1]
+    monkeypatch.setenv("RSI_CODEX_RESUME", "0")
+    calls.clear()
+    (tmp_path / "w2").mkdir()
+    other = CodexHarness()
+    other.start(workdir=tmp_path / "w2", config={})
+    other.run_turn("first", session_id="s")
+    other.run_turn("continue", session_id="s")
+    assert "--ephemeral" in calls[0] and "resume" not in calls[1]

@@ -726,7 +726,7 @@ class PolicyGateway:
         usage = None
         try:
             if live.handle:
-                usage = self.backend.destroy(live.handle).usage
+                usage = self._destroy(live).usage
         except BackendError:
             pass
         rec.transition(LeaseState.TIMEOUT)
@@ -735,6 +735,29 @@ class PolicyGateway:
             note="unit exited on its own: its bounded placeholder ended, lease expired",
             data={"operation": "placeholder_expired", "final_state": LeaseState.TIMEOUT.value})
 
+    def _destroy(self, live: _Live):
+        """Destroy the unit and say so in the ledger when the scheduler did not confirm it.
+
+        A report whose final state is not GONE means the backend could not
+        see the unit stop. The lease still ends here -- the run is done with
+        it -- but the unit may be holding its cards, so leave the operator a
+        record that names it rather than letting the lease read as cleanly
+        released.
+        """
+        report = self.backend.destroy(live.handle)
+        try:
+            final = BackendState(getattr(report, "final_state", BackendState.GONE))
+        except ValueError:
+            final = None
+        if final is not None and final is not BackendState.GONE:
+            self.budget.ledger.record(
+                LedgerKind.NOTE, ref=str(live.rec.id), charged=False,
+                note=(f"release unconfirmed: the scheduler still shows {live.handle} as "
+                      f"{final.value}; it may be holding its resources -- stop it by hand"),
+                data={"operation": "release_unconfirmed", "handle": str(live.handle),
+                      "final_state": final.value, "role": live.rec.spec.role.value})
+        return report
+
     def _fail(self, live: _Live, reason: str) -> None:
         rec = live.rec
         if rec.state.terminal:
@@ -742,7 +765,7 @@ class PolicyGateway:
         if rec.state in (LeaseState.READY, LeaseState.RUNNING):
             rec.transition(LeaseState.COLLECTING)
         try:
-            usage = self.backend.destroy(live.handle).usage if live.handle else None
+            usage = self._destroy(live).usage if live.handle else None
         except BackendError:
             usage = None
         rec.transition(LeaseState.FAILED)
@@ -947,7 +970,7 @@ class PolicyGateway:
             usage = None
             try:
                 if live.handle:
-                    usage = self.backend.destroy(live.handle).usage
+                    usage = self._destroy(live).usage
             except BackendError:
                 pass
             rec.transition(LeaseState.TIMEOUT)  # READY/RUNNING -> TIMEOUT; held time is billed
@@ -1245,8 +1268,8 @@ class PolicyGateway:
         if requester is not Requester.HOST:
             raise LeaseRejected('platform runtime installation is Host-only','authz')
         live = self._live_of(lid)
-        if live.rec.requester is not Requester.HOST or live.rec.state is not LeaseState.READY:
-            raise LeaseRejected('runtime installation requires a ready Host-owned lease','authz')
+        if live.rec.requester is not Requester.HOST or live.rec.state not in (LeaseState.READY, LeaseState.RUNNING):
+            raise LeaseRejected('runtime installation requires a live Host-owned lease','authz')
         if not self.backend.capabilities().protected_runtime:
             return None
         installer = getattr(self.backend,'install_platform_runtime',None)
@@ -1715,7 +1738,7 @@ class PolicyGateway:
                 # never became READY: nothing is billed
                 try:
                     if live.handle:
-                        self.backend.destroy(live.handle)
+                        self._destroy(live)
                 except BackendError:
                     pass
                 rec.transition(LeaseState.KILLED)
@@ -1727,7 +1750,7 @@ class PolicyGateway:
             usage = None
             infra = False
             try:
-                usage = self.backend.destroy(live.handle).usage if live.handle else None
+                usage = self._destroy(live).usage if live.handle else None
             except BackendError:
                 infra = True
             rec.transition(LeaseState.FAILED if infra else LeaseState.RELEASED)
@@ -1744,7 +1767,7 @@ class PolicyGateway:
             usage = None
             try:
                 if live.handle:
-                    usage = self.backend.destroy(live.handle).usage
+                    usage = self._destroy(live).usage
             except BackendError:
                 pass
             rec.transition(LeaseState.KILLED)
@@ -1784,7 +1807,7 @@ class PolicyGateway:
                                       note=f"interrupting exec: {reason}")
             try:
                 if live.handle:
-                    self.backend.destroy(live.handle)
+                    self._destroy(live)
             except BackendError:
                 pass
             if not live.lock.acquire(timeout=unwind_s):

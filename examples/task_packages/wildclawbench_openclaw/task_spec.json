@@ -34,6 +34,7 @@
     "condition_label": "openclaw_target_harness_domains_n2_v1"
   },
   "extra": {
+    "budget_ceilings": ["gpu_s", "llm_tokens", "max_concurrent_leases", "max_gpu_per_lease", "max_concurrent_gpus"],
     "candidate_kind": "agent_harness",
     "metric": "overall_score_gain",
     "iteration_stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 1},

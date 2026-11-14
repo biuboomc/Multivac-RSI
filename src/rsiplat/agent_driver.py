@@ -78,6 +78,8 @@ _BALANCE_IN_TEXT = re.compile(
 #: inherits it stops being a pre-flight -- it becomes a two-hour hang in front
 #: of a launch, which is the failure mode it exists to prevent.
 PROBE_TIMEOUT_S = 30.0
+#: The Responses API refuses ``max_output_tokens`` below this.
+RESPONSES_MIN_OUTPUT_TOKENS = 16
 
 
 def _error_body_fields(body: object) -> tuple[Any, Any, Any]:
@@ -617,9 +619,18 @@ class OpenAICompatibleDriver:
                 "wrong key rather than an absent one; the site profile's credential_files is what "
                 f"exports {spec.api_key_env}"))
         messages = [{"role": "user", "content": "ping"}]
+        limit = int(max_tokens)
+        if spec.api_protocol == "responses":
+            # Ask the way Codex asks: typed message items, and a limit no lower
+            # than the Responses API floor. max_output_tokens=1 is refused 400
+            # invalid_request_format by a gateway that bills Codex's own calls
+            # on the same key (v02acc-b3-20261111a).
+            messages = [{"type": "message", "role": "user",
+                         "content": [{"type": "input_text", "text": "ping"}]}]
+            limit = max(limit, RESPONSES_MIN_OUTPUT_TOKENS)
         field_name = "input" if spec.api_protocol == "responses" else "messages"
         body = {"model": spec.model, field_name: messages,
-                spec.output_limit_parameter: int(max_tokens)}
+                spec.output_limit_parameter: limit}
         payload = json.dumps(body).encode("utf-8")
         self.usage.requests += 1
         try:

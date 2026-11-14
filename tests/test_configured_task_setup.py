@@ -377,16 +377,17 @@ def test_godel_budget_scope_is_an_optional_validated_protocol_field():
 
 def test_overrides_replace_package_budget_and_stop_for_this_run(tmp_path, plugin):
     config, package = _package(tmp_path)
-    options = {**_options(tmp_path), "overrides": {"budget": {"gpu_s": 172800, "lease_count": 200},
+    # Tightening: a package that declares no budget_ceilings binds every field.
+    options = {**_options(tmp_path), "overrides": {"budget": {"gpu_s": 5000, "lease_count": 50},
                                                    "stop": {"mode": "attempts", "min_attempts": 2, "max_attempts": 3}}}
     prepared = ConfiguredTaskSetup(**options).prepare_package(package)
-    assert prepared.task_spec.budget.gpu_s == 172800 and prepared.task_spec.budget.lease_count == 200
+    assert prepared.task_spec.budget.gpu_s == 5000 and prepared.task_spec.budget.lease_count == 50
     assert prepared.task_spec.budget.wall_s == package.task_spec.budget.wall_s
     stop = {"mode": "attempts", "min_attempts": 2, "max_attempts": 3}
     assert dict(prepared.host.run_intent.stop) == stop
     assert prepared.task_spec.extra["iteration_stop"] == stop
     assert prepared.agent.task["extra"]["iteration_stop"] == stop
-    assert prepared.agent.budget_summary["gpu_s"] == 172800
+    assert prepared.agent.budget_summary["gpu_s"] == 5000
     # No stale package stop is left where the Agent reads its goals.
     for goals in (prepared.task_spec.extra.get("evaluation_goals"), prepared.agent.evaluation_goals):
         for target in (goals or {}).get("targets", ()):
@@ -592,3 +593,15 @@ def test_an_unknown_unselected_fallback_is_refused_before_the_run_starts(tmp_pat
         ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {"unselected_fallback": True}})
     configured._check_finalization({"unselected_fallback": "none"})
     configured._check_finalization({})
+
+
+def test_a_parent_carved_budget_may_exceed_the_child_package(tmp_path, plugin):
+    """The carve is the parent's to bound; a standalone run still may not raise."""
+    config, package = _package(tmp_path)
+    options = {**_options(tmp_path), "overrides": {"budget": {"lease_count": package.task_spec.budget.lease_count + 100}}}
+    with pytest.raises(ValueError, match="lease_count"):
+        ConfiguredTaskSetup(**options).prepare_package(package)
+    setup = ConfiguredTaskSetup(**options)
+    setup.budget_carved_by_parent = True
+    prepared = setup.prepare_package(package)
+    assert prepared.task_spec.budget.lease_count == package.task_spec.budget.lease_count + 100

@@ -163,6 +163,7 @@
     "audit_rules_ref": ""
   },
   "extra": {
+    "budget_ceilings": [],
     "metric": "base_score",
     "iteration_stop": {
       "mode": "agent_decides",

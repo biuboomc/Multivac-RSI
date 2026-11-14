@@ -14,6 +14,24 @@ from rsiplat.compute.lease import Role
 from rsiplat.compute.backend import NetworkMode
 
 
+#: Engine settings a configured Compute worker needs unless the run says otherwise.
+#: Codex's own default sandbox (workspace-write) wraps every command in bubblewrap,
+#: which needs a user namespace the worker lease does not grant: in
+#: v02bfix-b3-20261112a every command, including ``true``, failed with
+#: "bwrap: setting up uid map: Operation not permitted", so the Agent could not
+#: even write .rsi/agent_next.json and the session ended continuation_missing.
+#: The lease is the sandbox here, as it is for DSH's danger-full-access, and every
+#: shipped Codex configuration that worked already said so explicitly.
+COMPUTE_WORKER_ENGINE_DEFAULTS = {
+    "codex": {"RSI_CODEX_SANDBOX": "danger-full-access"},
+}
+
+
+def compute_worker_engine_env(harness, env):
+    """``env`` with the selected engine's Compute-worker defaults under it; explicit values win."""
+    return {**COMPUTE_WORKER_ENGINE_DEFAULTS.get(str(harness), {}), **dict(env)}
+
+
 def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None,continuation=None):
     from rsiplat.driver_transport import configured_driver_transport
     with configured_driver_transport(host,spec,worker=worker) as binding:
@@ -31,6 +49,7 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
     if host.gateway.task.roles[lease_role].network is not NetworkMode.OPEN:
         raise ValueError("configured driver and TCP Gate require a connected runtime role")
     env = configured_agent_env(spec,credential_override=credential_override)
+    env = compute_worker_engine_env(spec.harness, env)
     bind_agent_runtime_authority(host, env)
     if continuation is not None:
         runtime=json.loads(env['RSI_AGENT_RUNTIME_CONFIG'])

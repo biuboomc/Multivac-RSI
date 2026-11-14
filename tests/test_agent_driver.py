@@ -424,3 +424,31 @@ def test_a_negative_balance_keeps_its_sign(monkeypatch):
         return set()
 
     assert not keys(SPENT_KEY_BODY) & set(_BALANCE_FIELDS)
+
+
+def test_a_responses_probe_sends_what_codex_sends_and_respects_the_output_floor():
+    """v02acc-b3-20261111a: the launch probe on ``/responses`` was refused 400
+    ``invalid_request_format`` while Codex billed 21 calls on the same key.
+
+    Measured on that gateway: ``max_output_tokens`` 1 is refused (the Responses
+    API floor is 16) and 16 or none is accepted. Codex sends typed message items.
+    """
+    import io
+    from urllib.error import HTTPError
+    sent = []
+
+    def opener(req, timeout):
+        body = json.loads(req.data)
+        sent.append(body)
+        limit = body.get("max_output_tokens")
+        if limit is not None and limit < 16:
+            raise HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(
+                {"error": {"code": "invalid_request_format", "type": "invalid_request_error"}}).encode()))
+        return _Response({"output": [{"type": "reasoning"}], "usage": {"input_tokens": 57, "output_tokens": 16}})
+
+    spec = _probe_spec("http://provider/v1", api_protocol="responses", output_limit_parameter="max_output_tokens")
+    reading = OpenAICompatibleDriver(spec, api_key=PROBE_KEY, opener=opener).probe()
+    assert reading.outcome == BILLED and reading.path == "/responses", reading.summary()
+    assert sent[-1]["input"] == [{"type": "message", "role": "user",
+                                  "content": [{"type": "input_text", "text": "ping"}]}]
+    assert sent[-1]["max_output_tokens"] == 16

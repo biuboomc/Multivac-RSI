@@ -132,6 +132,7 @@
     "audit_rules_ref": ""
   },
   "extra": {
+    "budget_ceilings": ["gpu_s", "llm_tokens", "max_gpu_per_lease", "max_concurrent_gpus"],
     "lease_images": {
       "worker": "rsiplat-agent-runner@sha256:f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592"
     },

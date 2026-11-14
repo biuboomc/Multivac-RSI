@@ -517,6 +517,18 @@ class RunConfig:
             raise ValueError("local_process transport requires a dev-open task")
         if package.host.run_intent.ownership != "agent_owned":
             raise ValueError("configured runs require agent_owned task ownership")
+        # The ceiling a run may not lift is refused by the static check too, not
+        # only once the task setup prepares the package: v02acc-b4's
+        # --check-only accepted wall_s 999999 because nothing here looked.
+        _check_task_evaluation_options(thaw_json(self.task_setup_options or {}), self.package)
+        asked = (dict(thaw_json(self.task_setup_options or {})).get("overrides") or {}).get("budget")
+        if isinstance(asked, Mapping) and not self.child_control:
+            # A child's budget is carved by its parent from the parent's own
+            # budget, which the child's usage is charged to (rsiplat.child_runs);
+            # the package's standalone budget is not its bound.
+            from rsiplat.task_setups.configured import _tighten_only_budget, declared_budget_ceilings
+            _tighten_only_budget(package.task_spec.budget, dict(asked),
+                                 declared_budget_ceilings(package.task_spec))
         if self.transport == "compute_worker":
             from rsiplat.compute.lease import Role
             from rsiplat.compute.backend import NetworkMode
@@ -795,6 +807,76 @@ def _startup_node(host, package, setup, config, fork, stage, lease):
     return fork.node["phase_wall_s"] if fork is not None else None
 
 
+def _check_task_evaluation_options(options, package_root=None):
+    """Refuse task evaluation options its factory cannot take, before a launch.
+
+    v02bfix-a3-20261112b passed --check-only and then died at controller start
+    with ``LayerEvaluation.__init__() got an unexpected keyword argument
+    'evaluator_compute'``: a fragment written for a single-layer run had put a
+    key into a layer evaluation. The factory is only inspected, never called.
+    """
+    import inspect
+    evaluation = options.get("evaluation") if isinstance(options, Mapping) else None
+    if not isinstance(evaluation, Mapping) or not isinstance(evaluation.get("plugin"), str):
+        return
+    from rsiplat.plugin_reference import needs_package_root, resolve
+    from rsiplat.task_evaluation import ENTRY_POINT_GROUP
+    if needs_package_root(evaluation["plugin"]) and package_root is None:
+        return
+    try:
+        entry, = resolve(ENTRY_POINT_GROUP, (evaluation["plugin"],), package_root=package_root,
+                         missing="task evaluation plugin is not registered")
+        factory = entry.load()
+        signature = inspect.signature(factory)
+    except (TypeError, ValueError):
+        return
+    try:
+        signature.bind_partial(**dict(evaluation.get("options") or {}))
+    except TypeError as error:
+        raise ValueError("task_setup.options.evaluation.options do not fit the %r task evaluation: %s"
+                         % (evaluation["plugin"], error)) from None
+
+
+def _deadline_handover_completed(report, finalization):
+    """Whether the run ended the way an armed loop deadline asks it to.
+
+    The loop stopped at its wall deadline, the session after it was held to the
+    reserve and stopped by its own deadline ("session_time"), and finalization
+    designated the loop's measured best and evaluated it. That is the
+    configured outcome, not a failed session (v02bfix-b4-20261112a reported
+    ok false with a held-out receipt in hand). A session that ended any other
+    way keeps its own verdict.
+    """
+    fallback = finalization.get("fallback")
+    return (finalization.get("ok") is True and isinstance(fallback, Mapping)
+            and fallback.get("trigger") == "loop_wall_deadline"
+            and report.get("stop") == "session_time"
+            and str(((report.get("loop") or {}).get("stopped")) or "") == "wall_deadline")
+
+
+def _session_spent_with_reserve(*, timeout_s, grace_s, elapsed_s, remaining_wall_s, reserve_s, inherited):
+    """Seconds of the session's exec limit to count as spent, keeping the loop's reserve.
+
+    The worker transport gives the Agent session ``timeout_s`` minus the time
+    already used on its lease (``elapsed_s``) and minus what ``on_ready``
+    returns. Before this the run's wall budget appeared nowhere in that sum,
+    so ``loop.deadline.remaining_wall_s`` -- kept back for the fixed final
+    evaluation of the selected candidate -- held only for the loop: in
+    v02acc-b4-20261111a the session after the loop ran into the reserve and the
+    selected held-out evaluation was refused "budget exhausted".
+
+    So when a reserve is armed the session is limited to the wall left above
+    it. When nothing is left above it (the loop ended at its deadline) the
+    session still gets ``grace_s``, with its turn deadline already passed, so
+    the runner stops before its first turn and reports instead of being killed.
+    """
+    spent = float(inherited) if type(inherited) in (int, float) and inherited > 0 else 0.0
+    if reserve_s is None or remaining_wall_s is None:
+        return inherited
+    allowed = max(float(remaining_wall_s) - float(reserve_s), float(grace_s))
+    return max(spent, float(timeout_s) - float(elapsed_s) - allowed)
+
+
 def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     from rsiplat.compute.resolver import ComputeBackendResolver
     from rsiplat.evaluation_runtime import default_evaluation_registry
@@ -827,6 +909,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     setup = DefaultTaskSetup()
     if config.task_setup:
         setup = validate_setup(launch_factories["task_setup"](**thaw_json(config.task_setup_options)))
+        if config.child_control:
+            setup.budget_carved_by_parent = True
     validate_research_bindings(setup,config)
     invocation_levels = ()
     if config.invocation_levels:
@@ -973,6 +1057,17 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         else:
             from rsiplat.agent_worker import run_configured_worker
             def on_ready(compute, lease):
+                entered = time.monotonic()
+                inherited = _on_ready(compute, lease)
+                reserve = config.loop_deadline_reserve_s()
+                if reserve is None or getattr(host, "budget", None) is None:
+                    return inherited
+                from rsiplat.agent_cpu import default_session_grace_s
+                grace = spec.session_grace_s if spec.session_grace_s is not None else default_session_grace_s(spec.timeout_s)
+                return _session_spent_with_reserve(
+                    timeout_s=spec.timeout_s, grace_s=grace, elapsed_s=time.monotonic() - entered,
+                    remaining_wall_s=host.budget.remaining().wall_s, reserve_s=reserve, inherited=inherited)
+            def _on_ready(compute, lease):
                 if resume is None:
                     if config.self_iteration:
                         from rsiplat import self_iteration
@@ -1049,6 +1144,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             report = {**report, "task_finalization": dict(finalization)}
             if finalization["ok"] is False:
                 report = {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
+            elif _deadline_handover_completed(report, finalization):
+                report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "loop_wall_deadline"}
         if config.self_iteration:
             from rsiplat import self_iteration
             selected = getattr(setup, "selected_candidate", None)
