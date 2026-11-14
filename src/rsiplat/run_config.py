@@ -257,6 +257,10 @@ class RunConfig:
         if any(not isinstance(v, str) for v in agent_env.values()):
             raise ValueError("agent.env values must be strings")
         spec = AgentProcessSpec.from_mapping(agent)
+        if transport == "compute_worker":
+            refusal = pty_device_refusal(spec.harness, backend, options)
+            if refusal:
+                raise ValueError(refusal)
         secret_names = {"OPENAI_API_KEY", "DSH_API_KEY", "DEEPSEEK_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY", "RSI_AGENT_DRIVER_API_KEY", spec.driver.api_key_env}
         if secret_names & set(agent_env):
             raise ValueError("driver credentials must use driver.api_key_env, not literal agent.env values")
@@ -541,6 +545,7 @@ class RunConfig:
         # only once the task setup prepares the package: v02acc-b4's
         # --check-only accepted wall_s 999999 because nothing here looked.
         _check_task_evaluation_options(thaw_json(self.task_setup_options or {}), self.package)
+        _check_layer_lower_runs(thaw_json(self.task_setup_options or {}))
         asked = (dict(thaw_json(self.task_setup_options or {})).get("overrides") or {}).get("budget")
         if isinstance(asked, Mapping) and not self.child_control:
             # A child's budget is carved by its parent from the parent's own
@@ -825,6 +830,54 @@ def _startup_node(host, package, setup, config, fork, stage, lease):
                                  free_bytes=free_bytes(host.run_dir),
                                  min_free_bytes=config.storage.get("min_free_bytes"))
     return fork.node["phase_wall_s"] if fork is not None else None
+
+
+def pty_device_refusal(harness, backend, options) -> str | None:
+    """Why this harness cannot open a terminal on this Compute backend, or None.
+
+    OpenCode and Pi drive their CLI through a terminal. On rjob the worker's
+    process boundary denies /dev/ptmx unless compute.options
+    .pseudo_terminal_devices grants it, and the denial surfaces only at the
+    first turn, as pty.openpty's 'out of pty devices'
+    (v02ocpi-layered-pi-20261114a, whose lower run's config never set it).
+    """
+    if backend != "rjob" or not isinstance(harness, str):
+        return None
+    from rsiplat.harness_engine import harness_engines
+    engine = harness_engines().get(harness)
+    if engine is None or not engine.needs_pty:
+        return None
+    if isinstance(options, Mapping) and options.get("pseudo_terminal_devices") is True:
+        return None
+    return ("agent.harness %r drives its CLI through a terminal: on rjob set "
+            "compute.options.pseudo_terminal_devices to true, or its first turn fails with "
+            "'out of pty devices'" % harness)
+
+
+def _check_layer_lower_runs(options) -> None:
+    """Refuse a layer whose lower run (base_config + base_patch) cannot start its harness.
+
+    The lower run is loaded only when the layer launches it, so a lower config
+    the top-level check never saw cost a whole launch to find out.
+    """
+    evaluation = options.get("evaluation") if isinstance(options, Mapping) else None
+    if not isinstance(evaluation, Mapping) or evaluation.get("plugin") != "layer":
+        return
+    settings = evaluation.get("options") or {}
+    base = settings.get("base_config")
+    patches = settings.get("base_patch") or []
+    patches = patches if isinstance(patches, list) else [patches]
+    if not isinstance(base, Mapping) or not all(isinstance(patch, Mapping) for patch in patches):
+        return
+    from rsiplat.child_runs import apply_overlays
+    lower = apply_overlays(dict(base), list(patches))
+    agent = lower.get("agent") or {}
+    compute = lower.get("compute") or {}
+    if agent.get("transport", "compute_worker") != "compute_worker":
+        return
+    refusal = pty_device_refusal(agent.get("harness"), compute.get("backend"), compute.get("options") or {})
+    if refusal:
+        raise ValueError("the layer's lower run: " + refusal)
 
 
 def _check_task_evaluation_options(options, package_root=None):

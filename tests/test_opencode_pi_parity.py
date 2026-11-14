@@ -112,6 +112,55 @@ def test_a_layered_lower_run_may_select_the_engine_with_a_harness_profile(tmp_pa
         folder.rmdir()
 
 
+def _rjob_config(tmp_path: Path, engine: str, compute_options: dict) -> Path:
+    from test_child_runs import _child_source
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path = _child_source(tmp_path)
+    raw = json.loads(path.read_text())
+    raw["agent"]["harness"] = engine
+    raw["compute"] = {"backend": "rjob", "options": compute_options}
+    path.write_text(json.dumps(raw))
+    return path
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_terminal_harness_on_rjob_is_refused_without_pty_devices(tmp_path, engine):
+    """The first turn on the worker failed with 'out of pty devices' (v02ocpi-layered-pi-20261114a).
+
+    Both engines drive their CLI through a terminal, and the rjob process
+    boundary denies /dev/ptmx unless compute.options.pseudo_terminal_devices
+    grants it. The lower run's config did not, and the check accepted it.
+    """
+    from rsiplat.run_config import RunConfig
+
+    with pytest.raises(ValueError, match="pseudo_terminal_devices"):
+        RunConfig.load(_rjob_config(tmp_path / "off", engine, {}))
+    RunConfig.load(_rjob_config(tmp_path / "on", engine, {"pseudo_terminal_devices": True}))
+
+
+def test_a_harness_without_a_terminal_needs_no_pty_devices(tmp_path):
+    from rsiplat.run_config import RunConfig
+
+    RunConfig.load(_rjob_config(tmp_path, "dsh", {}))
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_layer_check_refuses_a_terminal_lower_run_without_pty_devices(engine):
+    """The top-level check never looked at the lower run; the layer ran 10 minutes to find out."""
+    from rsiplat.run_config import _check_layer_lower_runs
+
+    base = {"agent": {"harness": "dsh", "transport": "compute_worker"},
+            "compute": {"backend": "rjob", "options": {"job_prefix": "x"}}}
+    options = {"evaluation": {"plugin": "layer", "options": {
+        "base_config": base, "base_patch": [{"agent": {"harness": engine}}]}}}
+    with pytest.raises(ValueError, match="lower run.*pseudo_terminal_devices"):
+        _check_layer_lower_runs(options)
+    options["evaluation"]["options"]["base_patch"].append({"compute": {"options": {"pseudo_terminal_devices": True}}})
+    _check_layer_lower_runs(options)
+    _check_layer_lower_runs({"evaluation": {"plugin": "layer", "options": {"base_config": base}}})
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_self_iteration_generation_may_carry_an_outer_agent_harness_for_the_engine(tmp_path, engine):
     from rsiplat.self_iteration import validate_harness
