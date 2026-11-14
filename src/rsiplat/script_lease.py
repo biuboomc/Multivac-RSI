@@ -210,14 +210,21 @@ class ScriptLeases:
 
 
 def for_host(host: Any) -> ScriptLeases | None:
-    """The run's script leases: its host compute, artifacts and ``env`` policy. None without compute."""
+    """The run's script leases: its host compute, artifacts and ``env`` policy. None without compute.
+
+    The image is the run's ``lease_images.env``, else ``lease_images.worker``
+    (the image the part already runs on), else the package's ``default_image``.
+    """
     try:
         compute = host.host_compute()
         artifacts = host.artifacts
         task = host.task
     except Exception:  # noqa: BLE001 - a host without compute has no script leases
         return None
-    image = getattr(task, "default_image", None)
+    # The run's configured image for env leases, else the one its research
+    # leases run on: a package's default_image is a name, not always pullable.
+    images = dict((getattr(task, "extra", None) or {}).get("lease_images") or {})
+    image = images.get(Role.ENV.value) or images.get(Role.WORKER.value) or getattr(task, "default_image", None)
     if not image:
         return None
     roles = getattr(task, "roles", None) or {}
