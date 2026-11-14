@@ -279,7 +279,19 @@ Host 可信命令运行（与 `install_platform_runtime` 相同，绕过研究�
 
 **任务声明需求**。角色策略 `devices: ["container"]`（或 `["kvm"]`）；WildClaw 评测器在
 prepare 时 `require_devices(("container",), caps.devices)`，在 bind 时以该角色建评测 Host；
-OSWorld 在启动预检查控制主机的 `kvm`，`allow_software_emulation` 是任务方的显式退出。
+OSWorld 同样在 prepare 时要求自己的 `container_compute` 提供 `("container", "kvm")`，
+VM 在单元内的嵌套容器里运行，不再检查控制主机的 `kvm`。
+
+**嵌套容器的通用选项**（`compute.container.run`，平台功能，不含任务名）：挂载可设
+`read_only`（如只读的 VM 磁盘）；`env` 是普通配置（不放凭据，凭据走 `exec` 的 stdin 或
+`copy_in`；描述里标 `x-scp-sensitive`，记录只留摘要）；`network` 除 `none/host/default`
+外可为 `container:<name>`，加入同一单元里另一个嵌套容器的网络命名空间，两者经 `localhost`
+互通，不在单元上占端口（单元的 sshd 占着 22，QEMU 用户态网络的端口转发不能用 `host`）。
+`remove` 带 `-v`，镜像自带的匿名卷随容器删除。
+
+**单元的主机数据目录**（插件选项）：`rjob-container` 的 `host_data_dirs` 列出站点 GPFS
+基目录下的 Host 目录，单元按同一路径挂载（`--mount=<gpfs uri>:<路径>`），供嵌套容器只读使用。
+rjob 的挂载本身不是只读的，保护靠文件权限与嵌套容器的只读挂载。
 
 **为接入改了核心的地方**（这是发现，不是本例特有）：(1) `Capabilities.devices`、角色/Policy
 `devices` 与网关预检，原先没有"设备"概念；(2) profile 原先没有后端自带能力的扩展点，新增
