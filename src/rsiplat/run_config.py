@@ -854,6 +854,24 @@ def _deadline_handover_completed(report, finalization):
             and str(((report.get("loop") or {}).get("stopped")) or "") == "wall_deadline")
 
 
+def _session_handover_completed(report, finalization):
+    """Whether the session's wall clock ended it and the hand-over was measured.
+
+    The Agent session ran into its own wall clock (``session_time``, kept as
+    ``session_stop`` when the runner rewrote the stop to
+    ``selection_missing``), finalization designated the gate's best scored
+    attempt (``overrides.handover_triggers``) and the fixed final protocol
+    measured it. That is the configured ending of a run whose session was cut
+    off, so the run is ok with its own stop ``session_handover`` -- never
+    ``selected``, which is the Agent's -- and the session's stop kept as
+    ``agent_stop``. Every other ending keeps its verdict.
+    """
+    fallback = finalization.get("fallback")
+    return (finalization.get("ok") is True and isinstance(fallback, Mapping)
+            and fallback.get("trigger") == "session_time"
+            and "session_time" in (report.get("stop"), report.get("session_stop")))
+
+
 def _session_spent_with_reserve(*, timeout_s, grace_s, elapsed_s, remaining_wall_s, reserve_s, inherited):
     """Seconds of the session's exec limit to count as spent, keeping the loop's reserve.
 
@@ -1146,6 +1164,9 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 report = {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
             elif _deadline_handover_completed(report, finalization):
                 report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "loop_wall_deadline"}
+            elif _session_handover_completed(report, finalization):
+                from rsiplat.task_setups.configured import SESSION_HANDOVER_STOP
+                report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": SESSION_HANDOVER_STOP}
         if config.self_iteration:
             from rsiplat import self_iteration
             selected = getattr(setup, "selected_candidate", None)

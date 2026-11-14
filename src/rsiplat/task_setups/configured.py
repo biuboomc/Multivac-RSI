@@ -65,6 +65,18 @@ split a finished run is scored on, never the gate score that picked the
 candidate. Of 27 runs that had a score and no selection, 24 ended on
 infrastructure after the work was already measured and 3 lost research work.
 
+``handover_triggers`` lists the platform-imposed session endings on which the
+Host hands over the gate's best scored attempt without being asked by
+``unselected_fallback``. The one trigger it knows is ``session_time``: the
+Agent session ran into its own wall clock (``agent.timeout_s`` less what the
+run had already used), usually with a turn killed mid-flight, and so never
+reached a selection. It is on by default -- ``["session_time"]`` -- for the
+reason the loop deadline's hand-over is: the platform ended the research, not
+the Agent, and handing over what the gate measured is reporting, not choosing
+for it. ``[]`` turns it off and restores the earlier ``task_finalization_failed``
+ending. v02cpu-flashrsi-20261114b ended this way with seven billed, scored
+attempts (best 1.4319610123507471 on validation) and reported nothing.
+
 ``improvement_objects`` binds each object the task package declares
 (``rsiplat.improvement_object``) to the root its parts live at, by the same
 path references; the Broker then records a version of each at every round and
@@ -101,8 +113,17 @@ _LIMITS = ("provisioning_timeout_s", "queue_timeout_s", "outside_step")
 #: access policy: it changes which candidate the fixed final protocol measures,
 #: and it is read by ``finalize`` here rather than landing in ``TaskSpec.extra``,
 #: because the worker never needs to know it.
-_FINALIZATION = ("unselected_fallback",)
+_FINALIZATION = ("unselected_fallback", "handover_triggers")
 _FALLBACKS = ("none", "best_scored")
+#: Session endings the platform imposed on the Agent, on which finalization
+#: hands over the gate's best scored attempt (``overrides.handover_triggers``).
+#: ``session_time`` is the Agent session's own wall clock. The loop deadline is
+#: not listed: declaring ``loop.deadline`` is already its switch.
+HANDOVER_TRIGGERS = ("session_time",)
+DEFAULT_HANDOVER_TRIGGERS = ("session_time",)
+#: The run's stop when a session-time hand-over was measured: distinct from
+#: ``selected`` (the Agent chose) and from ``loop_wall_deadline``.
+SESSION_HANDOVER_STOP = "session_handover"
 _FRAMEWORK = "framework:"
 BASELINE_RETRIES = 2
 
@@ -225,6 +246,27 @@ def _check_finalization(overrides):
         if choice not in _FALLBACKS:
             raise ValueError("overrides.unselected_fallback must be one of "
                              + ", ".join(_FALLBACKS))
+    if "handover_triggers" in overrides:
+        triggers = overrides["handover_triggers"]
+        if (not isinstance(triggers, (list, tuple)) or len(set(map(str, triggers))) != len(triggers)
+                or any(not isinstance(item, str) or item not in HANDOVER_TRIGGERS for item in triggers)):
+            raise ValueError("overrides.handover_triggers must be a list of distinct triggers from "
+                             + ", ".join(HANDOVER_TRIGGERS) + " (or [] for none)")
+
+
+def _session_wall_clock(report):
+    """Whether the Agent session's own wall clock ended it ("session_time").
+
+    The runner reports it as ``stop`` when the session ended there, and keeps
+    it as ``session_stop`` when it then rewrote ``stop`` -- ``selection_missing``
+    for a session that had completed attempts and no selection, which is how
+    v02cpu-flashrsi-20261114b reported a codex turn killed at the session's
+    remaining 15108 s.
+    """
+    for key in ("stop", "session_stop"):
+        if report.get(key) == "session_time":
+            return "session_time"
+    return None
 
 
 def _keys(raw, allowed, label):
@@ -932,7 +974,7 @@ class ConfiguredTaskSetup:
         best = getattr(self.broker, "best_scored_attempt", None)
         return {"best_scored_attempt": best() if callable(best) else None}
 
-    def _designate_best_scored(self, host, *, events, trigger, agent_stop):
+    def _designate_best_scored(self, host, *, events, trigger, agent_stop, extra=None):
         """Designate the best measured attempt. One path, two triggers.
 
         The semantics are the ones ``unselected_fallback`` already had and they
@@ -969,7 +1011,7 @@ class ConfiguredTaskSetup:
                 "gate_score": best.get("score"), "gate_metric": best.get("metric"),
                 "gate_split": best.get("split"),
                 "scored_attempts": best.get("scored_attempts"),
-                "completed_attempts": best.get("completed_attempts")}
+                "completed_attempts": best.get("completed_attempts"), **(extra or {})}
         journal.append(events + "_designated",
                        attempt_id=designated["attempt_id"], **note)
         return {**note, "attempt_id": designated["attempt_id"]}
@@ -1010,6 +1052,27 @@ class ConfiguredTaskSetup:
             host, events="deadline_handover", trigger="loop_wall_deadline",
             agent_stop=report.get("stop"))
 
+    def _handover_triggers(self):
+        return tuple(self.overrides.get("handover_triggers", DEFAULT_HANDOVER_TRIGGERS))
+
+    def _hand_over_on_session_time(self, host, report):
+        """Hand over the best measured candidate because the session's clock ran out.
+
+        The same reasoning as :meth:`_hand_over_on_deadline`: the Agent session
+        was ended by its wall clock (``agent.timeout_s``), usually by killing a
+        turn mid-flight, so the Agent never reached its selection and the
+        platform, not the Agent, ended the research. Handing over what the gate
+        measured is reporting, not choosing. It is its own trigger
+        (``session_time``, journalled ``session_handover_*``) so a reader can
+        tell it from the Agent's choice, from the loop deadline and from the
+        opt-in ``unselected_fallback``; ``overrides.handover_triggers: []``
+        turns it off.
+        """
+        return self._designate_best_scored(
+            host, events="session_handover", trigger="session_time",
+            agent_stop=report.get("stop"),
+            extra={"session_stop": report.get("session_stop") or report.get("stop")})
+
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import evaluation_backend_from_config
         if getattr(self.plugin, "selection_free", False) is True:
@@ -1027,7 +1090,13 @@ class ConfiguredTaskSetup:
             # Agent that then selected something is not this branch at all:
             # the selection stands and nothing is designated.
             deadline = _loop_wall_deadline(report)
+            # The session's own clock, when the run lets it hand over. The loop
+            # deadline goes first: its session is held to the reserve and ends
+            # on session_time too, and that ending belongs to the deadline.
+            session_time = (not deadline and _session_wall_clock(report)
+                            and "session_time" in self._handover_triggers())
             fallback = (self._hand_over_on_deadline(host, report) if deadline
+                        else self._hand_over_on_session_time(host, report) if session_time
                         else self._fall_back_to_best_scored(host, report))
             if fallback is None:
                 # Nothing measured, so nothing to hand over -- and the run says
@@ -1042,7 +1111,11 @@ class ConfiguredTaskSetup:
                         "reason": ("the loop's wall deadline ended the run and no "
                                    "measured candidate could be handed over"
                                    if deadline else
+                                   "the Agent session's wall clock ended it and no "
+                                   "measured candidate could be handed over"
+                                   if session_time else
                                    "Agent did not finish and select a completed candidate"),
+                        **({"trigger": "session_time"} if session_time else {}),
                         **self.scored_so_far()}
         hook = getattr(self.plugin, "final", None)
         if hook is not None:
