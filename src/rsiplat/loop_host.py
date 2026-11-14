@@ -678,6 +678,13 @@ def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
         "record_result": ledger.record_result,
         "state": {},
     }
+    # Where a ``script`` operation runs: an ``env`` lease on the run's own
+    # gateway (CPU only, offline). Absent without compute, and the interpreter
+    # then refuses rather than run the code in the controller.
+    from rsiplat.script_lease import for_host
+    scripts = for_host(host)
+    if scripts is not None:
+        services["script_leases"] = scripts
     for name, value in dict(extra or {}).items():
         if name in RESERVED_CALL_KEYS:
             raise ValueError(
@@ -737,6 +744,12 @@ def store_definitions(store: Any, journal: Any, definitions: Mapping[str, Any], 
         name, _, digest = stored.partition("@")
         journal.append("loop_op_defined", round=round_, name=name, digest=digest, ref=stored,
                        kind=definition.get("kind"), author=author, new=bool(new))
+        # The review every new definition gets (design 3.7): a script naming
+        # an evaluator-side path was refused before it got here, so for one
+        # this records the clean result; a template is reviewed and recorded.
+        from rsiplat.op_definitions import path_flags
+        journal.append("loop_op_reviewed", round=round_, ref=stored, kind=definition.get("kind"),
+                       rule="opdef-path-scan", flags=path_flags(definition), author=author)
         refs.append(stored)
     return refs
 

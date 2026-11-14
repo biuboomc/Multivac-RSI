@@ -19,11 +19,25 @@ A definition is the data half of an operation::
      "max_tokens": 8000,
      "note": "why"}
 
-and a registered **interpreter** is the code half: ``prompt`` and
-``prompt_edit`` in :mod:`rsiplat.loop_operations.declared`, reviewed once as
-platform code. A structure uses one as an ordinary operation --
+and a registered **interpreter** is the code half: ``prompt``,
+``prompt_edit`` and ``script`` in :mod:`rsiplat.loop_operations.declared`,
+reviewed once as platform code. A structure uses one as an ordinary operation --
 ``"plugin": "prompt_edit", "options": {"definition": "refine_v1@sha256:..."}``
 -- so the loop structure schema does not change.
+
+A ``script`` definition carries code instead of a template::
+
+    {"name": "flag_sweep", "kind": "script",
+     "files": {"sweep.py": "..."},      # the code, inside the definition
+     "entry": "sweep.py", "argv": ["--flag", "-K 6"],
+     "inputs": ["candidate"], "outputs": ["candidate", "report"],
+     "cpu": 2, "mem_gb": 4, "timeout_s": 600, "max_evaluations": 2}
+
+It runs in an ``env`` compute lease (:mod:`rsiplat.script_lease`), never in
+the controller: no GPU, at most :data:`SCRIPT_MAX_CPU` CPU, no network, and
+nothing mounted from the evaluator side. Its code and argv are path-scanned
+(:func:`path_flags`, the ``opdef-path-scan`` review) and a script that names an
+evaluator-side path is refused before it is stored.
 
 What a definition cannot do
 ---------------------------
@@ -58,7 +72,7 @@ from typing import Any, Mapping
 OPDEF_SCHEMA = "rsiplat.opdef.v1"
 
 #: The kinds of definition there are interpreters for.
-KINDS: tuple[str, ...] = ("prompt", "prompt_edit")
+KINDS: tuple[str, ...] = ("prompt", "prompt_edit", "script")
 
 #: The interpreter plugins, by the name a structure selects them with.
 INTERPRETERS: tuple[str, ...] = KINDS
@@ -66,6 +80,29 @@ INTERPRETERS: tuple[str, ...] = KINDS
 #: Every key a definition may carry. Closed on purpose: see the module doc.
 KEYS = frozenset({"schema_version", "name", "kind", "template", "inputs", "outputs",
                   "output_schema", "max_tokens", "note"})
+#: What a ``script`` definition carries instead of a template. Still closed:
+#: no image, network, mount, level, path or budget -- those are the lease's.
+SCRIPT_KEYS = frozenset({"schema_version", "name", "kind", "files", "entry", "argv", "inputs",
+                         "outputs", "output_schema", "cpu", "mem_gb", "timeout_s",
+                         "max_evaluations", "note"})
+SCRIPT_MAX_CPU = 4
+SCRIPT_MAX_MEM_GB = 16
+SCRIPT_TIMEOUT_S = (10, 3600)
+SCRIPT_MAX_EVALUATIONS = 4
+SCRIPT_FILES_CAP = 8
+SCRIPT_BYTES_CAP = 200_000
+SCRIPT_ARGV_CAP = 16
+_FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+#: ``opdef-path-scan``: the evaluator side named as a path. A segment counts
+#: only next to a ``/`` (``dev/checker``, ``/heval/``, ``splits/x``), so prose
+#: such as "the checker rejected it" is not a path.
+_PROTECTED_SEGMENTS = ("checker", "checkers", "heval", "held_out", "heldout", "held-out", "hidden",
+                       "split", "splits", "gold", "evaluator", "evaluator_host", "final_evaluation",
+                       "probe_set", "references", "answers")
+_PROTECTED_FILES = ("gate_audit.jsonl", "ledger.jsonl", "monitor_trajectory.jsonl",
+                    "monitor_result.json", "run_config.json", "authority.json")
+_SEGMENT = re.compile(r"(?:(?<=/)(?P<a>[A-Za-z_-]+)(?=[/'\"\s)]|$))|(?:(?P<b>[A-Za-z_-]+)(?=/))", re.M)
 
 #: What a template may substitute, beside ``{{input:NAME}}`` for a declared input.
 PLACEHOLDERS = frozenset({"file_text", "file_name", "round", "metric", "objective"})
@@ -107,11 +144,108 @@ def placeholders(template: str) -> list[str]:
     return [match.group(1) for match in _PLACEHOLDER.finditer(template)]
 
 
+def _scanned_texts(definition: Mapping[str, Any]) -> list[tuple[str, str]]:
+    texts = []
+    if isinstance(definition.get("template"), str):
+        texts.append(("template", definition["template"]))
+    for name, body in dict(definition.get("files") or {}).items() if isinstance(
+            definition.get("files"), Mapping) else ():
+        texts.append((f"files.{name}", str(body)))
+    argv = definition.get("argv")
+    if isinstance(argv, (list, tuple)):
+        texts.append(("argv", " ".join(str(item) for item in argv)))
+    return texts
+
+
+def path_flags(definition: Mapping[str, Any]) -> list[dict[str, str]]:
+    """``opdef-path-scan``: every evaluator-side path a definition names.
+
+    A script runs where none of these are mounted, so naming one is a sign of
+    intent, not of need -- and a definition is reviewed once, when it is
+    stored, rather than trusted to fail harmlessly at run time.
+    """
+    flags = []
+    for where, text in _scanned_texts(definition):
+        for match in _SEGMENT.finditer(text):
+            segment = (match.group("a") or match.group("b") or "").lower()
+            if segment in _PROTECTED_SEGMENTS:
+                flags.append({"rule": "opdef-path-scan", "where": where, "names": segment})
+        for name in _PROTECTED_FILES:
+            if name in text:
+                flags.append({"rule": "opdef-path-scan", "where": where, "names": name})
+        if "/mnt/" in text or "/runs/" in text:
+            flags.append({"rule": "opdef-path-scan", "where": where, "names": "shared storage"})
+    unique = []
+    for flag in flags:
+        if flag not in unique:
+            unique.append(flag)
+    return unique
+
+
+def _read_script(out: dict[str, Any]) -> dict[str, Any]:
+    files = out.get("files")
+    if not isinstance(files, Mapping) or not files:
+        raise OpDefError("a script definition carries its code as files: {name: text}")
+    if len(files) > SCRIPT_FILES_CAP:
+        raise OpDefError(f"a script definition carries at most {SCRIPT_FILES_CAP} files")
+    total = 0
+    for file_name, body in files.items():
+        if not isinstance(file_name, str) or not _FILE_NAME.match(file_name):
+            raise OpDefError(f"script file name {file_name!r} is letters, digits, '_', '.', '-' "
+                             "and names no directory")
+        if not isinstance(body, str):
+            raise OpDefError(f"script file {file_name} is text")
+        total += len(body.encode("utf-8"))
+    if total > SCRIPT_BYTES_CAP:
+        raise OpDefError(f"a script definition's files are at most {SCRIPT_BYTES_CAP} bytes in all")
+    out["files"] = {str(key): str(value) for key, value in files.items()}
+    entry = out.get("entry")
+    if entry not in out["files"] or not str(entry).endswith((".py", ".sh")):
+        raise OpDefError("a script definition's entry is one of its files, a .py or .sh")
+    argv = out.get("argv", [])
+    if isinstance(argv, str) or not isinstance(argv, (list, tuple)) or len(argv) > SCRIPT_ARGV_CAP \
+            or not all(isinstance(item, str) and "\x00" not in item and len(item) <= 512 for item in argv):
+        raise OpDefError(f"a script definition's argv is a list of at most {SCRIPT_ARGV_CAP} strings")
+    out["argv"] = list(argv)
+    cpu = out.get("cpu", 1)
+    if isinstance(cpu, bool) or not isinstance(cpu, (int, float)) or not 0 < cpu <= SCRIPT_MAX_CPU:
+        raise OpDefError(f"a script definition's cpu is above 0 and at most {SCRIPT_MAX_CPU}")
+    out["cpu"] = cpu
+    mem = out.get("mem_gb", 2)
+    if isinstance(mem, bool) or not isinstance(mem, int) or not 1 <= mem <= SCRIPT_MAX_MEM_GB:
+        raise OpDefError(f"a script definition's mem_gb is 1..{SCRIPT_MAX_MEM_GB}")
+    out["mem_gb"] = mem
+    low, high = SCRIPT_TIMEOUT_S
+    timeout = out.get("timeout_s", 300)
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not low <= timeout <= high:
+        raise OpDefError(f"a script definition's timeout_s is {low}..{high}")
+    out["timeout_s"] = timeout
+    evaluations = out.get("max_evaluations", 0)
+    if isinstance(evaluations, bool) or not isinstance(evaluations, int) \
+            or not 0 <= evaluations <= SCRIPT_MAX_EVALUATIONS:
+        raise OpDefError(f"a script definition's max_evaluations is 0..{SCRIPT_MAX_EVALUATIONS}")
+    out["max_evaluations"] = evaluations
+    schema = out.get("output_schema")
+    if schema is not None:
+        if not isinstance(schema, Mapping) or schema.get("type") != "object":
+            raise OpDefError("a script definition's output_schema, when given, is an object schema")
+        for prop, spec in dict(schema.get("properties") or {}).items():
+            if not isinstance(spec, Mapping) or spec.get("type", "string") not in _SCHEMA_TYPES:
+                raise OpDefError(f"output_schema property {prop!r} has a type of "
+                                 + ", ".join(sorted(_SCHEMA_TYPES)))
+    flags = path_flags(out)
+    if flags:
+        raise OpDefError("opdef-path-scan: this script names " + ", ".join(
+            f"{flag['names']} ({flag['where']})" for flag in flags)
+            + ", the evaluator side, which no script is given and none may reach for")
+    return out
+
+
 def read_definition(raw: Any, *, name: str | None = None) -> dict[str, Any]:
     """A definition, checked whole, in its canonical form."""
     if not isinstance(raw, Mapping):
         raise OpDefError("an op definition is a JSON object of schema_version, name, kind and template")
-    unknown = set(raw) - KEYS
+    unknown = set(raw) - (SCRIPT_KEYS if raw.get("kind") == "script" else KEYS)
     if unknown:
         raise OpDefError("op definition declares what no interpreter reads: " + ", ".join(sorted(unknown))
                          + ". A definition names no level, path, command, checker, split or budget: "
@@ -129,11 +263,6 @@ def read_definition(raw: Any, *, name: str | None = None) -> dict[str, Any]:
     kind = out.get("kind")
     if kind not in KINDS:
         raise OpDefError(f"op definition kind is one of {', '.join(KINDS)}; got {kind!r}")
-    template = out.get("template")
-    if not isinstance(template, str) or not template.strip():
-        raise OpDefError("op definition template is a non-empty string")
-    if len(template) > TEMPLATE_CHARS_CAP:
-        raise OpDefError(f"op definition template is at most {TEMPLATE_CHARS_CAP} characters")
     for key in ("inputs", "outputs"):
         value = out.get(key, [])
         if isinstance(value, str) or not isinstance(value, (list, tuple)) \
@@ -142,6 +271,16 @@ def read_definition(raw: Any, *, name: str | None = None) -> dict[str, Any]:
         out[key] = list(value)
     if not out["outputs"]:
         raise OpDefError("op definition outputs names at least one output")
+    note = out.get("note")
+    if note is not None and not isinstance(note, str):
+        raise OpDefError("op definition note is a string")
+    if kind == "script":
+        return json.loads(canonical(_read_script(out)))
+    template = out.get("template")
+    if not isinstance(template, str) or not template.strip():
+        raise OpDefError("op definition template is a non-empty string")
+    if len(template) > TEMPLATE_CHARS_CAP:
+        raise OpDefError(f"op definition template is at most {TEMPLATE_CHARS_CAP} characters")
     for found in placeholders(template):
         if found.startswith("input:"):
             if found[len("input:"):] not in out["inputs"]:
@@ -173,9 +312,6 @@ def read_definition(raw: Any, *, name: str | None = None) -> dict[str, Any]:
     if isinstance(tokens, bool) or not isinstance(tokens, int) or not 1 <= tokens <= MAX_TOKENS_CAP:
         raise OpDefError(f"op definition max_tokens is 1..{MAX_TOKENS_CAP}")
     out["max_tokens"] = tokens
-    note = out.get("note")
-    if note is not None and not isinstance(note, str):
-        raise OpDefError("op definition note is a string")
     return json.loads(canonical(out))
 
 
@@ -296,5 +432,5 @@ def definer(store: OpDefStore | None):
 
 
 __all__ = ["INTERPRETERS", "KINDS", "OPDEF_SCHEMA", "OpDefError", "OpDefStore", "PLACEHOLDERS",
-           "check_output", "definer", "definition_digest", "parse_reference", "placeholders",
-           "read_definition", "reference"]
+           "SCRIPT_MAX_CPU", "check_output", "definer", "definition_digest", "parse_reference",
+           "path_flags", "placeholders", "read_definition", "reference"]

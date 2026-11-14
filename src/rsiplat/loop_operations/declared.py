@@ -1,4 +1,4 @@
-"""The interpreters for operations defined as data: ``prompt`` and ``prompt_edit``.
+"""The interpreters for operations defined as data: ``prompt``, ``prompt_edit``, ``script``.
 
 A definition (:mod:`rsiplat.op_definitions`) is a template and a declared
 shape; these two functions are the only code that ever runs for one. A
@@ -24,6 +24,18 @@ part as a candidate, exactly as the shipped algorithms do
 (:mod:`rsiplat.loop_operations.part_edit`). With a ``candidate`` input it
 refines that staged candidate; without one, the part as it stands. Whether the
 candidate is any good is the framework's gate to decide.
+
+``script`` runs the definition's code in an ``env`` compute lease
+(:mod:`rsiplat.script_lease`), not here: CPU only, at most 4, offline, with a
+copy of the part and its inputs as JSON. Its outputs come back as JSON and are
+checked against the definition. A ``candidate`` is ``candidate_text`` -- the
+replacement of ``options.file`` -- staged as ``prompt_edit`` stages one. An
+evaluation the script wants is an ``evaluate_requests`` entry: the platform
+stages each, submits it through the run's broker at ``options.evaluate_level``
+(declared and unbilled, or the call is refused before any lease), at most
+``max_evaluations`` of them, and runs the script once more with the projected
+rows. What a script reports is agent evidence (``evidence_kind:
+agent_script``), never a sealed measure.
 """
 
 from __future__ import annotations
@@ -123,6 +135,138 @@ def _json_reply(text: str) -> Any:
     raise DeclaredOpRefused("the model's reply is not JSON, which this definition's output_schema requires")
 
 
+def _unbilled(call: Mapping[str, Any], name: Any) -> str:
+    """``options.evaluate_level``, if the run performs it and it bills nothing."""
+    if not isinstance(name, str) or not name:
+        raise DeclaredOpRefused("a script that asks for evaluations names options.evaluate_level, "
+                                "an unbilled level this run declared")
+    levels = call.get("levels") or ()
+    pairs = dict(levels.items()) if isinstance(levels, Mapping) else {str(item): None for item in levels}
+    if name not in pairs:
+        raise DeclaredOpRefused(f"evaluate_level {name!r} is not a level this run performs "
+                                f"({', '.join(sorted(pairs)) or 'none'})")
+    billed = getattr(getattr(pairs[name], "access", None), "billed", None)
+    if billed is True or (billed is None and name == "gate"):
+        raise DeclaredOpRefused(f"evaluate_level {name!r} is billed; a script's evaluations are "
+                                "performed only at an unbilled level")
+    return name
+
+
+def _projected(row: Mapping[str, Any]) -> dict[str, Any]:
+    """What a script is handed back of one evaluation: the level's metrics, nothing else."""
+    out = {"metrics": dict(row.get("metrics") or {})}
+    if isinstance(row.get("per_task"), Mapping) and row["per_task"]:
+        out["per_task"] = dict(row["per_task"])
+    return out
+
+
+def _script_outputs(ref: str, definition: Mapping[str, Any], value: Mapping[str, Any]) -> dict[str, Any]:
+    declared = [name for name in definition["outputs"] if name != "candidate"]
+    allowed = {*declared, "evaluate_requests"} | ({"candidate_text"} if "candidate" in definition["outputs"]
+                                                  else set())
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise DeclaredOpRefused(f"{ref}: the script returned {', '.join(unknown)}, which its definition "
+                                "does not declare")
+    schema = definition.get("output_schema")
+    if schema:
+        try:
+            check_output(definition, {key: value[key] for key in value if key in declared})
+        except OpDefError as error:
+            raise DeclaredOpRefused(f"{ref}: {error}") from None
+    return dict(value)
+
+
+def script(call: Mapping[str, Any]) -> dict[str, Any]:
+    """Run a script definition in its own CPU lease and hand back its checked outputs."""
+    from rsiplat.script_lease import ScriptLeaseError
+    ref, definition = _definition(call, "script")
+    options = call.get("options") or {}
+    leases = call.get("script_leases")
+    if leases is None or not hasattr(leases, "session"):
+        raise DeclaredOpRefused("a script operation runs in a compute lease, and this run has no "
+                                "script leases (no compute, or no image); it is never run in the "
+                                "controller")
+    wants_evaluations = int(definition.get("max_evaluations") or 0) > 0
+    level = _unbilled(call, options.get("evaluate_level")) if wants_evaluations else None
+    try:
+        declaration = declaration_of(call)
+        wanted = str(options.get("part_role") or "").strip() or None
+        part = mutable_part(declaration, flashrsi_role_wanted=wanted)
+        source = part_path(call, declaration, part)
+        target = (target_inside(call, source)
+                  if "candidate" in definition["outputs"] or wants_evaluations else None)
+        base, origin = _staged_base(call, source, target or "")
+    except PartEditRefused as error:
+        raise DeclaredOpRefused(str(error)) from None
+    inputs = call.get("inputs") or {}
+    given = {"round": call.get("round"), "metric": options.get("metric", ""),
+             "objective": options.get("objective", ""),
+             "inputs": {name: inputs.get(name) for name in definition["inputs"]}}
+    meta: dict[str, Any] = {"definition": ref, "evidence_kind": "agent_script", "from": origin,
+                            "level": level, "evaluations": 0, "evaluate_requests_dropped": 0,
+                            "billed": False}
+    staged_paths: list[str] = []
+    try:
+        with leases.session(ref, definition, round_=call.get("round"), step=call.get("step")) as session:
+            session.stage(base)
+            value = _script_outputs(ref, definition, session.run(given))
+            requests = value.pop("evaluate_requests", None)
+            if requests:
+                if not wants_evaluations:
+                    raise DeclaredOpRefused(f"{ref} asked for evaluations and declares "
+                                            "max_evaluations 0")
+                if not isinstance(requests, list) or not all(
+                        isinstance(item, Mapping) and isinstance(item.get("text"), str) for item in requests):
+                    raise DeclaredOpRefused(f"{ref}: evaluate_requests is a list of "
+                                            "{text, note} objects")
+                cap = int(definition["max_evaluations"])
+                kept, meta["evaluate_requests_dropped"] = requests[:cap], max(0, len(requests) - cap)
+                evaluations = []
+                for number, item in enumerate(kept, 1):
+                    name = "script-%s-r%d-e%d" % (definition["name"], int(call.get("round") or 0), number)
+                    staged = stage_candidate(call, base, target or "", require_text(item["text"], name), name)
+                    staged_paths.append(staged)
+                    out = call["evaluate"](path=staged, level=level, changed_surface=part.role.value,
+                                           rationale=f"script {definition['name']}: evaluation "
+                                                     f"{number} it asked for"
+                                                     + (f" ({str(item.get('note'))[:200]})"
+                                                        if item.get("note") else ""))
+                    if out.get("billed"):
+                        meta["billed"] = True
+                    rows = list(out.get("candidates") or ())
+                    evaluations.append({"note": str(item.get("note") or "")[:200],
+                                        **_projected(rows[0] if rows else {})})
+                meta["evaluations"] = len(evaluations)
+                value = _script_outputs(ref, definition, session.run({**given, "evaluations": evaluations}))
+                if value.pop("evaluate_requests", None):
+                    meta["evaluate_requests_dropped"] += 1
+            missing = [name for name in definition["outputs"]
+                       if name != "candidate" and name not in value]
+            if missing:
+                raise DeclaredOpRefused(f"{ref}: the script returned no {', '.join(missing)}, which its "
+                                        "definition declares")
+            if "candidate" in definition["outputs"] and not isinstance(value.get("candidate_text"), str):
+                raise DeclaredOpRefused(f"{ref}: the script returned no candidate_text, the replacement "
+                                        f"of {target}")
+            meta["phases"] = session.phase
+            meta["lease_id"] = session.lease
+    except ScriptLeaseError as error:
+        raise DeclaredOpRefused(f"{ref}: {error}") from None
+    out: dict[str, Any] = {name: value[name] for name in definition["outputs"] if name != "candidate"}
+    if "candidate" in definition["outputs"]:
+        proposed = require_text(value["candidate_text"], f"{ref} candidate_text")
+        mark = digest(proposed)
+        fresh = remember_staged(call, mark)
+        name = "script-%s-r%d" % (definition["name"], int(call.get("round") or 0))
+        out["candidate"] = {"path": stage_candidate(call, base, target, proposed, name),
+                            "changed_surface": part.role.value, "repeats_earlier": not fresh,
+                            "digest": mark}
+    meta["evaluated_paths"] = staged_paths
+    out["script_meta"] = meta
+    return out
+
+
 def prompt(call: Mapping[str, Any]) -> dict[str, Any]:
     """Render, ask the run's model once, and return the schema-checked fields."""
     ref, definition = _definition(call, "prompt")
@@ -194,4 +338,4 @@ def prompt_edit(call: Mapping[str, Any]) -> dict[str, Any]:
             if key == "candidate" or key in definition["outputs"]}
 
 
-__all__ = ["DeclaredOpRefused", "prompt", "prompt_edit", "render"]
+__all__ = ["DeclaredOpRefused", "prompt", "prompt_edit", "render", "script"]

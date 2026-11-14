@@ -68,6 +68,7 @@ REGISTERED_OPERATIONS: Mapping[str, str] = MappingProxyType({
     "layer.accept": "rsiplat.loop_operations.stack:accept",
     "prompt": "rsiplat.loop_operations.declared:prompt",
     "prompt_edit": "rsiplat.loop_operations.declared:prompt_edit",
+    "script": "rsiplat.loop_operations.declared:script",
     "flashrsi.evolve": "rsiplat.loop_operations.flashrsi:evolve",
     "gepa.pareto_select": "rsiplat.loop_operations.gepa:pareto_select",
     "gepa.rollout": "rsiplat.loop_operations.gepa:rollout",
