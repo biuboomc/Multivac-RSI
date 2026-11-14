@@ -254,3 +254,25 @@ def test_the_monitor_result_carries_the_session_ending(tmp_path):
     assert result["task_finalization"]["trigger"] == "session_time"
     assert result["agent_session"]["session_stop"] == "session_time"
     assert result["agent_session"]["turn_timeout_s"] == 15108.0
+
+
+def test_the_result_file_reads_a_session_hand_over_whose_final_failed(tmp_path):
+    """control/result.json names a session-time hand-over from its journal event.
+
+    The result file (v02/e-inbound) read the budget and deadline designations
+    but not ``session_handover_designated``, so a session hand-over whose final
+    protocol then failed was reported with trigger None.
+    """
+    from test_budget_handover import _failed_final_after_handover
+    from test_inbound import _jsonl
+    from rsiplat.run_result import derive_result
+    run, rows = _failed_final_after_handover(tmp_path)
+    _jsonl(run / "monitor_trajectory.jsonl", rows + [
+        {"event": "session_handover_designated", "attempt_id": "att-1", "select": "best_scored",
+         "trigger": "session_time", "agent_stop": "selection_missing", "session_stop": "session_time",
+         "gate_score": 1.42, "gate_metric": "mean_lut_ratio", "gate_split": "validation",
+         "scored_attempts": 1, "completed_attempts": 1}])
+    acceptance = derive_result(run)["acceptance"]
+    assert acceptance["selected_by"] == "host_handover"
+    assert acceptance["handover"]["trigger"] == "session_time"
+    assert acceptance["handover"]["session_stop"] == "session_time"

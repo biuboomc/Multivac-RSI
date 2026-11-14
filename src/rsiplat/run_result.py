@@ -52,11 +52,11 @@ EVALUATOR_RECEIPT = "private_replay_receipt.json"
 #: Trajectory events this reader keeps, by attempt.
 #: The Host's hand-over designations, one per trigger (``ConfiguredTaskSetup``).
 HANDOVER_EVENTS = ("budget_handover_designated", "deadline_handover_designated",
-                   "unselected_fallback_designated")
+                   "session_handover_designated", "unselected_fallback_designated")
 TRAJECTORY_EVENTS = ("designated_candidate", "task_fixed_final_protocol", "request_final", "last_result",
                      *HANDOVER_EVENTS)
-HANDOVER_FIELDS = ("trigger", "agent_stop", "select", "gate_score", "gate_metric", "gate_split",
-                   "scored_attempts", "completed_attempts")
+HANDOVER_FIELDS = ("trigger", "agent_stop", "session_stop", "select", "gate_score", "gate_metric",
+                   "gate_split", "scored_attempts", "completed_attempts")
 GROUNDS_CHARS = 1200
 
 
@@ -319,7 +319,7 @@ def _acceptance(run: Path, monitor: dict, attempt: str | None, events: dict, pat
     out = {"stop": monitor.get("stop"),
            "selection": selection,
            # Who chose the candidate, and what then measured it, as the run recorded them.
-           # A hand-over (deadline, budget, unselected fallback) is the Host's
+           # A hand-over (deadline, budget, session time, unselected fallback) is the Host's
            # designation of the gate's best, never the Agent's choice.
            "selected_by": ("host_handover" if handover else
                            protocol.get("research_owner") or ("agent" if seen.get("request_final") else None)),
