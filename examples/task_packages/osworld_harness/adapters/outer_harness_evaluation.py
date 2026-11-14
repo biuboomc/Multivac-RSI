@@ -11,13 +11,23 @@ import time
 import uuid
 from typing import Mapping
 
-from .evaluation import OsWorldHarnessScorer, _safe_source_pin, evaluator_fingerprint as inner_fingerprint
+from .evaluation import (
+    OsWorldHarnessScorer,
+    _safe_source_pin,
+    bind_container_host,
+    container_device_config,
+    create_container_backend,
+    evaluator_fingerprint as inner_fingerprint,
+    pin_runner_images,
+    runner_settings_and_driver,
+)
 from .runner import (
     RunnerSettings,
     TARGET_RUNTIME,
     TaskResult,
     TaskSpec,
     aggregate_task_results,
+    desktop_env_digest,
     load_task_profile,
     osworld_harness_manifest,
     parse_task,
@@ -42,7 +52,7 @@ def _driver_protocol(driver: Mapping[str, object]) -> dict[str, object]:
 
 
 def _transport_protocol(transport: Mapping[str, object]) -> dict[str, object]:
-    return {key: transport[key] for key in ("kind", "bounds_plugin", "options", "advertise_host") if key in transport}
+    return {key: transport[key] for key in ("kind", "bounds_plugin", "options", "advertise_host", "delivery") if key in transport}
 
 
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
@@ -54,6 +64,7 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
         "outer_harness_worker.py": _sha256(Path(__file__).with_name("outer_harness_worker.py")),
         "evaluation.py": _sha256(Path(__file__).with_name("evaluation.py")),
         "runner.py": _sha256(Path(__file__).with_name("runner.py")),
+        "unit_loop.py": _sha256(Path(__file__).with_name("unit_loop.py")),
         "self_iteration.py": _sha256(Path(self_iteration.__file__)),
         "dsh_engine.py": _sha256(Path(engines.__file__)),
     }
@@ -120,7 +131,8 @@ class OsWorldOuterHarnessScorer:
                  input_manifest: Mapping[str, object], target_driver: Mapping[str, object],
                  target_driver_transport: Mapping[str, object], outer_driver: Mapping[str, object],
                  outer_driver_transport: Mapping[str, object], inner_seed: str | Path, worker: OuterWorkerSettings,
-                 forbidden_agent_root: str | Path | None = None):
+                 forbidden_agent_root: str | Path | None = None, container_host=None,
+                 container_unit: Mapping[str, object] | None = None):
         self.host = host
         self.source_root = Path(source_root).resolve()
         self.tasks = tuple(tasks)
@@ -138,6 +150,7 @@ class OsWorldOuterHarnessScorer:
             host, source_root=self.source_root, tasks=self.tasks, settings=self.target_settings,
             input_manifest=self.input_manifest, driver=self.target_driver,
             driver_transport=self.target_driver_transport, forbidden_agent_root=self.forbidden_agent_root,
+            container_host=container_host, container_unit=container_unit,
         )
 
     def candidate_digest(self, path: str | Path) -> str:
@@ -356,13 +369,16 @@ class OsWorldOuterHarnessEvaluation:
     def __init__(self, *, source: str, inner_seed_source: str, split: str, driver: Mapping[str, object],
                  driver_transport: Mapping[str, object], outer_driver: Mapping[str, object],
                  outer_driver_transport: Mapping[str, object], outer_worker_image: str,
-                 runtime_source_root: str | Path, task_profile: str = "domains_n3_v1",
+                 runtime_source_root: str | Path, vm_image: str, env_image: str, path_to_vm: str,
+                 container_compute: Mapping[str, object], container_unit: Mapping[str, object],
+                 task_profile: str = "domains_n3_v1",
                  target_runtime: str = TARGET_RUNTIME, outer_runtime: str = OUTER_RUNTIME,
-                 provider_name: str = "docker", path_to_vm: str | None = None, region: str | None = None,
-                 headless: bool = True, screen_width: int = 1920, screen_height: int = 1080,
+                 provider_name: str = "docker", screen_width: int = 1920, screen_height: int = 1080,
                  max_steps: int = 15, task_timeout_s: int = 900, model_timeout_s: int = 120,
-                 model_max_tokens: int = 4096, action_pause_s: float = 1.0,
-                 allow_software_emulation: bool = False, enable_proxy: bool = False,
+                 model_max_tokens: int = 4096, action_pause_s: float = 1.0, enable_proxy: bool = False,
+                 vm_cpus: int = 4, vm_ram_gb: int = 4, vm_mem_gb: int = 6, vm_disk_size_gb: int = 32,
+                 vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
+                 network: str = "default", relay_port: int = 18790,
                  outer_python: str = "python3", outer_session_timeout_s: int = 7200,
                  outer_execution_timeout_s: int = 9000, outer_queue_timeout_s: int = 7200,
                  outer_cpu: float = 2.0, outer_mem_gb: int = 8, outer_environment: Mapping[str, str] | None = None):
@@ -375,21 +391,29 @@ class OsWorldOuterHarnessEvaluation:
         from rsiplat.agent_driver import AgentDriverSpec
         from rsiplat.driver_transport import validate_transport
 
-        target_spec, outer_spec = AgentDriverSpec(**dict(driver)), AgentDriverSpec(**dict(outer_driver))
-        if any(spec.kind != "openai_compatible" or spec.api_protocol != "chat_completions" for spec in (target_spec, outer_spec)):
+        outer_spec = AgentDriverSpec(**dict(outer_driver))
+        if outer_spec.kind != "openai_compatible" or outer_spec.api_protocol != "chat_completions":
             raise ValueError("outer OSWorld evaluation needs OpenAI-compatible chat-completions drivers")
-        target_transport, outer_transport = validate_transport(driver_transport), validate_transport(outer_driver_transport)
-        if (not target_transport or not outer_transport or target_transport.get("service_binding") or outer_transport.get("service_binding")
-                or not outer_transport.get("advertise_host")):
+        outer_transport = validate_transport(outer_driver_transport)
+        if not outer_transport or outer_transport.get("service_binding") or not outer_transport.get("advertise_host"):
             raise ValueError("outer OSWorld evaluation needs external metered driver transports")
         self.source_name, self.inner_seed_source, self.split = source, inner_seed_source, split
         self.target_runtime, self.outer_runtime = target_runtime, outer_runtime
         self.task_profile = load_task_profile(task_profile)
-        self.target_settings = RunnerSettings(provider_name=provider_name, path_to_vm=path_to_vm, region=region,
-            headless=headless, screen_width=screen_width, screen_height=screen_height, max_steps=max_steps,
-            task_timeout_s=task_timeout_s, model_timeout_s=model_timeout_s, model_max_tokens=model_max_tokens,
-            action_pause_s=action_pause_s, allow_software_emulation=allow_software_emulation, enable_proxy=enable_proxy)
-        self.target_driver, self.target_driver_transport = target_spec.to_dict(), dict(target_transport)
+        self.target_settings, self.target_driver, self.target_driver_transport = runner_settings_and_driver(
+            driver, driver_transport, vm_image=vm_image, env_image=env_image, path_to_vm=path_to_vm,
+            provider_name=provider_name, screen_width=screen_width, screen_height=screen_height,
+            max_steps=max_steps, task_timeout_s=task_timeout_s, model_timeout_s=model_timeout_s,
+            model_max_tokens=model_max_tokens, action_pause_s=action_pause_s, enable_proxy=enable_proxy,
+            vm_cpus=vm_cpus, vm_ram_gb=vm_ram_gb, vm_mem_gb=vm_mem_gb, vm_disk_size_gb=vm_disk_size_gb,
+            vm_ready_timeout_s=vm_ready_timeout_s, env_cpus=env_cpus, env_mem_gb=env_mem_gb, network=network,
+            relay_port=relay_port)
+        self.container_compute, self.container_unit = container_device_config(
+            container_compute, container_unit, settings=self.target_settings)
+        self.resolver = None
+        self.container_backend = None
+        self.container_host = None
+        self.desktop_env_sha256 = ""
         self.outer_driver, self.outer_driver_transport = outer_spec.to_dict(), dict(outer_transport)
         self.worker = OuterWorkerSettings(image=outer_worker_image, runtime_source_root=Path(runtime_source_root),
             python=outer_python, session_timeout_s=outer_session_timeout_s, execution_timeout_s=outer_execution_timeout_s,
@@ -402,9 +426,15 @@ class OsWorldOuterHarnessEvaluation:
         self.fingerprint = ""
         self.scorer: OsWorldOuterHarnessScorer | None = None
 
+    def configure_compute(self, resolver):
+        self.resolver = resolver
+
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
 
+        # Refused here, before any source, proxy or lease exists.
+        self.container_backend = create_container_backend(self.resolver, self.container_compute)
+        self.target_settings = pin_runner_images(self.target_settings)
         self.worker = OuterWorkerSettings(**{**self.worker.__dict__, "image": assert_image_digest_pinned(self.worker.image)})
         if not (self.worker.runtime_source_root / "src" / "rsiplat").is_dir():
             raise ValueError("outer OSWorld runtime_source_root must contain src/rsiplat")
@@ -417,6 +447,7 @@ class OsWorldOuterHarnessEvaluation:
         self.tasks = tuple(parse_task(source, entry) for entry in self.task_profile["selection"])
         self.source_root, self.inner_seed = source, inner_seed
         self.input_manifest = task_input_manifest(self.tasks)
+        self.desktop_env_sha256 = desktop_env_digest(source)
         evaluation = context.package.host.run_intent.evaluation
         if (evaluation.get("baseline") or {}).get("reference_id") != "generation_harness":
             raise ValueError("outer OSWorld evaluation requires the generation_harness baseline")
@@ -424,6 +455,7 @@ class OsWorldOuterHarnessEvaluation:
             "target_runtime": self.target_runtime, "split": self.split,
             "task_profile": {key: self.task_profile[key] for key in ("id", "sha256", "upstream_git_commit")},
             "input_manifest": self.input_manifest, "runner": self.target_settings.protocol(),
+            "desktop_env_sha256": self.desktop_env_sha256,
             "driver": _driver_protocol(self.target_driver), "driver_transport": _transport_protocol(self.target_driver_transport)}
         self.inner_evaluator_fingerprint = inner_fingerprint(inner_protocol)
         prompt = Path(__file__).resolve().parents[1] / "agent_outer_protocol.md"
@@ -459,11 +491,12 @@ class OsWorldOuterHarnessEvaluation:
     def bind(self, context, registry, workspace):
         if self.source_root is None or self.inner_seed is None or not self.fingerprint:
             raise RuntimeError("outer OSWorld evaluator was not prepared")
+        self.container_host = bind_container_host(context, self.container_backend, self.container_unit)
         self.scorer = OsWorldOuterHarnessScorer(context.host, source_root=self.source_root, tasks=self.tasks,
             target_settings=self.target_settings, input_manifest=self.input_manifest, target_driver=self.target_driver,
             target_driver_transport=self.target_driver_transport, outer_driver=self.outer_driver,
             outer_driver_transport=self.outer_driver_transport, inner_seed=self.inner_seed, worker=self.worker,
-            forbidden_agent_root=workspace)
+            forbidden_agent_root=workspace, container_host=self.container_host, container_unit=self.container_unit)
         register_osworld_outer_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint, split=self.split,
             baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json")
 
@@ -481,6 +514,10 @@ class OsWorldOuterHarnessEvaluation:
         from rsiplat.self_iteration import validate_harness
         validate_harness(path, runtime=OUTER_RUNTIME, scope="outer_rsi_agent")
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
+
+    def close(self, context):
+        if self.container_host is not None:
+            self.container_host.close()
 
 
 __all__ = [

@@ -44,10 +44,28 @@ _EXEC = {"type": "object", "additionalProperties": False,
                         "timed_out": {"type": "boolean"}},
          "required": ["exit_code", "stdout", "stderr", "duration_s", "timed_out"]}
 #: ``host`` shares the unit's network; ``default`` is the daemon's own default.
+#: ``container:<name>`` joins the network namespace of another nested container
+#: on the same unit (its loopback included), so two containers can talk over
+#: ``localhost`` without publishing a port on the unit.
 NETWORKS = ("none", "host", "default")
+JOINED_NETWORK_PREFIX = "container:"
 #: Device name -> node handed to a nested container that asks for it.
 DEVICE_NODES = {"kvm": "/dev/kvm"}
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
+_NETWORK = {"type": "string",
+            "pattern": r"^(none|host|default|container:[A-Za-z0-9][A-Za-z0-9_.-]{0,127})$"}
+#: Plain configuration for the container's process: never a credential. A
+#: secret reaches a nested container through ``exec``'s stdin or ``copy_in``.
+_RUN_ENV = {"type": "object", "additionalProperties": {"type": "string"}, "x-scp-sensitive": True}
+
+
+def valid_network(value: object) -> bool:
+    """``none``/``host``/``default``, or ``container:<name>`` of a sibling container."""
+    if value in NETWORKS:
+        return True
+    return (isinstance(value, str) and value.startswith(JOINED_NETWORK_PREFIX)
+            and bool(_IDENTIFIER.fullmatch(value[len(JOINED_NETWORK_PREFIX):])))
 
 
 def _inputs(properties: Mapping, required: Sequence[str]) -> dict:
@@ -66,9 +84,11 @@ def container_capabilities() -> list[dict]:
                      "cpus": {"type": "number", "exclusiveMinimum": 0},
                      "mem_gb": {"type": "integer", "minimum": 1},
                      "pids_limit": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
-                     "network": {"type": "string", "enum": list(NETWORKS)},
-                     "mounts": {"type": "array", "items": _inputs({"src": _UNIT_PATH, "dst": _UNIT_PATH},
+                     "network": _NETWORK,
+                     "mounts": {"type": "array", "items": _inputs({"src": _UNIT_PATH, "dst": _UNIT_PATH,
+                                                                   "read_only": {"type": "boolean"}},
                                                                   ("src", "dst"))},
+                     "env": _RUN_ENV,
                      "devices": {"type": "array", "items": {"type": "string", "enum": sorted(DEVICE_NODES)}},
                      "command": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
                     ("name", "image", "cpus", "mem_gb", "network")),
@@ -146,10 +166,24 @@ class NestedContainerOps:
                 "--memory", str(int(arguments["mem_gb"])) + "g"]
         if arguments.get("pids_limit") is not None:
             argv += ["--pids-limit", str(int(arguments["pids_limit"]))]
-        if arguments["network"] != "default":
-            argv += ["--network", arguments["network"]]
+        network = arguments["network"]
+        if not valid_network(network):
+            raise ValueError("a nested container network is none, host, default or container:<name>")
+        if network != "default":
+            argv += ["--network", network]
         for mount in arguments.get("mounts", ()):
-            argv += ["--volume", mount["src"] + ":" + mount["dst"] + ":rw"]
+            for path in (mount["src"], mount["dst"]):
+                # The CLI splits a volume at ':' (and a mount at ','), so a path holding
+                # either would be read as a different mount than the one named.
+                if not path.startswith("/") or any(char in path for char in ":,\x00\r\n"):
+                    raise ValueError("a nested container mount path must be absolute without ':' or ','")
+            argv += ["--volume", mount["src"] + ":" + mount["dst"] + (":ro" if mount.get("read_only") else ":rw")]
+        environment = arguments.get("env") or {}
+        for name in sorted(environment):
+            value = environment[name]
+            if not _ENV_NAME.fullmatch(str(name)) or not isinstance(value, str) or "\x00" in value:
+                raise ValueError("a nested container environment entry is invalid: " + str(name)[:64])
+            argv += ["--env", name + "=" + value]
         for device in arguments.get("devices", ()):
             argv += ["--device", DEVICE_NODES[device]]
         command = arguments.get("command")
@@ -232,8 +266,9 @@ class NestedContainerOps:
         return self._execute(handle, [*self.docker_bin, "stop", "-t", str(grace), arguments["name"]], grace + 30)
 
     def _remove(self, handle: str, arguments: Mapping) -> dict:
-        from rsiplat.compute.backends.docker import build_rm_argv
-        return self._execute(handle, build_rm_argv(docker_bin=self.docker_bin, container_id=arguments["name"]), 60)
+        # ``-v`` also removes the container's anonymous volumes (an image's own
+        # ``VOLUME`` directories); named volumes and bind mounts are untouched.
+        return self._execute(handle, [*self.docker_bin, "rm", "-f", "-v", arguments["name"]], 60)
 
 
 # Host side --------------------------------------------------------------------
@@ -304,22 +339,32 @@ class LeaseContainers:
         return result
 
     def start(self, name: str, image: str, *, cpus: float, mem_gb: int, pids_limit: int | None = None,
-              network: str = "default", mounts: Sequence[tuple[str, str]] = (), devices: Sequence[str] = (),
-              command: Sequence[str] | None = None,
+              network: str = "default", mounts: Sequence[tuple[str, str]] = (),
+              read_only_mounts: Sequence[tuple[str, str]] = (), env: Mapping[str, str] | None = None,
+              devices: Sequence[str] = (), command: Sequence[str] | None = None,
               secrets: Iterable[str] = ()) -> str:
         """Start a detached nested container.
 
         Without ``command`` the device keeps it alive with a finite sleep no
         longer than its unit's own placeholder (rsiplat.compute.placeholder):
         a nested container cannot outlive the unit it runs in.
+        ``read_only_mounts`` are unit paths the container may read but not
+        change; ``env`` is plain configuration, never a credential; ``network``
+        may be ``container:<name>`` to share a sibling's network namespace.
         """
         if not _IDENTIFIER.fullmatch(name):
             raise ValueError("container name is unsafe")
+        if not valid_network(network):
+            raise ValueError("container network is none, host, default or container:<name>")
         with self._lock:
             self._started.add(name)
         arguments = {"name": name, "image": image, "cpus": cpus, "mem_gb": int(mem_gb),
                      "pids_limit": pids_limit, "network": network,
-                     "mounts": [{"src": src, "dst": dst} for src, dst in mounts], "devices": list(devices)}
+                     "mounts": ([{"src": src, "dst": dst} for src, dst in mounts]
+                                + [{"src": src, "dst": dst, "read_only": True} for src, dst in read_only_mounts]),
+                     "devices": list(devices)}
+        if env:
+            arguments["env"] = {str(key): str(value) for key, value in env.items()}
         if command is not None:
             arguments["command"] = list(command)
         self._invoke("run", arguments, secrets=secrets, check=True)
@@ -373,5 +418,6 @@ class LeaseContainers:
             return frozenset(self._started)
 
 
-__all__ = ["CONTAINER_DEVICE", "DEVICE_NODES", "NETWORKS", "ContainerCommandError", "ContainerResult",
-           "LeaseContainers", "NestedContainerOps", "container_capabilities", "redact"]
+__all__ = ["CONTAINER_DEVICE", "DEVICE_NODES", "JOINED_NETWORK_PREFIX", "NETWORKS", "ContainerCommandError",
+           "ContainerResult", "LeaseContainers", "NestedContainerOps", "container_capabilities", "redact",
+           "valid_network"]

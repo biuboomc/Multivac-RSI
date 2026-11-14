@@ -26,6 +26,13 @@ own device, in the same ``{"backend": ..., "options": ...}`` specification.
 A privileged unit has a writable ``/proc/sys``; the research process boundary
 refuses ``proc_runtime_writes`` there, so this device requires it off.
 
+**Host data directories.** ``host_data_dirs`` names Host directories under the
+site's GPFS base (``gpfs_host_base``/``gpfs_uri_base``) that every unit mounts
+at the same path -- large read-mostly inputs such as a VM disk image that a
+nested container then receives read-only (``compute.container.run`` mounts
+with ``read_only``). The scheduler mount itself is not read-only; file
+permissions and the nested container's read-only mount are what protect it.
+
 **The daemon is fenced off from research code.** Research commands run as uid 0
 with every capability dropped (``process_boundary``), so file permissions bind
 them. Every endpoint of the nested daemon -- its API socket, its exec root
@@ -87,12 +94,44 @@ exit 1
 '''
 
 
+def _data_mounts(directories: Sequence[str], host_base, uri_base) -> list[str]:
+    """``--mount`` arguments placing each Host directory at the same path in the unit."""
+    if isinstance(directories, str):
+        raise ValueError("host_data_dirs must be a list of directories")
+    if not directories:
+        return []
+    if not host_base or not uri_base:
+        raise ValueError("host_data_dirs needs the site's gpfs_host_base and gpfs_uri_base")
+    from rsiplat.compute.backends.rjob_rlaunch import _gpfs_uri
+    uri = _gpfs_uri("gpfs_uri_base", str(uri_base))
+    base = Path(str(host_base)).resolve()
+    mounts = []
+    for directory in directories:
+        text = str(directory)
+        plain = PurePosixPath(text)
+        if (not isinstance(directory, str) or not re.fullmatch(r"/[A-Za-z0-9._/-]+", text) or ".." in plain.parts
+                or text != plain.as_posix()):
+            raise ValueError("host_data_dirs entries must be plain absolute directories")
+        resolved = Path(text).resolve()
+        if not resolved.is_dir():
+            raise ValueError("host_data_dirs entry is not a Host directory: " + text)
+        try:
+            relative = resolved.relative_to(base).as_posix()
+        except ValueError:
+            raise ValueError("host_data_dirs entry lies outside gpfs_host_base: " + text) from None
+        if relative == ".":
+            raise ValueError("host_data_dirs entry must be a directory below gpfs_host_base, not the base")
+        mounts.append("--mount=" + uri + "/" + relative + ":" + text)
+    return mounts
+
+
 class RjobContainerBackend(RjobRlaunchBackend):
     """Privileged rjob units with declared devices and nested-container capabilities."""
 
     def __init__(self, *, devices: Sequence[str], privileged: bool, daemon_root: str = "/var/lib/rsi-docker",
                  dockerd_args: Sequence[str] = (), dockerd_fallback_args: Sequence[str] = (),
                  registry_credential_file: str | None = None,
+                 host_data_dirs: Sequence[str] = (),
                  **rjob_options) -> None:
         if type(privileged) is not bool:
             raise ValueError("rjob-container privileged must be declared true or false by the site")
@@ -102,6 +141,9 @@ class RjobContainerBackend(RjobRlaunchBackend):
         extra = [str(argument) for argument in rjob_options.pop("extra_submit_args", ())]
         if any(argument.startswith("--privileged") for argument in extra):
             raise ValueError("rjob-container sets --privileged from its privileged option")
+        if any(argument.startswith("--mount") for argument in extra):
+            raise ValueError("rjob-container mounts Host directories from its host_data_dirs option")
+        extra += _data_mounts(host_data_dirs, rjob_options.get("gpfs_host_base"), rjob_options.get("gpfs_uri_base"))
         if privileged:
             extra += ["--privileged", "true"]
             if rjob_options.get("proc_runtime_writes"):
@@ -124,6 +166,13 @@ class RjobContainerBackend(RjobRlaunchBackend):
                for writable in self._process_boundary_policy["writable_roots"]):
             raise ValueError("daemon_root must lie outside every research-writable root")
         self._daemon_root = daemon_root
+        self._host_data_dirs = tuple(str(path) for path in host_data_dirs)
+        for directory in self._host_data_dirs:
+            data = PurePosixPath(directory)
+            if any(data == PurePosixPath(writable) or data.is_relative_to(writable)
+                   or PurePosixPath(writable).is_relative_to(data)
+                   for writable in self._process_boundary_policy["writable_roots"]):
+                raise ValueError("host_data_dirs must lie outside every research-writable root")
         self._registry_credential_file = registry_credential_file
         self._privileged = privileged
         self._dockerd_args = tuple(dockerd_args)
@@ -145,6 +194,7 @@ class RjobContainerBackend(RjobRlaunchBackend):
         return replace(inner, name=MODEL_ID, devices=self._devices,
                        notes=inner.notes + "; privileged=" + str(self._privileged).lower()
                        + "; devices=" + (",".join(sorted(self._devices)) or "none")
+                       + ("; host data dirs mounted at their Host paths" if self._host_data_dirs else "")
                        + "; nested containers via the unit's own daemon")
 
     def device_capabilities(self) -> list[dict]:

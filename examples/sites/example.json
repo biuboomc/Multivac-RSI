@@ -45,6 +45,8 @@
     "gpu_ssh_namespace": "example-gpu-ssh-namespace",
     "osworld_vm_path": "/srv/storage/rsi/osworld/Ubuntu.qcow2",
     "osworld_provider": "docker",
+    "osworld_docker_image": "registry.example.org/project/osworld-docker@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "osworld_env_image": "registry.example.org/project/osworld-env@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "wildclawbench_openclaw_image": "registry.example.org/project/wildclawbench-ubuntu@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "container_device_charged_group": "example_container_pool",
     "container_device_namespace": "example-container-namespace",

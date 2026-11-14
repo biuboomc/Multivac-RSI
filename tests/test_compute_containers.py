@@ -292,3 +292,74 @@ def test_a_nested_container_without_a_command_sleeps_no_longer_than_its_unit(ide
     assert "command" not in sent[-1]
     with pytest.raises(ValueError, match="command"):
         _ops()[0].run_argv({"name": "x", "image": "img", "cpus": 1, "mem_gb": 1, "network": "default"})
+
+
+def test_run_takes_read_only_mounts_plain_env_and_a_sibling_network():
+    """A VM container: its disk read-only, its own settings, on a sibling's loopback."""
+    ops, runs, *_ = _ops()
+    ops.call("compute.container.run", {"handle": "h", "name": "vm", "image": "img", "cpus": 4, "mem_gb": 6,
+                                       "network": "container:loop-1", "devices": ["kvm"],
+                                       "mounts": [{"src": "/data/disk.qcow2", "dst": "/System.qcow2",
+                                                   "read_only": True},
+                                                  {"src": "/workspace/b", "dst": "/bridge"}],
+                                       "env": {"USER_PORTS": "5000,9222", "NETWORK": "user"},
+                                       "command": ["sleep", "9"]})
+    argv = runs[0][1]
+    assert argv[argv.index("--network") + 1] == "container:loop-1"
+    volumes = [argv[index + 1] for index, part in enumerate(argv) if part == "--volume"]
+    assert volumes == ["/data/disk.qcow2:/System.qcow2:ro", "/workspace/b:/bridge:rw"]
+    environment = [argv[index + 1] for index, part in enumerate(argv) if part == "--env"]
+    assert environment == ["NETWORK=user", "USER_PORTS=5000,9222"]
+    declared = {item["capability_id"]: item for item in container_capabilities()}["compute.container.run"]
+    properties = declared["input_schema"]["properties"]
+    assert properties["env"]["x-scp-sensitive"] is True
+    assert scp_profile.validate(declared["input_schema"], {
+        "handle": "h", "name": "vm", "image": "img", "cpus": 1, "mem_gb": 1, "network": "container:loop-1",
+        "env": {"A": "b"}, "mounts": [{"src": "/a", "dst": "/b", "read_only": True}]}) == []
+    assert scp_profile.validate(declared["input_schema"], {
+        "handle": "h", "name": "vm", "image": "img", "cpus": 1, "mem_gb": 1, "network": "bridge"})
+    for bad in ({"network": "container:../x"}, {"network": "bridge"}, {"env": {"BAD NAME": "x"}},
+                {"env": {"A": "nul\x00"}}):
+        with pytest.raises(ValueError):
+            ops.run_argv({"name": "x", "image": "img", "cpus": 1, "mem_gb": 1, "network": "default",
+                          "command": ["true"], **bad})
+    with pytest.raises(ValueError, match="network"):
+        LeaseContainers(lambda capability_id, **arguments: {"exit_code": 0}).start("x", "img", cpus=1, mem_gb=1,
+                                                                                  network="container:")
+
+
+def test_removal_takes_the_containers_anonymous_volumes_with_it():
+    ops, runs, *_ = _ops()
+    ops.call("compute.container.remove", {"handle": "h", "name": "vm"})
+    assert runs[-1][1] == ["docker", "rm", "-f", "-v", "vm"]
+    sent = []
+    boxes = LeaseContainers(lambda capability_id, **arguments: sent.append(arguments) or {"exit_code": 0})
+    boxes.start("vm", "img", cpus=1, mem_gb=1, read_only_mounts=[("/d/disk", "/System.qcow2")],
+                env={"NETWORK": "user"})
+    assert sent[-1]["mounts"] == [{"src": "/d/disk", "dst": "/System.qcow2", "read_only": True}]
+    assert sent[-1]["env"] == {"NETWORK": "user"}
+
+
+def test_host_data_dirs_are_mounted_at_their_host_paths(identity, tmp_path):
+    base = tmp_path / "gpfs-home"
+    data = base / "source/vms/one"
+    data.mkdir(parents=True)
+    (tmp_path / "rsi").mkdir(exist_ok=True)
+    gpfs = {"rsi_gpfs_prefix": None, "gpfs_host_base": str(base), "gpfs_uri_base": "gpfs://fs1/home",
+            "rsi_host_root": base / "runs"}
+    (base / "runs").mkdir()
+    backend, transport = _device(identity, tmp_path, host_data_dirs=[str(data)], **gpfs)
+    handle = backend.provision(_req())
+    submitted = next(call for call in transport.calls if call[1] == "submit")
+    assert "--mount=gpfs://fs1/home/source/vms/one:" + str(data) in submitted
+    assert "host data dirs" in backend.capabilities().notes
+    backend.destroy(handle)
+    for unsafe, match in (([str(tmp_path)], "outside gpfs_host_base"), ([str(base)], "below gpfs_host_base"),
+                          ([str(base / "missing")], "not a Host directory"), (["relative"], "plain absolute"),
+                          (str(data), "a list")):
+        with pytest.raises(ValueError, match=match):
+            _device(identity, tmp_path, host_data_dirs=unsafe, **gpfs)
+    with pytest.raises(ValueError, match="gpfs_host_base and gpfs_uri_base"):
+        _device(identity, tmp_path, host_data_dirs=[str(data)])
+    with pytest.raises(ValueError, match="host_data_dirs option"):
+        _device(identity, tmp_path, extra_submit_args=["--mount=gpfs://x/y:/z"])

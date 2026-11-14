@@ -84,10 +84,11 @@ def test_a_self_harness_config_binds_against_the_example_profile(path):
 def test_a_self_harness_config_needs_only_deployment_facts_of_its_own(path):
     """Everything it asks of a site is a shared fact, bar the three it cannot share.
 
-    OSWorld's provider and VM image and the OpenClaw image are facts no other
-    package has; every other placeholder is one the platform already keeps.
+    OSWorld's provider, VM disk and two images and the OpenClaw image are facts
+    no other package has; every other placeholder is one the platform already keeps.
     """
-    its_own = {"osworld_provider", "osworld_vm_path", "wildclawbench_openclaw_image"}
+    its_own = {"osworld_provider", "osworld_vm_path", "osworld_docker_image", "osworld_env_image",
+               "wildclawbench_openclaw_image"}
     shared = set(json.loads((ROOT / "examples/sites/example.json").read_text(encoding="utf-8"))["values"])
     shared = (shared - its_own) | set(REQUIRED_FIELDS)
     asked = set(re.findall(r"\{site:([a-z0-9_]+)\}", path.read_text(encoding="utf-8")))

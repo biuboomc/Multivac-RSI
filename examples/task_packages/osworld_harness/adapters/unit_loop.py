@@ -1,0 +1,345 @@
+"""One OSWorld task, run inside the evaluator's loop container on the unit.
+
+The evaluator copies this file next to the pinned upstream ``desktop_env/``
+tree into a nested container started from the env image (site value
+``osworld_env_image``) and runs ``python3 unit_loop.py <request.json>`` once per
+task. It imports only the standard library, upstream ``desktop_env`` and that
+image's dependencies -- never ``rsiplat`` -- because it runs where the platform
+does not.
+
+* **The VM** runs in a sibling container that shares this container's network
+  namespace, so its OSWorld server, Chrome and VLC ports are on ``localhost``.
+  :class:`AttachedProvider` hands DesktopEnv that address instead of starting
+  a VM itself: the evaluator owns the VM container and gives each task a fresh
+  one, so a task never reverts a snapshot.
+* **Actions** come from the target model through a loopback endpoint the
+  evaluator started (its shared-file relay or its proxy), or -- for an
+  evaluator smoke test with no model at all -- from a fixed scripted list.
+* **Grading** is upstream ``DesktopEnv.evaluate()`` here, because its getters
+  read files and state from the VM over the same ``localhost`` ports.
+
+The single stdout line ``RSI_OSWORLD_RESULT {...}`` carries only structural
+fields (score, step count, a fixed error category, timings). Instructions,
+screenshots, model text and typed content stay in this container, apart from
+an explicitly requested first screenshot written to a container path.
+"""
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+import re
+import sys
+import time
+from typing import Mapping, Sequence
+from urllib.error import HTTPError, URLError
+from urllib.request import ProxyHandler, Request, build_opener
+
+RESULT_MARKER = "RSI_OSWORLD_RESULT "
+ACTION_TYPES = frozenset({"click", "double_click", "right_click", "drag", "hotkey", "press", "scroll", "type",
+                          "wait", "done", "fail"})
+_KEY = re.compile(r"[a-z0-9_+\-]{1,32}\Z")
+#: The upstream port layout of the OSWorld VM image: server, Chrome, VNC, VLC.
+VM_PORTS = (5000, 9222, 8006, 8080)
+
+
+class ModelRequestFailure(RuntimeError):
+    """The scoped target-model request failed without exposing provider text."""
+
+
+class LoopError(RuntimeError):
+    """A stable, receipt-safe failure category."""
+
+
+# --------------------------------------------------------------- the actions
+def _integer(value: object, label: str, lower: int, upper: int) -> int:
+    if type(value) is not int or not lower <= value <= upper:
+        raise ModelRequestFailure("model_action_invalid_" + label)
+    return value
+
+
+def action_to_command(action: Mapping[str, object], *, width: int, height: int) -> tuple[str, str]:
+    """A closed JSON action -> one pyautogui command string (or WAIT/DONE/FAIL)."""
+    name = action.get("action")
+    if not isinstance(name, str) or name not in ACTION_TYPES:
+        raise ModelRequestFailure("model_action_invalid_kind")
+    if name in {"done", "fail", "wait"}:
+        return {"done": "DONE", "fail": "FAIL", "wait": "WAIT"}[name], name
+    if name in {"click", "double_click", "right_click"}:
+        x, y = _integer(action.get("x"), "x", 0, width - 1), _integer(action.get("y"), "y", 0, height - 1)
+        method = {"click": "click", "double_click": "doubleClick", "right_click": "rightClick"}[name]
+        return "pyautogui." + method + "(" + str(x) + ", " + str(y) + ")", name
+    if name == "drag":
+        x1, y1 = _integer(action.get("x1"), "x1", 0, width - 1), _integer(action.get("y1"), "y1", 0, height - 1)
+        x2, y2 = _integer(action.get("x2"), "x2", 0, width - 1), _integer(action.get("y2"), "y2", 0, height - 1)
+        return ("pyautogui.moveTo(" + str(x1) + ", " + str(y1) + "); pyautogui.dragTo(" + str(x2) + ", " + str(y2)
+                + ", duration=0.5)"), name
+    if name == "type":
+        text = action.get("text")
+        if not isinstance(text, str) or not text or len(text) > 4096:
+            raise ModelRequestFailure("model_action_invalid_text")
+        return "pyautogui.write(" + repr(text) + ", interval=0.01)", name
+    if name == "press":
+        key = action.get("key")
+        if not isinstance(key, str) or not _KEY.fullmatch(key):
+            raise ModelRequestFailure("model_action_invalid_key")
+        presses = _integer(action.get("presses", 1), "presses", 1, 20)
+        return "pyautogui.press(" + repr(key) + ", presses=" + str(presses) + ")", name
+    if name == "hotkey":
+        keys = action.get("keys")
+        if (not isinstance(keys, list) or not 1 <= len(keys) <= 4
+                or any(not isinstance(key, str) or not _KEY.fullmatch(key) for key in keys)):
+            raise ModelRequestFailure("model_action_invalid_hotkey")
+        return "pyautogui.hotkey(" + ", ".join(repr(key) for key in keys) + ")", name
+    if name == "scroll":
+        clicks = _integer(action.get("clicks"), "clicks", -20, 20)
+        if clicks == 0:
+            raise ModelRequestFailure("model_action_invalid_scroll")
+        return "pyautogui.scroll(" + str(clicks) + ")", name
+    raise ModelRequestFailure("model_action_invalid_kind")
+
+
+def extract_json(text: str) -> dict[str, object]:
+    text = text.strip()
+    if text.startswith("```"):
+        match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL | re.IGNORECASE)
+        if match:
+            text = match.group(1)
+    try:
+        value = json.loads(text)
+    except ValueError as error:
+        raise ModelRequestFailure("model_response_invalid") from error
+    if not isinstance(value, dict):
+        raise ModelRequestFailure("model_response_invalid")
+    return value
+
+
+def system_prompt(harness: str) -> str:
+    return (
+        "You control an Ubuntu desktop for one OSWorld task. Follow the target harness below. "
+        "Return exactly one JSON object and no prose. Allowed schemas are: "
+        "{\"action\":\"click|double_click|right_click\",\"x\":int,\"y\":int}; "
+        "{\"action\":\"drag\",\"x1\":int,\"y1\":int,\"x2\":int,\"y2\":int}; "
+        "{\"action\":\"type\",\"text\":string}; {\"action\":\"press\",\"key\":string,\"presses\":int}; "
+        "{\"action\":\"hotkey\",\"keys\":[string]}; {\"action\":\"scroll\",\"clicks\":int}; "
+        "or {\"action\":\"wait|done|fail\"}. Never emit shell or Python code.\n\n"
+        "TARGET HARNESS:\n" + harness
+    )
+
+
+def request_action(model: Mapping[str, object], *, harness: str, instruction: str, screenshot: bytes,
+                   recent_actions: Sequence[str], max_tokens: int, width: int, height: int,
+                   timeout_s: float) -> tuple[str, str]:
+    """Ask the target model for one action through the evaluator's loopback endpoint."""
+    image = "data:image/png;base64," + base64.b64encode(screenshot).decode("ascii")
+    history = ", ".join(recent_actions[-6:]) if recent_actions else "none"
+    payload = {
+        "model": model["model"], "max_tokens": max_tokens, "temperature": 0,
+        "messages": [
+            {"role": "system", "content": system_prompt(harness)},
+            {"role": "user", "content": [
+                {"type": "text", "text": "Task instruction:\n" + instruction + "\nRecent action kinds: " + history},
+                {"type": "image_url", "image_url": {"url": image, "detail": "high"}},
+            ]},
+        ],
+    }
+    request = Request(str(model["base_url"]).rstrip("/") + "/chat/completions",
+                      data=json.dumps(payload).encode("utf-8"),
+                      headers={"Authorization": "Bearer " + str(model["api_key"]),
+                               "Content-Type": "application/json", "Accept": "application/json"}, method="POST")
+    try:
+        # The endpoint is loopback or the evaluator's own proxy: never an inherited HTTP proxy.
+        with build_opener(ProxyHandler({})).open(request, timeout=timeout_s) as response:
+            value = json.loads(response.read().decode("utf-8"))
+        text = value["choices"][0]["message"]["content"]
+        if not isinstance(text, str):
+            raise ValueError("content is not text")
+    except (HTTPError, URLError, OSError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
+        raise ModelRequestFailure("model_request_failed") from error
+    return action_to_command(extract_json(text), width=width, height=height)
+
+
+# ------------------------------------------------------------- the provider
+class AttachedManager:
+    """DesktopEnv's VM manager for a VM it did not start: nothing to register."""
+
+    def get_vm_path(self, *args, **kwargs):
+        return "attached"
+
+    def add_vm(self, *args, **kwargs):
+        return None
+
+    def delete_vm(self, *args, **kwargs):
+        return None
+
+    def occupy_vm(self, *args, **kwargs):
+        return None
+
+
+class AttachedProvider:
+    """DesktopEnv's provider for the sibling VM container on ``localhost``."""
+
+    def __init__(self, *, ready_timeout_s: float, host: str = "localhost"):
+        self.ready_timeout_s = float(ready_timeout_s)
+        self.host = host
+        self.ready_after_s: float | None = None
+
+    def start_emulator(self, path_to_vm, headless, os_type):
+        started = time.monotonic()
+        opener = build_opener(ProxyHandler({}))
+        url = "http://" + self.host + ":" + str(VM_PORTS[0]) + "/screenshot"
+        while time.monotonic() - started < self.ready_timeout_s:
+            try:
+                with opener.open(url, timeout=10) as response:
+                    if response.status == 200:
+                        self.ready_after_s = round(time.monotonic() - started, 3)
+                        return
+            except (HTTPError, URLError, OSError, TimeoutError):
+                pass
+            time.sleep(1)
+        raise LoopError("vm_not_ready")
+
+    def get_ip_address(self, path_to_vm) -> str:
+        return self.host + ":" + ":".join(str(port) for port in VM_PORTS)
+
+    def save_state(self, path_to_vm, snapshot_name):
+        raise NotImplementedError("the evaluator gives each task a fresh VM container")
+
+    def revert_to_snapshot(self, path_to_vm, snapshot_name):
+        raise LoopError("vm_reuse_refused")
+
+    def stop_emulator(self, path_to_vm, *args, **kwargs):
+        # The evaluator removes the VM container; this loop never owned it.
+        return None
+
+
+# --------------------------------------------------------------------- loop
+def _request(path: str) -> dict[str, object]:
+    value = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise LoopError("request_invalid")
+    return value
+
+
+def _scripted(actions: object, *, width: int, height: int) -> list[tuple[str, str]]:
+    if not isinstance(actions, list) or not actions or len(actions) > 50:
+        raise LoopError("scripted_actions_invalid")
+    try:
+        return [action_to_command(item, width=width, height=height) for item in actions]
+    except ModelRequestFailure as error:
+        raise LoopError("scripted_actions_invalid") from error
+
+
+def _score(environment) -> float:
+    raw = environment.evaluate()
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise LoopError("invalid_evaluator_score")
+    return float(raw)
+
+
+def run(request: Mapping[str, object]) -> dict[str, object]:
+    started = time.monotonic()
+    width, height = int(request["screen_width"]), int(request["screen_height"])
+    max_steps, pause = int(request["max_steps"]), float(request["action_pause_s"])
+    deadline = started + float(request["task_timeout_s"])
+    task = json.loads(Path(str(request["task_path"])).read_text(encoding="utf-8"))
+    harness = str(request.get("harness", ""))
+    model = request.get("model")
+    scripted = (_scripted(request["scripted_actions"], width=width, height=height)
+                if request.get("scripted_actions") is not None else None)
+    if (model is None) == (scripted is None):
+        raise LoopError("request_needs_model_or_script")
+    timings: dict[str, float] = {}
+    result: dict[str, object] = {"score": 0.0, "scored": False, "steps": 0, "error": None, "timings": timings}
+
+    sys.path.insert(0, str(request["source_root"]))
+    try:
+        import desktop_env.desktop_env as upstream
+    except Exception as error:
+        raise LoopError("osworld_runtime_dependencies_unavailable") from error
+    provider = AttachedProvider(ready_timeout_s=float(request["vm_ready_timeout_s"]))
+    # DesktopEnv builds its provider through this module-level factory.
+    upstream.create_vm_manager_and_provider = lambda *args, **kwargs: (AttachedManager(), provider)
+    timings["import_s"] = round(time.monotonic() - started, 3)
+    try:
+        environment = upstream.DesktopEnv(
+            provider_name="docker", path_to_vm="attached", action_space="pyautogui",
+            cache_dir=str(request["cache_dir"]), screen_size=(width, height), headless=True,
+            require_a11y_tree=False, os_type="Ubuntu", enable_proxy=False, recording_update="off")
+    except LoopError:
+        raise
+    except Exception as error:
+        raise LoopError("vm_attach_failed") from error
+    timings["vm_ready_s"] = provider.ready_after_s if provider.ready_after_s is not None else -1.0
+    timings["attach_s"] = round(time.monotonic() - started, 3)
+    try:
+        try:
+            observation = environment.reset(task)
+        except Exception as error:
+            raise LoopError("task_setup_failed") from error
+        timings["reset_s"] = round(time.monotonic() - started, 3)
+        actions: list[str] = []
+        first = True
+        try:
+            for index in range(max_steps if scripted is None else len(scripted)):
+                if time.monotonic() >= deadline:
+                    result["error"] = "task_timeout"
+                    break
+                screenshot = observation.get("screenshot") if isinstance(observation, Mapping) else None
+                if not isinstance(screenshot, (bytes, bytearray)):
+                    raise LoopError("screenshot_unavailable")
+                if first:
+                    timings["first_screenshot_s"] = round(time.monotonic() - started, 3)
+                    if request.get("screenshot_path"):
+                        Path(str(request["screenshot_path"])).write_bytes(bytes(screenshot))
+                    first = False
+                if scripted is not None:
+                    command, kind = scripted[index]
+                else:
+                    command, kind = request_action(
+                        model, harness=harness, instruction=str(task["instruction"]), screenshot=bytes(screenshot),
+                        recent_actions=actions, max_tokens=int(request["model_max_tokens"]), width=width,
+                        height=height, timeout_s=min(float(model["timeout_s"]), max(1.0, deadline - time.monotonic())))
+                actions.append(kind)
+                observation, _, done, _ = environment.step(command, pause=pause)
+                result["steps"] = int(result["steps"]) + 1
+                if done:
+                    break
+            timings["actions_s"] = round(time.monotonic() - started, 3)
+            if result["error"] is None:
+                result["score"], result["scored"] = _score(environment), True
+        except ModelRequestFailure as failure:
+            result["error"] = str(failure)
+            try:
+                result["score"], result["scored"] = _score(environment), True
+            except Exception:
+                pass
+        timings["evaluated_s"] = round(time.monotonic() - started, 3)
+    except LoopError as error:
+        result["error"] = str(error)
+    except Exception:
+        result["error"] = "task_execution_failed"
+    finally:
+        try:
+            environment.close()
+        except Exception:
+            pass
+    return result
+
+
+def main(argv: Sequence[str]) -> int:
+    if len(argv) != 2:
+        print("usage: unit_loop.py <request.json>", file=sys.stderr)
+        return 2
+    try:
+        result = run(_request(argv[1]))
+    except LoopError as error:
+        result = {"score": 0.0, "scored": False, "steps": 0, "error": str(error), "timings": {}}
+    except Exception:
+        result = {"score": 0.0, "scored": False, "steps": 0, "error": "task_execution_failed", "timings": {}}
+    print(RESULT_MARKER + json.dumps(result, sort_keys=True), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

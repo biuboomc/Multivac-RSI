@@ -110,15 +110,30 @@ def _transport():
             "listen_host": "0.0.0.0", "advertise_host": "127.0.0.1", "port": 0}
 
 
-def test_osworld_refuses_a_control_host_without_kvm_at_launch_preflight(monkeypatch):
-    factory = _osworld()
+def test_osworld_requires_kvm_of_its_container_device_not_of_the_control_host(monkeypatch, tmp_path):
+    """The control host's own /dev/kvm no longer matters: the VM runs in a unit of the evaluator's device."""
+    from rsiplat.compute.resolver import ComputeBackendResolver
+
     monkeypatch.setattr("rsiplat.compute.devices.kvm_available", lambda path="/dev/kvm": False)
-    plugin = factory(source="osworld", split="s", driver=_driver(), driver_transport=_transport())
-    assert plugin.required_host_devices == ("kvm",)
-    with pytest.raises(DeviceRequirementError, match="control host.*allow_software_emulation.*device kvm"):
-        plugin.validate_backend(object())
-    # The explicit opt-out stays the task owner's.
-    emulated = factory(source="osworld", split="s", driver=_driver(), driver_transport=_transport(),
-                       allow_software_emulation=True)
-    assert emulated.required_host_devices == ()
-    emulated.validate_backend(object())
+    factory = _osworld()
+
+    def device(devices):
+        class Device:
+            def __init__(self, **options):
+                pass
+
+            def capabilities(self):
+                return Capabilities(name="unit-device", devices=frozenset(devices))
+        return ComputeBackendResolver({"unit-device": Device})
+
+    options = {"vm_image": "vm@sha256:" + "1" * 64, "env_image": "env@sha256:" + "2" * 64,
+               "path_to_vm": str(tmp_path / "Ubuntu.qcow2"),
+               "container_compute": {"backend": "unit-device", "options": {}},
+               "container_unit": {"image": "unit@sha256:" + "3" * 64}}
+    plugin = factory(source="osworld", split="s", driver=_driver(), driver_transport=_transport(), **options)
+    plugin.configure_compute(device(("container",)))
+    with pytest.raises(DeviceRequirementError, match="unit-device.*does not offer device kvm"):
+        plugin.prepare(object())
+    plugin.configure_compute(device(("container", "kvm")))
+    with pytest.raises(AttributeError):
+        plugin.prepare(object())  # past the device check: the context is what is missing now

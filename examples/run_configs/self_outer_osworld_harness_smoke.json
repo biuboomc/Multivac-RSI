@@ -77,13 +77,42 @@
           "outer_runtime": "{self_harness_runtime}",
           "provider_name": "{site:osworld_provider}",
           "path_to_vm": "{site:osworld_vm_path}",
-          "headless": true,
+          "vm_image": "{site:osworld_docker_image}",
+          "env_image": "{site:osworld_env_image}",
+          "vm_cpus": 4,
+          "vm_ram_gb": 4,
+          "vm_mem_gb": 6,
+          "env_cpus": 2,
+          "env_mem_gb": 4,
+          "container_compute": {
+            "backend": "rjob-container",
+            "options": {
+              "devices": ["container", "kvm"],
+              "privileged": true,
+              "dockerd_args": ["--storage-driver=vfs"],
+              "dockerd_fallback_args": ["--iptables=false", "--bridge=none"],
+              "charged_group": "{site:container_device_charged_group}",
+              "namespace": "{site:container_device_namespace}",
+              "private_machine": "{site:container_device_private_machine}",
+              "ssh_namespace": "{site:container_device_ssh_namespace}",
+              "image": "{site:container_device_image}",
+              "registry_credential_file": "{site:container_device_registry_credential}",
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": false,
+              "rsi_host_root": "{run_dir}/container_device",
+              "transfer_temp_root": "{run_dir}/container_device/transfer_temp",
+              "ready_timeout_s": 7200,
+              "job_prefix": "self-outer-osworld-harness-domains-n3-vm"
+            }
+          },
+          "container_unit": {"image": "{site:container_device_image}", "cpu": 4, "mem_gb": 16},
           "max_steps": 15,
           "task_timeout_s": 900,
           "model_timeout_s": 120,
           "model_max_tokens": 4096,
           "action_pause_s": 1.0,
-          "allow_software_emulation": false,
           "driver": {
             "kind": "openai_compatible",
             "base_url": "{self_driver_base_url}",
@@ -99,7 +128,8 @@
             "options": {"max_output_tokens": 4096},
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
-            "port": 0
+            "port": 0,
+            "delivery": "shared_file"
           },
           "outer_worker_image": "{site:agent_runner_image}",
           "runtime_source_root": "{config_dir}/../..",
@@ -177,5 +207,6 @@
     },
     "promotion": {"mode": "after_final", "reference": "generation_harness", "metric": "overall_score", "min_delta": 0.0},
     "generations": 1
-  }
+  },
+  "plugins": {"compute": ["rjob-container = rsiplat.compute.backends.rjob_container:RjobContainerBackend"]}
 }
