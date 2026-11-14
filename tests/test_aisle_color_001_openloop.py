@@ -404,6 +404,17 @@ def test_the_reference_solver_does_not_pile_its_experiments_in_one_place(designe
     assert min(separations) >= 40
 
 
+def test_a_seeded_jitter_keeps_every_recipe_a_valid_sample_and_is_repeatable(designer):
+    """The spread measurement in 04_BEST_OF_12_VARIANCE.md depends on these two properties."""
+    import random
+    recipe = (0, 90, 80, 30)
+    one = [designer.jitter(recipe, 10, random.Random(seed)) for seed in range(20)]
+    two = [designer.jitter(recipe, 10, random.Random(seed)) for seed in range(20)]
+    assert one == two
+    assert all(sum(r) == 200 and min(r) >= 0 for r in one)
+    assert len(set(one)) > 1
+
+
 # --------------------------------------------------------------------------------------
 # the package and run configuration contracts
 # --------------------------------------------------------------------------------------

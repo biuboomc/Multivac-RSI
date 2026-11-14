@@ -24,6 +24,7 @@ import argparse
 import json
 import math
 import os
+import random
 
 COMPONENTS = ("Red", "Green", "Blue", "water")
 #: The prior's assumption for water, as the upstream report states it.
@@ -120,6 +121,23 @@ def design(instance, step, spread, plan_size):
     return chosen
 
 
+def jitter(recipe, moves, rng):
+    """Move ``moves`` single microlitres between random components, keeping the total.
+
+    Only used with ``--seed``: it turns this deterministic design into a draw
+    from a distribution of designs around it, so repeated seeds measure the
+    spread of best-of-twelve (development_records/04_BEST_OF_12_VARIANCE.md).
+    """
+    volumes = list(recipe)
+    for _ in range(moves):
+        sources = [i for i, v in enumerate(volumes) if v > 0]
+        source = rng.choice(sources)
+        target = rng.choice([i for i in range(len(volumes)) if i != source])
+        volumes[source] -= 1
+        volumes[target] += 1
+    return tuple(volumes)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("instance")
@@ -127,11 +145,18 @@ def main():
     parser.add_argument("time_limit_s", nargs="?", default=None)
     parser.add_argument("--step", type=int, default=5, help="grid step in microlitres")
     parser.add_argument("--spread", type=int, default=40, help="minimum L1 separation in microlitres")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="perturb each chosen recipe with this seed (default: none, deterministic)")
+    parser.add_argument("--jitter", type=int, default=10,
+                        help="with --seed, microlitres moved at random per recipe")
     args = parser.parse_args()
     with open(os.path.join(args.instance, "instance.json"), encoding="utf-8") as handle:
         instance = json.load(handle)
     plan_size = int(instance["budget"]["max_attempts"])
     chosen = design(instance, args.step, args.spread, plan_size)
+    if args.seed is not None:
+        rng = random.Random(args.seed)
+        chosen = [(value, jitter(recipe, args.jitter, rng)) for value, recipe in chosen]
     experiments = [
         {"recipe": dict(zip(COMPONENTS, recipe)),
          "reasoning": "experiment %d of the plan; linear-mixing prior predicts CIEDE2000 %.4f; chosen "
