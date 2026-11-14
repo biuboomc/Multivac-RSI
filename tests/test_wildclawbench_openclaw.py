@@ -752,3 +752,26 @@ def test_target_agent_openclaw_harness_is_a_promotable_harness_subject(tmp_path)
     child = self_iteration.resolve_generation({**section, "parent": str(host.run_dir)})
     assert child["generation"]["harness"]["path"] == str(promoted)
     assert child["generation"]["harness"]["scope"] == "target_agent"
+
+
+def test_every_global_the_runner_reads_is_defined():
+    """run_task used ``ExitStack`` without importing it, so every task of the first
+    real-model WildClawBench smoke (v02cua-wildclaw-smoke-20261115a) failed with
+    NameError before a container started; the unit tests never reach that path."""
+    import builtins
+    import symtable
+
+    module = _runner_module()
+    source = Path(module.__file__).read_text(encoding="utf-8")
+    missing = set()
+
+    def walk(table):
+        for symbol in table.get_symbols():
+            if (symbol.is_referenced() and symbol.is_global() and not symbol.is_assigned()
+                    and symbol.get_name() not in vars(module) and not hasattr(builtins, symbol.get_name())):
+                missing.add(symbol.get_name())
+        for child in table.get_children():
+            walk(child)
+
+    walk(symtable.symtable(source, module.__file__, "exec"))
+    assert missing == set()

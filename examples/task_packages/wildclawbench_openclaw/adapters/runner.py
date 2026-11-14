@@ -7,6 +7,7 @@ starts a fresh verifier container after the target container is frozen.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 import hashlib
 import json
