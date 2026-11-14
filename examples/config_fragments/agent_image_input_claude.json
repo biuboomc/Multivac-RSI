@@ -1,0 +1,12 @@
+{
+  "agent": {
+    "driver": {
+      "image_input": true
+    },
+    "driver_transport": {
+      "options": {
+        "image_tokens_per_image": 5120
+      }
+    }
+  }
+}

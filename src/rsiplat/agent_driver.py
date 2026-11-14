@@ -300,6 +300,12 @@ class AgentDriverSpec:
     capped at ``retry_max_delay_s``, or the response's ``Retry-After`` when that
     is longer. A ``Retry-After`` beyond ``retry_max_delay_s`` ends the retries:
     the provider said not before then, and this driver will not wait that long.
+
+    ``image_input`` declares that the model accepts image input. It is a fact
+    about the configured model, set by a driver preset in configuration (never
+    inferred from a model name); harness adapters read it to switch their
+    image-reading tool on, and the request bound must then declare a per-image
+    token cost (see ``declared_driver_bounds``).
     """
 
     kind: str = "local_serve"
@@ -314,6 +320,7 @@ class AgentDriverSpec:
     retry_attempts: int = DEFAULT_RETRY_ATTEMPTS
     retry_base_delay_s: float = DEFAULT_RETRY_BASE_DELAY_S
     retry_max_delay_s: float = DEFAULT_RETRY_MAX_DELAY_S
+    image_input: bool = False
 
     def __post_init__(self) -> None:
         if not self.base_url.strip():
@@ -339,6 +346,8 @@ class AgentDriverSpec:
                 raise ValueError(f"agent driver {name} must be a finite non-negative number")
         if self.retry_max_delay_s < self.retry_base_delay_s:
             raise ValueError("agent driver retry_max_delay_s must not be below retry_base_delay_s")
+        if type(self.image_input) is not bool:
+            raise ValueError("agent driver image_input must be a boolean")
 
     def retry_settings(self) -> dict[str, object]:
         """The retry fields that differ from the defaults (identity stays unchanged otherwise)."""
@@ -373,6 +382,7 @@ class AgentDriverSpec:
             # Omitted at the default so existing driver identities are unchanged.
             **({"reasoning_allowance": self.reasoning_allowance} if self.reasoning_allowance else {}),
             **self.retry_settings(),
+            **({"image_input": True} if self.image_input else {}),
         }
 
     @classmethod
@@ -404,6 +414,7 @@ class AgentDriverSpec:
             api_key_env=(src.get("RSI_AGENT_API_KEY_ENV") or "").strip(),
             timeout_s=timeout, health_path=src.get("RSI_AGENT_HEALTH_PATH", "/models"),
             output_limit_parameter=parameter, api_protocol=protocol,
+            image_input=(src.get("RSI_AGENT_IMAGE_INPUT") or "").strip() == "1",
         )
 
 
@@ -1002,6 +1013,9 @@ def driver_env(spec: AgentDriverSpec) -> dict[str, str]:
     # Only a non-default policy is exported, so existing harness envs are unchanged.
     out.update({"RSI_AGENT_" + name.upper(): str(value)
                 for name, value in spec.retry_settings().items()})
+    if spec.image_input:
+        # Read by every harness adapter that has an image-reading tool.
+        out["RSI_AGENT_IMAGE_INPUT"] = "1"
     if spec.model:
         out.update({
             "OPENAI_MODEL": spec.model,

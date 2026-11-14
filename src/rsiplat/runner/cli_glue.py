@@ -112,6 +112,11 @@ class CliHarnessGlue:
     # takes it from a file while its output goes to the PTY; "sdk" never
     # builds a command line at all.
     prompt_delivery: str = "argv"
+    #: The engine's own tool that opens an image file and shows it to the
+    #: model, or ``None``. Switched on only when the configured driver declares
+    #: ``image_input`` (see ``image_input_enabled``); otherwise the adapter
+    #: keeps the engine text-only, as before.
+    image_file_tool: str | None = None
 
     #: Which environment names carry each gateway setting, most specific first.
     #: Declaring them is what lets one run config mean one thing for every
@@ -146,6 +151,21 @@ class CliHarnessGlue:
                 if value:
                     return value
         return self.driver_defaults.get(name, "")
+
+    def image_input_enabled(self) -> bool:
+        """Whether the configured driver declares image input and this engine can use it.
+
+        The declaration is the driver's (``agent.driver.image_input``, exported
+        as ``RSI_AGENT_IMAGE_INPUT``), never a model-name guess; an engine with
+        no image tool ignores it.
+        """
+        if not self.image_file_tool:
+            return False
+        for source in (getattr(self, "_agent_driver_env", None) or {}, os.environ):
+            value = str(source.get("RSI_AGENT_IMAGE_INPUT") or "").strip()
+            if value:
+                return value == "1"
+        return False
 
     def gateway_settings(self) -> dict[str, str]:
         """Every declared setting, resolved once and nothing required of them."""

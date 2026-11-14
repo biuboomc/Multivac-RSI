@@ -5,12 +5,25 @@ not trust any claimed context window. Prompt tokens are bounded by the exact
 request bytes: a byte-level tokenizer emits at most one token per byte, and a
 fixed per-request plus per-message allowance covers chat-template tokens.
 Completion tokens are bounded by the request's own output field, which must be
-present and must not exceed the declared ``max_output_tokens``. Chat requests
-may additionally carry a bounded inline PNG/JPEG screenshot: its exact encoded
-bytes are already included in the conservative request-byte input bound. Other
-features that multiply or add generation outside the request text (``n``,
-server-side tools, remote URLs, stored state) are refused rather than
+present and must not exceed the declared ``max_output_tokens``. Other features
+that multiply or add generation outside the request text (``n``, server-side
+tools, remote URLs, provider file ids, stored state) are refused rather than
 estimated.
+
+Images. Every protocol may carry bounded inline PNG/JPEG images (<= 10 MiB
+decoded each, signature must match the declared type): chat ``image_url``
+parts, Messages ``image`` blocks with a base64 source (also inside a
+``tool_result``), Responses ``input_image`` parts with a data URL (also in a
+``function_call_output``). An image is not text, so its bytes say nothing
+useful about its token cost; the operator declares ``image_tokens_per_image``,
+a hard per-image ceiling taken from the provider's documented formula at the
+model's maximum input resolution (see ``docs/IMAGE_INPUT.md``). Providers
+downscale anything larger than that resolution, so no image, however large,
+costs more than the ceiling. Each image's encoded characters are removed from
+the byte count and the ceiling is charged instead, once per image per
+request: an image still in the history is resent and charged again. Without
+a declared ceiling, chat images keep the old charge (their encoded bytes, a
+loose but valid upper bound) and Messages/Responses images are refused.
 
 A Responses client may omit the output field (Codex does); ``prepare_request``
 then adds the declared cap, so the provider enforces the allowance counted here.
@@ -32,8 +45,9 @@ _CHAT_FIELDS = frozenset({
 _MESSAGE_FIELDS = frozenset({"role", "content", "name", "tool_call_id", "tool_calls", "function_call",
                              "reasoning_content", "reasoning"})
 #: Anthropic Messages request fields and content blocks covered by the bound.
-#: Thinking is generated inside ``max_tokens``; server tools, images and
-#: documents are refused like their chat counterparts.
+#: Thinking is generated inside ``max_tokens``; server tools and documents are
+#: refused like their chat counterparts. ``image`` blocks with an inline base64
+#: source are admitted separately (see ``_messages_image_block``).
 _ANTHROPIC_FIELDS = frozenset({
     "model", "messages", "system", "tools", "tool_choice", "max_tokens", "temperature", "top_p", "top_k",
     "stop_sequences", "stream", "metadata", "thinking", "output_config",
@@ -42,7 +56,8 @@ _ANTHROPIC_MESSAGE_FIELDS = frozenset({"role", "content"})
 _ANTHROPIC_BLOCKS = frozenset({"text", "tool_use", "tool_result", "thinking", "redacted_thinking"})
 #: OpenAI Responses request fields, input items and content parts covered by
 #: the bound. Reasoning is generated inside ``max_output_tokens``; hosted
-#: tools, images, files and stored conversation state are refused.
+#: tools, files and stored conversation state are refused. ``input_image``
+#: parts with an inline data URL are admitted separately.
 _RESPONSES_FIELDS = frozenset({
     "model", "input", "instructions", "tools", "tool_choice", "parallel_tool_calls", "stream", "stream_options",
     "max_output_tokens", "temperature", "top_p", "reasoning", "text", "include", "store", "prompt_cache_key",
@@ -51,12 +66,15 @@ _RESPONSES_FIELDS = frozenset({
 _RESPONSES_ITEMS = frozenset({"message", "function_call", "function_call_output", "custom_tool_call",
                               "custom_tool_call_output", "reasoning", "additional_tools"})
 _RESPONSES_PARTS = frozenset({"input_text", "output_text", "refusal", "summary_text", "reasoning_text"})
-_INLINE_IMAGE_URL = re.compile(r"data:image/(?:png|jpeg);base64,([A-Za-z0-9+/]+={0,2})\Z")
+_INLINE_IMAGE_URL = re.compile(r"data:(image/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})\Z")
+_IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg"})
 # Base64 expands bytes by roughly 4/3. Keep one image sufficiently below the
 # proxy's 16 MiB request-frame limit for its JSON envelope and visual prompt.
-# The encoded request bytes remain the conservative input-token bound, so this
-# is a transport/safety bound rather than a token estimate.
+# This is a transport/safety bound, the same for every protocol.
 _MAX_INLINE_IMAGE_BYTES = 10 << 20
+#: A declared per-image ceiling above this is a configuration error, not a
+#: provider formula: no documented provider charges more for one image.
+_MAX_IMAGE_TOKENS = 1 << 20
 
 
 def _unique_object(pairs):
@@ -68,14 +86,41 @@ def _unique_object(pairs):
     return value
 
 
-def _inline_image_part(part):
-    """Accept only a bounded, self-contained screenshot input.
+def _inline_image(media_type, encoded, found):
+    """Check one self-contained PNG/JPEG and record its encoded length.
 
-    A remote URL would make the provider fetch an unreviewed resource and is
-    not covered by the request-byte bound. OSWorld supplies PNG screenshots,
-    but JPEG is permitted for compatible visual evaluators with the same
-    closed-world contract.
+    A remote URL or a provider file id would make the provider fetch an
+    unreviewed resource the bound never saw, so only inline base64 is
+    admitted, and its own signature must agree with the declared media type.
     """
+    from rsiplat.observations import ObservationError, sniff_image_bytes
+
+    if media_type not in _IMAGE_MEDIA_TYPES or not isinstance(encoded, str) or not encoded or len(encoded) % 4:
+        return False
+    try:
+        decoded = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    if not 0 < len(decoded) <= _MAX_INLINE_IMAGE_BYTES:
+        return False
+    try:
+        if sniff_image_bytes(decoded)["media_type"] != media_type:
+            return False
+    except ObservationError:
+        return False
+    found.append(len(encoded))
+    return True
+
+
+def _data_url_image(url, found):
+    if not isinstance(url, str):
+        return False
+    match = _INLINE_IMAGE_URL.fullmatch(url)
+    return match is not None and _inline_image(match.group(1), match.group(2), found)
+
+
+def _inline_image_part(part, found):
+    """Chat completions ``image_url`` part with an inline data URL."""
     if set(part) != {"type", "image_url"} or part.get("type") != "image_url":
         return False
     image = part.get("image_url")
@@ -84,23 +129,30 @@ def _inline_image_part(part):
     detail = image.get("detail")
     if detail is not None and detail not in {"auto", "low", "high"}:
         return False
-    url = image.get("url")
-    if not isinstance(url, str):
-        return False
-    match = _INLINE_IMAGE_URL.fullmatch(url)
-    if match is None:
-        return False
-    encoded = match.group(1)
-    if len(encoded) % 4:
-        return False
-    try:
-        decoded = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError):
-        return False
-    return 0 < len(decoded) <= _MAX_INLINE_IMAGE_BYTES
+    return _data_url_image(image.get("url"), found)
 
 
-def _chat_content(content):
+def _messages_image_block(block, found):
+    """Messages ``image`` block with a base64 source (``cache_control`` allowed)."""
+    if set(block) - {"type", "source", "cache_control"}:
+        return False
+    source = block.get("source")
+    if not isinstance(source, dict) or set(source) != {"type", "media_type", "data"} or source.get("type") != "base64":
+        return False
+    return _inline_image(source.get("media_type"), source.get("data"), found)
+
+
+def _responses_image_part(part, found):
+    """Responses ``input_image`` part with an inline data URL (no ``file_id``)."""
+    if set(part) - {"type", "image_url", "detail"}:
+        return False
+    detail = part.get("detail")
+    if detail is not None and detail not in {"auto", "low", "high", "original"}:
+        return False
+    return _data_url_image(part.get("image_url"), found)
+
+
+def _chat_content(content, found):
     if content is None or isinstance(content, str):
         return True
     if not isinstance(content, list):
@@ -112,13 +164,14 @@ def _chat_content(content):
             if set(part) != {"type", "text"} or not isinstance(part.get("text"), str):
                 return False
             continue
-        if not _inline_image_part(part):
+        if not _inline_image_part(part, found):
             return False
     return True
 
 
 class DeclaredApiBound:
-    def __init__(self, driver, *, max_output_tokens, template_tokens=1024, message_tokens=32):
+    def __init__(self, driver, *, max_output_tokens, template_tokens=1024, message_tokens=32,
+                 image_tokens_per_image=None):
         for name, value in (("max_output_tokens", max_output_tokens), ("template_tokens", template_tokens),
                             ("message_tokens", message_tokens)):
             if type(value) is not int or value < (1 if name == "max_output_tokens" else 0):
@@ -127,14 +180,45 @@ class DeclaredApiBound:
             raise ValueError("declared API bound covers chat completions, messages and responses only")
         if driver.output_limit_parameter not in {"max_tokens", "max_completion_tokens", "max_output_tokens"}:
             raise ValueError("unsupported output limit dialect")
+        if image_tokens_per_image is not None and (
+                type(image_tokens_per_image) is not int or not 1 <= image_tokens_per_image <= _MAX_IMAGE_TOKENS):
+            raise ValueError("declared driver bound image_tokens_per_image must be a positive integer")
+        if getattr(driver, "image_input", False) and image_tokens_per_image is None:
+            # Without a declared per-image cost a chat image is charged its
+            # encoded bytes (~1.3 tokens per image byte, on every resend) and a
+            # Messages/Responses image is refused, so a vision driver would
+            # either exhaust its budget on a few images or fail its first one.
+            raise ValueError("a driver that declares image_input needs the bound's image_tokens_per_image")
         self.driver = driver
         self.max_output_tokens = max_output_tokens
         self.template_tokens, self.message_tokens = template_tokens, message_tokens
+        self.image_tokens_per_image = image_tokens_per_image
+
+    def _total(self, payload, units, output, found):
+        """Request bytes, template and per-unit allowances, output, and images.
+
+        With a declared per-image cost, each image's encoded characters are
+        taken out of the byte count and the declared cost is charged instead,
+        once per image *per request*: an image still in the history is resent
+        and charged again. Without one, chat images stay in the byte count
+        (always an upper bound, but ~1.3 tokens per image byte) and images on
+        the other protocols are refused.
+        """
+        base = self.template_tokens + self.message_tokens * units + output
+        if not found:
+            return len(payload) + base
+        if self.image_tokens_per_image is None:
+            if self.driver.api_protocol != "chat_completions":
+                raise ValueError("image input needs a declared image_tokens_per_image on this bound")
+            return len(payload) + base
+        return len(payload) - sum(found) + len(found) * self.image_tokens_per_image + base
 
     def capabilities(self):
         return {"version": "rsiplat.driver_bound.v1", "enforced_total_tokens": True,
                 "protocols": [self.driver.api_protocol], "evidence_kind": "request-bytes-and-declared-output-cap",
-                "max_output_tokens": self.max_output_tokens}
+                "max_output_tokens": self.max_output_tokens,
+                **({"image_tokens_per_image": self.image_tokens_per_image}
+                   if self.image_tokens_per_image is not None else {})}
 
     def bound_request(self, operation, payload):
         if self.driver.api_protocol == "messages":
@@ -153,10 +237,11 @@ class DeclaredApiBound:
         messages = request.get("messages")
         if not isinstance(messages, list) or not messages:
             raise ValueError("a chat message sequence is required")
+        found = []
         for message in messages:
             if not isinstance(message, dict) or set(message) - _MESSAGE_FIELDS:
                 raise ValueError("unsupported chat message feature")
-            if not _chat_content(message.get("content")):
+            if not _chat_content(message.get("content"), found):
                 raise ValueError("only text or bounded inline image input is covered")
         tools = request.get("tools", [])
         if not isinstance(tools, list) or any(not isinstance(t, dict) or t.get("type") != "function" for t in tools):
@@ -167,8 +252,7 @@ class DeclaredApiBound:
         output = request[parameter]
         if type(output) is not int or not 1 <= output <= self.max_output_tokens:
             raise ValueError("output allowance exceeds the declared cap")
-        return len(payload) + self.template_tokens + self.message_tokens * len(messages) + output
-
+        return self._total(payload, len(messages), output, found)
 
     def _bound_messages(self, operation, payload):
         if operation != "/messages":
@@ -181,17 +265,22 @@ class DeclaredApiBound:
         messages = request.get("messages")
         if not isinstance(messages, list) or not messages:
             raise ValueError("a message sequence is required")
-        def blocks(content):
+        found = []
+        def blocks(content, images=True):
+            # An image is admitted in a message and inside a tool result
+            # (Claude Code's Read returns one there), never in the system prompt.
             if isinstance(content, str):
                 return True
             return isinstance(content, list) and all(
-                isinstance(block, dict) and block.get("type") in _ANTHROPIC_BLOCKS
-                and (block.get("type") != "tool_result" or blocks(block.get("content", "")))
+                isinstance(block, dict) and (
+                    images and block.get("type") == "image" and _messages_image_block(block, found)
+                    or block.get("type") in _ANTHROPIC_BLOCKS
+                    and (block.get("type") != "tool_result" or blocks(block.get("content", ""), images)))
                 for block in content)
         for message in messages:
             if not isinstance(message, dict) or set(message) - _ANTHROPIC_MESSAGE_FIELDS or not blocks(message.get("content")):
-                raise ValueError("unsupported message feature or non-text input")
-        if "system" in request and not blocks(request["system"]):
+                raise ValueError("unsupported message feature or input")
+        if "system" in request and not blocks(request["system"], images=False):
             raise ValueError("unsupported system content")
         tools = request.get("tools", [])
         if not isinstance(tools, list) or any(not isinstance(t, dict) or t.get("type", "custom") != "custom" for t in tools):
@@ -207,7 +296,7 @@ class DeclaredApiBound:
         if output_config is not None and (not isinstance(output_config, dict) or set(output_config) != {"effort"}
                                           or output_config["effort"] not in {"low", "medium", "high", "xhigh", "max"}):
             raise ValueError("unsupported output configuration")
-        return len(payload) + self.template_tokens + self.message_tokens * len(messages) + output
+        return self._total(payload, len(messages), output, found)
 
     def prepare_request(self, operation, payload):
         """The request as sent upstream: a Responses request without an output allowance gets the declared cap."""
@@ -240,9 +329,12 @@ class DeclaredApiBound:
                 isinstance(tool, dict) and (tool.get("type") in {"function", "custom"}
                                             or tool.get("type") == "namespace" and tools(tool.get("tools", [])))
                 for tool in value)
+        found = []
         def text(content):
             return content is None or isinstance(content, str) or isinstance(content, list) and all(
-                isinstance(part, dict) and part.get("type") in _RESPONSES_PARTS for part in content)
+                isinstance(part, dict) and (part.get("type") in _RESPONSES_PARTS
+                                            or part.get("type") == "input_image" and _responses_image_part(part, found))
+                for part in content)
         for item in items:
             kind = item.get("type", "message") if isinstance(item, dict) else None
             if kind not in _RESPONSES_ITEMS:
@@ -251,15 +343,16 @@ class DeclaredApiBound:
                 raise ValueError("server-side tools are not covered")
             if kind in {"message", "function_call_output", "custom_tool_call_output"} and not text(
                     item.get("content", item.get("output"))):
-                raise ValueError("only text input is covered")
+                raise ValueError("only text or bounded inline image input is covered")
         if not tools(request.get("tools", [])):
             raise ValueError("server-side tools are not covered")
         output = request.get("max_output_tokens")
         if type(output) is not int or not 1 <= output <= self.max_output_tokens:
             raise ValueError("output allowance exceeds the declared cap")
-        return len(payload) + self.template_tokens + self.message_tokens * len(items) + output
+        return self._total(payload, len(items), output, found)
 
 
-def create(*, driver, max_output_tokens, template_tokens=1024, message_tokens=32):
+def create(*, driver, max_output_tokens, template_tokens=1024, message_tokens=32, image_tokens_per_image=None):
     return DeclaredApiBound(driver, max_output_tokens=max_output_tokens,
-                            template_tokens=template_tokens, message_tokens=message_tokens)
+                            template_tokens=template_tokens, message_tokens=message_tokens,
+                            image_tokens_per_image=image_tokens_per_image)

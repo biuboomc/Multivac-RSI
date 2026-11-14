@@ -1,0 +1,95 @@
+# Image input to the driver model
+
+How an image in the Agent's workspace reaches the model, and how it is metered.
+Image observations themselves (declaration, staging, sealing) are in
+`src/rsiplat/observations.py`; this page is the half after staging.
+
+## Layers
+
+| Layer | Piece | Where |
+|---|---|---|
+| platform | the driver declares `image_input: true` (a fact about the configured model) | `agent.driver`, `AgentDriverSpec.image_input`; exported to harnesses as `RSI_AGENT_IMAGE_INPUT=1` |
+| platform | the request bound admits inline images on all three protocols and charges a declared per-image cost | `declared-api-limits` option `image_tokens_per_image` |
+| plugin | each engine adapter that has an image tool switches it on from the declaration, never from a model name | `image_file_tool` on the adapter class, `image_input_enabled()` |
+| config | presets set both halves together | `examples/config_fragments/agent_image_input_claude.json` |
+
+A driver that declares `image_input` without a bound that declares
+`image_tokens_per_image` is refused when the bound is created.
+
+## What the bound admits
+
+Inline base64 PNG or JPEG only, at most 10 MiB decoded per image, and the image's
+own signature must agree with its declared media type. Remote URLs and provider
+file ids are refused: the provider would fetch something the bound never saw.
+
+| Protocol | Admitted shape | Also inside |
+|---|---|---|
+| chat completions | `{"type":"image_url","image_url":{"url":"data:image/png;base64,...","detail"?}}` | any message, incl. `tool` messages |
+| Messages | `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"..."},"cache_control"?}` | `tool_result.content`; never `system` |
+| Responses | `{"type":"input_image","image_url":"data:image/png;base64,...","detail"?}` | `message.content`, `function_call_output.output`, `custom_tool_call_output.output` |
+
+## Per-image cost
+
+    charged = len(request bytes) - sum(base64 characters of each image)
+              + images_in_this_request * image_tokens_per_image
+              + template_tokens + message_tokens * messages + output allowance
+
+The count is per request: an image still in the history is resent and charged
+again on every request that carries it. Removing the base64 characters can only
+under-subtract (a JSON escape such as `\/` makes the payload longer than the
+string), so the remaining byte count stays an upper bound on the text tokens.
+
+Without `image_tokens_per_image`, chat images keep the old charge (their encoded
+bytes: a valid but loose bound, about 240k tokens for one 180 KB spectrum) and
+Messages/Responses images are refused, so existing configurations behave as before.
+
+### Why the declared ceiling is an upper bound
+
+A provider resizes an image down to its maximum input resolution before
+tokenizing it and never charges more than the formula gives at that resolution.
+So the formula evaluated at the maximum resolution bounds every image, whatever
+its size. The ceiling is declared per driver because the maximum differs per model.
+
+| Model family | Documented formula | Maximum | Ceiling to declare |
+|---|---|---|---|
+| Claude high-resolution tier (Opus 4.7 and later, Opus 5 / 5.5, Sonnet 5 / 5.5, Fable 5.x) | tokens ~ width x height / 750 after resizing | 2576 px long edge, ~3.75 MP, up to 4784 tokens per image | **5120** (3.75 MP / 750 = 5000, plus margin) |
+| Claude earlier models (Opus 4.6, Sonnet 4.6 and before) | same | 1568 px long edge, ~1.15 MP, ~1600 tokens | 1600 or more |
+
+Measured through the bound on 2026-11-14 (the site gateway `{site:llm_gateway}`, one real pKa
+spectrum, Messages protocol):
+
+| Image | Model | Provider `input_tokens` (image + ~30 text) | Old byte charge | New charge |
+|---|---|---|---|---|
+| 3570x2370 PNG, 224 KB request | claude-opus-5-5-official | 4803 | ~224 k | 6691 (incl. 1024 template, 200 output) |
+| 1200x797 PNG, 75 KB request | claude-haiku-5-5-official | 1291 | ~75 k | 6692 |
+
+For another vision family (GPT, Gemini, Qwen-VL ...), take the provider's own
+documented per-image maximum for that model and declare it in a fragment of its
+own; do not reuse the Claude number. A model whose maximum is not documented
+should not declare `image_input`.
+
+## Engines
+
+| Engine | Image tool | Switched on by | Protocol |
+|---|---|---|---|
+| claude-code | `Read` | always present; reaches the model once the bound admits Messages images | Messages |
+| pi | `read` | `models.json` model `input: ["text","image"]` | chat completions |
+| opencode | `read` | provider model `modalities.input: ["text","image"]` | chat completions |
+| codex | `view_image` | `view_image` no longer in `[features]` disabled list | Responses |
+| dsh | none declared | not enabled: its attachment store and native checkpoint do not keep images | chat completions |
+
+A row above says what the adapter writes. Run end to end against the gateway
+on 2026-11-14 (Host budgeted proxy + this bound, staged pKa observation, one
+question that needs the image): **claude-code** with `claude-haiku-5-5-official`
+(`Read` returned a 2000x1328 PNG inside a `tool_result`; the proxy admitted it at
+the declared cost; the model answered from the plot). Not yet run end to end:
+pi and opencode (on the site gateway a chat-completions request for a Claude
+model with any `system` message is refused `400 invalid_request_format`, images
+or not, so a chat engine there needs a non-Claude vision model with its own
+documented ceiling), codex (no documented per-image ceiling for the GPT models
+the gateway serves).
+
+A harness adapter's `start()` scrubs the cluster egress proxy from its own
+process environment. In a worker that is intended; a local test that runs the
+Host proxy in the same process as the adapter must restore it afterwards, or
+the proxy's upstream connection times out.

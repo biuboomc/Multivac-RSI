@@ -244,21 +244,31 @@ def _webp(head):
     raise ObservationError("WebP without a readable frame header")
 
 
-def sniff_image(path) -> dict:
-    """Media type and dimensions from the file's own signature and header."""
-    with Path(path).open("rb") as stream:
-        head = stream.read(32)
-        if head.startswith(b"\x89PNG\r\n\x1a\n"):
-            kind, (width, height) = "image/png", _png(head)
-        elif head.startswith(b"\xff\xd8\xff"):
-            kind, (width, height) = "image/jpeg", _jpeg(stream)
-        elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-            kind, (width, height) = "image/webp", _webp(head)
-        else:
-            raise ObservationError("not a PNG, JPEG or WebP image")
+def _sniff_stream(stream) -> dict:
+    head = stream.read(32)
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        kind, (width, height) = "image/png", _png(head)
+    elif head.startswith(b"\xff\xd8\xff"):
+        kind, (width, height) = "image/jpeg", _jpeg(stream)
+    elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        kind, (width, height) = "image/webp", _webp(head)
+    else:
+        raise ObservationError("not a PNG, JPEG or WebP image")
     if not width or not height:
         raise ObservationError("image has a zero dimension")
     return {"media_type": kind, "width": int(width), "height": int(height)}
+
+
+def sniff_image(path) -> dict:
+    """Media type and dimensions from the file's own signature and header."""
+    with Path(path).open("rb") as stream:
+        return _sniff_stream(stream)
+
+
+def sniff_image_bytes(data: bytes) -> dict:
+    """``sniff_image`` for bytes already in memory, such as a decoded inline image."""
+    import io
+    return _sniff_stream(io.BytesIO(data))
 
 
 def _sha256(path):

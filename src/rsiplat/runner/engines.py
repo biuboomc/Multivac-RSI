@@ -537,7 +537,9 @@ class DshHarness(CliHarnessGlue):
 
 # Codex features that add hosted tools, images or remote plugins, which a
 # metered, text-only driver cannot carry; remote_compaction_v2 makes NewAPI /
-# Gemini reject a request that ends on a model turn after DONE.
+# Gemini reject a request that ends on a model turn after DONE. ``view_image``
+# (a local file shown to the model as an inline ``input_image``) is switched
+# back on when the driver declares image input; see ``_disabled_features``.
 _CODEX_DISABLED_FEATURES = ("remote_compaction_v2", "browser_use", "browser_use_external", "computer_use",
                             "image_generation", "apps", "in_app_browser", "remote_plugin", "view_image",
                             "tool_suggest")
@@ -583,6 +585,13 @@ class CodexHarness(CliHarnessGlue):
     native_trace_export = True
     driver_proxy_routed = True
     harness_profile = True
+    image_file_tool = "view_image"
+
+    def _disabled_features(self) -> tuple[str, ...]:
+        """Codex features turned off; ``view_image`` stays on for a declared vision driver."""
+        if self.image_input_enabled():
+            return tuple(name for name in _CODEX_DISABLED_FEATURES if name != "view_image")
+        return _CODEX_DISABLED_FEATURES
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -785,7 +794,7 @@ class CodexHarness(CliHarnessGlue):
                 "wire_api": self._wire_api(),
                 **self._provider_retries(),
             }),
-            Table("features", {name: False for name in _CODEX_DISABLED_FEATURES}),
+            Table("features", {name: False for name in self._disabled_features()}),
             # Keep RSI_* visible inside Codex shell sandbox (last_connect harvest).
             Table("shell_environment_policy", {"inherit": "all"}),
         ]
@@ -982,6 +991,7 @@ OUTPUT_LIMIT_FIELD = "max_tokens"
 
 class OpenCodeHarness(CliHarnessGlue):
     engine_id = "opencode"
+    image_file_tool = "read"
     license_note = "OpenCode — MIT (opencode-ai / anomalyco/opencode)"
     binary_candidates = ("opencode", "opencode-ai")
     install_env = "RSI_OPENCODE_HOME"
@@ -1221,8 +1231,13 @@ class OpenCodeHarness(CliHarnessGlue):
                     # schema requires ``limit.context`` beside it, so writing
                     # one would replace a real context window with a number
                     # this run has nothing to say about.
+                    # ``modalities`` is what lets OpenCode's ``read`` hand an
+                    # image to the model; written only for a driver that
+                    # declares image input, so a text model stays text-only.
                     "models": {Setting("model", via=_bare_model):
-                               {"name": Setting("model", via=_bare_model)}},
+                               {"name": Setting("model", via=_bare_model),
+                                **({"modalities": {"input": ["text", "image"], "output": ["text"]}}
+                                   if self.image_input_enabled() else {})}},
                 }
             },
         }
@@ -1286,6 +1301,7 @@ class OpenCodeHarness(CliHarnessGlue):
 
 class PiHarness(CliHarnessGlue):
     engine_id = "pi"
+    image_file_tool = "read"
     license_note = "Pi agent harness — MIT (@earendil-works/pi-coding-agent)"
     binary_candidates = ("pi",)
     install_env = "RSI_PI_HOME"
@@ -1416,7 +1432,9 @@ class PiHarness(CliHarnessGlue):
                             "id": Setting("model"),
                             "name": Setting("model"),
                             "reasoning": False,
-                            "input": ["text"],
+                            # Pi's ``read`` returns an image only to a model
+                            # declared to take one; the driver declares it.
+                            "input": ["text", "image"] if self.image_input_enabled() else ["text"],
                             "contextWindow": 1_000_000,
                             "maxTokens": Computed(
                                 lambda values: resolve_max_tokens(model=values["model"])),
@@ -1525,6 +1543,9 @@ class ClaudeCodeHarness(CliHarnessGlue):
 
     engine_id = "claude-code"
     open_source = False
+    # The CLI's Read always returns an image file as an image block; whether
+    # it reaches the model is the driver's declaration and the bound's.
+    image_file_tool = "Read"
     # What the CLI says when --print got neither stdin nor a prompt argument.
     STDIN_PROMPT_UNSUPPORTED = "input must be provided"
     license_note = "Claude Code CLI (@anthropic-ai/claude-code, vendored native build; Anthropic commercial terms)"
