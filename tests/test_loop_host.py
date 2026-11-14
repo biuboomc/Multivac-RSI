@@ -277,7 +277,15 @@ AGENT_POSITION = {'name': 'hunch', 'performer': 'agent', 'outputs': ['hunch'],
 
 
 def agent_loop(tmp_path, monkeypatch, said):
-    """A loop whose OBSERVE is declared the Agent's, with a driver that says *said*."""
+    """A loop whose OBSERVE is declared the Agent's, with a driver that says *said*.
+
+    Pinned to the path an Agent step takes when the loop is given no live
+    session: since mixed mode, ``run_from_config`` hands such a loop's Agent
+    steps to the run's Agent session (tests/test_loop_session.py), and the desk
+    answered by ``loop.driver`` is what ``run_configured_loop`` does without one.
+    """
+    monkeypatch.setattr('rsiplat.run_config.RunConfig.loop_hosts_agent_positions',
+                        lambda self: False)
     monkeypatch.setattr('rsiplat.loop_host._model_handle',
                         lambda host, declared=None: SimpleNamespace(
                             complete=lambda prompt, max_tokens=None: said))

@@ -91,6 +91,7 @@ class Host:
     _inference_action: object | None = field(default=None, repr=False)
     _storage_guard: object | None = field(default=None, repr=False)
     _layer_action: object | None = field(default=None, repr=False)
+    _loop_action: object | None = field(default=None, repr=False)
     #: An environment this Host built from configuration and therefore owns.
     #: One passed in as an object belongs to its caller and is not closed here.
     _evaluation_environment: object | None = field(default=None, repr=False)
@@ -451,6 +452,8 @@ class Host:
         if self._storage_guard is not None:gate.set_storage_guard(self._storage_guard)
         if self._layer_action is not None:
             gate.set_layer_action(self._layer_action)
+        if self._loop_action is not None:
+            gate.set_loop_action(self._loop_action)
         # Also expose to the current process (tests / host-local CLI).
         os.environ[AGENT_GATE_ENV] = str(path)
         # Optional authenticated TCP for workers that cannot see the Unix socket.
@@ -527,6 +530,16 @@ class Host:
         self._layer_action = action
         if self._agent_gate is not None:
             self._agent_gate.set_layer_action(action)
+
+    def bind_loop_action(self, action):
+        """Mixed mode binds the configured loop's hand-over (``rsiplat.loop_session``)."""
+        if any(not callable(getattr(action, name, None)) for name in ("call", "check")):
+            raise TypeError("loop action must provide call and check")
+        if self._loop_action is not None and self._loop_action is not action:
+            raise ValueError("loop binding cannot change during a live run")
+        self._loop_action = action
+        if self._agent_gate is not None:
+            self._agent_gate.set_loop_action(action)
 
     @property
     def agent_gate_path(self) -> Path | None:

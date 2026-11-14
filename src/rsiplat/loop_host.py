@@ -77,13 +77,15 @@ Where the Agent still is
 
 Freedom is the absence of operations (``rsiplat.loop_structure``): a position
 no operation accounts for contributes no step, so the runner schedules nothing
-there and the Agent keeps it. On the main path that means the scheduled laps
-execute first, once evaluation is bound, and the Agent session then runs as it
-always has, with the lap record under ``<run_dir>/loop/`` beside it. Running a
-live Agent session *inside* a lap -- the per-position hand-over the outside
-desk performs for a declared ``agent`` operation -- is not built here, and an
-``agent``- or ``human``-performed operation without a desk is recorded as not
-performed rather than silently skipped, exactly as the runner already does.
+there and the Agent keeps it. A loop with no Agent step executes its laps
+first, once evaluation is bound, and the Agent session then runs as it always
+has, with the lap record under ``<run_dir>/loop/`` beside it.
+
+A loop **with** an Agent step runs in mixed mode (``rsiplat.loop_session``,
+``docs/MIXED_MODE.md``): ``run_from_config`` starts these laps in a thread
+beside the Agent session and passes ``session``, and each Agent step is handed
+to that live session as a turn instead of to the desk. ``driver_answers``
+below is what an Agent step gets when no session is passed.
 """
 
 from __future__ import annotations
@@ -710,7 +712,10 @@ def evaluation_triggers(structure: LoopStructure) -> set[tuple[Position, str]]:
     else:
         for position in CYCLE_ORDER:
             for operation in structure.at(position):
-                if "candidate" in operation.outputs:
+                # A bare ``{"performer": "agent"}`` position declares no
+                # outputs, but the session may still return a candidate from
+                # it (mixed mode); the evaluation fires only if one was staged.
+                if "candidate" in operation.outputs or position in structure.agent_positions:
                     out.add((position, operation.name))
     for _position, operation in structure.newloops():
         if operation.newloop is not None:
@@ -726,17 +731,22 @@ def _append(path: Path, row: Mapping[str, Any]) -> None:
 
 
 def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
-                        structure: LoopStructure | None = None) -> dict[str, Any] | None:
-    """Execute the run's declared loop, lap by lap, before the Agent session.
+                        structure: LoopStructure | None = None,
+                        session: Any = None) -> dict[str, Any] | None:
+    """Execute the run's declared loop, lap by lap.
 
-    Returns the loop's report, or ``None`` for an empty structure -- though the
-    caller is expected not to call this at all in that case, so that the
-    agent-driven path stays exactly what it was.
+    Before the Agent session, or -- with ``session`` (mixed mode,
+    ``rsiplat.loop_session``) -- beside it, handing each Agent step to it.
+
+    Returns the loop's report, or ``None`` for a structure with no operations
+    and no session -- though the caller is expected not to call this at all in
+    that case, so that the agent-driven path stays exactly what it was. With a
+    session, a loop whose only steps are the Agent's is walked (Known Issue 10).
     """
     from rsiplat.eval_broker import EvalBrokerError
 
     structure = config.loop_structure() if structure is None else structure
-    if structure.is_agent_driven:
+    if structure.is_agent_driven and session is None:
         return None
     # What this run's rounds are is this run's own statement to the layer above
     # it (``layer_link.CYCLE_KINDS``): a layer cannot read it off its own
@@ -886,8 +896,12 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 "the staged candidate does not state one; return the candidate "
                 "as a mapping whose 'changed_surface' names the part role that "
                 "changed, beside its 'path'")
+        # A candidate may state its own rationale (the Agent's, in mixed
+        # mode); otherwise the framework's own sentence, as before.
+        stated = (str(candidate.get("rationale") or "").strip()
+                  if isinstance(candidate, Mapping) else "")
         try:
-            submission = evaluate(path=rel, changed_surface=surface, rationale=(
+            submission = evaluate(path=rel, changed_surface=surface, rationale=stated or (
                 "framework-owned evaluation of the staged candidate at the "
                 "experiment position"))
         except EvalBrokerError as error:
@@ -924,7 +938,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                           before_step=before_step, after_step=after_step,
                           outside_desk=desk_for_run(host.run_dir),
                           outside_options={"answer": driver_answers(services),
-                                           "policy": outside_policy(host)})
+                                           "policy": outside_policy(host)},
+                          session=session)
 
     runner = build_runner(structure)
     rounds = config.loop_rounds()
@@ -947,6 +962,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     rounds_declared = "until_stop" if rounds is None else rounds
     reserve = config.loop_deadline_reserve_s()
     journal.append("loop_started", rounds=rounds_declared,
+                   **({"agent_steps_by": "agent.session"} if session is not None else {}),
                    deadline_reserve_wall_s=reserve,
                    depth=structure.depth,
                    operations=sorted(runner.operations),

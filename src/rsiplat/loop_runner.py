@@ -462,7 +462,8 @@ class LoopRunner:
                  before_step: Callable[[Step, Operation], None] | None = None,
                  after_step: Callable[[OperationOutcome], Mapping[str, Any] | None] | None = None,
                  outside_desk: Any = None,
-                 outside_options: Mapping[str, Any] | None = None) -> None:
+                 outside_options: Mapping[str, Any] | None = None,
+                 session: Any = None) -> None:
         self.structure = structure
         self.package_root = None if package_root is None else Path(package_root)
         self.run_dir = None if run_dir is None else Path(run_dir)
@@ -472,6 +473,10 @@ class LoopRunner:
         self.after_step = after_step
         self.outside_desk = outside_desk
         self.outside_options = dict(outside_options or {})
+        #: The run's live Agent session (``rsiplat.loop_session``), when the
+        #: loop runs beside it: an Agent step is then handed to the session
+        #: instead of to the desk. ``None`` is every runner before mixed mode.
+        self.session = session
         self.operations = (dict(operations) if operations is not None
                            else resolve_operations(structure,
                                                    package_root=self.package_root,
@@ -548,6 +553,8 @@ class LoopRunner:
         started = time.monotonic()
         if operation.newloop is not None:
             return self.perform_newloop(step, operation, inputs, started)
+        if operation.performer is Performer.AGENT and self.session is not None:
+            return self.perform_in_session(step, operation, inputs, started)
         if operation.performer is not Performer.PLUGIN:
             return self.perform_outside(step, operation, inputs, started)
         name = selection_name(operation.plugin)
@@ -656,7 +663,8 @@ class LoopRunner:
                             operations=self.operations, group=self.group,
                             before_step=self.before_step, after_step=self.after_step,
                             outside_desk=self.outside_desk,
-                            outside_options=self.outside_options)
+                            outside_options=self.outside_options,
+                            session=self.session)
         lap = nested.lap(step.round, path=step.id, carried=inputs)
         if lap.stopped:
             # A nested cycle that stopped has not produced what the outer
@@ -668,6 +676,31 @@ class LoopRunner:
                            nested=lap.steps)
 
     # ------------------------------------------- the performers that are not us
+    def perform_in_session(self, step: Step, operation: Operation,
+                           inputs: Mapping[str, Any], started: float) -> OperationOutcome:
+        """An Agent step executed by the run's live Agent session (mixed mode).
+
+        The session returns outputs the way a plugin does, so they are checked
+        by :meth:`finish` against the declaration and enter the lap's pool. A
+        step it did not return cannot hand a later step what it declared, so a
+        declared-output step that came back empty refuses this lap's candidate
+        (the next lap tries again), and one the session can no longer answer at
+        all stops the loop.
+        """
+        answer = self.session.perform(step, operation, inputs)
+        if not answer.performed:
+            reason = f"{step.id} ({operation.name!r}) was not returned by the Agent session: {answer.note}"
+            if answer.final:
+                raise StopLap(reason)
+            if operation.outputs:
+                raise CandidateRefused(reason)
+            return OperationOutcome(
+                step=step, operation=operation.name, position=step.position,
+                performer=operation.performer, inputs=tuple(operation.inputs),
+                seconds=time.monotonic() - started, performed=False, note=answer.note)
+        outcome = self.finish(step, operation, inputs, dict(answer.outputs), started)
+        return replace(outcome, note=answer.note)
+
     def perform_outside(self, step: Step, operation: Operation,
                         inputs: Mapping[str, Any], started: float) -> OperationOutcome:
         """A position the platform does not drive: a person, or the Agent itself.
