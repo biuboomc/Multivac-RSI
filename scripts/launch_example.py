@@ -465,7 +465,32 @@ def storage_check(site: dict) -> dict:
     return {}
 
 
-def probe_driver(config: dict, env: dict):
+def self_iteration_values(config: dict, config_dir: Path | None) -> dict[str, str]:
+    """The ``{self_driver_*}``/``{self_harness*}`` values the controller will expand.
+
+    A self-iteration run names its driver as ``{self_driver_base_url}`` and
+    ``{self_driver_model}``; ``run_config`` binds them from the generation it
+    resolves, not this script. The pre-flight used to probe the literal
+    placeholder, so every self-iteration launch was refused as
+    ``could_not_bill`` ("unknown url type") before anything was sent. The
+    values come from the same resolution the controller runs.
+    """
+    raw = config.get("self_iteration")
+    if not isinstance(raw, dict):
+        return {}
+    from rsiplat import self_iteration as iteration
+    section = iteration.parse_section(raw, Path(config_dir) if config_dir is not None else Path.cwd())
+    return iteration.placeholders(iteration.resolve_generation(section))
+
+
+def _expand_values(value, values: dict[str, str]):
+    if isinstance(value, str):
+        for placeholder, replacement in values.items():
+            value = value.replace(placeholder, replacement)
+    return value
+
+
+def probe_driver(config: dict, env: dict, config_dir: Path | None = None):
     """Ask the run's own driver credential whether it bills a call. One reading.
 
     Nothing else verifies this. ``run_config.check`` is static by design, and
@@ -493,6 +518,9 @@ def probe_driver(config: dict, env: dict):
     if not isinstance(declared, dict) or not declared:
         return DriverProbe(NOT_PROBED, reason="this run configuration declares no agent.driver, "
                                               "so there is no credential to pre-flight")
+    values = self_iteration_values(config, config_dir)
+    if values:
+        declared = {key: _expand_values(value, values) for key, value in declared.items()}
     spec = AgentDriverSpec(**{str(k): v for k, v in declared.items()})
     key = env.get(spec.api_key_env) if spec.api_key_env else None
     return OpenAICompatibleDriver(spec, api_key=key).probe()
@@ -672,7 +700,7 @@ def main(argv=None) -> int:
             # exactly as a failed check does; and before any controller or
             # worker lease exists, so a key that cannot bill costs a round trip
             # rather than a run. --check-only returns above, so it never probes.
-            reading = probe_driver(config, env)
+            reading = probe_driver(config, env, stage)
             summary["driver_probe"] = reading.to_dict()
             if reading.outcome == COULD_NOT_BILL:
                 # Refused, not warned: the first turn would fail, and the
