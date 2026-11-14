@@ -1,22 +1,45 @@
-"""Pinned OSWorld profile loading and a minimal visual target-Agent runner.
+"""Pinned OSWorld profile loading and the Host side of the visual target-Agent runner.
 
 The evaluator owns this runtime.  It deliberately retains only structural
 receipts: task IDs, timing, score and fixed error categories.  Screenshots,
-instructions, model completions and typed text never leave the live session.
+instructions, model completions and typed text never leave the unit.
+
+Where it runs. The control host has no ``/dev/kvm`` and cannot open TCP into a
+unit, so nothing here starts a VM or talks to one. Each scored candidate holds
+one lease on the evaluator's container device (``compute.container.*`` with
+``kvm``) and, inside that unit:
+
+* a **loop container** from the env image (``osworld_env_image``) holding the
+  pinned upstream ``desktop_env/`` tree and this package's ``unit_loop.py``;
+  the target model is reached through the platform's shared-file relay on its
+  loopback, so no port is opened in either direction;
+* per task, a fresh **VM container** from the OSWorld VM image
+  (``osworld_docker_image``) that joins the loop container's network namespace,
+  boots the shared qcow2 mounted read-only (the image writes a copy-on-write
+  overlay inside the container) and is removed after the task.
+
+The loop runs upstream ``DesktopEnv`` reset, steps and ``evaluate()`` there,
+and prints one structural result line this runner parses.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-import base64
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
-import re
-import sys
 import time
-from typing import Mapping, Sequence
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from typing import Iterator, Mapping, Sequence
+import uuid
+
+from rsiplat.compute.containers import ContainerCommandError
+
+from .unit_loop import (
+    RESULT_MARKER,
+    ModelRequestFailure,
+    action_to_command as _action_to_command,
+    extract_json as _extract_json,
+)
 
 
 TARGET_RUNTIME = "osworld"
@@ -25,8 +48,17 @@ UPSTREAM_REPOSITORY = "https://github.com/xlang-ai/OSWorld.git"
 UPSTREAM_COMMIT = "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"
 _PROFILE_FILES = {"domains_n3_v1": "profile_domains_n3_v1.json"}
 _CREDENTIAL_SETUP_TYPES = frozenset({"googledrive", "login"})
-_ACTION_TYPES = frozenset({"click", "double_click", "right_click", "drag", "hotkey", "press", "scroll", "type", "wait", "done", "fail"})
-_KEY = re.compile(r"[a-z0-9_+\-]{1,32}\Z")
+#: Where the loop container keeps the upstream tree, the loop and per-task files.
+_LOOP_ROOT = "/opt/rsi-osworld"
+_SOURCE_DIR = _LOOP_ROOT + "/source"
+_LOOP_FILE = _LOOP_ROOT + "/unit_loop.py"
+_WORK_ROOT = "/run/rsi-osworld"
+_BRIDGE_PATH = "/run/rsi-osworld-bridge"
+_RELAY_CONFIG_PATH = _WORK_ROOT + "/relay.json"
+_RELAY_LOG_PATH = _WORK_ROOT + "/relay.log"
+#: The VM image boots ``/System.qcow2`` through an overlay it creates itself.
+_VM_DISK = "/System.qcow2"
+_NETWORKS = frozenset({"default", "none"})
 
 
 class OsWorldRunnerError(RuntimeError):
@@ -34,11 +66,7 @@ class OsWorldRunnerError(RuntimeError):
 
 
 class OsWorldProviderUnavailable(OsWorldRunnerError):
-    """The host has no usable OSWorld provider prerequisites."""
-
-
-class ModelRequestFailure(OsWorldRunnerError):
-    """The scoped target-model request failed without exposing provider text."""
+    """The device has no usable OSWorld prerequisites."""
 
 
 @dataclass(frozen=True)
@@ -51,19 +79,40 @@ class TaskSpec:
 
 @dataclass(frozen=True)
 class DriverEndpoint:
+    """The scoped target-model endpoint of one candidate's score.
+
+    With ``transport="shared_file"`` ``bridge_root`` is the bridge directory as
+    the unit names it; the loop container mounts it and a relay on its loopback
+    serves ``/v1``. ``api_key`` is the proxy's scoped key, never a provider
+    credential, and it reaches the unit only over ``exec`` stdin.
+    """
+
     base_url: str
-    api_key: str
+    api_key: str = field(repr=False)
     model: str
     timeout_s: float
+    scope_id: str = ""
+    operation: str = "/chat/completions"
+    transport: str = "tcp"
+    bridge_root: str | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.transport not in {"tcp", "shared_file"}:
+            raise ValueError("OSWorld model transport is tcp or shared_file")
+        if self.transport == "shared_file" and (not isinstance(self.bridge_root, str)
+                                                 or not self.bridge_root.startswith("/")):
+            raise ValueError("OSWorld shared-file endpoint needs an absolute bridge root")
 
 
 @dataclass(frozen=True)
 class RunnerSettings:
+    """What one OSWorld task needs on the container device; every value is in the fingerprint."""
+
+    vm_image: str
+    env_image: str
+    path_to_vm: str
     provider_name: str = "docker"
-    path_to_vm: str | None = None
-    region: str | None = None
     os_type: str = "Ubuntu"
-    headless: bool = True
     screen_width: int = 1920
     screen_height: int = 1080
     max_steps: int = 15
@@ -71,27 +120,62 @@ class RunnerSettings:
     model_timeout_s: int = 120
     model_max_tokens: int = 4096
     action_pause_s: float = 1.0
-    allow_software_emulation: bool = False
     enable_proxy: bool = False
+    vm_cpus: int = 4
+    vm_ram_gb: int = 4
+    vm_mem_gb: int = 6
+    vm_disk_size_gb: int = 32
+    vm_ready_timeout_s: int = 600
+    env_cpus: float = 2.0
+    env_mem_gb: int = 4
+    network: str = "default"
+    relay_port: int = 18790
 
     def __post_init__(self) -> None:
-        if self.provider_name not in {"docker", "vmware", "virtualbox", "aws", "azure", "aliyun", "volcengine", "fastvm", "daytona", "modal", "pyromind"}:
-            raise ValueError("OSWorld provider_name is unsupported")
+        if self.provider_name != "docker":
+            raise ValueError("OSWorld on a container device runs the upstream Docker VM image: provider_name=docker")
         if self.os_type != "Ubuntu":
             raise ValueError("the pinned OSWorld profile requires os_type=Ubuntu")
-        for name in ("screen_width", "screen_height", "max_steps", "task_timeout_s", "model_timeout_s", "model_max_tokens"):
+        for name in ("vm_image", "env_image"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value or any(char.isspace() for char in value):
+                raise ValueError("OSWorld " + name + " must name one image")
+        disk = PurePosixPath(self.path_to_vm) if isinstance(self.path_to_vm, str) else None
+        if (disk is None or not disk.is_absolute() or ".." in disk.parts
+                or any(char in self.path_to_vm for char in ":,\x00\r\n")):
+            raise ValueError("OSWorld path_to_vm must be an absolute path to the VM disk as the unit sees it")
+        for name in ("screen_width", "screen_height", "max_steps", "task_timeout_s", "model_timeout_s",
+                     "model_max_tokens", "vm_cpus", "vm_ram_gb", "vm_mem_gb", "vm_disk_size_gb",
+                     "vm_ready_timeout_s", "env_mem_gb", "relay_port"):
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError("OSWorld " + name + " must be a positive integer")
-        if isinstance(self.action_pause_s, bool) or not isinstance(self.action_pause_s, (int, float)) or self.action_pause_s < 0:
-            raise ValueError("OSWorld action_pause_s must be a non-negative number")
-        if not isinstance(self.allow_software_emulation, bool) or not isinstance(self.enable_proxy, bool):
-            raise ValueError("OSWorld boolean runner settings are invalid")
-        if self.path_to_vm is not None and (not isinstance(self.path_to_vm, str) or not self.path_to_vm.strip()):
-            raise ValueError("OSWorld path_to_vm must be a nonempty string when set")
+        for name in ("action_pause_s", "env_cpus"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                raise ValueError("OSWorld " + name + " must be a non-negative number")
+        if self.env_cpus <= 0:
+            raise ValueError("OSWorld env_cpus must be positive")
+        if self.vm_mem_gb <= self.vm_ram_gb:
+            raise ValueError("OSWorld vm_mem_gb must leave room above the guest's vm_ram_gb for QEMU itself")
+        if self.relay_port > 65535 or self.relay_port in (5000, 8006, 8080, 9222):
+            raise ValueError("OSWorld relay_port must be a free loopback port beside the VM's own")
+        if self.network not in _NETWORKS:
+            raise ValueError("OSWorld network is default or none")
+        if not isinstance(self.enable_proxy, bool) or self.enable_proxy:
+            raise ValueError("the pinned OSWorld profile excludes proxy tasks: enable_proxy must be false")
 
     def protocol(self) -> dict[str, object]:
         return asdict(self)
+
+    def vm_environment(self) -> dict[str, str]:
+        """The VM image's own settings: user-mode networking forwarding the OSWorld ports.
+
+        User-mode networking needs no NET_ADMIN or TUN device in the nested
+        container; the forwarded ports land on the loop container's loopback.
+        """
+        return {"NETWORK": "user", "USER_PORTS": "5000,9222,8080", "CPU_CORES": str(self.vm_cpus),
+                "RAM_SIZE": str(self.vm_ram_gb) + "G", "DISK_SIZE": str(self.vm_disk_size_gb) + "G"}
 
 
 @dataclass(frozen=True)
@@ -277,201 +361,197 @@ def _harness_prompt(path: Path) -> str:
     return "\n\n".join(pieces)
 
 
-def _extract_json(text: str) -> dict[str, object]:
-    text = text.strip()
-    if text.startswith("```"):
-        match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL | re.IGNORECASE)
-        if match:
-            text = match.group(1)
+
+
+def desktop_env_digest(source_root: str | Path) -> str:
+    """The pinned upstream ``desktop_env/`` tree the loop container receives."""
+    root = Path(source_root).resolve() / "desktop_env"
+    if not root.is_dir():
+        raise ValueError("OSWorld source lacks desktop_env/")
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise ValueError("OSWorld desktop_env/ may not contain links")
+        if path.is_file() and "__pycache__" not in path.parts:
+            digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _secrets(endpoint: DriverEndpoint | None) -> tuple[str, ...]:
+    return (endpoint.api_key,) if endpoint is not None else ()
+
+
+def parse_loop_result(stdout: str) -> dict[str, object]:
+    """The loop's one structural line; anything else is a fixed failure category."""
+    lines = [line for line in stdout.splitlines() if line.startswith(RESULT_MARKER)]
+    if not lines:
+        raise OsWorldRunnerError("loop_result_missing")
     try:
-        value = json.loads(text)
+        value = json.loads(lines[-1][len(RESULT_MARKER):])
     except ValueError as error:
-        raise ModelRequestFailure("model_response_invalid") from error
+        raise OsWorldRunnerError("loop_result_invalid") from error
     if not isinstance(value, dict):
-        raise ModelRequestFailure("model_response_invalid")
-    return value
+        raise OsWorldRunnerError("loop_result_invalid")
+    score, scored, steps, error = value.get("score"), value.get("scored"), value.get("steps"), value.get("error")
+    if (isinstance(score, bool) or not isinstance(score, (int, float)) or type(scored) is not bool
+            or type(steps) is not int or steps < 0 or (error is not None and not isinstance(error, str))):
+        raise OsWorldRunnerError("loop_result_invalid")
+    timings = value.get("timings") if isinstance(value.get("timings"), dict) else {}
+    return {"score": float(score), "scored": scored, "steps": steps,
+            "error": error[:80] if isinstance(error, str) else None,
+            "timings": {str(key): float(item) for key, item in timings.items()
+                        if isinstance(item, (int, float)) and not isinstance(item, bool)}}
 
 
-def _integer(value: object, label: str, lower: int, upper: int) -> int:
-    if type(value) is not int or not lower <= value <= upper:
-        raise ModelRequestFailure("model_action_invalid_" + label)
-    return value
+class OsWorldUnitRunner:
+    """One candidate's tasks on one container-device lease: a loop container and a fresh VM per task.
 
+    ``containers`` is the lease's :class:`rsiplat.compute.containers.LeaseContainers`;
+    the device, its daemon, output redaction and container cleanup are the
+    platform's. This runner only says which images, files and commands one
+    OSWorld task needs.
+    """
 
-def _action_to_command(action: Mapping[str, object], *, width: int, height: int) -> tuple[str, str]:
-    name = action.get("action")
-    if not isinstance(name, str) or name not in _ACTION_TYPES:
-        raise ModelRequestFailure("model_action_invalid_kind")
-    if name in {"done", "fail", "wait"}:
-        return {"done": "DONE", "fail": "FAIL", "wait": "WAIT"}[name], name
-    if name in {"click", "double_click", "right_click"}:
-        x, y = _integer(action.get("x"), "x", 0, width - 1), _integer(action.get("y"), "y", 0, height - 1)
-        method = {"click": "click", "double_click": "doubleClick", "right_click": "rightClick"}[name]
-        return "pyautogui." + method + "(" + str(x) + ", " + str(y) + ")", name
-    if name == "drag":
-        x1, y1 = _integer(action.get("x1"), "x1", 0, width - 1), _integer(action.get("y1"), "y1", 0, height - 1)
-        x2, y2 = _integer(action.get("x2"), "x2", 0, width - 1), _integer(action.get("y2"), "y2", 0, height - 1)
-        return "pyautogui.moveTo(" + str(x1) + ", " + str(y1) + "); pyautogui.dragTo(" + str(x2) + ", " + str(y2) + ", duration=0.5)", name
-    if name == "type":
-        text = action.get("text")
-        if not isinstance(text, str) or not text or len(text) > 4096:
-            raise ModelRequestFailure("model_action_invalid_text")
-        return "pyautogui.write(" + repr(text) + ", interval=0.01)", name
-    if name == "press":
-        key = action.get("key")
-        if not isinstance(key, str) or not _KEY.fullmatch(key):
-            raise ModelRequestFailure("model_action_invalid_key")
-        presses = _integer(action.get("presses", 1), "presses", 1, 20)
-        return "pyautogui.press(" + repr(key) + ", presses=" + str(presses) + ")", name
-    if name == "hotkey":
-        keys = action.get("keys")
-        if not isinstance(keys, list) or not 1 <= len(keys) <= 4 or any(not isinstance(key, str) or not _KEY.fullmatch(key) for key in keys):
-            raise ModelRequestFailure("model_action_invalid_hotkey")
-        return "pyautogui.hotkey(" + ", ".join(repr(key) for key in keys) + ")", name
-    if name == "scroll":
-        clicks = _integer(action.get("clicks"), "clicks", -20, 20)
-        if clicks == 0:
-            raise ModelRequestFailure("model_action_invalid_scroll")
-        return "pyautogui.scroll(" + str(clicks) + ")", name
-    raise ModelRequestFailure("model_action_invalid_kind")
-
-
-class OsWorldVisualRunner:
-    """One fresh DesktopEnv sequence per scored harness candidate."""
-
-    def __init__(self, settings: RunnerSettings, *, source_root: str | Path):
+    def __init__(self, settings: RunnerSettings, *, source_root: str | Path, containers,
+                 loop_file: str | Path | None = None):
         self.settings = settings
         self.source_root = Path(source_root).resolve()
+        if not (self.source_root / "desktop_env").is_dir():
+            raise ValueError("OSWorld source lacks desktop_env/")
+        self.loop_file = Path(loop_file or Path(__file__).with_name("unit_loop.py")).resolve()
+        self.containers = containers
+        #: Per-task timings of the last :meth:`run_task` calls, receipt-safe numbers only.
+        self.timings: list[dict[str, float]] = []
 
-    def _desktop_env(self):
-        if self.settings.provider_name == "docker" and not self.settings.allow_software_emulation:
-            # The launch preflight already refused a control host without
-            # KVM; this guards the device disappearing afterwards.
-            from rsiplat.compute.devices import detect_host_devices
-            if "kvm" not in detect_host_devices():
-                raise OsWorldProviderUnavailable("osworld_kvm_required")
-        source = str(self.source_root)
-        inserted = source not in sys.path
-        if inserted:
-            sys.path.insert(0, source)
-        try:
-            from desktop_env.desktop_env import DesktopEnv
-        except Exception as error:  # The upstream optional dependency stack is host-owned.
-            raise OsWorldProviderUnavailable("osworld_runtime_dependencies_unavailable") from error
-        return DesktopEnv(
-            provider_name=self.settings.provider_name,
-            region=self.settings.region,
-            path_to_vm=self.settings.path_to_vm,
-            action_space="pyautogui",
-            screen_size=(self.settings.screen_width, self.settings.screen_height),
-            headless=self.settings.headless,
-            require_a11y_tree=False,
-            os_type=self.settings.os_type,
-            enable_proxy=self.settings.enable_proxy,
-        )
+    # ---------------------------------------------------------------- pieces
+    def _exec(self, name: str, argv: Sequence[str], *, timeout_s: float, input_text: str | None = None,
+              secrets: Sequence[str] = (), check: bool = True, detach: bool = False):
+        return self.containers.exec(name, list(argv), timeout_s=timeout_s, input_text=input_text,
+                                    secrets=secrets, check=check, detach=detach)
 
-    def _request_action(self, endpoint: DriverEndpoint, *, harness: str, instruction: str, screenshot: bytes,
-                        recent_actions: Sequence[str]) -> tuple[str, str]:
-        image = "data:image/png;base64," + base64.b64encode(screenshot).decode("ascii")
-        system = (
-            "You control an Ubuntu desktop for one OSWorld task. Follow the target harness below. "
-            "Return exactly one JSON object and no prose. Allowed schemas are: "
-            "{\"action\":\"click|double_click|right_click\",\"x\":int,\"y\":int}; "
-            "{\"action\":\"drag\",\"x1\":int,\"y1\":int,\"x2\":int,\"y2\":int}; "
-            "{\"action\":\"type\",\"text\":string}; {\"action\":\"press\",\"key\":string,\"presses\":int}; "
-            "{\"action\":\"hotkey\",\"keys\":[string]}; {\"action\":\"scroll\",\"clicks\":int}; "
-            "or {\"action\":\"wait|done|fail\"}. Never emit shell or Python code.\n\n"
-            "TARGET HARNESS:\n" + harness
-        )
-        history = ", ".join(recent_actions[-6:]) if recent_actions else "none"
-        payload = {
-            "model": endpoint.model,
-            "max_tokens": self.settings.model_max_tokens,
-            "temperature": 0,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": [
-                    {"type": "text", "text": "Task instruction:\n" + instruction + "\nRecent action kinds: " + history},
-                    {"type": "image_url", "image_url": {"url": image, "detail": "high"}},
-                ]},
-            ],
-        }
-        request = Request(endpoint.base_url.rstrip("/") + "/chat/completions", data=json.dumps(payload).encode("utf-8"),
-                          headers={"Authorization": "Bearer " + endpoint.api_key, "Content-Type": "application/json", "Accept": "application/json"}, method="POST")
-        try:
-            with urlopen(request, timeout=min(endpoint.timeout_s, self.settings.model_timeout_s)) as response:
-                value = json.loads(response.read().decode("utf-8"))
-            text = value["choices"][0]["message"]["content"]
-            if not isinstance(text, str):
-                raise ValueError("content is not text")
-        except (HTTPError, URLError, OSError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
-            raise ModelRequestFailure("model_request_failed") from error
-        action = _extract_json(text)
-        return _action_to_command(action, width=self.settings.screen_width, height=self.settings.screen_height)
+    def _put_text(self, name: str, destination: str, value: str, *, secrets: Sequence[str] = ()) -> None:
+        self._exec(name, ["/bin/bash", "-c", 'umask 077; mkdir -p "$(dirname "$1")"; cat > "$1"',
+                          "rsi-osworld-put", destination], input_text=value, timeout_s=60, secrets=secrets)
 
-    def _task_payload(self, task: TaskSpec) -> dict[str, object]:
-        path = self.source_root / task.task_path
-        raw = path.read_bytes()
-        if _sha256_bytes(raw) != task.sha256:
+    def _start_relay(self, loop: str, endpoint: DriverEndpoint) -> None:
+        """The platform's shared-file relay on the loop container's loopback."""
+        from rsiplat.driver_file_bridge import TARGET_RELAY_SOURCE, relay_config
+
+        secrets = _secrets(endpoint)
+        config = relay_config(root=_BRIDGE_PATH, api_key=endpoint.api_key, operation=endpoint.operation,
+                              scope_id=endpoint.scope_id,
+                              timeout_s=self.settings.task_timeout_s + self.settings.vm_ready_timeout_s)
+        self._put_text(loop, _RELAY_CONFIG_PATH, json.dumps(config, separators=(",", ":")), secrets=secrets)
+        self._exec(loop, ["/bin/bash", "-c", 'exec python3 -c "$1" "$2" "$3" >"$4" 2>&1', "rsi-osworld-relay",
+                          TARGET_RELAY_SOURCE, _RELAY_CONFIG_PATH, str(self.settings.relay_port), _RELAY_LOG_PATH],
+                   timeout_s=30, detach=True, secrets=secrets)
+        probe = ('import sys, urllib.request\n'
+                 'opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n'
+                 'sys.exit(0 if opener.open("http://127.0.0.1:" + sys.argv[1] + "/health", timeout=1).status == 200 '
+                 'else 1)')
+        for _ in range(60):
+            if self._exec(loop, ["python3", "-c", probe, str(self.settings.relay_port)], timeout_s=10,
+                          secrets=secrets, check=False).returncode == 0:
+                return
+            time.sleep(0.5)
+        raise OsWorldRunnerError("model_relay_not_ready")
+
+    def _model(self, endpoint: DriverEndpoint) -> dict[str, object]:
+        base_url = ("http://127.0.0.1:" + str(self.settings.relay_port) + "/v1"
+                    if endpoint.transport == "shared_file" else endpoint.base_url)
+        return {"base_url": base_url, "api_key": endpoint.api_key, "model": endpoint.model,
+                "timeout_s": min(float(endpoint.timeout_s), float(self.settings.model_timeout_s))}
+
+    @contextmanager
+    def loop(self, endpoint: DriverEndpoint | None = None) -> Iterator[str]:
+        """The candidate's loop container, with the upstream tree, the loop and (optionally) the relay."""
+        settings = self.settings
+        name = "rsi-osworld-loop-" + uuid.uuid4().hex[:12]
+        mounts = ()
+        if endpoint is not None and endpoint.transport == "shared_file":
+            mounts = ((endpoint.bridge_root, _BRIDGE_PATH),)
+        secrets = _secrets(endpoint)
+        with self.containers.lease(name, settings.env_image, cpus=settings.env_cpus, mem_gb=settings.env_mem_gb,
+                                   network=settings.network, mounts=mounts, secrets=secrets):
+            self._exec(name, ["mkdir", "-p", _SOURCE_DIR, _WORK_ROOT], timeout_s=60)
+            self.containers.copy_in(name, self.source_root / "desktop_env", _SOURCE_DIR + "/desktop_env",
+                                    secrets=secrets)
+            self.containers.copy_in(name, self.loop_file, _LOOP_FILE, secrets=secrets)
+            if endpoint is not None and endpoint.transport == "shared_file":
+                self._start_relay(name, endpoint)
+            yield name
+
+    def _task_bytes(self, task: TaskSpec) -> bytes:
+        raw = (self.source_root / task.task_path).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != task.sha256:
             raise ValueError("OSWorld source task changed after evaluator preparation")
-        value = json.loads(raw)
-        if not isinstance(value, dict):
-            raise ValueError("OSWorld source task is not an object")
-        _validate_task_metadata(value, task_id=task.task_id)
-        return value
+        return raw
+
+    def run_task(self, loop: str, task: TaskSpec, *, harness: str, endpoint: DriverEndpoint | None = None,
+                 scripted_actions: Sequence[Mapping[str, object]] | None = None,
+                 screenshot_to: str | Path | None = None) -> TaskResult:
+        """One task on a fresh VM container; ``scripted_actions`` replaces the model (smoke tests only).
+
+        ``screenshot_to`` copies the task's first screenshot out of the unit --
+        an operator's smoke check, never part of a scored evaluation.
+        """
+        if (endpoint is None) == (scripted_actions is None):
+            raise ValueError("an OSWorld task runs with a model endpoint or a scripted action list")
+        settings = self.settings
+        started = time.monotonic()
+        key = uuid.uuid4().hex[:12]
+        work = _WORK_ROOT + "/" + key
+        vm = "rsi-osworld-vm-" + key
+        secrets = _secrets(endpoint)
+        timings: dict[str, float] = {}
+        steps, score, scored, error = 0, 0.0, False, None
+        try:
+            payload = self._task_bytes(task)
+            request = {
+                "task_path": work + "/task.json", "source_root": _SOURCE_DIR, "cache_dir": work + "/cache",
+                "harness": harness, "screen_width": settings.screen_width, "screen_height": settings.screen_height,
+                "max_steps": settings.max_steps, "task_timeout_s": settings.task_timeout_s,
+                "action_pause_s": settings.action_pause_s, "model_max_tokens": settings.model_max_tokens,
+                "vm_ready_timeout_s": settings.vm_ready_timeout_s,
+                "model": self._model(endpoint) if endpoint is not None else None,
+                "scripted_actions": list(scripted_actions) if scripted_actions is not None else None,
+                "screenshot_path": work + "/first.png" if screenshot_to is not None else None,
+            }
+            self._put_text(loop, work + "/task.json", payload.decode("utf-8"))
+            self._put_text(loop, work + "/request.json", json.dumps(request), secrets=secrets)
+            with self.containers.lease(vm, settings.vm_image, cpus=settings.vm_cpus, mem_gb=settings.vm_mem_gb,
+                                       network="container:" + loop, devices=("kvm",),
+                                       read_only_mounts=((settings.path_to_vm, _VM_DISK),),
+                                       env=settings.vm_environment(), secrets=secrets):
+                timings["vm_container_started_s"] = round(time.monotonic() - started, 3)
+                result = self._exec(loop, ["python3", _LOOP_FILE, work + "/request.json"],
+                                    timeout_s=settings.vm_ready_timeout_s + settings.task_timeout_s + 600,
+                                    secrets=secrets, check=False)
+                if result.timed_out:
+                    raise OsWorldRunnerError("task_timeout")
+                parsed = parse_loop_result(result.stdout)
+                steps, score, scored, error = parsed["steps"], parsed["score"], parsed["scored"], parsed["error"]
+                timings.update(parsed["timings"])
+                if screenshot_to is not None:
+                    self.containers.copy_out(loop, work + "/first.png", Path(screenshot_to), secrets=secrets)
+        except OsWorldRunnerError as failure:
+            error = str(failure)
+        except ContainerCommandError:
+            error = "container_command_failed"
+        except Exception:
+            error = "task_execution_failed"
+        finally:
+            self._exec(loop, ["rm", "-rf", "--", work], timeout_s=60, check=False)
+        timings["task_s"] = round(time.monotonic() - started, 3)
+        self.timings.append(timings)
+        return TaskResult(category=task.category, task_id=task.task_id, score=score, scored=scored, steps=steps,
+                          elapsed_s=timings["task_s"], error=error)
 
     def evaluate(self, harness_path: str | Path, tasks: Sequence[TaskSpec], endpoint: DriverEndpoint) -> list[TaskResult]:
-        harness_path = Path(harness_path).resolve()
-        harness = _harness_prompt(harness_path)
-        environment = self._desktop_env()
-        results: list[TaskResult] = []
-        try:
-            for task in tasks:
-                started = time.monotonic()
-                steps, error, score, scored = 0, None, 0.0, False
-                try:
-                    payload = self._task_payload(task)
-                    observation = environment.reset(payload)
-                    actions: list[str] = []
-                    for _ in range(self.settings.max_steps):
-                        if time.monotonic() - started >= self.settings.task_timeout_s:
-                            error = "task_timeout"
-                            break
-                        screenshot = observation.get("screenshot") if isinstance(observation, Mapping) else None
-                        if not isinstance(screenshot, (bytes, bytearray)):
-                            raise OsWorldRunnerError("screenshot_unavailable")
-                        command, action_name = self._request_action(endpoint, harness=harness,
-                            instruction=str(payload["instruction"]), screenshot=bytes(screenshot), recent_actions=actions)
-                        actions.append(action_name)
-                        observation, _, done, _ = environment.step(command, pause=self.settings.action_pause_s)
-                        steps += 1
-                        if done:
-                            break
-                    if error is None:
-                        raw_score = environment.evaluate()
-                        if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
-                            raise OsWorldRunnerError("invalid_evaluator_score")
-                        score, scored = float(raw_score), True
-                except ModelRequestFailure as failure:
-                    error = str(failure)
-                    try:
-                        raw_score = environment.evaluate()
-                        if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
-                            score, scored = float(raw_score), True
-                    except Exception:
-                        pass
-                except OsWorldRunnerError as failure:
-                    error = str(failure)
-                except Exception:
-                    error = "task_execution_failed"
-                results.append(TaskResult(category=task.category, task_id=task.task_id, score=score, scored=scored,
-                                          steps=steps, elapsed_s=round(time.monotonic() - started, 3), error=error))
-        finally:
-            try:
-                environment.close()
-            except Exception:
-                pass
-        return results
+        harness = _harness_prompt(Path(harness_path).resolve())
+        with self.loop(endpoint) as loop:
+            return [self.run_task(loop, task, harness=harness, endpoint=endpoint) for task in tasks]
 
 
 def aggregate_task_results(results: Sequence[TaskResult]) -> dict[str, float]:
@@ -486,8 +566,8 @@ def aggregate_task_results(results: Sequence[TaskResult]) -> dict[str, float]:
 
 
 __all__ = [
-    "DriverEndpoint", "ModelRequestFailure", "OsWorldProviderUnavailable", "OsWorldRunnerError", "OsWorldVisualRunner",
+    "DriverEndpoint", "ModelRequestFailure", "OsWorldProviderUnavailable", "OsWorldRunnerError", "OsWorldUnitRunner",
     "RunnerSettings", "TASK_PROFILE_SCHEMA", "TARGET_RUNTIME", "TaskResult", "TaskSpec", "UPSTREAM_COMMIT",
-    "UPSTREAM_REPOSITORY", "aggregate_task_results", "load_task_profile", "osworld_harness_manifest", "parse_task",
-    "task_input_manifest", "validate_osworld_harness",
+    "UPSTREAM_REPOSITORY", "aggregate_task_results", "desktop_env_digest", "load_task_profile",
+    "osworld_harness_manifest", "parse_loop_result", "parse_task", "task_input_manifest", "validate_osworld_harness",
 ]

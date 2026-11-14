@@ -1,0 +1,54 @@
+# What the in-unit DesktopEnv loop imports: desktop_env's controllers, setup
+# and every evaluator module (metrics/getters are imported eagerly), pinned to
+# the upstream requirements.txt at 8903ebeb where it pins. Provider SDKs
+# (cloud, docker, VM managers), agent/model clients and the guest-side server
+# stack are left out: the loop drives a VM another container runs, and its
+# model calls go through the evaluator's own relay.
+numpy~=1.26.0
+Pillow~=11.0.0
+gymnasium~=0.28.1
+requests
+websocket-client>=1.8.0
+pytz~=2024.1
+opencv-python-headless~=4.8.1.78
+matplotlib~=3.7.4
+psutil~=5.9.6
+tqdm~=4.65.0
+pandas~=2.2.3
+requests-toolbelt~=1.0.0
+filelock
+lxml
+cssselect
+xmltodict
+openpyxl
+python-docx
+python-pptx
+pypdf
+rapidfuzz
+pyacoustid
+ImageHash
+scikit-image
+librosa
+pymupdf
+chardet
+playwright
+backoff
+formulas
+pydrive
+fastdtw
+odfpy
+func-timeout
+beautifulsoup4
+PyYaml
+mutagen
+easyocr
+borb<3
+pypdf2
+pdfplumber
+wrapt_timeout_decorator
+gdown
+tldextract
+loguru
+dotenv
+json_minify
+json_repair

@@ -8,26 +8,46 @@ SHA-256. It excludes tasks marked `proxy`, `fixed_ip`, `googledrive`, or
 
 The inner condition evaluates an evaluator-owned `target_agent/osworld`
 harness. The target harness is intentionally a small portable surface:
-`AGENTS.md` plus optional `skills/*.md`; the Host runs its DeepSeek-backed
-visual action loop, controls the VM provider, and owns grading. The outer
+`AGENTS.md` plus optional `skills/*.md`; the Host runs its visual action loop
+through a metered model proxy, owns the VM and owns grading. The outer
 condition evaluates an `outer_rsi_agent/dsh` profile by starting a fresh DSH
 builder that edits a fresh target-harness seed before the same 30 tasks run.
 
-OSWorld needs a usable upstream provider and Ubuntu image. The default Docker
-condition requires KVM unless `allow_software_emulation` is explicitly enabled;
-Apple-Silicon Docker/Podman software emulation is not a practical full-profile
-environment. No task instruction, screenshot, model completion, typed content,
-or provider credential is written to evaluator receipts.
+## Where the VM runs
+
+Never on the control host. The evaluator holds its own container device
+(`container_compute`, normally the registered `rjob-container` backend) and
+refuses at prepare -- before any source, proxy or lease -- a device whose units
+do not offer `container` and `kvm`. Each scored candidate holds one lease of it;
+in that unit (`adapters/runner.py`):
+
+- a **loop container** from `{site:osworld_env_image}` receives the pinned
+  upstream `desktop_env/` tree and `adapters/unit_loop.py`, which runs upstream
+  `DesktopEnv` reset, steps and `evaluate()` for one task at a time;
+- per task, a fresh **VM container** from `{site:osworld_docker_image}` joins the
+  loop container's network namespace (`network: container:<loop>`), gets
+  `/dev/kvm`, and boots `path_to_vm` mounted read-only at `/System.qcow2`; the
+  image writes its own copy-on-write overlay inside the container, which is
+  removed with it. User-mode networking forwards the VM's OSWorld ports to the
+  loop's `localhost`;
+- the target model is reached through the platform's shared-file relay
+  (`driver_transport.delivery: shared_file`) on the loop's loopback, so no port
+  is opened between the control host and the unit.
+
+Only structural results (score, steps, a fixed error category, timings) leave
+the unit. No task instruction, screenshot, model completion, typed content, or
+provider credential is written to evaluator receipts.
 
 ## What the task owner supplies
 
-- **`osworld_provider`** and **`osworld_vm_path`** (site values): the upstream
-  provider name and the Ubuntu VM image it boots.
+- **Site values**: `osworld_provider` (`docker`), `osworld_vm_path` (the
+  Ubuntu qcow2 on the site's GPFS; the evaluator adds its directory to the
+  device's `host_data_dirs`, so units mount it at the same path),
+  `osworld_docker_image` (the upstream VM image, by digest) and
+  `osworld_env_image` (built from `env_image/Dockerfile`, by digest), plus the
+  `container_device_*` values the device needs.
 - **Dataset staging**: `{site:rsi_root}/source/sources/osworld`, the upstream
   checkout at the pinned commit.
-- **The host requirement**: with `provider_name: docker` the VM runs on the
-  control host, which must offer the `kvm` device (a readable and writable
-  `/dev/kvm`). The evaluator checks this at launch preflight
-  (`validate_backend`) and refuses the run before anything is allocated, naming
-  the opt-out: `allow_software_emulation: true`, which the task owner sets
-  knowingly.
+- **The device**: units with Docker and `/dev/kvm` and room for one VM
+  (`vm_cpus`, `vm_mem_gb`) beside the loop (`env_cpus`, `env_mem_gb`) inside
+  `container_unit`.

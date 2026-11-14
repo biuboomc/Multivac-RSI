@@ -1,21 +1,28 @@
-"""Host-owned OSWorld evaluation for a target-Agent harness artifact."""
+"""Host-owned OSWorld evaluation for a target-Agent harness artifact.
+
+The VM never runs on the control host. The evaluator holds its own container
+device -- a compute backend whose units offer ``container`` and ``kvm``, named by
+``container_compute`` and created through the run's compute plugins -- and
+scores each candidate on one lease of it (see ``runner.py``).
+"""
 from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import asdict
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Mapping, Sequence
 
 from .runner import (
     DriverEndpoint,
-    OsWorldVisualRunner,
+    OsWorldUnitRunner,
     RunnerSettings,
     TARGET_RUNTIME,
     TaskResult,
     TaskSpec,
     aggregate_task_results,
+    desktop_env_digest,
     load_task_profile,
     parse_task,
     task_input_manifest,
@@ -25,6 +32,8 @@ from .runner import (
 
 ADAPTER = "osworld_harness"
 CANDIDATE_KIND = "agent_harness"
+#: What a unit of the evaluator's own device must offer.
+REQUIRED_DEVICES = ("container", "kvm")
 
 
 def _sha256(path: Path) -> str:
@@ -36,23 +45,136 @@ def _safe_source_pin(value: Mapping[str, object] | None) -> dict[str, object]:
 
 
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
+    from rsiplat import driver_file_bridge
+    from rsiplat.compute import containers
+
     sources = {
         "evaluation.py": _sha256(Path(__file__)),
         "runner.py": _sha256(Path(__file__).with_name("runner.py")),
+        "unit_loop.py": _sha256(Path(__file__).with_name("unit_loop.py")),
+        "rsiplat/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
+        "rsiplat/compute/containers.py": _sha256(Path(containers.__file__)),
     }
     payload = json.dumps({"sources": sources, "protocol": dict(protocol)}, ensure_ascii=False,
                          sort_keys=True, separators=(",", ":")).encode("utf-8")
     return "osworld-harness@sha256:" + hashlib.sha256(payload).hexdigest()
 
 
+def runner_settings_and_driver(driver: Mapping[str, object], driver_transport: Mapping[str, object],
+                               **settings) -> tuple[RunnerSettings, dict[str, object], dict[str, object]]:
+    """The validated runner settings and target-model driver both OSWorld evaluators share."""
+    from rsiplat.agent_driver import AgentDriverSpec
+    from rsiplat.driver_transport import validate_transport
+
+    spec = AgentDriverSpec(**dict(driver))
+    if spec.kind != "openai_compatible" or spec.api_protocol != "chat_completions":
+        raise ValueError("OSWorld visual evaluation requires an OpenAI-compatible chat-completions driver")
+    transport = validate_transport(driver_transport)
+    if not transport or transport.get("service_binding"):
+        raise ValueError("OSWorld evaluation requires an external metered driver transport")
+    return RunnerSettings(**settings), spec.to_dict(), dict(transport)
+
+
+def pin_runner_images(settings: RunnerSettings) -> RunnerSettings:
+    """Both images by digest: a tag could move under a recorded fingerprint."""
+    from dataclasses import replace
+
+    from rsiplat.agent_cpu import assert_image_digest_pinned
+
+    return replace(settings, vm_image=assert_image_digest_pinned(settings.vm_image),
+                   env_image=assert_image_digest_pinned(settings.env_image))
+
+
+def container_device_config(container_compute, container_unit, *, settings: RunnerSettings):
+    """Validate the evaluator's own container device: ``{backend, options}`` plus its lease shape.
+
+    The unit must mount the VM disk's directory: when the device options do not
+    list it in ``host_data_dirs`` it is added here, so a run config names the
+    disk once (``path_to_vm``).
+    """
+    if (not isinstance(container_compute, Mapping) or not isinstance(container_compute.get("backend"), str)
+            or not isinstance(container_compute.get("options", {}), Mapping)):
+        raise ValueError("OSWorld container_compute must name the container device: {backend, options}")
+    unit = dict(container_unit or {})
+    if (set(unit) - {"image", "cpu", "mem_gb", "wall_s", "ready_timeout_s", "max_leases"}
+            or not isinstance(unit.get("image"), str)):
+        raise ValueError("OSWorld container_unit takes image, cpu, mem_gb, wall_s, ready_timeout_s, max_leases")
+    # One lease holds a whole 30-task evaluation: a VM of vm_cpus vCPUs beside the loop.
+    unit = {"cpu": 4, "mem_gb": 16, "wall_s": 12 * 3600, "ready_timeout_s": 3600, "max_leases": 64, **unit}
+    for name in ("cpu", "mem_gb", "wall_s", "ready_timeout_s", "max_leases"):
+        if isinstance(unit[name], bool) or not isinstance(unit[name], (int, float)) or unit[name] <= 0:
+            raise ValueError("OSWorld container_unit." + name + " must be positive")
+    if settings.vm_mem_gb + settings.env_mem_gb > unit["mem_gb"]:
+        raise ValueError("OSWorld VM and loop containers must fit inside container_unit.mem_gb")
+    options = dict(container_compute.get("options", {}))
+    disk_dir = str(PurePosixPath(settings.path_to_vm).parent)
+    data_dirs = list(options.get("host_data_dirs", ()))
+    if not any(PurePosixPath(disk_dir).is_relative_to(entry) for entry in data_dirs):
+        data_dirs.append(disk_dir)
+    options["host_data_dirs"] = data_dirs
+    return {"backend": container_compute["backend"], "options": options}, unit
+
+
+def create_container_backend(resolver, container_compute):
+    """The device, created through the run's compute plugins and refused unless it offers containers and KVM."""
+    from rsiplat.compute.devices import require_devices
+    from rsiplat.compute.resolver import ComputeBackendResolver
+
+    backend = (resolver or ComputeBackendResolver()).create(container_compute)
+    caps = backend.capabilities()
+    require_devices(REQUIRED_DEVICES, getattr(caps, "devices", frozenset()),
+                    where="OSWorld container_compute backend " + repr(caps.name)
+                          + " (the VM runs nested in its units, never on the control host)")
+    return backend
+
+
+def bind_container_host(context, backend, unit):
+    """An evaluator Host on the container device, charged to the run's accounting."""
+    from dataclasses import replace
+
+    from rsiplat.compute.lease import Role
+    from rsiplat.host import Host
+
+    task = context.package.task_spec
+    roles = dict(task.roles)
+    roles[Role.WORKER] = replace(roles[Role.WORKER], devices=REQUIRED_DEVICES)
+    task = replace(task, roles=roles, budget=replace(task.budget, lease_count=int(unit["max_leases"]),
+                                                      max_concurrent_leases=max(1, task.budget.max_concurrent_leases)))
+    return Host.create(task, backend, context.host.run_dir / "container_host", accounting_host=context.host)
+
+
+@contextmanager
+def container_lease(container_host, unit: Mapping[str, object], *, label: str = "osworld"):
+    """One lease on the container device and its nested-container handle, released whatever happens."""
+    from rsiplat.compute.containers import LeaseContainers
+    from rsiplat.compute.lease import LeaseSpec, Role
+    from rsiplat.compute.readiness import wait_compute_ready
+
+    compute = container_host.host_compute()
+    lease = compute.request(LeaseSpec(Role.WORKER, str(unit["image"]), int(unit["wall_s"]), cpu=unit["cpu"],
+                                      mem_gb=unit["mem_gb"], label=label + "-containers"))
+    try:
+        wait_compute_ready(compute, lease, unit["ready_timeout_s"])
+        boxes = LeaseContainers.on_lease(compute, lease, label=label)
+        try:
+            yield compute, lease, boxes
+        finally:
+            boxes.close()
+    finally:
+        compute.release(lease)
+
+
 class OsWorldHarnessScorer:
-    """One scoped model proxy for one candidate's complete 30-task score."""
+    """One container-device lease and one scoped model endpoint for one candidate's complete score."""
 
     def __init__(self, host, *, source_root: str | Path, tasks: Sequence[TaskSpec], settings: RunnerSettings,
                  input_manifest: Mapping[str, object], driver: Mapping[str, object],
                  driver_transport: Mapping[str, object], forbidden_agent_root: str | Path | None = None,
-                 runner_factory=OsWorldVisualRunner):
+                 runner_factory=OsWorldUnitRunner, container_host=None,
+                 container_unit: Mapping[str, object] | None = None):
         self.host = host
+        self.container_host = container_host
+        self.container_unit = dict(container_unit or {})
         self.source_root = Path(source_root).resolve()
         self.tasks = tuple(tasks)
         self.settings = settings
@@ -81,33 +203,20 @@ class OsWorldHarnessScorer:
                 raise ValueError("OSWorld task source changed after evaluator preparation")
 
     @contextmanager
-    def _session_driver(self):
+    def _session_driver(self, compute=None, lease=None):
         from rsiplat.agent_driver import AgentDriverSpec
-        from rsiplat.driver_proxy import DriverStreamProxy
-        from rsiplat.driver_transport import configured_model_client
+        from rsiplat.driver_transport import budgeted_endpoint
 
         spec = AgentDriverSpec(**self.driver)
-        transport = self.driver_transport
-        try:
-            journal = self.host.trajectory_journal()
-        except (AttributeError, TypeError):
-            journal = None
-
-        def on_failure(**fields):
-            if journal is not None:
-                journal.append("driver_upstream_failure", purpose="osworld_harness", **fields)
-
-        with configured_model_client(self.host, spec, transport) as client:
-            proxy = DriverStreamProxy(client, host=transport.get("listen_host", "0.0.0.0"),
-                                      port=transport.get("port", 0), on_failure=on_failure)
-            proxy.start()
-            try:
-                advertised = str(transport.get("advertise_host") or "127.0.0.1")
-                host_part = "[" + advertised + "]" if ":" in advertised else advertised
-                yield DriverEndpoint("http://" + host_part + ":" + str(proxy.server.server_port) + "/v1",
-                                     proxy.api_key, spec.model, spec.timeout_s)
-            finally:
-                proxy.close()
+        shared = {}
+        if self.driver_transport.get("delivery") == "shared_file":
+            # The lease's own Host-shared mount carries the bridge; nothing site-specific.
+            shared = {"shared_root": compute.host_mount_path(lease),
+                      "consumer_shared_root": compute.agent_mount_path(lease)}
+        with budgeted_endpoint(self.host, spec, self.driver_transport, purpose=ADAPTER, **shared) as endpoint:
+            yield DriverEndpoint(endpoint.base_url, endpoint.api_key, endpoint.model, spec.timeout_s,
+                                 scope_id=endpoint.scope_id, operation=endpoint.operation,
+                                 transport=endpoint.delivery, bridge_root=endpoint.bridge_root)
 
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path) -> list[TaskResult]:
         candidate = Path(candidate).resolve()
@@ -118,8 +227,11 @@ class OsWorldHarnessScorer:
         elif self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
         self._assert_inputs_unchanged()
-        with self._session_driver() as endpoint:
-            runner = self.runner_factory(self.settings, source_root=self.source_root)
+        if self.container_host is None:
+            raise RuntimeError("OSWorld scorer has no container device bound")
+        with container_lease(self.container_host, self.container_unit) as (compute, lease, boxes), \
+                self._session_driver(compute, lease) as endpoint:
+            runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
             return runner.evaluate(candidate, self.tasks, endpoint)
 
 
@@ -225,63 +337,50 @@ class OsWorldHarnessEvaluation:
     """Configured plugin for inner target-Agent harness self-iteration."""
 
     def __init__(self, *, source: str, split: str, driver: Mapping[str, object],
-                 driver_transport: Mapping[str, object], task_profile: str = "domains_n3_v1",
-                 target_runtime: str = TARGET_RUNTIME, provider_name: str = "docker", path_to_vm: str | None = None,
-                 region: str | None = None, headless: bool = True, screen_width: int = 1920,
-                 screen_height: int = 1080, max_steps: int = 15, task_timeout_s: int = 900,
-                 model_timeout_s: int = 120, model_max_tokens: int = 4096, action_pause_s: float = 1.0,
-                 allow_software_emulation: bool = False, enable_proxy: bool = False):
+                 driver_transport: Mapping[str, object], vm_image: str, env_image: str, path_to_vm: str,
+                 container_compute: Mapping[str, object], container_unit: Mapping[str, object],
+                 task_profile: str = "domains_n3_v1", target_runtime: str = TARGET_RUNTIME,
+                 provider_name: str = "docker", screen_width: int = 1920, screen_height: int = 1080,
+                 max_steps: int = 15, task_timeout_s: int = 900, model_timeout_s: int = 120,
+                 model_max_tokens: int = 4096, action_pause_s: float = 1.0, enable_proxy: bool = False,
+                 vm_cpus: int = 4, vm_ram_gb: int = 4, vm_mem_gb: int = 6, vm_disk_size_gb: int = 32,
+                 vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
+                 network: str = "default", relay_port: int = 18790):
         if not isinstance(source, str) or not source or "/" in source:
             raise ValueError("OSWorld source must name one configured source")
         if not isinstance(split, str) or not split:
             raise ValueError("OSWorld split is required")
         if target_runtime != TARGET_RUNTIME:
             raise ValueError("OSWorld evaluator supports only target_runtime=osworld")
-        from rsiplat.agent_driver import AgentDriverSpec
-        from rsiplat.driver_transport import validate_transport
-
-        spec = AgentDriverSpec(**dict(driver))
-        if spec.kind != "openai_compatible" or spec.api_protocol != "chat_completions":
-            raise ValueError("OSWorld visual evaluation requires an OpenAI-compatible chat-completions driver")
-        transport = validate_transport(driver_transport)
-        if not transport or transport.get("service_binding"):
-            raise ValueError("OSWorld evaluation requires an external metered driver transport")
         self.source_name, self.split, self.target_runtime = source, split, target_runtime
         self.task_profile = load_task_profile(task_profile)
-        self.settings = RunnerSettings(provider_name=provider_name, path_to_vm=path_to_vm, region=region,
-                                       headless=headless, screen_width=screen_width, screen_height=screen_height,
-                                       max_steps=max_steps, task_timeout_s=task_timeout_s, model_timeout_s=model_timeout_s,
-                                       model_max_tokens=model_max_tokens, action_pause_s=action_pause_s,
-                                       allow_software_emulation=allow_software_emulation, enable_proxy=enable_proxy)
-        self.driver, self.driver_transport = spec.to_dict(), dict(transport)
+        self.settings, self.driver, self.driver_transport = runner_settings_and_driver(
+            driver, driver_transport, vm_image=vm_image, env_image=env_image, path_to_vm=path_to_vm,
+            provider_name=provider_name, screen_width=screen_width, screen_height=screen_height,
+            max_steps=max_steps, task_timeout_s=task_timeout_s, model_timeout_s=model_timeout_s,
+            model_max_tokens=model_max_tokens, action_pause_s=action_pause_s, enable_proxy=enable_proxy,
+            vm_cpus=vm_cpus, vm_ram_gb=vm_ram_gb, vm_mem_gb=vm_mem_gb, vm_disk_size_gb=vm_disk_size_gb,
+            vm_ready_timeout_s=vm_ready_timeout_s, env_cpus=env_cpus, env_mem_gb=env_mem_gb, network=network,
+            relay_port=relay_port)
+        self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
+                                                                              settings=self.settings)
+        self.resolver = None
+        self.container_backend = None
+        self.container_host = None
         self.source_root: Path | None = None
         self.tasks: tuple[TaskSpec, ...] = ()
         self.input_manifest: Mapping[str, object] = {}
+        self.desktop_env_sha256 = ""
         self.fingerprint = ""
         self.scorer: OsWorldHarnessScorer | None = None
 
-    @property
-    def required_host_devices(self) -> tuple[str, ...]:
-        """The upstream Docker provider runs its VM on the control host itself.
-
-        ``allow_software_emulation`` is the explicit opt-out; any other
-        provider brings its own machine.
-        """
-        if self.settings.provider_name == "docker" and not self.settings.allow_software_emulation:
-            return ("kvm",)
-        return ()
-
-    def check_host_devices(self) -> None:
-        from rsiplat.compute.devices import detect_host_devices, require_devices
-        require_devices(self.required_host_devices, detect_host_devices(),
-                        where="the control host (OSWorld provider_name=docker runs its VM here; "
-                              "set allow_software_emulation to opt out)")
-
-    def validate_backend(self, backend):
-        """Launch preflight: refuse before any lease, proxy or VM exists."""
-        self.check_host_devices()
+    def configure_compute(self, resolver):
+        self.resolver = resolver
 
     def prepare(self, context):
+        # Refused here, before any source, proxy or lease exists.
+        self.container_backend = create_container_backend(self.resolver, self.container_compute)
+        self.settings = pin_runner_images(self.settings)
         source = Path(context.sources[self.source_name]).resolve()
         if not (source / "evaluation_examples" / "examples").is_dir():
             raise ValueError("OSWorld source lacks evaluation_examples/examples/")
@@ -291,6 +390,7 @@ class OsWorldHarnessEvaluation:
         self.tasks = tuple(parse_task(source, entry) for entry in self.task_profile["selection"])
         self.source_root = source
         self.input_manifest = task_input_manifest(self.tasks)
+        self.desktop_env_sha256 = desktop_env_digest(source)
         evaluation = context.package.host.run_intent.evaluation
         if (evaluation.get("baseline") or {}).get("reference_id") != "generation_harness":
             raise ValueError("OSWorld evaluation requires the generation_harness baseline")
@@ -299,8 +399,9 @@ class OsWorldHarnessEvaluation:
             "target_runtime": self.target_runtime, "split": self.split,
             "task_profile": {key: self.task_profile[key] for key in ("id", "sha256", "upstream_git_commit")},
             "input_manifest": self.input_manifest, "runner": self.settings.protocol(),
+            "desktop_env_sha256": self.desktop_env_sha256,
             "driver": {key: self.driver[key] for key in ("kind", "model", "timeout_s", "api_protocol", "output_limit_parameter")},
-            "driver_transport": {key: self.driver_transport[key] for key in ("kind", "bounds_plugin", "options", "advertise_host") if key in self.driver_transport},
+            "driver_transport": {key: self.driver_transport[key] for key in ("kind", "bounds_plugin", "options", "advertise_host", "delivery") if key in self.driver_transport},
         }
         self.fingerprint = evaluator_fingerprint(protocol)
         metrics = [dict(metric) for metric in evaluation.get("metrics", ())]
@@ -311,7 +412,8 @@ class OsWorldHarnessEvaluation:
             "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
             "required_capabilities": ["asynchronous"], "metrics": metrics,
             "evaluator_runtime": {"fingerprint": self.fingerprint, "target_runtime": self.target_runtime,
-                                  "task_profile": self.task_profile["id"], "provider_name": self.settings.provider_name},
+                                  "task_profile": self.task_profile["id"], "provider_name": self.settings.provider_name,
+                                  "vm_image": self.settings.vm_image, "env_image": self.settings.env_image},
             "baseline": {"required": True, "reference_id": "generation_harness",
                          "comparison": "generation_harness", "metric": "overall_score"},
         }
@@ -331,10 +433,12 @@ class OsWorldHarnessEvaluation:
     def bind(self, context, registry, workspace):
         if self.source_root is None or not self.fingerprint:
             raise RuntimeError("OSWorld evaluator was not prepared")
+        self.container_host = bind_container_host(context, self.container_backend, self.container_unit)
         self.scorer = OsWorldHarnessScorer(context.host, source_root=self.source_root, tasks=self.tasks,
                                            settings=self.settings, input_manifest=self.input_manifest,
                                            driver=self.driver, driver_transport=self.driver_transport,
-                                           forbidden_agent_root=workspace)
+                                           forbidden_agent_root=workspace, container_host=self.container_host,
+                                           container_unit=self.container_unit)
         register_osworld_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint, split=self.split,
                                     baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json")
 
@@ -351,8 +455,14 @@ class OsWorldHarnessEvaluation:
         validate_osworld_harness(path)
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
 
+    def close(self, context):
+        if self.container_host is not None:
+            self.container_host.close()
+
 
 __all__ = [
     "ADAPTER", "CANDIDATE_KIND", "OsWorldHarnessAdapter", "OsWorldHarnessEvaluation", "OsWorldHarnessScorer",
-    "evaluator_fingerprint", "register_osworld_evaluation",
+    "REQUIRED_DEVICES", "bind_container_host", "container_device_config", "container_lease",
+    "create_container_backend", "evaluator_fingerprint", "pin_runner_images", "register_osworld_evaluation",
+    "runner_settings_and_driver",
 ]

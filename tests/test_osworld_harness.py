@@ -76,9 +76,39 @@ def _transport():
     }
 
 
+VM_IMAGE = "registry.test/osworld-vm@sha256:" + "1" * 64
+ENV_IMAGE = "registry.test/osworld-env@sha256:" + "2" * 64
+
+
+def _device_options(tmp_path: Path, **overrides):
+    """The evaluator's container device: a fake backend selected through the run's resolver."""
+    disk = tmp_path / "vms/ubuntu/Ubuntu.qcow2"
+    return {"vm_image": VM_IMAGE, "env_image": ENV_IMAGE, "path_to_vm": str(disk),
+            "container_compute": {"backend": "fake-container-device", "options": {}},
+            "container_unit": {"image": "registry.test/unit@sha256:" + "3" * 64}, **overrides}
+
+
+def _resolver(devices=("container", "kvm")):
+    from rsiplat.compute.backend import Capabilities
+    from rsiplat.compute.resolver import ComputeBackendResolver
+
+    created = []
+
+    class Device:
+        def __init__(self, **options):
+            created.append(options)
+
+        def capabilities(self):
+            return Capabilities(name="fake-container-device", devices=frozenset(devices))
+
+    return ComputeBackendResolver({"fake-container-device": Device}), created
+
+
 def _source_and_profile(tmp_path: Path):
     runner = _runner_module()
     source = tmp_path / "osworld"
+    (source / "desktop_env").mkdir(parents=True)
+    (source / "desktop_env/__init__.py").write_text("", encoding="utf-8")
     task_path = source / "evaluation_examples/examples/chrome/unit-task.json"
     task_path.parent.mkdir(parents=True)
     raw = json.dumps({
@@ -217,19 +247,25 @@ def test_inner_and_outer_plugins_prepare_a_pinned_synthetic_protocol(tmp_path):
         package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=run_evaluation))),
     )
     inner = evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
-                                                 driver_transport=_transport())
+                                                 driver_transport=_transport(), **_device_options(tmp_path))
     inner.task_profile = profile
+    resolver, created = _resolver()
+    inner.configure_compute(resolver)
     fields = inner.prepare(context)
     assert fields["adapter"] == "osworld_harness"
     assert fields["evaluator_runtime"]["target_runtime"] == "osworld"
     assert fields["evaluator_runtime"]["fingerprint"].startswith("osworld-harness@sha256:")
+    assert fields["evaluator_runtime"]["vm_image"] == VM_IMAGE
+    # The unit mounts the VM disk's directory; the run config named the disk once.
+    assert created[-1]["host_data_dirs"] == [str(tmp_path / "vms/ubuntu")]
 
     nested = outer.OsWorldOuterHarnessEvaluation(
         source="osworld", inner_seed_source="seed", split="unit", driver=_driver(), driver_transport=_transport(),
         outer_driver=_driver(), outer_driver_transport=_transport(),
-        outer_worker_image="worker@sha256:" + "1" * 64, runtime_source_root=ROOT,
+        outer_worker_image="worker@sha256:" + "1" * 64, runtime_source_root=ROOT, **_device_options(tmp_path),
     )
     nested.task_profile = profile
+    nested.configure_compute(resolver)
     nested_fields = nested.prepare(context)
     assert nested_fields["adapter"] == "osworld_outer_harness"
     assert nested_fields["evaluator_runtime"]["outer_runtime"] == "dsh"
@@ -274,8 +310,125 @@ def test_outer_builder_returns_only_a_target_harness_manifest(tmp_path, monkeypa
     assert json.loads(manifest)["generated_harness"]["files"] == ["AGENTS.md"]
 
 
-def test_osworld_target_runtime_is_not_an_outer_profile_runtime():
+def test_osworld_target_runtime_is_not_an_outer_profile_runtime(tmp_path):
     evaluation = _adapter_module()
     with pytest.raises(ValueError, match="target_runtime=osworld"):
         evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
-                                             driver_transport=_transport(), target_runtime="codex")
+                                             driver_transport=_transport(), target_runtime="codex",
+                                             **_device_options(tmp_path))
+
+
+def test_the_vm_runs_on_a_container_device_with_kvm_never_the_control_host(tmp_path):
+    """Refused at prepare -- before any source, proxy or lease -- when the device lacks KVM."""
+    from rsiplat.compute.devices import DeviceRequirementError
+
+    evaluation = _adapter_module()
+    plugin = evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+                                                  driver_transport=_transport(), **_device_options(tmp_path))
+    assert not hasattr(plugin, "validate_backend")  # nothing is checked on the control host
+    resolver, _ = _resolver(devices=("container",))
+    plugin.configure_compute(resolver)
+    context = SimpleNamespace(sources={}, source_pins={})
+    with pytest.raises(DeviceRequirementError, match="fake-container-device.*device kvm"):
+        plugin.prepare(context)
+    with pytest.raises(ValueError, match="mem_gb"):
+        evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+                                             driver_transport=_transport(),
+                                             **_device_options(tmp_path, container_unit={"image": "u", "mem_gb": 8}))
+    with pytest.raises(ValueError, match="provider_name=docker"):
+        evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+                                             driver_transport=_transport(),
+                                             **_device_options(tmp_path, provider_name="aws"))
+
+
+class _RecordingDevice:
+    """``compute.container.*`` as the platform's LeaseContainers sends them, answered in memory."""
+
+    def __init__(self, tmp_path: Path, *, loop_stdout: str):
+        self.calls: list[tuple[str, dict]] = []
+        self.loop_stdout = loop_stdout
+        self.tmp_path = tmp_path
+
+    def __call__(self, capability_id, **arguments):
+        self.calls.append((capability_id, arguments))
+        if capability_id == "compute.container.exec" and arguments["argv"][:2] == ["python3", "/opt/rsi-osworld/unit_loop.py"]:
+            return {"exit_code": 0, "stdout": self.loop_stdout, "stderr": "upstream log text"}
+        if capability_id == "compute.container.copy_out":
+            Path(arguments["dst"]).write_bytes(b"\x89PNG fake")
+        return {"exit_code": 0, "stdout": "", "stderr": ""}
+
+    def named(self, capability_id):
+        return [arguments for called, arguments in self.calls if called == capability_id]
+
+
+def test_a_task_runs_in_a_fresh_vm_container_beside_the_loop(tmp_path):
+    from rsiplat.compute.containers import LeaseContainers
+
+    runner, source, entry, _ = _source_and_profile(tmp_path)
+    task = runner.parse_task(source, entry)
+    settings = runner.RunnerSettings(vm_image=VM_IMAGE, env_image=ENV_IMAGE, path_to_vm="/data/vms/Ubuntu.qcow2")
+    line = runner.RESULT_MARKER + json.dumps({"score": 0.0, "scored": True, "steps": 1, "error": None,
+                                              "timings": {"vm_ready_s": 41.5, "first_screenshot_s": 60.0}})
+    device = _RecordingDevice(tmp_path, loop_stdout="noise\n" + line + "\n")
+    boxes = LeaseContainers(device, label="osworld")
+    unit = runner.OsWorldUnitRunner(settings, source_root=source, containers=boxes)
+    with unit.loop() as loop:
+        result = unit.run_task(loop, task, harness="Observe before acting.",
+                               scripted_actions=[{"action": "click", "x": 3, "y": 4}],
+                               screenshot_to=tmp_path / "first.png")
+    assert (result.score, result.scored, result.steps, result.error) == (0.0, True, 1, None)
+    assert unit.timings[-1]["vm_ready_s"] == 41.5
+    runs = device.named("compute.container.run")
+    loop_run, vm_run = runs
+    assert loop_run["image"] == ENV_IMAGE and loop_run["network"] == "default" and not loop_run["devices"]
+    # The VM joins the loop's network namespace: its ports are the loop's localhost.
+    assert vm_run["image"] == VM_IMAGE and vm_run["network"] == "container:" + loop_run["name"]
+    assert vm_run["devices"] == ["kvm"]
+    assert vm_run["mounts"] == [{"src": "/data/vms/Ubuntu.qcow2", "dst": "/System.qcow2", "read_only": True}]
+    assert vm_run["env"]["NETWORK"] == "user" and vm_run["env"]["USER_PORTS"] == "5000,9222,8080"
+    copied = [arguments["dst"] for arguments in device.named("compute.container.copy_in")]
+    assert copied == ["/opt/rsi-osworld/source/desktop_env", "/opt/rsi-osworld/unit_loop.py"]
+    removed = [arguments["name"] for arguments in device.named("compute.container.remove")]
+    assert removed == [vm_run["name"], loop_run["name"]] and not boxes.started
+    request = json.loads(next(arguments["input_text"] for arguments in device.named("compute.container.exec")
+                              if arguments["argv"][-1].endswith("/request.json")))
+    assert request["model"] is None and request["scripted_actions"] == [{"action": "click", "x": 3, "y": 4}]
+    assert (tmp_path / "first.png").read_bytes().startswith(b"\x89PNG")
+
+
+def test_a_scored_task_reaches_the_model_only_through_the_loop_relay(tmp_path):
+    from rsiplat.compute.containers import LeaseContainers
+
+    runner, source, entry, _ = _source_and_profile(tmp_path)
+    task = runner.parse_task(source, entry)
+    settings = runner.RunnerSettings(vm_image=VM_IMAGE, env_image=ENV_IMAGE, path_to_vm="/data/vms/Ubuntu.qcow2")
+    device = _RecordingDevice(tmp_path, loop_stdout="no result line")
+    endpoint = runner.DriverEndpoint("http://control.test:1/v1", "scoped-key-value", "m", 60, scope_id="s",
+                                     transport="shared_file", bridge_root="/workspace/mount_space/bridge-1")
+    unit = runner.OsWorldUnitRunner(settings, source_root=source, containers=LeaseContainers(device, label="t"))
+    harness = _target_harness(tmp_path / "harness")
+    results = unit.evaluate(harness, [task], endpoint)
+    assert results[0].error == "loop_result_missing" and not results[0].scored
+    loop_run = device.named("compute.container.run")[0]
+    assert loop_run["mounts"] == [{"src": "/workspace/mount_space/bridge-1", "dst": "/run/rsi-osworld-bridge"}]
+    request = json.loads(next(arguments["input_text"] for arguments in device.named("compute.container.exec")
+                              if arguments["argv"][-1].endswith("/request.json")))
+    assert request["model"]["base_url"] == "http://127.0.0.1:18790/v1" and request["scripted_actions"] is None
+    # The scoped key travels only on exec stdin, never in an argv.
+    assert all("scoped-key-value" not in " ".join(map(str, arguments.get("argv", ())))
+               for _, arguments in device.calls)
+    assert not device.named("compute.container.copy_out")  # no screenshot leaves a scored task
+
+
+def test_the_unit_loop_attaches_to_the_sibling_vm_and_reports_structure_only():
+    loop = importlib.import_module(_adapter_module().__package__ + ".unit_loop")
+    provider = loop.AttachedProvider(ready_timeout_s=1)
+    assert provider.get_ip_address("attached") == "localhost:5000:9222:8006:8080"
+    with pytest.raises(loop.LoopError, match="vm_reuse_refused"):
+        provider.revert_to_snapshot("attached", "init_state")
+    runner = _runner_module()
+    parsed = runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
+        {"score": 1, "scored": True, "steps": 2, "error": None, "timings": {"x": 1}, "instruction": "dropped"}))
+    assert parsed == {"score": 1.0, "scored": True, "steps": 2, "error": None, "timings": {"x": 1.0}}
+    with pytest.raises(runner.OsWorldRunnerError, match="loop_result_invalid"):
+        runner.parse_loop_result(loop.RESULT_MARKER + json.dumps({"score": True, "scored": True, "steps": 0}))
