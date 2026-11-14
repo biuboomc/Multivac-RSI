@@ -490,6 +490,13 @@ def _start_config(args) -> dict:
 
 
 def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive):
+    # Every turn runs under the configured turn bound (rsiplat.runner.turn_watch):
+    # a turn whose processes go silent ends with a report instead of holding
+    # the lease until the wall, as v02acc-g2-pi-epfl6-20261112a did for ten hours.
+    from rsiplat.runner.session_liveness import heartbeat_writer
+    from rsiplat.runner.turn_watch import watched
+    harness = watched(harness, beat=heartbeat_writer(
+        session_id=args.session_id, interval_s=int(_seconds("RSI_SESSION_HEARTBEAT_S", 60))))
     try:
         from rsiplat.initialization import load_opening_brief, prepare_turn_prompt, write_opening_brief
 

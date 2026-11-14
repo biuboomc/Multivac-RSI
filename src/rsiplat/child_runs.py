@@ -503,7 +503,10 @@ def child_result(run_dir: Path) -> dict:
         value = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         return {}
-    return {key: value.get(key) for key in ("ok", "stop", "task_finalization")} if isinstance(value, dict) else {}
+    if not isinstance(value, dict):
+        return {}
+    return {key: value.get(key) for key in ("ok", "stop", "task_finalization", "structure_replacements")
+            if key in value or key != "structure_replacements"}
 
 
 class ChildRunService:

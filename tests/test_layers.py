@@ -1593,7 +1593,7 @@ def _loop_declaration():
             "observe->change": {"nobody": "nothing between them here"}}}
 
 
-def _loop_committer(tmp_path, *, lower_object="base-harness"):
+def _loop_committer(tmp_path, *, lower_object="base-harness", cycle="configured_loop"):
     """A coordinator with an activation already open.
 
     Opening one for real needs the lower run to finish a round and the
@@ -1613,6 +1613,10 @@ def _loop_committer(tmp_path, *, lower_object="base-harness"):
         workspace=host.workspace, profile=AgentProfile(host, "dsh", None), link=None,
         poll_s=0.02, final_review=False, lower_object=lower_object)
     coordinator.lower_id = coordinator.service.child.id
+    if cycle is not None:
+        # What the lower run says its rounds are; only a configured loop takes a loop.
+        base.layer_link.declare_cycle(cycle)
+        coordinator._observe(base.layer_link.status())
     coordinator.current = {"id": "a001", "round": 1, "kind": "round", "state": "open",
                            "opened_at": 0.0, "turns": 1, "answered_turns": 1,
                            "decision": None, "lower_version": "v000", "workdir": "layer/a001"}
@@ -1829,7 +1833,7 @@ def test_a_loop_stack_that_cannot_name_the_object_below_is_told_so_in_the_brief(
 def test_the_lower_run_says_what_its_rounds_are_and_the_layer_reads_it(tmp_path):
     """A layer cannot work this out from its own declaration: ``declare`` gives
     the base cycle ``all_free`` whether an Agent or the loop runner walks it."""
-    base, coordinator = _loop_committer(tmp_path)
+    base, coordinator = _loop_committer(tmp_path, cycle=None)
     assert base.layer_link.status()["cycle"] == "agent_session"
     assert coordinator.lower_cycle is None and not coordinator.lower_is_loop
     base.layer_link.declare_cycle("configured_loop")
@@ -1839,3 +1843,81 @@ def test_the_lower_run_says_what_its_rounds_are_and_the_layer_reads_it(tmp_path)
     assert LayerAction(coordinator).describe()["lower_cycle"] == "configured_loop"
     with pytest.raises(ValueError, match="one of"):
         base.layer_link.declare_cycle("something else")
+
+
+def test_a_layered_finalization_counts_the_structure_replacements_below_it(tmp_path):
+    """v02bfix-a3-20261113c: two loop_structure_replaced events in the child's
+    trajectory and no count in the layer's task_finalization. The count is read
+    from the lower run's own events, through the record the layer keeps."""
+    from rsiplat.task_evaluations.layer import LayerEvaluation
+    base = _Host(tmp_path / "L0", broker=_Broker())
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _Host(tmp_path / "L1")
+    service = _Service(base, lambda: True)
+    coordinator = LayerCoordinator(
+        host, structure=_declare(1, {"activation": {"plugin": "schedule",
+                                                    "options": {"first_round": 99}}}),
+        index=1, service=service, lower_harness=_harness(tmp_path / "lh"),
+        workspace=host.workspace, profile=AgentProfile(host, "dsh", _harness(tmp_path / "ph")),
+        link=None, poll_s=0.02)
+    coordinator.lower_id = service.child.id
+    coordinator.close()
+    trajectory = Path(base.run_dir) / "monitor_trajectory.jsonl"
+    with trajectory.open("a", encoding="utf-8") as stream:
+        for round_ in (2, 3):
+            stream.write(json.dumps({"event": "loop_structure_replaced", "round": round_,
+                                     "version": f"L0-lower-loop@v{round_:04d}", "depth": 1}) + "\n")
+    assert coordinator.lower_record()["run_dir"] == str(base.run_dir)
+    evaluation = LayerEvaluation.__new__(LayerEvaluation)
+    evaluation.coordinator, evaluation.accepted = coordinator, "top"
+    assert evaluation.final(None, None)["structure_replacements"] == 2
+
+
+def test_a_loop_is_refused_when_the_cycle_below_is_not_a_configured_loop(tmp_path):
+    """Below an Agent session or another layer, ``apply_loop`` would accept the
+    structure and the release would carry it down, but only ``loop_host`` reads
+    it, so it was silently dropped. ``_lower_object`` names L{n}-lower-loop at
+    L1 and above, so the object check never stood in for this."""
+    for cycle in (None, "agent_session"):
+        base, coordinator = _loop_committer(tmp_path / str(cycle), cycle=cycle)
+        assert not coordinator.lower_is_loop and coordinator.lower_object
+        with pytest.raises(LayerError, match="not a configured loop") as refused:
+            coordinator.commit_loop("one operation at change", _loop_declaration())
+        assert "rsiplat layer commit -m" in str(refused.value)
+        assert base.layer_link._pending_loop is None
+        assert coordinator.ledger.versions("L1-lower-loop") == []
+        assert coordinator.current["state"] == "open"
+
+
+def test_a_layer_over_a_layer_cannot_commit_a_loop(tmp_path):
+    _base, coordinator = _loop_committer(tmp_path)
+    coordinator.lower_is_layer = True
+    with pytest.raises(LayerError, match="another layer"):
+        coordinator.commit_loop("x", _loop_declaration())
+
+
+def _with_layer_operation(nested):
+    declaration = _loop_declaration()
+    stack = {"name": "stack", "plugin": "layer", "outputs": ["candidate"]}
+    if not nested:
+        declaration["positions"]["change"] = [stack]
+        return declaration
+    inner = _loop_declaration()
+    inner["positions"]["change"] = [stack]
+    declaration["positions"]["change"] = [{"name": "inner", "newloop": inner,
+                                           "outputs": ["candidate"]}]
+    return declaration
+
+
+def test_a_loop_that_selects_the_layer_operation_is_refused_at_commit(tmp_path):
+    """It passed every check and failed in the lower run at the round it took
+    effect: "a layer with nothing below it"."""
+    from rsiplat.loop_structure import parse_declared_loop, require_total
+    for nested in (False, True):
+        declaration = _with_layer_operation(nested)
+        require_total(parse_declared_loop(declaration))  # the language itself accepts it
+        base, coordinator = _loop_committer(tmp_path / str(nested))
+        with pytest.raises(LayerError, match="selects the 'layer' operation"):
+            coordinator.commit_loop("stack a layer", declaration)
+        assert base.layer_link._pending_loop is None
+        assert coordinator.ledger.versions("L1-lower-loop") == []
