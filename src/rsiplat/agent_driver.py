@@ -14,11 +14,14 @@ an accidentally newly-trained model from becoming its own controller.
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import re
 import socket
 import time
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Mapping, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -80,6 +83,63 @@ _BALANCE_IN_TEXT = re.compile(
 PROBE_TIMEOUT_S = 30.0
 #: The Responses API refuses ``max_output_tokens`` below this.
 RESPONSES_MIN_OUTPUT_TOKENS = 16
+
+#: Statuses that say "not now", not "not this request": rate limiting and the
+#: gateway/upstream 5xx family. Every other 4xx is a statement about the
+#: request itself (key, model, body) and sending it again changes nothing.
+RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+#: Defaults for :class:`AgentDriverSpec`'s retry fields. Four attempts with
+#: 2s/4s/8s between them ride out a gateway blip (v02cpu-flashrsi-20261114a
+#: lost two improving rounds to one 502) without hiding an outage.
+DEFAULT_RETRY_ATTEMPTS = 4
+DEFAULT_RETRY_BASE_DELAY_S = 2.0
+DEFAULT_RETRY_MAX_DELAY_S = 30.0
+#: Transport failures urllib raises *before any response is read*. urllib
+#: wraps errors from connecting and sending the request in ``URLError``; an
+#: error while reading the status line or body (a read timeout, a reset after
+#: the request was delivered) surfaces unwrapped. Only the wrapped ones are
+#: resent: a request the provider may already be generating for is never sent
+#: twice, because a second send could bill twice for one answer.
+_RETRYABLE_TRANSPORT = (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError,
+                        TimeoutError, socket.timeout)
+
+_log = logging.getLogger(__name__)
+
+
+def transient_failure(error: BaseException) -> tuple[int | None, str] | None:
+    """``(status, reason)`` when ``error`` may be sent again, else ``None``.
+
+    ``reason`` is a status or an exception class name -- never an exception
+    message, which can carry a URL or a credential.
+    """
+    if isinstance(error, HTTPError):
+        code = getattr(error, "code", None)
+        return (int(code), f"HTTP {int(code)}") if code in RETRYABLE_STATUSES else None
+    if isinstance(error, URLError) and isinstance(error.reason, _RETRYABLE_TRANSPORT):
+        return None, type(error.reason).__name__
+    return None
+
+
+def retry_after_s(error: BaseException, *, now: Callable[[], float] = time.time) -> float | None:
+    """The response's ``Retry-After`` in seconds (delta or HTTP-date), if stated."""
+    headers = getattr(error, "headers", None)
+    try:
+        value = headers.get("Retry-After") if headers is not None else None
+    except Exception:  # noqa: BLE001 - a malformed header object states nothing
+        return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            seconds = parsedate_to_datetime(value).timestamp() - now()
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+    if not math.isfinite(seconds):
+        return None
+    return max(0.0, seconds)
 
 
 def _error_body_fields(body: object) -> tuple[Any, Any, Any]:
@@ -233,6 +293,13 @@ class AgentDriverSpec:
     hidden thinking before visible text.  ``complete`` adds it to the caller's
     visible-output limit so a protocol written for non-reasoning models (for
     example a 1024-token monitor verdict) is not truncated by hidden tokens.
+
+    ``retry_attempts`` bounds how many times one host-side request is sent
+    when the failure is transient (see :func:`transient_failure`); 1 disables
+    retry. The wait before attempt ``n+1`` is ``retry_base_delay_s * 2**(n-1)``
+    capped at ``retry_max_delay_s``, or the response's ``Retry-After`` when that
+    is longer. A ``Retry-After`` beyond ``retry_max_delay_s`` ends the retries:
+    the provider said not before then, and this driver will not wait that long.
     """
 
     kind: str = "local_serve"
@@ -244,6 +311,9 @@ class AgentDriverSpec:
     output_limit_parameter: str = "max_tokens"
     api_protocol: str = "chat_completions"
     reasoning_allowance: int = 0
+    retry_attempts: int = DEFAULT_RETRY_ATTEMPTS
+    retry_base_delay_s: float = DEFAULT_RETRY_BASE_DELAY_S
+    retry_max_delay_s: float = DEFAULT_RETRY_MAX_DELAY_S
 
     def __post_init__(self) -> None:
         if not self.base_url.strip():
@@ -260,6 +330,26 @@ class AgentDriverSpec:
             raise ValueError("agent driver output_limit_parameter is invalid")
         if type(self.reasoning_allowance) is not int or self.reasoning_allowance < 0:
             raise ValueError("agent driver reasoning_allowance must be a non-negative integer")
+        if type(self.retry_attempts) is not int or not 1 <= self.retry_attempts <= 20:
+            raise ValueError("agent driver retry_attempts must be an integer from 1 to 20")
+        for name in ("retry_base_delay_s", "retry_max_delay_s"):
+            value = getattr(self, name)
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or value < 0):
+                raise ValueError(f"agent driver {name} must be a finite non-negative number")
+        if self.retry_max_delay_s < self.retry_base_delay_s:
+            raise ValueError("agent driver retry_max_delay_s must not be below retry_base_delay_s")
+
+    def retry_settings(self) -> dict[str, object]:
+        """The retry fields that differ from the defaults (identity stays unchanged otherwise)."""
+        out: dict[str, object] = {}
+        if self.retry_attempts != DEFAULT_RETRY_ATTEMPTS:
+            out["retry_attempts"] = self.retry_attempts
+        if self.retry_base_delay_s != DEFAULT_RETRY_BASE_DELAY_S:
+            out["retry_base_delay_s"] = self.retry_base_delay_s
+        if self.retry_max_delay_s != DEFAULT_RETRY_MAX_DELAY_S:
+            out["retry_max_delay_s"] = self.retry_max_delay_s
+        return out
 
     @property
     def normalized_base_url(self) -> str:
@@ -282,6 +372,7 @@ class AgentDriverSpec:
             "api_protocol": self.api_protocol,
             # Omitted at the default so existing driver identities are unchanged.
             **({"reasoning_allowance": self.reasoning_allowance} if self.reasoning_allowance else {}),
+            **self.retry_settings(),
         }
 
     @classmethod
@@ -295,7 +386,16 @@ class AgentDriverSpec:
         protocol = src.get("RSI_AGENT_API_PROTOCOL", "chat_completions")
         parameter = src.get("RSI_AGENT_OUTPUT_LIMIT_PARAMETER") or (
             "max_output_tokens" if protocol == "responses" else "max_tokens")
+
+        def number(name: str, default, kind):
+            try:
+                return kind(src.get(name) or default)
+            except ValueError:
+                return default
         return cls(
+            retry_attempts=number("RSI_AGENT_RETRY_ATTEMPTS", DEFAULT_RETRY_ATTEMPTS, int),
+            retry_base_delay_s=number("RSI_AGENT_RETRY_BASE_DELAY_S", DEFAULT_RETRY_BASE_DELAY_S, float),
+            retry_max_delay_s=number("RSI_AGENT_RETRY_MAX_DELAY_S", DEFAULT_RETRY_MAX_DELAY_S, float),
             kind=(src.get("RSI_AGENT_DRIVER") or "local_serve").strip().lower(),
             base_url=(src.get("RSI_AGENT_BASE_URL") or src.get("RSI_AGENT_SERVE_URL")
                       or src.get("RSI_SERVE_URL") or src.get("OPENAI_BASE_URL") or "").strip(),
@@ -349,8 +449,14 @@ class OpenAICompatibleDriver:
         request_token_bound: Callable[[str, bytes], int] | None = None,
         request_context=None,
         request_prepare: Callable[[str, bytes], bytes] | None = None,
+        sleeper: Callable[[float], None] | None = None,
     ) -> None:
         self.spec = spec
+        self._sleep = sleeper or time.sleep
+        #: Where each retry is recorded; the metered budget's own ledger when
+        #: there is one, else whatever :meth:`observe_retries` was given.
+        self._retry_ledger = getattr(budget, "ledger", None)
+        self._retry_ref = "driver"
         self._api_key = api_key
         self._opener = opener or urlopen
         if (budget is None) != (request_token_bound is None):
@@ -408,7 +514,115 @@ class OpenAICompatibleDriver:
         key = src.get(key_env) if key_env else (src.get("RSI_AGENT_API_KEY") or None)
         return cls(spec, api_key=key)
 
+    def observe_retries(self, ledger, *, ref: str = "driver") -> None:
+        """Record this driver's retries in ``ledger``; the first ledger given is kept.
+
+        A metered driver already records in its own budget's ledger. An
+        unmetered one is told where by whoever meters it
+        (:meth:`rsiplat.agent._MeteredLLM`), so a recovered 502 still shows in
+        the run's records instead of vanishing into a successful call.
+        """
+        if self._retry_ledger is None and ledger is not None:
+            self._retry_ledger = ledger
+            self._retry_ref = str(ref or "driver")
+
+    def _scrub(self, text: str) -> str:
+        """Remove the real credential value, wherever it appears."""
+        return text.replace(self._api_key, "[REDACTED]") if self._api_key else text
+
+    def _note_retry(self, path: str, attempt: int, *, status: int | None, reason: str,
+                    delay_s: float | None, retry_after: float | None, outcome: str) -> None:
+        """One retry decision, as a log line and (when there is one) a ledger entry.
+
+        Only the operation path, a status integer and an exception *class name*
+        are recorded -- never an exception message or URL -- and the line is
+        scrubbed of the real key value besides.
+        """
+        attempts = self.spec.retry_attempts
+        data = {"category": "transient", "retryable": True, "status_code": status,
+                "reason": self._scrub(reason), "operation": path, "attempt": attempt,
+                "attempts": attempts, "delay_s": delay_s, "retry_after_s": retry_after,
+                "outcome": outcome}
+        line = (f"agent driver {path} attempt {attempt}/{attempts} failed transiently "
+                f"({data['reason']}); " + (f"retrying in {delay_s:.1f}s" if outcome == "retrying"
+                                          else f"not retried: {outcome}"))
+        _log.warning("%s", self._scrub(line))
+        if self._retry_ledger is not None:
+            from rsiplat.budget import LedgerKind
+            try:
+                self._retry_ledger.record(LedgerKind.PROVIDER_ERROR, ref=self._retry_ref, charged=False,
+                                          note="driver retry: " + outcome, data=data)
+            except Exception:  # noqa: BLE001 - evidence must not turn a retry into a failure
+                _log.exception("agent driver could not record a retry in the ledger")
+
+    def _retry_delay(self, attempt: int, error: BaseException) -> tuple[float | None, float | None]:
+        """``(delay, retry_after)``; delay ``None`` when Retry-After exceeds the cap."""
+        spec = self.spec
+        backoff = min(spec.retry_max_delay_s, spec.retry_base_delay_s * (2 ** (attempt - 1)))
+        stated = retry_after_s(error)
+        if stated is None:
+            return backoff, None
+        if stated > spec.retry_max_delay_s:
+            return None, stated
+        return max(backoff, stated), stated
+
     def _request(self, path: str, payload: bytes | None = None) -> dict:
+        """One logical request, resent on a transient failure.
+
+        Retry sits *outside* the request budget: each attempt is its own
+        ``BudgetedDriverRequests.execute`` with its own reservation identity.
+        A failed attempt was dispatched, so execute leaves its reservation
+        ``uncertain`` at the full bound -- a gateway 502 does not prove the
+        upstream billed nothing -- and the next attempt must be admitted
+        afresh. That way no attempt is ever sent without a reservation of its
+        own (budget cannot be bypassed by retrying inside one charge), no
+        identity is reserved or dispatched twice, and an exhausted budget stops
+        the retries. A retry the budget refuses re-raises the original error.
+
+        Only failures from :func:`transient_failure` are resent: 429/5xx
+        statuses, and connect/send-phase transport errors. A failure after a
+        response started (read timeout, reset mid-body, a malformed 200) is
+        never resent, since the provider may have generated -- and billed -- it.
+        """
+        attempt = 1
+        last: BaseException | None = None
+        while True:
+            try:
+                return self._request_once(path, payload)
+            except Exception as error:
+                from rsiplat.budget import TokenBudgetRejected
+                if last is not None and isinstance(error, TokenBudgetRejected):
+                    status, reason = transient_failure(last) or (None, type(last).__name__)
+                    self._note_retry(path, attempt, status=status, reason=reason, delay_s=None,
+                                     retry_after=None, outcome="budget refused the retry")
+                    raise last from None
+                transient = transient_failure(error)
+                if transient is None:
+                    raise
+                status, reason = transient
+                if attempt >= self.spec.retry_attempts:
+                    if attempt > 1:
+                        self._note_retry(path, attempt, status=status, reason=reason, delay_s=None,
+                                         retry_after=None, outcome="attempts exhausted")
+                    raise
+                delay, stated = self._retry_delay(attempt, error)
+                if delay is None:
+                    self._note_retry(path, attempt, status=status, reason=reason, delay_s=None,
+                                     retry_after=stated, outcome="Retry-After exceeds retry_max_delay_s")
+                    raise
+                self._note_retry(path, attempt, status=status, reason=reason, delay_s=delay,
+                                 retry_after=stated, outcome="retrying")
+                close = getattr(error, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:  # noqa: BLE001 - releasing the error body is best effort
+                        pass
+                last = error
+            self._sleep(delay)
+            attempt += 1
+
+    def _request_once(self, path: str, payload: bytes | None = None) -> dict:
         if payload is not None and self._request_budget is not None:
             from rsiplat.driver_requests import openai_usage_tokens
             if path not in set(OPERATIONS.values()):
@@ -785,6 +999,9 @@ def driver_env(spec: AgentDriverSpec) -> dict[str, str]:
         "RSI_OPENCODE_BASE_URL": base,
         "RSI_PI_BASE_URL": base,
     }
+    # Only a non-default policy is exported, so existing harness envs are unchanged.
+    out.update({"RSI_AGENT_" + name.upper(): str(value)
+                for name, value in spec.retry_settings().items()})
     if spec.model:
         out.update({
             "OPENAI_MODEL": spec.model,
