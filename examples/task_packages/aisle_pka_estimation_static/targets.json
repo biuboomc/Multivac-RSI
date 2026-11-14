@@ -1,0 +1,10 @@
+{
+  "mode": "fixed",
+  "fixed_ids": [
+    "aisle-pka-estimation-static"
+  ],
+  "target_model": "solver-program",
+  "harness_model": "platform-owned",
+  "target_locked": true,
+  "NOTE": "One indicator measured at five volumes. Instances are volumes: dev 1 and 2 uL (Agent-visible, no reference), validation 4 and 5 uL (the billed gate), test 3 uL. Disjoint as images, identical as chemistry; see development_records/01_SPLITS.md."
+}

@@ -1,0 +1,22 @@
+{
+  "schema_version": "rsiplat.observations.v1",
+  "channels": [
+    {
+      "id": "dev_spectra",
+      "modality": "image",
+      "delivery": "workspace_file",
+      "description": "The dev split's UV-vis spectra: one PNG plot per buffer, absorbance against 380-780 nm, y axis autoscaled per image. instance.json beside each spectra/ folder gives the pH.",
+      "media_types": [
+        "image/png"
+      ],
+      "paths": [
+        "dev/instances/*/spectra/*.png"
+      ],
+      "max_images": 18,
+      "max_bytes_per_image": 524288,
+      "max_total_bytes": 4194304,
+      "max_pixels": 9000000,
+      "required": true
+    }
+  ]
+}

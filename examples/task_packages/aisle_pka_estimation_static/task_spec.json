@@ -1,0 +1,158 @@
+{
+  "task_id": "aisle-pka-estimation-static",
+  "run_id": "run-aisle-pka-estimation-static",
+  "goal": "Improve a program that reads nine UV-vis absorption spectra of one unknown acid-base indicator, rendered as PNG plots, together with the buffer pH table, and writes the indicator's pKa. The score is the largest absolute error against the hidden reference after upstream's sorted pairing; lower is better.",
+  "domain": "spectrophotometric_pka_from_images",
+  "feedback": "aggregate",
+  "compute_mode": "interactive_worker",
+  "budget": {
+    "wall_s": 172800,
+    "gpu_s": 0,
+    "llm_tokens": null,
+    "lease_count": 200,
+    "max_concurrent_leases": 4,
+    "max_gpu_per_lease": 0,
+    "max_concurrent_gpus": 0
+  },
+  "roles": {
+    "agent": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "worker": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": true,
+      "command_denylist": [
+        "^ssh\\b",
+        "^scp\\b",
+        "^sftp\\b",
+        "^rsync\\b.*:",
+        "^mount\\b",
+        "^nc\\b",
+        "^ncat\\b",
+        "^socat\\b",
+        "^curl\\b",
+        "^wget\\b",
+        "^git\\b.*clone",
+        "^sudo\\b",
+        "^pip\\b.*install",
+        "^apt(-get)?\\b"
+      ]
+    },
+    "infer": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "env": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "train": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "deploy": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "heval": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "judge": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    }
+  },
+  "agent_requestable": [
+    "worker"
+  ],
+  "default_image": "python:3.12-slim",
+  "isolation_label": "host-mediated-offline-solver",
+  "hidden": {
+    "heval_ref": "vault://aisle-pka-estimation-static",
+    "holdout_registry_ref": "",
+    "seeds": [
+      0
+    ],
+    "condition_label": "aisle_pka_estimation_static",
+    "audit_rules_ref": ""
+  },
+  "extra": {
+    "iteration_stop": {
+      "mode": "attempts",
+      "min_attempts": 5,
+      "max_attempts": 15
+    },
+    "solver_surface": "solver/",
+    "candidate_kind": "solver_program",
+    "agent_web_access": "none",
+    "metric": "max_abs_pka_error",
+    "metric_direction": "minimize",
+    "image_observations": "observations.json declares the Agent-visible dev spectra as an image channel; the platform checks and indexes them in .rsi/observations.json.",
+    "upstream": {
+      "benchmark": "AISLE (AI Scientists' Last Exam)",
+      "repository": "https://github.com/MasterAI-EAM/ai-scientists-last-exam",
+      "task_path": "tasks/chemistry/pka-estimation",
+      "commit": "ff377f3b92966383d262c957740f797bec5a6add",
+      "license": "Apache-2.0"
+    },
+    "protocol_deviation": "Upstream is closed loop: an agent chooses which of nine buffers and which indicator volume to measure, at most nine measurements plus one submission, and reads each spectrum back as an image. Here a solver receives all nine spectra of one volume at once and answers; the experimental-design half of the task is removed. See development_records/02_PLATFORM_FIT.md.",
+    "known_gameable_surface": "Upstream ships one indicator, so every split has the same pKa. The Agent sees the dev spectra and can derive that pKa itself and hard-code it in a solver; the held-out number cannot tell a hard-coded constant from a method. The indicator is named upstream and its literature pKa is public. See development_records/01_SPLITS.md."
+  }
+}
