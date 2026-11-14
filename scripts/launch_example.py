@@ -4,6 +4,14 @@ Usage:
     python scripts/launch_example.py --site examples/sites/SITE.json \
         EXAMPLE_NAME RUN_ID [--check-only] [--parent-run PARENT_RUN_ID] [--patch FRAGMENT ...] \
         [--from-node SOURCE_RUN_ID[:NODE]]
+    python scripts/launch_example.py --site SITE.json --config FILE|- RUN_ID [same options]
+
+``--config`` takes a run config that is not one of the repository's examples --
+a file, or ``-`` for JSON on stdin -- and binds and checks it exactly as an
+example: it is read as if it sat in ``examples/run_configs`` of the snapshot, so
+its relative ``package``, ``{config_dir}`` and ``base_config`` resolve there,
+and it goes through the same site binding, ``--check-plugins`` and launch. The
+text it was given is kept beside launch.json as ``caller_config.json``.
 
 Task behaviour comes only from ``examples/run_configs/EXAMPLE_NAME.json`` and
 the merge patches ``examples/config_fragments/FRAGMENT.json`` applied in order
@@ -86,6 +94,23 @@ PLACEHOLDERS = {"REPLACE_WITH_CONTROL_HOST": "control_host", "REPLACE_WITH_EGRES
 #: the endpoint, it reports NOT_PROBED and the launch proceeds. ``--check-only``
 #: never probes, and ``run_config.check`` stays entirely offline.
 PROBE_DRIVER_BY_DEFAULT = True
+
+#: The name a ``--config`` file is bound under, inside the snapshot's examples.
+#: No example may have it, so a caller's config never shadows a real one.
+CALLER_CONFIG_STEM = ".caller-config"
+#: Where the text a ``--config`` launch was given is kept, beside launch.json.
+CALLER_CONFIG_FILE = "caller_config.json"
+
+
+def read_caller_config(source: str) -> str:
+    """The text of a ``--config`` argument: a file, or ``-`` for stdin."""
+    text = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+    try:
+        if not isinstance(json.loads(text), dict):
+            raise ValueError
+    except ValueError:
+        raise ValueError("--config must be a JSON object (a run config)") from None
+    return text
 
 
 def snapshot(site: dict) -> tuple[Path, str]:
@@ -281,9 +306,15 @@ def _bind_text(text: str, site: dict, run_id: str) -> str:
     return bind_values(text, site)
 
 
-def _bind_config(site: dict, snap: Path, example: Path, run_id: str) -> dict:
-    """An example config with its site values, placeholders and paths bound."""
-    text = example.read_text(encoding="utf-8").replace("{config_dir}", str(example.parent))
+def _bind_config(site: dict, snap: Path, example: Path, run_id: str, text: str | None = None) -> dict:
+    """An example config with its site values, placeholders and paths bound.
+
+    ``text`` is a caller's config standing in for the file at ``example``: it is
+    bound as though it were that file, so nothing about it is judged differently.
+    """
+    if text is None:
+        text = example.read_text(encoding="utf-8")
+    text = text.replace("{config_dir}", str(example.parent))
     config = json.loads(_bind_text(text, site, run_id))
     config["package"] = str((example.parent / config["package"]).resolve())
     initial = (config.get("self_iteration") or {}).get("initial", {})
@@ -374,10 +405,16 @@ def _bind_patch(patch, site: dict, snap: Path, run_id: str, config_dir: Path):
 
 
 def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None,
-                  patches=(), from_node: str | None = None) -> dict:
+                  patches=(), from_node: str | None = None, config_text: str | None = None) -> dict:
     from rsiplat.child_runs import merge_overlay
+    if config_text is not None:
+        # A caller's config: placed, for binding only, among the examples it
+        # was written against. The name never reaches the filesystem.
+        if not isinstance(json.loads(config_text), dict):
+            raise ValueError("a run config is a JSON object")
+        example_name = CALLER_CONFIG_STEM
     example = snap / "examples/run_configs" / f"{example_name}.json"
-    config = _bind_config(site, snap, example, run_id)
+    config = _bind_config(site, snap, example, run_id, config_text)
     for name in patches:
         fragment = snap / "examples/config_fragments" / f"{name}.json"
         if not fragment.is_file():
@@ -516,8 +553,11 @@ def main(argv=None) -> int:
                              "($XDG_CONFIG_HOME/rsiplat/site.json). A fresh worktree could not "
                              "launch anything while this was required and the profile lived in "
                              "the checkout: there was nothing to name until a copy was pasted in.")
-    parser.add_argument("example")
-    parser.add_argument("run_id")
+    parser.add_argument("example", help="example name; with --config, the run id")
+    parser.add_argument("run_id", nargs="?")
+    parser.add_argument("--config", metavar="FILE|-",
+                        help="launch this run config (a file, or - for JSON on stdin) instead of an "
+                             "example; it is bound and checked exactly as an example would be")
     parser.add_argument("--check-only", action="store_true",
                         help="write launch.json and run --check-plugins without starting the controller")
     parser.add_argument("--parent-run", help="run id of the finished generation this run continues")
@@ -537,6 +577,18 @@ def main(argv=None) -> int:
                              "tries the credential"
                              + ("" if PROBE_DRIVER_BY_DEFAULT else " (the default)"))
     args = parser.parse_args(argv)
+    caller_text = None
+    if args.config is not None:
+        # One positional is then the run id; an example name as well is ambiguous.
+        if args.run_id is not None:
+            parser.error("--config replaces the example name: give only RUN_ID")
+        args.run_id, args.example = args.example, None
+        try:
+            caller_text = read_caller_config(args.config)
+        except (OSError, ValueError) as reason:
+            parser.error(str(reason))
+    elif args.run_id is None:
+        parser.error("EXAMPLE and RUN_ID are both required without --config")
     try:
         args.site = resolve_site(args.site)
     except ValueError as reason:
@@ -546,7 +598,7 @@ def main(argv=None) -> int:
     snap, commit = snapshot(site)
     try:
         config = derive_launch(site, snap, args.example, args.run_id, args.parent_run, args.patch,
-                               args.from_node)
+                               args.from_node, config_text=caller_text)
     except ValueError as error:
         # A site profile without a value the example names is a configuration
         # failure, reported in the same JSON summary a failed check prints --
@@ -580,11 +632,17 @@ def main(argv=None) -> int:
         # beside it is the result, not the inputs: until this was written down, the
         # example name and fragments went to stdout and a finished run could not say
         # what produced it.
+        caller = {}
+        if caller_text is not None:
+            # Not in any snapshot, so the text itself is what a repeat needs.
+            (stage / CALLER_CONFIG_FILE).write_text(caller_text, encoding="utf-8")
+            caller = {"config": CALLER_CONFIG_FILE,
+                      "config_sha256": hashlib.sha256(caller_text.encode("utf-8")).hexdigest()}
         (stage / "launch_inputs.json").write_text(json.dumps({
             "schema_version": "rsiplat.launch_inputs.v1", "run_id": args.run_id,
             "example": args.example, "patches": list(args.patch), "parent_run": args.parent_run,
             "from_node": args.from_node, "commit": commit, "snapshot": str(snap),
-            "site": str(args.site),
+            "site": str(args.site), **caller,
         }, indent=2) + "\n", encoding="utf-8")
         with (stage / "check.log").open("w", encoding="utf-8") as log:
             checked = subprocess.run(shell + command + ["--check-plugins"], cwd=stage, env=env,
@@ -592,7 +650,7 @@ def main(argv=None) -> int:
         summary = {"run_id": args.run_id, "example": args.example, "commit": commit, "snapshot": str(snap),
                    "launch": str(launch_dir / "launch.json"), "check_ok": checked.returncode == 0,
                    "parent_run": args.parent_run, "patches": args.patch, "from_node": args.from_node,
-                   "recorded": False, **storage}
+                   "recorded": False, **storage, **caller}
         if checked.returncode != 0 or args.check_only:
             # Nothing is kept, so the run id is still free -- which is also why a
             # failed check reports its own last lines here: its log goes with it.

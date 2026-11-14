@@ -1,0 +1,446 @@
+"""One file that says what a finished run delivered: ``control/result.json``.
+
+An outside harness that submitted a run needs four answers when it ends, and
+before this they were spread over half a dozen records in three formats: which
+candidate the run ended with (and where its bytes are), what it scored on the
+held-out set against the baseline measured in the same run, why that candidate
+and not another, and whether the run itself says it succeeded.
+
+Everything here is **read** from records the run already wrote -- nothing is
+measured, re-scored or inferred from logs:
+
+* ``control/monitor_result.json``: the verdict (``ok``/``stop``) and the task
+  finalization (selected attempt, in-run baseline, recorded candidate digest);
+* ``final_evaluation/`` or ``formal_evaluation/``: the held-out receipts of the
+  selected candidate and of the baseline, with the scale each was measured at;
+* ``heval/``: the frozen candidate bytes, the gate receipt of the selected
+  attempt and the selection record;
+* ``monitor_trajectory.jsonl``: who designated the candidate and the gate
+  feedback it got;
+* ``control/layer/`` and ``children/*/child.json``: for a layer stack, the L0
+  run underneath (whose candidate and verdict are the run's result) and the
+  upper layer's selected change to the lower layer's algorithm -- the
+  *strategy*.
+
+The one number computed here is the candidate's content digest, with the same
+function the monitor used to record it (``rsiplat.monitor.payload_digest``), so
+``digest_verified`` says the bytes on disk are the bytes that were scored.
+
+Candidate kinds: ``harness`` (code/prompt/solver the task evaluates), ``weights``
+(the evaluation trained or loaded weights from it, as the finalization's
+artifact provenance records), ``strategy`` (an upper layer's modified
+lower-layer algorithm). A layer stack delivers its L0 candidate as
+``candidate`` and the top layer's selected change as ``strategy``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+SCHEMA_VERSION = "rsiplat.run_result.v1"
+#: Where a run's own result is written when its controller ends.
+RESULT_FILE = Path("control") / "result.json"
+#: Held-out roots, in the order they are preferred (one run writes one of them).
+HELD_OUT_ROOTS = ("final_evaluation", "formal_evaluation")
+#: What a receipt records about the set it was measured on (see run_facts.SCALE).
+SCALE = ("split", "instances", "score", "phase", "samples")
+MEASURED = ("metric", "direction", "n", "stderr", "stderr_kind")
+EVALUATOR_RECEIPT = "private_replay_receipt.json"
+#: Trajectory events this reader keeps, by attempt.
+#: The Host's hand-over designations, one per trigger (``ConfiguredTaskSetup``).
+HANDOVER_EVENTS = ("budget_handover_designated", "deadline_handover_designated",
+                   "unselected_fallback_designated")
+TRAJECTORY_EVENTS = ("designated_candidate", "task_fixed_final_protocol", "request_final", "last_result",
+                     *HANDOVER_EVENTS)
+HANDOVER_FIELDS = ("trigger", "agent_stop", "select", "gate_score", "gate_metric", "gate_split",
+                   "scored_attempts", "completed_attempts")
+GROUNDS_CHARS = 1200
+
+
+def _load(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _jsonl(path: Path):
+    try:
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    yield row
+    except OSError:
+        return
+
+
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _hex(value):
+    """A full sha256 hex digest, or None (16-char prefixes are not digests)."""
+    if isinstance(value, str):
+        value = value.removeprefix("sha256:")
+        if len(value) == 64 and all(c in "0123456789abcdef" for c in value):
+            return value
+    return None
+
+
+class _Paths:
+    """Paths relative to the top run, so the file reads the same wherever it is copied."""
+
+    def __init__(self, top: Path):
+        self.top = top
+        self.read: list[str] = []
+
+    def rel(self, path: Path | None) -> str | None:
+        if path is None:
+            return None
+        try:
+            return str(Path(path).relative_to(self.top))
+        except ValueError:
+            return str(path)
+
+    def load(self, path: Path):
+        data = _load(path)
+        if data is not None:
+            self.read.append(self.rel(path))
+        return data
+
+
+# ---- the run underneath ---------------------------------------------------
+def _layer_child(run: Path) -> Path | None:
+    """The latest layer child's run directory, when this run is a layer stack."""
+    if not (run / "control" / "layer").is_dir() or not (run / "children").is_dir():
+        return None
+    best = None
+    for entry in sorted((run / "children").iterdir()):
+        child = _load(entry / "child.json")
+        if not isinstance(child, dict) or child.get("purpose", "layer") != "layer":
+            continue
+        key = _number(child.get("started_at")) or 0.0
+        where = entry / "run"
+        if not where.is_dir() and isinstance(child.get("run_dir"), str):
+            where = Path(child["run_dir"])
+        if best is None or key >= best[0]:
+            best = (key, where, child)
+    return None if best is None else best[1]
+
+
+def _last_generation(run: Path) -> Path | None:
+    """A self-iteration chain's last generation, when the run is one."""
+    root = run / "generations"
+    if (run / "control" / "monitor_result.json").is_file() or not root.is_dir():
+        return None
+    found = [(int(p.name[3:]), p) for p in root.iterdir()
+             if p.name.startswith("gen") and p.name[3:].isdigit() and p.is_dir()]
+    return max(found)[1] if found else None
+
+
+def bottom_run(run: Path) -> tuple[Path, list[Path]]:
+    """The run whose candidate is the result, and the stack above it (top first)."""
+    chain = [run]
+    current = run
+    for _ in range(16):  # a stack is a handful of layers; this only bounds a cycle
+        below = _layer_child(current) or _last_generation(current)
+        if below is None:
+            break
+        chain.append(below)
+        current = below
+    return current, chain[:-1]
+
+
+# ---- the pieces -------------------------------------------------------------
+def _verdict(run: Path, paths: _Paths) -> dict:
+    monitor = paths.load(run / "control" / "monitor_result.json")
+    out = {"run": paths.rel(run) if run != paths.top else ".", "recorded": isinstance(monitor, dict)}
+    if isinstance(monitor, dict):
+        out.update(ok=monitor.get("ok") is True, stop=monitor.get("stop"))
+        if monitor.get("agent_stop") is not None:
+            out["agent_stop"] = monitor["agent_stop"]
+        if monitor.get("failure_stage") is not None:
+            out["failure_stage"] = monitor["failure_stage"]
+    else:
+        out.update(ok=None, stop=None)
+    failure = paths.load(run / "control" / "runtime_failure.json")
+    if isinstance(failure, dict) and failure.get("error_type"):
+        # The type only: the message can carry a configuration value.
+        out["failure_type"] = str(failure["error_type"])
+    child = _load(run.parent / "child.json") if run.name == "run" else None
+    if isinstance(child, dict) and child.get("schema_version", "").startswith("rsiplat.child_run"):
+        out["child_state"] = child.get("state")
+    return out
+
+
+def _trajectory(run: Path) -> dict:
+    """attempt id -> {event: last row} for the few events a result needs."""
+    found: dict = {}
+    for row in _jsonl(run / "monitor_trajectory.jsonl"):
+        event = row.get("event")
+        if event not in TRAJECTORY_EVENTS:
+            continue
+        attempt = row.get("source_attempt_id") if event == "designated_candidate" else row.get("attempt_id")
+        if isinstance(attempt, str):
+            found.setdefault(attempt, {})[event] = row
+    return found
+
+
+def _receipt(path: Path, paths: _Paths) -> dict | None:
+    payload = paths.load(path)
+    if not isinstance(payload, dict):
+        return None
+    rich = payload
+    if path.name == "receipt.json":
+        beside = _load(path.parent / EVALUATOR_RECEIPT)
+        if isinstance(beside, dict):
+            rich = beside
+    meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    metrics = payload.get("metrics") if isinstance(payload.get("metrics"), dict) else {}
+    if not metrics and isinstance(rich.get("metrics"), dict):
+        metrics = rich["metrics"]
+    scale = {name: rich[name] for name in SCALE if name != "score" and name in rich}
+    scale.update({name: meta[name] for name in SCALE if name in meta})
+    scale.update({name: rich[name] for name in MEASURED if name in rich})
+    return {"receipt": paths.rel(path), "metrics": dict(metrics),
+            "scale": {k: v for k, v in scale.items() if not isinstance(v, (dict, list))},
+            "evaluator": payload.get("evaluator_fingerprint")}
+
+
+def _held_out(run: Path, finalization: dict, paths: _Paths) -> dict | None:
+    for root_name in HELD_OUT_ROOTS:
+        root = run / root_name
+        if not root.is_dir():
+            continue
+        selected = _receipt(root / "selected" / "receipt.json", paths)
+        baselines = []
+        for entry in sorted(root.iterdir()):
+            if entry.is_dir() and entry.name != "selected" and (entry / "receipt.json").is_file():
+                item = _receipt(entry / "receipt.json", paths)
+            elif entry.is_file() and entry.name.endswith("_receipt.json") and "baseline" in entry.name:
+                item = _receipt(entry, paths)
+            else:
+                continue
+            if item is not None:
+                baselines.append({"label": entry.name.removesuffix("_receipt.json"), **item})
+        scalars = {key: value for key, value in finalization.items()
+                   if key in ("score", "baseline_score", "accuracy_gain", "samples") and _number(value) is not None}
+        in_run = finalization.get("metrics") if isinstance(finalization.get("metrics"), dict) else None
+        if selected is None and not baselines and not scalars:
+            continue
+        return {"root": root_name, "selected": selected, "baselines": baselines,
+                "finalization": scalars or None, "finalization_metrics": in_run}
+    return None
+
+
+def _kind(run: Path, finalization: dict) -> str:
+    """weights when the finalization recorded weights built from the candidate, else harness."""
+    provenance = finalization.get("artifact_provenance")
+    if isinstance(provenance, dict):
+        candidate = provenance.get("candidate")
+        if isinstance(candidate, dict) and (candidate.get("weight_hashes") or candidate.get("checkpoints")):
+            return "weights"
+    kinds = {}
+    for row in _jsonl(run / "control" / "objects" / "versions.jsonl"):
+        manifest = row.get("manifest") if isinstance(row.get("manifest"), dict) else {}
+        if row.get("author") == "agent" and manifest.get("kind"):
+            kinds[row.get("object_id")] = manifest["kind"]
+    return "weights" if "weights" in kinds.values() else "harness"
+
+
+def _candidate(run: Path, monitor: dict, events: dict, paths: _Paths) -> dict | None:
+    from rsiplat.monitor import payload_digest
+    finalization = monitor.get("task_finalization") if isinstance(monitor.get("task_finalization"), dict) else {}
+    selection = paths.load(run / "heval" / "candidate_selection.json") or {}
+    intent = {}
+    for root_name in HELD_OUT_ROOTS:
+        intent = paths.load(run / root_name / "selection_intent.json") or intent
+    attempt = (finalization.get("selected_attempt_id") or finalization.get("attempt_id")
+               or (selection.get("attempt_id") if selection.get("selected") else None)
+               or intent.get("attempt_id"))
+    if not isinstance(attempt, str):
+        return None
+    seen = events.get(attempt, {})
+    recorded = (_hex(finalization.get("candidate_sha256")) or _hex(intent.get("candidate_sha256"))
+                or _hex((seen.get("task_fixed_final_protocol") or {}).get("candidate_sha256")))
+    if recorded is None:
+        for root_name in HELD_OUT_ROOTS:
+            receipt = _load(run / root_name / "selected" / "receipt.json") or {}
+            recorded = recorded or _hex(receipt.get("model_fingerprint"))
+    frozen = run / "heval" / "frozen_candidates" / attempt
+    options = sorted(frozen.iterdir()) if frozen.is_dir() else []
+    chosen, digest = None, None
+    for option in options + ([frozen] if frozen.is_dir() else []):
+        value = payload_digest(kind="", answers=None, path=option)
+        if recorded is None or value == recorded:
+            chosen, digest = option, value
+            break
+    if chosen is None and len(options) == 1:
+        chosen = options[0]
+        digest = payload_digest(kind="", answers=None, path=chosen)
+    provenance = (finalization.get("artifact_provenance") or {}).get("candidate") \
+        if isinstance(finalization.get("artifact_provenance"), dict) else None
+    weights = provenance.get("weight_hashes") if isinstance(provenance, dict) else None
+    return {"attempt_id": attempt, "kind": _kind(run, finalization),
+            # The run keeps the recipe; these name the weights its evaluation built from it.
+            **({"weight_hashes": weights} if isinstance(weights, dict) and weights else {}),
+            "selection_kind": selection.get("kind"),
+            "path": paths.rel(chosen), "is_dir": bool(chosen and chosen.is_dir()),
+            "digest": f"sha256:{digest}" if digest else None,
+            "recorded_digest": f"sha256:{recorded}" if recorded else None,
+            "digest_verified": bool(digest and recorded and digest == recorded)}
+
+
+def _acceptance(run: Path, monitor: dict, attempt: str | None, events: dict, paths: _Paths) -> dict:
+    finalization = monitor.get("task_finalization") if isinstance(monitor.get("task_finalization"), dict) else {}
+    seen = events.get(attempt or "", {})
+    protocol = seen.get("task_fixed_final_protocol") or {}
+    # The finalization report carries the hand-over when it succeeded; a final
+    # protocol that then failed reports only its failure, so the journal's own
+    # designation event is read as well -- one hand-over, whichever recorded it.
+    fallback = finalization.get("fallback")
+    if not isinstance(fallback, dict):
+        fallback = next((seen[event] for event in HANDOVER_EVENTS if event in seen), None)
+    handover = None
+    if isinstance(fallback, dict):
+        handover = {key: fallback.get(key) for key in HANDOVER_FIELDS if key in fallback}
+    selection = _load(run / "heval" / "candidate_selection.json")
+    if handover is None and isinstance(selection, dict) and selection.get("selected_by") == "host_fallback":
+        handover = {"trigger": None, "select": "host_fallback"}
+    feedback = seen.get("last_result") or {}
+    gate = _receipt(run / "heval" / "evaluation_runs" / attempt / "receipt.json", paths) if attempt else None
+    out = {"stop": monitor.get("stop"),
+           "selection": selection,
+           # Who chose the candidate, and what then measured it, as the run recorded them.
+           # A hand-over (deadline, budget, unselected fallback) is the Host's
+           # designation of the gate's best, never the Agent's choice.
+           "selected_by": ("host_handover" if handover else
+                           protocol.get("research_owner") or ("agent" if seen.get("request_final") else None)),
+           "handover": handover,
+           "final_protocol": protocol.get("initiator"),
+           "final_requested": bool((seen.get("request_final") or {}).get("ok")),
+           "gate": gate,
+           "gate_feedback": ({k: feedback[k] for k in ("aggregate", "improved", "evidence_ok") if k in feedback}
+                             or None),
+           "scope": finalization.get("scope")}
+    return out
+
+
+def _layer_story(run: Path, paths: _Paths) -> dict | None:
+    """A layered run's rounds (gate scores) and its last selecting decision."""
+    layer = run / "control" / "layer"
+    if not layer.is_dir():
+        return None
+    history = paths.load(layer / "history.json") or {}
+    rounds = [{"round": r.get("round"), "attempt_id": r.get("attempt_id"), "score": r.get("score")}
+              for r in (history.get("rounds") or ()) if isinstance(r, dict)]
+    decision = None
+    for row in _jsonl(layer / "objects" / "decisions.jsonl"):
+        if row.get("outcome") == "selected" and row.get("selected"):
+            decision = row
+    if decision is not None:
+        paths.read.append(paths.rel(layer / "objects" / "decisions.jsonl"))
+        decision = {"decision_id": decision.get("decision_id"), "selected": decision.get("selected"),
+                    "considered": decision.get("considered"),
+                    "grounds": str(decision.get("grounds") or "")[:GROUNDS_CHARS]}
+    return {"run": paths.rel(run) if run != paths.top else ".", "layer_index": history.get("index"),
+            "rounds": rounds, "decision": decision}
+
+
+def _strategy(run: Path, story: dict | None, paths: _Paths) -> dict | None:
+    """The upper layer's selected change to the algorithm below it."""
+    if not story or not story.get("decision"):
+        return None
+    selected = story["decision"]["selected"]
+    layer = run / "control" / "layer"
+    for row in _jsonl(layer / "objects" / "versions.jsonl"):
+        if row.get("version_id") != selected:
+            continue
+        manifest = row.get("manifest") if isinstance(row.get("manifest"), dict) else {}
+        root = Path(str(manifest.get("root") or ""))
+        return {"kind": "strategy", "version": selected, "object_kind": manifest.get("kind"),
+                "path": paths.rel(root) if manifest.get("root") and root.exists() else None,
+                "is_dir": root.is_dir(),
+                "digest": f"sha256:{manifest['manifest_digest']}" if manifest.get("manifest_digest") else None,
+                "digest_of": "improvement object manifest"}
+    for row in _jsonl(layer / "versions" / "versions.jsonl"):
+        if row.get("version") != selected:
+            continue
+        root = layer / "versions" / str(selected)
+        return {"kind": "strategy", "version": selected, "object_kind": "harness",
+                "initial": row.get("kind") == "initial",
+                "path": paths.rel(root) if root.is_dir() else None, "is_dir": True,
+                "digest": f"sha256:{row['sha256']}" if _hex(row.get("sha256")) else None,
+                "digest_of": "layer version files"}
+    return {"kind": "strategy", "version": selected, "path": None, "digest": None}
+
+
+# ---- the result -------------------------------------------------------------
+def derive_result(run: Path) -> dict:
+    """The result of a run directory, read from its records. Never writes."""
+    run = Path(run).resolve()
+    paths = _Paths(run)
+    bottom, stack = bottom_run(run)
+    top_verdict = _verdict(run, paths)
+    layered = bottom != run and any((item / "control" / "layer").is_dir() for item in stack)
+    verdict = _verdict(bottom, paths) if bottom != run else top_verdict
+    monitor = _load(bottom / "control" / "monitor_result.json") or {}
+    events = _trajectory(bottom)
+    if events:
+        paths.read.append(paths.rel(bottom / "monitor_trajectory.jsonl"))
+    candidate = _candidate(bottom, monitor, events, paths) if monitor else None
+    finalization = monitor.get("task_finalization") if isinstance(monitor.get("task_finalization"), dict) else {}
+    held_out = _held_out(bottom, finalization, paths) if candidate else None
+    acceptance = _acceptance(bottom, monitor, candidate and candidate["attempt_id"], events, paths)
+    stories = [story for story in (_layer_story(item, paths) for item in stack) if story]
+    if stories:
+        acceptance["layers"] = stories
+    strategy = _strategy(run, stories[0], paths) if stories and stories[0]["run"] == "." else None
+    kind = candidate["kind"] if candidate else ("strategy" if strategy else None)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "run_id": run.name,
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "ended": top_verdict["recorded"],
+        "layered": layered,
+        "verdict": {**verdict, "level": "L0" if layered else "run"},
+        "run_verdict": top_verdict,
+        "candidate_kind": kind,
+        "candidate": candidate,
+        "held_out": held_out,
+        "acceptance": acceptance,
+        "strategy": strategy,
+        "sources": sorted(set(paths.read)),
+    }
+
+
+def write_result(run: Path, destination: Path | None = None) -> Path | None:
+    """Write the result atomically: into the run's ``control/`` unless told where."""
+    run = Path(run)
+    if not run.is_dir():
+        return None
+    result = derive_result(run)
+    target = Path(destination) if destination is not None else run / RESULT_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(result, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
+    os.replace(temporary, target)
+    return target
+
+
+def read_result(run: Path) -> dict:
+    """The run's own result file when it wrote one, otherwise derived now."""
+    recorded = _load(Path(run) / RESULT_FILE)
+    if isinstance(recorded, dict) and recorded.get("schema_version") == SCHEMA_VERSION:
+        return recorded
+    return derive_result(Path(run))
+
+
+__all__ = ["RESULT_FILE", "SCHEMA_VERSION", "bottom_run", "derive_result", "read_result", "write_result"]

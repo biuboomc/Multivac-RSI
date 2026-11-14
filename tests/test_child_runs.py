@@ -601,3 +601,67 @@ def test_an_unknown_child_limit_is_still_refused_with_the_new_one():
     with pytest.raises(ValueError, match="must be positive"):
         ChildLimits.from_mapping({"finalize_grace_s": 0})
     assert ChildLimits.from_mapping({"finalize_grace_s": 60}).finalize_grace_s == 60
+
+
+# ------------------------------------------------- the parent's deadline
+def _configured_source(tmp_path, name):
+    source = _child_source(tmp_path, name)
+    raw = json.loads(source.read_text())
+    raw['task_setup'] = {'plugin': 'configured', 'options': {}}  # budget overrides go to the task setup
+    source.write_text(json.dumps(raw))
+    return source
+
+
+def _bound_service(parent, tmp_path, name, budget=None):
+    service = ChildRunService(parent, source=_configured_source(tmp_path, name), budget=budget,
+                              limits=ChildLimits(stop_grace_s=5), python=_fake_python(tmp_path), poll_s=0.05)
+    # Only the overlay is under test; the bare test package has no configured evaluation to check.
+    service._RunConfig = SimpleNamespace(load=lambda source, overlay=None: SimpleNamespace(check=lambda: None))
+    return service
+
+
+def test_a_child_inherits_the_parents_deadline_minus_a_finalization_reserve(parent, tmp_path):
+    '''A deadline set on the top run (an outside caller's) must bound every layer under it.'''
+    service = _bound_service(parent, tmp_path, 'bounded')
+    left = parent.budget.remaining().wall_s
+    child = service.start(purpose='layer', harness=_harness(tmp_path / 'h', 'score=0.3'))
+    service.wait(child, 30)
+    overlay = json.loads((parent.run_dir / 'children' / child / 'overlay.json').read_text())[-1]
+    wall = overlay['task_setup']['options']['overrides']['budget']['wall_s']
+    # 600 s left: the reserve is capped at a quarter of it, so the child gets about 450.
+    assert left - left / 4 - 5 <= wall <= left - left / 4
+    events = [json.loads(line) for line in (parent.run_dir / 'monitor_trajectory.jsonl').read_text().splitlines()]
+    assert [e['wall_s'] for e in events if e['event'] == 'child_run_started'] == [wall]
+    service.close()
+
+
+def test_a_child_already_inside_the_deadline_keeps_its_own_wall(parent, tmp_path):
+    service = _bound_service(parent, tmp_path, 'inside', budget={'wall_s': 100})
+    child = service.start(purpose='layer', harness=_harness(tmp_path / 'h', 'score=0.3'))
+    service.wait(child, 30)
+    overlay = json.loads((parent.run_dir / 'children' / child / 'overlay.json').read_text())[-1]
+    assert overlay['task_setup']['options']['overrides']['budget'] == {'wall_s': 100}
+    service.close()
+
+
+def test_no_child_starts_once_only_the_finalization_reserve_is_left(parent, tmp_path, monkeypatch):
+    service = _bound_service(parent, tmp_path, 'late')
+    monkeypatch.setattr(parent.budget, 'remaining',
+                        lambda: SimpleNamespace(wall_s=1.0, gpu_s=1e9, llm_tokens=None, leases=10))
+    with pytest.raises(ChildRunError, match='finalization') as refused:
+        service.start(purpose='layer', harness=_harness(tmp_path / 'h', 'score=0.3'))
+    assert refused.value.code == 'budget'
+    service.close()
+
+
+def test_the_deadline_reserve_is_never_more_than_a_quarter_of_what_is_left(parent, tmp_path, monkeypatch):
+    service = _bound_service(parent, tmp_path, 'big')
+    monkeypatch.setattr(parent.budget, 'remaining',
+                        lambda: SimpleNamespace(wall_s=7200.0, gpu_s=1e9, llm_tokens=None, leases=10))
+    assert service._bounded_budget() == {'wall_s': 7200 - 1800}
+    from rsiplat.spec import FINALIZATION_RESERVE_S
+    assert ChildLimits().deadline_reserve_s == FINALIZATION_RESERVE_S
+    monkeypatch.setattr(parent.budget, 'remaining',
+                        lambda: SimpleNamespace(wall_s=72000.0, gpu_s=1e9, llm_tokens=None, leases=10))
+    assert service._bounded_budget() == {'wall_s': 72000 - 1800}
+    service.close()

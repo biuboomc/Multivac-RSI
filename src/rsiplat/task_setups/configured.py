@@ -96,7 +96,13 @@ _ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "
 #: something it does not control, so neither is budget (which is what the run
 #: may spend) nor access policy (which is what it may ask for), and each lands
 #: in ``TaskSpec.extra`` under its own name rather than in a group of its own.
-_LIMITS = ("provisioning_timeout_s", "queue_timeout_s", "outside_step")
+#: ``final_reserve_s`` is the run wall the Agent session leaves unspent for
+#: finalization: the session's budget deadline comes that much before the run's,
+#: so the fixed final protocol still has budget to measure in.
+_LIMITS = ("provisioning_timeout_s", "queue_timeout_s", "outside_step", "final_reserve_s")
+#: Agent session stops that mean a run budget ran out (wall through the
+#: session's budget deadline, tokens through the driver), not the Agent's choice.
+BUDGET_STOPS = frozenset({"budget_exhausted"})
 #: What finalization does when the Agent selected nothing. Not a limit and not
 #: access policy: it changes which candidate the fixed final protocol measures,
 #: and it is read by ``finalize`` here rather than landing in ``TaskSpec.extra``,
@@ -204,6 +210,10 @@ def _check_limits(overrides):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
                 raise ValueError("overrides." + name + " must be a non-negative number"
                                  " of seconds, or 0 to disable the deadline")
+    if "final_reserve_s" in overrides:
+        value = overrides["final_reserve_s"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            raise ValueError("overrides.final_reserve_s must be a non-negative number of seconds")
     if "outside_step" in overrides:
         from rsiplat.human_step import POLICY_KEYS, OutsidePolicy
         try:
@@ -261,19 +271,10 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-#: Budget fields whose ``None`` means *no cap at all*, which is the loosest
-#: value they have. Every other nullable field's ``None`` is the tightest:
-#: ``max_concurrent_eval_gpus`` ``None`` gives host evaluation no separate GPU
-#: allowance and counts it inside ``max_concurrent_gpus``, so turning it into a
-#: number raises the run's total allowance rather than lowering anything.
-_BUDGET_UNCAPPED_WHEN_NONE = ("llm_tokens", "max_cpu_per_lease")
-
-
 def _budget_ceiling(field, value):
-    """One comparable number per budget field, so "lower is tighter" holds."""
-    if value is None:
-        return float("inf") if field in _BUDGET_UNCAPPED_WHEN_NONE else 0.0
-    return float(value)
+    """One comparable number per budget field (``rsiplat.spec.budget_bound``)."""
+    from rsiplat.spec import budget_bound
+    return budget_bound(field, value)
 
 
 def declared_budget_ceilings(spec):
@@ -1010,6 +1011,19 @@ class ConfiguredTaskSetup:
             host, events="deadline_handover", trigger="loop_wall_deadline",
             agent_stop=report.get("stop"))
 
+    def _hand_over_on_budget(self, host, report):
+        """Hand over the best measured candidate because a run budget ran out.
+
+        The same reasoning as :meth:`_hand_over_on_deadline`: the platform ended
+        the research (the session's budget deadline or the driver's budget),
+        the Agent never reached its selection, and handing over what the gate
+        measured is reporting, not choosing for it. It is its own trigger so a
+        reader can tell it from the Agent's choice and from a loop deadline.
+        """
+        return self._designate_best_scored(
+            host, events="budget_handover", trigger="budget_exhausted",
+            agent_stop=report.get("stop"))
+
     def finalize(self, host, package, report):
         from rsiplat.evaluation_runtime import evaluation_backend_from_config
         if getattr(self.plugin, "selection_free", False) is True:
@@ -1017,7 +1031,12 @@ class ConfiguredTaskSetup:
             result = dict(self.plugin.final(self.context, self.broker))
             return {**result, "ok": bool(report.get("ok")) and result.get("ok") is True}
         fallback = None
-        if not report.get("ok") or self.broker is None or not self.broker.selected_attempt_id:
+        # A budget that ended the session after the Agent had selected leaves
+        # that selection standing: it is measured like any other.
+        selected_before_budget = (report.get("stop") in BUDGET_STOPS and self.broker is not None
+                                  and bool(self.broker.selected_attempt_id))
+        if not selected_before_budget and (
+                not report.get("ok") or self.broker is None or not self.broker.selected_attempt_id):
             # Not selecting for the Agent, but not discarding the measurements
             # either. The base of epfl6-layered-20261102b had three scored
             # rounds and a best attempt when the layer above it stopped it, and
@@ -1027,7 +1046,9 @@ class ConfiguredTaskSetup:
             # Agent that then selected something is not this branch at all:
             # the selection stands and nothing is designated.
             deadline = _loop_wall_deadline(report)
+            budget_ended = not deadline and report.get("stop") in BUDGET_STOPS
             fallback = (self._hand_over_on_deadline(host, report) if deadline
+                        else self._hand_over_on_budget(host, report) if budget_ended
                         else self._fall_back_to_best_scored(host, report))
             if fallback is None:
                 # Nothing measured, so nothing to hand over -- and the run says
@@ -1042,6 +1063,8 @@ class ConfiguredTaskSetup:
                         "reason": ("the loop's wall deadline ended the run and no "
                                    "measured candidate could be handed over"
                                    if deadline else
+                                   "a run budget ended the Agent session and no measured "
+                                   "candidate could be handed over" if budget_ended else
                                    "Agent did not finish and select a completed candidate"),
                         **self.scored_so_far()}
         hook = getattr(self.plugin, "final", None)

@@ -268,6 +268,41 @@ def close_research_leases(reason: str | None) -> int:
     return sum(gateway.close_research(reason) for gateway in list(_LIVE_GATEWAYS))
 
 
+#: Why the fixed final protocol is running, or None. Process-wide, like
+#: :func:`close_research_leases`: the run's evaluator hosts are gateways of
+#: their own, and the final protocol measures through them.
+_FINAL_PROTOCOL: dict = {"reason": None}
+
+#: Ledger note on a lease the final protocol was given past the run wall.
+FINAL_PROTOCOL_PAST_WALL = "admitted past the run wall for the fixed final protocol"
+
+
+def final_protocol_open() -> bool:
+    """Whether the fixed final protocol is running in this process."""
+    return _FINAL_PROTOCOL["reason"] is not None
+
+
+@contextmanager
+def final_protocol(reason: str = "fixed final protocol"):
+    """While the block runs, Host-requested leases are not refused for an exhausted wall.
+
+    inb-e4-epfl6-20261112c: the Agent session ended on time, ``final_reserve_s``
+    before the wall, but the selected candidate's held-out measurement was
+    still running at the wall, and its next lease was refused "budget
+    exhausted" -- by the very wall the reserve was kept to protect. A
+    measurement that has started is let finish instead: lease counts and every
+    other check still apply, the Agent's compute is still refused, each lease
+    so admitted carries the ledger note :data:`FINAL_PROTOCOL_PAST_WALL`, and
+    the wall holds again once the block ends.
+    """
+    previous = _FINAL_PROTOCOL["reason"]
+    _FINAL_PROTOCOL["reason"] = reason
+    try:
+        yield
+    finally:
+        _FINAL_PROTOCOL["reason"] = previous
+
+
 class PolicyGateway:
     def __init__(
         self,
@@ -626,7 +661,8 @@ class PolicyGateway:
             self.accounting_group.admit(self, rec, spec)
             # 2. budget / quota
             rem = self.budget.remaining()
-            if rem.leases <= 0 or rem.wall_s <= 0:
+            past_wall = rem.wall_s <= 0
+            if rem.leases <= 0 or (past_wall and not (requester is Requester.HOST and final_protocol_open())):
                 self._reject(rec, "budget exhausted", "budget")
             active = sum(1 for l in self._live.values() if not l.rec.state.terminal)
             if active >= self.task.budget.max_concurrent_leases:
@@ -654,6 +690,11 @@ class PolicyGateway:
             if admission_observer is not None:
                 self._operation_compute_note(admission_observer,{'lease_id':str(lid),'role':spec.role.value,
                     'spec':asdict(spec),'requester':requester.value,'resolved_sha256':resolved_fingerprint(resolved)},'lease_request')
+            if past_wall:
+                self.budget.ledger.record(LedgerKind.NOTE, ref=str(lid), charged=False,
+                    note=FINAL_PROTOCOL_PAST_WALL,
+                    data={"protocol": _FINAL_PROTOCOL["reason"], "wall_s_left": rem.wall_s,
+                          "role": spec.role.value})
             owner=access.owner if access is not None else None
             if owner is not None:
                 self.budget.ledger.record(LedgerKind.NOTE,ref=str(lid),charged=False,note='service resource ownership',

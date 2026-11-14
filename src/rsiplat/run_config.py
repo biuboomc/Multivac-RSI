@@ -1212,7 +1212,11 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if callable(finalize):
             if monitor_observer is not None:
                 monitor_observer.phase = 'finalizing'
-            finalization = finalize(host, package, report)
+            # A measurement the final protocol starts is let finish past the
+            # run wall; the reserve before it is what keeps that rare.
+            from rsiplat.compute.gateway import final_protocol
+            with final_protocol("fixed final protocol"):
+                finalization = finalize(host, package, report)
             if not isinstance(finalization, Mapping) or not isinstance(finalization.get("ok"), bool):
                 raise TypeError("task finalization must return a report with boolean ok")
             report = {**report, "task_finalization": dict(finalization)}
@@ -1220,6 +1224,10 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 report = {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
             elif _deadline_handover_completed(report, finalization):
                 report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "loop_wall_deadline"}
+            elif _budget_handover_completed(report, finalization):
+                report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "budget_handover"}
+            elif _budget_ended_after_selection(report, finalization):
+                report = {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "budget_ended_selected"}
         if config.self_iteration:
             from rsiplat import self_iteration
             selected = getattr(setup, "selected_candidate", None)
@@ -1495,6 +1503,44 @@ def _overlay_patches(path: Path) -> list:
     return overlay_list(json.loads(Path(path).read_text(encoding="utf-8")), "overlay " + str(path))
 
 
+def _budget_handover_completed(report, finalization):
+    """Whether a run budget ended the session and finalization measured the hand-over.
+
+    The Agent session stopped because a budget ran out (its budget deadline or
+    the driver's budget), finalization designated the gate's measured best and
+    the fixed final protocol measured it. That is the configured ending of a
+    budget-bounded run, so the run is ok with stop ``budget_handover`` and the
+    session's own stop kept as ``agent_stop``. Every other ending keeps its
+    verdict.
+    """
+    from rsiplat.task_setups.configured import BUDGET_STOPS
+    fallback = finalization.get("fallback")
+    return (finalization.get("ok") is True and isinstance(fallback, Mapping)
+            and fallback.get("trigger") == "budget_exhausted"
+            and report.get("stop") in BUDGET_STOPS)
+
+
+def _budget_ended_after_selection(report, finalization):
+    """A budget ended the session after the Agent selected, and the selection was measured."""
+    from rsiplat.task_setups.configured import BUDGET_STOPS
+    return (finalization.get("ok") is True and finalization.get("fallback") is None
+            and report.get("stop") in BUDGET_STOPS and bool(finalization.get("selected_attempt_id")))
+
+
+def _record_run_result(config) -> None:
+    """Write ``control/result.json`` once the run has ended (``rsiplat.run_result``).
+
+    Derived only from what the run already recorded, and best-effort: a run's
+    outcome is its own records, so failing to summarise them never changes it.
+    """
+    try:
+        from rsiplat.run_result import write_result
+        write_result(config.run_dir)
+    except Exception as error:  # noqa: BLE001 - the summary must never fail the run
+        print(json.dumps({"result_file": "not written", "error_type": type(error).__name__}),
+              file=sys.stderr)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run an autonomous Agent from a platform configuration")
     parser.add_argument("config", type=Path)
@@ -1528,8 +1574,13 @@ def main(argv=None):
                 report = {"ok": False, "stop": "operator_stop" if requested else "controller_signal",
                           "signal": str(stop), **({"stop_request": requested} if requested else {})}
                 print(json.dumps(report, ensure_ascii=False))
+                _record_run_result(config)
                 _exit_abandoning_workers(130)
                 return 130
+            except BaseException:
+                _record_run_result(config)
+                raise
+            _record_run_result(config)
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report.get("ok") is True else 1
     except (ValueError, KeyError, TypeError, OSError) as error:

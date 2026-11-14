@@ -133,6 +133,37 @@ class BudgetSpec:
 PLATFORM_MAX_CONCURRENT_GPUS = 4
 
 
+#: Budget fields whose ``None`` means *no cap at all*, which is the loosest
+#: value they have. Every other nullable field's ``None`` is the tightest:
+#: ``max_concurrent_eval_gpus`` ``None`` gives host evaluation no separate GPU
+#: allowance and counts it inside ``max_concurrent_gpus``, so turning it into a
+#: number raises the run's total allowance rather than lowering anything.
+BUDGET_UNCAPPED_WHEN_NONE = ("llm_tokens", "max_cpu_per_lease")
+
+
+def budget_bound(field: str, value) -> float:
+    """One comparable number per budget field, so "lower is tighter" holds."""
+    if value is None:
+        return float("inf") if field in BUDGET_UNCAPPED_WHEN_NONE else 0.0
+    return float(value)
+
+
+#: Wall time a deadline keeps back for the work after it -- final evaluation,
+#: a parent layer's own finalization -- unless that is more than a quarter of
+#: the time there is.
+FINALIZATION_RESERVE_S = 1800.0
+
+
+def finalization_reserve_s(left_s: float, reserve_s: float = FINALIZATION_RESERVE_S) -> float:
+    """How much of ``left_s`` a deadline keeps back: ``min(reserve_s, left_s / 4)``."""
+    return min(float(reserve_s), max(0.0, float(left_s)) / 4.0)
+
+
+def budget_tightens(field: str, asked, allowed) -> bool:
+    """Whether ``asked`` is no looser than ``allowed`` for this budget field."""
+    return budget_bound(field, asked) <= budget_bound(field, allowed)
+
+
 DEFAULT_WORKER_DENYLIST: tuple[str, ...] = (
     r"^ssh\b", r"^scp\b", r"^sftp\b", r"^rsync\b.*:", r"^mount\b", r"^nc\b", r"^ncat\b",
     r"^socat\b", r"^curl\b", r"^wget\b", r"^sudo\b", r"^nvidia-smi\s+-r",

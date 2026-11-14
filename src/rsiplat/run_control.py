@@ -126,10 +126,25 @@ def controller(site: dict, run_id: str) -> dict:
             "started": data.get("started"), "commit": data.get("commit")}
 
 
-def plan_launch(site: dict, example: str, run_id: str, *, patches=(), parent_run: str | None = None,
-                from_node: str | None = None, repo: Path | None = None) -> dict:
-    """What a launch would do, with everything it can refuse checked first."""
-    if not CONFIG_NAME.fullmatch(example) or example not in examples(repo):
+def plan_launch(site: dict, example: str | None, run_id: str, *, patches=(), parent_run: str | None = None,
+                from_node: str | None = None, repo: Path | None = None,
+                config_path: Path | None = None) -> dict:
+    """What a launch would do, with everything it can refuse checked first.
+
+    ``config_path`` is a caller's run config in place of an example name
+    (``launch_example.py --config``); it must be a JSON object, and is then
+    bound and checked by the launch exactly as an example is.
+    """
+    if config_path is not None:
+        if example is not None:
+            raise ControlError("give an example name or a config file, not both")
+        try:
+            loaded = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ControlError(f"caller config is not readable JSON: {type(error).__name__}") from error
+        if not isinstance(loaded, dict):
+            raise ControlError("caller config is not a JSON object")
+    elif example is None or not CONFIG_NAME.fullmatch(example) or example not in examples(repo):
         raise ControlError(f"unknown run config: {example!r}")
     for name in patches:
         if not CONFIG_NAME.fullmatch(name) or name not in fragments(repo):
@@ -150,24 +165,31 @@ def plan_launch(site: dict, example: str, run_id: str, *, patches=(), parent_run
         if floor is not None and free < floor:
             raise ControlError(f"runs volume is below the site's free-space floor "
                                f"({free} < {floor}); reclaim first")
-    return {"example": example, "run_id": run_id, "patches": list(patches),
+    return {"example": example, "config_path": str(config_path) if config_path else None,
+            "run_id": run_id, "patches": list(patches),
             "parent_run": parent_run, "from_node": from_node,
             "run_dir": str(run_dir), "free_bytes": free, "floor_bytes": floor}
 
 
-def launch(site_path: Path, site: dict, example: str, run_id: str, *, patches=(),
+def launch(site_path: Path, site: dict, example: str | None, run_id: str, *, patches=(),
            parent_run: str | None = None, from_node: str | None = None,
-           check_only: bool = False, repo: Path | None = None, timeout_s: float = 900.0) -> dict:
+           check_only: bool = False, repo: Path | None = None, timeout_s: float = 900.0,
+           config_path: Path | None = None) -> dict:
     """Run the launch script, and return what it reported.
 
     ``check_only`` writes the bound configuration and checks its plugins without
     starting a controller, which is how a console offers a launch before it
-    commits to one.
+    commits to one. ``config_path`` launches a caller's config instead of an
+    example (``example`` is then None).
     """
     plan = plan_launch(site, example, run_id, patches=patches, parent_run=parent_run,
-                       from_node=from_node, repo=repo)
+                       from_node=from_node, repo=repo, config_path=config_path)
     script = (repo or REPO) / "scripts" / "launch_example.py"
-    argv = [sys.executable, str(script), "--site", str(site_path), example, run_id]
+    argv = [sys.executable, str(script), "--site", str(site_path)]
+    if config_path is not None:
+        argv += ["--config", str(Path(config_path).resolve()), run_id]
+    else:
+        argv += [example, run_id]
     for name in patches:
         argv += ["--patch", name]
     if parent_run:
@@ -267,6 +289,13 @@ def clone(site_path: Path, site: dict, run_id: str, new_run_id: str, *,
     if inputs is None:
         raise ControlError(f"{run_id} has no recorded launch inputs, so there is nothing to repeat; "
                            "launch from an example instead")
+    if inputs.get("config"):
+        # A caller's config is in no snapshot; the launch kept its text.
+        name = Path(str(inputs["config"])).name
+        return launch(site_path, site, None, new_run_id, config_path=record_dir(site, run_id) / name,
+                      patches=tuple(inputs.get("patches") or ()),
+                      parent_run=inputs.get("parent_run"), from_node=inputs.get("from_node"),
+                      check_only=check_only, repo=repo)
     return launch(site_path, site, str(inputs.get("example") or ""), new_run_id,
                   patches=tuple(inputs.get("patches") or ()),
                   parent_run=inputs.get("parent_run"), from_node=inputs.get("from_node"),

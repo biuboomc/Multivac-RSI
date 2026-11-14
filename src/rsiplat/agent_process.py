@@ -181,7 +181,14 @@ def bind_agent_runtime_authority(host, environment):
     budget=getattr(host,'budget',None)
     if budget is None:
         raise ValueError('configured Agent authority requires persisted run timing')
-    runtime['run_deadline_at']=budget.deadline_at_wall
+    # The session's budget deadline leaves ``final_reserve_s`` of the run's wall
+    # unspent (overrides.final_reserve_s, at most half the run's wall), so the
+    # fixed final protocol after it is not refused for an exhausted budget.
+    task=getattr(host,'task',None)
+    reserve=float(((getattr(task,'extra',None) or {}).get('final_reserve_s')) or 0.0)
+    if reserve>0:
+        reserve=min(reserve,(float(budget.deadline_at_wall)-float(budget.started_at_wall))/2.0)
+    runtime['run_deadline_at']=budget.deadline_at_wall-reserve
     runtime['iteration_deadline_at']=(budget.started_at_wall+float(intent['stop']['wall_s'])
         if intent['stop']['mode'] in ('wall_time','score') and intent['stop'].get('wall_s') else None)
     environment["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps(runtime)

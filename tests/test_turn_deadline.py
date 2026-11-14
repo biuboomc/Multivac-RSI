@@ -114,3 +114,43 @@ def test_a_layer_does_not_take_another_turn_after_the_deadline(tmp_path):
                                call=call, session_deadline_at=1500.0, wall_clock=lambda: now[0],
                                sleep=lambda s: None)
     assert report["stop"] == "session_time" and len(turns) == 1
+
+
+def _runtime(**fields):
+    return json.dumps({"agent_driver": "x", "loop_ownership": "agent_owned", **fields})
+
+
+def test_a_turn_is_also_bounded_by_the_budget_deadline():
+    """inb-e4-epfl6-20261112b: a turn ran past run_deadline_at into the final reserve."""
+    from rsiplat.runner.turn_deadline import capped_limit, seconds_left
+    clock = lambda: 1000.0
+    env = {"RSI_AGENT_RUNTIME_CONFIG": _runtime(run_deadline_at=1100.0)}
+    assert seconds_left(env, clock) == 100.0
+    assert capped_limit(3600, env, clock) == 100
+    env["RSI_SESSION_DEADLINE_AT"] = "1050"
+    assert seconds_left(env, clock) == 50.0
+    env["RSI_SESSION_DEADLINE_AT"] = "5000"
+    assert seconds_left(env, clock) == 100.0
+
+
+def test_without_a_budget_deadline_the_session_deadline_alone_counts():
+    from rsiplat.runner.turn_deadline import seconds_left
+    clock = lambda: 1000.0
+    for runtime in (_runtime(), "not json", json.dumps([1]), _runtime(run_deadline_at="soon"),
+                    _runtime(run_deadline_at=float("nan"))):
+        env = {"RSI_AGENT_RUNTIME_CONFIG": runtime}
+        assert seconds_left(env, clock) is None
+        assert seconds_left({**env, "RSI_SESSION_DEADLINE_AT": "1300"}, clock) == 300.0
+
+
+def test_a_dsh_turn_is_interrupted_at_the_budget_deadline(monkeypatch):
+    from rsiplat.runner.turn_deadline import TurnDeadline, raise_at_deadline
+    monkeypatch.delenv("RSI_SESSION_DEADLINE_AT", raising=False)
+    monkeypatch.setenv("RSI_AGENT_RUNTIME_CONFIG", _runtime(run_deadline_at=time.time() + 0.2))
+    started = time.monotonic()
+    try:
+        with raise_at_deadline():
+            time.sleep(5)
+    except TurnDeadline:
+        pass
+    assert time.monotonic() - started < 2

@@ -57,7 +57,7 @@ def test_every_shipped_layer_config_builds_the_child_limits_it_declares():
 def test_the_configurable_set_is_derived_from_child_limits():
     """So a new ChildLimits field is configurable without touching a list."""
     assert CONFIGURED_CHILD_LIMITS <= set(ChildLimits.__dataclass_fields__)
-    assert CONFIGURED_CHILD_LIMITS == {"timeout_s", "stop_grace_s", "finalize_grace_s"}
+    assert CONFIGURED_CHILD_LIMITS == {"timeout_s", "stop_grace_s", "finalize_grace_s", "deadline_reserve_s"}
     # What the evaluation decides itself stays out of a configuration's reach.
     assert not CONFIGURED_CHILD_LIMITS & {"ssh", "max_children", "max_concurrent"}
 
