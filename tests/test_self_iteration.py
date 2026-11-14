@@ -199,7 +199,8 @@ def test_generation_harness_is_the_agents_own_dsh_profile(tmp_path):
     for directory in ("harness", "harness/dsh", "harness/dsh/profile", "harness/dsh/profile/skills"):
         assert (mount / directory).stat().st_mode & 0o777 == 0o777
     assert (mount / "harness/dsh/profile/skills/careful-answers.md").stat().st_mode & 0o777 == 0o666
-    with pytest.raises(ValueError, match="DSH"):
+    # OpenCode reads a profile too, but this generation's profile is DSH's.
+    with pytest.raises(ValueError, match="must match agent.harness"):
         self_iteration.seed_harness(state, mount, "opencode")
 
 

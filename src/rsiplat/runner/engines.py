@@ -195,6 +195,8 @@ class DshHarness(CliHarnessGlue):
     license_note = "DeepSeek Harness — MIT (deepseek-harness-sdk / dsh)"
     binary_candidates = ("dsh",)
     install_env = "RSI_DSH_HOME"
+    #: DSH reads both its platform names and its SDK's own ``DSH_*`` names.
+    option_prefixes = ("RSI_DSH_", "DSH_")
     driver_settings = {"base_url": ("DSH_BASE_URL", "DEEPSEEK_BASE_URL", "OPENAI_BASE_URL"),
                        "model": ("DSH_MODEL", "OPENAI_MODEL"),
                        "provider": ("DSH_PROVIDER",),
@@ -541,10 +543,24 @@ _CODEX_DISABLED_FEATURES = ("remote_compaction_v2", "browser_use", "browser_use_
                             "tool_suggest")
 
 
+def _on_unless_off(name: str, environ=None) -> bool:
+    raw = ((environ if environ is not None else os.environ).get(name) or "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 def codex_resume_enabled(environ=None) -> bool:
     """Whether Codex turns continue one session (``RSI_CODEX_RESUME``, default on)."""
-    raw = ((environ if environ is not None else os.environ).get("RSI_CODEX_RESUME") or "1").strip().lower()
-    return raw not in {"0", "false", "no", "off"}
+    return _on_unless_off("RSI_CODEX_RESUME", environ)
+
+
+def opencode_resume_enabled(environ=None) -> bool:
+    """Whether OpenCode turns continue one session (``RSI_OPENCODE_RESUME``, default on)."""
+    return _on_unless_off("RSI_OPENCODE_RESUME", environ)
+
+
+def pi_resume_enabled(environ=None) -> bool:
+    """Whether Pi turns continue one session (``RSI_PI_RESUME``, default on)."""
+    return _on_unless_off("RSI_PI_RESUME", environ)
 
 
 class CodexHarness(CliHarnessGlue):
@@ -976,10 +992,11 @@ class OpenCodeHarness(CliHarnessGlue):
                        "output_limit_parameter": ("RSI_AGENT_OUTPUT_LIMIT_PARAMETER",)}
     driver_defaults = {"provider": "newapi", "output_limit_parameter": OUTPUT_LIMIT_FIELD}
     driver_required = ("model",)
-    # OpenCode hangs on a non-TTY pipe, and invoke() cannot both allocate a PTY
-    # and feed stdin, so this one prompt stays on the command line.
-    prompt_delivery = "argv"
-    # OpenCode hangs on non-TTY pipes (capture_output); needs a PTY.
+    # ``opencode run`` with no message reads it from a non-terminal stdin
+    # (measured on 1.18.31), so the prompt is kept out of /proc: the PTY
+    # carries only its output (see CliHarnessGlue._invoke_pty).
+    prompt_delivery = "stdin"
+    # OpenCode's output is a terminal UI; it is kept on a PTY.
     needs_pty = True
     # A leased worker reaches the control host and nothing else: a direct
     # connection to the configured gateway times out there, measured at 25 s,
@@ -989,6 +1006,13 @@ class OpenCodeHarness(CliHarnessGlue):
     # did, reporting only that it could not connect.  Routed, it is handed
     # the proxy's own endpoint on the control host instead.
     driver_proxy_routed = True
+    # OpenCode reads a global ``AGENTS.md`` and ``skills/<name>/SKILL.md``
+    # from its config directory ($XDG_CONFIG_HOME/opencode), so a configured
+    # profile is rendered there before every turn, as for Codex.
+    harness_profile = True
+    # Sessions live in OpenCode's local database; ``opencode export`` writes
+    # each as JSON, which trace_sources turns into JSONL under the workdir.
+    native_trace_export = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1007,6 +1031,127 @@ class OpenCodeHarness(CliHarnessGlue):
         os.environ.setdefault("XDG_STATE_HOME", str(xdg / "state"))
         # Same-session multi-turn: track completed turns for ``--continue``.
         self._opencode_turn_count = 0
+        self._opencode_session = None
+        self._install_profile()
+
+    def _config_dir(self) -> Path:
+        """OpenCode's global config directory, where it reads AGENTS.md and skills/."""
+        return self.gateway_config_path().parent
+
+    def _install_profile(self) -> None:
+        """Render the harness profile as OpenCode's global ``AGENTS.md`` and skills, every turn.
+
+        A layer above may replace the profile between turns, so it is rendered
+        again before each one; skills the profile no longer has are removed.
+        """
+        if self._surface is not None:
+            _render_profile(self._surface.paths.profile, self._config_dir(), "AGENTS.md")
+
+    def _cli(self, binary: str, *args: str, timeout_s: int = 120) -> str | None:
+        """Stdout of an OpenCode housekeeping command, or None when it fails.
+
+        Not a turn: no PTY, no prompt, stdin closed. ``session list`` and
+        ``export`` read OpenCode's local database and answer in about a second.
+
+        Stdout is a regular file, not a pipe: OpenCode (Bun) exits before a
+        pipe drains, so a pipe returned the first 131072 bytes of a long
+        session's export (measured on 1.18.31) -- JSON that does not parse,
+        and a required trace lost after a 7.5 h session
+        (v02ocpi-opencode-20261113a). A file receives every byte.
+        """
+        import subprocess
+        import tempfile
+        try:
+            with tempfile.TemporaryFile() as output:
+                proc = subprocess.run([binary, *args], stdout=output, stderr=subprocess.DEVNULL,
+                                      timeout=timeout_s, stdin=subprocess.DEVNULL,
+                                      cwd=str(self._workdir), env=self._engine_env())
+                output.seek(0)
+                text = output.read().decode("utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+        return text if proc.returncode == 0 else None
+
+    def _sessions(self, binary: str | None = None) -> list[dict]:
+        """OpenCode's sessions in this workdir, oldest first."""
+        binary = binary or self._binary
+        if not binary or self._workdir is None:
+            return []
+        out = self._cli(binary, "session", "list", "--format", "json") or ""
+        start = out.find("[")
+        try:
+            rows = json.loads(out[start:]) if start >= 0 else []
+        except ValueError:
+            return []
+        here = Path(self._workdir).resolve()
+        mine = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or not str(row.get("id") or "").startswith("ses_"):
+                continue
+            try:
+                if Path(str(row.get("directory") or "")).resolve() != here:
+                    continue
+            except OSError:
+                continue
+            mine.append(row)
+        return sorted(mine, key=lambda row: (row.get("created") or 0, str(row["id"])))
+
+    def _pinned_session(self, binary: str | None = None) -> str | None:
+        """The OpenCode session this Agent session continues, once one exists.
+
+        The oldest session in the workdir: the first turn creates it, and a
+        subagent session created later is never mistaken for it. A restarted
+        runner finds the same one in the same OpenCode data directory.
+        """
+        pinned = getattr(self, "_opencode_session", None)
+        if not pinned:
+            sessions = self._sessions(binary)
+            pinned = str(sessions[0]["id"]) if sessions else None
+            self._opencode_session = pinned
+        return pinned
+
+    def _trace_dir(self) -> Path:
+        assert self._workdir is not None
+        return Path(self._workdir) / ".rsi" / "opencode-trace"
+
+    def _export_session(self, binary: str, session: str) -> None:
+        """Rewrite one session's export as JSONL: a ``session`` row, then a ``message`` row each.
+
+        ``opencode export`` prints one pretty-printed JSON document; the trace
+        evidence reads JSON objects one per line, so the document is split at
+        its own message boundaries and nothing inside a message is changed.
+        Works on a session whose turn was killed: the export of one that the
+        deadline ended still shows the tool call that was running.
+        """
+        out = self._cli(binary, "export", session)
+        start = (out or "").find("{")
+        try:
+            document = json.loads(out[start:]) if out and start >= 0 else None
+        except ValueError:
+            document = None
+        if not isinstance(document, dict) or not isinstance(document.get("messages"), list):
+            return
+        rows = [{"type": "session", "info": document.get("info")}]
+        rows.extend({"type": "message", **message} for message in document["messages"]
+                    if isinstance(message, dict))
+        folder = self._trace_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / (re.sub(r"[^A-Za-z0-9_-]", "_", session) + ".jsonl")
+        temporary = target.with_suffix(".jsonl.partial")
+        temporary.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        os.replace(temporary, target)
+
+    def trace_sources(self, session_id: str) -> tuple:
+        """This workdir's OpenCode sessions, exported now; the last export when that fails."""
+        from rsiplat.runner.trace_evidence import TraceSource
+        if self._workdir is None:
+            return ()
+        if self._binary:
+            for session in self._sessions(self._binary):
+                self._export_session(self._binary, str(session["id"]))
+        folder = self._trace_dir()
+        return tuple(TraceSource(folder, path.name, f"native/opencode-{path.name}")
+                     for path in sorted(folder.glob("*.jsonl")))
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
@@ -1093,6 +1238,7 @@ class OpenCodeHarness(CliHarnessGlue):
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
         assert self._workdir is not None
+        self._install_profile()
         try:
             self.write_gateway_config()
         except ValueError as e:
@@ -1108,19 +1254,25 @@ class OpenCodeHarness(CliHarnessGlue):
             if "/" not in model:
                 model = self.driver_setting("provider") + "/" + model
             argv.extend(["-m", model])
-        # Resume same OpenCode conversation across HarnessExecutor.run_turn.
-        # Prefer explicit --session when caller passes a real OpenCode id;
-        # otherwise --continue after the first turn (RSI_SESSION_ID is a Host
-        # id and must NOT be passed as --session or OpenCode errors).
-        if os.environ.get("RSI_OPENCODE_RESUME") == "1":
-            if session_id and not str(session_id).startswith(("full-loop-", "rsi-", "session-", "gpqa-")):
-                argv.extend(["--session", session_id])
-            elif int(getattr(self, "_opencode_turn_count", 0) or 0) > 0:
+        # One OpenCode session per Agent session, by default, as for Codex
+        # (703e5309): without it every turn was a new conversation, so a
+        # continuation turn reached a model that had never seen the task.
+        # RSI_OPENCODE_RESUME=0 keeps the old per-turn session. A Host session
+        # id is never an OpenCode id (those are ``ses_...``), so the session is
+        # the one OpenCode itself created in this workdir.
+        resume = opencode_resume_enabled()
+        turns = int(getattr(self, "_opencode_turn_count", 0) or 0)
+        if resume:
+            native = str(session_id) if str(session_id or "").startswith("ses_") else self._pinned_session(binary)
+            if native:
+                argv.extend(["--session", native])
+            elif turns > 0:
                 argv.append("--continue")
-        argv.append(prompt)
         try:
-            proc = self.invoke(argv)
-            self._opencode_turn_count = int(getattr(self, "_opencode_turn_count", 0) or 0) + 1
+            proc = self.invoke_with_prompt(argv, prompt)
+            self._opencode_turn_count = turns + 1
+            if resume:
+                self._pinned_session(binary)
             turn = self._result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files,
             )
@@ -1148,9 +1300,10 @@ class PiHarness(CliHarnessGlue):
     driver_defaults = {"provider": "openai", "api_protocol": "chat_completions",
                        "output_limit_parameter": "max_tokens"}
     driver_required = ("model",)
-    # Pi needs a TTY too; see OpenCodeHarness.prompt_delivery.
-    prompt_delivery = "argv"
-    # Pi (Node) hangs on non-TTY pipes without a PTY — same class as OpenCode.
+    # ``pi -p`` reads piped stdin as the prompt when it is given no message
+    # (measured on 0.85.1); see OpenCodeHarness.prompt_delivery.
+    prompt_delivery = "stdin"
+    # Pi (Node) keeps its output on a PTY, as OpenCode does.
     needs_pty = True
     # A leased worker reaches the control host and nothing else: a direct
     # connection to the configured gateway times out there, measured at 25 s,
@@ -1160,6 +1313,12 @@ class PiHarness(CliHarnessGlue):
     # did, reporting only that its request timed out.  Routed, it is handed
     # the proxy's own endpoint on the control host instead.
     driver_proxy_routed = True
+    # Pi reads a global ``AGENTS.md`` and ``skills/<name>/SKILL.md`` from its
+    # agent directory (PI_CODING_AGENT_DIR, default ~/.pi/agent), so a
+    # configured profile is rendered there before every turn, as for Codex.
+    harness_profile = True
+    # Pi appends each session to a JSONL file in --session-dir as it goes.
+    native_trace_export = True
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1172,11 +1331,44 @@ class PiHarness(CliHarnessGlue):
         home = Path(workdir) / ".home"
         home.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault("HOME", str(home))
+        self._install_profile()
+
+    def _agent_dir(self) -> Path:
+        """Pi's agent directory: models.json, the global AGENTS.md and skills/."""
+        return self.gateway_config_path().parent
+
+    def _install_profile(self) -> None:
+        """Render the harness profile as Pi's global ``AGENTS.md`` and skills, every turn."""
+        if self._surface is not None:
+            _render_profile(self._surface.paths.profile, self._agent_dir(), "AGENTS.md")
+
+    def _session_dir(self) -> Path:
+        """Where Pi keeps this Agent's sessions: one directory per Agent workdir."""
+        assert self._workdir is not None
+        return Path(self._workdir) / ".rsi" / "pi-sessions"
+
+    def trace_sources(self, session_id: str) -> tuple:
+        """Pi's session files: one session directory per Agent workdir, as Codex's CODEX_HOME."""
+        from rsiplat.runner.trace_evidence import TraceSource
+        if self._workdir is None:
+            return ()
+        folder = self._session_dir()
+        return tuple(TraceSource(folder, path.name, f"native/pi-{path.name}")
+                     for path in sorted(folder.glob("*.jsonl")))
+
+    def _session_uuid(self, session_id: str | None, turn: int | None = None) -> str:
+        """Pi's session id for an Agent session; per turn when continuation is off."""
+        import uuid
+        name = "rsiplat-pi:" + (session_id or "default") + ("" if turn is None else f":turn-{turn}")
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
         assert self._surface is not None
         env.setdefault("PI_SKILLS_DIR", str(self._surface.paths.skills))
+        # The directory the profile and the gateway document were written to,
+        # named rather than left to Pi's own HOME lookup.
+        env["PI_CODING_AGENT_DIR"] = str(self._agent_dir())
         # libatomic for vendored Node/Pi when extracted to host cache.
         lib = os.environ.get("RSI_HARNESS_LIB") or "/tmp/rsi-harness-bin/lib"
         if Path(lib).is_dir():
@@ -1251,7 +1443,17 @@ class PiHarness(CliHarnessGlue):
         surface_files: Sequence[str],
     ) -> HarnessTurnResult:
         assert self._workdir is not None
-        argv = [binary, "-p", "--no-approve", "--thinking", "off"]
+        self._install_profile()
+        # One Pi session per Agent session, by default, as for Codex and Claude
+        # Code: ``--session-id`` names it exactly and creates it when missing,
+        # so the second turn -- and a restarted runner -- continues the first
+        # turn's conversation instead of starting a model that never saw the
+        # task. Measured on pi 0.85.1: the second turn's request carries the
+        # first turn's messages. RSI_PI_RESUME=0 gives each turn its own.
+        turns = int(getattr(self, "_pi_turn_count", 0) or 0)
+        native = self._session_uuid(session_id, None if pi_resume_enabled() else turns)
+        argv = [binary, "-p", "--no-approve", "--thinking", "off",
+                "--session-dir", str(self._session_dir()), "--session-id", native]
         base_url = self._pi_base_url()
         provider = self._pi_provider()
         model = self._pi_model()
@@ -1263,9 +1465,9 @@ class PiHarness(CliHarnessGlue):
             argv.extend(["--provider", provider])
             if model:
                 argv.extend(["--model", model])
-        argv.extend(["--", prompt])
         try:
-            proc = self.invoke(argv)
+            proc = self.invoke_with_prompt(argv, prompt, argv_tail=("--", prompt))
+            self._pi_turn_count = turns + 1
             turn = self._result_from_process(
                 prompt, proc, binary=binary, surface_files=surface_files,
             )

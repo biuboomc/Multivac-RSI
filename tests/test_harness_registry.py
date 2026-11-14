@@ -96,12 +96,12 @@ SHIPPED = {
         "install_env": "RSI_OPENCODE_HOME",
         "credentials": ["OPENAI_API_KEY"],
         "required": ["model"],
-        "prompt_delivery": "argv",
+        "prompt_delivery": "stdin",
         "needs_pty": True,
         "platform_skills": True,
-        "harness_profile": False,
+        "harness_profile": True,
         "driver_proxy_routed": True,
-        "native_trace_export": False,
+        "native_trace_export": True,
         "open_source": True,
     },
     "pi": {
@@ -110,12 +110,12 @@ SHIPPED = {
         "install_env": "RSI_PI_HOME",
         "credentials": ["OPENAI_API_KEY"],
         "required": ["model"],
-        "prompt_delivery": "argv",
+        "prompt_delivery": "stdin",
         "needs_pty": True,
         "platform_skills": True,
-        "harness_profile": False,
+        "harness_profile": True,
         "driver_proxy_routed": True,
-        "native_trace_export": False,
+        "native_trace_export": True,
         "open_source": True,
     },
     "claude-code": {
@@ -536,15 +536,24 @@ def test_a_run_configuration_naming_an_unknown_harness_is_refused_at_launch(tmp_
     assert RunConfig.load(path).check() is not None
 
 
-def test_an_engine_that_reads_no_harness_profile_is_refused_one(tmp_path):
-    """The profile set is the registry's, so the refusal follows the engine."""
+def test_an_engine_that_reads_no_harness_profile_is_refused_one(tmp_path, monkeypatch):
+    """The profile set is the registry's, so the refusal follows the engine.
+
+    Every shipped engine reads a profile since OpenCode and Pi gained one, so
+    the refused engine is a registered double that declares none.
+    """
+    from rsiplat.harness_engine import harness_engine_classes
     from rsiplat.self_iteration import install_harness, profile_engines
 
+    class NoProfile:
+        engine_id = "no-profile-double"
+
+    monkeypatch.setitem(harness_engine_classes(), NoProfile.engine_id, NoProfile)
     (tmp_path / "AGENTS.md").write_text("# profile\n", encoding="utf-8")
     without = [name for name in harness_engine_names() if name not in profile_engines()]
-    assert without, "every engine declares a harness profile; the check is unreachable"
+    assert NoProfile.engine_id in without
     with pytest.raises(ValueError, match="configured harness profile"):
-        install_harness(tmp_path, tmp_path / "mount", without[0])
+        install_harness(tmp_path, tmp_path / "mount", NoProfile.engine_id)
     installed_files = install_harness(tmp_path, tmp_path / "mount", profile_engines()[0])
     assert installed_files == ["AGENTS.md"]
 

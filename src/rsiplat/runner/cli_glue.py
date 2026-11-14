@@ -108,8 +108,9 @@ class CliHarnessGlue:
     # /proc by every process in the sandbox, the Agent's own among them, so a
     # task prompt naming a command the Agent later kills by matching command
     # lines makes the Agent's own session a match for it -- that is how a
-    # tasr26 turn SIGTERMed itself. "stdin" needs the pipe path, so an engine
-    # with needs_pty cannot use it; "sdk" never builds a command line at all.
+    # tasr26 turn SIGTERMed itself. Under "stdin" an engine with needs_pty
+    # takes it from a file while its output goes to the PTY; "sdk" never
+    # builds a command line at all.
     prompt_delivery: str = "argv"
 
     #: Which environment names carry each gateway setting, most specific first.
@@ -343,7 +344,9 @@ class CliHarnessGlue:
         """Run ``argv``, optionally feeding ``stdin_text`` instead of closing stdin.
 
         A CLI that reads its prompt on stdin keeps it out of ``/proc`` for every
-        process in the sandbox, the Agent's own among them. Needs the pipe path.
+        process in the sandbox, the Agent's own among them. Under a PTY the
+        terminal is only the engine's output; its stdin is the prompt or
+        /dev/null, never the terminal (see :meth:`_invoke_pty`).
         """
         assert self._workdir is not None
         want_pty = self.needs_pty if use_pty is None else use_pty
@@ -351,8 +354,7 @@ class CliHarnessGlue:
         if os.environ.get("RSI_HARNESS_PTY", "1").strip().lower() in {"0", "false", "no", "off"}:
             want_pty = False
         if want_pty and pty is not None:
-            assert stdin_text is None, "stdin_text needs the pipe path"
-            return self._invoke_pty(argv, timeout_s=timeout_s)
+            return self._invoke_pty(argv, timeout_s=timeout_s, stdin_text=stdin_text)
         # Close stdin: several CLIs (e.g. codex exec) otherwise wait for piped input.
         # Never past the session deadline: see rsiplat.runner.turn_deadline.
         limit = capped_limit(self._normalize_invoke_limit(timeout_s, fallback=self.turn_timeout_s()))
@@ -385,10 +387,10 @@ class CliHarnessGlue:
         """
         if self.prompt_delivery != "stdin":
             return self.invoke([*argv, *(argv_tail or (text,))], timeout_s=timeout_s)
-        proc = self.invoke(argv, timeout_s=timeout_s, stdin_text=text, use_pty=False)
+        proc = self.invoke(argv, timeout_s=timeout_s, stdin_text=text)
         if (proc.returncode != 0 and unsupported_marker
                 and unsupported_marker in f"{proc.stdout}{proc.stderr}".lower()):
-            return self.invoke([*argv, *(argv_tail or (text,))], timeout_s=timeout_s, use_pty=False)
+            return self.invoke([*argv, *(argv_tail or (text,))], timeout_s=timeout_s)
         return proc
 
     def _invoke_pty(
@@ -396,18 +398,35 @@ class CliHarnessGlue:
         argv: Sequence[str],
         *,
         timeout_s: int | None = None,
+        stdin_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        """Run argv under a PTY so CLIs that require a TTY do not hang on pipes."""
+        """Run argv with its output on a PTY, for CLIs that want a terminal to write to.
+
+        Stdin is never the terminal. It used to be the PTY slave, and nothing
+        ever wrote to the master, so anything that read the engine's stdin
+        waited for good: the engine itself, or any process it handed that
+        stdin to. It is now the prompt (``stdin_text``, from an unlinked
+        temporary file, so it is in no command line and no named file) or
+        /dev/null, and a reader gets end-of-file. Measured on opencode-ai
+        1.18.31 and pi 0.85.1: each takes its prompt from a non-terminal
+        stdin in run / print mode, and still writes its output to the PTY.
+        """
+        import tempfile
         assert self._workdir is not None
         # H1: limit<=0 / None → unbounded. Never ``max(1, int(0))`` → 1s kill.
         # Never past the session deadline: see rsiplat.runner.turn_deadline.
         limit = capped_limit(self._normalize_invoke_limit(timeout_s, fallback=self.turn_timeout_s()))
         unbounded = limit is None
+        stdin = subprocess.DEVNULL
+        if stdin_text is not None:
+            stdin = tempfile.TemporaryFile()
+            stdin.write(stdin_text.encode("utf-8"))
+            stdin.seek(0)
         master, slave = pty.openpty()
         try:
             proc = subprocess.Popen(
                 list(argv),
-                stdin=slave,
+                stdin=stdin,
                 stdout=slave,
                 stderr=slave,
                 cwd=str(self._workdir),
@@ -416,6 +435,8 @@ class CliHarnessGlue:
             )
         finally:
             os.close(slave)
+            if stdin is not subprocess.DEVNULL:
+                stdin.close()
 
         # Keep only a tail. A 4h Codex transcript in RAM OOMs a 15Gi host.
         tail = bytearray()
