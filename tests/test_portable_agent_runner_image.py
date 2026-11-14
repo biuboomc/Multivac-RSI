@@ -176,9 +176,16 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 
 #: What each agent-runner build holds on PATH, from running it:
 #: ``docker run --rm --entrypoint sh <build> -c 'command -v claude codex dsh
-#: opencode pi'`` (``THE_RUNNER`` measured 2026-11-05 against the digest pulled
-#: back from the registry, the others 2026-11-03). ``THE_RUNNER`` is the one
-#: build a deployment now names.
+#: opencode pi'`` (``THE_RUNNER`` measured 2026-11-15 against the digest pulled
+#: back from the registry, ``PREVIOUS_RUNNER`` 2026-11-05, the others
+#: 2026-11-03). The image's ``sh`` is dash, whose ``command -v`` answers for the
+#: first name only, so the 2026-11-15 measurement asked once per name.
+#: ``THE_RUNNER`` is the one build a deployment now names.
+#:
+#: ``PREVIOUS_RUNNER`` was the one runner until 2026-11-15. The build changed for
+#: Claude Code 2.1.306 and a wheel whose declared-api-limits bound charges
+#: ``image_tokens_per_image`` (image observations, pKa acceptance); the engine
+#: set is the same, so nothing that could start on it stops starting here.
 #:
 #: The two earlier builds stay recorded because each says something the survivor
 #: cannot. ``RETIRED_RUNNER`` is the one with no ``claude``, which is what
@@ -186,14 +193,16 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 #: layer applied *after* the image was built -- ``Dockerfile.claude-code`` on top
 #: of ``Dockerfile.tools`` on top of ``:full`` -- so no single Dockerfile in this
 #: repository produced it and ``docker build --target full`` could not reproduce
-#: it. ``THE_RUNNER`` is the first build whose claude comes from the main
+#: it. ``PREVIOUS_RUNNER`` was the first build whose claude comes from the main
 #: Dockerfile; the tools layer (ssh, ssh-keygen, rsync) is still derived, because
 #: that one needs apt and the main build takes no network.
-THE_RUNNER = "f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592"
+THE_RUNNER = "14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
+PREVIOUS_RUNNER = "f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592"
 DERIVED_RUNNER = "5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
 RETIRED_RUNNER = "e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
 RUNNER_BUILDS = {
     THE_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    PREVIOUS_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     DERIVED_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     RETIRED_RUNNER: frozenset({"codex", "dsh", "opencode", "pi"}),
 }
@@ -365,7 +374,7 @@ def test_the_runner_a_profile_names_is_a_build_that_was_measured(profile: Path):
         f"{profile.name} names an agent-runner @sha256:{digest[:12]} that no entry in "
         "RUNNER_BUILDS records; run the image and record what it holds")
     assert digest == THE_RUNNER, (
-        f"{profile.name} still names the retired runner @sha256:{digest[:12]}; the one "
+        f"{profile.name} names an earlier runner @sha256:{digest[:12]}; the one "
         f"build is @sha256:{THE_RUNNER[:12]}")
 
 
