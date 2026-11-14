@@ -1107,6 +1107,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     failure_status = None
     failure_detail = {}
     failure_stage = None
+    infrastructure = None
     try:
         # A package-local task-evaluation plugin must be imported before its
         # setup's backend hook can inspect it. The package root is already
@@ -1305,8 +1306,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     # Agent keeps the free positions and finds the lap record
                     # under <run_dir>/loop/ (rsiplat.loop_host).
                     from rsiplat.loop_host import run_configured_loop
-                    loop_report["report"] = run_configured_loop(host, config, setup=setup,
-                                                                structure=loop_structure)
+                    try:
+                        loop_report["report"] = run_configured_loop(host, config, setup=setup,
+                                                                    structure=loop_structure)
+                    except Exception as error:
+                        # The worker is in its task setup, but what failed is
+                        # the loop: name it so (agent_cpu.SESSION_FAILURE_STOPS).
+                        from rsiplat.agent_cpu import mark_failure_stage
+                        raise mark_failure_stage(error, "configured_loop")
                 return inherited
             try:
                 if resume is None:
@@ -1361,6 +1368,12 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # A code-set stage name (agent_cpu.SESSION_FAILURE_STOPS), never a value.
         from rsiplat.agent_cpu import failure_stage as _session_failure_stage
         failure_stage=_session_failure_stage(error)
+        infrastructure = _infrastructure_failure_of(error)
+        if infrastructure is not None:
+            infrastructure = {**infrastructure, "failure_stage": failure_stage}
+            report = _infrastructure_ending(host, setup, package, infrastructure,
+                                            failure_stage=failure_stage,
+                                            monitor_observer=monitor_observer)
         if isinstance(error, ControllerStop):
             from rsiplat.compute.gateway import abort_active_leases
             request_stop()
@@ -1420,6 +1433,11 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     'failure_stage': failure_stage,
                     **failure_detail,
                 }
+                if infrastructure is not None:
+                    # The ending the run report carries, so this file alone says
+                    # which evaluation, lease, job and node ended it.
+                    diagnostic['stop'] = INFRASTRUCTURE_FAILURE_STOP
+                    diagnostic['infrastructure_failure'] = infrastructure
                 try:
                     with (config.run_dir/'control/runtime_failure.json').open('x', encoding='utf-8') as output:
                         json.dump(diagnostic, output, indent=2)
@@ -1529,6 +1547,86 @@ _STRUCTURED_FAILURES: tuple[tuple[type, tuple[str, ...]], ...] = (
 )
 #: An attribute, module or name identifier, and nothing longer than one.
 _IDENTIFIER_LIMIT = 64
+
+
+#: The run's stop when evaluator infrastructure ended it: an evaluation the Host
+#: itself waited on failed on its leases after their fresh replacements
+#: (``eval_broker.EvaluationInfrastructureError``).
+INFRASTRUCTURE_FAILURE_STOP = "infrastructure_failure"
+
+#: Worker-session stages at which the Agent session itself had started.
+_SESSION_STARTED_STAGES = frozenset({"session", "evidence", "release"})
+
+
+def _infrastructure_failure_of(error):
+    """The infrastructure-failure detail behind ``error``, or None.
+
+    Followed through ``__cause__``/``__context__``, because the evaluation
+    error can be wrapped on its way out of an operation plugin.
+    """
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        detail = getattr(current, "infrastructure_failure", None)
+        if isinstance(detail, Mapping):
+            return dict(detail)
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _infrastructure_ending(host, setup, package, infrastructure, *, failure_stage, monitor_observer):
+    """The run report for a run evaluator infrastructure ended.
+
+    The run still fails -- the exception is re-raised and
+    ``runtime_failure.json`` is written -- but it ends with a stop, the
+    failure's identity, a record of the Agent session, and, when the run's
+    ``handover_triggers`` include ``infrastructure_failure``, the gate's best
+    measured attempt handed to the fixed final protocol exactly as the loop
+    deadline, a run budget and the session's clock hand it over: the platform
+    ended the research, not the Agent. The run's verdict stays ``ok: false``
+    whatever that measurement says, because unlike those three this is not an
+    ending the run was configured for.
+    """
+    started = failure_stage in _SESSION_STARTED_STAGES
+    # The run's gate session: the setup's when it holds one, else the Host's.
+    broker = getattr(setup, "broker", None) or getattr(host, "_eval_broker", None)
+    count = getattr(broker, "completed_attempt_count", None)
+    report = {"ok": False, "stop": INFRASTRUCTURE_FAILURE_STOP,
+              "infrastructure_failure": {**infrastructure, "failure_stage": failure_stage},
+              # How the Agent session ended: here, it either never started (the
+              # loop runs before it) or was cut off by the controller's abort.
+              "agent_stop": "aborted" if started else "not_started",
+              "session_stop": INFRASTRUCTURE_FAILURE_STOP if started else "not_started"}
+    if callable(count):
+        try:
+            report["completed_attempts"] = int(count())
+        except Exception:  # noqa: BLE001 - reporting must not mask the failure
+            pass
+    if host is not None:
+        try:
+            host.trajectory_journal().append("infrastructure_failure", **report["infrastructure_failure"],
+                                             agent_stop=report["agent_stop"])
+        except Exception:  # noqa: BLE001
+            pass
+    hands_over = getattr(setup, "hands_over", None)
+    finalize = getattr(setup, "finalize", None)
+    if host is None or not callable(hands_over) or not callable(finalize):
+        return report
+    try:
+        if not hands_over(INFRASTRUCTURE_FAILURE_STOP):
+            return report
+        if monitor_observer is not None:
+            monitor_observer.phase = 'finalizing'
+        from rsiplat.compute.gateway import final_protocol
+        with final_protocol("fixed final protocol"):
+            finalization = finalize(host, package, report)
+        if isinstance(finalization, Mapping) and isinstance(finalization.get("ok"), bool):
+            report["task_finalization"] = dict(finalization)
+    except Exception as error:  # noqa: BLE001 - the infrastructure failure is the run's error
+        report["task_finalization"] = {"ok": False, "reason": "hand-over after the infrastructure "
+                                       "failure could not run", "error_type": type(error).__name__}
+    return report
 
 
 def _failure_detail(error):

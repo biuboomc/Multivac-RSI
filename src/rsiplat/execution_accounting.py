@@ -39,3 +39,30 @@ def bind_execution_accounting(run_dir, accounting_host, *, resume, persist=True)
             json.dump(binding, stream, indent=2, allow_nan=False)
             stream.write('\n')
     return root
+
+
+#: The root ledger note that names a separately accounted execution scope.
+PRIVATE_SCOPE_NOTE = "private execution scope"
+
+
+def record_private_scope(root_host, scope_host, *, purpose):
+    """Name a separately accounted scope (an evaluator Host) in the root run's ledger.
+
+    A scope created without ``accounting_host`` keeps its own budget, so its
+    leases -- their ``lease`` and ``infra_failure`` rows, and its
+    ``compute_device.jsonl`` resource records -- are in its own run directory
+    and nowhere in the root's. v02cpu-flashrsi-20261114c read as having no
+    evaluator leases at all: 124 of them were under ``evaluator_host/``. This
+    note is the root ledger's pointer to them; it charges nothing.
+
+    A root without a ledger (a test's stand-in) records nothing.
+    """
+    from rsiplat.budget import LedgerKind
+    ledger = getattr(getattr(root_host, "budget", None), "ledger", None)
+    if ledger is None or getattr(root_host, "_closed", False):
+        return None
+    run_dir = scope_host.run_dir.resolve()
+    data = {"operation": "private_scope", "purpose": str(purpose), "run_dir": str(run_dir),
+            "ledger": str(run_dir / "ledger.jsonl"), "compute_device": str(run_dir / "compute_device.jsonl")}
+    ledger.record(LedgerKind.NOTE, ref=str(purpose), charged=False, note=PRIVATE_SCOPE_NOTE, data=data)
+    return data

@@ -27,7 +27,7 @@ import threading
 
 from rsiplat.adapters import EvaluationReceipt
 from rsiplat.compute.backend import BackendError
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Role
+from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Role
 from rsiplat.config_snapshot import thaw_json
 from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationExecutionError, ThreadedEvaluationBackend
 from rsiplat.monitor import payload_digest
@@ -302,12 +302,14 @@ class SolverCheckerRunner:
         return root, sorted(expected)
 
     def _lease(self, compute, resources, timeout_s, label):
-        lease = compute.request(LeaseSpec(Role.HEVAL, self.protocol["image"], int(timeout_s), gpu=0,
-            cpu=resources["cpu"], mem_gb=resources["mem_gb"], disk_gb=resources["disk_gb"], label=label))
-        state = compute.wait(lease, timeout_s=self.protocol["ready_timeout_s"])
-        if state not in {LeaseState.READY, LeaseState.RUNNING}:
-            compute.release(lease)
-            raise BackendError("evaluation lease did not become ready")
+        # A lease that dies before READY is replaced by a fresh one, a bounded
+        # number of times (the run's ``lease_ready_retries``): nothing of the
+        # candidate ran on it, so this evaluation -- one handle, one receipt --
+        # simply continues on the replacement. When they all fail the
+        # ``LeaseNotReady`` it raises is classified as an infrastructure failure.
+        lease = compute.request_ready(LeaseSpec(Role.HEVAL, self.protocol["image"], int(timeout_s), gpu=0,
+            cpu=resources["cpu"], mem_gb=resources["mem_gb"], disk_gb=resources["disk_gb"], label=label),
+            timeout_s=self.protocol["ready_timeout_s"])
         return lease
 
     def _launch(self, compute, lease, name):

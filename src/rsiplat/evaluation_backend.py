@@ -47,9 +47,15 @@ class EvaluationObservationError(EvaluationBackendError):
 
 @dataclass(frozen=True)
 class EvaluationFailure:
-    """Public diagnostic category; never carries arbitrary exception text."""
+    """Public diagnostic category; never carries arbitrary exception text.
+
+    ``detail`` is Host-side identity of an infrastructure failure (the lease,
+    its scheduler handle and node) for run reports and ``backend_state.json``;
+    it is not part of the Agent's projection and not of equality.
+    """
     kind: str
     retryable: bool = False
+    detail: Mapping[str, object] | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if type(self.kind) is not str or self.kind not in {"infrastructure", "candidate", "evaluator", "provider", "unknown"}:
@@ -66,6 +72,54 @@ class EvaluationExecutionError(EvaluationBackendError):
     def __init__(self, message: str, *, kind: str, retryable: bool = False):
         super().__init__(message)
         self.failure = EvaluationFailure(kind, retryable)
+
+
+def infrastructure_cause(error: BaseException):
+    """The infrastructure failure behind ``error`` (its ``__cause__``/``__context__`` chain), or None.
+
+    Recognised by an ``infrastructure`` attribute that is True -- today
+    :class:`rsiplat.compute.lease.LeaseNotReady`, a lease that never became
+    usable -- so no adapter has to translate it for it to be classified.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if getattr(current, "infrastructure", False) is True:
+            return current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def classify_failure(error: BaseException) -> EvaluationFailure:
+    """The failure category an evaluation that raised ``error`` is recorded under.
+
+    An adapter's own declaration wins. Otherwise a lease that failed before it
+    was usable is ``infrastructure`` and retryable -- nothing of the candidate
+    ran on it -- and everything else stays ``unknown``.
+    """
+    if isinstance(error, EvaluationExecutionError):
+        declared = error.failure
+        cause = infrastructure_cause(error) if declared.kind == "infrastructure" else None
+        if cause is not None and callable(getattr(cause, "detail", None)):
+            return EvaluationFailure(declared.kind, declared.retryable, detail=_failure_detail(cause))
+        return declared
+    cause = infrastructure_cause(error)
+    if cause is not None:
+        return EvaluationFailure("infrastructure", True, detail=_failure_detail(cause))
+    return EvaluationFailure("unknown")
+
+
+def _failure_detail(cause) -> dict[str, object] | None:
+    detail = getattr(cause, "detail", None)
+    if not callable(detail):
+        return None
+    body = dict(detail())
+    for name in ("attempts", "failed_leases"):
+        value = getattr(cause, name, None)
+        if value is not None:
+            body[name] = list(value) if isinstance(value, (list, tuple)) else value
+    return body
 
 
 def _digest(value: object) -> str:
@@ -333,6 +387,10 @@ class ThreadedEvaluationBackend:
             "failure": status.failure.agent_projection() if status.failure is not None else None,
             "measured_usage": thaw_json(entry.measured_usage) if entry.measured_usage is not None else None,
         }
+        if status.failure is not None and status.failure.detail:
+            # Only on a failure that has one, so every other document is
+            # byte-for-byte what it was: which lease, job and node it was.
+            document["infrastructure"] = thaw_json(status.failure.detail)
         document["sha256"] = _digest(document)
         path = status.handle.run_dir / "backend_state.json"
         temporary = path.with_suffix(".tmp")
@@ -384,7 +442,7 @@ class ThreadedEvaluationBackend:
                 if callable(usage):
                     try:entry.measured_usage=freeze_json(validate_evaluation_usage(usage()))
                     except Exception:pass  # Preserve the failure; unknown is never reported as zero.
-                failure = exc.failure if isinstance(exc, EvaluationExecutionError) else EvaluationFailure("unknown")
+                failure = classify_failure(exc)
                 entry.status = replace(entry.status, state="failed", ended_at=time.time(), error=str(exc), failure=failure)
                 try:
                     self._persist(entry)

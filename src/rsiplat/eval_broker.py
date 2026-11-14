@@ -47,6 +47,30 @@ class EvalBrokerError(LeaseRejected):
     """Policy failure on the agent eval ops."""
 
 
+class EvaluationInfrastructureError(EvalBrokerError):
+    """A Host-requested evaluation failed on evaluator infrastructure, not on the candidate.
+
+    Raised where the Host itself waits on an evaluation (an unbilled probe, a
+    synchronous gate submission) once the evaluator has used its fresh leases
+    (``lease_ready_retries``). ``detail`` names the evaluation and the lease,
+    job and node it failed on, with no backend text, so the run's ending can
+    carry it (``stop: infrastructure_failure``).
+    """
+
+    def __init__(self, message: str, *, detail: Mapping[str, Any]):
+        super().__init__(message, "runtime")
+        self.infrastructure_failure = dict(detail)
+
+
+def _infrastructure_failure(failure, **context) -> dict[str, Any] | None:
+    """The run-report detail of an infrastructure ``EvaluationFailure``, or None."""
+    from rsiplat.evaluation_backend import EvaluationFailure
+    if not isinstance(failure, EvaluationFailure) or failure.kind != "infrastructure":
+        return None
+    return {"stage": "evaluation", "kind": failure.kind, "retryable": failure.retryable,
+            **dict(failure.detail or {}), **context}
+
+
 def _retry_reference_hint(reference_id: str, status: str) -> str:
     return (f"the {reference_id} reference evaluation {status}; request it again with retry_failed "
             f"(rsiplat eval submit-reference {reference_id} --retry-failed)")
@@ -1654,18 +1678,37 @@ class EvalBroker:
         target = thaw_json(self.evaluation_target)
         target["execution_context"] = {"attempt_id": label, "candidate_sha256": digest,
                                        "purpose": "unbilled", "requester": requester.value}
-        from rsiplat.evaluation_backend import (EvaluationExecutionError,
+        from rsiplat.evaluation_backend import (EvaluationExecutionError, classify_failure,
                                                 validate_evaluation_handle)
+        context = {"attempt_id": label, "purpose": "unbilled", "level": level.name}
         try:
             if self.evaluation_adapter is not None:
                 self.evaluation_adapter.prepare(target, run_dir=run_dir)
-                receipt = self.evaluation_adapter.score(path, target, run_dir=run_dir)
+                try:
+                    receipt = self.evaluation_adapter.score(path, target, run_dir=run_dir)
+                except Exception as error:
+                    infrastructure = (None if isinstance(error, EvalBrokerError) else
+                                      _infrastructure_failure(classify_failure(error), **context))
+                    if infrastructure is not None:
+                        raise EvaluationInfrastructureError(
+                            "unbilled evaluation failed on evaluator infrastructure; diagnostics "
+                            "retained by Host", detail=infrastructure) from error
+                    raise
             else:
                 handle = self.evaluation_backend.evaluate(path, target, run_dir=run_dir)
                 validate_evaluation_handle(
                     handle, backend_name=self._evaluation_capabilities.name, run_dir=run_dir)
                 state = self.evaluation_backend.wait(handle)
                 if state.state != "completed":
+                    infrastructure = _infrastructure_failure(getattr(state, "failure", None),
+                                                             evaluation_handle=handle.id, **context)
+                    if infrastructure is not None:
+                        # Not the candidate's failure, and not the Agent's: the
+                        # evaluator's leases failed before they could run it,
+                        # after the configured fresh leases.
+                        raise EvaluationInfrastructureError(
+                            "unbilled evaluation failed on evaluator infrastructure; diagnostics "
+                            "retained by Host", detail=infrastructure)
                     raise EvalBrokerError(
                         "unbilled evaluation did not complete; diagnostics retained by Host",
                         "runtime")
@@ -2106,6 +2149,14 @@ class EvalBroker:
                     self._observe_evaluation(self._pending_evaluations[aid], self.evaluation_backend.wait(handle))
                 state = self.attempt_status({"attempt_id": aid})
                 if not asynchronous and state["status"] != "completed":
+                    observed = self._pending_evaluations[aid].get("last_status")
+                    infrastructure = _infrastructure_failure(
+                        getattr(observed, "failure", None), attempt_id=aid, purpose="candidate",
+                        evaluation_handle=handle.id, level=level.name)
+                    if infrastructure is not None and not self._pending_evaluations[aid].get("error"):
+                        raise EvaluationInfrastructureError(
+                            "evaluation failed on evaluator infrastructure; evaluator diagnostics "
+                            "retained by Host", detail=infrastructure)
                     raise EvalBrokerError("evaluation failed; evaluator diagnostics retained by Host", "runtime")
                 return {"attempt_id": aid, "accepted": True, "status": state["status"], "evaluation_handle": handle.agent_projection()}
             dataset_scores = self._score_all(aid, answers, candidate_sha256=digest,
@@ -2379,6 +2430,10 @@ class EvalBroker:
             scores=_score_snapshot(snap),
         )
         return snap
+
+    def completed_attempt_count(self) -> int:
+        """Billed attempts this session completed (its history), for a run's ending."""
+        return len(self._history)
 
     def best_scored_attempt(self) -> dict[str, Any] | None:
         """The completed attempt with the best primary score, by the configured direction.

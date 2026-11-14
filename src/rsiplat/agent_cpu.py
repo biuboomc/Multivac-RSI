@@ -690,6 +690,10 @@ SESSION_FAILURE_STOPS = {
     "configuration": "configuration_error",
     "provisioning": "provisioning_error",
     "task_setup": "task_setup_error",
+    # The run's declared loop, walked inside the worker's task setup (before
+    # the Agent session) once evaluation is bound. Without its own name a lap
+    # that failed an hour in read as "task_setup" -- v02cpu-flashrsi-20261114c.
+    "configured_loop": "configured_loop_error",
     "staging": "staging_error",
     "session": "transport_error",
     "evidence": "evidence_retrieval_error",
@@ -724,11 +728,22 @@ def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
     try:
         return _run_agent_cpu_worker(compute, stage=stage, **options)
     except Exception as error:
-        try:
-            setattr(error, FAILURE_STAGE_ATTR, stage.name)
-        except (AttributeError, TypeError):
-            pass
+        if failure_stage(error) is None:
+            # A stage the code it escaped from already named (``mark_failure_stage``,
+            # e.g. the configured loop inside task setup) is the more exact one.
+            mark_failure_stage(error, stage.name)
         raise
+
+
+def mark_failure_stage(error: BaseException, stage: str) -> BaseException:
+    """Name the stage ``error`` escaped from (one of :data:`SESSION_FAILURE_STOPS`)."""
+    if stage not in SESSION_FAILURE_STOPS:
+        raise ValueError("unknown worker session stage: " + str(stage))
+    try:
+        setattr(error, FAILURE_STAGE_ATTR, stage)
+    except (AttributeError, TypeError):
+        pass
+    return error
 
 
 def _run_agent_cpu_worker(

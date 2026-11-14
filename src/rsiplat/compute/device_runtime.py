@@ -557,9 +557,25 @@ class ComputeDeviceRuntime:
                          if capability.get(profile.DECLARED_BY_BACKEND))
 
     def _observed(self, handle: str, state: str) -> None:
+        # Where the scheduler placed the unit, when the backend can say
+        # (``node_of``): the resource record is what maps a lease to its job,
+        # and without the node a failed lease could not be tied to a machine.
+        node_of = getattr(self.backend, "node_of", None)
+        node = None
+        if callable(node_of):
+            try:
+                node = node_of(Handle(handle))
+            except Exception:  # noqa: BLE001 - a label, never a failure of the query
+                node = None
         with self._lock:
             resource = self._resources.get(handle)
-            if resource is not None and resource["state"] != state:
+            if resource is None:
+                return
+            changed = resource["state"] != state
+            if node and resource.get("node") != node:
+                resource["node"] = str(node)
+                changed = True
+            if changed:
                 resource["state"] = state
                 self._persist_resource(handle)
 

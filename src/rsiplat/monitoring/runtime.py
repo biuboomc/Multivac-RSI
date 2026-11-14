@@ -104,7 +104,10 @@ class RuntimeObserver:
             result["structure_replacements"] = replaced
         # Why it stopped, where the report says: the agent's own stop behind a
         # failed finalization, and who asked for an operator's stop.
-        for name in ("agent_stop", "stop_request"):
+        # And what ended it when evaluator infrastructure did: the evaluation,
+        # lease, job and node (value-free; the backend's text stays in the
+        # evaluator Host's ledger).
+        for name in ("agent_stop", "stop_request", "infrastructure_failure"):
             if report.get(name):
                 result[name] = report[name]
         if failure_stage is not None:

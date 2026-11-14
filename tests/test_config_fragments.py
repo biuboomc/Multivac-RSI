@@ -43,6 +43,9 @@ COUPLED = {
                               "pods; avoiding the node in one of them alone still lands on it",
     "rjob_avoid_nodes_osworld": "an OSWorld run whose agent pod avoids a bad node but whose VM "
                                 "container unit lands there still fails on that node",
+    "rjob_avoid_failed_nodes": "the evaluator submits its leases through its own backend; steering "
+                               "only the agent's would let an evaluator's replacement lease land "
+                               "on the node its last one failed on",
 }
 
 

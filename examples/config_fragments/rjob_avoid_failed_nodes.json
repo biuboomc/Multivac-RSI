@@ -1,0 +1,20 @@
+{
+  "compute": {
+    "options": {
+      "avoid_node_tag": "node/{node}"
+    }
+  },
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "evaluator_compute": {
+            "options": {
+              "avoid_node_tag": "node/{node}"
+            }
+          }
+        }
+      }
+    }
+  }
+}
