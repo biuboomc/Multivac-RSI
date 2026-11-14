@@ -53,3 +53,29 @@ def test_other_endings_keep_the_sessions_verdict():
     assert _deadline_handover_completed({**report, "stop": "transport_error"}, _handover()) is False
     assert _deadline_handover_completed({**report, "loop": {"stopped": ""}}, _handover()) is False
     assert _deadline_handover_completed(report, {**_handover(), "ok": False}) is False
+
+
+def test_a_deadline_handover_after_the_runner_rewrote_the_stop_still_ends_ok():
+    """The runner keeps session_time as session_stop when no selection was made.
+
+    A session held to the deadline reserve that had completed attempts and no
+    selection is reported stop ``selection_missing``, session_stop
+    ``session_time`` (rsiplat.runner.main). Matching only ``stop`` reported a
+    measured deadline hand-over as ok false.
+    """
+    from rsiplat.run_config import _finalized_report
+    report = {"ok": False, "stop": "selection_missing", "session_stop": "session_time",
+              "turns": 1, "completed_attempts": 3, "loop": {"stopped": "wall_deadline"}}
+    finalization = {**_handover(), "selected_attempt_id": "att-1",
+                    "fallback": {"select": "best_scored", "trigger": "loop_wall_deadline",
+                                 "agent_stop": "selection_missing"},
+                    "metrics": {"selected": {"mean_lut_ratio": 1.5}}}
+    assert _deadline_handover_completed(report, finalization) is True
+    ended = _finalized_report(report, finalization)
+    assert ended["ok"] is True and ended["stop"] == "loop_wall_deadline"
+    assert ended["agent_stop"] == "selection_missing" and ended["session_stop"] == "session_time"
+    assert ended["task_finalization"]["selected_by"] == "host_fallback"
+    # Still not for a loop that ended any other way, or a failed protocol.
+    assert _finalized_report({**report, "loop": {"stopped": ""}}, finalization)["ok"] is False
+    failed = _finalized_report(report, {**finalization, "ok": False})
+    assert failed["ok"] is False and failed["stop"] == "task_finalization_failed"
