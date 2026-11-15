@@ -201,6 +201,8 @@ def test_the_run_configuration_seals_every_held_out_instance_and_selects_the_dev
     options = config["task_setup"]["options"]
     evaluation = options["evaluation"]["options"]
     assert evaluation["agent_split"] == "dev" and evaluation["metric"]["objective"] == "minimize"
+    # The reference sits inside each held-out instance; only the checker lease may receive it.
+    assert evaluation["checker_only"] == ["reference.json"]
     assert options["agent"]["observations"]["sealed"] == [
         "source:data/instances/aisle-pka-3ul", "source:data/instances/aisle-pka-4ul",
         "source:data/instances/aisle-pka-5ul"]

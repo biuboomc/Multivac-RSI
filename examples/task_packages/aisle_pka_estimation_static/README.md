@@ -31,6 +31,14 @@ ten-action budget. Upstream scores the largest absolute error after sorted pairi
 Run configuration: `examples/run_configs/aisle_pka_estimation_static_configured.json`.
 Tests: `tests/test_aisle_pka_estimation_static.py`.
 
+## The reference is checker-only
+
+Each validation and test instance holds its `reference.json`, which the checker
+reads. Both configurations declare it `checker_only`, so the solver lease (and
+the Agent's dev copy) receives the instance without it; only the checker lease
+gets the whole instance. Before 2026-11-16 the backend put the whole instance
+into the solver lease.
+
 ## One indicator
 
 Upstream ships 45 spectra of **one** indicator (nine buffers by five volumes) and one reference value. The

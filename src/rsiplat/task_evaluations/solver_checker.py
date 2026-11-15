@@ -93,7 +93,8 @@ class SolverCheckerEvaluation:
                  instances_dir="instances", checker_dir="checker", references="references.json",
                  feedback_split="validation", final_split="test", agent_split="dev", suite="solver task",
                  candidate_kind="solver_program", entrypoint="run.sh", require_offline=True, checksums=None,
-                 shards=1, max_candidate_mb=64, max_output_mb=512, ready_timeout_s=7200, max_evaluator_leases=400):
+                 shards=1, max_candidate_mb=64, max_output_mb=512, ready_timeout_s=7200, max_evaluator_leases=400,
+                 checker_only=()):
         from rsiplat.score_backends.solver_checker import SCORES, _ID
         self.compute_config, self.image, self.source = evaluator_compute, image, source
         self.reference_id, self.suite = reference_id, suite
@@ -143,6 +144,15 @@ class SolverCheckerEvaluation:
         self.require_offline = require_offline
         self.limits = {"max_candidate_bytes": int(max_candidate_mb) << 20, "max_output_bytes": int(max_output_mb) << 20,
                        "ready_timeout_s": int(ready_timeout_s), "max_evaluator_leases": int(max_evaluator_leases)}
+        # Instance files only the checker may read (a reference answer, a sealed key):
+        # never staged to a solver lease or to the Agent. Instance-relative globs.
+        if isinstance(checker_only, str) or not isinstance(checker_only, (list, tuple)):
+            raise ValueError("checker_only lists instance-relative globs")
+        for pattern in checker_only:
+            path = PurePosixPath(pattern) if isinstance(pattern, str) else None
+            if not pattern or path is None or path.is_absolute() or ".." in path.parts:
+                raise ValueError("checker_only entries are instance-relative globs: " + repr(pattern))
+        self.checker_only = list(checker_only)
         self.resolver = self.eval_host = None
 
     def configure_compute(self, resolver):
@@ -220,6 +230,8 @@ class SolverCheckerEvaluation:
             "checker_sha256": path_identity(checker)["sha256"],
             "source_pin": {k: v for k, v in context.source_pins.get(self.source, {}).items() if k != "path"},
             "shards": self.shards,
+            # Only when declared, so a protocol that declares none keeps its fingerprint.
+            **({"checker_only": list(self.checker_only)} if self.checker_only else {}),
             **{k: v for k, v in self.limits.items() if k != "max_evaluator_leases"}}
         self.fingerprint = evaluator_fingerprint(self.protocol)
         # Every score mode is oriented so that lower is better.
@@ -282,8 +294,12 @@ class SolverCheckerEvaluation:
         if not self.split_names["agent"]:
             return
         dev = stage / "dev"
+        from rsiplat.score_backends.solver_checker import solver_view
         for name in self._agent_ids():
-            shutil.copytree(self.data["instances"] / name, dev / "instances" / name)
+            # The Agent's copy is the solver's view: what its solver will receive, never more.
+            view = solver_view(self.data["instances"] / name, self.checker_only, dev / "instances" / name)
+            if view == self.data["instances"] / name:
+                shutil.copytree(view, dev / "instances" / name)
         shutil.copytree(self.data["checker"], dev / "checker")
         if self.metric["score"] != "objective":
             references = {name: self.protocol["references"][name] for name in self._agent_ids()

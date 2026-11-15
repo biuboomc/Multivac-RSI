@@ -131,6 +131,9 @@
             "cpu": 2,
             "mem_gb": 8
           },
+          "checker_only": [
+            "reference.json"
+          ],
           "metric": {
             "id": "max_abs_pka_error",
             "objective": "minimize",

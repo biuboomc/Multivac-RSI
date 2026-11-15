@@ -188,7 +188,10 @@
               "direction": "maximize"
             }
           },
-          "image_input": true
+          "image_input": true,
+          "checker_only": [
+            "reference.json"
+          ]
         }
       },
       "sources": {

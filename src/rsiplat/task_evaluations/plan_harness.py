@@ -88,7 +88,8 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                  feedback_split="validation", final_split="test", instances_dir="instances", checker_dir="checker",
                  references="references.json", suite="checked plan task", require_offline=True, checksums=None,
                  shards=1, max_output_mb=16, ready_timeout_s=7200, max_evaluator_leases=400,
-                 service="configured-driver", driver=None, driver_transport=None, image_input=False):
+                 service="configured-driver", driver=None, driver_transport=None, image_input=False,
+                 checker_only=()):
         plan = _require(plan, _PLAN_FIELDS, {"output"}, "plan")
         plan.setdefault("max_bytes", 262144)
         if isinstance(plan["max_bytes"], bool) or not isinstance(plan["max_bytes"], int) or not 0 < plan["max_bytes"] <= 16 << 20:
@@ -105,7 +106,8 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                          agent_split=agent_splits[0] if agent_splits else None, suite=suite,
                          candidate_kind="checked_plans", entrypoint="run.sh", require_offline=require_offline,
                          checksums=checksums, shards=shards, max_candidate_mb=64, max_output_mb=max_output_mb,
-                         ready_timeout_s=ready_timeout_s, max_evaluator_leases=max_evaluator_leases)
+                         ready_timeout_s=ready_timeout_s, max_evaluator_leases=max_evaluator_leases,
+                         checker_only=checker_only)
         self.agent_splits = agent_splits
         self.plan = plan
         self.session_brief = _relative(session_brief, "session_brief")
@@ -113,6 +115,9 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                 or len(set(prompt_files)) != len(prompt_files)):
             raise ValueError("prompt_files must list distinct instance files")
         self.prompt_files = [_relative(item, "prompt_files") for item in prompt_files]
+        import fnmatch
+        if any(fnmatch.fnmatchcase(rel, pattern) for rel in self.prompt_files for pattern in self.checker_only):
+            raise ValueError("a prompt file is declared checker_only: a session would read what only the checker may")
         counts = dict(counts or {})
         for name, spec in counts.items():
             spec = _require(spec, _COUNT_FIELDS, {"field"}, "counts." + str(name))

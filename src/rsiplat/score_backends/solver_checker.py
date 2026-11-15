@@ -11,11 +11,17 @@ scores. Only the configured aggregate metrics leave it, unless the target
 declares ``feedback: per_task`` -- then each instance's own measured objective
 and the record it is measured against leave it too, and the per-instance
 *scores* still do not.
+
+Files an instance holds for its checker only -- a reference answer, a sealed
+key -- are declared in the protocol's ``checker_only`` (instance-relative
+globs). The checker lease receives the whole instance; the solver lease, and so
+the candidate, receives a copy without them (:func:`solver_view`).
 """
 from __future__ import annotations
 
 import base64
 from collections.abc import Mapping
+import fnmatch
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 import hashlib
@@ -23,6 +29,7 @@ import json
 import math
 from pathlib import Path
 import re
+import shutil
 import threading
 
 from rsiplat.adapters import EvaluationReceipt
@@ -254,6 +261,36 @@ def instance_score(result, reference, metric):
     return min(penalty, gap)
 
 
+def checker_only_files(instance, patterns):
+    """Instance-relative paths under ``instance`` that match a ``checker_only`` glob."""
+    instance = Path(instance)
+    return sorted(rel for rel in (p.relative_to(instance).as_posix() for p in instance.rglob("*") if p.is_file())
+                  if any(fnmatch.fnmatchcase(rel, pattern) for pattern in patterns))
+
+
+def solver_view(instance, patterns, into):
+    """What a solver lease may receive of one instance: a copy without its checker-only files.
+
+    Returns ``instance`` itself when nothing is declared checker-only. The copy
+    is checked after it is written, so a pattern that misses a nested file
+    cannot pass silently.
+    """
+    instance, into = Path(instance), Path(into)
+    if not patterns:
+        return instance
+
+    def ignore(folder, names):
+        base = Path(folder).relative_to(instance)
+        return [name for name in names if (Path(folder) / name).is_file()
+                and any(fnmatch.fnmatchcase((base / name).as_posix(), pattern) for pattern in patterns)]
+    if into.exists():
+        shutil.rmtree(into)
+    shutil.copytree(instance, into, ignore=ignore)
+    if checker_only_files(into, patterns):
+        raise SolverCheckerError("a checker-only file survived the solver view of " + instance.name)
+    return into
+
+
 def _substitute(argv, values):
     out = []
     for token in argv:
@@ -343,6 +380,8 @@ class SolverCheckerRunner:
         lease = self._lease(compute, solver, len(ids) * per_instance + solver["setup_s"], "solver-" + split)
         logs = run_dir / "solver_logs"
         logs.mkdir(parents=True, exist_ok=True)
+        hidden = tuple(self.protocol.get("checker_only") or ())
+        views = run_dir / "solver_views"
         runs, artifacts = {}, {}
         try:
             compute.put(lease, str(candidate), "/job/solver")
@@ -351,7 +390,12 @@ class SolverCheckerRunner:
             for name in ids:
                 # Later inputs are not in the unit yet and earlier outputs have left it, so one
                 # instance's run can neither start on the next one nor revise the last one.
-                compute.put(lease, str(split_root / name), "/job/instances/" + name)
+                view = solver_view(split_root / name, hidden, views / name)
+                try:
+                    compute.put(lease, str(view), "/job/instances/" + name)
+                finally:
+                    if view != split_root / name:
+                        shutil.rmtree(view, ignore_errors=True)
                 prepared = compute.exec(lease, ["mkdir", "-p", "/job/out/" + name, "/job/logs"], timeout_s=120)
                 if not prepared.ok:
                     raise BackendError("solver lease could not create an output directory")
