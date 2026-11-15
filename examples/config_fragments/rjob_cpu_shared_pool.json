@@ -2,6 +2,7 @@
   "placement": {
     "charged_group": "{site:cpu_charged_group}",
     "namespace": "{site:cpu_namespace}",
-    "ssh_namespace": "{site:cpu_namespace}"
+    "ssh_namespace": "{site:cpu_namespace}",
+    "private_machine": "group"
   }
 }
