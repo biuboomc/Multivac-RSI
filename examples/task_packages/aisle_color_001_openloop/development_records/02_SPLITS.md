@@ -1,5 +1,10 @@
 # The splits: three ids over one target, and why that is not a split
 
+> **2026-11-14: superseded.** The splits now hold disjoint target colours (option 1 extended with
+> simulator-drawn targets rather than option 2); see `07_MULTITARGET.md`. This record is kept as written
+> because it explains why the first packaging's held-out number was a confirmation, which is how the
+> 11-12 and 11-14 run results must still be read.
+
 ## What the platform requires
 
 `SolverCheckerEvaluation` takes three split roles: `agent_split` (what is staged for the improvement

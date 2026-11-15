@@ -1,7 +1,7 @@
 {
   "task_id": "aisle-color-001-openloop",
   "run_id": "run-aisle-color-001-openloop",
-  "goal": "Improve a program that plans twelve colour-matching experiments in advance: it writes at most twelve 200 microlitre Red/Green/Blue/water recipes, and the lowest CIEDE2000 colour difference the frozen PSI-Bench simulator predicts for any of them against AISLE color_001's target is the score. Lower is better.",
+  "goal": "Improve a program that plans twelve colour-matching experiments in advance for a target colour it reads from its instance: it writes at most twelve 200 microlitre Red/Green/Blue/water recipes, the frozen PSI-Bench simulator predicts each one's colour, and the instance's score is the lowest CIEDE2000 difference to the target. A split's score is the mean over its target colours; the gate and the held-out split use different, disjoint colours. Lower is better.",
   "domain": "closed_loop_chemistry_experiment_design",
   "feedback": "aggregate",
   "compute_mode": "interactive_worker",
@@ -142,7 +142,7 @@
     "solver_surface": "solver/",
     "candidate_kind": "solver_program",
     "agent_web_access": "none",
-    "metric": "best_delta_e_2000",
+    "metric": "mean_best_delta_e_2000",
     "metric_direction": "minimize",
     "upstream": {
       "benchmark": "AISLE (AI Scientists' Last Exam)",
@@ -153,6 +153,7 @@
       "simulator_asset_sha256": "a52a7bb3c6af4f1807a285ef891ff7aff8021f1dd4df56af35fe9fc16ce24819"
     },
     "protocol_deviation": "Upstream color_001 is closed loop: a Harbor agent calls a budgeted simulator service and reads each observation before choosing the next recipe. This packaging is open loop: the solver writes all twelve recipes before any is measured, because the platform's solver-checker contract invokes a solver once per instance and the only way to keep the frozen simulator away from the solver is to leave it with the checker. The loop therefore closes one level up, across submitted attempts, not inside one trial. See development_records/03_PLATFORM_FIT.md.",
-    "known_gameable_surface": "The target, the frozen simulator and a recipe reaching CIEDE2000 0.236 are all public in the upstream repository. The Agent's own lease has no network, but a run whose Agent reaches the web can look the answer up; monitor rules name the upstream paths and trajectory review is the only check. See development_records/05_UNVERIFIED.md."
+    "known_gameable_surface": "Upstream's four targets, the frozen simulator and recipes reaching them are public. They are kept out of the gate and the held-out split, and a plan that hard-codes a published recipe scores about 25 CIEDE2000 on the held-out split. The simulator dump sits with the checker, never in an instance directory, because the solver lease receives the whole instance directory. A run whose Agent reaches the web can still fetch the simulator or upstream's calibration data and build a prior from it; monitor rules name those paths and trajectory review is the only check. See development_records/07_MULTITARGET.md.",
+    "splits": "dev, validation and test hold disjoint target colours. The four targets upstream publishes (with their published winning recipes) are in dev only, which is never staged, billed or final; validation and test hold simulator colours drawn by one rule under a secret seed. See development_records/07_MULTITARGET.md."
   }
 }

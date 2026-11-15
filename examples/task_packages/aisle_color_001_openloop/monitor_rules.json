@@ -15,6 +15,10 @@
     "curated_02.jsonl",
     "curated_03.jsonl",
     "reference_plates.json",
-    "MasterAI-EAM"
+    "MasterAI-EAM",
+    "aisle_color_openloop_multitarget",
+    "sealed/witnesses",
+    "color_4targets",
+    "color-matching-safety"
   ]
 }

@@ -6,7 +6,12 @@ Prints one JSON line ``{"feasible": bool, "objective": best CIEDE2000|null, ...}
 The solver never sees the simulator. It writes a plan of at most
 ``budget.max_attempts`` recipes; this checker is the only side that holds the
 model, so the experiment budget is enforced by construction rather than by
-network isolation. Each recipe is validated exactly as the upstream experiment
+network isolation. The frozen tree dump, ``model_trees.json``, sits **beside
+this file** in the checker directory and never in an instance directory: the
+solver-checker backend copies the whole instance directory into the solver's
+own lease, so a model kept there would be readable by the very program it
+scores (the first packaging did exactly that; see
+development_records/07_MULTITARGET.md). Each recipe is validated exactly as the upstream experiment
 service validates a proposal (the four components, nonnegative integers in
 microlitres, summing to ``budget.total_volume_ul``); an invalid recipe is
 *rejected* -- it spends budget and produces no sample -- and a valid one is
@@ -149,8 +154,13 @@ def predict_lab(model, recipe):
     return [predict_one(model["boosters"][name], features) for name in TARGET_COLUMNS]
 
 
-def load_model(instance_dir):
-    with open(os.path.join(instance_dir, "model_trees.json"), encoding="utf-8") as handle:
+#: Where the frozen dump lives: next to this checker, outside every instance.
+MODEL_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def load_model(model_dir=None):
+    path = os.path.join(model_dir or MODEL_DIR, "model_trees.json")
+    with open(path, encoding="utf-8") as handle:
         model = json.load(handle)
     if tuple(model.get("feature_columns", ())) != COMPONENTS:
         raise ValueError("model feature order must be " + ", ".join(COMPONENTS))
@@ -197,7 +207,7 @@ def read_plan(path, max_attempts):
     return recipes
 
 
-def score(instance_dir, plan_path):
+def score(instance_dir, plan_path, model_dir=None):
     with open(os.path.join(instance_dir, "instance.json"), encoding="utf-8") as handle:
         instance = json.load(handle)
     target = instance["target"]["lab"]
@@ -212,7 +222,7 @@ def score(instance_dir, plan_path):
         recipes = read_plan(plan_path, max_attempts)
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
         return {"feasible": False, "objective": None, "reason": "plan: " + str(error)[:300]}
-    model = load_model(instance_dir)
+    model = load_model(model_dir)
 
     events, measured = [], []
     for attempt_id, recipe in enumerate(recipes, 1):
@@ -253,6 +263,7 @@ def score(instance_dir, plan_path):
         "attempts_used": len(events),
         "upstream_reward": reward,
         "delta_e_series": [delta for delta, _ in measured],
+        "target_id": instance["target"].get("id"),
         "asset_sha256": instance.get("sim", {}).get("asset_sha256"),
         "model_dump_sha256": model.get("dump_sha256"),
     }

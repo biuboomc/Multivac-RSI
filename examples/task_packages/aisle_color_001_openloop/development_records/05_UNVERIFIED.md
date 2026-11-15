@@ -2,6 +2,8 @@
 
 > **2026-11-12:** items 1, 2 and 4 are closed and item 3 is measured; see `06_SOURCE_PREPARED.md`.
 > The list below is kept as written when the package was committed.
+> **2026-11-14:** item 8's "fix is a target that is not published" is done for the gate and the
+> held-out split; see `07_MULTITARGET.md`.
 
 Everything here is a gap in this package as committed, named so that nobody has to find it by being
 surprised. Nothing in this list is "probably fine".

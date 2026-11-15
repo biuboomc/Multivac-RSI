@@ -17,8 +17,9 @@ was first reached.
 | Loop | closed: propose one recipe, read its colour difference, choose the next | **open: all twelve recipes are written before any is measured** |
 | Simulator | a budgeted HTTP service in a sibling container, reachable from the agent | a frozen tree dump held by the checker, never in the solver's lease |
 | Budget enforcement | the service counts proposals; network isolation keeps the agent off the weights | the checker holds the only copy, so twelve is structural |
-| Primary score | AISLE's gated 80/20 reward in [0, 1], higher better | `best_delta_e_2000`, **minimize**; AISLE's reward reported alongside |
-| Splits | none declared | three ids over **one** target (see below) |
+| Targets | one (`test_74`) | many: dev, validation and test hold **disjoint** target colours (see below) |
+| Primary score | AISLE's gated 80/20 reward in [0, 1], higher better | `mean_best_delta_e_2000`: per target the lowest CIEDE2000, averaged over the split, **minimize**; AISLE's reward computed per target alongside |
+| Splits | none declared | dev 8 / validation 8 / test 8 instances, one target each |
 
 The open loop is a real deviation, not a simplification: it removes the sequential-decision content
 that AISLE is about. `development_records/03_PLATFORM_FIT.md` records why the shipped evaluation
@@ -30,8 +31,8 @@ plugins force it and what a platform change would have to provide to restore the
 |---|---|
 | `manifest.json`, `task_spec.json`, `evaluation.json`, `targets.json`, `monitor_rules.json` | the package contract |
 | `opening_brief.md`, `agent_protocol.md` | what the Agent reads |
-| `prepare_source.py` | builds the solver-checker source from a clone of AISLE; converts the frozen joblib bundle to a plain JSON tree dump and self-tests the conversion |
-| `checker/score.py` | the fixed checker: validates a plan, measures it with the frozen dump, reports `best_delta_e_2000`. Standard library only |
+| `prepare_source.py` | builds the solver-checker source from a clone of AISLE: converts the frozen joblib bundle to a plain JSON tree dump (or reuses a verified one), self-tests it, draws the target colours and deals them to disjoint splits |
+| `checker/score.py` | the fixed checker: validates a plan, measures it with the frozen dump that sits beside it, reports the instance's best CIEDE2000. Standard library only |
 | `baseline/run.sh`, `baseline/design.py` | the `baseline-solver` reference: a linear-mixing prior plus a spread hedge |
 | `fixtures/ciede2000_reference_pairs.json` | 84 published Lab-to-CIEDE2000 pairs, **with every recipe removed**, pinning the colour-difference formula against upstream's colour-science output |
 | `development_records/` | how each fact here was established, and what was not |
@@ -41,21 +42,29 @@ Tests: `tests/test_aisle_color_001_openloop.py`.
 
 ## Scoring direction
 
-`best_delta_e_2000` is a colour difference. **Lower is better.** `evaluation.json` declares
+`mean_best_delta_e_2000` is a mean of colour differences. **Lower is better.** `evaluation.json` declares
 `"direction": "minimize"` and the run configuration declares `metric.objective = "minimize"` with
 `metric.score = "objective"`, so the absolute colour difference is the score and nothing is normalised
 against a record. Nothing in this package infers the direction from anything.
 
-## The splits are three ids over one target
+## The splits hold disjoint target colours
 
-Upstream declares no train/validation/test split, and ships exactly **one** target for this task
-(`test_74`). There is no instance set to partition. Following the precedent of
-`examples/task_packages/fewshots_p006_labs_100`, `prepare_source.py` writes the same target into three
-instance directories, `aisle-color-001-d` (dev), `-f` (validation, the billed gate) and `-t` (test).
-They are disjoint as *instance ids* and the plugin's freeze and digest machinery treats them as three
-instances, but they are **not** disjoint as data. The held-out number answers "did the selected plan
-reach the threshold", never "does this method generalise". `development_records/02_SPLITS.md` says what
-a real split would take.
+The first version of this package wrote AISLE `color_001`'s one target into all three splits, so the
+held-out number only re-measured the selected plan (two runs a day apart were bit-identical, 2.717 to
+0.2357). Since 2026-11-14 the source holds 24 instances, one target colour each:
+
+| Split | Instances | Targets |
+|---|---:|---|
+| `dev` (never staged, never billed, never final) | 8 | upstream's four published targets (`test_74`, `test_156`, `test_215`, `test_235`) plus four drawn ones |
+| `validation` (the billed gate) | 8 | drawn |
+| `test` (held out, scored once at selection) | 8 | drawn |
+
+A drawn target is the frozen simulator's colour for a recipe uniform over all valid recipes, rounded to
+two decimals, kept only if it is at least 5 CIEDE2000 from every target already kept. Every drawn
+target is reachable by construction. Upstream's published targets have published winning recipes, so
+they never reach the gate or the held-out split. The draw seed is secret (a seeded generator can be
+replayed without the simulator), and the drawn colours and their recipes live only in the Host-private
+source. `development_records/07_MULTITARGET.md` has the rule, the sentinels and the measured spread.
 
 ## Read any number here as an extremum, not an average
 
