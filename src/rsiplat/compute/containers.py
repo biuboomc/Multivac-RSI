@@ -29,10 +29,13 @@ import re
 import shutil
 import tempfile
 import threading
-from typing import Callable, Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Iterator, Mapping, Sequence
 import uuid
 
 from rsiplat.compute.lease import ExecResult
+
+if TYPE_CHECKING:
+    from rsiplat.compute.egress import EgressProxy
 
 CONTAINER_DEVICE = "container"
 _NAME = {"type": "string", "pattern": r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"}
@@ -342,7 +345,8 @@ class LeaseContainers:
               network: str = "default", mounts: Sequence[tuple[str, str]] = (),
               read_only_mounts: Sequence[tuple[str, str]] = (), env: Mapping[str, str] | None = None,
               devices: Sequence[str] = (), command: Sequence[str] | None = None,
-              secrets: Iterable[str] = ()) -> str:
+              secrets: Iterable[str] = (), egress: "EgressProxy | None" = None,
+              egress_bypass: Iterable[str] = ()) -> str:
         """Start a detached nested container.
 
         Without ``command`` the device keeps it alive with a finite sleep no
@@ -351,6 +355,12 @@ class LeaseContainers:
         ``read_only_mounts`` are unit paths the container may read but not
         change; ``env`` is plain configuration, never a credential; ``network``
         may be ``container:<name>`` to share a sibling's network namespace.
+        ``egress`` (:class:`rsiplat.compute.egress.EgressProxy`, off when
+        ``None``) sends this container's outbound traffic through a declared
+        proxy; ``egress_bypass`` names hosts or URLs it must reach directly,
+        such as a model relay. A container joined to another's network shares
+        its routes, not its environment, so each process that needs the proxy
+        is given it.
         """
         if not _IDENTIFIER.fullmatch(name):
             raise ValueError("container name is unsafe")
@@ -363,6 +373,8 @@ class LeaseContainers:
                      "mounts": ([{"src": src, "dst": dst} for src, dst in mounts]
                                 + [{"src": src, "dst": dst, "read_only": True} for src, dst in read_only_mounts]),
                      "devices": list(devices)}
+        from rsiplat.compute.egress import merge_environment
+        env = merge_environment(env, egress, bypass=egress_bypass)
         if env:
             arguments["env"] = {str(key): str(value) for key, value in env.items()}
         if command is not None:
