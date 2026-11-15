@@ -110,6 +110,11 @@ done(False, why="no EGL device of vendor %r initialised" % VENDOR, devices=count
 '''
 
 
+def with_render_env(argv: Sequence[str]) -> list[str]:
+    """``argv`` run under the render environment (``env K=V ... argv``)."""
+    return ["env", *(f"{name}={value}" for name, value in RENDER_ENV.items()), *argv]
+
+
 def _probe_program(vendor: str) -> str:
     return "VENDOR = " + json.dumps(vendor) + "\n" + EGL_PROBE
 
@@ -213,6 +218,21 @@ class RjobGpuRenderBackend(RjobRlaunchBackend):
         raise BackendError(f"rjob-gpu-render does not declare {capability_id}")
 
     # --------------------------------------------------------------- unit side
+    # The pod's own environment (``--set-env``, and the image's ENV) reaches the
+    # unit's main process, not the commands the adapter runs over ssh: sshd
+    # starts each session with a fresh environment. Measured on the first
+    # lease (2026-11-15): the driver's EGL library was injected, but MUJOCO_GL
+    # was unset in an ssh command. So every command this device runs carries
+    # the render environment itself.
+    def exec(self, h: Handle, argv: list[str], env: Mapping[str, str], timeout_s: int, **options):
+        return super().exec(h, argv, {**dict(env or {}), **RENDER_ENV}, timeout_s, **options)
+
+    def run_trusted(self, h: Handle, argv: Sequence[str], timeout_s: float, **options):
+        return super().run_trusted(h, with_render_env(argv), timeout_s, **options)
+
+    def run_trusted_io(self, h: Handle, argv: Sequence[str], timeout_s: float, **options):
+        return super().run_trusted_io(h, with_render_env(argv), timeout_s, **options)
+
     def probe_egl(self, h: Handle) -> dict:
         started = time.monotonic()
         result = self.run_trusted(h, ["python3", "-I", "-c", _probe_program(self._egl_vendor)],
@@ -285,4 +305,4 @@ class RjobGpuRenderBackend(RjobRlaunchBackend):
 
 
 __all__ = ["EGL_DEVICE", "EGL_PROBE", "MODEL_ID", "POWER_QUERY", "RENDER_ENV", "RjobGpuRenderBackend",
-           "parse_power_sample"]
+           "parse_power_sample", "with_render_env"]

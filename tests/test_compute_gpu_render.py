@@ -180,3 +180,20 @@ def test_host_data_dirs_are_mounted_at_their_host_paths(identity, tmp_path):
         _device(identity, tmp_path, extra_submit_args=["--mount=gpfs://x/y:/z"])
     with pytest.raises(ValueError, match="outside gpfs_host_base"):
         _device(identity, tmp_path, host_data_dirs=[str(tmp_path)], **gpfs)
+
+
+def test_every_command_carries_the_render_environment(identity, tmp_path, monkeypatch):
+    """ssh sessions do not inherit the pod environment, so the device adds it to each command."""
+    from rsiplat.compute.backends import rjob_rlaunch
+    from rsiplat.compute.backends.rjob_gpu_render import with_render_env
+    backend, _ = _device(identity, tmp_path)
+    seen = {}
+    monkeypatch.setattr(rjob_rlaunch.RjobRlaunchBackend, "run_trusted",
+                        lambda self, h, argv, timeout_s, **k: seen.setdefault("trusted", argv) and ExecResult(0, "", "", 0))
+    monkeypatch.setattr(rjob_rlaunch.RjobRlaunchBackend, "exec",
+                        lambda self, h, argv, env, timeout_s, **k: seen.setdefault("env", env) and ExecResult(0, "", "", 0))
+    backend.run_trusted(Handle("h"), ["python3", "-c", "pass"], 10)
+    assert seen["trusted"] == with_render_env(["python3", "-c", "pass"])
+    assert seen["trusted"][:2] == ["env", "NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics"]
+    backend.exec(Handle("h"), ["true"], {"MUJOCO_GL": "osmesa", "X": "1"}, 10)
+    assert seen["env"] == {"X": "1", **RENDER_ENV}
