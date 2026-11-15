@@ -666,7 +666,9 @@ class RunConfig:
 
         A plugin that runs evaluated sessions itself (a candidate harness solving
         task instances) says which engine and driver they use through a
-        ``evaluated_session(options, agent_spec) -> (engine, driver)`` attribute
+        ``evaluated_session(options, agent_spec) -> (engine, driver[, transport])``
+        attribute (the transport, when given, selects the request bound the
+        preflight consults)
         on its class; the plugin is resolved, not constructed. None when the run
         selects no such plugin.
         """
@@ -682,8 +684,8 @@ class RunConfig:
         declared = getattr(entries[0].load(), "evaluated_session", None) if entries else None
         if not callable(declared):
             return None
-        engine, driver = declared(dict(evaluation.get("options") or {}), spec)
-        return evaluated_session_binding(engine, driver, driver_models)
+        engine, driver, *transport = declared(dict(evaluation.get("options") or {}), spec)
+        return evaluated_session_binding(engine, driver, driver_models, *transport[:1])
 
     def loop_structure(self):
         """The configured loop, or the all-free one, which is agent-driven.

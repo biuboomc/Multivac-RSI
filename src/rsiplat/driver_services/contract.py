@@ -61,6 +61,21 @@ def environment_argv(environment):
     return ['env', *[key + '=' + value for key, value in environment.items()]]
 
 
+def probe_image_data_url(size=32):
+    """A plain ``size`` x ``size`` PNG as a data URL: the image a vision probe sends.
+
+    Large enough for vision processors that refuse tiny images (patch size 14,
+    merge 2), small enough to cost a handful of tokens.
+    """
+    import base64, struct, zlib
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+    rows = b''.join(b'\x00' + b'\xff\xff\xff' * size for _ in range(size))
+    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0))
+           + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+    return 'data:image/png;base64,' + base64.b64encode(png).decode('ascii')
+
+
 class ManagedModelService:
     """One registered serving library, managed by the platform.
 
@@ -228,11 +243,25 @@ class ManagedModelService:
             if not 0 < delta['completion_tokens'] <= 1:
                 raise ValueError('service did not enforce replay completion allowance')
             replay_usage[field]=delta
+        modalities=['text']
+        if getattr(driver,'image_input',False):
+            # The driver says the served model takes images: prove it on the
+            # running server before the receipt lets the bound admit one.
+            before=measured.usage()
+            measured.request_json('/chat/completions',{'model':driver.model,'messages':[{'role':'user','content':[
+                {'type':'text','text':'Reply OK.'},{'type':'image_url','image_url':{'url':probe_image_data_url()}}]}],
+                'max_tokens':1})
+            delta={key:measured.usage()[key]-before[key] for key in ('prompt_tokens','completion_tokens')}
+            if not 0 < delta['completion_tokens'] <= 1:
+                raise ValueError('service did not enforce the image request completion allowance')
+            replay_usage['image_input']={**delta,'total_tokens':sum(delta.values())}
+            modalities.append('image')
         evidence=host.run_dir/'control/driver_service'
         evidence.mkdir()
         manifest={'schema_version':self.receipt_schema_version,'base_url':endpoint,'model':driver.model,
             'max_model_len':self.context,'single_sequence_prompt_limit_verified':True,'completion_limit_verified':True,
-            'reasoning_text_replay_verified':True,'reasoning_alias_text_replay_verified':True}
+            'reasoning_text_replay_verified':True,'reasoning_alias_text_replay_verified':True,
+            'input_modalities':modalities}
         for name in ('implementation','negative_test'):
             artifact=self.compute.get(self.lease,PROBE_OUTPUT+'/'+name+'.json')
             path=evidence/(name+'.json')

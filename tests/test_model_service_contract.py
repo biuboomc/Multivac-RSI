@@ -548,3 +548,32 @@ def test_the_contract_trains_nothing_evaluates_nothing_and_selects_no_candidate(
     # (``self_iteration.attach_driver``) is what compares that against the
     # generation the run already declared.
     assert service.served_model()['weight_dir'] == str(weights)
+
+
+def test_a_vision_driver_is_proved_on_the_running_server_before_the_receipt_admits_images(tmp_path, monkeypatch):
+    from rsiplat.driver_services.reviewed_bounds import create
+    weights = tmp_path/'weights'; weights.mkdir()
+    service = Example(image=IMAGE, model_source=weights, runtime_source_root=tmp_path,
+                      context=4096, output_allowance=256, ttl_s=900, gpu=0, cpu=2, mem_gb=8,
+                      ready_timeout_s=30, port=8111, environment={})
+    driver = AgentDriverSpec(kind='local_serve', base_url='http://pending/v1', model='served', image_input=True)
+    host, calls = _doubles(monkeypatch, tmp_path, service, driver)
+    (tmp_path/'control').mkdir()
+    result = service.prepare(host, driver)
+    path, payload = calls['requests'][-1]
+    parts = payload['messages'][0]['content']
+    assert payload['max_tokens'] == 1 and parts[1]['image_url']['url'].startswith('data:image/png;base64,')
+    receipt = json.loads(Path(result['bounds_options']['receipt']).read_text())
+    assert receipt['input_modalities'] == ['text', 'image']
+    bound = create(driver=AgentDriverSpec(kind='local_serve', base_url=result['base_url'], model='served',
+                                          image_input=True), **result['bounds_options'])
+    assert bound.bound_request('/chat/completions', json.dumps(payload).encode()) == 4096 + 1
+    # A text driver gets a text receipt and sends no image.
+    (tmp_path/'control/driver_service/reviewed_receipt.json').unlink()
+    for name in ('implementation', 'negative_test'):
+        (tmp_path/'control/driver_service'/(name + '.json')).unlink()
+    (tmp_path/'control/driver_service').rmdir()
+    text = AgentDriverSpec(kind='local_serve', base_url='http://pending/v1', model='served')
+    result = service.prepare(host, text)
+    assert json.loads(Path(result['bounds_options']['receipt']).read_text())['input_modalities'] == ['text']
+    assert not any(isinstance(m['content'], list) for _p, body in calls['requests'] for m in body['messages'])

@@ -441,9 +441,18 @@ class DeclaredApiBound:
         return self._total(payload, len(items), output, found)
 
 
+def input_modalities(driver, options=None):
+    """What this bound admits for ``driver``, for the launch preflight: images need a declared per-image cost."""
+    declared = (options or {}).get("image_tokens_per_image")
+    return ("text", "image") if getattr(driver, "image_input", False) and declared is not None else ("text",)
+
+
 def create(*, driver, max_output_tokens, template_tokens=1024, message_tokens=32, image_tokens_per_image=None,
            fill_output_tokens=None, accept_output_alias=False, admit_response_format=False):
     return DeclaredApiBound(driver, max_output_tokens=max_output_tokens,
                             template_tokens=template_tokens, message_tokens=message_tokens,
                             image_tokens_per_image=image_tokens_per_image, fill_output_tokens=fill_output_tokens,
                             accept_output_alias=accept_output_alias, admit_response_format=admit_response_format)
+
+
+create.input_modalities = input_modalities

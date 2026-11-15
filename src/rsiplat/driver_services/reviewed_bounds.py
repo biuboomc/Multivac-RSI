@@ -19,6 +19,16 @@ is what the vLLM implementation has always written and still writes -- a
 receipt is evidence an operator may already have reviewed and stored, so its
 bytes are left alone -- and ``rsiplat.reviewed_context_bound.v1`` is the
 neutral name an implementation added after the split writes.
+
+Input modalities are evidence too. A receipt lists ``input_modalities``; a
+receipt without the field (every one written before it existed) covers text
+only. ``image`` is admitted only when the receipt lists it -- the managed
+service writes it after a fresh image request to the running server succeeded
+-- and then only as inline ``data:image/...`` parts, never a URL the server
+would fetch. A driver that declares ``image_input`` against evidence that does
+not cover images is refused when the bound is built, and
+:func:`input_modalities` says the same thing to the launch preflight before
+any receipt exists.
 """
 import hashlib
 import json
@@ -27,6 +37,20 @@ from pathlib import Path
 #: Receipt schemas this plugin accepts, newest name first. The two describe the
 #: same document; only the first implementation's name is in the older one.
 RECEIPT_SCHEMAS = ('rsiplat.reviewed_context_bound.v1', 'rsiplat.vllm_context_bound.v1')
+#: Modalities a receipt may list; text is always among them.
+MODALITIES = ('text', 'image')
+_IMAGE_URL_PREFIXES = ('data:image/png;base64,', 'data:image/jpeg;base64,', 'data:image/webp;base64,',
+                       'data:image/gif;base64,')
+
+
+def input_modalities(driver, options=None):
+    """What this bound can admit for ``driver``, before its receipt exists (launch preflight).
+
+    Image input is admitted only on a receipt that verified it, and the
+    managed service verifies it only for a driver that declares
+    ``image_input``; so the declaration is what the preflight can read.
+    """
+    return ('text', 'image') if getattr(driver, 'image_input', False) else ('text',)
 
 
 def unique_object(pairs):
@@ -63,13 +87,37 @@ class ReviewedContextBound:
             path=Path(evidence['path'])
             if not path.is_absolute() or hashlib.sha256(path.read_bytes()).hexdigest()!=evidence['sha256']:
                 raise ValueError('deployment evidence artifact differs')
+        modalities=proof.get('input_modalities',['text'])
+        if (not isinstance(modalities,list) or 'text' not in modalities or len(set(modalities))!=len(modalities)
+                or any(item not in MODALITIES for item in modalities)):
+            raise ValueError('deployment evidence lists invalid input modalities')
+        if getattr(driver,'image_input',False) and 'image' not in modalities:
+            raise ValueError('the driver declares image_input and the deployment evidence does not verify image input')
+        self.modalities=tuple(modalities)
         self.driver=driver;self.context=context
         self.reasoning_replay=proof.get('reasoning_text_replay_verified') is True
         self.reasoning_alias_replay=proof.get('reasoning_alias_text_replay_verified') is True
 
     def capabilities(self):
         return {'version':'rsiplat.driver_bound.v1','enforced_total_tokens':True,
-            'protocols':['chat_completions'],'evidence_kind':'operator-reviewed-single-sequence'}
+            'protocols':['chat_completions'],'evidence_kind':'operator-reviewed-single-sequence',
+            'input_modalities':list(self.modalities)}
+
+    def _content(self,content):
+        if content is None or isinstance(content,str):
+            return
+        if 'image' not in self.modalities or not isinstance(content,list) or not content:
+            raise ValueError('multimodal input is not covered by this adapter')
+        for part in content:
+            kind=part.get('type') if isinstance(part,dict) else None
+            if kind=='text' and set(part)=={'type','text'} and isinstance(part['text'],str):
+                continue
+            image=part.get('image_url') if kind=='image_url' else None
+            if (isinstance(image,dict) and set(part)=={'type','image_url'} and set(image)<={'url','detail'}
+                    and isinstance(image.get('url'),str) and image['url'].startswith(_IMAGE_URL_PREFIXES)
+                    and image.get('detail','auto') in {'auto','low','high'}):
+                continue
+            raise ValueError('only text and inline data:image parts are covered by this adapter')
 
     def bound_request(self,operation,payload):
         if operation!='/chat/completions':raise ValueError('unsupported reviewed operation')
@@ -97,8 +145,7 @@ class ReviewedContextBound:
                         raise ValueError('reasoning replay requires assistant text')
                     if not verified:
                         raise ValueError('reasoning replay is not covered by deployment evidence')
-            if message.get('content') is not None and not isinstance(message['content'],str):
-                raise ValueError('multimodal input is not covered by this adapter')
+            self._content(message.get('content'))
         tools=request.get('tools',[])
         if not isinstance(tools,list) or any(not isinstance(t,dict) or t.get('type')!='function' for t in tools):
             raise ValueError('server-side tools are not covered by this adapter')
@@ -115,3 +162,6 @@ class ReviewedContextBound:
 
 def create(*,driver,receipt,receipt_sha256):
     return ReviewedContextBound(driver,receipt,receipt_sha256)
+
+
+create.input_modalities = input_modalities

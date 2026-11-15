@@ -10,10 +10,10 @@ path and run configurations select it by that name; new configurations should
 select the neutral name instead.
 """
 from rsiplat.driver_services.reviewed_bounds import (RECEIPT_SCHEMAS, ReviewedContextBound,
-                                                     create, unique_object)
+                                                     create, input_modalities, unique_object)
 
 #: The name this plugin's class had while the contract and vLLM were one thing.
 ReviewedVllmBound = ReviewedContextBound
 
 __all__ = ['RECEIPT_SCHEMAS', 'ReviewedContextBound', 'ReviewedVllmBound', 'create',
-           'unique_object']
+           'input_modalities', 'unique_object']

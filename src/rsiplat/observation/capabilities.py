@@ -9,6 +9,10 @@ is declared where it is known, never guessed from a name:
   ``image`` when it has an ``image_file_tool``) and the request features it
   sends (``driver_request_features``: a system message, tool-role messages);
 * a driver declares ``image_input`` (``agent.driver.image_input``);
+* the request bound its metered transport selects (``driver_transport.bounds_plugin``)
+  declares which input modalities it admits for that driver
+  (``create.input_modalities(driver, options)``); a bound that declares
+  nothing admits text only, and a driver without a transport is not bounded;
 * what a particular gateway does to a particular model is a site fact, not a
   platform one: it is declared as ``driver_models`` -- glob over model names to
   ``{"rejects": ["<protocol>.<feature>", ...]}`` -- in the site profile, which
@@ -81,17 +85,33 @@ class ModelCapability:
     modalities: tuple
     rejects: tuple
     image_declared: bool
+    bound: str = ""
+    bound_modalities: tuple | None = None
 
     @classmethod
-    def of(cls, driver, driver_models) -> "ModelCapability":
-        """From an :class:`rsiplat.agent_driver.AgentDriverSpec` and the ``driver_models`` facts."""
+    def of(cls, driver, driver_models, transport=None) -> "ModelCapability":
+        """From an :class:`rsiplat.agent_driver.AgentDriverSpec`, the ``driver_models`` facts and its transport."""
         model, protocol = str(driver.model or ""), str(driver.api_protocol)
         rejects = sorted({item for pattern, facts in (driver_models or {}).items()
                           if fnmatch.fnmatchcase(model, pattern) for item in facts["rejects"]})
+        bound, admitted = bound_modalities(driver, transport)
         modalities = ["text"]
-        if driver.image_input and protocol + ".image_input" not in rejects:
+        if (driver.image_input and protocol + ".image_input" not in rejects
+                and (admitted is None or "image" in admitted)):
             modalities.append("image")
-        return cls(model, protocol, tuple(modalities), tuple(rejects), bool(driver.image_input))
+        return cls(model, protocol, tuple(modalities), tuple(rejects), bool(driver.image_input), bound, admitted)
+
+
+def bound_modalities(driver, transport):
+    """``(bounds plugin, modalities it admits for driver)``; ``("", None)`` without a metered transport."""
+    if not transport or not transport.get("bounds_plugin"):
+        return "", None
+    from rsiplat.driver_transport import selected_bound_entry
+    name = str(transport["bounds_plugin"])
+    declared = getattr(selected_bound_entry(name).load(), "input_modalities", None)
+    if not callable(declared):
+        return name, ("text",)
+    return name, tuple(declared(driver, dict(transport.get("options") or {})))
 
 
 @dataclass(frozen=True)
@@ -114,10 +134,11 @@ def outer_agent_binding(spec, driver_models) -> RoleBinding:
     engine = engines.get(str(spec.harness).strip().lower())
     if engine is None:
         raise ObservationError("unknown harness " + safe_name(spec.harness))
-    return RoleBinding(OUTER_AGENT, EngineCapability.of(engine), ModelCapability.of(spec.driver, driver_models))
+    return RoleBinding(OUTER_AGENT, EngineCapability.of(engine),
+                       ModelCapability.of(spec.driver, driver_models, getattr(spec, "driver_transport", None)))
 
 
-def evaluated_session_binding(engine_name, driver, driver_models) -> RoleBinding:
+def evaluated_session_binding(engine_name, driver, driver_models, transport=None) -> RoleBinding:
     """The engine and model of an evaluated session: the ``inner_model`` of a harness evaluation.
 
     An evaluation plugin whose sessions are run by the platform (delivery
@@ -128,7 +149,7 @@ def evaluated_session_binding(engine_name, driver, driver_models) -> RoleBinding
     engine = harness_engines().get(str(engine_name).strip().lower())
     if engine is None:
         raise ObservationError("unknown evaluated-session engine " + safe_name(engine_name))
-    return RoleBinding(INNER_MODEL, EngineCapability.of(engine), ModelCapability.of(driver, driver_models))
+    return RoleBinding(INNER_MODEL, EngineCapability.of(engine), ModelCapability.of(driver, driver_models, transport))
 
 
 def _why_not(binding, modality) -> str:
@@ -143,8 +164,11 @@ def _why_not(binding, modality) -> str:
             text += (" (its driver does not declare image_input: agent.driver.image_input)"
                      if binding.role == OUTER_AGENT else
                      " (the evaluated session's driver does not declare image_input)")
-        elif modality == "image":
+        elif modality == "image" and model.protocol + ".image_input" in model.rejects:
             text += " (observation.driver_models: it rejects %s.image_input)" % model.protocol
+        elif modality == "image" and model.bound_modalities is not None:
+            text += (" (its request bound %s admits only %s for this driver)"
+                     % (safe_name(model.bound), ", ".join(model.bound_modalities)))
     return text
 
 

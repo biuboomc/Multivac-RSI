@@ -271,14 +271,14 @@ def _agent(image_input):
 
 
 def test_the_evaluated_session_is_declared_for_the_preflight():
-    engine, driver = PlanHarnessEvaluation.evaluated_session({"image_input": True}, _agent(True))
-    assert engine == "dsh" and driver.image_input is True and driver.model == "self"
+    engine, driver, transport = PlanHarnessEvaluation.evaluated_session({"image_input": True}, _agent(True))
+    assert engine == "dsh" and driver.image_input is True and driver.model == "self" and transport is None
     with pytest.raises(ValueError, match="must equal agent.driver.image_input"):
         PlanHarnessEvaluation.evaluated_session({"image_input": True}, _agent(False))
     external = {"driver": {"kind": "openai_compatible", "base_url": "http://gw.invalid/v1", "model": "vision",
                            "api_key_env": "RSI_DRIVER_KEY", "api_protocol": "chat_completions",
                            "output_limit_parameter": "max_tokens"}, "image_input": True}
-    engine, driver = PlanHarnessEvaluation.evaluated_session(external, _agent(False))
+    engine, driver, transport = PlanHarnessEvaluation.evaluated_session(external, _agent(False))
     assert driver.model == "vision" and driver.image_input is True
 
 

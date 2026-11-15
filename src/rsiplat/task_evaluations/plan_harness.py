@@ -182,11 +182,13 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
         from rsiplat.agent_driver import AgentDriverSpec
         image_input = options.get("image_input", False)
         if options.get("driver") is not None:
-            return "dsh", replace(AgentDriverSpec(**options["driver"]), image_input=bool(image_input))
+            return ("dsh", replace(AgentDriverSpec(**options["driver"]), image_input=bool(image_input)),
+                    options.get("driver_transport"))
         if bool(image_input) != bool(agent_spec.driver.image_input):
             raise ValueError("checked-plan-harness image_input must equal agent.driver.image_input: the sessions "
                              "call the model the run's managed Driver serves")
-        return "dsh", agent_spec.driver
+        # They reach it through the run's own metered transport, so its bound decides what they may send.
+        return "dsh", agent_spec.driver, getattr(agent_spec, "driver_transport", None)
 
     # -- lifecycle ------------------------------------------------------------------------
 

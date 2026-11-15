@@ -144,3 +144,45 @@ def test_a_gateway_that_rejects_images_is_honoured_for_the_session_model_too():
 def test_an_unknown_session_engine_is_refused():
     with pytest.raises(ObservationError, match="unknown evaluated-session engine"):
         evaluated_session_binding("nonesuch", driver(True), {})
+
+
+# -- the request bound is the third party the preflight consults --------------------
+
+REVIEWED = {"kind": "budgeted_proxy", "bounds_plugin": "vllm-reviewed-context", "options": {},
+            "listen_host": "0.0.0.0", "advertise_host": "10.0.0.1", "port": 0}
+
+
+def test_preflight_accepts_a_vision_driver_whose_reviewed_bound_admits_images():
+    plan = resolve_plan(load_declaration(declaration()))
+    report = preflight(plan, {INNER_MODEL: evaluated_session_binding("dsh", driver(True), {}, REVIEWED)})
+    assert report[INNER_MODEL]["accepts"] == ["text", "image"]
+
+
+def test_preflight_refuses_an_image_channel_the_sessions_request_bound_does_not_admit():
+    plan = resolve_plan(load_declaration(declaration()))
+    # The declared bound admits images only with a declared per-image cost.
+    textonly = {**REVIEWED, "bounds_plugin": "declared-api-limits", "options": {"max_output_tokens": 1024}}
+    with pytest.raises(CapabilityRefusal, match="request bound declared-api-limits admits only text"):
+        preflight(plan, {INNER_MODEL: evaluated_session_binding("dsh", driver(True), {}, textonly)})
+    priced = {**textonly, "options": {"max_output_tokens": 1024, "image_tokens_per_image": 1500}}
+    report = preflight(plan, {INNER_MODEL: evaluated_session_binding("dsh", driver(True), {}, priced)})
+    assert report[INNER_MODEL]["accepts"] == ["text", "image"]
+
+
+def test_a_bound_that_declares_no_modalities_admits_text_only(monkeypatch):
+    from types import SimpleNamespace
+    import rsiplat.driver_transport as driver_transport
+    monkeypatch.setattr(driver_transport, "selected_bound_entry",
+                        lambda name: SimpleNamespace(load=lambda: (lambda **kw: None)))
+    plan = resolve_plan(load_declaration(declaration()))
+    with pytest.raises(CapabilityRefusal, match="request bound legacy admits only text"):
+        preflight(plan, {INNER_MODEL: evaluated_session_binding("dsh", driver(True), {},
+                                                                {**REVIEWED, "bounds_plugin": "legacy"})})
+
+
+def test_the_plan_harness_declares_the_transport_its_sessions_use():
+    from types import SimpleNamespace
+    from rsiplat.task_evaluations.plan_harness import PlanHarnessEvaluation
+    agent = SimpleNamespace(driver=driver(True), driver_transport=REVIEWED)
+    engine, model, transport = PlanHarnessEvaluation.evaluated_session({"image_input": True}, agent)
+    assert (engine, model.image_input, transport) == ("dsh", True, REVIEWED)
