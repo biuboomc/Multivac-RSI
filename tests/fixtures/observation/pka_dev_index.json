@@ -1,0 +1,177 @@
+{
+  "schema_version": "rsiplat.observation_index.v1",
+  "how_to_read": "Each path is an image file in this workspace, relative to its root. Open it with your harness's own image-reading tool; reading it as text shows only bytes.",
+  "channels": [
+    {
+      "id": "dev_spectra",
+      "description": "The dev split's UV-vis spectra: one PNG plot per buffer, absorbance against 380-780 nm, y axis autoscaled per image. instance.json beside each spectra/ folder gives the pH.",
+      "delivery": "workspace_file",
+      "keep_last": 0,
+      "count": 18
+    }
+  ],
+  "images": [
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-1ul/spectra/A2.png",
+      "bytes": 306,
+      "sha256": "280e4a1e2624d3d9243aeb1d0e3b48eb12f9a2589505555be60aa598c411c258",
+      "media_type": "image/png",
+      "width": 40,
+      "height": 30
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-1ul/spectra/A3.png",
+      "bytes": 310,
+      "sha256": "b9b1f3ca6ee831463457392ba310646101dbba0c23b2ce8bba29c11bf236fc86",
+      "media_type": "image/png",
+      "width": 41,
+      "height": 30
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-1ul/spectra/A4.png",
+      "bytes": 313,
+      "sha256": "99c4c35316fa6da0f3a83f3bc507a244caba12e1202957141018b4c81dcd7389",
+      "media_type": "image/png",
+      "width": 42,
+      "height": 30
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-1ul/spectra/B1.png",
+      "bytes": 321,
+      "sha256": "f368fe0209dab20ebf7ca9d7ae3e38fd8574cafb698a1bb5443ab8cde1890f05",
+      "media_type": "image/png",
+      "width": 43,
+      "height": 30
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-1ul/spectra/B2.png",
+      "bytes": 331,
+      "sha256": "e745802c995aa0f1eab5f9503668b6039e91ad64ccb76c1dbb4450ed7aeb1c28",
+      "media_type": "image/png",
+      "width": 45,
+      "height": 30
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-1ul/spectra/B3.png",
+      "bytes": 334,
+      "sha256": "e1bacb3c95d58f478e96cc6c23d82e9c0c9ebae674820528789373f0863e5b2e",
+      "media_type": "image/png",
+      "width": 46,
+      "height": 30
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-1ul/spectra/B4.png",
+      "bytes": 335,
+      "sha256": "35fac8b14049cced0a942d48be6695890d3ff445e2eaef82a5ff90a5dc9c6d33",
+      "media_type": "image/png",
+      "width": 47,
+      "height": 30
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-1ul/spectra/B5.png",
+      "bytes": 330,
+      "sha256": "d6fd93aebf5fba99b4f29948a257e959ec5f9db96278d1d123c124f458c43689",
+      "media_type": "image/png",
+      "width": 44,
+      "height": 30
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-1ul/spectra/B6.png",
+      "bytes": 339,
+      "sha256": "d169fe1011f9fc82b84a0b67fd65898c01fae9535ad69a58f0e70bbd4eb0ff0d",
+      "media_type": "image/png",
+      "width": 48,
+      "height": 30
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-2ul/spectra/A2.png",
+      "bytes": 311,
+      "sha256": "b97bcb2221a5e195a6284904a70d036e3c01044e62bc291bb4113d8f038d14cd",
+      "media_type": "image/png",
+      "width": 40,
+      "height": 31
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-2ul/spectra/A3.png",
+      "bytes": 315,
+      "sha256": "c11edf6bf7fb85ca210e9d585cf3c8add1d85cb5c360c225c378ab53ce6a371d",
+      "media_type": "image/png",
+      "width": 41,
+      "height": 31
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-2ul/spectra/A4.png",
+      "bytes": 317,
+      "sha256": "9a3b8c5155f35bd61e1f893a4b41131fe1495d8e185e49c6809ccea8bd24b635",
+      "media_type": "image/png",
+      "width": 42,
+      "height": 31
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-2ul/spectra/B1.png",
+      "bytes": 325,
+      "sha256": "512e9d82692a76fbe0ae6c989ece01fb4379f7591ccd6d0d0b580e6977f641a5",
+      "media_type": "image/png",
+      "width": 43,
+      "height": 31
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-2ul/spectra/B2.png",
+      "bytes": 335,
+      "sha256": "7384f5fcf576b32ab59489ddecb376dbb7729abb0b834bb17743757fe184d6d2",
+      "media_type": "image/png",
+      "width": 45,
+      "height": 31
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-2ul/spectra/B3.png",
+      "bytes": 339,
+      "sha256": "4d83b1f03c14f5b73271b0c9e118d8eea22339cd1e89ed0fffbee61010ab771e",
+      "media_type": "image/png",
+      "width": 46,
+      "height": 31
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-2ul/spectra/B4.png",
+      "bytes": 340,
+      "sha256": "f951e70dc0777abaa1b512e21a9bc1b0c26c83c0bb92ec062e8e847aea7ea2bf",
+      "media_type": "image/png",
+      "width": 47,
+      "height": 31
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-2ul/spectra/B5.png",
+      "bytes": 331,
+      "sha256": "55b1af55c550187b8ae2399fe3141f929604bff2022561ce5082f2496003675b",
+      "media_type": "image/png",
+      "width": 44,
+      "height": 31
+    },
+    {
+      "channel": "dev_spectra",
+      "path": "dev/instances/aisle-pka-2ul/spectra/B6.png",
+      "bytes": 341,
+      "sha256": "beda83008b010669ee04f4c666adb700168d2a6ed98124b2183791f507831412",
+      "media_type": "image/png",
+      "width": 48,
+      "height": 31
+    }
+  ]
+}
