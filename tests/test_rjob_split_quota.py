@@ -143,3 +143,20 @@ def test_the_three_fields_are_optional_site_profile_fields():
                  "rjob_gpu_private_machine", "rjob_gpu_ssh_namespace"):
         assert name in OPTIONAL_RJOB_FIELDS
     assert OPTIONAL_RJOB_FIELDS["rjob_gpu_charged_group"] == "gpu_charged_group"
+
+
+def test_a_site_may_declare_the_selector_for_its_uncarded_leases():
+    """The 0-card twin of rjob_gpu_private_machine, and why it exists.
+
+    The backend asks for a private machine of the charged group unless told
+    otherwise. Where the 0-card quota group has none, every node fails that
+    selector and the worker lease never schedules -- so the deployment has to
+    be able to say so, and a site that says nothing keeps what it had.
+    """
+    from rsiplat.site_profile import RJOB_FIELDS, rjob_options
+
+    site = {name: "fixture-" + option for name, option in RJOB_FIELDS.items()}
+    assert OPTIONAL_RJOB_FIELDS["rjob_private_machine"] == "private_machine"
+    assert "private_machine" not in rjob_options(site)
+    declared = rjob_options({**site, "rjob_private_machine": "no"})
+    assert declared["private_machine"] == "no"

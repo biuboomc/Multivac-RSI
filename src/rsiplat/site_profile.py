@@ -50,6 +50,15 @@ OPTIONAL_RJOB_FIELDS = {
     # worker lease and a carded training or inference lease, and a quota group
     # that refuses 0-card jobs cannot serve the first -- which is why no GPU
     # run had ever started at the deployment this was written for.
+    # The scheduler selector for the leases that are *not* carded. The
+    # backend asks for a private machine of the charged group by default, and
+    # a quota group that has none then matches no node at all: a 0-card worker
+    # lease sat in Inqueue for its whole hour on
+    # "0/1936 nodes are unavailable: 1936 task node selector does not match
+    # node labels", and the run died of a provisioning timeout with a carded
+    # deployment lease idling beside it. A deployment whose 0-card queue has
+    # no private machines declares "no" here.
+    "rjob_private_machine": "private_machine",
     "rjob_gpu_charged_group": "gpu_charged_group",
     "rjob_gpu_namespace": "gpu_namespace",
     "rjob_gpu_private_machine": "gpu_private_machine",
