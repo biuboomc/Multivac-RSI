@@ -70,6 +70,6 @@ def test_only_the_container_that_declares_egress_gets_it():
 def test_the_cua_fragment_names_the_proxy_only_as_a_site_value():
     fragment = json.loads((ROOT / "examples/config_fragments/cua_egress_proxy.json").read_text(encoding="utf-8"))
     options = fragment["task_setup"]["options"]["evaluation"]["options"]
-    assert options == {"egress": {"proxy": "{site:cua_egress_proxy}"}}
+    assert options == {"egress": {"proxy": "{site:egress_proxy}"}}
     # The Agent's own unit is not a dimension this fragment touches.
     assert set(fragment) == {"task_setup"}

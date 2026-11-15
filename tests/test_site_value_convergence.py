@@ -22,6 +22,7 @@ RETIRED = {
     "osworld_root": "{site:rsi_root}/source/sources/osworld",
     "wildclawbench_root": "{site:rsi_root}/source/sources/wildclawbench",
     "container_engine": 'the adapters\' own "docker" default',
+    "cua_egress_proxy": "the profile's own egress_proxy",
 }
 
 SELF_HARNESS_CONFIGS = sorted(
@@ -111,3 +112,9 @@ def test_values_egress_proxy_would_be_a_second_copy_and_is_refused(tmp_path):
     with pytest.raises(ValueError, match="egress_proxy"):
         load_site(path)
 
+
+def test_the_cua_egress_fragment_binds_to_the_example_profiles_proxy():
+    site = load_site(ROOT / "examples/sites/example.json")
+    fragment = (ROOT / "examples/config_fragments/cua_egress_proxy.json").read_text(encoding="utf-8")
+    bound = json.loads(bind_values(fragment, site))
+    assert bound["task_setup"]["options"]["evaluation"]["options"]["egress"]["proxy"] == site["egress_proxy"]

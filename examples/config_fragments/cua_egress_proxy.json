@@ -3,7 +3,7 @@
     "options": {
       "evaluation": {
         "options": {
-          "egress": {"proxy": "{site:cua_egress_proxy}"}
+          "egress": {"proxy": "{site:egress_proxy}"}
         }
       }
     }

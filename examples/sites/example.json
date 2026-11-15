@@ -33,7 +33,6 @@
     "agent_runner_image": "registry.example.org/project/rsiplat-agent-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "rsi_root": "/srv/storage/rsi",
     "llm_gateway": "http://10.0.0.20:3888/v1",
-    "cua_egress_proxy": "http://10.0.0.10:17890",
     "registry": "registry.example.org/project",
     "user_images": "registry.example.org/user/images",
     "brainbox_project": "example-project",
