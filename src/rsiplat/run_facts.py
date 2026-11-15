@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from rsiplat.eval_levels import OFFICIAL_RECEIPT_ROOTS
+from rsiplat.eval_levels import OFFICIAL_RECEIPT_ROOTS, SAME_CANDIDATE_FILE
 from rsiplat.loop_structure import CYCLE_ORDER, FRAMEWORK_OWNED_POSITION, Position
 
 #: Journals whose mtime says a run is still doing something.
@@ -792,6 +792,18 @@ def receipts(run: Path) -> list:
                 "scale": ([(name, _scale_text(spot[name])) for name in SCALE if name in spot]
                           + [(name, _scale_text(rich[name])) for name in MEASURED if name in rich]),
             })
+        # A final label evaluated once, as another label: its own row, carrying
+        # that label's receipt and saying so, so no console shows two
+        # measurements where there was one.
+        for marker in sorted(root.glob("*/" + SAME_CANDIDATE_FILE)):
+            same = _load(marker)
+            first = same.get("same_candidate_as") if isinstance(same, dict) else None
+            label = marker.parent.name
+            measured = next((row for row in out if row["final"] and row["where"] == f"{base}/{first}"), None)
+            if not isinstance(first, str) or measured is None:
+                continue
+            out.append({**measured, "label": label, "same_candidate_as": first,
+                        "where": f"{base}/{label} (same candidate as {first}: {measured['where']})"})
     return out
 
 

@@ -1299,7 +1299,7 @@ class ConfiguredTaskSetup:
             target, receipt_root=host.run_dir / "final_evaluation",
             evaluation_backend=evaluation_backend_from_config(target, registry=self.registry),
             monitor=Monitor(journal=host.trajectory_journal(), rules=self.broker.monitor.rules))
-        metrics = {}
+        metrics, same_candidate_as = {}, {}
         try:
             for label in self.final_config.get("candidates", ["selected"]):
                 identity = (self.broker.selected_identity() if label == "selected"
@@ -1339,9 +1339,14 @@ class ConfiguredTaskSetup:
                         failure["measured"] = {key: dict(value) for key, value in metrics.items()}
                     return failure
                 metrics[label] = dict(answer["metrics"])
+                if answer.get("same_candidate_as"):
+                    # Evaluated once: this label's numbers are the earlier label's receipt.
+                    same_candidate_as[label] = str(answer["same_candidate_as"])
         finally:
             final.close()
-        return {**result, "metrics": metrics, **thaw_json(self.final_config.get("report", {}))}
+        return {**result, "metrics": metrics,
+                **({"same_candidate_as": same_candidate_as} if same_candidate_as else {}),
+                **thaw_json(self.final_config.get("report", {}))}
 
     def close(self, host):
         hook = getattr(self.plugin, "close", None)

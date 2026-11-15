@@ -96,6 +96,19 @@ def _designated_attempt_id(label: str, source_attempt_id: str, candidate_sha256:
     return "fin-" + hashlib.sha256(blob).hexdigest()[:10]
 
 
+def _same_measurement(designated: "DesignatedCandidate", kind: str) -> tuple[str, str, str]:
+    """What makes two designated labels one final measurement.
+
+    The bytes the evaluator fingerprints and their kind -- and, for a
+    handed-off artifact, the provenance its evaluator re-authorizes, because
+    that travels in the execution context only for a non-reference label. The
+    label, purpose and reference id are names for the candidate, not inputs
+    that change what is measured.
+    """
+    provenance = {} if designated.reference_id is not None else thaw_json(designated.provenance or {})
+    return designated.candidate_sha256, kind, json.dumps(provenance, sort_keys=True, default=str)
+
+
 #: The feedback modes a session will project. ``per_task`` is
 #: :attr:`~rsiplat.eval_levels.ScoreGranularity.PER_TASK` under the name a task
 #: package already writes in ``EvaluationTarget.feedback``, so the granularity
@@ -331,6 +344,9 @@ class EvalBroker:
     _started_at_wall: float = field(default_factory=time.time, repr=False)
     _history: list[SubmitRecord] = field(default_factory=list, repr=False)
     _claimed_attempt_ids: set[str] = field(default_factory=set, repr=False)
+    #: :func:`_same_measurement` key -> the answer of the final measurement that
+    #: label got, so a second label naming the same bytes reuses it.
+    _designated_measured: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict, repr=False)
     _attempt_claim_lock: Any = field(default_factory=threading.Lock, repr=False)
     _pending_evaluations: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
     _evaluation_result_lock: Any = field(default_factory=threading.RLock, repr=False)
@@ -1795,6 +1811,13 @@ class EvalBroker:
                 "recorded: that session recorded %s and the content hashes to %s; the "
                 "final/sealed set may only measure the candidate that passed the gate"
                 % (designated.recorded_sha256[:16], measured[:16]), "policy")
+        same = self._designated_measured.get(_same_measurement(designated, kind))
+        if same is not None and not (resume and (self._run_root() / designated.label
+                                                 / "backend_state.json").is_file()):
+            # A resumed run whose second label was measured separately before
+            # this rule existed keeps adopting that measurement (the branch
+            # below); everything else records the label as the earlier receipt.
+            return self._record_same_candidate(designated, same, measured=measured)
         rationale = str(req.get("rationale") or
                         "fixed final protocol: measure the %r candidate of attempt %s on this "
                         "run's final evaluation set" % (designated.label, designated.attempt_id))
@@ -1946,11 +1969,60 @@ class EvalBroker:
             source_attempt_id=designated.attempt_id,
             candidate_sha256=designated.candidate_sha256[:16], metrics=dict(metrics),
             completed_attempts=len(self._history))
-        return {"attempt_id": aid, "accepted": True, "status": "completed",
-                "label": designated.label, "source_attempt_id": designated.attempt_id,
-                "candidate_sha256": designated.candidate_sha256, "recorded_sha256": measured,
-                "metrics": dict(metrics), "evaluation_handle": handle.agent_projection(),
-                "receipt_dir": str(run_dir), "completed_attempts": len(self._history)}
+        answer = {"attempt_id": aid, "accepted": True, "status": "completed",
+                  "label": designated.label, "source_attempt_id": designated.attempt_id,
+                  "candidate_sha256": designated.candidate_sha256, "recorded_sha256": measured,
+                  "metrics": dict(metrics), "evaluation_handle": handle.agent_projection(),
+                  "receipt_dir": str(run_dir), "completed_attempts": len(self._history)}
+        self._designated_measured.setdefault(_same_measurement(designated, kind), dict(answer))
+        return answer
+
+    def _record_same_candidate(self, designated, same: Mapping[str, Any], *, measured: str) -> dict[str, Any]:
+        """Report ``designated`` with the receipt of a label that measured the same bytes.
+
+        A final protocol may name one candidate under two labels -- an Agent
+        that selected the generation's own harness makes ``selected`` and
+        ``generation_harness`` the same bytes. Measuring them twice is the same
+        sealed evaluation run again (2.7 h on WildClawBench run b) and two
+        numbers that differ only by evaluator noise. So the second label is
+        not evaluated: its directory holds ``same_candidate.json`` naming the
+        earlier label and its receipt, the journal says so, and the answer is
+        the earlier one with ``same_candidate_as`` set, so the protocol still
+        reports both labels and no reader can take them for two measurements.
+        The digest audit has already run for this label; nothing is billed.
+        """
+        from rsiplat.eval_levels import SAME_CANDIDATE_FILE
+        aid = _designated_attempt_id(designated.label, designated.attempt_id,
+                                     designated.candidate_sha256)
+        with self._attempt_claim_lock:
+            if aid in self._claimed_attempt_ids:
+                raise EvalBrokerError(
+                    "the %r candidate was already measured in this final session (%s)"
+                    % (designated.label, aid), "policy")
+            self._claimed_attempt_ids.add(aid)
+        run_dir = self._run_root() / designated.label
+        if run_dir.is_symlink():
+            raise EvalBrokerError("final receipt directory is linked", "runtime")
+        if run_dir.exists() and any(item.name != SAME_CANDIDATE_FILE for item in run_dir.iterdir()):
+            raise EvalBrokerError(
+                "the %r final receipt directory already holds evidence; a fresh "
+                "measurement would overwrite a sealed result" % designated.label, "runtime")
+        first = str(same["label"])
+        record = {"schema": "rsiplat.final.same_candidate.v1", "label": designated.label,
+                  "same_candidate_as": first, "attempt_id": same["attempt_id"],
+                  "source_attempt_id": designated.attempt_id,
+                  "candidate_sha256": designated.candidate_sha256, "recorded_sha256": measured,
+                  "receipt_dir": first}
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / SAME_CANDIDATE_FILE).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n",
+                                                   encoding="utf-8")
+        self.monitor.note_gate(
+            "final_evaluation_same_candidate", ok=True, label=designated.label,
+            same_candidate_as=first, attempt_id=same["attempt_id"],
+            source_attempt_id=designated.attempt_id,
+            candidate_sha256=designated.candidate_sha256[:16], metrics=dict(same["metrics"]))
+        return {**dict(same), "label": designated.label, "source_attempt_id": designated.attempt_id,
+                "recorded_sha256": measured, "metrics": dict(same["metrics"]), "same_candidate_as": first}
 
     def _host_metrics(self, receipt: Any, *, candidate_sha256: str) -> dict[str, float]:
         """Every metric the validated receipt carries, for the Host that asked.

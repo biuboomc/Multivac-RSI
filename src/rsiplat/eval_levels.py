@@ -70,6 +70,12 @@ OFFICIAL_RECEIPT_ROOTS: tuple[str, ...] = ("heval", "formal_evaluation", "final_
 #: Where an unbilled probe writes instead.
 PROBE_RECEIPT_ROOT = "probe_evaluation"
 
+#: The file a final-protocol label directory holds instead of a receipt when its
+#: candidate is byte-identical to a label measured earlier in the same final
+#: session: ``{"same_candidate_as": <label>, ...}``. Not named ``*receipt*`` on
+#: purpose, so no receipt reader counts it as a second measurement.
+SAME_CANDIDATE_FILE = "same_candidate.json"
+
 
 class EvalLevelError(ValueError):
     """An invocation level that would contaminate results or void a seal."""

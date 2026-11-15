@@ -375,3 +375,97 @@ def test_the_evaluator_identity_may_differ_from_the_recorded_one(tmp_path):
     assert answer["candidate_sha256"] == evaluator_digest
     assert answer["recorded_sha256"] == digest
     assert _retained_receipt(tmp_path)["model_fingerprint"] == evaluator_digest
+
+
+# --------------------------------------------------------------------------
+# one candidate under two labels is evaluated once
+# --------------------------------------------------------------------------
+def _reference(path, digest, label="generation_harness"):
+    return DesignatedCandidate(label=label, attempt_id=label, kind=KIND, source_path=path,
+                               recorded_sha256=digest, purpose="reference", reference_id=label)
+
+
+def test_a_second_label_with_the_same_bytes_reuses_the_first_receipt(tmp_path):
+    """WildClawBench run b evaluated ``selected`` and ``generation_harness`` separately (+2.7 h)."""
+    from rsiplat.eval_levels import SAME_CANDIDATE_FILE
+    path, digest = _candidate(tmp_path)
+    final = _session(tmp_path)
+    try:
+        first = final.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+        second = final.submit_attempt({"kind": KIND}, designated=_reference(path, digest))
+        status = final.iteration_status()
+        with pytest.raises(EvalBrokerError, match="already measured"):
+            final.submit_attempt({"kind": KIND}, designated=_reference(path, digest))
+    finally:
+        final.close()
+    assert (status["billed_calls"], status["completed_attempts"]) == (1, 1)
+    assert second["same_candidate_as"] == "selected" and "same_candidate_as" not in first
+    assert second["label"] == "generation_harness" and second["source_attempt_id"] == "generation_harness"
+    assert (second["metrics"], second["attempt_id"]) == (first["metrics"], first["attempt_id"])
+    label_dir = tmp_path / "run/final_evaluation/generation_harness"
+    assert [item.name for item in label_dir.iterdir()] == [SAME_CANDIDATE_FILE]
+    marker = json.loads((label_dir / SAME_CANDIDATE_FILE).read_text(encoding="utf-8"))
+    assert marker["same_candidate_as"] == "selected" and marker["attempt_id"] == first["attempt_id"]
+    rows = [row for row in _journal(tmp_path) if row["event"] == "final_evaluation_same_candidate"]
+    assert len(rows) == 1 and rows[0]["label"] == "generation_harness" and rows[0]["same_candidate_as"] == "selected"
+    assert sum(row["event"] == "final_evaluation_started" for row in _journal(tmp_path)) == 1
+
+
+def test_a_second_label_with_different_bytes_is_still_measured(tmp_path):
+    path, digest = _candidate(tmp_path)
+    other_root = tmp_path / "gate/frozen_candidates/ref"
+    other_root.mkdir(parents=True)
+    other = other_root / "solver"
+    other.mkdir()
+    (other / "run.sh").write_text("the generation's own harness", encoding="utf-8")
+    other_digest = payload_digest(kind=KIND, answers={}, path=other)
+    final = _session(tmp_path)
+    try:
+        final.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+        second = final.submit_attempt({"kind": KIND}, designated=_reference(other, other_digest))
+        status = final.iteration_status()
+    finally:
+        final.close()
+    assert "same_candidate_as" not in second
+    assert (status["billed_calls"], status["completed_attempts"]) == (2, 2)
+
+
+def test_a_resumed_final_protocol_records_the_same_candidate_again(tmp_path):
+    path, digest = _candidate(tmp_path)
+    final = _session(tmp_path)
+    try:
+        final.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+        final.submit_attempt({"kind": KIND}, designated=_reference(path, digest))
+    finally:
+        final.close()
+    resumed = _session(tmp_path)
+    try:
+        first = resumed.submit_attempt({"kind": KIND, "resume": True}, designated=_designated(path, digest))
+        second = resumed.submit_attempt({"kind": KIND, "resume": True}, designated=_reference(path, digest))
+    finally:
+        resumed.close()
+    assert second["same_candidate_as"] == "selected" and second["metrics"] == first["metrics"]
+
+
+def test_result_and_receipt_readers_show_both_labels_as_one_measurement(tmp_path):
+    from rsiplat.eval_levels import SAME_CANDIDATE_FILE
+    from rsiplat.run_facts import receipts
+    from rsiplat.run_result import _held_out, _Paths
+    run = tmp_path / "run"
+    selected = run / "final_evaluation/selected"
+    selected.mkdir(parents=True)
+    (selected / "receipt.json").write_text(json.dumps(
+        {"adapter": NAME, "metrics": {"score": 0.5}, "metadata": {"split": "test"}}), encoding="utf-8")
+    reference = run / "final_evaluation/generation_harness"
+    reference.mkdir()
+    (reference / SAME_CANDIDATE_FILE).write_text(json.dumps({"same_candidate_as": "selected"}), encoding="utf-8")
+    held = _held_out(run, {}, _Paths(run))
+    assert held["selected"]["metrics"] == {"score": 0.5} and "same_candidate_as" not in held["selected"]
+    baseline, = held["baselines"]
+    assert baseline["label"] == "generation_harness" and baseline["same_candidate_as"] == "selected"
+    assert baseline["receipt"] == "final_evaluation/selected/receipt.json"
+    rows = {row["label"]: row for row in receipts(run)}
+    assert set(rows) == {"selected", "generation_harness"}
+    assert rows["generation_harness"]["same_candidate_as"] == "selected"
+    assert rows["generation_harness"]["metrics"] == {"score": 0.5}
+    assert "same candidate as selected" in rows["generation_harness"]["where"]

@@ -1213,6 +1213,44 @@ def test_a_failed_final_label_keeps_the_labels_already_measured(tmp_path, monkey
     assert "metrics" not in report
 
 
+def test_finalize_reports_a_label_evaluated_once_as_another(tmp_path, monkeypatch):
+    """``selected`` and ``generation_harness`` with the same bytes: one measurement, both labels."""
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+
+    class _Final:
+        def submit_attempt(self, request, designated=None):
+            answer = {"metrics": {"accuracy": 0.84}, "label": designated.label}
+            if designated.label == "generation_harness":
+                answer["same_candidate_as"] = "selected"
+            return answer
+
+        def close(self):
+            pass
+
+    import rsiplat.eval_broker as broker_module
+    import rsiplat.evaluation_runtime as runtime_module
+    monkeypatch.setattr(broker_module.EvalBroker, "open_final", classmethod(lambda cls, *a, **k: _Final()))
+    monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)
+    identity = {"path": str(tmp_path), "attempt_id": "round-3", "kind": "agent_harness",
+                "recorded_sha256": "0" * 64, "provenance": {}}
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False, final=None, candidate_digest=lambda path: "1" * 64)
+    setup.context = None
+    setup.registry = None
+    setup.final_config = {"candidates": ["selected", "generation_harness"]}
+    setup.broker = SimpleNamespace(
+        selected_attempt_id="round-3", selected_reference_id=None, selected_payload_path=lambda: tmp_path,
+        selected_identity=lambda: identity, reference_identity=lambda label: identity,
+        monitor=SimpleNamespace(rules=None))
+    host = SimpleNamespace(run_dir=tmp_path, resumed=False,
+                           trajectory_journal=lambda: SimpleNamespace(append=lambda *a, **k: None))
+    package = SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation={"split": "validation"})))
+    report = setup.finalize(host, package, {"ok": True})
+    assert report["ok"] is True
+    assert report["metrics"] == {"selected": {"accuracy": 0.84}, "generation_harness": {"accuracy": 0.84}}
+    assert report["same_candidate_as"] == {"generation_harness": "selected"}
+
+
 def test_finalize_without_a_broker_reports_no_scores_rather_than_failing():
     from rsiplat.task_setups.configured import ConfiguredTaskSetup
     setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)

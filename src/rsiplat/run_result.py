@@ -49,6 +49,8 @@ HELD_OUT_ROOTS = ("final_evaluation", "formal_evaluation")
 SCALE = ("split", "instances", "score", "phase", "samples")
 MEASURED = ("metric", "direction", "n", "stderr", "stderr_kind")
 EVALUATOR_RECEIPT = "private_replay_receipt.json"
+#: ``rsiplat.eval_levels.SAME_CANDIDATE_FILE``: a final label evaluated once, as another label.
+SAME_CANDIDATE_FILE = "same_candidate.json"
 #: Trajectory events this reader keeps, by attempt.
 #: The Host's hand-over designations, one per trigger (``ConfiguredTaskSetup``).
 HANDOVER_EVENTS = ("budget_handover_designated", "deadline_handover_designated",
@@ -214,16 +216,27 @@ def _receipt(path: Path, paths: _Paths) -> dict | None:
             "evaluator": payload.get("evaluator_fingerprint")}
 
 
+def _label_receipt(root: Path, label: str, paths: _Paths) -> dict | None:
+    """A final label's receipt, following ``same_candidate.json`` to the label that measured it."""
+    same = _load(root / label / SAME_CANDIDATE_FILE)
+    first = same.get("same_candidate_as") if isinstance(same, dict) else None
+    if isinstance(first, str) and first and "/" not in first and first != label:
+        item = _receipt(root / first / "receipt.json", paths)
+        return None if item is None else {**item, "same_candidate_as": first}
+    return _receipt(root / label / "receipt.json", paths)
+
+
 def _held_out(run: Path, finalization: dict, paths: _Paths) -> dict | None:
     for root_name in HELD_OUT_ROOTS:
         root = run / root_name
         if not root.is_dir():
             continue
-        selected = _receipt(root / "selected" / "receipt.json", paths)
+        selected = _label_receipt(root, "selected", paths)
         baselines = []
         for entry in sorted(root.iterdir()):
-            if entry.is_dir() and entry.name != "selected" and (entry / "receipt.json").is_file():
-                item = _receipt(entry / "receipt.json", paths)
+            if entry.is_dir() and entry.name != "selected" and (
+                    (entry / "receipt.json").is_file() or (entry / SAME_CANDIDATE_FILE).is_file()):
+                item = _label_receipt(root, entry.name, paths)
             elif entry.is_file() and entry.name.endswith("_receipt.json") and "baseline" in entry.name:
                 item = _receipt(entry, paths)
             else:
