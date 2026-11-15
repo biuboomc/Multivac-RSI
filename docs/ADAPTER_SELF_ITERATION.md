@@ -111,6 +111,30 @@ module over the same base. The rank comes from the adapter's
 `adapter_config.json`, rounded up to a rank vLLM allocates slots for. Server
 args cannot override any of the three LoRA flags.
 
+### The serving image
+
+A serving library has to be able to parse the base model before any of this
+matters. The vLLM in this deployment's inference image ships its own
+`qwen3_5` config classes, written against an older transformers, and every
+`qwen3_5` checkpoint died in config parsing -- with or without LoRA -- on
+`TypeError: unsupported operand type(s) for |: 'list' and 'set'`.
+`docker/vllm-qwen3-5/` is that one value changed to a set, as a build over the
+pinned base: the patch step fails the build if the text it expects is not there
+exactly once, it drops the hash-unchecked bytecode beside the file (without
+which the patched source is never loaded), and the last step constructs the
+config class. The built image is pinned by digest as the site value
+`gpu_base_qwen3_5`, and `docs/evidence/2026-11-16-vllm-qwen3-5-image.json` is
+its receipt.
+
+**That image parses the checkpoint; it does not make LoRA work on this
+architecture.** vLLM's own dummy-LoRA warm-up still fails at engine start-up,
+before any request, in `vllm/lora/layers/column_parallel_linear.py set_lora`
+(`for i in range(self.n_slices)` -> `IndexError`), with an adapter over
+`q_proj,v_proj` and equally with one over `q_proj,k_proj,v_proj`; vLLM warns
+that it supports LoRA only on the language model of this architecture. So an
+adapter chain on a `qwen3_5` base needs a vLLM build whose LoRA module mapping
+for it is right. The receipt records that gap beside the fix.
+
 ### Training
 
 ```json

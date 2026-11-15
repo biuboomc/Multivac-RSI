@@ -1,0 +1,36 @@
+{
+  "schema_version": "rsiplat.image_patch_receipt.v1",
+  "built_at": "2026-11-16T01:31+08:00",
+  "purpose": "serve a qwen3_5 checkpoint with the platform's managed vLLM Driver",
+  "build": {
+    "dockerfile": "docker/vllm-qwen3-5/Dockerfile",
+    "context": "docker/vllm-qwen3-5",
+    "command": "docker build --no-cache --build-arg BASE=<base> -f docker/vllm-qwen3-5/Dockerfile -t <registry>/<repo>:rsiplat-vllm-qwen3-5-rope-20261116 docker/vllm-qwen3-5",
+    "base_image_site_value": "project_images",
+    "base_image_digest": "sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+    "base_image_also_published_as": ["user_images", "gpu_base"],
+    "tag": "rsiplat-vllm-qwen3-5-rope-20261116",
+    "pushed_digest": "sha256:cf8f72003544da657d73344a416e2438683c8777e228140c1a8da16fbb20b234",
+    "site_value": "gpu_base_qwen3_5",
+    "image_size_bytes_reported_by_docker": "33.8GB (one patched layer over the base)"
+  },
+  "change": {
+    "file": "/usr/local/lib/python3.12/dist-packages/vllm/transformers_utils/configs/qwen3_5.py",
+    "what": "Qwen3_5TextConfig.__init__ sets kwargs['ignore_keys_at_rope_validation'] to a set instead of a list",
+    "why": "transformers 5.2.0 RotaryEmbeddingConfigMixin.convert_rope_params_to_dict unions that argument with a set on the partial_rotary_factor branch, which this config always takes: TypeError: unsupported operand type(s) for |: 'list' and 'set'",
+    "also": "the hash-unchecked __pycache__ copy is dropped and rebuilt; without that the patched source is never loaded",
+    "guard": "the patch step fails the build unless the expected text is present exactly once"
+  },
+  "verified": {
+    "build_smoke": "qwen3_5 text config constructed: {'rope_theta': 10000.0, 'partial_rotary_factor': 0.25, 'rope_type': 'default'}",
+    "versions": {"vllm": "0.16.0rc2.dev502+gade81f17f", "torch": "2.10.0+cu130", "transformers": "5.2.0", "peft": "0.12.0"}
+  },
+  "known_remaining_gap": {
+    "what": "serving a LoRA adapter on qwen3_5 still fails in this vLLM",
+    "where": "vllm/lora/layers/column_parallel_linear.py set_lora, 'for i in range(self.n_slices)' -> IndexError: list index out of range",
+    "when": "engine start-up, in vLLM's own dummy-LoRA warm-up (lora_model_runner_mixin.maybe_dummy_run_with_lora), before any request",
+    "independent_of_the_adapter": "reproduced with an adapter over q_proj,v_proj and again with one over q_proj,k_proj,v_proj",
+    "note": "vLLM warns 'Regarding Qwen3_5ForConditionalGeneration, vLLM currently only supports adding LoRA to language model'",
+    "needs": "a vLLM build whose qwen3_5 LoRA module mapping is right; it is not a one-line fix and this image does not attempt it"
+  }
+}
