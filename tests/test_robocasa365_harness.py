@@ -107,6 +107,10 @@ def test_plugin_options_are_checked_before_any_device():
         render_compute={"backend": "local", "options": {}},
         render_unit={"image": "registry.test/env@sha256:" + "0" * 64})
     assert plugin.unit["cpu"] == 48 and plugin.unit_eval["workers"] == 24
+    # smolvla_robocasa was trained with the task class name as its instruction, not the episode language
+    assert plugin.unit_eval["instruction"] == "task_name"
+    with pytest.raises(ValueError, match="instruction"):
+        module.instruction_source({"instruction": "free text"})
     with pytest.raises(ValueError, match="layout"):
         module.RoboCasaHarnessEvaluation(source="robocasa365", split="dev", pins={}, layout={},
                                          render_compute={"backend": "local"}, render_unit={"image": "x"})

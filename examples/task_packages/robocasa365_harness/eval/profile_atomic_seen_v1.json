@@ -10,6 +10,8 @@
     "horizons": "robocasa.utils.dataset_registry.ATOMIC_TASK_DATASETS[task]['horizon'] (control steps at 20 Hz)"
   },
   "selection_rule": "Tasks are split, not only kitchens, so a harness tuned to one task's quirks is caught on tasks it never saw. Each skill family is on both sides: doors/lids (CloseFridge | CloseBlenderLid, CloseToasterOvenDoor, OpenCabinet, OpenStandMixerHead), drawers/racks (OpenDrawer | SlideDishwasherRack), buttons/knobs (TurnOnMicrowave | TurnOffStove, TurnOnElectricKettle, TurnOnSinkFaucet), pick-and-place (PickPlaceCounterToCabinet | PickPlaceCounterToStove, PickPlaceDrawerToCounter, PickPlaceSinkToCounter, PickPlaceToasterToCounter), appliance setup (CoffeeSetupMug | -), navigation (NavigateKitchen | -). Kitchen pools are disjoint: dev {1,2,3}, validation {4,5,6}, test {7,8,9,10}.",
+  "instruction": "task_name",
+  "instruction_why": "smolvla_robocasa was trained on lerobot/robocasa_target_human_unified (revision a1c7cba1), whose task strings are the task class names (CloseFridge, ...), not the episode language (\"Close the fridge doors.\"). Probe c7-probe-taskname-20261116a (6 dev tasks x 10 episodes): 11/60 with the task name, against 0/240 with the episode language in c7-baseline-20261116a. LeRobot's own RoboCasa rollout sends the language and also scored 0/40 (c7-diag-20261116c).",
   "splits": {
     "dev": {
       "tasks": ["CloseFridge", "OpenDrawer", "TurnOnMicrowave", "PickPlaceCounterToCabinet", "NavigateKitchen", "CoffeeSetupMug"],

@@ -55,6 +55,14 @@ def load_profile(name: str) -> dict:
     return {**profile, "sha256": _sha256(path)}
 
 
+def instruction_source(profile: dict) -> str:
+    """What the policy is told each episode: the task class name or the episode's language (profile ``instruction``)."""
+    source = profile.get("instruction", "lang")
+    if source not in ("lang", "task_name"):
+        raise ValueError("profile instruction must be 'lang' or 'task_name', got %r" % (source,))
+    return source
+
+
 def episodes(profile: Mapping, split: str, *, seed_offset: int = 0) -> list[dict]:
     """The split's episodes, in a fixed order: task by task, kitchens in rotation, one seed each.
 
@@ -343,6 +351,7 @@ class RoboCasaHarnessEvaluation:
         self.unit_eval = {"workers": int(workers), "step_timeout_s": float(step_timeout_s),
                           "batch_window_ms": float(batch_window_ms), "gpu_sample_s": float(gpu_sample_s),
                           "object_split": object_split, "obj_registries": list(obj_registries),
+                          "instruction": instruction_source(self.profile),
                           "device": "cuda", "drop_privileges": True,
                           "wall_s": float(self.unit["wall_s"]) - 600.0}
         self.resolver = None

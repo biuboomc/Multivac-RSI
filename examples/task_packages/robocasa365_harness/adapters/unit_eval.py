@@ -141,7 +141,8 @@ def simulator_worker(index: int, spec: dict, jobs, results) -> None:
                                  obj_registries=tuple(spec["obj_registries"]),
                                  layout_and_style_ids=[(episode["layout"], episode["style"])])
             raw, _info = env.reset(seed=episode["seed"])
-            instruction = str(env.env.get_ep_meta().get("lang", ""))
+            instruction = (episode["task"] if spec.get("instruction", "lang") == "task_name"
+                           else str(env.env.get_ep_meta().get("lang", "")))
             row["reset_s"] = round(time.monotonic() - started, 2)
             connection.send(("reset", instruction))
             reply = connection.recv() if connection.poll(timeout) else ("error", "harness reset timed out")

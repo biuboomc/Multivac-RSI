@@ -32,6 +32,11 @@ from SmolVLM2-500M-Video-Instruct `4cde9d208e19519c36917aa170fffc7e381aa0ad`
 - **Episodes.** There are 20 per task. Each episode is one seed in one kitchen, and kitchens
   rotate. Seeds come from disjoint bases per split (dev 100000, validation 200000,
   test 300000).
+- **Instruction.** The policy is told the task class name (`CloseFridge`), not the episode
+  language ("Close the fridge doors."). smolvla_robocasa's training set,
+  `lerobot/robocasa_target_human_unified`, labels every episode with the class name. With the
+  language, the policy scored 0/240 on dev, and so did LeRobot's own rollout; with the name, it
+  scored 11/60 (profile `instruction`, `instruction_why`).
 - **Judgement.** Success is upstream's `_check_success`, read every step. An episode ends on
   success or at the task's registered horizon (450 to 1050 control steps at 20 Hz). LeRobot's
   evaluation also ends on success.
