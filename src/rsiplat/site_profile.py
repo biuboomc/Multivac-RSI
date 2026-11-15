@@ -61,6 +61,7 @@ OPTIONAL_RJOB_FIELDS = {
 }
 REQUIRED_FIELDS = ("control_host", "snapshots_root", "runs_root", "records_root", "python", "tmp_root")
 SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_profile", "no_proxy", "egress_proxy",
+               "driver_models",
                "values", "storage", "operator_ssh", "web_public_base",
                *REQUIRED_FIELDS, *RJOB_FIELDS, *OPTIONAL_RJOB_FIELDS}
 #: The agent-runner container image, digest-pinned. An outside deployment builds
@@ -222,6 +223,12 @@ def load_site(path: str | Path) -> dict:
         # Disk limits every run launched on this site gets (rsiplat.storage).
         from rsiplat.storage import parse_storage
         parse_storage(site["storage"])
+    if "driver_models" in site:
+        # What this deployment's gateway does to particular models -- a
+        # site fact, never a platform one. launch_example copies it into each
+        # run's observation.driver_models for the capability preflight.
+        from rsiplat.observation import parse_driver_models
+        parse_driver_models(site["driver_models"], "site driver_models")
     return site
 
 

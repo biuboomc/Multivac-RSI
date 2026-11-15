@@ -93,7 +93,7 @@ def _inline_image(media_type, encoded, found):
     unreviewed resource the bound never saw, so only inline base64 is
     admitted, and its own signature must agree with the declared media type.
     """
-    from rsiplat.observations import ObservationError, sniff_image_bytes
+    from rsiplat.observation import ObservationError, sniff_image_bytes
 
     if media_type not in _IMAGE_MEDIA_TYPES or not isinstance(encoded, str) or not encoded or len(encoded) % 4:
         return False

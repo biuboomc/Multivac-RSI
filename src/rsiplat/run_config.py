@@ -124,6 +124,11 @@ class RunConfig:
     #: algorithm is declared here -- in the run's configuration, on the record
     #: -- never by widening the built-in ``PROBE_LEVEL``.
     invocation_levels: tuple = ()
+    #: The run's ``observation`` section as ``rsiplat.observation.parse_run_section``
+    #: normalises it: channels and visible sources per role, and driver-model
+    #: declarations for the capability preflight. Empty is every run before
+    #: it: the task package's declaration decides alone.
+    observation: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -138,7 +143,7 @@ class RunConfig:
         object.__setattr__(self, "child_control", freeze_json(self.child_control))
         if self.source_overlay is not None:
             object.__setattr__(self, "source_overlay", freeze_json(self.source_overlay))
-        for name in ("nodes", "fork", "storage", "loop", "invocation_levels"):
+        for name in ("nodes", "fork", "storage", "loop", "invocation_levels", "observation"):
             object.__setattr__(self, name, freeze_json(getattr(self, name)))
 
     @classmethod
@@ -162,7 +167,7 @@ class RunConfig:
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         def resolve(value, label):
@@ -449,6 +454,12 @@ class RunConfig:
                 loop["deadline"] = {"remaining_wall_s": float(loop_deadline["remaining_wall_s"])}
             if loop_session is not None:
                 loop["session_positions"] = dict(loop_session)
+        observation = {}
+        if "observation" in raw:
+            from rsiplat.observation import parse_run_section
+            # Refused at load: a channel the package does not declare, or a role
+            # that does not exist, is a configuration that must not run at all.
+            observation = parse_run_section(raw["observation"])
         invocation_levels = ()
         if "invocation_levels" in raw:
             from rsiplat.eval_levels import load_invocation_level
@@ -464,7 +475,7 @@ class RunConfig:
                    _names(plugins.get("adapters", []), "plugins.adapters"),
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
                    harness_profile, child_control, overlay, nodes, fork, storage, loop,
-                   invocation_levels)
+                   invocation_levels, observation=observation)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -492,6 +503,8 @@ class RunConfig:
                 raw[name] = thaw_json(getattr(self, name))
         if self.invocation_levels:
             raw["invocation_levels"] = thaw_json(self.invocation_levels)
+        if self.observation:
+            raw["observation"] = thaw_json(self.observation)
         return raw
 
     def ignored_agent_env(self) -> dict[str, str]:
@@ -510,6 +523,9 @@ class RunConfig:
         spec=AgentProcessSpec.from_mapping(thaw_json(self.agent))
         from rsiplat.harness_engine import harness_engine_class
         harness_engine_class(spec.harness)
+        # What each role perceives, and whether its engine and model can
+        # receive it: refused here, before anything is leased or billed.
+        self.observation_preflight(package, spec)
         ignored = self.ignored_agent_env()
         if ignored:
             # Reported, not refused: shared fragments carry one engine's
@@ -597,6 +613,34 @@ class RunConfig:
         if self.backend not in set(available()) | selected:
             raise ValueError("compute.backend is neither built-in nor explicitly selected")
         return package
+
+    def observation_plan(self, package):
+        """The package's observation declaration with this run's choices applied.
+
+        The task setup's ``agent.observations`` (``history``, ``sealed``) is
+        read beside the ``observation`` section: it is the older spelling of
+        the outer Agent's history choice and the run's sealed material.
+        """
+        from rsiplat.observation import load_package_declaration, resolve_plan
+        legacy = dict((dict(thaw_json(self.task_setup_options or {})).get("agent") or {}).get("observations") or {})
+        declared = load_package_declaration(self.package, package.host.manifest)
+        return resolve_plan(declared, thaw_json(self.observation or {}), legacy=legacy,
+                            sealed=list(legacy.get("sealed") or ()))
+
+    def observation_preflight(self, package, spec=None):
+        """``(plan, report)``: the resolved plan, and what the capability preflight checked.
+
+        Raises :class:`rsiplat.observation.CapabilityRefusal` when a role cannot
+        receive a channel the package requires, or its engine would send the
+        model a request a declaration says it rejects.
+        """
+        from rsiplat.observation import OUTER_AGENT, outer_agent_binding, preflight
+        if spec is None:
+            spec = AgentProcessSpec.from_mapping(thaw_json(self.agent))
+        plan = self.observation_plan(package)
+        driver_models = dict(thaw_json((self.observation or {}).get("driver_models") or {}))
+        report = preflight(plan, {OUTER_AGENT: outer_agent_binding(spec, driver_models)})
+        return plan, report
 
     def loop_structure(self):
         """The configured loop, or the all-free one, which is agent-driven.
@@ -1077,6 +1121,10 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if config.child_control:
             setup.budget_carved_by_parent = True
     validate_research_bindings(setup,config)
+    observation_plan, observation_checked = config.observation_preflight(package)
+    bind_observation = getattr(setup, "bind_observation", None)
+    if callable(bind_observation):
+        bind_observation(observation_plan)
     invocation_levels = ()
     if config.invocation_levels:
         from rsiplat.eval_levels import load_invocation_level
@@ -1179,6 +1227,12 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             with path.open("x", encoding="utf-8") as stream:
                 json.dump(config.to_dict(), stream, ensure_ascii=False, indent=2)
                 stream.write("\n")
+            if observation_plan.declared:
+                from rsiplat.observation import RECORD_PATH, run_record
+                (config.run_dir / RECORD_PATH).write_text(
+                    json.dumps(run_record(observation_plan, observation_checked), ensure_ascii=False, indent=2)
+                    + "\n", encoding="utf-8")
+                host.trajectory_journal().append("observation_resolved", **observation_plan.summary())
             if config.self_iteration:
                 from rsiplat import self_iteration
                 self_iteration.begin(host, thaw_json(config.self_iteration["section"]), thaw_json(config.self_iteration["state"]))
@@ -1689,6 +1743,21 @@ def _failure_detail(error):
     return out
 
 
+def _capability_refusal(error):
+    """The observation preflight's refusal, which is the one message printed.
+
+    Every other message is withheld (see :func:`_failure_detail`). A
+    :class:`rsiplat.observation.CapabilityRefusal` is built from fixed text and
+    names that passed ``safe_name`` -- channel, role, engine, model, protocol --
+    so it can carry neither a configuration value nor a credential, and without
+    it a refused launch would say only that the configuration failed.
+    """
+    from rsiplat.observation import CapabilityRefusal
+    if isinstance(error, CapabilityRefusal):
+        return {"refusal": error.public_message}
+    return {}
+
+
 def _failure_frames(error, limit=8):
     """Where a failure came from, with nothing in it that could be a value.
 
@@ -1781,6 +1850,9 @@ def main(argv=None):
             ignored = config.ignored_agent_env()
             if ignored:
                 report["ignored_agent_env"] = ignored
+            plan, _checked = config.observation_preflight(package)
+            if plan.declared:
+                report["observation_digest"] = plan.digest
         else:
             _install_stop_signals()
             try:
@@ -1819,6 +1891,7 @@ def main(argv=None):
                           "failure_frames": _failure_frames(error),
                           "http_status": _failure_status(error),
                           **_failure_detail(error),
+                          **_capability_refusal(error),
                           "message": "configuration or run startup failed; inspect the selected configuration and retained run evidence"}))
         return 2
 

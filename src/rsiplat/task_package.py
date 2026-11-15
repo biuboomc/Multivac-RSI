@@ -529,7 +529,7 @@ def load_task_package(path: str | Path) -> TaskPackage:
     )
     # A declared observation channel is checked here, at load, so a malformed
     # declaration fails before any run is configured around it.
-    from rsiplat.observations import ObservationError, load_package_declaration
+    from rsiplat.observation import ObservationError, load_package_declaration
     try:
         load_package_declaration(root, manifest)
     except ObservationError as error:

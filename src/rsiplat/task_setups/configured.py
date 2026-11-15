@@ -550,6 +550,10 @@ class ConfiguredTaskSetup:
             self._plugin = load_task_evaluation(evaluation["plugin"], evaluation.get("options", {}))
         self.context = None
         self.registry = self.broker = self.workspace = None
+        #: The run's resolved ``rsiplat.observation.ObservationPlan``, bound by the
+        #: controller (``bind_observation``); None when a caller never binds one,
+        #: and then the package's declaration is resolved here exactly as before.
+        self.observation_plan = None
         self.reference_paths = {}
         self.training = None
         self._resolver = None
@@ -830,24 +834,39 @@ class ConfiguredTaskSetup:
         (rsi / "opening_brief.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
         return stage
 
+    def bind_observation(self, plan):
+        """Take the run's resolved observation plan (``rsiplat.observation``)."""
+        self.observation_plan = plan
+
+    def _stamp_observation(self, broker):
+        plan = self.observation_plan
+        if broker is not None and plan is not None and plan.feeds_evaluation():
+            broker.observation = plan.receipt_stamp()
+
     def _index_observations(self, package, stage):
         """Check the staged image observations and write the Agent's index of them.
 
         Runs after everything that stages Agent material, so it sees the stage
         the Agent will get. Returns the inventory fact, or None when the package
-        declares no observations.
+        declares no observations for the outer Agent.
         """
-        from rsiplat.observations import (INDEX_PATH, apply_run_overrides, index_observations,
-                                          load_package_declaration, sealed_digests)
+        from rsiplat.observation import (INDEX_PATH, OUTER_AGENT, index_observations, load_package_declaration,
+                                         resolve_plan, sealed_digests)
         declared = load_package_declaration(package.root, package.host.manifest)
         configured = thaw_json(self.agent_config.get("observations") or {})
         if declared is None:
             if configured:
                 raise ValueError("agent.observations is configured but the task package declares no observations")
             return None
-        declared = apply_run_overrides(declared, configured)
+        plan = self.observation_plan
+        if plan is None:
+            plan = resolve_plan(declared, legacy=configured, sealed=list(configured.get("sealed", ())))
+        if not plan.channels(OUTER_AGENT):
+            # Only the model under test observes anything; the Agent's stage has no index.
+            return None
         sealed = sealed_digests(self._resolve(ref) for ref in configured.get("sealed", ()))
-        index = index_observations(stage, declared, sealed=sealed)
+        index = index_observations(stage, plan.role_declaration(OUTER_AGENT), sealed=sealed,
+                                   hidden=plan.hidden_workspace_sources(OUTER_AGENT))
         return {"index": INDEX_PATH,
                 "channels": {c["id"]: c["count"] for c in index["channels"]},
                 "sealed_files_checked": len(sealed)}
@@ -979,6 +998,7 @@ class ConfiguredTaskSetup:
                                                        for name, spec in self.monitor_sources),
                                                    object_roots={name: self._resolve(ref)
                                                                  for name, ref in self.object_roots.items()})
+        self._stamp_observation(self.broker)
         for reference_id, spec in self.references_config.items():
             source = self._resolve(spec["from"])
             if "as" in spec:
@@ -1299,6 +1319,7 @@ class ConfiguredTaskSetup:
             target, receipt_root=host.run_dir / "final_evaluation",
             evaluation_backend=evaluation_backend_from_config(target, registry=self.registry),
             monitor=Monitor(journal=host.trajectory_journal(), rules=self.broker.monitor.rules))
+        self._stamp_observation(final)
         metrics, same_candidate_as = {}, {}
         try:
             for label in self.final_config.get("candidates", ["selected"]):

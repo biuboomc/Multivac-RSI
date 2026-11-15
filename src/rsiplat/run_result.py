@@ -51,6 +51,9 @@ MEASURED = ("metric", "direction", "n", "stderr", "stderr_kind")
 EVALUATOR_RECEIPT = "private_replay_receipt.json"
 #: ``rsiplat.eval_levels.SAME_CANDIDATE_FILE``: a final label evaluated once, as another label.
 SAME_CANDIDATE_FILE = "same_candidate.json"
+#: Beside a receipt, and under control/: the observation configuration's digest
+#: (``rsiplat.observation.RECEIPT_FILE`` / ``RECORD_PATH``).
+OBSERVATION_FILE = "observation.json"
 #: Trajectory events this reader keeps, by attempt.
 #: The Host's hand-over designations, one per trigger (``ConfiguredTaskSetup``).
 HANDOVER_EVENTS = ("budget_handover_designated", "deadline_handover_designated",
@@ -211,9 +214,15 @@ def _receipt(path: Path, paths: _Paths) -> dict | None:
     scale = {name: rich[name] for name in SCALE if name != "score" and name in rich}
     scale.update({name: meta[name] for name in SCALE if name in meta})
     scale.update({name: rich[name] for name in MEASURED if name in rich})
-    return {"receipt": paths.rel(path), "metrics": dict(metrics),
-            "scale": {k: v for k, v in scale.items() if not isinstance(v, (dict, list))},
-            "evaluator": payload.get("evaluator_fingerprint")}
+    out = {"receipt": paths.rel(path), "metrics": dict(metrics),
+           "scale": {k: v for k, v in scale.items() if not isinstance(v, (dict, list))},
+           "evaluator": payload.get("evaluator_fingerprint")}
+    # A channel fed the evaluated thing: the score is one of this observation
+    # configuration's, and is compared only with others that carry the same digest.
+    observed = _load(path.parent / OBSERVATION_FILE)
+    if isinstance(observed, dict) and observed.get("digest"):
+        out["observation_digest"] = observed["digest"]
+    return out
 
 
 def _label_receipt(root: Path, label: str, paths: _Paths) -> dict | None:
@@ -417,7 +426,10 @@ def derive_result(run: Path) -> dict:
         acceptance["layers"] = stories
     strategy = _strategy(run, stories[0], paths) if stories and stories[0]["run"] == "." else None
     kind = candidate["kind"] if candidate else ("strategy" if strategy else None)
-    return {
+    observation = _load(bottom / "control" / OBSERVATION_FILE)
+    if isinstance(observation, dict):
+        paths.read.append(paths.rel(bottom / "control" / OBSERVATION_FILE))
+    result = {
         "schema_version": SCHEMA_VERSION,
         "run_id": run.name,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -430,8 +442,16 @@ def derive_result(run: Path) -> dict:
         "held_out": held_out,
         "acceptance": acceptance,
         "strategy": strategy,
-        "sources": sorted(set(paths.read)),
     }
+    if isinstance(observation, dict):
+        # Only a run whose package declares observations has one; the result
+        # of every other run keeps exactly the shape it had.
+        result["observation"] = {"digest": observation.get("digest"),
+                                 "channels": {role: [c.get("id") for c in item.get("channels") or ()]
+                                              for role, item in ((observation.get("plan") or {}).get("roles")
+                                                                 or {}).items()}}
+    result["sources"] = sorted(set(paths.read))
+    return result
 
 
 def write_result(run: Path, destination: Path | None = None) -> Path | None:

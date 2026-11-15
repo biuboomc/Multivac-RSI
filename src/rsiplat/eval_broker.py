@@ -392,6 +392,14 @@ class EvalBroker:
     #: billed ones are also in :attr:`_history`; this is what lets
     #: ``billed_attempts`` state that the unbilled ones are not.
     _calls: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    #: ``rsiplat.observation.ObservationPlan.receipt_stamp()`` when a channel
+    #: feeds the thing this session scores (an ``inner_model`` channel: what the
+    #: model under test sees each step). Each completed evaluation then carries
+    #: its digest, beside its receipt and in the journal, so scores measured
+    #: under different observation configurations are never read as one series.
+    #: Empty is every session before it, and every task whose evaluated thing
+    #: perceives nothing the run configures.
+    observation: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
@@ -1964,8 +1972,9 @@ class EvalBroker:
             raise EvalBrokerError(
                 "final evaluation execution or receipt validation failed; diagnostics "
                 "retained by Host", "runtime") from exc
+        observed = self._stamp_observation(aid, run_dir)
         self.monitor.note_gate(
-            "final_evaluation_completed", ok=True, attempt_id=aid, label=designated.label,
+            "final_evaluation_completed", ok=True, attempt_id=aid, label=designated.label, **observed,
             source_attempt_id=designated.attempt_id,
             candidate_sha256=designated.candidate_sha256[:16], metrics=dict(metrics),
             completed_attempts=len(self._history))
@@ -2246,6 +2255,17 @@ class EvalBroker:
             raise
         return {"attempt_id": aid, "accepted": True}
 
+    def _stamp_observation(self, attempt_id: str, run_dir: Path) -> dict[str, Any]:
+        """Write the observation digest beside one evaluation's receipt; the journal fields."""
+        if not self.observation:
+            return {}
+        from rsiplat.observation import RECEIPT_FILE
+        if run_dir.is_dir() and not run_dir.is_symlink():
+            (run_dir / RECEIPT_FILE).write_text(
+                json.dumps({**thaw_json(self.observation), "attempt_id": attempt_id}, indent=2, sort_keys=True)
+                + "\n", encoding="utf-8")
+        return {"observation_digest": self.observation.get("digest")}
+
     def _complete_record(self, record: SubmitRecord, dataset_scores: Mapping[str, Mapping[str, float]]) -> None:
         evidence = self.monitor.audit_evidence((*self._history, record))
         projected = self._project_result(record.attempt_id, dataset_scores, evidence)
@@ -2265,8 +2285,10 @@ class EvalBroker:
         self._publish_iteration_status(feedback_read=False)
         ref = record.candidate_ref
         artifact = ref.get("artifact") if isinstance(ref, Mapping) else None
+        observed = self._stamp_observation(record.attempt_id, self._evaluation_run_dir(record.attempt_id))
         self.monitor.note_gate(
             "submit", ok=True, attempt_id=record.attempt_id, kind=record.kind, path=record.payload_path,
+            **observed,
             digest=record.payload_sha256[:16], evidence_ok=evidence.evidence_ok,
             aggregate=projected.get("aggregate"), capability_ok=projected.get("capability_ok"), improved=projected.get("improved"),
             scores=_score_snapshot(projected), changed_surface=record.changed_surface or None, rationale=record.rationale or None,

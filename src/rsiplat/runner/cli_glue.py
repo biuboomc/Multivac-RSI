@@ -117,6 +117,14 @@ class CliHarnessGlue:
     #: ``image_input`` (see ``image_input_enabled``); otherwise the adapter
     #: keeps the engine text-only, as before.
     image_file_tool: str | None = None
+    #: What this engine's model requests carry that a model or gateway may
+    #: refuse. Every engine here sends its instructions as a system prompt and
+    #: tool results back as tool-role messages, in its protocol's own shape;
+    #: ``rsiplat.observation.capabilities`` matches them per protocol against
+    #: a run's ``observation.driver_models`` (a gateway that refuses a system
+    #: message on chat completions refuses pi, opencode and dsh, not
+    #: claude-code on Messages).
+    driver_request_features: tuple = ("system_message", "tool_role")
 
     #: Which environment names carry each gateway setting, most specific first.
     #: Declaring them is what lets one run config mean one thing for every

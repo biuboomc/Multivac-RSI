@@ -103,6 +103,14 @@ class HarnessEngine:
     #: Declared on the class as ``option_prefixes``, or else the install
     #: prefix's name without ``HOME`` (``RSI_PI_HOME`` -> ``RSI_PI_``).
     option_prefixes: tuple[str, ...] = ()
+    #: Modalities this engine can show its model (``rsiplat.observation``):
+    #: declared as ``observation_modalities``, or else ``text`` plus ``image``
+    #: when the class names an ``image_file_tool``.
+    observation_modalities: tuple[str, ...] = ("text",)
+    #: What the engine's requests carry that a model or gateway may refuse
+    #: (``system_message``, ``tool_role``); the launch preflight compares them
+    #: with a run's ``observation.driver_models`` declarations.
+    driver_request_features: tuple[str, ...] = ()
 
     @classmethod
     def describe(cls, name: str, engine_class: type, *, entry_point: str = "",
@@ -139,6 +147,9 @@ class HarnessEngine:
             harness_profile=bool(declared("harness_profile", False)),
             option_prefixes=tuple(declared("option_prefixes", ())) or _install_prefix(
                 str(declared("install_env", ""))),
+            observation_modalities=tuple(declared("observation_modalities", ())) or (
+                ("text", "image") if declared("image_file_tool", None) else ("text",)),
+            driver_request_features=tuple(declared("driver_request_features", ())),
         )
 
     @property
@@ -171,6 +182,8 @@ class HarnessEngine:
             "needs_pty": self.needs_pty,
             "native_trace_export": self.native_trace_export,
             "driver_proxy_routed": self.driver_proxy_routed,
+            "observation": {"modalities": list(self.observation_modalities),
+                            "request_features": list(self.driver_request_features)},
             "open_source": self.open_source,
             "license": self.license_note,
             "builtin": self.builtin,

@@ -1,0 +1,190 @@
+"""The capability matrix and the launch preflight built on it.
+
+Which modality a role can receive is a fact about two things together: the
+**engine** (does it have a tool that shows the model an image?) and the
+**model** behind the driver (does it take images on this protocol?). Each side
+is declared where it is known, never guessed from a name:
+
+* an engine declares ``observation_modalities`` (by default ``text``, plus
+  ``image`` when it has an ``image_file_tool``) and the request features it
+  sends (``driver_request_features``: a system message, tool-role messages);
+* a driver declares ``image_input`` (``agent.driver.image_input``);
+* what a particular gateway does to a particular model is a site fact, not a
+  platform one: it is declared as ``driver_models`` -- glob over model names to
+  ``{"rejects": ["<protocol>.<feature>", ...]}`` -- in the site profile, which
+  ``launch_example`` copies into the run's ``observation.driver_models``, or
+  in the run configuration itself.
+
+:func:`preflight` refuses a launch when a role's required channel needs a
+modality its engine/model pair does not accept, or when the engine would send
+the model a request feature a declaration says the model rejects.
+"""
+from __future__ import annotations
+
+import fnmatch
+import re
+from dataclasses import dataclass
+from typing import Mapping
+
+from rsiplat.observation.errors import CapabilityRefusal, ObservationError, safe_name
+from rsiplat.observation.roles import INNER_MODEL, OUTER_AGENT
+
+PROTOCOLS = ("chat_completions", "messages", "responses")
+#: What a request can carry that a model or gateway may refuse.
+REQUEST_FEATURES = ("system_message", "tool_role", "image_input")
+_REJECT = re.compile(r"(%s)\.(%s)" % ("|".join(PROTOCOLS), "|".join(REQUEST_FEATURES)))
+_PATTERN = re.compile(r"[A-Za-z0-9*?\[\]._:/@+-]{1,128}")
+
+
+def parse_driver_models(raw, label="observation.driver_models") -> dict:
+    """Validate ``{model glob: {"rejects": [...], "note"?: text}}``."""
+    if not isinstance(raw, Mapping):
+        raise ObservationError(label + " maps model-name globs to {rejects}")
+    out = {}
+    for pattern, facts in raw.items():
+        if not isinstance(pattern, str) or not _PATTERN.fullmatch(pattern):
+            raise ObservationError(label + " keys are model-name globs")
+        if not isinstance(facts, Mapping) or set(facts) - {"rejects", "note"} or "rejects" not in facts:
+            raise ObservationError("%s.%s is {rejects, note?}" % (label, pattern))
+        rejects = facts["rejects"]
+        if (not isinstance(rejects, list) or not rejects
+                or any(not isinstance(item, str) or not _REJECT.fullmatch(item) for item in rejects)):
+            raise ObservationError("%s.%s.rejects lists <protocol>.<feature> with protocol in %s and feature in %s"
+                                   % (label, pattern, ", ".join(PROTOCOLS), ", ".join(REQUEST_FEATURES)))
+        if "note" in facts and not isinstance(facts["note"], str):
+            raise ObservationError("%s.%s.note must be text" % (label, pattern))
+        out[pattern] = {"rejects": sorted(set(rejects)), **({"note": facts["note"]} if "note" in facts else {})}
+    return out
+
+
+def merge_driver_models(declared, site) -> dict:
+    """The run's own declarations win over the site's for the same glob."""
+    return {**dict(site or {}), **dict(declared or {})}
+
+
+@dataclass(frozen=True)
+class EngineCapability:
+    name: str
+    modalities: tuple
+    request_features: tuple
+
+    @classmethod
+    def of(cls, engine) -> "EngineCapability":
+        """From a :class:`rsiplat.harness_engine.HarnessEngine` declaration."""
+        return cls(engine.name, tuple(engine.observation_modalities), tuple(engine.driver_request_features))
+
+
+@dataclass(frozen=True)
+class ModelCapability:
+    model: str
+    protocol: str
+    modalities: tuple
+    rejects: tuple
+    image_declared: bool
+
+    @classmethod
+    def of(cls, driver, driver_models) -> "ModelCapability":
+        """From an :class:`rsiplat.agent_driver.AgentDriverSpec` and the ``driver_models`` facts."""
+        model, protocol = str(driver.model or ""), str(driver.api_protocol)
+        rejects = sorted({item for pattern, facts in (driver_models or {}).items()
+                          if fnmatch.fnmatchcase(model, pattern) for item in facts["rejects"]})
+        modalities = ["text"]
+        if driver.image_input and protocol + ".image_input" not in rejects:
+            modalities.append("image")
+        return cls(model, protocol, tuple(modalities), tuple(rejects), bool(driver.image_input))
+
+
+@dataclass(frozen=True)
+class RoleBinding:
+    """The engine and model a role's channels must reach."""
+
+    role: str
+    engine: EngineCapability
+    model: ModelCapability
+
+    @property
+    def accepts(self) -> tuple:
+        return tuple(item for item in self.engine.modalities if item in self.model.modalities)
+
+
+def outer_agent_binding(spec, driver_models) -> RoleBinding:
+    """``agent.harness`` with ``agent.driver``: the binding of the RSI Agent."""
+    from rsiplat.harness_engine import harness_engines
+    engines = harness_engines()
+    engine = engines.get(str(spec.harness).strip().lower())
+    if engine is None:
+        raise ObservationError("unknown harness " + safe_name(spec.harness))
+    return RoleBinding(OUTER_AGENT, EngineCapability.of(engine), ModelCapability.of(spec.driver, driver_models))
+
+
+def _why_not(binding, modality) -> str:
+    """Both halves, named, and which one is missing ``modality``."""
+    engine, model = binding.engine, binding.model
+    text = "engine %s accepts %s" % (safe_name(engine.name), ", ".join(engine.modalities))
+    if modality not in engine.modalities:
+        text += " (it has no tool that shows the model %s)" % modality
+    text += "; model %s over %s accepts %s" % (safe_name(model.model), model.protocol, ", ".join(model.modalities))
+    if modality not in model.modalities:
+        if modality == "image" and not model.image_declared:
+            text += " (its driver does not declare image_input: agent.driver.image_input)"
+        elif modality == "image":
+            text += " (observation.driver_models: it rejects %s.image_input)" % model.protocol
+    return text
+
+
+def check_binding(binding: RoleBinding, channels) -> dict:
+    """Refuse what ``binding`` cannot receive; return what was checked.
+
+    A required channel whose modality the pair does not accept is refused, as
+    is any request feature the engine sends that a declaration says the model
+    rejects on this protocol. An optional channel the pair cannot receive is
+    reported, not refused: the package said it can do without.
+    """
+    engine, model = binding.engine, binding.model
+    for feature in engine.request_features:
+        rejected = model.protocol + "." + feature
+        if rejected in model.rejects:
+            raise CapabilityRefusal(
+                "observation preflight: role %s cannot reach its model: engine %s sends %s over %s, "
+                "and model %s rejects %s (observation.driver_models). Choose an engine that speaks "
+                "another protocol to this model, or another model."
+                % (binding.role, safe_name(engine.name), feature.replace("_", " "), model.protocol,
+                   safe_name(model.model), rejected),
+                role=binding.role, engine=engine.name, model=model.model, feature=rejected)
+    unreceivable = []
+    for channel in channels:
+        if channel["modality"] in binding.accepts:
+            continue
+        if channel["required"]:
+            raise CapabilityRefusal(
+                "observation preflight: role %s cannot receive required channel %s (%s): %s. "
+                "Run it with an engine and model that both accept %s -- for an image, a vision model "
+                "whose driver declares image_input, with the bound's image_tokens_per_image."
+                % (binding.role, channel["id"], channel["modality"], _why_not(binding, channel["modality"]),
+                   channel["modality"]),
+                role=binding.role, engine=engine.name, model=model.model, channel=channel["id"],
+                modality=channel["modality"])
+        unreceivable.append(channel["id"])
+    return {"checked": True, "engine": engine.name, "model": model.model, "protocol": model.protocol,
+            "accepts": list(binding.accepts), "unreceivable_optional": unreceivable,
+            "rejects": list(model.rejects)}
+
+
+def preflight(plan, bindings: Mapping) -> dict:
+    """Check every role of ``plan`` against its binding; a role with none is recorded unchecked.
+
+    The ``inner_model`` role is bound by whoever calls the model under test --
+    the benchmark's adapter plugin -- and this version has no hook for it to
+    declare that binding, so its channels are recorded and not checked.
+    """
+    report = {}
+    for role in plan.roles():
+        channels = plan.channels(role)
+        binding = bindings.get(role)
+        if binding is not None:
+            report[role] = check_binding(binding, channels)
+        elif channels:
+            report[role] = {"checked": False, "reason": (
+                "delivered by the benchmark adapter plugin, which declares no model binding"
+                if role == INNER_MODEL else "no binding for this role")}
+    return report

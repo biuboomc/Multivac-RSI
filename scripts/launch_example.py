@@ -338,6 +338,12 @@ def _bind_config(site: dict, snap: Path, example: Path, run_id: str, text: str |
     if "storage" in site:
         # Every run the launch starts, a layer stack's base run included, gets the site's disk limits.
         config.setdefault("storage", dict(site["storage"]))
+    if site.get("driver_models"):
+        # What this site's gateway refuses of which models, for the observation
+        # capability preflight. A glob the run declares itself wins.
+        from rsiplat.observation import merge_driver_models
+        section = config.setdefault("observation", {})
+        section["driver_models"] = merge_driver_models(section.get("driver_models"), site["driver_models"])
     agent["session_id"] = run_id
     if "worker" in agent:
         # An agent that runs as a local process has no worker to give a source to.
