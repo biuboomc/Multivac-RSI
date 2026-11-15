@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from rsiplat.artifacts import CANDIDATE_SNAPSHOT_EXCLUDES
 from rsiplat.compute.lease import LeaseRejected, Requester
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.eval_contract import (
@@ -1251,7 +1252,8 @@ class EvalBroker:
             raise EvalBrokerError("reference requires lifecycle backend and artifact freezer", "policy")
         source = Path(source).resolve()
         reference_root = self.workroot.resolve() if source.is_relative_to(self.workroot.resolve()) else source.parent
-        frozen = self.artifact_adapter.freeze(source, metadata={"reference_id": reference_id,"source_root":str(reference_root)})
+        frozen = self.artifact_adapter.freeze(source, metadata={"reference_id": reference_id,"source_root":str(reference_root),
+                                                                "snapshot_excludes": CANDIDATE_SNAPSHOT_EXCLUDES})
         path = self._frozen_candidate_path("reference-" + reference_id, source, frozen)
         if path is None or path == source:
             raise EvalBrokerError("reference was not frozen into Host storage", "runtime")
@@ -2186,7 +2188,9 @@ class EvalBroker:
             ):
                 frozen = self.artifact_adapter.freeze(
                     path,
-                    metadata={"attempt_id": aid, "kind": kind, "changed_surface": changed, "source_root":str(self.workroot)},
+                    metadata={"attempt_id": aid, "kind": kind, "changed_surface": changed, "source_root":str(self.workroot),
+                              # Build droppings are not the candidate: see the rule.
+                              "snapshot_excludes": CANDIDATE_SNAPSHOT_EXCLUDES},
                 )
                 candidate_ref = dict(frozen) if isinstance(frozen, Mapping) else {"value": str(frozen)}
             frozen_path = self._frozen_candidate_path(aid, path, candidate_ref)

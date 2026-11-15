@@ -231,9 +231,27 @@ class ArtifactStoreAdapter:
         return self._store.add_path(candidate, name=name)
 
     def freeze(self, candidate: object, *, metadata: Mapping[str, object] | None = None) -> object:
+        """Snapshot ``candidate`` into the store.
+
+        ``metadata["snapshot_excludes"]`` (popped, like ``source_root``) names
+        build droppings the snapshot leaves out
+        (:data:`rsiplat.artifacts.CANDIDATE_SNAPSHOT_EXCLUDES`); what it left out
+        is returned as ``metadata["snapshot_dropped"]`` so it is never silent.
+        """
         metadata = dict(metadata or {})
         source_root = metadata.pop("source_root", None)
-        ref = self._store.add_path(candidate,source_root=Path(source_root)) if source_root is not None else self._ref(candidate)
+        exclude = tuple(metadata.pop("snapshot_excludes", None) or ())
+        if exclude and not isinstance(candidate, ArtifactRef):
+            from rsiplat.artifacts import snapshot_droppings
+            dropped = snapshot_droppings(Path(candidate), exclude)
+            if dropped:
+                metadata["snapshot_dropped"] = dropped
+        if source_root is not None:
+            ref = self._store.add_path(candidate, source_root=Path(source_root), exclude=exclude)
+        elif exclude and not isinstance(candidate, ArtifactRef):
+            ref = self._store.add_path(candidate, exclude=exclude)
+        else:
+            ref = self._ref(candidate)
         return {"artifact": json.loads(json.dumps(ref.__dict__)), "metadata": metadata}
 
     def fingerprint(self, candidate: object) -> str:

@@ -20,6 +20,61 @@ from pathlib import Path
 from rsiplat.candidate import ArtifactRef
 
 
+#: Build droppings a candidate snapshot leaves out: what an interpreter or a
+#: build writes beside the program as a side effect of *running* it, never
+#: what the program is. An Agent that ran its solver once before submitting
+#: shipped ``solver/__pycache__/*.pyc`` inside a scored candidate (tasr26 run
+#: 20261115c, ``att-7133dad5c8``): bytes nobody wrote, in the candidate's
+#: digest, so two submissions of the same source could differ by a cache
+#: file and one candidate's identity depended on which Python had run it.
+#: This is the declared rule, matched on each path component by
+#: :func:`fnmatch.fnmatch`; it applies to every snapshot the evaluation
+#: Broker freezes from a workspace (candidates and references), and what it
+#: dropped is recorded on the frozen candidate (``snapshot_dropped``).
+CANDIDATE_SNAPSHOT_EXCLUDES = ("__pycache__", "*.pyc", "*.pyo")
+
+
+def snapshot_droppings(root: Path, patterns=CANDIDATE_SNAPSHOT_EXCLUDES) -> list[str]:
+    """The paths under ``root`` that ``patterns`` excludes, outermost first, sorted.
+
+    A directory that matches stands for everything below it, so its children
+    are not listed again. ``root`` itself is never excluded.
+    """
+    from fnmatch import fnmatch
+    root = Path(root)
+    if not patterns or not root.is_dir() or root.is_symlink():
+        return []
+    found: list[str] = []
+
+    def walk(directory: Path) -> None:
+        for child in sorted(directory.iterdir()):
+            if any(fnmatch(child.name, pattern) for pattern in patterns):
+                found.append(child.relative_to(root).as_posix())
+            elif child.is_dir() and not child.is_symlink():
+                walk(child)
+    walk(root)
+    return found
+
+
+def _prune_snapshot(root: Path, patterns) -> list[str]:
+    """Remove the excluded paths from a store-owned snapshot; returns what went."""
+    dropped = snapshot_droppings(root, patterns)
+    for relative in dropped:
+        target = root / relative
+        parent = target.parent
+        os.chmod(parent, stat.S_IMODE(parent.lstat().st_mode) | stat.S_IWUSR | stat.S_IXUSR)
+        if target.is_dir() and not target.is_symlink():
+            def writable_remove(function, path, error):
+                os.chmod(os.path.dirname(path), stat.S_IRWXU)
+                function(path)
+            for directory in [target, *(p for p in target.rglob("*") if p.is_dir() and not p.is_symlink())]:
+                os.chmod(directory, stat.S_IMODE(directory.lstat().st_mode) | stat.S_IRWXU)
+            shutil.rmtree(target, onerror=writable_remove)
+        else:
+            target.unlink()
+    return dropped
+
+
 class ArtifactSizeLimit(ValueError):
     """The detached copy reached its configured content-byte limit."""
 
@@ -302,8 +357,15 @@ class ArtifactStore:
             _share_snapshot(self.object_store, snapshot, sha256)
 
     def add_path(self, src: str | Path, name: str | None = None, *, source_root: Path | None = None,
-                 max_bytes: int | None = None) -> ArtifactRef:
+                 max_bytes: int | None = None, exclude: tuple[str, ...] = ()) -> ArtifactRef:
+        """Snapshot ``src``; ``exclude`` names paths the snapshot leaves out.
+
+        Exclusion happens on the detached copy before it is hashed, so the
+        recorded digest is the digest of what is stored -- the Agent's tree is
+        never modified. See :data:`CANDIDATE_SNAPSHOT_EXCLUDES`.
+        """
         src = Path(src)
+        exclude = tuple(exclude or ())
         if max_bytes is not None and (type(max_bytes) is not int or max_bytes<0):
             raise ValueError('artifact max_bytes must be a nonnegative integer or null')
         budget=_CopyBudget(max_bytes) if max_bytes is not None else None
@@ -318,7 +380,7 @@ class ArtifactStore:
         dst_dir.mkdir(parents=True)
         dst = dst_dir / label
         dst.parent.mkdir(parents=True,exist_ok=True)
-        if self.object_store is not None and source_root is None and budget is None:
+        if self.object_store is not None and source_root is None and budget is None and not exclude:
             # Host-configured source: identify it in place and reuse a sealed payload.
             sha, size = _hash_path(src)
             with self.object_store.lock():
@@ -344,6 +406,8 @@ class ArtifactStore:
                 shutil.copytree(src,dst,symlinks=True)
             else:
                 shutil.copy2(src,dst,follow_symlinks=False)
+            if exclude and dst.is_dir():
+                _prune_snapshot(dst, exclude)
             # Hash the detached snapshot, never re-open the Agent's live tree.
             sha, size = _hash_path(dst)
             self._share(dst, sha)
