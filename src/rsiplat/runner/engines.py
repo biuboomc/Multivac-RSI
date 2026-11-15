@@ -586,6 +586,12 @@ class CodexHarness(CliHarnessGlue):
     driver_proxy_routed = True
     harness_profile = True
     image_file_tool = "view_image"
+    #: Defaults for a configured Compute worker (rsiplat.harness_engine.compute_worker_env).
+    #: Codex's own default sandbox (workspace-write) wraps every command in bubblewrap,
+    #: which needs a user namespace the worker lease does not grant: every command,
+    #: including ``true``, failed with "bwrap: setting up uid map: Operation not
+    #: permitted". The lease is the sandbox here, as it is for DSH.
+    compute_worker_env = {"RSI_CODEX_SANDBOX": "danger-full-access"}
 
     def _disabled_features(self) -> tuple[str, ...]:
         """Codex features turned off; ``view_image`` stays on for a declared vision driver."""

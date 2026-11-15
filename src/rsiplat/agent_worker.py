@@ -14,22 +14,14 @@ from rsiplat.compute.lease import Role
 from rsiplat.compute.backend import NetworkMode
 
 
-#: Engine settings a configured Compute worker needs unless the run says otherwise.
-#: Codex's own default sandbox (workspace-write) wraps every command in bubblewrap,
-#: which needs a user namespace the worker lease does not grant: in
-#: v02bfix-b3-20261112a every command, including ``true``, failed with
-#: "bwrap: setting up uid map: Operation not permitted", so the Agent could not
-#: even write .rsi/agent_next.json and the session ended continuation_missing.
-#: The lease is the sandbox here, as it is for DSH's danger-full-access, and every
-#: shipped Codex configuration that worked already said so explicitly.
-COMPUTE_WORKER_ENGINE_DEFAULTS = {
-    "codex": {"RSI_CODEX_SANDBOX": "danger-full-access"},
-}
-
-
 def compute_worker_engine_env(harness, env):
-    """``env`` with the selected engine's Compute-worker defaults under it; explicit values win."""
-    return {**COMPUTE_WORKER_ENGINE_DEFAULTS.get(str(harness), {}), **dict(env)}
+    """``env`` with the selected engine's Compute-worker defaults under it; explicit values win.
+
+    The defaults are the engine's own declaration
+    (:func:`rsiplat.harness_engine.compute_worker_env`), not a table here.
+    """
+    from rsiplat.harness_engine import compute_worker_env
+    return {**compute_worker_env(str(harness)), **dict(env)}
 
 
 def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None,continuation=None):

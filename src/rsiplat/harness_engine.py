@@ -362,6 +362,20 @@ def fixed_api_protocol(name: str) -> str | None:
         return None
 
 
+def compute_worker_env(name: str) -> dict[str, str]:
+    """Environment defaults the engine declares for a configured Compute worker.
+
+    Declared on the engine class as ``compute_worker_env``; an explicit value in
+    the run's env still wins (:func:`rsiplat.agent_worker.compute_worker_engine_env`).
+    Empty when the engine declares nothing or cannot be resolved here.
+    """
+    try:
+        declared = getattr(harness_engine_class(name), "compute_worker_env", None) or {}
+    except Exception:
+        return {}
+    return {str(key): str(value) for key, value in dict(declared).items()}
+
+
 def load_harness_engine(name: str):
     """Instantiate the engine ``name`` selects; never fall back to a default."""
     return harness_engine_class(name)()

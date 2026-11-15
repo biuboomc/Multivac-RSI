@@ -295,3 +295,13 @@ def test_codex_on_a_compute_worker_runs_without_the_bwrap_sandbox_unless_told():
     assert compute_worker_engine_env("codex", {"A": "1"}) == {"RSI_CODEX_SANDBOX": "danger-full-access", "A": "1"}
     assert compute_worker_engine_env("codex", {"RSI_CODEX_SANDBOX": "workspace-write"})["RSI_CODEX_SANDBOX"] == "workspace-write"
     assert compute_worker_engine_env("dsh", {"A": "1"}) == {"A": "1"}
+
+
+def test_compute_worker_defaults_are_the_engines_declaration_not_a_core_table():
+    """The core reads the default off the engine class; an unknown engine adds nothing."""
+    from rsiplat.harness_engine import compute_worker_env
+    from rsiplat.runner.engines import CodexHarness
+    assert compute_worker_env("codex") == dict(CodexHarness.compute_worker_env)
+    assert compute_worker_env("no-such-engine") == {}
+    import rsiplat.agent_worker as agent_worker
+    assert not hasattr(agent_worker, "COMPUTE_WORKER_ENGINE_DEFAULTS")
