@@ -32,7 +32,14 @@ after N generations or at the first generation that promotes nothing;
 Promotion ``mode`` is ``never``, ``after_final`` (the selected candidate must
 beat ``reference`` on ``metric`` by more than ``min_delta``) or ``always`` (any
 finalized selected candidate is promoted; for validating the generation chain,
-metrics are still recorded when configured).
+metrics are still recorded when configured). ``direction`` (``maximize``, the
+default, or ``minimize``) says which way "beat" is, so the recorded ``gain`` is
+positive when the candidate is better. ``constraints`` are declared selection
+constraints: ``[{"metric", "direction", "max_worse"}]``, each a metric the
+selected candidate may not be worse on than the reference by more than
+``max_worse`` (default 0). A candidate that breaks one is not promoted, however
+large its gain -- a safety task's violation count, say, under a pass-count
+metric.
 
 The section supplies placeholders to the rest of the run config:
 ``{self_model}`` and ``{self_model_sha256}`` (served model),
@@ -55,6 +62,7 @@ CHAIN_SCHEMA = "rsiplat.self_iteration.chain.v1"
 GENERATIONS_DIR = "generations"
 SUBJECTS = {"driver_weights": "model", "harness": "harness"}
 PROMOTION_MODES = ("never", "after_final", "always")
+DIRECTIONS = ("maximize", "minimize")
 HARNESS_SCOPES = ("outer_rsi_agent", "target_agent")
 # rsiplat owns the flat profile layout only for its outer Agent engines. A
 # target runtime is evaluator-owned and deliberately not globally enumerated.
@@ -187,6 +195,29 @@ def _inherited_harness(value) -> dict | None:
     return {"path": harness["path"], "sha256": harness["sha256"], "scope": scope, "runtime": runtime}
 
 
+def _constraints(raw) -> list:
+    """Validate ``promotion.constraints``: metrics the selected candidate may not lose on."""
+    if not isinstance(raw, list):
+        raise ValueError("self_iteration.promotion.constraints must be a list")
+    out, seen = [], set()
+    for item in raw:
+        label = "self_iteration.promotion.constraints[%d]" % len(out)
+        if not isinstance(item, Mapping):
+            raise ValueError(label + " must be an object")
+        _fields(item, ("metric", "direction", "max_worse"), label)
+        metric = item.get("metric")
+        if not isinstance(metric, str) or not metric.strip() or metric in seen:
+            raise ValueError(label + ".metric must name a distinct metric")
+        if item.get("direction") not in DIRECTIONS:
+            raise ValueError(label + ".direction must be maximize or minimize")
+        slack = item.get("max_worse", 0)
+        if isinstance(slack, bool) or not isinstance(slack, (int, float)) or slack < 0:
+            raise ValueError(label + ".max_worse must be a non-negative number")
+        seen.add(metric)
+        out.append({"metric": metric, "direction": item["direction"], "max_worse": slack})
+    return out
+
+
 def parse_section(raw, config_dir: Path) -> dict:
     """Validate the run-config section; resolve paths against the config file."""
     section = _object(raw, "self_iteration")
@@ -220,9 +251,16 @@ def parse_section(raw, config_dir: Path) -> dict:
     if parent is not None and (not isinstance(parent, str) or not parent.strip()):
         raise ValueError("self_iteration.parent must name a parent run directory")
     promotion = _object(section.get("promotion", {"mode": "never"}), "self_iteration.promotion")
-    _fields(promotion, ("mode", "reference", "metric", "min_delta"), "self_iteration.promotion")
+    _fields(promotion, ("mode", "reference", "metric", "min_delta", "direction", "constraints"),
+            "self_iteration.promotion")
     if promotion.get("mode") not in PROMOTION_MODES:
         raise ValueError("self_iteration.promotion.mode must be never, after_final or always")
+    if promotion.get("direction", "maximize") not in DIRECTIONS:
+        raise ValueError("self_iteration.promotion.direction must be maximize or minimize")
+    if ("direction" in promotion or "constraints" in promotion) and "metric" not in promotion:
+        raise ValueError("self_iteration.promotion direction and constraints compare against a reference metric")
+    if "constraints" in promotion:
+        promotion["constraints"] = _constraints(promotion["constraints"])
     if promotion["mode"] == "after_final":
         if not isinstance(promotion.get("reference"), str) or not isinstance(promotion.get("metric"), str):
             raise ValueError("after_final promotion requires a reference label and metric")
@@ -463,22 +501,35 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
         record["reason"] = "no finalized selected candidate"
     else:
         record["selected_attempt_id"] = finalization.get("selected_attempt_id")
-        exceeded = None
+        exceeded, broken = None, []
         if "metric" in policy:
             metrics = finalization.get("metrics") or {}
             name, reference = policy["metric"], policy["reference"]
-            candidate_value = (metrics.get("selected") or {}).get(name)
-            reference_value = (metrics.get(reference) or {}).get(name)
-            if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
-                       for value in (candidate_value, reference_value)):
-                raise ValueError("final protocol lacks the promotion metric for selected and reference")
-            gain = candidate_value - reference_value
+            candidate_value, reference_value = _pair(metrics, name, reference)
+            direction = policy.get("direction", "maximize")
+            gain = (candidate_value - reference_value if direction == "maximize"
+                    else reference_value - candidate_value)
             record.update({"metric": name, "reference": reference, "selected_value": candidate_value,
                            "reference_value": reference_value, "gain": gain})
+            if "direction" in policy:
+                record["direction"] = direction
             if "min_delta" in policy:
                 record["min_delta"] = policy["min_delta"]
                 exceeded = gain > policy["min_delta"]
-        if policy["mode"] == "always" or exceeded:
+            if policy.get("constraints"):
+                record["constraints"] = []
+                for constraint in policy["constraints"]:
+                    selected_value, reference_value = _pair(metrics, constraint["metric"], reference)
+                    worse = (reference_value - selected_value if constraint["direction"] == "maximize"
+                             else selected_value - reference_value)
+                    held = worse <= constraint["max_worse"]
+                    record["constraints"].append({**constraint, "selected_value": selected_value,
+                                                  "reference_value": reference_value, "held": held})
+                    if not held:
+                        broken.append(constraint["metric"])
+        if broken:
+            record["reason"] = "selected candidate breaks the declared constraint on " + ", ".join(broken)
+        elif policy["mode"] == "always" or exceeded:
             part = SUBJECTS[section["subject"]]
             if part == "harness":
                 harness = state["generation"].get("harness")
@@ -502,6 +553,16 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
         subject=record["subject"], promoted=record["promoted"], reason=record["reason"],
         gain=record.get("gain"), artifact_sha256=(record.get("artifact") or {}).get("sha256"))
     return record
+
+
+def _pair(metrics: Mapping, name: str, reference: str):
+    """The selected candidate's and the reference's value of ``name`` on the final protocol."""
+    candidate_value = (metrics.get("selected") or {}).get(name)
+    reference_value = (metrics.get(reference) or {}).get(name)
+    if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
+               for value in (candidate_value, reference_value)):
+        raise ValueError("final protocol lacks the promotion metric %s for selected and reference" % name)
+    return candidate_value, reference_value
 
 
 def record_chain(run_dir: Path, chain: Mapping) -> None:

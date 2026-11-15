@@ -178,6 +178,13 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
   `selected` 与 `reference` 的 `metric`，增益大于 `min_delta` 时把选中候选固定到
   `<run_dir>/self_iteration/generation/<model|harness>`；`always` 只要有已完成并选中的
   候选就晋升（用于验证代际链路），配置了 `reference`/`metric` 时仍记录增益。
+* `promotion.direction`：`maximize`（默认）或 `minimize`。记录的 `gain` 总是"更好为正"，
+  所以越小越好的指标（如色差）也用 `min_delta` 表达门槛。
+* `promotion.constraints`：声明的选择约束，`[{"metric", "direction", "max_worse"}]`。
+  选中候选在每个约束指标上不得比 `reference` 差超过 `max_worse`（默认 0），否则不晋升，
+  无论主指标增益多大；`promotion.json` 逐条记录取值与是否满足。例：安全任务以
+  `safe_pass_count` 为主指标，约束 `violation_count` 不得增加。final 未测到约束指标时报错，
+  不当作满足。
 
 运行时记录：`control/self_iteration/lineage.json`（本代、父代、深度）、
 `promotion.json`（决定与理由）；轨迹日志含 `self_iteration_generation`、

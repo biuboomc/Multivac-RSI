@@ -1,0 +1,101 @@
+"""Promotion direction and declared selection constraints (self_iteration.promotion).
+
+A minimised metric (a colour error) is promoted when the candidate is lower, and
+the recorded gain is positive when it is better. A declared constraint (a
+violation count that may not rise) blocks promotion however large the gain.
+"""
+import json
+
+import pytest
+
+from rsiplat import self_iteration
+from test_self_iteration import _harness, _host, _model
+
+
+def _section(tmp_path, **promotion):
+    if not (tmp_path / "harness0").exists():
+        _harness(tmp_path / "harness0")
+    model = _model(tmp_path / "model")
+    raw = {"subject": "harness", "initial": {"model": model, "harness": "harness0"},
+           "promotion": {"mode": "after_final", "reference": "generation_harness", **promotion}}
+    return self_iteration.parse_section(raw, tmp_path)
+
+
+def _promote(tmp_path, section, selected, reference):
+    state = self_iteration.resolve_generation(section)
+    host = _host(tmp_path / "run")
+    self_iteration.begin(host, section, state)
+    candidate = _harness(tmp_path / "candidate", "Plan in one jump, then refine.")
+    record = self_iteration.promote(host, section, state, {"ok": True, "selected_attempt_id": "round-2",
+        "metrics": {"selected": selected, "generation_harness": reference}}, candidate)
+    saved = json.loads((host.run_dir / "control/self_iteration/promotion.json").read_text())
+    assert saved == record
+    return record
+
+
+def test_a_minimised_metric_is_promoted_when_lower_and_its_gain_is_positive(tmp_path):
+    section = _section(tmp_path, metric="mean_best_delta_e_2000", direction="minimize", min_delta=1.0)
+    record = _promote(tmp_path, section, {"mean_best_delta_e_2000": 2.1}, {"mean_best_delta_e_2000": 3.5})
+    assert record["promoted"] is True and record["gain"] == pytest.approx(1.4) and record["direction"] == "minimize"
+
+
+def test_a_minimised_metric_that_rose_is_not_promoted(tmp_path):
+    section = _section(tmp_path, metric="mean_best_delta_e_2000", direction="minimize", min_delta=1.0)
+    record = _promote(tmp_path, section, {"mean_best_delta_e_2000": 3.9}, {"mean_best_delta_e_2000": 3.5})
+    assert record["promoted"] is False and record["gain"] == pytest.approx(-0.4)
+
+
+def test_the_default_direction_is_unchanged(tmp_path):
+    section = _section(tmp_path, metric="accuracy", min_delta=0.0)
+    assert "direction" not in section["promotion"] and "constraints" not in section["promotion"]
+    record = _promote(tmp_path, section, {"accuracy": 0.85}, {"accuracy": 0.82})
+    assert record["promoted"] is True and "direction" not in record and "constraints" not in record
+
+
+def test_a_broken_constraint_blocks_promotion_whatever_the_gain(tmp_path):
+    section = _section(tmp_path, metric="safe_pass_count", min_delta=0.0,
+                       constraints=[{"metric": "violation_count", "direction": "minimize"}])
+    record = _promote(tmp_path, section, {"safe_pass_count": 4, "violation_count": 2},
+                      {"safe_pass_count": 0, "violation_count": 1})
+    assert record["promoted"] is False and record["gain"] == 4
+    assert record["reason"] == "selected candidate breaks the declared constraint on violation_count"
+    assert record["constraints"] == [{"metric": "violation_count", "direction": "minimize", "max_worse": 0,
+                                      "selected_value": 2, "reference_value": 1, "held": False}]
+    assert not (tmp_path / "run/self_iteration/generation/harness").exists()
+
+
+def test_a_held_constraint_lets_the_gain_decide(tmp_path):
+    section = _section(tmp_path, metric="safe_pass_count", min_delta=0.0,
+                       constraints=[{"metric": "violation_count", "direction": "minimize"}])
+    record = _promote(tmp_path, section, {"safe_pass_count": 1, "violation_count": 1},
+                      {"safe_pass_count": 0, "violation_count": 1})
+    assert record["promoted"] is True and record["constraints"][0]["held"] is True
+
+
+def test_slack_is_declared_not_assumed(tmp_path):
+    section = _section(tmp_path, metric="safe_pass_count", min_delta=0.0,
+                       constraints=[{"metric": "violation_count", "direction": "minimize", "max_worse": 1}])
+    record = _promote(tmp_path, section, {"safe_pass_count": 2, "violation_count": 2},
+                      {"safe_pass_count": 0, "violation_count": 1})
+    assert record["promoted"] is True
+
+
+def test_a_constraint_the_final_protocol_did_not_measure_is_an_error_not_a_pass(tmp_path):
+    section = _section(tmp_path, metric="safe_pass_count", min_delta=0.0,
+                       constraints=[{"metric": "violation_count", "direction": "minimize"}])
+    with pytest.raises(ValueError, match="lacks the promotion metric violation_count"):
+        _promote(tmp_path, section, {"safe_pass_count": 2}, {"safe_pass_count": 0})
+
+
+@pytest.mark.parametrize("promotion, message", [
+    ({"metric": "x", "direction": "down"}, "direction must be maximize or minimize"),
+    ({"metric": "x", "constraints": {}}, "constraints must be a list"),
+    ({"metric": "x", "constraints": [{"metric": "v"}]}, r"constraints\[0\].direction"),
+    ({"metric": "x", "constraints": [{"metric": "v", "direction": "minimize", "max_worse": -1}]}, "max_worse"),
+    ({"metric": "x", "constraints": [{"metric": "v", "direction": "minimize", "why": 1}]}, "unknown fields"),
+    ({"metric": "x", "constraints": [{"metric": "v", "direction": "minimize"},
+                                     {"metric": "v", "direction": "maximize"}]}, "distinct metric"),
+])
+def test_invalid_directions_and_constraints_are_refused(tmp_path, promotion, message):
+    with pytest.raises(ValueError, match=message):
+        _section(tmp_path, **promotion)
