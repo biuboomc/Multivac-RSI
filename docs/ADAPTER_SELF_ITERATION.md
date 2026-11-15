@@ -30,7 +30,7 @@ copied, hashed or stored once per generation. In it:
   "subject": "driver_weights",
   "weights": {"form": "adapter", "lineage": "continue", "max_adapter_bytes": 8589934592},
   "initial": {
-    "base": {"path": "{site:my_base_model}", "revision": "1d4bf0f2...", "sha256": "8bcbfaff..."},
+    "base": {"path": "{site:base_model_qwen3_8_27b}", "revision": "1d4bf0f2...", "sha256": "8bcbfaff..."},
     "adapter": {"path": "adapters/warm_start", "sha256": "..."}
   },
   "promotion": {"mode": "always"},
@@ -45,7 +45,8 @@ copied, hashed or stored once per generation. In it:
   base, and an adapter is still served).
 * `weights.max_adapter_bytes` — the ceiling for one adapter artifact
   (default 8 GiB).
-* `initial.base.path` — a directory of **real files**. A Hugging Face cache
+* `initial.base.path` — a directory of **real files**, named through a site
+  value (this deployment calls the Qwen3.8-27B one `base_model_qwen3_8_27b`). A Hugging Face cache
   snapshot is a tree of symlinks into `../../blobs`, and the platform refuses
   links in a training input, so a cached model is materialized once (`cp -rL`)
   into the deployment's own assets and named through a `{site:...}` value.
