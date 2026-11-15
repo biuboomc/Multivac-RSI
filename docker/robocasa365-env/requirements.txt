@@ -1,0 +1,31 @@
+# Python side of the RoboCasa365 evaluation unit: MuJoCo + robosuite/robocasa
+# runtime dependencies (upstream setup.py pins at robocasa 425684d3 /
+# robosuite 5ce6643f, minus teleoperation-only packages) and LeRobot with the
+# SmolVLA extra for the frozen policy. Upstream robocasa/robosuite code is NOT
+# installed here: the unit mounts it read-only from the site's source tree and
+# the unit loop puts it on PYTHONPATH, so building this image never runs
+# upstream code.
+lerobot[smolvla]==0.7.0
+mujoco==3.3.1
+numpy==2.2.5
+numba==0.61.2
+scipy==1.15.3
+qpsolvers[quadprog]>=4.3.1
+PyOpenGL>=3.1.7
+opencv-python-headless
+Pillow
+pyyaml
+tqdm
+termcolor
+imageio
+imageio-ffmpeg
+av
+h5py
+lxml
+gymnasium
+pydantic
+numpydantic
+trimesh
+pandas
+pyarrow
+psutil
