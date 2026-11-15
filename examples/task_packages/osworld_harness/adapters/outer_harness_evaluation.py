@@ -378,7 +378,7 @@ class OsWorldOuterHarnessEvaluation:
                  model_max_tokens: int = 4096, action_pause_s: float = 1.0, enable_proxy: bool = False,
                  vm_cpus: int = 4, vm_ram_gb: int = 4, vm_mem_gb: int = 6, vm_disk_size_gb: int = 32,
                  vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
-                 network: str = "default", relay_port: int = 18790,
+                 network: str = "default", relay_port: int = 18790, max_invalid_replies: int | None = None,
                  outer_python: str = "python3", outer_session_timeout_s: int = 7200,
                  outer_execution_timeout_s: int = 9000, outer_queue_timeout_s: int = 7200,
                  outer_cpu: float = 2.0, outer_mem_gb: int = 8, outer_environment: Mapping[str, str] | None = None):
@@ -407,7 +407,7 @@ class OsWorldOuterHarnessEvaluation:
             model_max_tokens=model_max_tokens, action_pause_s=action_pause_s, enable_proxy=enable_proxy,
             vm_cpus=vm_cpus, vm_ram_gb=vm_ram_gb, vm_mem_gb=vm_mem_gb, vm_disk_size_gb=vm_disk_size_gb,
             vm_ready_timeout_s=vm_ready_timeout_s, env_cpus=env_cpus, env_mem_gb=env_mem_gb, network=network,
-            relay_port=relay_port)
+            relay_port=relay_port, max_invalid_replies=max_invalid_replies)
         self.container_compute, self.container_unit = container_device_config(
             container_compute, container_unit, settings=self.target_settings)
         self.resolver = None

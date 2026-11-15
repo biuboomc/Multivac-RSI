@@ -19,7 +19,8 @@ does not.
   read files and state from the VM over the same ``localhost`` ports.
 
 The single stdout line ``RSI_OSWORLD_RESULT {...}`` carries only structural
-fields (score, step count, a fixed error category, timings). Instructions,
+fields (score, executed-action count, invalid-reply count, a fixed error
+category, timings). Instructions,
 screenshots, model text and typed content stay in this container, apart from
 an explicitly requested first screenshot written to a container path.
 """
@@ -47,6 +48,17 @@ class ModelRequestFailure(RuntimeError):
     """The scoped target-model request failed without exposing provider text."""
 
 
+class ModelResponseInvalid(ModelRequestFailure):
+    """The reply could not be turned into allowed actions.
+
+    Upstream OSWorld's ``PromptAgent`` (``mm_agents/agent.py``) and its driver
+    ``lib_run_single.run_single_example`` never end a task on such a reply: the
+    parser yields no action, nothing is executed, the step is spent and the
+    model is asked again on the next step, up to ``max_steps``. The loop does
+    the same, bounded additionally by ``max_invalid_replies`` when set.
+    """
+
+
 class LoopError(RuntimeError):
     """A stable, receipt-safe failure category."""
 
@@ -54,7 +66,7 @@ class LoopError(RuntimeError):
 # --------------------------------------------------------------- the actions
 def _integer(value: object, label: str, lower: int, upper: int) -> int:
     if type(value) is not int or not lower <= value <= upper:
-        raise ModelRequestFailure("model_action_invalid_" + label)
+        raise ModelResponseInvalid("model_action_invalid_" + label)
     return value
 
 
@@ -62,7 +74,7 @@ def action_to_command(action: Mapping[str, object], *, width: int, height: int) 
     """A closed JSON action -> one pyautogui command string (or WAIT/DONE/FAIL)."""
     name = action.get("action")
     if not isinstance(name, str) or name not in ACTION_TYPES:
-        raise ModelRequestFailure("model_action_invalid_kind")
+        raise ModelResponseInvalid("model_action_invalid_kind")
     if name in {"done", "fail", "wait"}:
         return {"done": "DONE", "fail": "FAIL", "wait": "WAIT"}[name], name
     if name in {"click", "double_click", "right_click"}:
@@ -77,41 +89,59 @@ def action_to_command(action: Mapping[str, object], *, width: int, height: int) 
     if name == "type":
         text = action.get("text")
         if not isinstance(text, str) or not text or len(text) > 4096:
-            raise ModelRequestFailure("model_action_invalid_text")
+            raise ModelResponseInvalid("model_action_invalid_text")
         return "pyautogui.write(" + repr(text) + ", interval=0.01)", name
     if name == "press":
         key = action.get("key")
+        # Upstream validates keys case-insensitively (``key.lower() in KEYBOARD_KEYS``)
+        # and pyautogui lower-cases named keys itself.
+        key = key.lower() if isinstance(key, str) else key
         if not isinstance(key, str) or not _KEY.fullmatch(key):
-            raise ModelRequestFailure("model_action_invalid_key")
+            raise ModelResponseInvalid("model_action_invalid_key")
         presses = _integer(action.get("presses", 1), "presses", 1, 20)
         return "pyautogui.press(" + repr(key) + ", presses=" + str(presses) + ")", name
     if name == "hotkey":
         keys = action.get("keys")
+        if isinstance(keys, list):
+            keys = [key.lower() if isinstance(key, str) else key for key in keys]
         if (not isinstance(keys, list) or not 1 <= len(keys) <= 4
                 or any(not isinstance(key, str) or not _KEY.fullmatch(key) for key in keys)):
-            raise ModelRequestFailure("model_action_invalid_hotkey")
+            raise ModelResponseInvalid("model_action_invalid_hotkey")
         return "pyautogui.hotkey(" + ", ".join(repr(key) for key in keys) + ")", name
     if name == "scroll":
         clicks = _integer(action.get("clicks"), "clicks", -20, 20)
         if clicks == 0:
-            raise ModelRequestFailure("model_action_invalid_scroll")
+            raise ModelResponseInvalid("model_action_invalid_scroll")
         return "pyautogui.scroll(" + str(clicks) + ")", name
-    raise ModelRequestFailure("model_action_invalid_kind")
+    raise ModelResponseInvalid("model_action_invalid_kind")
 
 
-def extract_json(text: str) -> dict[str, object]:
-    text = text.strip()
-    if text.startswith("```"):
-        match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL | re.IGNORECASE)
-        if match:
-            text = match.group(1)
+_SPECIAL_REPLIES = {"WAIT": "wait", "DONE": "done", "FAIL": "fail"}
+_JSON_FENCE = re.compile(r"```json\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
+_PLAIN_FENCE = re.compile(r"```\s*(.*?)\s*```", re.DOTALL)
+
+
+def extract_actions(text: str) -> list[dict[str, object]]:
+    """The reply's actions, read the way upstream ``parse_actions_from_string`` reads them.
+
+    Upstream (``mm_agents/agent.py``, the JSON action space): a bare ``WAIT``,
+    ``DONE`` or ``FAIL``; otherwise every ```json fenced block anywhere in the
+    reply, prose around them allowed, one action each; otherwise every plain
+    ``` block; otherwise the whole reply as one JSON value. Fence tag case and
+    the whitespace after a fence are not required here (the previous parser
+    accepted both). Two bare objects back to back are not JSON upstream either.
+    """
+    stripped = text.strip()
+    if stripped in _SPECIAL_REPLIES:
+        return [{"action": _SPECIAL_REPLIES[stripped]}]
+    blocks = _JSON_FENCE.findall(text) or _PLAIN_FENCE.findall(text)
     try:
-        value = json.loads(text)
+        values = [json.loads(block) for block in blocks] if blocks else [json.loads(stripped)]
     except ValueError as error:
-        raise ModelRequestFailure("model_response_invalid") from error
-    if not isinstance(value, dict):
-        raise ModelRequestFailure("model_response_invalid")
-    return value
+        raise ModelResponseInvalid("model_response_invalid") from error
+    if not values or any(not isinstance(value, dict) for value in values):
+        raise ModelResponseInvalid("model_response_invalid")
+    return values
 
 
 def system_prompt(harness: str) -> str:
@@ -129,8 +159,12 @@ def system_prompt(harness: str) -> str:
 
 def request_action(model: Mapping[str, object], *, harness: str, instruction: str, screenshot: bytes,
                    recent_actions: Sequence[str], max_tokens: int, width: int, height: int,
-                   timeout_s: float) -> tuple[str, str]:
-    """Ask the target model for one action through the evaluator's loopback endpoint."""
+                   timeout_s: float) -> list[tuple[str, str]]:
+    """Ask the target model for the next actions through the evaluator's loopback endpoint.
+
+    Every action is validated before any runs, so an invalid one spends the
+    step without half-executing the reply.
+    """
     image = "data:image/png;base64," + base64.b64encode(screenshot).decode("ascii")
     history = ", ".join(recent_actions[-6:]) if recent_actions else "none"
     payload = {
@@ -156,7 +190,7 @@ def request_action(model: Mapping[str, object], *, harness: str, instruction: st
             raise ValueError("content is not text")
     except (HTTPError, URLError, OSError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
         raise ModelRequestFailure("model_request_failed") from error
-    return action_to_command(extract_json(text), width=width, height=height)
+    return [action_to_command(action, width=width, height=height) for action in extract_actions(text)]
 
 
 # ------------------------------------------------------------- the provider
@@ -250,7 +284,9 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
     if (model is None) == (scripted is None):
         raise LoopError("request_needs_model_or_script")
     timings: dict[str, float] = {}
-    result: dict[str, object] = {"score": 0.0, "scored": False, "steps": 0, "error": None, "timings": timings}
+    result: dict[str, object] = {"score": 0.0, "scored": False, "steps": 0, "invalid_replies": 0, "error": None,
+                                 "timings": timings}
+    invalid_limit = request.get("max_invalid_replies")
 
     sys.path.insert(0, str(request["source_root"]))
     try:
@@ -294,16 +330,32 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
                         Path(str(request["screenshot_path"])).write_bytes(bytes(screenshot))
                     first = False
                 if scripted is not None:
-                    command, kind = scripted[index]
+                    commands = [scripted[index]]
                 else:
-                    command, kind = request_action(
-                        model, harness=harness, instruction=str(task["instruction"]), screenshot=bytes(screenshot),
-                        recent_actions=actions, max_tokens=int(request["model_max_tokens"]), width=width,
-                        height=height, timeout_s=min(float(model["timeout_s"]), max(1.0, deadline - time.monotonic())))
-                actions.append(kind)
-                observation, _, done, _ = environment.step(command, pause=pause)
-                result["steps"] = int(result["steps"]) + 1
-                if done:
+                    try:
+                        commands = request_action(
+                            model, harness=harness, instruction=str(task["instruction"]),
+                            screenshot=bytes(screenshot), recent_actions=actions,
+                            max_tokens=int(request["model_max_tokens"]), width=width, height=height,
+                            timeout_s=min(float(model["timeout_s"]), max(1.0, deadline - time.monotonic())))
+                    except ModelResponseInvalid:
+                        # Upstream: no action, the step is spent, ask again.
+                        result["invalid_replies"] = int(result["invalid_replies"]) + 1
+                        actions.append("invalid")
+                        if invalid_limit is not None and int(result["invalid_replies"]) > int(invalid_limit):
+                            raise
+                        continue
+                done = False
+                for command, kind in commands:
+                    if time.monotonic() >= deadline:
+                        result["error"] = "task_timeout"
+                        break
+                    actions.append(kind)
+                    observation, _, done, _ = environment.step(command, pause=pause)
+                    result["steps"] = int(result["steps"]) + 1
+                    if done:
+                        break
+                if done or result["error"] is not None:
                     break
             timings["actions_s"] = round(time.monotonic() - started, 3)
             if result["error"] is None:
@@ -334,9 +386,10 @@ def main(argv: Sequence[str]) -> int:
     try:
         result = run(_request(argv[1]))
     except LoopError as error:
-        result = {"score": 0.0, "scored": False, "steps": 0, "error": str(error), "timings": {}}
+        result = {"score": 0.0, "scored": False, "steps": 0, "invalid_replies": 0, "error": str(error), "timings": {}}
     except Exception:
-        result = {"score": 0.0, "scored": False, "steps": 0, "error": "task_execution_failed", "timings": {}}
+        result = {"score": 0.0, "scored": False, "steps": 0, "invalid_replies": 0, "error": "task_execution_failed",
+                  "timings": {}}
     print(RESULT_MARKER + json.dumps(result, sort_keys=True), flush=True)
     return 0
 

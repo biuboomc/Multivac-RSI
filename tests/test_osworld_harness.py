@@ -429,6 +429,154 @@ def test_the_unit_loop_attaches_to_the_sibling_vm_and_reports_structure_only():
     runner = _runner_module()
     parsed = runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
         {"score": 1, "scored": True, "steps": 2, "error": None, "timings": {"x": 1}, "instruction": "dropped"}))
-    assert parsed == {"score": 1.0, "scored": True, "steps": 2, "error": None, "timings": {"x": 1.0}}
+    assert parsed == {"score": 1.0, "scored": True, "steps": 2, "invalid_replies": 0, "error": None,
+                      "timings": {"x": 1.0}}
+    assert runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
+        {"score": 0, "scored": True, "steps": 1, "invalid_replies": 3, "error": None}))["invalid_replies"] == 3
+    with pytest.raises(runner.OsWorldRunnerError, match="loop_result_invalid"):
+        runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
+            {"score": 0, "scored": True, "steps": 1, "invalid_replies": -1, "error": None}))
     with pytest.raises(runner.OsWorldRunnerError, match="loop_result_invalid"):
         runner.parse_loop_result(loop.RESULT_MARKER + json.dumps({"score": True, "scored": True, "steps": 0}))
+
+
+# ----------------------------------------------- invalid model replies (upstream semantics)
+# Reply shapes seen from the run-c target model (deepseek-v4.1-flash) with the
+# loop's own prompt; the contents are synthetic, only the shapes are real.
+_BARE = '{"action": "wait"}'
+_TWO_CONCATENATED = '{"action": "click", "x": 3, "y": 4}{"action": "done"}'
+_MARKUP_WRAPPED = "<answer>\nclick the address bar, then wait for the page\n</answer>"
+_FENCED_WITH_PROSE = 'I will open the menu.\n```json\n{"action": "click", "x": 3, "y": 4}\n```\nThen wait.'
+
+
+def _loop_module():
+    return importlib.import_module(_adapter_module().__package__ + ".unit_loop")
+
+
+def test_reply_parsing_follows_upstream_parse_actions_from_string():
+    loop = _loop_module()
+    assert loop.extract_actions(_BARE) == [{"action": "wait"}]
+    assert loop.extract_actions(_FENCED_WITH_PROSE) == [{"action": "click", "x": 3, "y": 4}]
+    assert loop.extract_actions('```JSON\n{"action": "done"}\n```') == [{"action": "done"}]
+    assert loop.extract_actions('a\n```json\n{"action": "wait"}\n```\nb\n```json\n{"action": "done"}\n```') == [
+        {"action": "wait"}, {"action": "done"}]
+    assert loop.extract_actions('```\n{"action": "wait"}\n```') == [{"action": "wait"}]
+    assert loop.extract_actions(" DONE\n") == [{"action": "done"}]
+    for reply in (_TWO_CONCATENATED, _MARKUP_WRAPPED, "", '[{"action": "wait"}]', "```json\nnot json\n```"):
+        with pytest.raises(loop.ModelResponseInvalid, match="model_response_invalid"):
+            loop.extract_actions(reply)
+    assert issubclass(loop.ModelResponseInvalid, loop.ModelRequestFailure)
+
+
+def test_key_names_are_case_insensitive_like_upstream():
+    loop = _loop_module()
+    assert loop.action_to_command({"action": "hotkey", "keys": ["Ctrl", "L"]}, width=10, height=10) == (
+        "pyautogui.hotkey('ctrl', 'l')", "hotkey")
+    assert loop.action_to_command({"action": "press", "key": "Enter"}, width=10, height=10)[0] == (
+        "pyautogui.press('enter', presses=1)")
+    for keys in (["ctrl", "a b"], [], ["a"] * 5, "ctrl"):
+        with pytest.raises(loop.ModelResponseInvalid, match="model_action_invalid_hotkey"):
+            loop.action_to_command({"action": "hotkey", "keys": keys}, width=10, height=10)
+
+
+class _FakeDesktopEnv:
+    executed: list = []
+
+    def __init__(self, **kwargs):
+        pass
+
+    def reset(self, task):
+        return {"screenshot": b"png"}
+
+    def step(self, command, pause=0):
+        _FakeDesktopEnv.executed.append(command)
+        return {"screenshot": b"png"}, 0, command == "DONE", {}
+
+    def evaluate(self):
+        return 1.0
+
+    def close(self):
+        pass
+
+
+def _run_loop(tmp_path, monkeypatch, replies, **request):
+    import sys
+    import types
+
+    loop = _loop_module()
+    package = types.ModuleType("desktop_env")
+    upstream = types.ModuleType("desktop_env.desktop_env")
+    upstream.DesktopEnv = _FakeDesktopEnv
+    package.desktop_env = upstream
+    monkeypatch.setitem(sys.modules, "desktop_env", package)
+    monkeypatch.setitem(sys.modules, "desktop_env.desktop_env", upstream)
+    pending, asked = list(replies), []
+
+    class _Response:
+        def __init__(self, text):
+            self._body = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return self._body
+
+    class _Opener:
+        def open(self, request, timeout):
+            asked.append(json.loads(request.data)["messages"][1]["content"][0]["text"].rsplit(": ", 1)[1])
+            return _Response(pending.pop(0))
+
+    monkeypatch.setattr(loop, "build_opener", lambda *handlers: _Opener())
+    _FakeDesktopEnv.executed = []
+    task = tmp_path / "task.json"
+    task.write_text(json.dumps({"instruction": "synthetic"}), encoding="utf-8")
+    full = {"screen_width": 100, "screen_height": 100, "max_steps": 15, "action_pause_s": 0, "task_timeout_s": 60,
+            "task_path": str(task), "harness": "", "model_max_tokens": 64, "source_root": str(tmp_path),
+            "vm_ready_timeout_s": 1, "cache_dir": str(tmp_path / "cache"),
+            "model": {"model": "m", "base_url": "http://127.0.0.1:1/v1", "api_key": "k", "timeout_s": 5}}
+    full.update(request)
+    return loop.run(full), list(_FakeDesktopEnv.executed), asked
+
+
+def test_an_invalid_reply_spends_the_step_and_the_model_is_asked_again(tmp_path, monkeypatch):
+    result, executed, asked = _run_loop(
+        tmp_path, monkeypatch, [_MARKUP_WRAPPED, _TWO_CONCATENATED, _FENCED_WITH_PROSE, "DONE"])
+    assert result["error"] is None and result["scored"] and result["score"] == 1.0
+    assert result["invalid_replies"] == 2 and result["steps"] == 2
+    assert executed == ["pyautogui.click(3, 4)", "DONE"]
+    assert asked == ["none", "invalid", "invalid, invalid", "invalid, invalid, click"]
+
+
+def test_invalid_replies_never_outlast_max_steps(tmp_path, monkeypatch):
+    result, executed, _ = _run_loop(tmp_path, monkeypatch, [_MARKUP_WRAPPED] * 3, max_steps=3)
+    assert result["error"] is None and result["scored"]
+    assert (result["steps"], result["invalid_replies"], executed) == (0, 3, [])
+
+
+def test_one_bad_action_in_a_reply_executes_none_of_it(tmp_path, monkeypatch):
+    reply = '```json\n{"action": "click", "x": 3, "y": 4}\n```\n```json\n{"action": "hotkey", "keys": []}\n```'
+    result, executed, _ = _run_loop(tmp_path, monkeypatch, [reply, "DONE"])
+    assert (result["invalid_replies"], executed) == (1, ["DONE"])
+
+
+def test_max_invalid_replies_bounds_the_retries_and_the_task_is_still_graded(tmp_path, monkeypatch):
+    result, executed, _ = _run_loop(tmp_path, monkeypatch, [_MARKUP_WRAPPED], max_invalid_replies=0)
+    assert result["error"] == "model_response_invalid" and result["scored"]
+    assert (result["invalid_replies"], executed) == (1, [])
+    result, _, _ = _run_loop(tmp_path, monkeypatch, [_BARE, "x", "x", "x"], max_invalid_replies=2)
+    assert result["error"] == "model_response_invalid" and result["invalid_replies"] == 3 and result["steps"] == 1
+
+
+def test_max_invalid_replies_is_an_adapter_option_with_the_upstream_default():
+    runner = _runner_module()
+    settings = dict(vm_image="vm:1", env_image="env:1", path_to_vm="/System.qcow2")
+    assert runner.RunnerSettings(**settings).max_invalid_replies is None
+    assert runner.RunnerSettings(**settings).protocol()["max_invalid_replies"] is None
+    assert runner.RunnerSettings(**settings, max_invalid_replies=0).max_invalid_replies == 0
+    for bad in (-1, 16, True, 1.0):
+        with pytest.raises(ValueError, match="max_invalid_replies"):
+            runner.RunnerSettings(**settings, max_invalid_replies=bad)

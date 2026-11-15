@@ -34,8 +34,16 @@ in that unit (`adapters/runner.py`):
   (`driver_transport.delivery: shared_file`) on the loop's loopback, so no port
   is opened between the control host and the unit.
 
-Only structural results (score, steps, a fixed error category, timings) leave
-the unit. No task instruction, screenshot, model completion, typed content, or
+A model reply the loop cannot turn into allowed actions (not JSON, two objects
+back to back, an unknown key name) is handled as upstream OSWorld's
+`PromptAgent` handles it: nothing runs, the step is spent and the model is
+asked again on the next screenshot, until `max_steps`. The adapter option
+`max_invalid_replies` (default `null`, the upstream behaviour) ends the task
+after that many such replies; `0` ends it on the first. Either way the task is
+still graded.
+
+Only structural results (score, executed actions, invalid replies, a fixed
+error category, timings) leave the unit. No task instruction, screenshot, model completion, typed content, or
 provider credential is written to evaluator receipts.
 
 ## What the task owner supplies

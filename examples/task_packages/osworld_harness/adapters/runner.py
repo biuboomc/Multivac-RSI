@@ -38,7 +38,6 @@ from .unit_loop import (
     RESULT_MARKER,
     ModelRequestFailure,
     action_to_command as _action_to_command,
-    extract_json as _extract_json,
 )
 
 
@@ -130,6 +129,11 @@ class RunnerSettings:
     env_mem_gb: int = 4
     network: str = "default"
     relay_port: int = 18790
+    #: Unparseable or disallowed model replies a task tolerates before it ends.
+    #: ``None`` is upstream OSWorld's behaviour: each such reply spends one of
+    #: ``max_steps`` and the model is asked again, with no other cap. ``0`` ends
+    #: the task on the first one (what this loop did before the option existed).
+    max_invalid_replies: int | None = None
 
     def __post_init__(self) -> None:
         if self.provider_name != "docker":
@@ -162,6 +166,9 @@ class RunnerSettings:
             raise ValueError("OSWorld relay_port must be a free loopback port beside the VM's own")
         if self.network not in _NETWORKS:
             raise ValueError("OSWorld network is default or none")
+        if self.max_invalid_replies is not None and (type(self.max_invalid_replies) is not int
+                                                     or not 0 <= self.max_invalid_replies <= self.max_steps):
+            raise ValueError("OSWorld max_invalid_replies must be null or an integer from 0 to max_steps")
         if not isinstance(self.enable_proxy, bool) or self.enable_proxy:
             raise ValueError("the pinned OSWorld profile excludes proxy tasks: enable_proxy must be false")
 
@@ -187,6 +194,7 @@ class TaskResult:
     steps: int
     elapsed_s: float
     error: str | None = None
+    invalid_replies: int = 0
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -397,8 +405,11 @@ def parse_loop_result(stdout: str) -> dict[str, object]:
     if (isinstance(score, bool) or not isinstance(score, (int, float)) or type(scored) is not bool
             or type(steps) is not int or steps < 0 or (error is not None and not isinstance(error, str))):
         raise OsWorldRunnerError("loop_result_invalid")
+    invalid = value.get("invalid_replies", 0)
+    if type(invalid) is not int or invalid < 0:
+        raise OsWorldRunnerError("loop_result_invalid")
     timings = value.get("timings") if isinstance(value.get("timings"), dict) else {}
-    return {"score": float(score), "scored": scored, "steps": steps,
+    return {"score": float(score), "scored": scored, "steps": steps, "invalid_replies": invalid,
             "error": error[:80] if isinstance(error, str) else None,
             "timings": {str(key): float(item) for key, item in timings.items()
                         if isinstance(item, (int, float)) and not isinstance(item, bool)}}
@@ -505,7 +516,7 @@ class OsWorldUnitRunner:
         vm = "rsi-osworld-vm-" + key
         secrets = _secrets(endpoint)
         timings: dict[str, float] = {}
-        steps, score, scored, error = 0, 0.0, False, None
+        steps, score, scored, error, invalid = 0, 0.0, False, None, 0
         try:
             payload = self._task_bytes(task)
             request = {
@@ -514,6 +525,7 @@ class OsWorldUnitRunner:
                 "max_steps": settings.max_steps, "task_timeout_s": settings.task_timeout_s,
                 "action_pause_s": settings.action_pause_s, "model_max_tokens": settings.model_max_tokens,
                 "vm_ready_timeout_s": settings.vm_ready_timeout_s,
+                "max_invalid_replies": settings.max_invalid_replies,
                 "model": self._model(endpoint) if endpoint is not None else None,
                 "scripted_actions": list(scripted_actions) if scripted_actions is not None else None,
                 "screenshot_path": work + "/first.png" if screenshot_to is not None else None,
@@ -532,6 +544,7 @@ class OsWorldUnitRunner:
                     raise OsWorldRunnerError("task_timeout")
                 parsed = parse_loop_result(result.stdout)
                 steps, score, scored, error = parsed["steps"], parsed["score"], parsed["scored"], parsed["error"]
+                invalid = parsed["invalid_replies"]
                 timings.update(parsed["timings"])
                 if screenshot_to is not None:
                     self.containers.copy_out(loop, work + "/first.png", Path(screenshot_to), secrets=secrets)
@@ -546,7 +559,7 @@ class OsWorldUnitRunner:
         timings["task_s"] = round(time.monotonic() - started, 3)
         self.timings.append(timings)
         return TaskResult(category=task.category, task_id=task.task_id, score=score, scored=scored, steps=steps,
-                          elapsed_s=timings["task_s"], error=error)
+                          elapsed_s=timings["task_s"], error=error, invalid_replies=invalid)
 
     def evaluate(self, harness_path: str | Path, tasks: Sequence[TaskSpec], endpoint: DriverEndpoint) -> list[TaskResult]:
         harness = _harness_prompt(Path(harness_path).resolve())
