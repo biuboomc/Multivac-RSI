@@ -93,12 +93,48 @@ class FakeOpts(dict):
         super().__init__(kwargs)
 
 
+class FakeStream:
+    def __init__(self, chunks):
+        self.chunks, self.closed, self.served = list(chunks), False, 0
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.chunks:
+            raise StopAsyncIteration
+        self.served += 1
+        return self.chunks.pop(0)
+
+    async def aclose(self):
+        self.closed = True
+
+
+class FakeFiles:
+    def __init__(self):
+        self.content, self.streams = {}, []
+
+    async def read_bytes(self, path):
+        raise AssertionError("files are streamed, never read whole")
+
+    async def read_bytes_stream(self, path):
+        data = self.content[path]
+        stream = FakeStream([data[i:i + 4] for i in range(0, len(data), 4)])
+        self.streams.append(stream)
+        return stream
+
+    async def search(self, entry):
+        return [SimpleNamespace(path=path, entry_type="EntryType.FILE") for path in self.content
+                if path.startswith(entry.path)]
+
+
 class FakeSandbox:
     replies = {}
 
     def __init__(self):
         self.closed = self.killed = False
         self.commands = FakeCommands(FakeSandbox.replies)
+        self.files = FakeFiles()
 
     async def close(self):
         self.closed = True
@@ -305,6 +341,26 @@ def test_an_unrouted_kernel_tunnel_device_does_not_fail_the_offline_check(env_fa
     assert network["mode"] == "none" and network["interfaces"] == ["lo"]
     assert network["unrouted_fallback_devices"] == ["tunl0"]
     asyncio.run(environment.stop(delete=False))
+
+
+def test_downloads_are_streamed_and_capped(env_factory, tmp_path):
+    # v02gpu-c2-aime26-20261115c: a 3 GB recording read whole OOM-killed the job runner.
+    environment = env_factory(max_download_bytes=10)
+    environment._sandbox = asyncio.run(environment._create_sandbox(SDK))
+    files = environment._sandbox.files
+    files.content = {"/logs/agent/recording.cast": b"x" * 4096, "/logs/agent/small.txt": b"hello"}
+    sdk = {**SDK, "SearchEntry": lambda **kwargs: SimpleNamespace(**kwargs)}
+    environment._load_opensandbox = lambda: sdk
+    asyncio.run(environment.download_dir("/logs/agent", tmp_path / "out"))
+    assert (tmp_path / "out" / "recording.cast").read_bytes() == b"x" * 10
+    assert (tmp_path / "out" / "small.txt").read_bytes() == b"hello"
+    assert all(stream.closed for stream in files.streams) and files.streams[0].served == 3
+    asyncio.run(environment.download_file("/logs/agent/small.txt", tmp_path / "one" / "s.txt"))
+    assert (tmp_path / "one" / "s.txt").read_bytes() == b"hello"
+    [truncated] = records(tmp_path, "download_truncated")
+    assert truncated["path"] == "/logs/agent/recording.cast" and truncated["kept_bytes"] == 10
+    with pytest.raises(ValueError, match="max_download_bytes"):
+        env_factory(max_download_bytes=0)
 
 
 def test_the_task_network_policy_decides_by_default(env_factory, tmp_path):

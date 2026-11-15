@@ -33,6 +33,12 @@ connection the trials open. Waiting for a queued sandbox is one status request
 per ``ready_poll_interval_sec``, so Harbor's start timeout cancels the wait
 itself, and a sandbox whose start is cancelled is stopped, even one whose
 create request was still in flight.
+
+Files come back from the sandbox streamed to disk and capped at ``max_download_bytes``
+per file (default 64 MiB); a longer file keeps its first ``max_download_bytes`` and the
+truncation is recorded. Harbor's own download reads each file whole into the job
+runner's memory, and in v02gpu-c2-aime26-20261115c one candidate's 3 GB terminal
+recording took the job runner to 7.7 GB on the control host, where it was OOM-killed.
 """
 from __future__ import annotations
 
@@ -45,7 +51,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 from uuid import uuid4
 
@@ -138,7 +144,11 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
                  template_prefix: str = "harbor", sandbox_prefix: str = "harbor",
                  management_timeout_sec: float = 60.0, hard_delete: bool = False,
                  record_path: str | None = None, network: str = "task", management_threads: int = 32,
-                 ready_poll_interval_sec: float = 2.0, **kwargs: Any) -> None:
+                 ready_poll_interval_sec: float = 2.0, max_download_bytes: int = 64 * 1024 * 1024,
+                 **kwargs: Any) -> None:
+        if type(max_download_bytes) is not int or max_download_bytes <= 0:
+            raise ValueError("max_download_bytes must be a positive integer")
+        self._max_download_bytes = max_download_bytes
         if network not in NETWORK_MODES:
             raise ValueError(f"network must be one of {NETWORK_MODES}, got {network!r}")
         if type(management_threads) is not int or management_threads <= 0:
@@ -334,6 +344,66 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
         code, stdout, stderr = _output(await self._sandbox.commands.run(
             command, opts=self._build_run_command_opts(sdk, cwd, self._merge_env(env), timeout_sec, user)))
         return ExecResult(stdout=stdout, stderr=stderr, return_code=code)
+
+    async def _download_bounded(self, source_path: str, target_path: Path) -> None:
+        """Stream one sandbox file to ``target_path``, keeping at most ``max_download_bytes``."""
+        stream = await self._sandbox.files.read_bytes_stream(source_path)
+        kept, truncated = 0, False
+        try:
+            with target_path.open("wb") as handle:
+                async for chunk in stream:
+                    room = self._max_download_bytes - kept
+                    if len(chunk) > room:
+                        handle.write(chunk[:room])
+                        kept += room
+                        truncated = True
+                        break
+                    handle.write(chunk)
+                    kept += len(chunk)
+        finally:
+            close = getattr(stream, "aclose", None)
+            if close is not None:
+                await close()
+        if truncated:
+            self.logger.warning("Kept the first %d bytes of %s; it is longer than max_download_bytes",
+                                kept, source_path)
+            self._record("download_truncated", path=source_path, kept_bytes=kept)
+
+    async def download_file(self, source_path: str, target_path: Path | str) -> None:
+        if not self._sandbox:
+            raise RuntimeError("Sandbox not found. Please start the environment first.")
+        target_path = Path(target_path)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        await self._download_bounded(source_path, target_path)
+
+    async def download_dir(self, source_dir: str, target_dir: Path | str) -> None:
+        # Harbor's OpenSandbox download_dir, with each file streamed and bounded.
+        if not self._sandbox:
+            raise RuntimeError("Sandbox not found. Please start the environment first.")
+        sdk = self._load_opensandbox()
+        target_dir = Path(target_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        matches = await self._sandbox.files.search(sdk["SearchEntry"](path=source_dir, pattern="**"))
+        for entry in matches:
+            relative = PurePosixPath(entry.path).relative_to(PurePosixPath(source_dir))
+            local_path = target_dir if relative == PurePosixPath(".") else target_dir / relative
+            etype = str(getattr(entry, "entry_type", "") or "").lower()
+            is_directory = etype.endswith("directory")
+            is_regular = etype.endswith("file")
+            if not (is_directory or is_regular):
+                is_directory = await self.is_dir(entry.path)
+                is_regular = not is_directory and await self.is_file(entry.path)
+            if is_directory:
+                local_path.mkdir(parents=True, exist_ok=True)
+            elif is_regular:
+                local_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    await self._download_bounded(entry.path, local_path)
+                except Exception as exc:
+                    self.logger.warning("Skipping unreadable entry %s during download_dir: %s", entry.path, exc)
+            else:
+                self.logger.warning("Skipping non-regular entry %s (type=%r) during download_dir.",
+                                    entry.path, etype or "unknown")
 
     async def _safe_kill(self, sandbox: Any) -> None:
         # The SDK kill deletes; Brainbox teardown is owned by _release.
