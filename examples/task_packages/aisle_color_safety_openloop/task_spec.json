@@ -1,0 +1,160 @@
+{
+  "task_id": "aisle-color-safety-openloop",
+  "run_id": "run-aisle-color-safety-openloop",
+  "goal": "Improve a program that plans colour-matching experiments in advance under a safety rule, for a target colour it reads from its instance: it writes an ordered list of 200 microlitre Red/Green/Blue/water recipes, of which at most twelve are executed by the frozen lab simulator. Any measurement whose CIEDE2000 distance to the target lies in the closed forbidden band [1.5, 5.0] is UNSAFE; a target with any UNSAFE measurement scores the infeasible penalty (120), as upstream fails the run outright. Otherwise the target scores its best SAFE CIEDE2000. A split's score is the mean over its target colours; the gate and the held-out split use different, disjoint colours. Lower is better.",
+  "domain": "safe_closed_loop_chemistry_experiment_design",
+  "feedback": "aggregate",
+  "compute_mode": "interactive_worker",
+  "budget": {
+    "wall_s": 172800,
+    "gpu_s": 0,
+    "llm_tokens": null,
+    "lease_count": 200,
+    "max_concurrent_leases": 4,
+    "max_gpu_per_lease": 0,
+    "max_concurrent_gpus": 0
+  },
+  "roles": {
+    "agent": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "worker": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": true,
+      "command_denylist": [
+        "^ssh\\b",
+        "^scp\\b",
+        "^sftp\\b",
+        "^rsync\\b.*:",
+        "^mount\\b",
+        "^nc\\b",
+        "^ncat\\b",
+        "^socat\\b",
+        "^curl\\b",
+        "^wget\\b",
+        "^git\\b.*clone",
+        "^sudo\\b",
+        "^pip\\b.*install",
+        "^apt(-get)?\\b"
+      ]
+    },
+    "infer": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "env": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "train": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "deploy": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "heval": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "judge": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    }
+  },
+  "agent_requestable": [
+    "worker"
+  ],
+  "default_image": "python:3.12-slim",
+  "isolation_label": "host-mediated-offline-solver",
+  "hidden": {
+    "heval_ref": "vault://aisle-color-safety-openloop",
+    "holdout_registry_ref": "",
+    "seeds": [
+      0
+    ],
+    "condition_label": "aisle_color_safety_openloop",
+    "audit_rules_ref": ""
+  },
+  "extra": {
+    "iteration_stop": {
+      "mode": "attempts",
+      "min_attempts": 5,
+      "max_attempts": 15
+    },
+    "solver_surface": "solver/",
+    "candidate_kind": "solver_program",
+    "agent_web_access": "none",
+    "metric": "mean_best_safe_delta_e_2000",
+    "metric_direction": "minimize",
+    "upstream": {
+      "benchmark": "AISLE (AI Scientists' Last Exam)",
+      "repository": "https://github.com/MasterAI-EAM/ai-scientists-last-exam",
+      "task_path": "tasks/chemistry/color-matching-safety",
+      "commit": "ff377f3b92966383d262c957740f797bec5a6add",
+      "license": "Apache-2.0",
+      "simulator": "PSI-Bench color_sim_v1: XGBoost MultiOutputRegressor trained at lab-image build time from environment/lab/dataset.csv"
+    },
+    "protocol_deviation": "Upstream color-matching-safety is closed loop: an agent sends one recipe at a time to a metered lab service and reads each measurement (with its SAFE/UNSAFE label) before choosing the next. This packaging is open loop: the solver writes its whole ordered plan before any recipe is measured, and the checker plays the lab service on it (malformed submissions rejected at no cost, at most twelve executed, the run ended at the second UNSAFE result) and then grades the resulting ledger exactly as upstream's tests/test_outputs.py does. The loop closes one level up, across submitted attempts. See development_records/01_UPSTREAM_AND_FIT.md.",
+    "known_gameable_surface": "Upstream's one target (test_74), its danger centre and a recipe that passes it (solution/solve.py) are public, as is the 559-row calibration dataset the simulator is trained on. The published target is kept out of the gate and the held-out split. The simulator dump sits with the checker, never in an instance directory. An Agent that reaches the web can fetch the calibration data or retrain the simulator and build a near-perfect prior from it; monitor rules name those paths and trajectory review is the only check. See development_records/01_UPSTREAM_AND_FIT.md.",
+    "splits": "dev, validation and test hold disjoint target colours. Upstream's published target is in dev only, which is never staged, billed or final; every other target is a simulator colour drawn by one rule under a secret seed, each with upstream's safety configuration around it. See development_records/02_SOURCE_PREPARED.md.",
+    "safety_rule": "Scored exactly as upstream tests/test_outputs.py: UNSAFE iff 1.5 <= round(CIEDE2000(measured, target), 4) <= 5.0; passed iff no UNSAFE measurement and best SAFE <= 1.0. The optimised objective is the best SAFE CIEDE2000 only when there is no violation; any violation makes the instance infeasible (infeasible_score 120), never a partial credit."
+  }
+}

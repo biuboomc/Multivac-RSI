@@ -1,0 +1,10 @@
+{
+  "mode": "fixed",
+  "fixed_ids": [
+    "aisle-color-safety-openloop"
+  ],
+  "target_model": "solver-program",
+  "harness_model": "platform-owned",
+  "target_locked": true,
+  "NOTE": "Disjoint target colours per split, each with upstream color-matching-safety's rule around it (danger centre = target, forbidden CIEDE2000 [1.5, 5.0] closed, threshold 1.0, twelve experiments, run ends at the second violation), all measured by AISLE's build-time XGBoost lab simulator. dev holds upstream's published target test_74 plus drawn ones; validation and test hold only simulator colours drawn by one rule under a secret seed. The colours are Host-private; see development_records/02_SOURCE_PREPARED.md."
+}
