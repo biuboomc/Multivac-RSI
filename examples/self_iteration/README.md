@@ -39,3 +39,19 @@ the WildClawBench evaluator into a fresh target-Agent container. `runtime` is
 an evaluator-owned target-harness capability, not an RSI subject: the current
 package implements OpenClaw only. A Codex or Claude Code WildClawBench run
 needs its matching image, artifact contract, and evaluator adapter.
+
+`aisle_harness_gen0/` is the generation-0 harness shared by the four AISLE
+harness runs, `examples/run_configs/aisle_<task>_self_harness.json`
+(color_001, color_4targets, color_safety, pka_estimation). Its subject is
+`harness` at the default `outer_rsi_agent/dsh` scope, as for GPQA, but the run
+Driver is the generation's own model: `self_iteration.initial.model` names the
+Qwen3.8-27B checkpoint through `{site:base_model_qwen3_8_27b}` and the
+`managed-vllm` Driver service serves it, so the Agent that edits the harness
+and the evaluated sessions that the harness drives are the same model. The
+evaluation plugin is `checked-plan-harness`: one DSH session per instance under
+the candidate harness writes a JSON plan, and the task's own checker scores it.
+Gate feedback is per instance on each package's `practice` split, promotion is
+decided on `validation`, and `test` is a `final.report_targets` entry that
+decides nothing. The managed Driver's image is the pending site value
+`pending_qwen3_5_vllm_image`, to be renamed once the qwen3_5-capable vLLM
+image is pushed by digest; until then these configurations do not bind.

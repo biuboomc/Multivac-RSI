@@ -37,7 +37,7 @@ report = _report()
 #: package or break the containment rule, since a `package:` reference cannot
 #: reach outside its own package. Counting files instead gave the wrong answer
 #: twice -- a benchmark names its own evaluation in several of its own files.
-SHARED_EVALUATIONS = {"ai4ai-dpo-formal", "harbor-weights", "layer",
+SHARED_EVALUATIONS = {"ai4ai-dpo-formal", "checked-plan-harness", "harbor-weights", "layer",
                       "rsibench-gpqa-weights", "solver-checker"}
 
 
@@ -63,7 +63,11 @@ def test_the_shared_evaluations_are_exactly_the_ones_we_say_they_are():
     package and is named by `rsibench_aime26_configured.json` and by
     `val_aime26_two_inference_libraries.json`, which is the same benchmark with
     two inference libraries bound. Both are listed as shared because the count
-    says so, not because either has become general."""
+    says so, not because either has become general.
+
+    `checked-plan-harness` is shared the way `solver-checker` is: one
+    evaluation over four task packages (the AISLE harness configurations), with
+    every task specific in the package and the configuration."""
     shared, single = set(), set()
     for group, name, packages, configurations, _chose in report.report():
         if group != "rsiplat.task_evaluations":

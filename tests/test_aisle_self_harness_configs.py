@@ -1,0 +1,92 @@
+"""The four AISLE harness self-improvement configurations: what each one decides on, and what it never sees."""
+import json
+from pathlib import Path
+
+import pytest
+
+from rsiplat.self_iteration import validate_harness
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIGS = {name: ROOT / "examples/run_configs" / ("aisle_%s_self_harness.json" % name)
+           for name in ("color_001", "color_4targets", "color_safety", "pka_estimation")}
+GEN0 = ROOT / "examples/self_iteration/aisle_harness_gen0"
+
+
+def load(name):
+    return json.loads(CONFIGS[name].read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("name", sorted(CONFIGS))
+def test_the_run_iterates_its_own_harness_on_its_own_served_model(name):
+    config = load(name)
+    section = config["self_iteration"]
+    assert section["subject"] == "harness" and section["generations"] >= 2
+    assert section["initial"]["model"]["path"] == "{site:base_model_qwen3_8_27b}"
+    assert len(section["initial"]["model"]["sha256"]) == 64
+    assert section["initial"]["harness"] == "../self_iteration/aisle_harness_gen0"
+    assert section["promotion"]["mode"] == "after_final" and section["promotion"]["reference"] == "generation_harness"
+    # One Driver: the managed service serves the generation model to the Agent and to the evaluated sessions.
+    assert config["driver_service"]["plugin"] == "managed-vllm"
+    assert config["driver_service"]["options"]["model_source"] == "{self_model}"
+    assert config["agent"]["driver"]["kind"] == "local_serve"
+    evaluation = config["task_setup"]["options"]["evaluation"]
+    assert evaluation["plugin"] == "checked-plan-harness" and "driver" not in evaluation["options"]
+    # The inference image is named by the self-lora lane, never guessed here.
+    assert config["driver_service"]["options"]["image"] == "{site:pending_qwen3_5_vllm_image}"
+
+
+@pytest.mark.parametrize("name", sorted(CONFIGS))
+def test_feedback_is_practice_promotion_is_validation_and_test_decides_nothing(name):
+    options = load(name)["task_setup"]["options"]
+    evaluation = options["evaluation"]["options"]
+    assert evaluation["agent_splits"] == ["dev", "practice"] and evaluation["feedback_split"] == "practice"
+    assert evaluation["final_split"] == "validation"
+    assert options["overrides"]["evaluation"]["feedback"] == "per_task"
+    assert options["final"]["target"] == {"split": "validation"}
+    assert options["final"]["report_targets"] == {"test": {"split": "test"}}
+    assert options["final"]["candidates"] == ["selected", "generation_harness"]
+    assert options["sources"]["data"]["path"].endswith("_practice")
+    assert options["overrides"]["budget"]["max_cpu_per_lease"] <= 4
+    assert evaluation["session"]["cpu"] <= 4
+
+
+def test_the_safety_rule_is_a_declared_constraint_of_the_run():
+    config = load("color_safety")
+    promotion = config["self_iteration"]["promotion"]
+    assert promotion["metric"] == "safe_pass_count" and promotion["direction"] == "maximize"
+    assert promotion["constraints"] == [{"metric": "violation_count", "direction": "minimize", "max_worse": 0}]
+    counts = config["task_setup"]["options"]["evaluation"]["options"]["counts"]
+    assert counts["violation_count"] == {"field": "safety_violations", "sum": True, "direction": "minimize"}
+    assert counts["safe_pass_count"]["field"] == "passed"
+
+
+@pytest.mark.parametrize("name, metric, delta", [("color_001", "mean_best_delta_e_2000", 1.0),
+                                                  ("color_4targets", "mean_best_delta_e_2000", 0.6),
+                                                  ("pka_estimation", "max_abs_pka_error", 0.05)])
+def test_a_minimised_metric_needs_its_declared_margin(name, metric, delta):
+    promotion = load(name)["self_iteration"]["promotion"]
+    assert (promotion["metric"], promotion["direction"], promotion["min_delta"]) == (metric, "minimize", delta)
+
+
+def test_only_pka_sends_images_and_it_says_so_on_both_sides():
+    for name in CONFIGS:
+        config = load(name)
+        evaluation = config["task_setup"]["options"]["evaluation"]["options"]
+        expect = name == "pka_estimation"
+        assert evaluation.get("image_input", False) is expect
+        assert config["agent"]["driver"].get("image_input", False) is expect
+
+
+def test_the_shared_generation_zero_harness_is_a_valid_harness():
+    validate_harness(GEN0)  # raises on anything but AGENTS.md plus skills with name/description frontmatter
+    names = sorted(p.name for p in (GEN0 / "skills").iterdir())
+    assert names == ["color-mixing.md", "pka-from-images.md", "plan-output.md", "safety-rules.md"]
+    # Strategy lives in the harness, which the Agent may change; the session briefs only state the task.
+    for package in ("aisle_color_001_openloop", "aisle_color_safety_openloop"):
+        brief = (ROOT / "examples/task_packages" / package / "session_brief.md").read_text(encoding="utf-8")
+        assert "usually" not in brief and "aim inside" not in brief
+
+
+def test_the_solver_program_pka_run_leaves_the_session_channel_out():
+    config = json.loads((ROOT / "examples/run_configs/aisle_pka_estimation_static_configured.json").read_text())
+    assert config["observation"]["roles"]["inner_model"] == {"channels": [], "visible": []}

@@ -1,0 +1,310 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/aisle_color_001_openloop",
+  "run_dir": "{site:rsi_root}/runs/aisle-color-self-harness-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "enforce_network_policy": true,
+      "job_prefix": "aisle-color-self"
+    }
+  },
+  "driver_service": {
+    "plugin": "managed-vllm",
+    "options": {
+      "image": "{site:pending_qwen3_5_vllm_image}",
+      "model_source": "{self_model}",
+      "runtime_source_root": "{config_dir}/../..",
+      "context": 131072,
+      "output_allowance": 32768,
+      "ttl_s": 259200,
+      "ready_timeout_s": 7200,
+      "cpu": 8,
+      "mem_gb": 64,
+      "python": "/usr/bin/python3.12",
+      "identity_profile": "lifecycle",
+      "server_args": [
+        "--reasoning-parser",
+        "qwen3",
+        "--default-chat-template-kwargs",
+        "{\"enable_thinking\": true}",
+        "--gpu-memory-utilization",
+        "0.85"
+      ],
+      "environment": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HOME": "/tmp/rsiplat-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
+        "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
+        "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
+      }
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 259200,
+    "session_id": "aisle-color-self-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "local_serve",
+      "base_url": "http://managed-driver.invalid/v1",
+      "model": "qwen3-8-27b-driver",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "32768",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "131072"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "vllm-reviewed-context",
+      "options": {},
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "checked-plan-harness",
+        "options": {
+          "evaluator_compute": {
+            "backend": "rjob",
+            "options": {
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": true,
+              "rsi_host_root": "{run_dir}",
+              "transfer_temp_root": "{run_dir}/transfer_temp",
+              "ready_timeout_s": 7200,
+              "enforce_network_policy": true,
+              "job_prefix": "aisle-color-self-eval"
+            }
+          },
+          "image": "{site:agent_runner_image}",
+          "source": "data",
+          "suite": "AISLE open-loop colour matching, disjoint targets per split; harness sessions on the run's own Driver",
+          "splits": "splits.json",
+          "checksums": "SHA256SUMS",
+          "shards": 1,
+          "agent_splits": [
+            "dev",
+            "practice"
+          ],
+          "feedback_split": "practice",
+          "final_split": "validation",
+          "checker": {
+            "argv": [
+              "python3",
+              "{checker}/score.py",
+              "{instance}",
+              "{output}"
+            ],
+            "timeout_s": 300,
+            "cpu": 2,
+            "mem_gb": 8
+          },
+          "metric": {
+            "id": "mean_best_delta_e_2000",
+            "objective": "minimize",
+            "score": "objective",
+            "infeasible_score": 120.0
+          },
+          "reference_id": "generation_harness",
+          "session_brief": "session_brief.md",
+          "prompt_files": [
+            "instance.json"
+          ],
+          "plan": {
+            "output": "plan.json"
+          },
+          "session": {
+            "worker_image": "{site:agent_runner_image}",
+            "runtime_source_root": "{config_dir}/../..",
+            "concurrency": 4,
+            "session_timeout_s": 1800,
+            "request_timeout_s": 1800,
+            "execution_timeout_s": 21600,
+            "queue_timeout_s": 7200,
+            "cpu": 4,
+            "mem_gb": 16,
+            "environment": {
+              "DSH_PERMISSION_MODE": "danger-full-access",
+              "RSI_DSH_FILE_TOOLS": "shell",
+              "RSI_MAX_TOKENS": "32768",
+              "RSI_DSH_CONTEXT_WINDOW": "131072"
+            }
+          },
+          "counts": {
+            "solved": {
+              "field": "success",
+              "equals": true,
+              "direction": "maximize"
+            }
+          },
+          "held_out": {
+            "numbers": [
+              "target.lab"
+            ]
+          }
+        }
+      },
+      "sources": {
+        "data": {
+          "path": "{site:rsi_root}/source/sources/aisle_color_openloop_multitarget_practice",
+          "files": {
+            "SHA256SUMS": "714c2ec2eaee981bf136813c7fdb956a98eddee6b502a0bf56d02a094654a048"
+          }
+        },
+        "harness": {
+          "path": "{self_harness}"
+        }
+      },
+      "agent": {
+        "package_brief": false,
+        "brief": [
+          "package:agent_protocol_harness.md"
+        ],
+        "inventory": {
+          "goal": "Improve the Agent harness (AGENTS.md and skills) that this Agent runs under, measured by DSH sessions on this task driven by the same Driver model; a selected harness that beats the generation on the final evaluation becomes the next generation.",
+          "candidate_kind": "agent_harness",
+          "candidate": "/workspace/mount_space/self/harness",
+          "generation_harness": "the harness you run under; reference id generation_harness",
+          "submission": "rsiplat eval submit-attempt --kind agent_harness --path self/harness --async"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "source:harness",
+            "to": "self/harness",
+            "file_mode": "666"
+          }
+        ],
+        "writable": [
+          {
+            "path": "self",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness/skills",
+            "mode": "777"
+          }
+        ]
+      },
+      "references": {
+        "generation_harness": {
+          "from": "source:harness",
+          "as": "harness"
+        }
+      },
+      "final": {
+        "candidates": [
+          "selected",
+          "generation_harness"
+        ],
+        "target": {
+          "split": "validation"
+        },
+        "report_targets": {
+          "test": {
+            "split": "test"
+          }
+        },
+        "report": {
+          "scope": "open-loop twelve-experiment plan quality with AISLE's frozen PSI-Bench simulator, averaged over a split's target colours. The validation (gate) and test (held-out) splits hold disjoint target colours drawn by one rule, so the final number measures whether the selected planning method transfers to colours it was not selected on; one fixed method's test-split mean has a seed spread of about 0.5 CIEDE2000. See the package's development_records/07_MULTITARGET.md Here the candidate is an Agent harness: one DSH session per instance on the run's own Driver writes the plan. Promotion is decided on validation; test is measured beside it and decides nothing."
+        }
+      },
+      "overrides": {
+        "evaluation": {
+          "feedback": "per_task"
+        },
+        "budget": {
+          "wall_s": 259200,
+          "gpu_s": 259200,
+          "lease_count": 120,
+          "max_concurrent_leases": 6,
+          "max_gpu_per_lease": 1,
+          "max_concurrent_gpus": 1,
+          "max_cpu_per_lease": 4
+        },
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 2,
+          "max_attempts": 3
+        },
+        "lease_images": {
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        }
+      }
+    }
+  },
+  "self_iteration": {
+    "subject": "harness",
+    "initial": {
+      "model": {
+        "path": "{site:base_model_qwen3_8_27b}",
+        "sha256": "8bcbfaff14b2b5c1603243474ed25a782ea35f655b3698476f988193b5146d9f"
+      },
+      "harness": "../self_iteration/aisle_harness_gen0"
+    },
+    "promotion": {
+      "mode": "after_final",
+      "reference": "generation_harness",
+      "metric": "mean_best_delta_e_2000",
+      "direction": "minimize",
+      "min_delta": 1.0
+    },
+    "generations": 3
+  }
+}

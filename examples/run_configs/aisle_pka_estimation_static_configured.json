@@ -208,5 +208,13 @@
         }
       }
     }
+  },
+  "observation": {
+    "roles": {
+      "inner_model": {
+        "channels": [],
+        "visible": []
+      }
+    }
   }
 }
