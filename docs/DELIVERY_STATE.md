@@ -17,14 +17,14 @@
 | --- | --- | --- |
 | 训练 | **3** | 13 |
 | 推理 | **5** | 10 |
-| 评测 | **21** | 22 |
+| 评测 | **22** | 23 |
 | 性能（走评测契约） | **2** | 2 |
-| 合计 | **31** | 47 |
+| 合计 | **32** | 48 |
 
 训练是 `llamafactory`、`ms_swift` 和 `trl`，推理是 `vllm_batch`、`sglang`、`lmdeploy`、
 `mlx_lm` 和 `tgi`，性能那两个是 `genai_perf` 和 `guidellm`（它们走的是评测契约，被测对象是那次部署本身，
 不是判分端点），
-评测是 8 个 `implemented`（`aar_sycophancy`、`ai4ai_formal`、`godel_host_eval`、`harbor`、
+评测是 9 个 `implemented`（`aar_sycophancy`、`ai4ai_formal`、`checked_plan_harness`、`godel_host_eval`、`harbor`、
 `layer`、`posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）、
 12 个 `smoke_verified`（`browsergym`、`deepeval`、`evalscope`、`inspect_ai`、
 `lighteval`、`lm_eval_harness`、`lmms_eval`、`opencompass`、`promptfoo`、`ragas`、
@@ -274,15 +274,17 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 
 | | 文件 | 行 |
 | --- | --- | --- |
-| 只属于一个 benchmark，可以搬进它的任务包 | 21 | **3439** |
-| 多个 benchmark 共用，留在平台 | 11 | 2786 |
+| 只属于一个 benchmark，可以搬进它的任务包 | 20 | **3330** |
+| 多个 benchmark 共用，留在平台 | 13 | 3303 |
 | 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
 | 什么都到不了，`src/` 和 `examples/` 里也没东西提到 | 2 | 373 |
-| 合计（不含 1 行的 `__init__.py`） | **35** | **6605** |
+| 合计（不含 1 行的 `__init__.py`） | **36** | **7013** |
 
-共用的 11 个文件分成四组：`solver_checker`（578 行，被 16 个任务包和 26 份配置按名字选）、
+共用的 13 个文件分成六组：`solver_checker`（580 行，被 16 个任务包和 26 份配置按名字选）、
 `ai4ai_dpo*` 六个文件（1423 行，2 份配置）、`harbor_*` 两个（397 行，1 个任务包和 2 份配置）、
-`rsibench_gpqa_*` 两个（386 行，两个评测都能到）——它们不是写死的任务配置，而是多个任务
+`rsibench_gpqa_*` 两个（386 行，两个评测都能到）、
+`plan_harness`（396 行，`checked-plan-harness`，4 份 AISLE 配置）、`dsh_harness_worker`（121 行，
+`rsibench-gpqa-harness` 和 `checked-plan-harness` 两个评测都用）——它们不是写死的任务配置，而是多个任务
 按名字选的平台能力。
 脚本自己对账：桶里的文件数和行数必须等于目录里的，因为它一度只覆盖了 35 个文件里的 34 个而没有任何提示。
 量的方法和它错过的几次见[插件引用](PLUGIN_REFERENCES.md)。
@@ -327,9 +329,9 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 
 - 18 个库从 `library_locked` / `descriptor_only` / `adapter_unverified` 走到 `smoke_verified`（其中 3 个已经有适配器，差的只是一次真跑）——
   装得上不等于跑得起来，训练框架要跑完一步、推理框架要真的载入权重。
-- 上面那 3439 行的搬动：它们属于四个 benchmark（`aar-sycophancy-native` 10 个文件 1922 行、
+- 上面那 3330 行的搬动：它们属于四个 benchmark（`aar-sycophancy-native` 10 个文件 1922 行、
   `godel-solver` 4 个 793 行、`posttrain-aime-official` 5 个 419 行、
-  `rsibench-gpqa-harness` 2 个 305 行），每一个都要那个 benchmark 自己的运行来证明没搬坏
+  `rsibench-gpqa-harness` 1 个 196 行），每一个都要那个 benchmark 自己的运行来证明没搬坏
   （各有 worker 侧部件和一份自指纹，读 diff 不够），而这四个都要 GPU。
   唯一纯 CPU 能跑的 `solver_checker` 恰恰在共用那一桶里（16 个任务包、26 份配置选它），不该搬。
 - 五项研究复现的验收（见 [REPRODUCTION_STATUS.md](REPRODUCTION_STATUS.md)）。

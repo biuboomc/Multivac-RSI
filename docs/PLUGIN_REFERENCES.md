@@ -72,6 +72,7 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 | `solver-checker` | **15** | 15 | 平台能力：5 个 CPU 求解任务 + 10 个 Few Shots 探针 |
 | `layer` | 1 | **11** | 平台能力：分层运行的骨架 |
 | `rsibench-gpqa-weights` | 0 | **4** | 平台能力：GPQA 的四种配置 |
+| `checked-plan-harness` | 0 | **4** | 平台能力：四个 AISLE 任务的 harness 自改进 |
 | `harbor-weights` | 1 | 1 | 一个 benchmark |
 | `godel-solver` | 1 | 1 | 一个 benchmark |
 | `posttrain-aime-official` | 0 | 1 | 一个 benchmark |
@@ -84,17 +85,17 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 
 | | 文件 | 行 |
 | --- | --- | --- |
-| 只属于一个 benchmark，可以搬 | 21 | **3439** |
-| 多个 benchmark 共用，留在平台 | 11 | 2786 |
+| 只属于一个 benchmark，可以搬 | 20 | **3330** |
+| 多个 benchmark 共用，留在平台 | 13 | 3303 |
 | 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
 | 什么都到不了，`src/` 和 `examples/` 里也没东西提到 | 2 | 373 |
-| 合计（不含 1 行的 `__init__.py`） | **35** | **6605** |
+| 合计（不含 1 行的 `__init__.py`） | **36** | **7013** |
 
-**可以搬的 21 个文件 3439 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
+**可以搬的 20 个文件 3330 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
 来证明没搬坏——它们各自都有 worker 侧部件和一份自指纹，"代码一字不改、只换位置"也不能靠读代码确认。
 它们属于四个 benchmark，四个都要 GPU：`aar-sycophancy-native`（10 个文件 1922 行，
 要判分端点加一次 reviewed train）、`godel-solver`（4 个 793 行）、
-`posttrain-aime-official`（5 个 419 行）、`rsibench-gpqa-harness`（2 个 305 行）。
+`posttrain-aime-official`（5 个 419 行）、`rsibench-gpqa-harness`（1 个 196 行）。
 唯一能在纯 CPU 上跑出结果的 `solver_checker`，恰恰在共用那一桶里（16 个任务包、26 份配置选它），不该搬。
 
 **顺带量出来的两个文件**：`godel_reference_replay`（111 行）和 `rsibench_gpqa_projection`
