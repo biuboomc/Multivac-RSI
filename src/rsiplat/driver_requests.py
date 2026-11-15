@@ -57,11 +57,21 @@ def openai_usage_tokens(response: Mapping, *, protocol: str) -> int:
     return total
 
 
-def _stream_facts(receipt: Mapping) -> dict | None:
-    """A streamed receipt's counts; a stream's text never passes through here."""
+def _stream_facts(receipt: Mapping, finish_reason: str | None = None) -> dict | None:
+    """A streamed receipt's counts and stop reason; a stream's text never passes through here.
+
+    The stop reason is what the stream's own events said
+    (:attr:`rsiplat.driver_streams.OpenAIStreamUsage.finish_reason`): a usage
+    object carries none, so a stream settled from usage alone recorded every
+    reply's ``finish_reason`` as unknown -- including the ``length`` stops an
+    empty answer is diagnosed from.
+    """
     from rsiplat.driver_reply import checked_facts, usage_facts
     try:
-        return checked_facts(usage_facts(receipt.get('usage'))) or None
+        facts = usage_facts(receipt.get('usage'))
+        if isinstance(finish_reason, str) and finish_reason:
+            facts['finish_reason'] = finish_reason
+        return checked_facts(facts) or None
     except Exception:  # noqa: BLE001 - diagnostics never fail a billed reply
         return None
 
@@ -141,11 +151,11 @@ class BudgetedDriverRequests:
             try:receipt=parser.finish()
             except DriverUsageUnavailable:self.budget.mark_token_request_uncertain(identity)
             else:self.budget.settle_token_request(identity,openai_usage_tokens(receipt,protocol=protocol),
-                                                  reply=_stream_facts(receipt))
+                                                  reply=_stream_facts(receipt,parser.finish_reason))
             raise
         else:
             self.budget.settle_token_request(identity,openai_usage_tokens(receipt,protocol=protocol),
-                                             reply=_stream_facts(receipt))
+                                             reply=_stream_facts(receipt,parser.finish_reason))
         finally:
             # Resource cleanup must not rewrite accounting or resend a request.
             close=getattr(source,'close',None)

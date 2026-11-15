@@ -27,6 +27,10 @@ class OpenAIStreamUsage:
         self.chunk_limit=max_chunk_bytes
         self._buffer=b'';self._data=[];self._event_size=0
         self._receipt=None;self._response_id=None;self._terminal=False;self._invalid=False
+        #: Why the provider stopped generating, as the stream itself said it.
+        #: Diagnostic only: it is kept beside the usage receipt, never in it,
+        #: so a stream that names no reason meters exactly as before.
+        self.finish_reason=None
 
     def _fail(self, message):
         self._invalid=True
@@ -39,6 +43,12 @@ class OpenAIStreamUsage:
         if self._response_id is not None and identity!=self._response_id:
             self._fail('streaming response identity changed')
         self._response_id=identity
+
+    def _note_finish(self, reason):
+        # Short provider names only (``stop``, ``length``, ``max_tokens``...);
+        # anything else is not a stop reason and is not recorded.
+        if isinstance(reason,str) and reason and len(reason)<=64:
+            self.finish_reason=reason
 
     def _usage(self, response):
         try:openai_usage_tokens(response,protocol=self.protocol)
@@ -82,6 +92,15 @@ class OpenAIStreamUsage:
             placeholder=(isinstance(usage,Mapping) and not {'prompt_tokens','completion_tokens'}&set(usage)
                          and all(type(item) is int and item==0 for item in usage.values()))
             if usage is not None and not placeholder:self._usage(value)
+            # The stop reason rides on the last content chunk's choice, not on
+            # the usage chunk that follows it; a streamed reply has no other
+            # place that says it, which is why 312 of 321 ``llm`` rows of a
+            # tasr26 run settled with ``finish_reason`` null.
+            choices=value.get('choices')
+            if isinstance(choices,list):
+                for choice in choices:
+                    if isinstance(choice,Mapping) and choice.get('index',0)==0:
+                        self._note_finish(choice.get('finish_reason'))
             return
         if self.protocol=='messages':
             # message_start carries input counters; each message_delta carries
@@ -100,6 +119,8 @@ class OpenAIStreamUsage:
                 if self._messages_usage is None or not isinstance(usage,Mapping):
                     self._fail('Messages delta lacks usage or precedes start')
                 self._messages_usage.update({key:item for key,item in usage.items() if item is not None})
+                delta=value.get('delta')
+                if isinstance(delta,Mapping):self._note_finish(delta.get('stop_reason'))
             elif kind=='message_stop':
                 if self._messages_usage is None:self._fail('Messages stream stopped before start')
                 self._usage({'usage':self._messages_usage});self._terminal=True
@@ -112,6 +133,9 @@ class OpenAIStreamUsage:
             if not isinstance(response,Mapping) or response.get('status')!=expected:
                 self._fail('Responses terminal status is inconsistent')
             self._usage(response);self._terminal=True
+            incomplete=response.get('incomplete_details')
+            self._note_finish(incomplete.get('reason') if isinstance(incomplete,Mapping)
+                              and incomplete.get('reason') else response.get('status'))
 
     def feed(self, chunk: bytes):
         if self._invalid:self._fail('driver stream is already invalid')

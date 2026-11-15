@@ -504,3 +504,44 @@ def test_an_empty_identity_that_is_not_the_azure_preamble_is_still_refused(chunk
     parser=OpenAIStreamUsage('chat_completions')
     with pytest.raises(DriverUsageUnavailable):
         parser.feed(b'data: '+json.dumps(chunk).encode()+b'\n\n')
+
+
+# ---------------------------------------------- a stream's own stop reason
+
+def _settled_reply(tmp_path,protocol,wire):
+    gate,budget,_=gateway(tmp_path)
+    list(gate.execute_stream(operation=protocol,payload=b'input',token_bound=60,protocol=protocol,
+        request_id='reason',send=lambda:[wire]))
+    (row,)=budget.ledger.of_kind(LedgerKind.LLM)
+    return row.data.get('reply') or {}
+
+
+def test_a_chat_stream_settles_with_the_stop_reason_its_last_choice_named(tmp_path):
+    # The reason rides on the last content chunk; the usage chunk after it has
+    # no choices. Settling from usage alone recorded it as unknown.
+    wire=(frame({'id':'chat1','choices':[{'index':0,'delta':{'content':'x'},'finish_reason':None}]})
+        +frame({'id':'chat1','choices':[{'index':0,'delta':{},'finish_reason':'length'}]})
+        +frame({'id':'chat1','choices':[],'usage':{'prompt_tokens':20,'completion_tokens':5,
+            'completion_tokens_details':{'reasoning_tokens':5}}})+b'data: [DONE]\n\n')
+    reply=_settled_reply(tmp_path,'chat_completions',wire)
+    assert reply['finish_reason']=='length' and reply['reasoning_tokens']==5
+
+
+def test_a_messages_stream_settles_with_its_delta_stop_reason(tmp_path):
+    wire=(frame({'type':'message_start','message':{'id':'m1','usage':{'input_tokens':20,'output_tokens':1}}})
+        +frame({'type':'content_block_delta','delta':{'type':'text_delta','text':'x'}})
+        +frame({'type':'message_delta','delta':{'stop_reason':'max_tokens'},'usage':{'output_tokens':5}})
+        +frame({'type':'message_stop'}))
+    assert _settled_reply(tmp_path,'messages',wire)['finish_reason']=='max_tokens'
+
+
+def test_a_responses_stream_settles_with_its_incomplete_reason(tmp_path):
+    wire=frame({'type':'response.incomplete','response':{'id':'r1','status':'incomplete',
+        'incomplete_details':{'reason':'max_output_tokens'},'usage':{'input_tokens':20,'output_tokens':5}}})
+    assert _settled_reply(tmp_path,'responses',wire)['finish_reason']=='max_output_tokens'
+    assert _settled_reply(tmp_path/'b','responses',response_stream())['finish_reason']=='completed'
+
+
+def test_a_stream_that_names_no_reason_still_settles_with_its_counts(tmp_path):
+    reply=_settled_reply(tmp_path,'chat_completions',chat_stream())
+    assert 'finish_reason' not in reply and reply['completion_tokens']==5
