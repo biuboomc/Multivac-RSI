@@ -1277,6 +1277,12 @@ CATALOG: tuple[LibraryEntry, ...] = (
                  "run a submitted solver program and check its certificate",
                  status="implemented", entrypoint="rsiplat.task_evaluations.solver_checker:SolverCheckerEvaluation",
                  notes="fifteen packages share it: the ten Few Shots probes and the five challenge tasks"),
+    LibraryEntry("eval", "checked_plan_harness", "rsiplat",
+                 "score an Agent harness by sessions whose JSON plans a task checker scores",
+                 status="implemented", entrypoint="rsiplat.task_evaluations.plan_harness:PlanHarnessEvaluation",
+                 notes="the solver-checker source, splits and checker with the plan in the solver's place; one"
+                       " fresh DSH session per instance under the candidate harness, driven by the run's own"
+                       " Driver; images only as session_inline observation channels; no launch yet"),
     LibraryEntry("eval", "rsibench_gpqa_heval", "rsiplat",
                  "score a weights candidate on a fixed GPQA Diamond split",
                  status="implemented", entrypoint="rsiplat.task_evaluations.gpqa:GpqaWeightsEvaluation",

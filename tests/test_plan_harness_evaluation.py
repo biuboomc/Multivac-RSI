@@ -1,0 +1,297 @@
+"""checked-plan-harness: a harness scored by sessions whose JSON plans the task's own checker scores.
+
+The sessions themselves need DSH and a model; here they are replaced by canned
+replies, and everything after them -- plan extraction, the packed plan
+program, the offline solver and checker leases, the metrics, the declared
+counts, the receipt, staging and the held-out fingerprints -- is real.
+"""
+import json
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from rsiplat.agent_driver import AgentDriverSpec
+from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from rsiplat.heldout_guard import RECORD, HeldOutGuard, HeldOutLeak
+from rsiplat.observation import load_declaration, resolve_plan
+from rsiplat.score_backends import plan_harness as backend_module
+from rsiplat.score_backends.plan_harness import count_metrics, extract_plan, instance_prompt
+from rsiplat.task_evaluation import TaskContext
+from rsiplat.task_evaluations.plan_harness import PlanHarnessEvaluation, values_at
+from test_observation_session_inline import png
+from test_solver_checker_evaluation import CHECKER, IMAGE, INSTANCES, OPTIMAL, task
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = "---\nname: plans\ndescription: Write plans.\n---\nPick the largest values first.\n"
+
+
+def source(tmp_path, images=False):
+    root = tmp_path / "source"
+    for name, (values, target) in INSTANCES.items():
+        folder = root / "instances" / name
+        folder.mkdir(parents=True)
+        (folder / "items.json").write_text(json.dumps({"values": values, "target": target}))
+        (folder / "answer_key.json").write_text(json.dumps({"best": OPTIMAL[name]}))
+        if images:
+            (folder / "plots").mkdir()
+            (folder / "plots/p.png").write_bytes(png(6, 5, seed=len(name) + values[0]))
+    (root / "checker").mkdir()
+    (root / "checker" / "check.py").write_text(CHECKER)
+    refs = dict(OPTIMAL)
+    refs["f"] = 1
+    (root / "instances/f").mkdir()
+    (root / "instances/f/items.json").write_text(json.dumps({"values": [4, 4], "target": 4}))
+    (root / "instances/f/answer_key.json").write_text("{}")
+    if images:
+        (root / "instances/f/plots").mkdir()
+        (root / "instances/f/plots/p.png").write_bytes(png(6, 5, seed=99))
+    (root / "references.json").write_text(json.dumps(refs))
+    return root
+
+
+def harness(root, text="Solve it."):
+    (root / "skills").mkdir(parents=True)
+    (root / "AGENTS.md").write_text(text)
+    (root / "skills/plans.md").write_text(SKILL)
+    return root
+
+
+def package(tmp_path):
+    root = tmp_path / "package"
+    root.mkdir(exist_ok=True)
+    (root / "session_brief.md").write_text("Pick item indices whose values reach the target. Fewer is better.\n")
+    return SimpleNamespace(task_spec=task(), root=root, host=SimpleNamespace(manifest={}))
+
+
+def plugin(tmp_path, **changes):
+    options = dict(evaluator_compute={"backend": "local", "options": {"root": str(tmp_path / "units")}},
+        image=IMAGE, source="toy", reference_id="generation_harness", suite="toy plans", require_offline=False,
+        splits={"dev": ["a"], "practice": ["f"], "validation": ["b", "c"], "test": ["d", "e"]},
+        agent_splits=["dev", "practice"], feedback_split="practice", final_split="validation",
+        checker={"argv": ["python3", "{checker}/check.py", "{instance}", "{output}"], "timeout_s": 20},
+        metric={"id": "mean_items", "objective": "minimize", "score": "objective", "infeasible_score": 99.0},
+        session_brief="session_brief.md", prompt_files=["items.json"], plan={"output": "picked.json"},
+        session={"worker_image": IMAGE, "runtime_source_root": str(ROOT), "cpu": 2},
+        counts={"solved": {"field": "feasible", "equals": True, "direction": "maximize"}},
+        held_out={"numbers": ["values"]})
+    options.update(changes)
+    return PlanHarnessEvaluation(**options)
+
+
+def bound(tmp_path, evaluation, plan=None, images=False):
+    context = TaskContext(package=package(tmp_path), sources={"toy": source(tmp_path, images)},
+                          observation_plan=plan)
+    fields = evaluation.prepare(context)
+    context.host = SimpleNamespace(run_dir=tmp_path / "run")
+    context.private_dir = tmp_path / "run/control/task"
+    context.private_dir.mkdir(parents=True)
+    facts = evaluation.freeze(context)
+    stage = tmp_path / "stage"
+    evaluation.stage(context, stage)
+    registry = default_evaluation_registry()
+    evaluation.bind(context, registry, tmp_path / "workspace")
+    return {**fields, "modality": "llm", "feedback": "aggregate"}, facts, stage, registry
+
+
+def canned(replies):
+    """Stand-in for the session lease: one reply per instance, keyed by instance id."""
+    seen = []
+
+    def sessions(self, candidate, split, ids, run_dir, driver, environment, credential):
+        seen.append((split, list(ids), (Path(candidate) / "AGENTS.md").read_text()))
+        return [{"id": name, "status": "ok", "final": replies.get(name, "I could not decide.")} for name in ids]
+
+    @contextmanager
+    def driver(self):
+        yield {"base_url": "http://managed.invalid/v1"}, {}, None
+    return sessions, driver, seen
+
+
+def test_plans_are_extracted_from_the_last_fenced_json_block():
+    data, reason = extract_plan("Thinking.\n```json\n[0]\n```\nthen\n```json\n[1, 3]\n```", 1000)
+    assert json.loads(data) == [1, 3] and reason is None
+    assert extract_plan("no block", 1000) == (None, "no_json_block")
+    assert extract_plan("```json\n[1,\n```", 1000) == (None, "invalid_json")
+    assert extract_plan("```json\n" + json.dumps(list(range(500))) + "\n```", 100) == (None, "plan_too_large")
+
+
+def test_counts_read_the_checkers_own_fields():
+    results = {"a": {"feasible": True, "reason": "x", "targets_solved": 3},
+               "b": {"feasible": False, "reason": "safety_violation", "targets_solved": 1}}
+    counts = {"violations": {"field": "reason", "equals": "safety_violation"},
+              "solved": {"field": "targets_solved", "sum": True}}
+    assert count_metrics(counts, results, ["a", "b"]) == {"violations": 1.0, "solved": 4.0}
+
+
+def test_a_prompt_carries_the_brief_the_allow_listed_files_and_the_image_names(tmp_path):
+    folder = tmp_path / "x"
+    folder.mkdir()
+    (folder / "items.json").write_text('{"values": [1]}')
+    text = instance_prompt("Brief.", folder, ["items.json"], ["observations/plots/p.png"])
+    assert text.startswith("Brief.") and '{"values": [1]}' in text and "observations/plots/p.png" in text
+    assert text.endswith("Write nothing after that block.")
+
+
+def test_values_at_walks_dotted_paths_and_lists():
+    body = {"target": {"lab": [1, 2, 3]}, "targets": [{"lab": [4, 5, 6]}, {"lab": [7, 8, 9]}]}
+    assert values_at(body, "target.lab") == [[1, 2, 3]]
+    assert values_at(body, "targets[*].lab") == [[4, 5, 6], [7, 8, 9]]
+    assert values_at(body, "missing.lab") == []
+
+
+def test_the_agent_sees_its_splits_as_sessions_do_and_never_a_reference_or_the_checker(tmp_path):
+    evaluation = plugin(tmp_path)
+    target, facts, stage, _registry = bound(tmp_path, evaluation)
+    try:
+        assert sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()) == [
+            "dev/instances/a/items.json", "evaluated_sessions/session_brief.md", "practice/instances/f/items.json"]
+        assert target["adapter"] == "checked_plan_harness" and target["candidate_kind"] == "agent_harness"
+        assert [m["id"] for m in target["metrics"]] == ["mean_items", "feasible_rate", "solved"]
+        assert target["baseline"]["comparison"] == "generation_harness"
+        assert facts["held_out_splits"] == ["validation", "test"] and facts["candidate_kind"] == "agent_harness"
+        assert not any(key.startswith("solver_") for key in facts)
+    finally:
+        evaluation.close(None)
+
+
+def test_held_out_instances_are_fingerprinted_for_the_training_guard(tmp_path):
+    evaluation = plugin(tmp_path)
+    bound(tmp_path, evaluation)
+    try:
+        record = json.loads((tmp_path / "run" / RECORD).read_text())
+        assert sorted(item["id"] for item in record["instances"]) == ["b", "c", "d", "e"]
+        assert [item["numbers"] for item in record["instances"] if item["id"] == "b"] == [[[5, 5, 5, 20]]]
+        guard = HeldOutGuard.load(tmp_path / "run")
+        data = tmp_path / "data.jsonl"
+        data.write_text(json.dumps({"text": "values 5, 5, 5, 20 and target 20"}) + "\n")
+        with pytest.raises(HeldOutLeak):
+            guard.check(data)
+        data.write_text(json.dumps({"text": "practice values 4, 4"}) + "\n")
+        guard.check(data)
+    finally:
+        evaluation.close(None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the packed plan program is a POSIX shell script")
+def test_plans_are_scored_by_the_tasks_checker_in_offline_leases(tmp_path, monkeypatch):
+    evaluation = plugin(tmp_path)
+    target, _facts, _stage, registry = bound(tmp_path, evaluation)
+    sessions, driver, seen = canned({"b": "Largest first.\n```json\n[3]\n```",
+                                     "c": "```json\n[0, 1, 2, 3]\n```"})
+    monkeypatch.setattr(backend_module.PlanHarnessScorer, "_sessions", sessions)
+    monkeypatch.setattr(backend_module.PlanHarnessScorer, "_session_driver", driver)
+    candidate = harness(tmp_path / "frozen/candidate", "Largest values first.")
+    runner = evaluation_backend_from_config({**target, "split": "validation"}, registry=registry)
+    try:
+        digest = evaluation.candidate_digest(candidate)
+        configured = {**target, "split": "validation", "execution_context": {"candidate_sha256": digest}}
+        handle = runner.evaluate(candidate, configured, run_dir=tmp_path / "eval/v")
+        assert runner.wait(handle, timeout_s=120).state == "completed"
+        receipt = runner.receipt(handle)
+        # b: one item reaches 20; c: four items (the plan is valid, just not short).
+        assert dict(receipt.metrics) == {"mean_items": 2.5, "feasible_rate": 1.0, "solved": 2.0}
+        assert receipt.metadata["plans_extracted"] == 2
+        assert seen == [("validation", ["b", "c"], "Largest values first.")]
+        rows = [json.loads(line) for line in (tmp_path / "eval/v/sessions.jsonl").read_text().splitlines()]
+        assert [row["plan"] for row in rows] == ["extracted", "extracted"]
+    finally:
+        runner.close()
+        evaluation.close(None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the packed plan program is a POSIX shell script")
+def test_a_reply_without_a_plan_scores_the_infeasible_penalty(tmp_path, monkeypatch):
+    evaluation = plugin(tmp_path)
+    target, _facts, _stage, registry = bound(tmp_path, evaluation)
+    sessions, driver, _seen = canned({"b": "```json\n[3]\n```"})
+    monkeypatch.setattr(backend_module.PlanHarnessScorer, "_sessions", sessions)
+    monkeypatch.setattr(backend_module.PlanHarnessScorer, "_session_driver", driver)
+    candidate = harness(tmp_path / "frozen/candidate")
+    runner = evaluation_backend_from_config({**target, "split": "validation"}, registry=registry)
+    try:
+        configured = {**target, "split": "validation",
+                      "execution_context": {"candidate_sha256": evaluation.candidate_digest(candidate)}}
+        handle = runner.evaluate(candidate, configured, run_dir=tmp_path / "eval/v")
+        assert runner.wait(handle, timeout_s=120).state == "completed"
+        assert dict(runner.receipt(handle).metrics) == {"mean_items": 50.0, "feasible_rate": 0.5, "solved": 1.0}
+    finally:
+        runner.close()
+        evaluation.close(None)
+
+
+def test_the_live_agent_tree_is_never_scored(tmp_path, monkeypatch):
+    evaluation = plugin(tmp_path)
+    bound(tmp_path, evaluation)
+    try:
+        live = harness(tmp_path / "workspace/self/harness")
+        with pytest.raises(ValueError, match="Host-frozen candidate"):
+            evaluation.scorer(live, split="validation", run_dir=tmp_path / "eval/live")
+    finally:
+        evaluation.close(None)
+
+
+def session_plan():
+    return resolve_plan(load_declaration({
+        "schema_version": "rsiplat.observations.v1",
+        "sources": [{"id": "instance_plots", "modality": "image", "origin": "instance_files",
+                     "paths": ["plots/*.png"], "visible_to": ["inner_model"]}],
+        "channels": [{"id": "session_plots", "role": "inner_model", "modality": "image",
+                      "delivery": "session_inline", "sources": ["instance_plots"], "media_types": ["image/png"],
+                      "max_images": 2, "max_bytes_per_image": 65536, "required": True}]}))
+
+
+def test_session_images_are_staged_beside_the_allow_listed_files_and_declared_in_the_protocol(tmp_path):
+    evaluation = plugin(tmp_path, image_input=True)
+    target, facts, stage, _registry = bound(tmp_path, evaluation, plan=session_plan(), images=True)
+    try:
+        assert (stage / "dev/instances/a/plots/p.png").is_file()
+        assert not (stage / "dev/instances/a/answer_key.json").exists()
+        assert facts["session_images"] == ["session_plots"]
+        assert evaluation.protocol["session_channels"] == ["session_plots"]
+        assert evaluation.protocol["harness_session"]["image_input"] is True
+    finally:
+        evaluation.close(None)
+
+
+def test_a_package_that_sends_session_images_needs_image_input(tmp_path):
+    evaluation = plugin(tmp_path)
+    context = TaskContext(package=package(tmp_path), sources={"toy": source(tmp_path, True)},
+                          observation_plan=session_plan())
+    with pytest.raises(ValueError, match="set image_input"):
+        evaluation.prepare(context)
+
+
+def _agent(image_input):
+    return SimpleNamespace(driver=AgentDriverSpec(kind="local_serve", base_url="http://m.invalid/v1", model="self",
+                                                  api_protocol="chat_completions",
+                                                  output_limit_parameter="max_tokens", image_input=image_input))
+
+
+def test_the_evaluated_session_is_declared_for_the_preflight():
+    engine, driver = PlanHarnessEvaluation.evaluated_session({"image_input": True}, _agent(True))
+    assert engine == "dsh" and driver.image_input is True and driver.model == "self"
+    with pytest.raises(ValueError, match="must equal agent.driver.image_input"):
+        PlanHarnessEvaluation.evaluated_session({"image_input": True}, _agent(False))
+    external = {"driver": {"kind": "openai_compatible", "base_url": "http://gw.invalid/v1", "model": "vision",
+                           "api_key_env": "RSI_DRIVER_KEY", "api_protocol": "chat_completions",
+                           "output_limit_parameter": "max_tokens"}, "image_input": True}
+    engine, driver = PlanHarnessEvaluation.evaluated_session(external, _agent(False))
+    assert driver.model == "vision" and driver.image_input is True
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"agent_splits": ["dev", "validation"]}, "final split cannot be Agent-visible"),
+    ({"prompt_files": ["../x.json"]}, "plain relative path"),
+    ({"counts": {"solved": {"field": "feasible"}}}, "exactly one"),
+    ({"counts": {"mean_items": {"field": "feasible", "equals": True}}}, "other than the metric"),
+    ({"session": {"worker_image": IMAGE, "runtime_source_root": "x", "environment": {"PYTHONPATH": "/x"}}},
+     "cannot replace runtime selection"),
+    ({"plan": {"output": "picked.json", "max_bytes": 0}}, "max_bytes"),
+    ({"held_out": {"numbers": [""]}}, "dotted path"),
+])
+def test_invalid_options_fail_at_construction(tmp_path, changes, message):
+    with pytest.raises(ValueError, match=message):
+        plugin(tmp_path, **changes)
