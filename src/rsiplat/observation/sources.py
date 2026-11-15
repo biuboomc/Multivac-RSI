@@ -44,7 +44,8 @@ ORIGINS = (WORKSPACE_FILES, ENVIRONMENT_STEP)
 RESERVED_ORIGINS = {
     "evaluation_feedback": "evaluation feedback as a source is not produced yet",
     "rollout_recording": "rollout recordings as a source are not produced yet",
-    "transform_output": "a transform's output is a channel, produced by a registered transform",
+    "transform_output": "a transform's output is a channel; an Agent defines one with a define_channel patch, "
+                        "not a package with a source",
 }
 
 MEDIA_TYPES = ("image/png", "image/jpeg", "image/webp")

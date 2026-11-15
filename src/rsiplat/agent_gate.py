@@ -140,6 +140,10 @@ class AgentGateHandler:
         #: Mixed mode (``rsiplat.loop_session``): the configured loop's hand-over
         #: to this Agent session. ``None`` for every run without one.
         self._loop_action = None
+        #: The run's derived observation channels (``rsiplat.observation.derived``):
+        #: ``observation.status`` and ``observation.patch``. ``None`` when the
+        #: run's Agent observes no declared channel.
+        self._observation_action = None
         self._storage_guard = None
         self._as_host = False
 
@@ -162,6 +166,9 @@ class AgentGateHandler:
 
     def set_loop_action(self, action) -> None:
         self._loop_action = action
+
+    def set_observation_action(self, action) -> None:
+        self._observation_action = action
 
     def host_handle(self, req: Mapping[str, Any]) -> dict[str, Any]:
         """Host enters through this gate. Sealed roles such as HEVAL are allowed.
@@ -255,6 +262,18 @@ class AgentGateHandler:
                 except Exception as error:
                     _LOG.error("layer operation %s failed", op, exc_info=error)
                     raise ChildRunError("layer operation failed; diagnostics retained by Host") from error
+            if op.startswith("observation."):
+                from rsiplat.observation.errors import ObservationError
+                if self._as_host:
+                    raise PermissionError("observation operations require an Agent request")
+                if self._observation_action is None:
+                    return _err(ObservationError("this run's Agent has no observation plan to derive channels from"),
+                                typ="ObservationError", code="not_configured")
+                try:
+                    return _ok(self._observation_action.call(op.split(".", 1)[1],
+                                                             {key: value for key, value in req.items() if key != "op"}))
+                except ObservationError as error:
+                    return _err(error, typ="ObservationError", code=getattr(error, "code", "invalid"))
             if op.startswith("action."):
                 from rsiplat.task_actions import TaskActionError
                 if self._task_actions is None:
@@ -670,6 +689,9 @@ class AgentGateServer:
 
     def set_loop_action(self, action) -> None:
         self._handler.set_loop_action(action)
+
+    def set_observation_action(self, action) -> None:
+        self._handler.set_observation_action(action)
 
     def set_trajectory(self, journal: Any | None) -> None:
         """Attach the Host Monitor journal. Gate audit JSONL stays argv-free."""

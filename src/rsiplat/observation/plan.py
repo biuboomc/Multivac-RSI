@@ -46,6 +46,7 @@ from rsiplat.observation.delivery import WORKSPACE_FILE
 from rsiplat.observation.errors import ObservationError
 from rsiplat.observation.roles import INNER_MODEL, OUTER_AGENT, ROLES
 from rsiplat.observation.sources import ID, WORKSPACE_FILES
+from rsiplat.observation.transforms import AGENT_SCRIPT
 
 PLAN_SCHEMA = "rsiplat.observation_plan.v1"
 RECORD_SCHEMA = "rsiplat.observation_record.v1"
@@ -135,6 +136,24 @@ class ObservationPlan:
 
     def visible(self, role) -> list:
         return list(((self.resolved.get("roles") or {}).get(role) or {}).get("visible") or [])
+
+    def derived_channels(self, role=OUTER_AGENT) -> list:
+        """The channels the Agent defined at run time (transform ``agent_script``)."""
+        return [c for c in self.channels(role) if (c.get("transform") or {}).get("plugin") == AGENT_SCRIPT]
+
+    def with_derived(self, channels) -> "ObservationPlan":
+        """This plan with ``channels`` as the outer Agent's derived channels, replacing earlier ones.
+
+        The package's channels, the visible sets and the sealed references are
+        unchanged; the digest changes because the channel list does.
+        """
+        if not self.resolved:
+            raise ObservationError("a run with no observation plan has no channels to derive from")
+        resolved = json.loads(json.dumps(self.resolved))
+        role = resolved["roles"][OUTER_AGENT]
+        kept = [c for c in role["channels"] if (c.get("transform") or {}).get("plugin") != AGENT_SCRIPT]
+        role["channels"] = kept + [json.loads(json.dumps(c)) for c in channels]
+        return ObservationPlan(resolved, self.sources)
 
     def role_declaration(self, role=OUTER_AGENT) -> dict:
         """The role's channels in the declaration shape :func:`index_observations` reads."""

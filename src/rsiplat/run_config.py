@@ -1319,6 +1319,10 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     if Path(compute.host_mount_path(lease)).resolve()!=resume.workspace.resolve():
                         raise ValueError('restored Compute workspace differs')
                     setup.restore_worker(host,package,compute,lease)
+                bind_derived = getattr(setup, "bind_derived_observation", None)
+                if callable(bind_derived):
+                    # Agent-defined observation channels (rsiplat.observation.derived).
+                    bind_derived(host, spec)
                 if host._eval_broker is None:
                     raise ValueError("task setup did not bind configured evaluation before Agent execution")
                 if config.training:

@@ -31,6 +31,9 @@ STEP_REQUEST = "step_request"
 TOOL_RESULT = "tool_result"
 
 INDEX_SCHEMA = "rsiplat.observation_index.v1"
+#: A text channel's files (a derived channel may be text): their names and type.
+TEXT_MEDIA_TYPE = "text/plain"
+TEXT_EXTENSIONS = (".txt", ".md", ".csv", ".tsv", ".json")
 #: Where the Agent's index lives inside its staged workspace.
 INDEX_PATH = ".rsi/observations.json"
 
@@ -67,7 +70,7 @@ def _matches(rel, patterns):
 
 
 def index_observations(stage, declaration, *, sealed=frozenset(), hidden=()) -> dict:
-    """Check every declared image in ``stage`` and write the Agent's index.
+    """Check every declared image (or text file) in ``stage`` and write the Agent's index.
 
     ``declaration`` holds the channels delivered to the Agent; ``hidden`` is
     ``(source id, globs)`` for each declared workspace source outside the
@@ -79,7 +82,7 @@ def index_observations(stage, declaration, *, sealed=frozenset(), hidden=()) -> 
     any staged file has the bytes of sealed material.
     """
     stage = Path(stage).resolve(strict=True)
-    entries, claimed = [], {}
+    entries, texts, claimed = [], [], {}
     files = list(_walk(stage))
     refuse_sealed(files, sealed)
     for source, patterns in hidden:
@@ -94,6 +97,9 @@ def index_observations(stage, declaration, *, sealed=frozenset(), hidden=()) -> 
         label = "observation channel " + channel["id"]
         if not matched and channel["required"]:
             raise ObservationError(label + " is required and no staged file matches its paths")
+        if channel.get("modality", "image") == "text":
+            texts.extend(_text_entries(channel, matched, claimed, label))
+            continue
         if len(matched) > channel["max_images"]:
             raise ObservationError("%s holds %d images, more than its max_images %d"
                                    % (label, len(matched), channel["max_images"]))
@@ -127,16 +133,61 @@ def index_observations(stage, declaration, *, sealed=frozenset(), hidden=()) -> 
         "schema_version": INDEX_SCHEMA,
         "how_to_read": "Each path is an image file in this workspace, relative to its root. Open it with "
                        "your harness's own image-reading tool; reading it as text shows only bytes.",
-        "channels": [{"id": c["id"], "description": c["description"], "delivery": c["delivery"],
-                      "keep_last": c["history"]["keep_last"],
-                      "count": sum(1 for e in entries if e["channel"] == c["id"])}
+        "channels": [_summary(c, entries + texts)
                      for c in declaration["channels"] if c.get("delivery", WORKSPACE_FILE) == WORKSPACE_FILE],
         "images": entries,
     }
+    if any(c.get("modality", "image") == "text" for c in declaration["channels"]):
+        # Only an index with a text channel says so, so an image-only index is
+        # byte for byte what it was before text channels existed.
+        index["how_to_read"] += " Each path under texts is a UTF-8 text file; read it as text."
+        index["texts"] = texts
     target = stage / INDEX_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
     return index
+
+
+def _summary(channel, entries) -> dict:
+    out = {"id": channel["id"], "description": channel["description"], "delivery": channel["delivery"],
+           "keep_last": channel["history"]["keep_last"],
+           "count": sum(1 for e in entries if e["channel"] == channel["id"])}
+    if channel.get("modality", "image") != "image":
+        out["modality"] = channel["modality"]
+    if "provenance" in channel:
+        out["provenance"] = dict(channel["provenance"])
+    return out
+
+
+def _text_entries(channel, matched, claimed, label) -> list:
+    """The checked entries of a text channel: regular UTF-8 files inside its budget."""
+    if len(matched) > channel["max_files"]:
+        raise ObservationError("%s holds %d files, more than its max_files %d"
+                               % (label, len(matched), channel["max_files"]))
+    out, total = [], 0
+    for path, rel in matched:
+        if path.is_symlink() or not path.is_file():
+            raise ObservationError(label + ": observation is not a regular file: " + rel)
+        if rel in claimed:
+            raise ObservationError("%s: %s already belongs to channel %s" % (label, rel, claimed[rel]))
+        claimed[rel] = channel["id"]
+        size = path.stat().st_size
+        if size > channel["max_bytes_per_file"]:
+            raise ObservationError("%s: %s is %d bytes, over max_bytes_per_file %d"
+                                   % (label, rel, size, channel["max_bytes_per_file"]))
+        if PurePosixPath(rel).suffix.lower() not in TEXT_EXTENSIONS:
+            raise ObservationError("%s: %s is not named as text (%s)" % (label, rel, ", ".join(TEXT_EXTENSIONS)))
+        try:
+            path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            raise ObservationError("%s: %s is not UTF-8 text" % (label, rel)) from None
+        total += size
+        out.append({"channel": channel["id"], "path": rel, "bytes": size, "sha256": sha256_file(path),
+                    "media_type": TEXT_MEDIA_TYPE})
+    if total > channel["max_total_bytes"]:
+        raise ObservationError("%s holds %d bytes, over max_total_bytes %d"
+                               % (label, total, channel["max_total_bytes"]))
+    return out
 
 
 class ObservationHistory:

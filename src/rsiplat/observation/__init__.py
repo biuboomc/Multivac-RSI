@@ -10,7 +10,7 @@ Source             a raw observable: modality, origin, which     :mod:`.sources`
 Channel            what one role perceives: sources, a           :mod:`.channels`
                    transform, a delivery and a budget
 Transform          sources' items in, a channel's items out      :mod:`.transforms`
-                   (``identity`` only in this version)
+                   (``identity``; ``agent_script`` when derived)
 Delivery           how a channel reaches its role                :mod:`.delivery`
                    (``workspace_file``, ``step_request``)
 capability matrix  engine x model x modality, and the launch     :mod:`.capabilities`
@@ -18,6 +18,9 @@ capability matrix  engine x model x modality, and the launch     :mod:`.capabili
 sealing            material no role may hold, by content         :mod:`.sealing`
 plan               a run's ``observation:`` section resolved     :mod:`.plan`
                    against the package, with its digest
+derived channel    a channel the Agent defines at run time: a    :mod:`.derived`
+                   script over visible sources, run in an
+                   offline lease, versioned with the plan
 =================  ============================================  =====================
 
 The two roles, ``outer_agent`` and ``inner_model``, are in :mod:`.roles`.
