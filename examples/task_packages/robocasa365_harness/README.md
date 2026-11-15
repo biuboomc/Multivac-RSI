@@ -111,7 +111,15 @@ non-commercial). The set is used here for research evaluation only.
 - **Input verification at prepare.** It checks each input's `SHA256SUMS` digest, not every file
   against it. A full verification over about 30k asset files is left to staging time.
 - **Process isolation.** The harness is untrusted Python in a process separate from the
-  simulator, and it runs as a different user when the unit is root. It is not in a seccomp or
-  network sandbox. The unit lease is offline, because role `heval` has network `none`.
+  simulator. It runs as `nobody` only when the unit can switch users. The platform runs unit
+  commands inside its process boundary (Landlock, no capabilities), so on the platform the
+  policy process keeps the evaluator's uid; each receipt records which (`isolation.privilege_drop`).
+  What guards the result then is that `results.json` must match the row digest and per-task
+  counts the evaluator prints on its own stdout, which the policy process never writes to.
+  It is not in a seccomp or network sandbox. The unit lease is offline, because role `heval`
+  has network `none`.
+- **Writable asset tree.** RoboCasa writes a scratch MJCF next to each model it loads, so
+  the unit builds the asset tree from real directories with the staged files linked in;
+  the staged inputs stay read-only.
 - **No rollout videos.** The Agent receives no rollout videos yet. That waits for the
   observation module's video source (O3).

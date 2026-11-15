@@ -131,3 +131,18 @@ def test_backend_capabilities_accept_every_package_evaluation_target():
     for target in config["targets"]:
         assert capabilities.unsupported(target) == [], target["id"]
         assert capabilities.unsupported({**target, "split": "test", "feedback": "none"}) == []
+
+
+def test_results_must_match_the_evaluator_stdout_summary():
+    import hashlib
+    module = _module()
+    rows = [{"id": "a1", "task": "A", "success": True}]
+    digest = hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    results = {"ok": True, "rows": rows, "rows_sha256": digest, "by_task": {"A": {"successes": 1}}}
+    stdout = "noise\n" + json.dumps({"ok": True, "rows_sha256": digest, "by_task": {"A": {"successes": 1}}}) + "\n"
+    module.check_against_stdout(results, stdout)
+    forged = {**results, "rows": [{**rows[0], "success": False}]}
+    with pytest.raises(RuntimeError, match="does not match"):
+        module.check_against_stdout(forged, stdout)
+    with pytest.raises(RuntimeError, match="no summary"):
+        module.check_against_stdout(results, "")

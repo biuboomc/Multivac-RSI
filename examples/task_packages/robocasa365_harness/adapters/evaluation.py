@@ -125,6 +125,28 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     return "robocasa365-harness@sha256:" + hashlib.sha256(payload).hexdigest()
 
 
+def check_against_stdout(results: Mapping, stdout: str) -> None:
+    """results.json must match the summary the evaluator printed on its own stdout.
+
+    The policy process (which runs the candidate harness) writes to its own log, never to
+    the evaluator's stdout; when the unit cannot give it another uid, this is what shows a
+    results file rewritten inside the unit.
+    """
+    import hashlib
+    lines = [line for line in (stdout or "").splitlines() if line.startswith("{")]
+    try:
+        stated = json.loads(lines[-1])
+    except (IndexError, ValueError):
+        raise RuntimeError("RoboCasa unit printed no summary on stdout") from None
+    if not results.get("ok"):
+        return
+    digest = hashlib.sha256(json.dumps(list(results.get("rows", ())), sort_keys=True,
+                                       separators=(",", ":")).encode()).hexdigest()
+    if (stated.get("rows_sha256") != digest or results.get("rows_sha256") != digest
+            or stated.get("by_task") != results.get("by_task")):
+        raise RuntimeError("RoboCasa results.json does not match the evaluator's stdout summary")
+
+
 def aggregate(results: Mapping, plan: list[dict]) -> tuple[dict, dict]:
     """Metrics (mean over tasks of each task's success rate) and per-task rows."""
     rows = list(results.get("rows", ()))
@@ -207,6 +229,7 @@ class RoboCasaScorer:
             log = compute.get(lease, UNIT_ROOT + "/out/policy_server.log")
         results_path = Path(self.eval_host.artifacts.resolve(fetched))
         results = json.loads(results_path.read_text(encoding="utf-8"))
+        check_against_stdout(results, result.stdout)
         (run_dir / "results.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
         try:
             (run_dir / "policy_server.log").write_text(

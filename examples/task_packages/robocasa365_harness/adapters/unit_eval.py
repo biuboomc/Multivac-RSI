@@ -34,6 +34,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 CAMERAS = ("robot0_agentview_left", "robot0_agentview_right", "robot0_eye_in_hand")
@@ -57,6 +58,19 @@ while True:
 '''
 
 
+def mirror(source: Path, target: Path) -> None:
+    """Real directories, files linked: RoboCasa writes a scratch MJCF next to each model it
+    loads (robocasa/models/objects/objects.py), so every asset directory must be writable
+    while the staged files themselves stay read-only on the shared volume."""
+    for folder, dirs, files in os.walk(source):
+        here = target / os.path.relpath(folder, source)
+        here.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            link = here / name
+            if not link.exists() and not link.is_symlink():
+                link.symlink_to(Path(folder) / name)
+
+
 def overlay(source: Path, target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
     for entry in sorted(source.iterdir()):
@@ -68,7 +82,10 @@ def overlay(source: Path, target: Path) -> None:
             destination.unlink()
         elif destination.is_dir():
             shutil.rmtree(destination)
-        destination.symlink_to(entry)
+        if entry.is_dir():
+            mirror(entry, destination)
+        else:
+            destination.symlink_to(entry)
 
 
 def assemble(robocasa_src: str, assets: list[str], work: Path) -> Path:
@@ -87,8 +104,7 @@ def assemble(robocasa_src: str, assets: list[str], work: Path) -> Path:
                 if holder.is_dir() and not holder.is_symlink():
                     overlay(entry, holder)
                 else:
-                    target.mkdir(parents=True, exist_ok=True)
-                    holder.symlink_to(entry)
+                    mirror(entry, holder)
     return tree
 
 
@@ -168,7 +184,10 @@ def simulator_worker(index: int, spec: dict, jobs, results) -> None:
         except HarnessFault as fault:
             row["error"] = "harness: " + str(fault)[:300]
         except Exception as error:  # noqa: BLE001 -- a simulator fault is recorded, not raised
-            row["error"] = "simulator: " + repr(error)[:300]
+            import traceback
+            frame = traceback.extract_tb(error.__traceback__)[-1] if error.__traceback__ else None
+            where = " at %s:%s" % (Path(frame.filename).name, frame.lineno) if frame else ""
+            row["error"] = ("simulator: " + repr(error)[:240] + where + (" " + str(getattr(error, "filename", "") or ""))[:120]).strip()
         finally:
             if env is not None:
                 try:
@@ -183,6 +202,27 @@ def simulator_worker(index: int, spec: dict, jobs, results) -> None:
 
 class HarnessFault(Exception):
     """The policy process answered with something other than a valid action."""
+
+
+CAP_CHOWN, CAP_SETGID, CAP_SETUID = 0, 6, 7
+
+
+def holds_capabilities(*bits: int) -> bool:
+    """Whether this process's effective capability set holds every given bit (Linux CapEff)."""
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("CapEff:"):
+                effective = int(line.split()[1], 16)
+                return all(effective >> bit & 1 for bit in bits)
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def rows_digest(rows: list) -> str:
+    """SHA-256 of the episode rows, as the evaluator's own stdout states it beside results.json."""
+    import hashlib
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def gpu_summary(path: Path, start: float, end: float) -> dict:
@@ -215,13 +255,16 @@ def main() -> int:
     tree = assemble(spec["robocasa_src"], spec["assets"], Path(spec["work"]))
     spec["robocasa_tree"] = str(tree)
     spec["authkey"] = os.urandom(16).hex()
-    rendezvous = Path(spec["work"]) / "policy"
-    rendezvous.mkdir(parents=True, exist_ok=True)
+    # The policy process's socket and home live on the unit's own filesystem, not under
+    # ``work``: on the platform ``work`` sits on the shared run mount, where root cannot
+    # chown (c7-harness-20261116g: "Operation not permitted" handing the home to nobody).
+    rendezvous = Path(tempfile.mkdtemp(prefix="robocasa-policy-", dir=spec.get("local_tmp") or "/tmp"))
     os.chmod(rendezvous, 0o777)
     spec["socket"] = str(rendezvous / "policy.sock")
     server_spec = {key: spec[key] for key in ("checkpoint", "vlm_config", "harness", "socket", "authkey",
                                               "workers", "batch_window_ms", "device")}
-    server_spec["drop_to"] = NOBODY if root and spec.get("drop_privileges", True) else None
+    can_drop = root and holds_capabilities(CAP_CHOWN, CAP_SETGID, CAP_SETUID)
+    server_spec["drop_to"] = NOBODY if can_drop and spec.get("drop_privileges", True) else None
     server_spec["home"] = str(rendezvous / "home")
     server_spec_path = rendezvous / "server_spec.json"
     server_spec_path.write_text(json.dumps(server_spec), encoding="utf-8")
@@ -292,8 +335,12 @@ def main() -> int:
               "workers": int(spec["workers"]), "wall_s": round(ended - started, 1),
               "env_steps": steps, "env_steps_per_s": round(steps / max(1e-9, ended - started), 1),
               "isolation": {"policy_process_uid": server_spec["drop_to"] if server_spec["drop_to"] else os.geteuid(),
-                            "evaluator_uid": os.geteuid()},
-              "gpu": gpu_summary(samples, started, ended), "by_task": by_task, "rows": rows}
+                            "evaluator_uid": os.geteuid(),
+                            "privilege_drop": "nobody" if server_spec["drop_to"] else (
+                                "unavailable: the unit holds no CAP_CHOWN/SETUID/SETGID" if root and not can_drop
+                                else "not requested" if root else "unit not root")},
+              "gpu": gpu_summary(samples, started, ended), "by_task": by_task, "rows": rows,
+              "rows_sha256": rows_digest(rows)}
     (out / "results.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(json.dumps({key: report[key] for key in report if key != "rows"}, sort_keys=True))
     return 0 if report["ok"] else 3

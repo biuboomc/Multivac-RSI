@@ -159,7 +159,11 @@ def main() -> int:
     home = Path(spec["home"])
     home.mkdir(parents=True, exist_ok=True)
     if spec.get("drop_to") is not None:
-        os.chown(home, spec["drop_to"], spec["drop_to"])
+        try:
+            os.chown(home, spec["drop_to"], spec["drop_to"])
+        except PermissionError as error:
+            raise SystemExit("policy home %s cannot be handed to uid %s (%s); it must be on a local "
+                             "filesystem" % (home, spec["drop_to"], error)) from None
         os.setgroups([])
         os.setgid(spec["drop_to"])
         os.setuid(spec["drop_to"])
