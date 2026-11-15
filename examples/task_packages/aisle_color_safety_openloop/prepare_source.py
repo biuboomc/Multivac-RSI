@@ -386,9 +386,9 @@ def copy_for_practice(old, out):
     splits = json.loads((old / "splits.json").read_text(encoding="utf-8"))
     if "practice" in splits:
         raise SystemExit("--from already has a practice split")
+    # SHA256SUMS exists only at a source's root; the new finalize writes it afresh.
     shutil.copytree(old, out, dirs_exist_ok=True,
-                    ignore=lambda folder, names: [n for n in names if Path(folder) == old
-                                                  and n == "SHA256SUMS"])
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "SHA256SUMS"))
     selection = json.loads((out / "sealed" / "selection.json").read_text(encoding="utf-8"))
     return out, splits, selection
 

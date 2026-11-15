@@ -81,9 +81,9 @@ def add_practice(old, out):
         raise SystemExit("--from already has a practice split")
     if sha256_file(old / "checker" / "score.py") != sha256_file(PACKAGE / "checker" / "score.py"):
         raise SystemExit("--from was prepared with another checker than this package's; prepare it afresh")
+    # SHA256SUMS exists only at a source's root; the new finalize writes it afresh.
     shutil.copytree(old, out, dirs_exist_ok=True,
-                    ignore=lambda folder, names: [n for n in names if Path(folder) == old
-                                                  and n == "SHA256SUMS"])
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "SHA256SUMS"))
     held = {sha256_file(path) for split in ("validation", "test") for name in splits[split]
             for path in (out / "instances" / name / "spectra").glob("*.png")}
     reference = (out / "instances" / splits["validation"][0] / "reference.json").read_bytes()

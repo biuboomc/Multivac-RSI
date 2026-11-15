@@ -109,7 +109,7 @@ in the repository the Agent's runtime is installed from.
 
 The same task runs as a harness self-improvement: the candidate is an Agent
 harness, each instance is answered by one DSH session under it on the run's own
-Driver (`session_brief.md` plus the instance's `instance.json`), and the
+Driver (`agent_session_brief.md` plus the instance's `instance.json`), and the
 checker here scores the session's JSON plan through the `checked-plan-harness`
 evaluation. The Agent reads `agent_protocol_harness.md`. That run uses the
 source with a `practice` split (`prepare_source.py --add-practice`): gate

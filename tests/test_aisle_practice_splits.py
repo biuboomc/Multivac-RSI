@@ -54,7 +54,8 @@ def _old_source(tmp_path, package, model_name, instances):
         (folder / "instance.json").write_text(json.dumps({**body, "instance_id": name, "split_role": split}))
         splits.setdefault(split, []).append(name)
     (old / "splits.json").write_text(json.dumps(splits))
-    shutil.copytree(PACKAGES / package / "checker", old / "checker")
+    shutil.copytree(PACKAGES / package / "checker", old / "checker",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     (old / "checker" / model_name).write_text("{}")
     (old / "sealed").mkdir()
     (old / "sealed/selection.json").write_text(json.dumps({"seed": 12345, "min_separation": 5.0}))
