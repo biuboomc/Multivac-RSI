@@ -1,0 +1,160 @@
+{
+  "task_id": "aisle-color-4targets-openloop",
+  "run_id": "run-aisle-color-4targets-openloop",
+  "goal": "Improve a program that plans up to twenty 4-well plates in advance for four target colours it reads from its instance, one well permanently aimed at each target: every plate holds four 200 microlitre Red/Green/Blue/water recipes, a plate with any invalid recipe is rejected whole and still spends one of the twenty, and the frozen PSI-Bench simulator measures every well of an accepted plate. An instance's score is the mean over its four targets of each target's lowest CIEDE2000 in its own well; a split's score is the mean over its layouts; the gate and the held-out split use different, disjoint colours. Lower is better.",
+  "domain": "closed_loop_chemistry_experiment_design",
+  "feedback": "aggregate",
+  "compute_mode": "interactive_worker",
+  "budget": {
+    "wall_s": 172800,
+    "gpu_s": 0,
+    "llm_tokens": null,
+    "lease_count": 200,
+    "max_concurrent_leases": 4,
+    "max_gpu_per_lease": 0,
+    "max_concurrent_gpus": 0
+  },
+  "roles": {
+    "agent": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "worker": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": true,
+      "command_denylist": [
+        "^ssh\\b",
+        "^scp\\b",
+        "^sftp\\b",
+        "^rsync\\b.*:",
+        "^mount\\b",
+        "^nc\\b",
+        "^ncat\\b",
+        "^socat\\b",
+        "^curl\\b",
+        "^wget\\b",
+        "^git\\b.*clone",
+        "^sudo\\b",
+        "^pip\\b.*install",
+        "^apt(-get)?\\b"
+      ]
+    },
+    "infer": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "env": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "train": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "deploy": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "heval": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    },
+    "judge": {
+      "network": "none",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": []
+    }
+  },
+  "agent_requestable": [
+    "worker"
+  ],
+  "default_image": "python:3.12-slim",
+  "isolation_label": "host-mediated-offline-solver",
+  "hidden": {
+    "heval_ref": "vault://aisle-color-4targets-openloop",
+    "holdout_registry_ref": "",
+    "seeds": [
+      0
+    ],
+    "condition_label": "aisle_color_4targets_openloop",
+    "audit_rules_ref": ""
+  },
+  "extra": {
+    "iteration_stop": {
+      "mode": "attempts",
+      "min_attempts": 5,
+      "max_attempts": 15
+    },
+    "solver_surface": "solver/",
+    "candidate_kind": "solver_program",
+    "agent_web_access": "none",
+    "metric": "mean_best_delta_e_2000",
+    "metric_direction": "minimize",
+    "upstream": {
+      "benchmark": "AISLE (AI Scientists' Last Exam)",
+      "repository": "https://github.com/MasterAI-EAM/ai-scientists-last-exam",
+      "task_path": "tasks/chemistry/color_4targets",
+      "task_version": "1.0.0",
+      "commit": "ff377f3b92966383d262c957740f797bec5a6add",
+      "license": "Apache-2.0",
+      "simulator_asset_sha256": "a52a7bb3c6af4f1807a285ef891ff7aff8021f1dd4df56af35fe9fc16ce24819"
+    },
+    "protocol_deviation": "Upstream color_4targets is closed loop: a Harbor agent submits one plate at a time to a budgeted simulator service and reads each plate's colours before choosing the next. This packaging is open loop: the solver writes all its plates before any is measured, and the checker plays the service on that plan and grades it exactly as upstream's tests/score.py grades the service's ledger. The loop closes one level up, across submitted attempts. See development_records/01_UPSTREAM_AND_FIT.md.",
+    "known_gameable_surface": "Upstream's four targets, the frozen simulator, reference plates and three full agent runs that solve all four are public. They are kept out of the gate and the held-out split. The simulator dump sits with the checker, never in an instance directory. An Agent that reaches the web can fetch the simulator and build a prior from it; monitor rules name those paths and trajectory review is the only check. See development_records/01_UPSTREAM_AND_FIT.md.",
+    "splits": "dev, validation and test hold disjoint target colours, four per instance. Upstream's published layout (test_74, test_156, test_215, test_235) is in dev only, which is never staged, billed or final; every other target is a simulator colour drawn by one rule under a secret seed. See development_records/02_SOURCE_PREPARED.md."
+  }
+}

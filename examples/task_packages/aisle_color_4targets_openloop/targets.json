@@ -1,0 +1,10 @@
+{
+  "mode": "fixed",
+  "fixed_ids": [
+    "aisle-color-4targets-openloop"
+  ],
+  "target_model": "solver-program",
+  "harness_model": "platform-owned",
+  "target_locked": true,
+  "NOTE": "One instance = one 4-well layout of four target colours, all measured by AISLE's frozen PSI-Bench LightGBM RGBW-to-Lab model. dev holds upstream's published layout (test_74, test_156, test_215, test_235) plus drawn ones; validation and test hold only simulator colours drawn by one rule under a secret seed, so the held-out number measures transfer to unseen colours. The colours are Host-private; see development_records/02_SOURCE_PREPARED.md."
+}

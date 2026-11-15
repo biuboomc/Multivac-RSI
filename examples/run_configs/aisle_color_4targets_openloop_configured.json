@@ -1,0 +1,205 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/aisle_color_4targets_openloop",
+  "run_dir": "{site:rsi_root}/runs/aisle-4targets-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "enforce_network_policy": true,
+      "job_prefix": "aisle-4t-agent"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 72000,
+    "session_id": "aisle-4t-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 4,
+        "mem_gb": 16,
+        "disk_gb": 40
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "solver-checker",
+        "options": {
+          "evaluator_compute": {
+            "backend": "rjob",
+            "options": {
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": true,
+              "rsi_host_root": "{run_dir}",
+              "transfer_temp_root": "{run_dir}/transfer_temp",
+              "ready_timeout_s": 7200,
+              "enforce_network_policy": true,
+              "job_prefix": "aisle-4t-eval"
+            }
+          },
+          "image": "{site:agent_runner_image}",
+          "source": "data",
+          "suite": "AISLE color_4targets, open loop, disjoint 4-well layouts per split",
+          "splits": "splits.json",
+          "checksums": "SHA256SUMS",
+          "shards": 1,
+          "agent_split": null,
+          "feedback_split": "validation",
+          "final_split": "test",
+          "solver": {
+            "argv": [
+              "sh",
+              "{solver}/run.sh",
+              "{instance}",
+              "{output}",
+              "{time_limit_s}"
+            ],
+            "time_limit_s": 300,
+            "grace_s": 60,
+            "output": "plan.json",
+            "cpu": 2,
+            "mem_gb": 8,
+            "disk_gb": 10,
+            "threads": 1
+          },
+          "checker": {
+            "argv": [
+              "python3",
+              "{checker}/score.py",
+              "{instance}",
+              "{output}"
+            ],
+            "timeout_s": 300,
+            "cpu": 2,
+            "mem_gb": 8
+          },
+          "metric": {
+            "id": "mean_best_delta_e_2000",
+            "objective": "minimize",
+            "score": "objective",
+            "infeasible_score": 120.0
+          },
+          "reference_id": "baseline-solver",
+          "max_candidate_mb": 64,
+          "max_output_mb": 4
+        }
+      },
+      "sources": {
+        "data": {
+          "path": "{site:rsi_root}/source/sources/aisle_color_4targets_openloop",
+          "files": {
+            "SHA256SUMS": "f3969f3c9e12c751fdcbaff1abd1f8e00fb7560b6f452892689c62ea9339da08"
+          }
+        }
+      },
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md"
+        ],
+        "inventory": {
+          "candidate_kind": "solver_program",
+          "source": "/workspace/mount_space/solver",
+          "scratch": "/workspace/mount_space/scratch",
+          "submission": "rsiplat eval submit-attempt --kind solver_program --path solver --async"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "package:baseline",
+            "to": "solver",
+            "mode": "777",
+            "file_mode": "666"
+          }
+        ],
+        "writable": [
+          "scratch"
+        ]
+      },
+      "references": {
+        "baseline-solver": {
+          "from": "package:baseline",
+          "as": "solver"
+        }
+      },
+      "final": {
+        "candidates": [
+          "baseline-solver",
+          "selected"
+        ],
+        "target": {
+          "split": "test"
+        },
+        "report": {
+          "scope": "open-loop 4-well plate plans (twenty plates, one fixed well per target) with AISLE's frozen PSI-Bench simulator; per layout the mean over its four targets of the best CIEDE2000, averaged over a split's layouts. Validation (gate) and test (held-out) hold disjoint target colours drawn by one rule. See the package's development_records/02_SOURCE_PREPARED.md"
+        }
+      },
+      "overrides": {
+        "lease_images": {
+          "worker": "{site:agent_runner_image}"
+        },
+        "budget": {
+          "max_cpu_per_lease": 4
+        }
+      }
+    }
+  }
+}

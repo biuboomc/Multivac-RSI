@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0.0",
+  "package_id": "aisle-color-4targets-openloop",
+  "package_kind": "task",
+  "task_spec": "task_spec.json",
+  "opening_brief": "opening_brief.md",
+  "target_scope": "targets.json",
+  "score_backend": "solver_checker",
+  "evaluation_config": "evaluation.json",
+  "monitor_rules": "monitor_rules.json",
+  "readable_files": [
+    ".rsi/inventory.json"
+  ],
+  "harness_model": "platform-owned",
+  "target_model": "solver-program"
+}
