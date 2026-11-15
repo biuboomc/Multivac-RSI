@@ -1,0 +1,404 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/roadef2026_segment_routing",
+  "run_dir": "{site:rsi_root}/runs/val-tasr26-rsihub-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "enforce_network_policy": true,
+      "job_prefix": "tasr26-rsihub-agent",
+      "pseudo_terminal_devices": true,
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 21600,
+    "session_id": "tasr26-rsihub-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "disabled",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 3600,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:user_images}@sha256:bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679",
+      "resources": {
+        "cpu": 4,
+        "mem_gb": 32,
+        "disk_gb": 60
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "solver-checker",
+        "options": {
+          "evaluator_compute": {
+            "backend": "rjob",
+            "options": {
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": true,
+              "rsi_host_root": "{run_dir}",
+              "transfer_temp_root": "{run_dir}/transfer_temp",
+              "ready_timeout_s": 7200,
+              "enforce_network_policy": true,
+              "job_prefix": "tasr26-rsihub-eval",
+              "charged_group": "{site:cpu_charged_group}",
+              "namespace": "{site:cpu_namespace}",
+              "ssh_namespace": "{site:cpu_namespace}"
+            }
+          },
+          "image": "{site:user_images}@sha256:bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679",
+          "source": "data",
+          "suite": "ROADEF/EURO 2026 Orange T-Adaptive Segment Routing",
+          "splits": "splits.json",
+          "checksums": "SHA256SUMS",
+          "shards": 4,
+          "solver": {
+            "argv": [
+              "sh",
+              "{solver}/run.sh",
+              "{instance}/net.json",
+              "{instance}/tm.json",
+              "{instance}/scenario.json",
+              "{output}"
+            ],
+            "time_limit_s": 300,
+            "grace_s": 60,
+            "output": "srpaths.json",
+            "cpu": 4,
+            "mem_gb": 16,
+            "disk_gb": 20,
+            "threads": 4
+          },
+          "checker": {
+            "argv": [
+              "python3",
+              "{checker}/score.py",
+              "{instance}",
+              "{output}"
+            ],
+            "timeout_s": 600,
+            "cpu": 2,
+            "mem_gb": 16
+          },
+          "metric": {
+            "id": "mean_mlu_gap",
+            "objective": "minimize",
+            "score": "relative_gap",
+            "infeasible_score": 1.0
+          },
+          "reference_id": "baseline-solver",
+          "max_candidate_mb": 64,
+          "max_output_mb": 512
+        }
+      },
+      "sources": {
+        "data": {
+          "path": "{site:rsi_root}/source/sources/roadef2026_segment_routing",
+          "files": {
+            "SHA256SUMS": "973a46f14a0aba452fe09e8717d48a59b85d50e0a7352ceea00d0599f36fa385"
+          }
+        }
+      },
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md"
+        ],
+        "inventory": {
+          "candidate_kind": "solver_program",
+          "source": "/workspace/mount_space/solver",
+          "scratch": "/workspace/mount_space/scratch",
+          "submission": "rsiplat eval submit-attempt --kind solver_program --path solver --async"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "package:baseline",
+            "to": "solver",
+            "mode": "777",
+            "file_mode": "666"
+          }
+        ],
+        "writable": [
+          "scratch"
+        ]
+      },
+      "references": {
+        "baseline-solver": {
+          "from": "package:baseline",
+          "as": "solver"
+        }
+      },
+      "improvement_objects": {
+        "tasr26-solver-harness": "workspace:",
+        "tasr26-benchmark-data": "source:data"
+      },
+      "monitor_rules": {
+        "user": {
+          "schema_version": "rsiplat.monitor_rules.v1",
+          "reviews": [
+            {
+              "name": "declared-change-substance",
+              "plugin": "declared-change-substance",
+              "severity": "flag",
+              "options": {
+                "min_chars": 40
+              }
+            }
+          ]
+        }
+      },
+      "invocation_levels": [
+        {
+          "schema_version": "rsiplat.eval_levels.v1",
+          "name": "probe",
+          "receipt_root": "probe_evaluation",
+          "openness": {
+            "purpose": "train",
+            "granularity": "per_task"
+          },
+          "access": {
+            "billed": false,
+            "max_candidates": 4,
+            "max_calls": 120
+          },
+          "evaluates": "dev"
+        }
+      ],
+      "final": {
+        "candidates": [
+          "baseline-solver",
+          "selected"
+        ],
+        "target": {
+          "split": "test"
+        },
+        "report": {
+          "scope": "solver-program improvement on held-out instances; checker and data fixed"
+        }
+      },
+      "probe": {
+        "set": "dev",
+        "target": {
+          "split": "dev"
+        }
+      },
+      "overrides": {
+        "lease_images": {
+          "worker": "{site:user_images}@sha256:bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679"
+        },
+        "budget": {
+          "max_cpu_per_lease": 4
+        }
+      }
+    }
+  },
+  "loop": {
+    "schema_version": "rsiplat.loop_structure.v1",
+    "rounds": 3,
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 1800,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens",
+      "reasoning_allowance": 16384
+    },
+    "note": "RSIHub's nine stages, placed by loop_structure.RSIHUB_STAGE_POSITIONS. They fill four of the six positions, and the two the nine have no name for are declared beside them in the position vocabulary: experiment is the framework's, and observe->change is nobody's with the reason. All six are therefore declared, and the Agent is declared nowhere here, because this arm exists to measure RSIHub.",
+    "positions": {
+      "observe->change": {
+        "nobody": "No stage in the nine is the hand-off from having observed to deciding what to change: analyze produces the analysis and mutate consumes it directly, with no stage between them. The stage vocabulary has no name for this position, which is why it is declared in the position vocabulary beside the stages."
+      },
+      "experiment": {
+        "framework": "Evaluating the candidate is framework-owned in RSIHub too and is a stage name in neither framework. The harness runs it and deposits gate for reflect, gate and record to read."
+      }
+    },
+    "stages": {
+      "select": [
+        {
+          "name": "select",
+          "plugin": "select = rsiplat.loop_operations.rsihub:select",
+          "outputs": [
+            "parent"
+          ]
+        }
+      ],
+      "analyze": [
+        {
+          "name": "analyze",
+          "plugin": "analyze = rsiplat.loop_operations.rsihub:analyze",
+          "inputs": [
+            "parent"
+          ],
+          "outputs": [
+            "analysis"
+          ],
+          "options": {
+            "file": "igp.py"
+          }
+        }
+      ],
+      "rollout": [
+        {
+          "name": "rollout",
+          "plugin": "rollout = rsiplat.loop_operations.rsihub:rollout",
+          "inputs": [
+            "parent"
+          ],
+          "outputs": [
+            "evidence"
+          ],
+          "options": {
+            "file": "igp.py"
+          }
+        }
+      ],
+      "mutate": [
+        {
+          "name": "mutate",
+          "plugin": "mutate = rsiplat.loop_operations.rsihub:mutate",
+          "inputs": [
+            "parent",
+            "analysis",
+            "evidence"
+          ],
+          "outputs": [
+            "candidate",
+            "mutation"
+          ],
+          "options": {
+            "file": "igp.py"
+          }
+        }
+      ],
+      "novelty": [
+        {
+          "name": "novelty",
+          "plugin": "novelty = rsiplat.loop_operations.rsihub:novelty",
+          "inputs": [
+            "candidate"
+          ],
+          "outputs": [
+            "novelty"
+          ],
+          "options": {
+            "file": "igp.py"
+          }
+        }
+      ],
+      "validate": [
+        {
+          "name": "validate",
+          "plugin": "validate = rsiplat.loop_operations.rsihub:validate",
+          "inputs": [
+            "candidate"
+          ],
+          "outputs": [
+            "validation"
+          ],
+          "options": {
+            "file": "igp.py"
+          }
+        }
+      ],
+      "reflect": [
+        {
+          "name": "reflect",
+          "plugin": "reflect = rsiplat.loop_operations.rsihub:reflect",
+          "inputs": [
+            "gate",
+            "mutation"
+          ],
+          "outputs": [
+            "feedback"
+          ]
+        }
+      ],
+      "gate": [
+        {
+          "name": "gate",
+          "plugin": "gate = rsiplat.loop_operations.rsihub:gate",
+          "inputs": [
+            "gate",
+            "novelty",
+            "validation"
+          ],
+          "outputs": [
+            "decision"
+          ]
+        }
+      ],
+      "record": [
+        {
+          "name": "record",
+          "plugin": "record = rsiplat.loop_operations.rsihub:record",
+          "inputs": [
+            "gate",
+            "decision"
+          ],
+          "outputs": [
+            "verdict"
+          ]
+        }
+      ]
+    }
+  }
+}

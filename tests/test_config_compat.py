@@ -32,6 +32,8 @@ LOOP_DIGESTS = {
     "val_epfl6_rsihub.json#.loop": "5a307aa17092",
     "val_epfl6_rsihub_mixed.json#.loop": "d584e900090f",
     "val_epfl6_rsihub_probe.json#.loop": "27083fc60959",
+    "val_tasr26_flashrsi.json#.loop": "e312c465da85",
+    "val_tasr26_rsihub.json#.loop": "69198efa2b96",
 }
 
 

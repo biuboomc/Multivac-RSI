@@ -350,6 +350,75 @@ def test_the_epfl6_package_declares_the_harness_and_the_data_it_is_scored_on():
     assert roots == {"epfl6-solver-harness": "workspace:", "epfl6-benchmark-data": "source:data"}
 
 
+def test_the_tasr26_package_declares_its_solver_mutable_and_its_data_and_checker_fixed():
+    """D3: rsihub and flashrsi on a second task with no adapter change.
+
+    Run v02cpu-d3-rsihub-tasr26-20261115a died in 43 s at
+    ``part_edit.declaration_of`` because this package declared no object, so
+    the adapters had no part to read. The solver directory is the one surface
+    a round may change; the instances, splits, baseline references, the
+    official checker binary and the checksums are what a score means.
+    """
+    from rsiplat.task_package import load_task_package
+    package = load_task_package(Path(__file__).parents[1]
+                                / "examples/task_packages/roadef2026_segment_routing")
+    declared = {item.object_id: item for item in package.host.improvement_objects}
+    assert set(declared) == {"tasr26-solver-harness", "tasr26-benchmark-data"}
+    harness = declared["tasr26-solver-harness"]
+    data = declared["tasr26-benchmark-data"]
+    assert harness.kind is ObjectKind.HARNESS and harness.mutable_parts() == ("solver",)
+    assert data.kind is ObjectKind.DATA and data.mutable_parts() == ()
+    assert [part.name for part in data.parts] == [
+        "instances", "splits", "references", "checker", "checksums"]
+    assert data.closed_root is True
+
+
+def _declared_object_ids(config_path: Path, config: dict) -> set:
+    from rsiplat.task_package import load_task_package
+    package = load_task_package((config_path.parent / config["package"]).resolve())
+    return {item.object_id for item in package.host.improvement_objects}
+
+
+def test_every_example_config_binds_exactly_the_objects_its_package_declares():
+    """The Broker refuses a disagreement either way at open; catch it statically.
+
+    A package that declares an object and a config that binds no root for it
+    (or the reverse) is a run that dies before its first round. Every shipped
+    single-run config is held to its package here, so declaring objects on a
+    package cannot silently break a config that uses it.
+    """
+    root = Path(__file__).parents[1] / "examples/run_configs"
+    checked = []
+    for path in sorted(root.glob("*.json")):
+        config = json.loads(path.read_text(encoding="utf-8"))
+        options = (config.get("task_setup") or {}).get("options") or {}
+        if not isinstance(config.get("package"), str) or "evaluation" not in options:
+            continue
+        bound = set(options.get("improvement_objects") or {})
+        assert bound == _declared_object_ids(path, config), path.name
+        checked.append(path.name)
+    assert {"roadef2026_segment_routing_configured.json", "val_tasr26_single_opencode.json",
+            "val_tasr26_rsihub.json", "val_tasr26_flashrsi.json",
+            "epfl_lut6_synthesis_configured.json"} <= set(checked)
+
+
+def test_a_config_running_an_adapted_algorithm_binds_an_object_for_it_to_edit():
+    """rsihub and flashrsi read and change a declared part; without one they refuse."""
+    root = Path(__file__).parents[1] / "examples/run_configs"
+    seen = []
+    for path in sorted(root.glob("*.json")):
+        text = path.read_text(encoding="utf-8")
+        if ("rsiplat.loop_operations.rsihub:" not in text
+                and "rsiplat.loop_operations.flashrsi:" not in text):
+            continue
+        config = json.loads(text)
+        if not isinstance(config.get("package"), str):
+            continue
+        assert config["task_setup"]["options"].get("improvement_objects"), path.name
+        seen.append(path.name)
+    assert {"val_tasr26_rsihub.json", "val_tasr26_flashrsi.json"} <= set(seen)
+
+
 def test_declared_by_is_stamped_by_the_loader_and_never_read_from_the_file():
     from rsiplat.improvement_object import load_declarations
     row = {"object_id": "o", "kind": "harness",
