@@ -486,6 +486,10 @@ class OpenAICompatibleDriver:
         self._request_context=request_context or nullcontext
         self.usage = DriverUsage()
         self._model_fingerprint: str | None = None
+        import threading
+        #: Per thread, because panel seats and population operations share one
+        #: driver; a fact read after a call must be that call's.
+        self._last = threading.local()
 
     @property
     def request_budget_owner(self):
@@ -642,8 +646,13 @@ class OpenAICompatibleDriver:
                 return self._request_budget.execute(operation=path, payload=payload,
                     token_bound=self._request_token_bound(path, payload),
                     send=lambda: self._send_request(path, payload),
-                    usage=lambda response: openai_usage_tokens(response, protocol=self.spec.api_protocol))
+                    usage=lambda response: openai_usage_tokens(response, protocol=self.spec.api_protocol),
+                    reply=self._reply_facts)
         return self._send_request(path, payload)
+
+    def _reply_facts(self, response: Mapping) -> dict:
+        from rsiplat.driver_reply import reply_facts
+        return reply_facts(response, protocol=self.spec.api_protocol)
 
     def _auth_headers(self) -> dict[str, str]:
         if not self._api_key:
@@ -677,7 +686,7 @@ class OpenAICompatibleDriver:
             return self._request_budget.execute(operation=path, payload=payload,
                 token_bound=self._request_token_bound(path, payload), send=lambda: self._send_request(path, payload),
                 usage=lambda response: openai_usage_tokens(response, protocol=self.spec.api_protocol),
-                request_id=request_id)
+                reply=self._reply_facts, request_id=request_id)
 
     def _prepared(self, payload: bytes) -> bytes:
         """The request as the bound transport sends it; it may add the declared output allowance."""
@@ -771,24 +780,32 @@ class OpenAICompatibleDriver:
                 self.spec.output_limit_parameter: int(max_tokens) + self.spec.reasoning_allowance}
         if system and self.spec.api_protocol == "messages":
             body["system"] = system
+        from rsiplat.driver_reply import reply_facts, reply_text
+        self._last.reply = None
         result = self.request_json(self.spec.operation, body)
-        if self.spec.api_protocol == "messages":
-            blocks = [block for block in result.get("content", ()) if isinstance(block, dict) and block.get("type") == "text"]
-            text = "".join(str(block.get("text") or "") for block in blocks) if blocks else None
-        elif self.spec.api_protocol == "responses":
-            blocks = [block for item in result.get("output", ()) if isinstance(item, dict)
-                      and item.get("type") == "message" for block in item.get("content", ())
-                      if isinstance(block, dict) and block.get("type") == "output_text"]
-            text = "".join(str(block.get("text") or "") for block in blocks) if blocks else None
-        else:
+        protocol = self.spec.api_protocol
+        # Counts and stop reason, kept for the caller that has to say why an
+        # answer was empty: on tasr26 the reply was finish_reason=length with
+        # all 24384 completion tokens reported as reasoning, and nothing on
+        # the run's record could say so.
+        facts = reply_facts(result, protocol=protocol)
+        facts["output_limit"] = body[self.spec.output_limit_parameter]
+        if self.spec.reasoning_allowance:
+            facts["reasoning_allowance"] = self.spec.reasoning_allowance
+        self._last.reply = facts
+        if protocol not in ("messages", "responses"):
             choices = result.get("choices") or []
             if not choices or not isinstance(choices[0], dict):
                 raise RuntimeError("agent driver returned no choices")
-            message = choices[0].get("message") or {}
-            text = message.get("content") if isinstance(message, dict) else None
+        text = reply_text(result, protocol=protocol)
         if not isinstance(text, str):
             raise RuntimeError("agent driver returned no message content")
         return text
+
+    def last_reply(self) -> dict[str, object] | None:
+        """Counts and stop reason of this thread's last :meth:`complete`, never its text."""
+        reply = getattr(self._last, "reply", None)
+        return dict(reply) if reply is not None else None
 
     def request_json(self, operation: str, payload: Mapping[str, object]) -> Mapping[str, object]:
         """Exact configured inference dialect; original reasoning/tool fields survive.

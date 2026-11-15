@@ -55,6 +55,7 @@ from rsiplat.loop_operations.part_edit import (
     mutable_part,
     part_path,
     remember_staged,
+    last_reply,
     require_text,
     stage_candidate,
     target_inside,
@@ -324,7 +325,7 @@ def prompt_edit(call: Mapping[str, Any]) -> dict[str, Any]:
             max_tokens=int(definition["max_tokens"]), what=what)
         calls += more
         again = True
-    proposed = require_text(proposed, what)
+    proposed = require_text(proposed, what, reply=last_reply(call["model"]))
     mark = digest(proposed)
     fresh = remember_staged(call, mark)
     name = "%s-%s-r%d" % (STAGED_PREFIX, definition["name"], int(call.get("round") or 0))

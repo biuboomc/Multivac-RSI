@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Mapping, Protocol
 
 from rsiplat.archive import ArchiveClient
 from rsiplat.budget import Budget, BudgetView, LedgerKind, TokenBudgetRejected
@@ -66,6 +66,7 @@ class _MeteredLLM:
             raise ValueError('driver request budget belongs to a different Agent context')
         self._request_metered = owner is budget
         self._request_owner = owner
+        self._last_reply: dict | None = None
         # A driver that resends a transient failure records each retry here, so
         # a 502 it recovered from is still in the run's ledger.
         observe = getattr(inner, 'observe_retries', None)
@@ -76,9 +77,11 @@ class _MeteredLLM:
     def complete(self, prompt: str, *, system: str | None = None, max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
         if getattr(self._inner, 'request_budget_owner', None) is not self._request_owner:
             raise ValueError('driver request budget changed during the Agent context')
+        self._last_reply = None
         try:
             out = self._inner.complete(prompt, system=system, max_tokens=max_tokens)
         except Exception as exc:  # noqa: BLE001 - record, then preserve caller semantics
+            self._last_reply = self._inner_reply()
             if isinstance(exc, TokenBudgetRejected):
                 self._budget.note_rejected('llm', 'driver request budget exhausted', exc.code)
                 raise
@@ -91,11 +94,41 @@ class _MeteredLLM:
                 data=failure.to_dict(),
             )
             raise
-        # crude token estimate; a real proxy reports exact usage
+        facts = self._last_reply = self._inner_reply()
+        # When the driver owns the request budget, its settled row already
+        # carries the provider's usage and these same facts. Otherwise the
+        # provider's own counts are charged when the reply reported them, and
+        # a length estimate only when it did not -- and the row says which.
         if not self._request_metered:
-            self._budget.charge_tokens(
-                (len(prompt) + len(system or "") + len(out)) // 4, ref=self._ref)
+            prompt_tokens = (facts or {}).get("prompt_tokens")
+            completion_tokens = (facts or {}).get("completion_tokens")
+            if type(prompt_tokens) is int and type(completion_tokens) is int:
+                tokens, source = prompt_tokens + completion_tokens, "provider_usage"
+            else:
+                tokens = (len(prompt) + len(system or "") + len(out)) // 4
+                source = "length_estimate"
+            self._budget.charge_tokens(tokens, ref=self._ref, reply=facts,
+                                       tokens_from=source)
         return out
+
+    def _inner_reply(self) -> dict | None:
+        read = getattr(self._inner, "last_reply", None)
+        if not callable(read):
+            return None
+        try:
+            facts = read()
+        except Exception:  # noqa: BLE001 - a diagnostic never fails the call
+            return None
+        return dict(facts) if isinstance(facts, Mapping) else None
+
+    def last_reply(self) -> dict | None:
+        """Counts and stop reason of this handle's last call, never its text.
+
+        What :func:`rsiplat.loop_operations.part_edit.require_text` names an
+        empty answer from, so the refusal says what happened rather than
+        guessing at a reasoning allowance.
+        """
+        return dict(self._last_reply) if self._last_reply is not None else None
 
     def session(self, name: str) -> "_MeteredLLM":
         """A second handle on this same budget, whose charges say ``name``.

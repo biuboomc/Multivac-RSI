@@ -102,6 +102,7 @@ from rsiplat.loop_operations.part_edit import (
     per_task_lines,
     read_target,
     remember_staged,
+    last_reply,
     require_text,
     stage_candidate,
     target_inside,
@@ -336,6 +337,11 @@ def deliberate(call: Mapping[str, Any]) -> dict[str, Any]:
             # exhausted allowance is never mistaken for a panel.
             row.update({"proposed": False, "failure": "empty_reply",
                         "reason": "this session returned no text after a retry"})
+            # Counts and stop reason only, so the trajectory row and the
+            # refusal below can say why the seat answered nothing.
+            reply = last_reply(handle)
+            if reply:
+                row["reply"] = reply
             records.append(row)
             continue
         name = "%s-%s" % (SEAT_PREFIX, seat["name"])
@@ -367,7 +373,9 @@ def deliberate(call: Mapping[str, Any]) -> dict[str, Any]:
                             for row in raised))
         # Named by require_text, which is also what says which setting governs
         # it -- there is one message for this cause, not two.
-        require_text("", "any seat's proposal for " + (target or part.name))
+        empty = [row["reply"] for row in records if row.get("reply")]
+        require_text("", "any seat's proposal for " + (target or part.name),
+                     reply=empty[-1] if empty else None)
 
     # ---- experiment. One unbilled call **per seat**, which is what gives each
     # seat its own method row in the trajectory. See the module docstring: a

@@ -465,7 +465,9 @@ def test_an_empty_answer_is_asked_again_and_then_refused_by_name(world):
     empty = Model(answers=["", ""])
     with pytest.raises(PartEditRefused) as error:
         gepa.reflect_mutate(call(world, model=empty, inputs=inputs))
-    assert "reasoning_allowance" in str(error.value)
+    # A model that reports nothing about its reply gets no guessed cause.
+    assert "returned no text" in str(error.value)
+    assert "reasoning_allowance" not in str(error.value)
 
 
 # -------------------------------------------------------------- accept_child

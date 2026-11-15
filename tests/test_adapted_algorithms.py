@@ -457,13 +457,30 @@ def test_no_instance_rows_renders_nothing_at_all(world, tmp_path):
     assert "own figure" not in model.prompts[0]
 
 
+#: What a blank reply reported on tasr26 (counts only): the declared
+#: allowance ran out on hidden reasoning. See tests/test_driver_reply.py.
+EXHAUSTED = {"prompt_tokens": 1063, "completion_tokens": 24384,
+             "reasoning_tokens": 24384, "finish_reason": "length",
+             "content_empty": True, "reasoning_returned": True,
+             "output_limit": 24384, "reasoning_allowance": 16384}
+
+
 class BlankThenText:
-    """Answers nothing the first ``blanks`` times, then answers normally."""
+    """Answers nothing the first ``blanks`` times, then answers normally.
+
+    A blank answer reports what the tasr26 one did, so the refusal it leads to
+    is the one an exhausted allowance gets.
+    """
 
     def __init__(self, blanks, text="#!/bin/sh\necho ok\n"):
         self.blanks = blanks
         self.text = text
         self.prompts = []
+
+    def last_reply(self):
+        if self.prompts and len(self.prompts) <= self.blanks:
+            return dict(EXHAUSTED)
+        return None
 
     def complete(self, prompt, max_tokens=None, **kw):
         self.prompts.append(prompt)
@@ -885,7 +902,7 @@ def test_evolve_says_so_when_every_variant_repeats(world, tmp_path):
 
 # ------------------------------------------------- an empty answer is no answer
 
-def test_mutate_refuses_an_empty_answer_and_names_the_setting(world, tmp_path):
+def test_mutate_refuses_an_empty_answer_without_guessing_its_cause(world, tmp_path):
     """A model that answered nothing must not be staged as a candidate.
 
     ``complete`` returns the response's text and an empty string is a string,
@@ -905,8 +922,13 @@ def test_mutate_refuses_an_empty_answer_and_names_the_setting(world, tmp_path):
             "options": {"file": "run.sh"},
             "inputs": {"parent": {}, "analysis": {}, "evidence": {}},
             "run_dir": tmp_path, **services(world, model=Model(""))}
-    with pytest.raises(PartEditRefused, match="reasoning_allowance"):
+    # This model reports nothing about its reply, so the refusal says the
+    # cause is unknown -- it no longer names the reasoning allowance on a
+    # guess, which is what misdiagnosed tasr26, where it was declared.
+    with pytest.raises(PartEditRefused, match="returned no text") as refusal:
         rsihub.mutate(call)
+    assert "not known" in str(refusal.value)
+    assert "reasoning_allowance" not in str(refusal.value)
     # Nothing was staged, so no empty candidate is left behind to be scored.
     assert not (Path(world["workspace"]) / rsihub.CANDIDATE_NAME).exists()
 

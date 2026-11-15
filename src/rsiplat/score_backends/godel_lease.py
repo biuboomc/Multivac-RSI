@@ -255,8 +255,11 @@ class GodelLeaseRunner:
                     actual = provider_usage.get("total_tokens") if isinstance(provider_usage, dict) else None
                     measured = type(actual) is int and actual >= 0
                     self._evaluation_tokens += actual if measured else allowance
+                    from rsiplat.driver_reply import usage_facts
                     self.host.budget.charge_tokens(actual if measured else allowance,
-                        ref=f"solver-{token}-{index}-" + ("measured" if measured else "conservative"))
+                        ref=f"solver-{token}-{index}-" + ("measured" if measured else "conservative"),
+                        reply=usage_facts(provider_usage if isinstance(provider_usage, dict) else None),
+                        tokens_from="provider_usage" if measured else "conservative_allowance")
                 return answer
             except Exception as error:
                 with rpc_lock:

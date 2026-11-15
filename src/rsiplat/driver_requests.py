@@ -57,6 +57,15 @@ def openai_usage_tokens(response: Mapping, *, protocol: str) -> int:
     return total
 
 
+def _stream_facts(receipt: Mapping) -> dict | None:
+    """A streamed receipt's counts; a stream's text never passes through here."""
+    from rsiplat.driver_reply import checked_facts, usage_facts
+    try:
+        return checked_facts(usage_facts(receipt.get('usage'))) or None
+    except Exception:  # noqa: BLE001 - diagnostics never fail a billed reply
+        return None
+
+
 class BudgetedDriverRequests:
     """One shared Budget for local serve and remote driver transports."""
 
@@ -65,7 +74,15 @@ class BudgetedDriverRequests:
 
     def execute(self, *, operation: str, payload: bytes, token_bound: int,
                 send: Callable[[], Mapping], usage: Callable[[Mapping], int],
-                request_id: str | None = None) -> Mapping:
+                request_id: str | None = None,
+                reply: Callable[[Mapping], Mapping] | None = None) -> Mapping:
+        """Admit, send once, settle on measured usage.
+
+        ``reply`` reads the response's counts and stop reason
+        (:func:`rsiplat.driver_reply.reply_facts`) into the settled row. It is
+        diagnostic: a reply it cannot read settles with no facts rather than
+        failing a request the provider already answered and billed.
+        """
         if not isinstance(operation, str) or not operation or not isinstance(payload, bytes):
             raise ValueError('driver operation and exact request bytes are required')
         identity = request_id if request_id is not None else 'driver-'+uuid4().hex
@@ -83,8 +100,15 @@ class BudgetedDriverRequests:
         except BaseException:
             self.budget.mark_token_request_uncertain(identity)
             raise
+        facts = None
+        if reply is not None:
+            from rsiplat.driver_reply import checked_facts
+            try:
+                facts = checked_facts(reply(response)) or None
+            except Exception:  # noqa: BLE001 - diagnostics never fail a billed reply
+                facts = None
         # A ledger/diagnostic failure or exceeded bound never resends send().
-        self.budget.settle_token_request(identity, tokens)
+        self.budget.settle_token_request(identity, tokens, reply=facts)
         return response
 
     def execute_stream(self, *, operation: str, payload: bytes, token_bound: int,
@@ -116,10 +140,12 @@ class BudgetedDriverRequests:
         except BaseException:
             try:receipt=parser.finish()
             except DriverUsageUnavailable:self.budget.mark_token_request_uncertain(identity)
-            else:self.budget.settle_token_request(identity,openai_usage_tokens(receipt,protocol=protocol))
+            else:self.budget.settle_token_request(identity,openai_usage_tokens(receipt,protocol=protocol),
+                                                  reply=_stream_facts(receipt))
             raise
         else:
-            self.budget.settle_token_request(identity,openai_usage_tokens(receipt,protocol=protocol))
+            self.budget.settle_token_request(identity,openai_usage_tokens(receipt,protocol=protocol),
+                                             reply=_stream_facts(receipt))
         finally:
             # Resource cleanup must not rewrite accounting or resend a request.
             close=getattr(source,'close',None)
