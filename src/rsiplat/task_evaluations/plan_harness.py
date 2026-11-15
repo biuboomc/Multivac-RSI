@@ -89,7 +89,7 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                  references="references.json", suite="checked plan task", require_offline=True, checksums=None,
                  shards=1, max_output_mb=16, ready_timeout_s=7200, max_evaluator_leases=400,
                  service="configured-driver", driver=None, driver_transport=None, image_input=False,
-                 checker_only=()):
+                 checker_only=(), feedback_detail="measure"):
         plan = _require(plan, _PLAN_FIELDS, {"output"}, "plan")
         plan.setdefault("max_bytes", 262144)
         if isinstance(plan["max_bytes"], bool) or not isinstance(plan["max_bytes"], int) or not 0 < plan["max_bytes"] <= 16 << 20:
@@ -107,7 +107,7 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                          candidate_kind="checked_plans", entrypoint="run.sh", require_offline=require_offline,
                          checksums=checksums, shards=shards, max_candidate_mb=64, max_output_mb=max_output_mb,
                          ready_timeout_s=ready_timeout_s, max_evaluator_leases=max_evaluator_leases,
-                         checker_only=checker_only)
+                         checker_only=checker_only, feedback_detail=feedback_detail)
         self.agent_splits = agent_splits
         self.plan = plan
         self.session_brief = _relative(session_brief, "session_brief")
@@ -236,7 +236,8 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
         metric = target["metrics"][0]
         return {**target, "adapter": NAME, "candidate_kind": CANDIDATE_KIND,
                 "metrics": [metric, target["metrics"][1],
-                            *({"id": name, "direction": spec["direction"], "public": True}
+                            # A count is a measurement too (``passed`` is a threshold on the distance).
+                            *({"id": name, "direction": spec["direction"], "public": self.feedback_detail == "measure"}
                               for name, spec in self.counts.items())],
                 "baseline": {"required": True, "reference_id": self.reference_id,
                              "comparison": "generation_harness", "metric": self.metric["id"]},

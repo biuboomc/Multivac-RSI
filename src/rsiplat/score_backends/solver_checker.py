@@ -16,6 +16,13 @@ Files an instance holds for its checker only -- a reference answer, a sealed
 key -- are declared in the protocol's ``checker_only`` (instance-relative
 globs). The checker lease receives the whole instance; the solver lease, and so
 the candidate, receives a copy without them (:func:`solver_view`).
+
+A protocol may declare ``feedback_detail: validity``: for a task where any
+measured distance on a feedback split is also a distance to the held-out answer
+(every split the same unknown), the Agent's feedback then says only whether
+each answer was valid -- per-task rows carry ``feasible``, the checker's
+reason and the time, and the aggregate feedback only ``feasible_rate``. The
+Host still measures and records everything; the final comparison is unchanged.
 """
 from __future__ import annotations
 
@@ -48,6 +55,9 @@ FEASIBLE_RATE = "feasible_rate"
 # An ``objective`` score *is* the measurement and names no record, so it adds
 # neither: there is nothing left to disclose and no record claim to make.
 MEASURED = "measured_value"
+#: ``feedback_detail`` values: the default discloses each instance's measured
+#: value; ``validity`` discloses only whether each answer was valid.
+FEEDBACK_DETAILS = ("measure", "validity")
 RECORD = "record_value"
 # Per-task feedback is that same disclosure at every instance of a multi-instance
 # split: one row per instance carrying the instance's own measured objective and
@@ -196,6 +206,7 @@ def instance_rows(protocol, results, runs, ids):
     measured value and says, in the checker's own word, why not.
     """
     claims_record = protocol["metric"]["score"] != "objective"
+    validity_only = protocol.get("feedback_detail") == "validity"
     references = protocol["references"]
     rows = {}
     for name in ids:
@@ -203,12 +214,14 @@ def instance_rows(protocol, results, runs, ids):
         feasible = result.get("feasible") is True
         objective = result.get("objective")
         row = {"feasible": feasible}
-        if (feasible and not isinstance(objective, bool)
+        if validity_only:
+            pass
+        elif (feasible and not isinstance(objective, bool)
                 and isinstance(objective, (int, float)) and math.isfinite(objective)):
             row[MEASURED] = float(objective)
         else:
             row["feasible"] = False
-        if claims_record and name in references:
+        if claims_record and name in references and not validity_only:
             row[RECORD] = float(references[name])
         duration = run.get("duration_s")
         if isinstance(duration, (int, float)) and not isinstance(duration, bool):
@@ -595,6 +608,8 @@ class SolverCheckerAdapter:
     def project_feedback(self, receipt, *, policy):
         mode = policy.get("feedback", "aggregate")
         names = set(policy.get("metrics", ())) if mode in ("aggregate", PER_TASK) else set()
+        if self.protocol.get("feedback_detail") == "validity":
+            names &= {FEASIBLE_RATE}
         out = {"metrics": {key: value for key, value in receipt.metrics.items() if key in names}}
         if mode == PER_TASK:
             # The Broker validates the rows (``eval_broker.per_task_rows``): it

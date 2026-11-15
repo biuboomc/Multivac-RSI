@@ -94,8 +94,8 @@ class SolverCheckerEvaluation:
                  feedback_split="validation", final_split="test", agent_split="dev", suite="solver task",
                  candidate_kind="solver_program", entrypoint="run.sh", require_offline=True, checksums=None,
                  shards=1, max_candidate_mb=64, max_output_mb=512, ready_timeout_s=7200, max_evaluator_leases=400,
-                 checker_only=()):
-        from rsiplat.score_backends.solver_checker import SCORES, _ID
+                 checker_only=(), feedback_detail="measure"):
+        from rsiplat.score_backends.solver_checker import FEEDBACK_DETAILS, SCORES, _ID
         self.compute_config, self.image, self.source = evaluator_compute, image, source
         self.reference_id, self.suite = reference_id, suite
         self.paths = {"instances": instances_dir, "checker": checker_dir, "references": references}
@@ -153,6 +153,10 @@ class SolverCheckerEvaluation:
             if not pattern or path is None or path.is_absolute() or ".." in path.parts:
                 raise ValueError("checker_only entries are instance-relative globs: " + repr(pattern))
         self.checker_only = list(checker_only)
+        # What the Agent's feedback discloses per instance (score_backends.solver_checker).
+        if feedback_detail not in FEEDBACK_DETAILS:
+            raise ValueError("feedback_detail is one of " + ", ".join(FEEDBACK_DETAILS))
+        self.feedback_detail = feedback_detail
         self.resolver = self.eval_host = None
 
     def configure_compute(self, resolver):
@@ -232,16 +236,18 @@ class SolverCheckerEvaluation:
             "shards": self.shards,
             # Only when declared, so a protocol that declares none keeps its fingerprint.
             **({"checker_only": list(self.checker_only)} if self.checker_only else {}),
+            **({"feedback_detail": self.feedback_detail} if self.feedback_detail != "measure" else {}),
             **{k: v for k, v in self.limits.items() if k != "max_evaluator_leases"}}
         self.fingerprint = evaluator_fingerprint(self.protocol)
         # Every score mode is oriented so that lower is better.
-        metric = {"id": self.metric["id"], "direction": "minimize", "public": True}
+        disclosed = self.feedback_detail == "measure"
+        metric = {"id": self.metric["id"], "direction": "minimize", "public": disclosed}
         return {"adapter": NAME, "suite": self.suite, "split": self.split_names["feedback"],
                 "candidate_kind": self.candidate_kind,
                 "metrics": [metric, {"id": FEASIBLE_RATE, "direction": "maximize", "public": True},
                             # Reported, never optimised: the Agent reads its own number and the record.
                             # An objective score is already that number and names no record.
-                            *({"id": name, "direction": self.metric["objective"], "public": True}
+                            *({"id": name, "direction": self.metric["objective"], "public": disclosed}
                               for name in extra_metrics(self.protocol, self.split_names["feedback"]))],
                 "baseline": {"required": True, "comparison": "matched_reference_solver", "metric": self.metric["id"],
                              "reference_id": self.reference_id},

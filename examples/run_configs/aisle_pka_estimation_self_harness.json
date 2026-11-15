@@ -192,7 +192,8 @@
           "image_input": true,
           "checker_only": [
             "reference.json"
-          ]
+          ],
+          "feedback_detail": "validity"
         }
       },
       "sources": {

@@ -57,3 +57,19 @@ evaluation. The Agent reads `agent_protocol_harness.md`. That run uses the
 source with a `practice` split (`prepare_source.py --add-practice`): gate
 feedback is per instance on practice, the final comparison is on validation and
 test is reported beside it. Practice instances are the dev spectra in two buffer subsets per volume, with the reference: the images are disjoint from validation and test, the indicator is the same, so a practice score is also a distance to the held-out answer. The solver-program configuration leaves the optional `session_spectra` channel out.
+
+### Practice feedback is validity only
+
+Because a practice error is an error against the held-out pKa, the harness run
+declares `feedback_detail: "validity"` on its evaluation. The Agent's per-task
+rows then carry `feasible`, the checker's reason when an answer is invalid and
+the time, and its aggregate feedback only `feasible_rate`;
+`max_abs_pka_error` and `passed` are marked non-public for the Agent and are
+dropped from its projection. The Host still measures and records every number
+for every evaluation, and promotion is still decided on validation by
+`max_abs_pka_error`. Two consequences, stated so they are not mistaken for
+defects: the Agent improves the harness without a practice score to climb, and
+a `count_mismatch` reason does tell it that a plan had the wrong number of pKa
+values (validity, not distance). The solver-program configuration
+(`aisle_pka_estimation_static_configured.json`) is unchanged: its gate feedback
+is the aggregate error on validation.

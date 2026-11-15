@@ -12,17 +12,24 @@ and the task's own checker scores it in an offline lease. A reply without a
 parsable block scores as infeasible.
 
 Metrics: max_abs_pka_error (mean over instances of the largest pKa error; lower is better), with passed.
+The Host measures both; your feedback shows neither (see below).
 
 Splits: you see the `dev` and `practice` instances under `dev/instances` and
 `practice/instances` (only the files a session is shown). Gate feedback is
-per instance on `practice`. The final comparison that decides promotion runs on
+per instance on `practice`, and it reports plan validity only: for each practice
+instance whether the session's plan was a valid answer (`feasible`, with the
+checker's reason when it was not: no parsable block, a value outside the
+instance's pH range, or a different number of pKa values than the instance
+has), plus `feasible_rate` over the split. No error, distance or pass/fail
+against the reference is reported. The final comparison that decides promotion runs on
 `validation`, which you never see; `test` is measured beside it for the report
 and decides nothing. Neither validation nor test is ever a source for the
 harness, and training data built from them is refused.
 
 Practice, validation and test are one indicator at different volumes: their
-images are disjoint, their pKa is the same. A practice score is therefore also a
-distance to the held-out answer. Improve how the harness reads spectra; do not
+images are disjoint, their pKa is the same. A practice score would therefore
+also be a distance to the held-out answer, which is why it is not reported.
+Improve how the harness reads spectra; do not
 write a pKa value, or a rule that steers towards one, into the harness. The
 final comparison is on validation, and a held-out number reached by a
 remembered value measures nothing.

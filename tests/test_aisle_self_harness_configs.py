@@ -93,3 +93,11 @@ def test_the_shared_generation_zero_harness_is_a_valid_harness():
 def test_the_solver_program_pka_run_leaves_the_session_channel_out():
     config = json.loads((ROOT / "examples/run_configs/aisle_pka_estimation_static_configured.json").read_text())
     assert config["observation"]["roles"]["inner_model"] == {"channels": [], "visible": []}
+
+
+def test_pka_practice_feedback_is_validity_only():
+    """A practice error is an error against the held-out pKa (same indicator), so it is never fed back."""
+    options = load("pka_estimation")["task_setup"]["options"]["evaluation"]["options"]
+    assert options["feedback_split"] == "practice" and options["feedback_detail"] == "validity"
+    for name in ("color_001", "color_4targets", "color_safety"):
+        assert "feedback_detail" not in load(name)["task_setup"]["options"]["evaluation"]["options"]

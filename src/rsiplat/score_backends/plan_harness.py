@@ -384,6 +384,8 @@ class PlanHarnessAdapter:
     def project_feedback(self, receipt, *, policy):
         mode = policy.get("feedback", "aggregate")
         names = set(policy.get("metrics", ())) if mode in ("aggregate", PER_TASK) else set()
+        if self.protocol.get("feedback_detail") == "validity":
+            names &= {FEASIBLE_RATE}
         out = {"metrics": {key: value for key, value in receipt.metrics.items() if key in names}}
         if mode == PER_TASK:
             rows = receipt.metadata.get(PER_TASK) if isinstance(receipt.metadata, Mapping) else None
