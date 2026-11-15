@@ -247,8 +247,45 @@ def test_codex_keeps_view_image_disabled_unless_the_driver_takes_images(monkeypa
     assert set(_CODEX_DISABLED_FEATURES) - {"view_image"} <= set(features)
 
 
-def test_engines_without_an_image_tool_ignore_the_declaration(monkeypatch):
-    from rsiplat.runner.engines import ClaudeCodeHarness, DshHarness
-    monkeypatch.setenv("RSI_AGENT_IMAGE_INPUT", "1")
-    assert DshHarness.image_file_tool is None and not DshHarness().image_input_enabled()
-    assert ClaudeCodeHarness.image_file_tool == "Read" and ClaudeCodeHarness().image_input_enabled()
+def test_every_shipped_engine_has_an_image_tool_switched_on_by_the_declaration(monkeypatch):
+    """Each engine was run end to end on 2026-11-15 (docs/IMAGE_INPUT.md); none is text-only now."""
+    from rsiplat.harness_engine import BUILTIN_ENGINES, harness_engine_classes
+    tools = {"claude-code": "Read", "codex": "view_image", "dsh": "read_image", "opencode": "read", "pi": "read"}
+    assert set(BUILTIN_ENGINES) == set(tools), "a new engine needs its image tool recorded here"
+    classes = harness_engine_classes()
+    for declared in ("1", "0"):
+        monkeypatch.setenv("RSI_AGENT_IMAGE_INPUT", declared)
+        for name, tool in tools.items():
+            assert classes[name].image_file_tool == tool
+            assert classes[name]().image_input_enabled() is (declared == "1")
+
+
+def _dsh_patch(tmp_path, **kwargs):
+    from rsiplat.runner.engines import _dsh_compatible_provider_patch
+    path = _dsh_compatible_provider_patch(tmp_path, base_url="http://127.0.0.1:9/v1", model="vision-model",
+                                          max_tokens=4096, timeout_s=60, output_limit_parameter="max_tokens",
+                                          **kwargs)
+    config = json.loads(path.read_text())[0]["config"]["providers"]["rsiplat-compatible"]
+    return config["models"][0]
+
+
+def test_dsh_declares_image_input_on_its_provider_model_only_when_asked(tmp_path):
+    # DSH's read_image refuses "model ... does not declare image input" otherwise.
+    assert _dsh_patch(tmp_path / "a", image_input=True)["input"] == ["text", "image"]
+    assert "input" not in _dsh_patch(tmp_path / "b")
+
+
+def test_pi_image_settings_turn_auto_resize_off_and_keep_the_rest(monkeypatch, tmp_path):
+    # The vendored Pi has no Photon, so resizing omits every image; see _write_image_settings.
+    from rsiplat.runner.engines import PiHarness
+    monkeypatch.setenv("HOME", str(tmp_path))
+    harness = PiHarness()
+    settings = harness._agent_dir() / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"theme": "dark", "images": {"blockImages": False}}))
+    harness._write_image_settings()
+    assert json.loads(settings.read_text()) == {"theme": "dark",
+                                                "images": {"blockImages": False, "autoResize": False}}
+    settings.write_text("not json")
+    harness._write_image_settings()
+    assert json.loads(settings.read_text()) == {"images": {"autoResize": False}}

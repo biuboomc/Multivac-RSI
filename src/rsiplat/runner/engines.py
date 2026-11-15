@@ -83,8 +83,13 @@ def _dsh_compatible_provider_patch(profile: Path, *, base_url: str, model: str,
                                    api: str = "openai-completions",
                                    reasoning_effort: str | None = None,
                                    reasoning_levels: Mapping[str, str | None] | None = None,
-                                   context_window: int | None = None) -> Path:
+                                   context_window: int | None = None,
+                                   image_input: bool = False) -> Path:
     """Use the SDK's supported gateway adapter for a declared wire dialect.
+
+    ``image_input`` declares the model as taking images (pi-ai's ``input``
+    list), which is what lets DSH's ``read_image`` return an image block; the
+    driver declares it, never a model-name guess.
 
     No model-name heuristics or custom credential proxy. The installed pi-ai
     adapter owns streaming and tool messages; the file holds credential names.
@@ -119,6 +124,8 @@ def _dsh_compatible_provider_patch(profile: Path, *, base_url: str, model: str,
         model_config["contextWindow"] = context_window - max_tokens
     if reasoning_effort is not None:
         model_config["reasoningEfforts"] = dict(reasoning_levels)
+    if image_input:
+        model_config["input"] = ["text", "image"]
     config = [{"id": "llm-pi-ai", "name": "@deepseek-ai/dsh-llm-pi-ai",
         "config": {"providers": {"rsiplat-compatible": {
             "apiKeyEnv": "DEEPSEEK_API_KEY", "api": api,
@@ -207,6 +214,10 @@ class DshHarness(CliHarnessGlue):
     # here would send that name explicitly and claim the two are the same.
     driver_defaults = {"api_protocol": "chat_completions"}
     driver_required = ("model",)
+    #: DSH's own image tool. It returns an image only for a model its provider
+    #: declares as taking one, which only the compatible provider patch can say,
+    #: so a driver that declares image input always takes that path.
+    image_file_tool = "read_image"
     # The SDK takes the prompt in-process, so no command line carries it.
     prompt_delivery = "sdk"
     driver_proxy_routed = True
@@ -396,8 +407,9 @@ class DshHarness(CliHarnessGlue):
         # The built-in DeepSeek adapter flattens HTTP error envelopes to the
         # message string. Scoped proxy errors need the verified compatible
         # adapter to retain scope and code, including the max_tokens dialect.
+        image_input = self.image_input_enabled()
         if (parameter == "max_completion_tokens" or protocol == "responses" or reasoning_effort is not None
-                or context_window is not None or engine_env.get('RSI_DRIVER_PROXY_SCOPE_ID')):
+                or context_window is not None or image_input or engine_env.get('RSI_DRIVER_PROXY_SCOPE_ID')):
             try:
                 patch = _dsh_compatible_provider_patch(
                     self._surface.paths.profile, base_url=base_url,
@@ -409,6 +421,7 @@ class DshHarness(CliHarnessGlue):
                     reasoning_effort=reasoning_effort,
                     reasoning_levels=reasoning_levels,
                     context_window=context_window,
+                    image_input=image_input,
                 )
             except (OSError, ValueError):
                 return HarnessTurnResult(messages=(), status="error", error="DSH gateway configuration is invalid or changed")
@@ -1359,6 +1372,34 @@ class PiHarness(CliHarnessGlue):
         """Pi's agent directory: models.json, the global AGENTS.md and skills/."""
         return self.gateway_config_path().parent
 
+    def _write_image_settings(self) -> None:
+        """Have Pi's ``read`` send an image's own bytes instead of resizing it first.
+
+        Pi resizes every image it reads with Photon (``@silvia-odwyer/photon-node``,
+        a WASM module it loads at run time, outside its bundle). The vendored
+        Pi 0.85.1 carries only its ``@earendil-works`` modules, so Photon is
+        missing, the resize returns nothing, and ``read`` replaces every image
+        with "[Image omitted: could not be resized below the inline image size
+        limit.]" -- the model never sees one (measured 2026-11-15, a 6 KB PNG).
+        With ``images.autoResize`` off Pi skips Photon and sends the file as it
+        is: the driver bound still refuses an image over 10 MiB and charges the
+        declared per-image cost, and the provider downsizes as it always does.
+        Merged into Pi's global settings so nothing else there changes.
+        """
+        path = self._agent_dir() / "settings.json"
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            settings = {}
+        if not isinstance(settings, dict):
+            settings = {}
+        images = settings.get("images") if isinstance(settings.get("images"), dict) else {}
+        if images.get("autoResize") is False:
+            return
+        settings["images"] = {**images, "autoResize": False}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+
     def _install_profile(self) -> None:
         """Render the harness profile as Pi's global ``AGENTS.md`` and skills, every turn."""
         if self._surface is not None:
@@ -1489,6 +1530,11 @@ class PiHarness(CliHarnessGlue):
             argv.extend(["--provider", provider])
             if model:
                 argv.extend(["--model", model])
+        if self.image_input_enabled():
+            try:
+                self._write_image_settings()
+            except OSError as e:
+                return HarnessTurnResult(messages=(), status="error", error=f"pi image settings: {e}")
         try:
             proc = self.invoke_with_prompt(argv, prompt, argv_tail=("--", prompt))
             self._pi_turn_count = turns + 1

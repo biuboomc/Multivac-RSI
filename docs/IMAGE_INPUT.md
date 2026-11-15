@@ -70,24 +70,72 @@ should not declare `image_input`.
 
 ## Engines
 
-| Engine | Image tool | Switched on by | Protocol |
-|---|---|---|---|
-| claude-code | `Read` | always present; reaches the model once the bound admits Messages images | Messages |
-| pi | `read` | `models.json` model `input: ["text","image"]` | chat completions |
-| opencode | `read` | provider model `modalities.input: ["text","image"]` | chat completions |
-| codex | `view_image` | `view_image` no longer in `[features]` disabled list | Responses |
-| dsh | none declared | not enabled: its attachment store and native checkpoint do not keep images | chat completions |
+| Engine | Image tool | Switched on by | Protocol | How the image reaches the model |
+|---|---|---|---|---|
+| claude-code | `Read` | always present; reaches the model once the bound admits Messages images | Messages | `image` block inside the `tool_result` |
+| codex | `view_image` | `view_image` no longer in `[features]` disabled list | Responses | `input_image` inside `function_call_output.output` |
+| opencode | `read` | provider model `modalities.input: ["text","image"]` | chat completions | `image_url` part in a following `user` message |
+| pi | `read` | `models.json` model `input: ["text","image"]`, and `images.autoResize: false` in Pi's `settings.json` (below) | chat completions | `image_url` part in a following `user` message |
+| dsh | `read_image` | the compatible provider patch declares the model `input: ["text","image"]`; a driver that declares image input always takes that patch | chat completions | `image_url` part in a following `user` message |
 
-A row above says what the adapter writes. Run end to end against the gateway
-on 2026-11-14 (Host budgeted proxy + this bound, staged pKa observation, one
-question that needs the image): **claude-code** with `claude-haiku-5-5-official`
-(`Read` returned a 2000x1328 PNG inside a `tool_result`; the proxy admitted it at
-the declared cost; the model answered from the plot). Not yet run end to end:
-pi and opencode (on the site gateway a chat-completions request for a Claude
-model with any `system` message is refused `400 invalid_request_format`, images
-or not, so a chat engine there needs a non-Claude vision model with its own
-documented ceiling), codex (no documented per-image ceiling for the GPT models
-the gateway serves).
+Every engine was run end to end on 2026-11-15: Host budgeted proxy with this
+bound (`image_tokens_per_image` 5120), a stage whose one declared channel held
+two 640x200 PNGs each showing a random code, and a prompt that names the
+engine's image tool and asks for both codes. The proxy saw the image blocks
+above, the bound admitted every request, and the model read both codes:
+
+| Engine | Model | Image blocks seen by the proxy | Codes read |
+|---|---|---|---|
+| claude-code | claude-haiku-5-5-official | 2 in one request | yes |
+| codex | gpt-6.1-sol | 1, then 2 (history) | yes |
+| opencode | gpt-6.1-sol | 1, then 2 | yes |
+| pi | gpt-6.1-sol, gpt-5.4-mini-azure | 1, then 2 | yes |
+| dsh | gpt-6.1-sol | 1, then 2 | yes |
+
+Two engine-specific fixes came out of it:
+
+- **pi** resizes every image it reads with Photon (`@silvia-odwyer/photon-node`,
+  a WASM module loaded at run time from outside its bundle). The vendored Pi
+  0.85.1 carries only its `@earendil-works` modules, in the runner image too,
+  so the resize returns nothing and `read` replaces each image with "Image
+  omitted: could not be resized below the inline image size limit". The
+  adapter turns `images.autoResize` off for a driver that declares image input,
+  so Pi sends the file as it is; the bound still refuses an image over 10 MiB.
+  Vendoring Photon into the image would restore Pi's own downsizing.
+- **dsh** has `read_image` (DSH SDK 0.1.5rc1); it refuses with "model does not
+  declare image input" unless the provider's model says so, which only the
+  compatible provider patch can.
+
+### Which models a chat-completions engine can use on the site gateway
+
+On `{site:llm_gateway}` the `-official` and `-awsb` Claude channels refuse any
+chat-completions request that has a `system` message (`400
+invalid_request_format`, a plain one-line request, no images, no tools), so
+this is the gateway's, not an adapter's message shape. The unsuffixed Claude
+channels (`claude-sonnet-5-5`, `claude-opus-4-6`, `claude-haiku-4-5`) accept a
+system message but refuse the `tool` role ("Message role 'tool' is not
+supported by this model"), so no tool-using engine can run on them either. pi,
+opencode and dsh therefore need a non-Claude vision model there; claude-code
+uses Messages and is unaffected.
+
+Azure-hosted chat models (`*-azure`) open every stream with a content-filter
+chunk whose `id` is `""`; the stream accounting now skips exactly that chunk
+(no choices, no usage, `prompt_filter_results` present) instead of refusing
+the response.
+
+### Measured image cost, provider-reported (2026-11-15)
+
+Input tokens with one image minus the same request without it:
+
+| Model | Protocol | 640x200 PNG | 3570x2370 PNG |
+|---|---|---|---|
+| claude-haiku-5-5-official | Messages | 187 | 4763 |
+| gpt-6.1-sol | chat completions and Responses | 850 | 850 |
+| gpt-5.4-mini-azure | chat completions | 216 | 1085 |
+
+The 5120 ceiling bounds every measurement here. For the GPT models it is a
+measured, not a documented, maximum, so no GPT preset is shipped: a run that
+declares `image_input` for one states its own ceiling.
 
 A harness adapter's `start()` scrubs the cluster egress proxy from its own
 process environment. In a worker that is intended; a local test that runs the
