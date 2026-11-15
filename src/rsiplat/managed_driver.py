@@ -22,6 +22,10 @@ def prepare_managed_driver(host, service, spec):
     guard = DriverServiceGuard(host, result['service_binding'], driver, require_process_identity=True)
     with guard.request():
         pass
+    # Host-side evaluated sessions (a harness evaluation on the run's own
+    # Driver) reach the service through this same bound transport, so their
+    # tokens are metered against the run budget like the Agent's own.
+    host._managed_driver_spec = bound_spec
     path = host.run_dir/'control/managed_driver.json'
     with path.open('x', encoding='utf-8') as output:
         json.dump({'schema_version': 'rsiplat.managed_driver.v1', 'driver': driver.to_dict(),

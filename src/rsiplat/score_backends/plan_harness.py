@@ -7,6 +7,10 @@ instance's allow-listed files (and, for a ``session_inline`` observation
 channel, the instance's images) and ends its reply with one fenced JSON plan.
 The sessions run in one Host-owned evaluation lease from the Agent runner
 image (``dsh_harness_worker``); only prompts and session files enter it.
+Every session reaches its model through a Host-side metered proxy, so its
+tokens count toward the run budget: with the managed service, the run's own
+bound transport (the one the Agent's traffic uses); with an external Driver,
+the configured transport.
 
 The plans then go through the task's own checker exactly as a solver
 program's output would: they are packed as a fixed, platform-written program
@@ -136,23 +140,37 @@ class PlanHarnessScorer:
             raise BackendError("managed Driver service is not running")
         return binding.base_url, binding.model
 
+    def _managed_transport(self):
+        """The run's managed Driver as the Agent reaches it: bound spec and metered transport."""
+        self._endpoint()
+        managed = getattr(self.host, "_managed_driver_spec", None)
+        transport = dict(getattr(managed, "driver_transport", None) or {})
+        if managed is None or transport.get("service_binding") != self.session["service"]:
+            raise BackendError("harness evaluation on the managed Driver needs the run's metered Driver transport; "
+                               "evaluated sessions are never sent to the service unmetered")
+        if not transport.get("advertise_host"):
+            raise BackendError("the managed Driver transport has no advertise_host for evaluation workers")
+        return managed.driver, transport
+
     @contextmanager
     def _session_driver(self):
-        """Yield (worker driver config, extra environment, credential or None)."""
-        session = self.session
-        image = {"image_input": True} if session["image_input"] else {}
-        if "driver" not in session:
-            base_url, model = self._endpoint()
-            yield ({"kind": "local_serve", "base_url": base_url, "model": model,
-                    "timeout_s": session["request_timeout_s"], "api_protocol": "chat_completions",
-                    "output_limit_parameter": "max_tokens", **image}, {}, None)
-            return
+        """Yield (worker driver config, extra environment, credential).
+
+        Both modes put a Host-side metered proxy in front of the model, so every
+        evaluated session's tokens are charged to the run budget: the external
+        Driver through the configured transport, the managed service through
+        the run's own bound transport (the one the Agent's traffic uses).
+        """
         from rsiplat.agent_driver import AgentDriverSpec
         from rsiplat.agent_process import DRIVER_CREDENTIAL_ENV
         from rsiplat.driver_proxy import DriverStreamProxy
         from rsiplat.driver_transport import SCOPE_ENV, configured_model_client
-        spec = AgentDriverSpec(**session["driver"])
-        transport = session["driver_transport"]
+        session = self.session
+        image = {"image_input": True} if session["image_input"] else {}
+        if "driver" not in session:
+            spec, transport = self._managed_transport()
+        else:
+            spec, transport = AgentDriverSpec(**session["driver"]), session["driver_transport"]
         journal = self.host.trajectory_journal()
         with configured_model_client(self.host, spec, transport) as client:
             proxy = DriverStreamProxy(client, host=transport.get("listen_host", "0.0.0.0"), port=transport.get("port", 0),

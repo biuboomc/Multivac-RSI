@@ -295,3 +295,66 @@ def test_the_evaluated_session_is_declared_for_the_preflight():
 def test_invalid_options_fail_at_construction(tmp_path, changes, message):
     with pytest.raises(ValueError, match=message):
         plugin(tmp_path, **changes)
+
+
+# -- the managed Driver is reached through the run's metered transport ------------------
+
+def _managed_scorer(tmp_path, *, managed):
+    from types import SimpleNamespace
+    from rsiplat.agent_driver import AgentDriverSpec
+    from rsiplat.compute.lease import LeaseState
+    scorer = backend_module.PlanHarnessScorer.__new__(backend_module.PlanHarnessScorer)
+    binding = SimpleNamespace(lease_id="D1", base_url="http://10.1.2.3:8000/v1", model="qwen-driver")
+    journal = SimpleNamespace(entries=[], append=lambda kind, **fields: journal.entries.append(kind))
+    host = SimpleNamespace(run_dir=tmp_path, _driver_service_bindings={"configured-driver": binding},
+                           gateway=SimpleNamespace(_live={"D1": SimpleNamespace(rec=SimpleNamespace(state=LeaseState.RUNNING))}),
+                           trajectory_journal=lambda: journal)
+    if managed:
+        spec = AgentDriverSpec(kind="local_serve", base_url="http://10.1.2.3:8000/v1", model="qwen-driver",
+                               timeout_s=600, api_protocol="chat_completions", output_limit_parameter="max_tokens")
+        host._managed_driver_spec = SimpleNamespace(driver=spec, driver_transport={
+            "kind": "budgeted_proxy", "bounds_plugin": "vllm-reviewed-context", "options": {"context": 4096},
+            "listen_host": "0.0.0.0", "advertise_host": "10.9.9.9", "port": 0,
+            "service_binding": "configured-driver", "service_identity": "process"})
+    scorer.host = host
+    scorer.session = {"service": "configured-driver", "image_input": True, "request_timeout_s": 600}
+    return scorer
+
+
+def test_managed_driver_sessions_go_through_the_metered_proxy(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    import rsiplat.driver_proxy as driver_proxy
+    import rsiplat.driver_transport as driver_transport
+    scorer = _managed_scorer(tmp_path, managed=True)
+    seen = {}
+
+    @contextmanager
+    def client(host, spec, transport):
+        seen.update(spec=spec, transport=transport)
+        yield "metered-client"
+
+    class Proxy:
+        def __init__(self, upstream, **kw):
+            seen["upstream"], seen["closed"] = upstream, False
+            self.server, self.scope_id, self.api_key = SimpleNamespace(server_port=4321), "scope-1", "proxy-key"
+        def start(self): pass
+        def close(self): seen["closed"] = True
+    monkeypatch.setattr(driver_transport, "configured_model_client", client)
+    monkeypatch.setattr(driver_proxy, "DriverStreamProxy", Proxy)
+    with scorer._session_driver() as (driver, environment, credential):
+        assert driver["base_url"] == "http://10.9.9.9:4321/v1" and driver["kind"] == "openai_compatible"
+        assert driver["image_input"] is True and driver["model"] == "qwen-driver"
+        assert environment == {driver_transport.SCOPE_ENV: "scope-1"} and credential == "proxy-key"
+        assert "10.1.2.3" not in driver["base_url"]
+    assert seen["upstream"] == "metered-client" and seen["closed"] is True
+    assert seen["transport"]["service_binding"] == "configured-driver"
+    assert seen["transport"]["bounds_plugin"] == "vllm-reviewed-context"
+
+
+def test_managed_driver_sessions_are_refused_without_the_metered_transport(tmp_path):
+    from rsiplat.compute.backend import BackendError
+    scorer = _managed_scorer(tmp_path, managed=False)
+    with pytest.raises(BackendError, match="unmetered"):
+        with scorer._session_driver():
+            pass
