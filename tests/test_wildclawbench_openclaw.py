@@ -805,3 +805,37 @@ def test_wildclaw_egress_is_for_the_target_and_the_graders_install_only(tmp_path
     calls.clear()
     runner._install_grader_dependencies("verifier", task, proxy, secrets=())
     assert len(calls) == 1 and "PROXY" not in calls[0][2]
+
+
+# ------------------------------------------------------------------ warmup bound
+def test_warmup_bound_is_a_declared_option_used_by_warmups_and_grader_installs(tmp_path):
+    module = _adapter_module()
+    runner_module = importlib.import_module(module.__package__ + ".runner")
+    image = "img@sha256:" + "0" * 64
+    default = runner_module.RunnerSettings(image=image, proxy_advertise_host="control.test")
+    assert default.warmup_timeout_s == 300 and default.protocol()["warmup_timeout_s"] == 300
+    raised = runner_module.RunnerSettings(image=image, proxy_advertise_host="control.test", warmup_timeout_s=1200)
+    assert raised.protocol()["warmup_timeout_s"] == 1200 and raised.protocol() != default.protocol()
+    for bad in (0, -1, 1.5, True, "600"):
+        with pytest.raises(ValueError, match="warmup_timeout_s"):
+            runner_module.RunnerSettings(image=image, proxy_advertise_host="control.test", warmup_timeout_s=bad)
+    runner = runner_module.WildClawOpenClawRunner.__new__(runner_module.WildClawOpenClawRunner)
+    runner.settings = raised
+    seen = []
+    runner._exec = lambda name, argv, **options: seen.append(options["timeout_s"])
+    proxy = runner_module.ProxyEndpoint("http://127.0.0.1:18790/v1", "k", "m", "s")
+    task = SimpleNamespace(env_names=(), warmup=("pip install playwright", "python3 /tmp_workspace/server.py &"))
+    runner._run_warmup("target", task, secrets=())
+    runner._install_grader_dependencies("verifier", task, proxy, secrets=())
+    assert seen == [1200, 1200, 1200]
+
+
+def test_the_proxy_warmup_fragment_only_raises_the_warmup_bound():
+    fragment = json.loads((ROOT / "examples/config_fragments/wildclaw_warmup_through_proxy.json").read_text(encoding="utf-8"))
+    options = fragment["task_setup"]["options"]["evaluation"]["options"]
+    assert options == {"warmup_timeout_s": 1200}
+    for name in ("evaluation", "outer_harness_evaluation"):
+        adapter = importlib.import_module(_adapter_module().__package__ + "." + name)
+        classes = [value for value in vars(adapter).values() if isinstance(value, type)
+                   and "warmup_timeout_s" in getattr(value.__init__, "__code__", SimpleNamespace(co_varnames=())).co_varnames]
+        assert classes, name + " does not take warmup_timeout_s"

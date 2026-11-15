@@ -135,6 +135,11 @@ class RunnerSettings:
     # provider model entry and is also part of the frozen evaluator protocol.
     model_max_tokens: int = 8192
     grader_timeout_s: int = 180
+    #: Bound on each foreground warmup command and on the verifier's grader
+    #: dependency install. Upstream WildClawBench runs warmups with no bound;
+    #: 300 s is this adapter's own default. Installs through a slow egress
+    #: proxy can need more (pip install playwright: 53.5 MB at ~277 kB/s).
+    warmup_timeout_s: int = 300
     driver_relay_port: int = 18790
     # The platform driver transport's ``delivery``: ``shared_file`` is for
     # containers that cannot route TCP to the Host. Its directory is the
@@ -156,6 +161,9 @@ class RunnerSettings:
 
         if not isinstance(self.egress, EgressProxy):
             object.__setattr__(self, "egress", EgressProxy.from_config(self.egress))
+        if (isinstance(self.warmup_timeout_s, bool) or not isinstance(self.warmup_timeout_s, int)
+                or self.warmup_timeout_s <= 0):
+            raise ValueError("WildClaw warmup_timeout_s must be a positive integer")
         if self.network not in {"none", "open"} or self.verifier_network not in {"none", "open"}:
             raise ValueError("WildClaw runner network must be none or open")
         if self.proxy_transport not in {"tcp", "shared_file"}:
@@ -196,6 +204,7 @@ class RunnerSettings:
             "model_timeout_s": self.model_timeout_s,
             "model_max_tokens": self.model_max_tokens,
             "grader_timeout_s": self.grader_timeout_s,
+            "warmup_timeout_s": self.warmup_timeout_s,
             "driver_relay_port": self.driver_relay_port,
             "proxy_transport": self.proxy_transport,
             "input_max_bytes": self.input_max_bytes,
@@ -719,7 +728,7 @@ class WildClawOpenClawRunner:
             # task environment file the checker itself runs with.
             self._exec(name, ["/bin/bash", "-lc", exports + 'export PATH="$HOME/.local/bin:$PATH"; eval "$1"',
                               "rsi-wildclaw-grader-deps", command],
-                       timeout_s=min(300, self.settings.task_timeout_s), secrets=secrets)
+                       timeout_s=self.settings.warmup_timeout_s, secrets=secrets)
 
     @staticmethod
     def _provider_model(proxy: ProxyEndpoint) -> str:
@@ -885,7 +894,7 @@ class WildClawOpenClawRunner:
                 script = ('set -a; . "$1"; set +a; export PATH="$HOME/.local/bin:$PATH"; cd ' + _WORKSPACE_PATH
                           + '; eval "$2"')
             self._exec(name, ["/bin/bash", "-lc", script, "rsi-wildclaw-warmup", _TASK_ENV_PATH, payload],
-                       timeout_s=min(300, self.settings.task_timeout_s), secrets=secrets)
+                       timeout_s=self.settings.warmup_timeout_s, secrets=secrets)
 
     def _run_agent(self, name: str, task: TaskSpec, *, secrets: Iterable[str]) -> CommandResult:
         gateway = (

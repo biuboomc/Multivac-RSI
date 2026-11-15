@@ -417,7 +417,7 @@ class WildClawBenchEvaluation:
                  cpu: float = 2.0, mem_gb: int = 8, pids_limit: int = 512,
                  gateway_port: int = 18789, gateway_ready_s: float = 2.0, task_timeout_s: int = 900,
                  model_timeout_s: int = 120, model_max_tokens: int = 8192,
-                 grader_timeout_s: int = 180, driver_relay_port: int = 18790,
+                 grader_timeout_s: int = 180, warmup_timeout_s: int = 300, driver_relay_port: int = 18790,
                  input_max_bytes: int = 8 << 30, output_max_bytes: int = 256 << 20,
                  network: str = "open", verifier_network: str = "open", grade_on_agent_error: bool = False,
                  ambient_env_names: Sequence[str] = (), egress: Mapping[str, object] | None = None):
@@ -459,7 +459,7 @@ class WildClawBenchEvaluation:
             cpu=cpu, mem_gb=mem_gb, pids_limit=pids_limit, gateway_port=gateway_port,
             gateway_ready_s=gateway_ready_s, task_timeout_s=task_timeout_s, model_timeout_s=model_timeout_s,
             model_max_tokens=model_max_tokens,
-            grader_timeout_s=grader_timeout_s, driver_relay_port=driver_relay_port,
+            grader_timeout_s=grader_timeout_s, warmup_timeout_s=warmup_timeout_s, driver_relay_port=driver_relay_port,
             proxy_transport=transport.get("delivery", "tcp"),
             input_max_bytes=input_max_bytes, output_max_bytes=output_max_bytes, network=network,
             verifier_network=verifier_network, grade_on_agent_error=grade_on_agent_error,
