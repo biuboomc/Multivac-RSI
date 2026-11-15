@@ -11,6 +11,10 @@ selector -- which is how the same misrouting went unexplained from 11-01 to
 
 The addresses themselves are site values and stay in the git-ignored profile;
 what the configurations carry, and what this asserts, are the placeholders.
+
+A configuration may name the pool once in its run-level ``placement`` section
+instead of in every compute block; what is checked is the effective placement
+each lease ends up with, the same one ``RunConfig.load`` sees.
 """
 
 import json
@@ -18,9 +22,15 @@ from pathlib import Path
 
 import pytest
 
+from rsiplat.placement import apply_placement
+
 ROOT = Path(__file__).parents[1]
 CPU_POOL = "{site:cpu_charged_group}"
 GPU_POOL = "{site:gpu_pool_charged_group}"
+
+
+def effective(path):
+    return apply_placement(json.loads(path.read_text(encoding="utf-8")))
 
 
 def validation_configs():
@@ -58,7 +68,7 @@ def test_the_validation_set_exists():
 
 @pytest.mark.parametrize("path", validation_configs(), ids=lambda p: p.stem)
 def test_every_validation_lease_names_a_pool(path):
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = effective(path)
     blocks = compute_blocks(document)
     assert blocks, path.stem
     for where, options in blocks:
@@ -73,6 +83,6 @@ def test_the_agent_worker_of_every_validation_run_is_cpu_work(path):
     The GPU pool appears in this set only for AI4AI's replay leases, which the
     task's own evaluation requests with ``gpu=1``.
     """
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = effective(path)
     assert document["agent"]["worker"]["resources"].get("gpu", 0) == 0, path.stem
     assert document["compute"]["options"]["charged_group"] == CPU_POOL, path.stem

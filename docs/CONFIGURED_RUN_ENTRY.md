@@ -73,6 +73,58 @@ DSH 的文件工具组合可通过 `agent.env.RSI_DSH_FILE_TOOLS` 配置：默�
 
 公开进度投影的标准路径为候选工作区根目录的 `.rsi_iteration_status.json`，通过同目录原子替换发布。旧进度镜像已删除；只发布这个标准路径。进度文件是观察投影，次数、预算和最终选择仍以控制面及 Gate 为准；配置运行不会用 Agent 可修改的文件替代权威状态。投影不可用时 Monitor 记录可用性和错误类型，避免将一次已完成评分反复计入历史。
 
+## 运行级 placement
+
+一个 run 通过不止一个算力规格租单元:顶层 `compute`、评测的 `evaluator_compute`、
+OSWorld 的 `container_compute`、ai4ai 的 `formal_compute`,分层时还有下层 run
+(`base_config`)自己的一套。它们互不继承,所以"避开某些节点""记到某个池子"以前要在每个
+规格里各写一遍,漏一处那个单元就落回坏节点或别的池子。现在在运行配置顶层写一次:
+
+```json
+"placement": {
+  "charged_group": "{site:cpu_charged_group}",
+  "namespace": "{site:cpu_namespace}",
+  "ssh_namespace": "{site:cpu_namespace}",
+  "avoid_nodes": "{site:rjob_avoid_nodes}",
+  "avoid_node_tag": "node/{node}"
+}
+```
+
+每个 rjob 系单元(`rjob`、`rjob-container`、`rjob-gpu-render`)继承它自己没写的字段。优先级是
+**单元 > run > site 默认**:单元自己的 option 总是赢,run 的 placement 补单元没说的,
+site profile 的 `rjob_*` 值(`scripts/launch_example.py` 绑定)只补两者都没说的。
+`avoid_nodes`(逗号分隔或列表)变成单元的 `--negative-tags=` 提交参数,单元自己已写
+`--negative-tags` 时不动。内联的下层 run 继承上层的 placement,下层自己的 `placement`
+逐字段优先;以路径给出的下层 run 由层插件在启动时作为补丁传下去。`base_patch` 等合并补丁
+不是单元,在它所补的 run 加载时再继承。字段:`charged_group`、`namespace`、
+`ssh_namespace`、`private_machine`、`gpu_charged_group`、`gpu_namespace`、
+`gpu_ssh_namespace`、`gpu_private_machine`、`avoid_node_tag`、`avoid_nodes`;未知字段在加载时拒绝。
+实现见 `src/rsiplat/placement.py`,`control/run_config.json` 记录实际生效的 placement。
+
+**池子是一个整体,并按卡数分开,和 rjob 设备自己的配额一致。** rjob 设备把 0 卡租约记到
+`charged_group`/`namespace`/`private_machine`(ssh 用 `ssh_namespace`),把有卡租约记到各自的
+`gpu_*` 对应字段,没写对应字段时回退到 0 卡的值。由此两条规则:
+
+- 配额目标(组、namespace、private machine)按整块继承,两侧各自一块:单元写了
+  `charged_group`/`namespace`/`private_machine` 中任何一个,这三个都算它自己的,`gpu_*` 三个同理
+  (自己写了 GPU 组的单元不会拿到 run 的 CPU namespace)。ssh namespace 是 namespace 的
+  ssh 主体,所以单元只在跑在 run 的 `namespace`(`gpu_namespace`)里时才继承 run 的
+  `ssh_namespace`(`gpu_ssh_namespace`)。
+- run 的 0 卡字段只到达单元的 0 卡侧。单元从 run 拿到的每个 0 卡字段连同取到的值记在
+  `placement_zero_card_only`;`scripts/launch_example.py` 绑定 site 时在
+  `placement_carded_fallback` 里补上"没有 run placement 时这个字段本来的值"(site 的
+  `rjob_*` 值,否则设备默认值)。rjob 设备让会回退到这些字段的有卡租约改用后者,即原来的池子;
+  没有这个值(不经 site 绑定加载的配置)就拒绝该租约并点名字段,从不静默挪池。被记录的字段之后
+  若被改成别的值(例如下层 run 的 `base_patch` 写了单元自己的池子),它就重新算单元自己的。
+
+例:`rjob_cpu_shared_pool` 套到 `ai4ai_dpo_configured` 上,`formal_compute` 的 0 卡侧进
+CPU 池,训练/打分的 1 卡租约仍记到 site 的池子。要让 run 的有卡租约进某个池子,显式写
+`gpu_charged_group`(以及需要时 `gpu_namespace`、`gpu_ssh_namespace`、`gpu_private_machine`)。
+
+`examples/config_fragments/rjob_avoid_nodes.json`、`rjob_avoid_failed_nodes.json`、
+`rjob_cpu_shared_pool.json` 现在只写这一段;原来按 run 形状分出的 `*_layer`、`*_osworld`
+变体已删除,`replacements.json` 指向它们的替代。
+
 ## Compute worker 与任务准备插件
 
 `examples/run_configs/rsibench_gpqa_configured.json` 展示相同入口如何启动远端 GPQA（其余四项任务同理，见 `examples/run_configs/README.md`）。用 `scripts/launch_example.py <example> <run_id>` 绑定站点（默认读本机的 `$XDG_CONFIG_HOME/rsiplat/site.json`，要指定别的才加 `--site <路径>`）：它填写新 `run_dir`、可从 worker 到达的 `gate.advertise_host` 与站点资产位置。该示例面向现有 H 集群环境；不是任意机器都可运行的默认配置。控制端启动命令仍是 `rsiplat-run config.json`。

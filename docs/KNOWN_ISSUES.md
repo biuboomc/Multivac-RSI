@@ -376,8 +376,9 @@ src 一行没动**，而当时这个评测自己的白名单写死是 `{"timeout
 | `mrr-epfl6-20261111b` | 加 `rjob_cpu_shared_pool` | 约 3 分钟拿到租约,`control/agent_lease_ready.json` 落盘 |
 
 a 那次**不是配置缺陷,是启动时漏了池子 fragment**:CPU 解题任务的配置故意与池子无关,
-路由由 `examples/config_fragments/rjob_cpu_shared_pool.json` 提供(run 段与
-`evaluator_compute` 段各一份)。**而这件事此前任何文档里都没有写**,所以
+路由由 `examples/config_fragments/rjob_cpu_shared_pool.json` 提供(当时 run 段与
+`evaluator_compute` 段各一份;2026-11-15 起它只写一个运行级 `placement` 段,run、evaluator、
+OSWorld 容器与分层的下层 run 都继承,见 `docs/CONFIGURED_RUN_ENTRY.md` 的「运行级 placement」)。**而这件事此前任何文档里都没有写**,所以
 `--check-only` 对一个永远调度不出来的启动报了 `check_ok: true`——这就是本条说的那种
 缺口的一次实例,而最小真实运行一小时内把它喊了出来。**启动 CPU 解题任务时必须带
 `--patch rjob_cpu_shared_pool`。**

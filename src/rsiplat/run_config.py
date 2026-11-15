@@ -129,6 +129,11 @@ class RunConfig:
     #: declarations for the capability preflight. Empty is every run before
     #: it: the task package's declaration decides alone.
     observation: Mapping = field(default_factory=dict)
+    #: The run's ``placement`` section (``rsiplat.placement``) as it applied:
+    #: every rjob-backed unit -- run compute, evaluator and container compute,
+    #: an inline lower run's -- already carries it in its options; this is the
+    #: record, and what a lower run named by path inherits.
+    placement: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -143,7 +148,7 @@ class RunConfig:
         object.__setattr__(self, "child_control", freeze_json(self.child_control))
         if self.source_overlay is not None:
             object.__setattr__(self, "source_overlay", freeze_json(self.source_overlay))
-        for name in ("nodes", "fork", "storage", "loop", "invocation_levels", "observation"):
+        for name in ("nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement"):
             object.__setattr__(self, name, freeze_json(getattr(self, name)))
 
     @classmethod
@@ -167,9 +172,14 @@ class RunConfig:
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
+        # One placement for every unit the run leases (unit > run > site default):
+        # each rjob-backed compute specification inherits what it leaves unsaid.
+        from rsiplat.placement import apply_placement
+        raw = apply_placement(raw)
+        placement = raw.get("placement", {})
         def resolve(value, label):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(label + " is required")
@@ -475,7 +485,7 @@ class RunConfig:
                    _names(plugins.get("adapters", []), "plugins.adapters"),
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
                    harness_profile, child_control, overlay, nodes, fork, storage, loop,
-                   invocation_levels, observation=observation)
+                   invocation_levels, observation=observation, placement=placement)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -505,6 +515,8 @@ class RunConfig:
             raw["invocation_levels"] = thaw_json(self.invocation_levels)
         if self.observation:
             raw["observation"] = thaw_json(self.observation)
+        if self.placement:
+            raw["placement"] = thaw_json(self.placement)
         return raw
 
     def ignored_agent_env(self) -> dict[str, str]:

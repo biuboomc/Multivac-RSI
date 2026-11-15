@@ -378,6 +378,21 @@ class LayerEvaluation:
         names = sorted(objects) if isinstance(objects, dict) else []
         return names[0] if len(names) == 1 else ""
 
+    def _with_placement(self, host):
+        """``base_patch`` behind the run's placement, for a base run named by path.
+
+        An inline base run inherited it when this run's configuration loaded
+        (``rsiplat.placement.apply_placement``); a path is only read now.
+        """
+        config = getattr(host, "run_config", None)
+        placement = getattr(config, "placement", None) or {}
+        if not placement or isinstance(self.base_config, dict):
+            return self.base_patch
+        from rsiplat.child_runs import overlay_list
+        from rsiplat.placement import lower_patch
+        lower = json.loads(Path(self.base_config).read_text(encoding="utf-8"))
+        return [*lower_patch(placement, lower), *overlay_list(self.base_patch or [], "base_patch")]
+
     def _lower(self, host):
         """(source, patches, initial harness, lower is a layer) of this run's lower layer."""
         from rsiplat.run_config import RunConfig
@@ -391,7 +406,7 @@ class LayerEvaluation:
             if harness is None:
                 raise ValueError("the base task config or base_patch must name agent.harness_profile, "
                                  "the harness L1 improves")
-            return self.base_config, self.base_patch, harness, False
+            return self.base_config, self._with_placement(host), harness, False
         from rsiplat.config_snapshot import thaw_json
         config = host.run_config
         if config is None or config.source_path is None:

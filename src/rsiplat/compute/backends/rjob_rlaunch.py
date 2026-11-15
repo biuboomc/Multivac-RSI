@@ -347,6 +347,8 @@ class RjobRlaunchBackend:
         placeholder_max_s: int | None = None,
         release_confirm_timeout_s: float = 180.0,
         avoid_node_tag: str | None = None,
+        placement_zero_card_only: Mapping[str, object] | None = None,
+        placement_carded_fallback: Mapping[str, object] | None = None,
     ) -> None:
         self._transport = transport or LocalTransport()
         # How long a job's placeholder may keep it alive (rsiplat.compute.placeholder).
@@ -469,6 +471,43 @@ class RjobRlaunchBackend:
         # both sides to one group never reaches the other branch.
         self._gpu_ssh_namespace = (self._ssh_namespace if gpu_ssh_namespace is None
                                    else str(gpu_ssh_namespace).strip())
+        # 0-card fields this unit took from its run's placement (rsiplat.placement),
+        # with the values taken: a carded lease that would fall back to one of
+        # them takes the unit's value without the run's placement instead, and
+        # is refused when that value is unknown -- never moved into the run's pool.
+        from rsiplat.placement import CARDED
+        taken = placement_zero_card_only or {}
+        fallback = placement_carded_fallback or {}
+        for name, mapping in (("placement_zero_card_only", taken), ("placement_carded_fallback", fallback)):
+            if not isinstance(mapping, Mapping) or not set(mapping) <= set(CARDED):
+                raise ValueError(name + " must map fields of " + ", ".join(CARDED) + " to values")
+        current = {"charged_group": self._charged_group, "namespace": self._namespace,
+                   "private_machine": private_machine, "ssh_namespace": self._ssh_namespace}
+        inherited = {key for key, value in taken.items() if current[key] == value}
+        refused: set[str] = set()
+
+        def carded(key: str, value):
+            if key not in inherited:
+                return value
+            if fallback.get(key) is None:
+                refused.add(key)
+                return value
+            return fallback[key]
+
+        self._carded_unsplit: tuple[str, str, object] | None = None
+        if inherited:
+            if self._gpu_charged_group:
+                if gpu_namespace is None:
+                    self._gpu_namespace = str(carded("namespace", self._namespace))
+                if gpu_private_machine is None:
+                    self._gpu_private_machine = carded("private_machine", private_machine)
+            else:
+                self._carded_unsplit = (str(carded("charged_group", self._charged_group)),
+                                        str(carded("namespace", self._namespace)),
+                                        carded("private_machine", private_machine))
+            if gpu_ssh_namespace is None:
+                self._gpu_ssh_namespace = str(carded("ssh_namespace", self._ssh_namespace))
+        self._zero_card_only = tuple(sorted(refused))
         self._ssh_cluster_user = _required_option("ssh_cluster_user", ssh_cluster_user)
         self._ssh_container_user = ssh_container_user
         if direct_ssh_port is not None and (type(direct_ssh_port) is not int or not 0 < direct_ssh_port < 65536):
@@ -1128,10 +1167,25 @@ class RjobRlaunchBackend:
         The split belongs to the deployment, so the profile names both sides
         and nothing here is hard-coded. With no gpu group declared this
         returns exactly what it always returned.
+
+        A carded lease never falls back to a 0-card value the run's placement
+        gave this unit (``placement_zero_card_only``): it takes the unit's
+        value without that placement (``placement_carded_fallback``), and is
+        refused when there is none -- moving a GPU lease into a pool named for
+        0-card work is never silent.
         """
+        if gpu > 0 and self._zero_card_only:
+            from rsiplat.placement import CARDED
+            raise BackendError(
+                f"a {gpu}-card lease would fall back to the run placement's 0-card "
+                + ", ".join(self._zero_card_only) + " and no value without it is known; name the carded side ("
+                + ", ".join("placement." + CARDED[key] for key in self._zero_card_only)
+                + ") or bind the site profile; refuse (no silent pool move)")
         if gpu > 0 and self._gpu_charged_group:
             return (self._gpu_charged_group, self._gpu_namespace,
                     self._gpu_private_machine)
+        if gpu > 0 and self._carded_unsplit is not None:
+            return self._carded_unsplit
         return self._charged_group, self._namespace, self._private_machine
 
     def provision(self, req: ResolvedLease) -> Handle:

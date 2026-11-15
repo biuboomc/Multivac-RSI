@@ -1,24 +1,7 @@
 {
-  "compute": {
-    "options": {
-      "charged_group": "{site:cpu_charged_group}",
-      "namespace": "{site:cpu_namespace}",
-      "ssh_namespace": "{site:cpu_namespace}"
-    }
-  },
-  "task_setup": {
-    "options": {
-      "evaluation": {
-        "options": {
-          "evaluator_compute": {
-            "options": {
-              "charged_group": "{site:cpu_charged_group}",
-              "namespace": "{site:cpu_namespace}",
-              "ssh_namespace": "{site:cpu_namespace}"
-            }
-          }
-        }
-      }
-    }
+  "placement": {
+    "charged_group": "{site:cpu_charged_group}",
+    "namespace": "{site:cpu_namespace}",
+    "ssh_namespace": "{site:cpu_namespace}"
   }
 }

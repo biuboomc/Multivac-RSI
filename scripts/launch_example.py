@@ -278,9 +278,14 @@ def verify_snapshot(target: Path, commit: str) -> None:
 
 
 def _bind_rjob(section: dict, site: dict) -> None:
+    from rsiplat.placement import carded_fallback, device_defaults
     options = section.setdefault("options", {})
-    for name, value in rjob_options(site).items():
+    site_options = rjob_options(site)
+    for name, value in site_options.items():
         options.setdefault(name, value)
+    # A 0-card pool field the unit took from the run's placement does not
+    # carry its carded leases: they fall back to what this unit had without it.
+    section["options"] = carded_fallback(options, {**device_defaults(), **site_options})
 
 
 #: Backends that reach the cluster through the site's rjob access path. A
@@ -290,7 +295,9 @@ RJOB_SITE_BACKENDS = ("rjob", "rjob-container", "rjob-gpu-render")
 
 
 def _walk_compute(value, site):
-    """Bind every rjob section: the run compute and any task-setup evaluator compute."""
+    """Bind every rjob section: the run compute, any task-setup evaluator or container
+    compute, and an inline lower run's. Each only fills what it left unsaid, so this
+    runs after the run's placement has been applied (``rsiplat.placement``)."""
     if isinstance(value, dict):
         if value.get("backend") in RJOB_SITE_BACKENDS:
             _bind_rjob(value, site)
@@ -334,7 +341,8 @@ def _bind_config(site: dict, snap: Path, example: Path, run_id: str, text: str |
     agent = config["agent"]
     if isinstance(agent.get("harness_profile"), str):
         agent["harness_profile"] = str((example.parent / agent["harness_profile"]).resolve())
-    _walk_compute(config, site)
+    # Site rjob values are bound last, in derive_launch, after the --patch
+    # fragments and the run's placement: unit > run placement > site default.
     if "storage" in site:
         # Every run the launch starts, a layer stack's base run included, gets the site's disk limits.
         config.setdefault("storage", dict(site["storage"]))
@@ -434,6 +442,11 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
         # {config_dir} is the example's folder, as in the example itself.
         text = fragment.read_text(encoding="utf-8").replace("{config_dir}", str(example.parent))
         config = merge_overlay(config, json.loads(_bind_text(text, site, run_id)))
+    # Precedence for every rjob unit: what the unit says, then the run's
+    # placement (inherited by a lower run too), then the site profile.
+    from rsiplat.placement import apply_placement
+    config = apply_placement(config)
+    _walk_compute(config, site)
     run_dir = Path(site["runs_root"]) / run_id
     if run_dir.exists():
         raise FileExistsError(f"run directory exists: {run_dir}")

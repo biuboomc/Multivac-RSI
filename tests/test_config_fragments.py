@@ -28,33 +28,17 @@ REPLACEMENTS = FRAGMENTS / "replacements.json"
 #: The run-config sections a fragment may patch. One per fragment.
 DIMENSIONS = ("agent", "task_setup", "inference", "training", "framework_images", "nodes",
               "fork", "storage", "plugins", "compute", "driver_service", "self_iteration",
-              "service_scopes", "service_only_roles")
+              "service_scopes", "service_only_roles", "placement")
 
 #: The fragments that touch two sections, with the reason. Everything else is one
-#: section. Only the first two are coupled because neither half does anything
-#: alone. The rjob_* entries are not a property of the work but a platform gap:
-#: an evaluator's (or an OSWorld VM container's, or a layer stack's base run's)
-#: compute is a separate backend
-#: configured under task_setup, and it does not inherit ``compute.options``. Until
-#: a run-wide placement setting exists, a placement fragment has to repeat itself
-#: in both places, and the reasons below say what breaks when it does not.
+#: section. They are coupled because neither half does anything alone. The six
+#: rjob_* fragments that used to be here repeated one placement in every compute
+#: section (run, evaluator, OSWorld container, a layer stack's base run) because
+#: none inherited the run's; the run-level ``placement`` section reaches all of
+#: them now (rsiplat.placement), so each is one section.
 COUPLED = {
     "research_service_routes": "a service scope is what makes a role service-only",
     "startup_node": "a startup node is recorded from the baseline that runs before the Agent",
-    "rjob_cpu_shared_pool": "platform gap: evaluator compute does not inherit compute.options, and an "
-                             "agent pod in one namespace whose evaluator pod stays in another "
-                             "submits fine and strands the evaluation hours later",
-    "rjob_avoid_nodes": "platform gap: evaluator compute does not inherit compute.options, so a run "
-                        "that keeps its agent pod off a bad node still lets its evaluator pod land there",
-    "rjob_avoid_nodes_layer": "platform gap: a layer stack's top and its base run each submit their own "
-                              "pods and neither inherits the other's placement; avoiding the node in "
-                              "one of them alone still lands on it",
-    "rjob_avoid_nodes_osworld": "platform gap: the OSWorld evaluation's container_compute does not "
-                                "inherit compute.options, so a VM container unit can land on the node "
-                                "the agent pod avoids",
-    "rjob_avoid_failed_nodes": "platform gap: the evaluator submits its leases through its own backend; "
-                               "steering only the agent's would let an evaluator's replacement lease "
-                               "land on the node its last one failed on",
 }
 
 

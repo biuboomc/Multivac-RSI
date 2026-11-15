@@ -15,11 +15,13 @@
       "ready_timeout_s": 7200,
       "enforce_network_policy": true,
       "job_prefix": "tasr26-flashrsi-agent",
-      "pseudo_terminal_devices": true,
-      "charged_group": "{site:cpu_charged_group}",
-      "namespace": "{site:cpu_namespace}",
-      "ssh_namespace": "{site:cpu_namespace}"
+      "pseudo_terminal_devices": true
     }
+  },
+  "placement": {
+    "charged_group": "{site:cpu_charged_group}",
+    "namespace": "{site:cpu_namespace}",
+    "ssh_namespace": "{site:cpu_namespace}"
   },
   "agent": {
     "transport": "compute_worker",
@@ -96,10 +98,7 @@
               "transfer_temp_root": "{run_dir}/transfer_temp",
               "ready_timeout_s": 7200,
               "enforce_network_policy": true,
-              "job_prefix": "tasr26-flashrsi-eval",
-              "charged_group": "{site:cpu_charged_group}",
-              "namespace": "{site:cpu_namespace}",
-              "ssh_namespace": "{site:cpu_namespace}"
+              "job_prefix": "tasr26-flashrsi-eval"
             }
           },
           "image": "{site:user_images}@sha256:bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679",

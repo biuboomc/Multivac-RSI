@@ -15,11 +15,13 @@
       "ready_timeout_s": 7200,
       "enforce_network_policy": true,
       "job_prefix": "epfl6-rsihub-agent",
-      "pseudo_terminal_devices": true,
-      "charged_group": "{site:cpu_charged_group}",
-      "namespace": "{site:cpu_namespace}",
-      "ssh_namespace": "{site:cpu_namespace}"
+      "pseudo_terminal_devices": true
     }
+  },
+  "placement": {
+    "charged_group": "{site:cpu_charged_group}",
+    "namespace": "{site:cpu_namespace}",
+    "ssh_namespace": "{site:cpu_namespace}"
   },
   "agent": {
     "transport": "compute_worker",
@@ -96,10 +98,7 @@
               "transfer_temp_root": "{run_dir}/transfer_temp",
               "ready_timeout_s": 7200,
               "enforce_network_policy": true,
-              "job_prefix": "epfl6-rsihub-eval",
-              "charged_group": "{site:cpu_charged_group}",
-              "namespace": "{site:cpu_namespace}",
-              "ssh_namespace": "{site:cpu_namespace}"
+              "job_prefix": "epfl6-rsihub-eval"
             }
           },
           "image": "{site:user_images}@sha256:5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",
