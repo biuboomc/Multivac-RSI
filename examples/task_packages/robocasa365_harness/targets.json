@@ -1,0 +1,8 @@
+{
+  "mode": "fixed",
+  "fixed_ids": ["agent_harness", "robocasa365_atomic_seen_v1"],
+  "target_model": "lerobot/smolvla_robocasa (frozen)",
+  "harness_model": "deepseek-v4.1-flash",
+  "target_locked": true,
+  "NOTE": "The outer RSI Agent edits only the policy harness (harness.py, harness.json). The Host owns the simulator, kitchens, seeds, the frozen checkpoint, success judgement and every split."
+}

@@ -1,0 +1,41 @@
+{
+  "task_id": "robocasa365-harness",
+  "run_id": "run-robocasa365-harness",
+  "goal": "Improve the policy harness around a frozen smolvla_robocasa so RoboCasa365 Atomic-Seen tasks succeed more often; measured on 12 held-out tasks in kitchens the Agent never sees.",
+  "domain": "embodied_policy_harness",
+  "feedback": "aggregate",
+  "compute_mode": "interactive_worker",
+  "budget": {
+    "wall_s": 86400,
+    "gpu_s": 172800,
+    "llm_tokens": null,
+    "lease_count": 64,
+    "max_concurrent_leases": 2,
+    "max_gpu_per_lease": 1,
+    "max_concurrent_gpus": 1
+  },
+  "roles": {
+    "agent": {"network": "open", "max_gpu": 0},
+    "worker": {"network": "open", "max_gpu": 0, "allow_session": true},
+    "train": {"network": "none", "max_gpu": 0},
+    "infer": {"network": "none", "max_gpu": 0},
+    "env": {"network": "none", "max_gpu": 0},
+    "deploy": {"network": "none", "max_gpu": 0},
+    "heval": {"network": "none", "max_gpu": 1},
+    "judge": {"network": "none", "max_gpu": 0}
+  },
+  "agent_requestable": ["worker"],
+  "default_image": "python:3.12-slim",
+  "isolation_label": "robocasa365-render-unit",
+  "hidden": {
+    "heval_ref": "vault://robocasa365-harness",
+    "seeds": [300000],
+    "condition_label": "robocasa365_atomic_seen_v1_test"
+  },
+  "extra": {
+    "candidate_kind": "agent_harness",
+    "metric": "success_rate",
+    "iteration_stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 4},
+    "selected_task_set": "atomic_seen_v1"
+  }
+}

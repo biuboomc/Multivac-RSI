@@ -1,9 +1,8 @@
 # robocasa365-env
 
 The evaluation-unit image for RoboCasa365 (C7) on the `rjob-gpu-render`
-device, plus the unit-side step-1 render smoke. The task package
-(`examples/task_packages/robocasa365_harness`) will hold the evaluation loop
-once it exists; these two files move into it then.
+device, plus the unit-side step-1 render smoke. The evaluation loop that runs
+in this image is `../adapters/unit_eval.py` and `../adapters/policy_server.py`.
 
 - `Dockerfile`, `requirements.txt`, `10_nvidia.json`: Python 3.12, MuJoCo
   3.3.1, LeRobot 0.7.0 with SmolVLA, EGL libraries and the NVIDIA EGL vendor

@@ -1,0 +1,117 @@
+"""Contract tests for the package-local RoboCasa365 harness evaluator.
+
+No simulator, GPU or policy runs here: the profile, the episode plan, the
+candidate screen, the aggregation and the run config's wiring are checked
+against the files the package ships.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from rsiplat.plugin_reference import resolve
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = ROOT / "examples/task_packages/robocasa365_harness"
+CONFIG = ROOT / "examples/run_configs/robocasa365_harness_configured.json"
+
+
+def _module():
+    entry, = resolve("rsiplat.task_evaluations",
+                     ("robocasa365_harness=package:adapters:RoboCasaHarnessEvaluation",), package_root=PACKAGE)
+    factory = entry.load()
+    return __import__(factory.__module__, fromlist=["*"])
+
+
+def test_profile_splits_tasks_and_kitchens_disjointly():
+    profile = _module().load_profile("atomic_seen_v1")
+    splits = profile["splits"]
+    assert set(splits["dev"]["tasks"]) == set(splits["validation"]["tasks"])
+    assert not set(splits["dev"]["tasks"]) & set(splits["test"]["tasks"])
+    assert len(set(splits["dev"]["tasks"]) | set(splits["test"]["tasks"])) == 18
+    kitchens = [set(map(tuple, splits[name]["kitchens"])) for name in ("dev", "validation", "test")]
+    assert sum(len(k) for k in kitchens) == len(set().union(*kitchens)) == 10
+
+
+def test_episodes_are_fixed_and_avoid_unbuildable_kitchens():
+    module = _module()
+    profile = module.load_profile("atomic_seen_v1")
+    test = module.episodes(profile, "test")
+    assert test == module.episodes(profile, "test")
+    blender = [e for e in test if e["task"] == "CloseBlenderLid"]
+    assert len(blender) == 20 and {e["layout"] for e in blender} == {7, 8, 10}
+    assert len({e["seed"] for e in test}) == len(test) == 240
+    dev = module.episodes(profile, "dev")
+    assert not {e["seed"] for e in dev} & {e["seed"] for e in test}
+    shifted = module.episodes(profile, "dev", seed_offset=500)
+    assert not {e["seed"] for e in dev} & {e["seed"] for e in shifted}
+    assert all(e["horizon"] == profile["horizons"][e["task"]] for e in dev)
+
+
+def test_reference_harness_passes_the_candidate_screen(tmp_path):
+    module = _module()
+    module.validate_harness(PACKAGE / "baseline/harness")
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "harness.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="harness.py"):
+        module.validate_harness(bad)
+    (bad / "harness.py").write_text("class Harness: pass\n", encoding="utf-8")
+    (bad / "run.sh").write_text("true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="only"):
+        module.validate_harness(bad)
+    (bad / "run.sh").unlink()
+    (bad / "nested").mkdir()
+    with pytest.raises(ValueError, match="flat"):
+        module.validate_harness(bad)
+
+
+def test_aggregate_is_the_mean_of_task_rates_and_refuses_partial_results():
+    module = _module()
+    plan = [{"id": "a1", "task": "A"}, {"id": "a2", "task": "A"}, {"id": "b1", "task": "B"}]
+    rows = [{"id": "a1", "task": "A", "success": True, "wall_s": 10},
+            {"id": "a2", "task": "A", "success": False, "wall_s": 20, "error": "harness: boom"},
+            {"id": "b1", "task": "B", "success": False, "wall_s": 30}]
+    metrics, table = module.aggregate({"ok": True, "rows": rows}, plan)
+    assert metrics["success_rate"] == pytest.approx(0.25)
+    assert metrics["episode_error_rate"] == pytest.approx(1 / 3)
+    assert table["A"]["measured_value"] == 0.5 and set(table["A"]) == {"measured_value", "seconds", "note"}
+    with pytest.raises(RuntimeError):
+        module.aggregate({"ok": True, "rows": rows[:2]}, plan)
+    with pytest.raises(RuntimeError):
+        module.aggregate({"ok": False, "fatal": ["wall budget spent"], "rows": rows}, plan)
+
+
+def test_run_config_wires_the_plugin_device_and_splits():
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    options = config["task_setup"]["options"]
+    evaluation = options["evaluation"]["options"]
+    assert options["evaluation"]["plugin"].startswith("robocasa365_harness=package:adapters:")
+    assert evaluation["render_compute"]["backend"] == "rjob-gpu-render"
+    assert evaluation["render_compute"]["options"]["devices"] == ["egl"]
+    assert evaluation["split"] == "dev" and options["final"]["target"]["split"] == "test"
+    assert options["final"]["candidates"][0] == "generation_harness"
+    assert set(evaluation["layout"]) == {"robocasa", "robosuite", "assets", "checkpoint", "vlm_config"}
+    named = {str(p).partition("=")[0].rsplit("/", 1)[0] for p in evaluation["layout"]["assets"]}
+    assert named <= set(evaluation["pins"])
+    assert any("rjob-gpu-render" in item for item in config["plugins"]["compute"])
+
+
+def test_plugin_options_are_checked_before_any_device():
+    module = _module()
+    plugin = module.RoboCasaHarnessEvaluation(
+        source="robocasa365", split="dev", pins={},
+        layout={"robocasa": "a", "robosuite": "b", "assets": [], "checkpoint": "c", "vlm_config": "d"},
+        render_compute={"backend": "local", "options": {}},
+        render_unit={"image": "registry.test/env@sha256:" + "0" * 64})
+    assert plugin.unit["cpu"] == 48 and plugin.unit_eval["workers"] == 24
+    with pytest.raises(ValueError, match="layout"):
+        module.RoboCasaHarnessEvaluation(source="robocasa365", split="dev", pins={}, layout={},
+                                         render_compute={"backend": "local"}, render_unit={"image": "x"})
+    with pytest.raises(ValueError, match="split"):
+        module.RoboCasaHarnessEvaluation(
+            source="robocasa365", split="nope", pins={},
+            layout={"robocasa": "a", "robosuite": "b", "assets": [], "checkpoint": "c", "vlm_config": "d"},
+            render_compute={"backend": "local"}, render_unit={"image": "x"})

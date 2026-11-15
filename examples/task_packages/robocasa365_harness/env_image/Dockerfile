@@ -9,7 +9,7 @@
 #     --build-arg PIP_INDEX=<PyPI simple index URL> \
 #     --build-arg PIP_TRUSTED_HOST=<that index host, when it is plain http> \
 #     -t <registry>/<project>/<repo>:<tag> \
-#     docker/robocasa365-env
+#     examples/task_packages/robocasa365_harness/env_image
 #
 # Every deployment value is a build argument; the site profile then names the
 # pushed image by digest (values.robocasa_env_image). LeRobot 0.7 needs

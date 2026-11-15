@@ -1,0 +1,49 @@
+{
+  "schema_version": "robocasa365.task-profile.v1",
+  "profile_id": "atomic_seen_v1",
+  "display_name": "RoboCasa365 Atomic-Seen, 6 dev/validation tasks and 12 held-out tasks in disjoint target kitchens",
+  "upstream": {
+    "robocasa_commit": "425684d332f135f5b30a40b321f52d15a0fe9250",
+    "robosuite_commit": "5ce6643f3092639d08f7b0f90ed1c6a84f50552c",
+    "task_set": "robocasa.utils.dataset_registry.TARGET_TASKS['atomic_seen'] (18 tasks)",
+    "kitchens": "upstream split 'target': layout/style pairs (1,1)..(10,10), object instance split 'target' -- what LeRobot's RoboCasa integration evaluates atomic_seen in and what smolvla_robocasa was trained on",
+    "horizons": "robocasa.utils.dataset_registry.ATOMIC_TASK_DATASETS[task]['horizon'] (control steps at 20 Hz)"
+  },
+  "selection_rule": "Tasks are split, not only kitchens, so a harness tuned to one task's quirks is caught on tasks it never saw. Each skill family is on both sides: doors/lids (CloseFridge | CloseBlenderLid, CloseToasterOvenDoor, OpenCabinet, OpenStandMixerHead), drawers/racks (OpenDrawer | SlideDishwasherRack), buttons/knobs (TurnOnMicrowave | TurnOffStove, TurnOnElectricKettle, TurnOnSinkFaucet), pick-and-place (PickPlaceCounterToCabinet | PickPlaceCounterToStove, PickPlaceDrawerToCounter, PickPlaceSinkToCounter, PickPlaceToasterToCounter), appliance setup (CoffeeSetupMug | -), navigation (NavigateKitchen | -). Kitchen pools are disjoint: dev {1,2,3}, validation {4,5,6}, test {7,8,9,10}.",
+  "splits": {
+    "dev": {
+      "tasks": ["CloseFridge", "OpenDrawer", "TurnOnMicrowave", "PickPlaceCounterToCabinet", "NavigateKitchen", "CoffeeSetupMug"],
+      "kitchens": [[1, 1], [2, 2], [3, 3]],
+      "seed_base": 100000,
+      "episodes_per_task": 20,
+      "visible_to_agent": "per-task success rates"
+    },
+    "validation": {
+      "tasks": ["CloseFridge", "OpenDrawer", "TurnOnMicrowave", "PickPlaceCounterToCabinet", "NavigateKitchen", "CoffeeSetupMug"],
+      "kitchens": [[4, 4], [5, 5], [6, 6]],
+      "seed_base": 200000,
+      "episodes_per_task": 20,
+      "visible_to_agent": "never in run 1; reserved for candidate selection"
+    },
+    "test": {
+      "tasks": ["CloseBlenderLid", "CloseToasterOvenDoor", "OpenCabinet", "OpenStandMixerHead", "PickPlaceCounterToStove", "PickPlaceDrawerToCounter", "PickPlaceSinkToCounter", "PickPlaceToasterToCounter", "SlideDishwasherRack", "TurnOffStove", "TurnOnElectricKettle", "TurnOnSinkFaucet"],
+      "kitchens": [[7, 7], [8, 8], [9, 9], [10, 10]],
+      "seed_base": 300000,
+      "episodes_per_task": 20,
+      "visible_to_agent": "never; Host final measurement only"
+    }
+  },
+  "kitchen_exclusions": {
+    "CloseBlenderLid": [[4, 4], [9, 9]]
+  },
+  "kitchen_exclusions_why": {
+    "CloseBlenderLid": "build sweep c7-build-sweep-20261116a: kitchens 4 and 9 fail placement ('Ran _load_model() 50 times but could not initialize task'); objects are not the cause. Its test episodes rotate over kitchens 7, 8 and 10."
+  },
+  "horizons": {
+    "CloseBlenderLid": 900, "CloseFridge": 900, "CloseToasterOvenDoor": 450, "CoffeeSetupMug": 600,
+    "NavigateKitchen": 450, "OpenCabinet": 1050, "OpenDrawer": 750, "OpenStandMixerHead": 450,
+    "PickPlaceCounterToCabinet": 750, "PickPlaceCounterToStove": 600, "PickPlaceDrawerToCounter": 750,
+    "PickPlaceSinkToCounter": 900, "PickPlaceToasterToCounter": 600, "SlideDishwasherRack": 450,
+    "TurnOffStove": 750, "TurnOnElectricKettle": 450, "TurnOnMicrowave": 450, "TurnOnSinkFaucet": 600
+  }
+}
