@@ -7,6 +7,7 @@ from rsiplat.config_snapshot import thaw_json, freeze_json
 from rsiplat.training import TrainingRecipePolicy
 from rsiplat.training_runtime import training_adapter_from_config, default_training_registry
 from rsiplat.training_action import FAILURE_FEEDBACK, TrainingAction
+from rsiplat.heldout_guard import HeldOutGuard
 from rsiplat.workspace_inputs import workspace_relative
 from rsiplat.operation_startup import startup_sources
 
@@ -141,6 +142,7 @@ def bind_configured_training(host,configuration,registry,*,restore_running=False
         startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
         restore_running=restore_running,recovery_host=host if restore_running else None,
         fixed_inputs=fixed,failure_feedback=configuration.get('failure_feedback','code'),
+        held_out_guard=HeldOutGuard.load(host.run_dir),
         **{name:configuration[name] for name in ('data_roots','max_parallel','max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes','max_terminal_bytes')})
     host.bind_training_action(action)
     action.bind_evaluator(broker)

@@ -210,6 +210,14 @@ request_id必填。同一ID及同一冻结输入复用原任务；变更数据�
 中，禁止绝对路径、越界或链接。底层文件隔离仍依赖通过验收的后端，LocalProcess
 不是对抗性沙箱。
 
+**held-out指纹检查**（`rsiplat.heldout_guard`）：评测插件冻结划分时若把held-out实例的
+指纹写入 `control/heldout_fingerprints.json`（Host私有，Agent挂载不到），每次
+train.submit在申请训练租约之前检查数据快照：实例id等精确字符串、定义实例的数值组
+（逐个落在容差内的连续数字，格式改写也能识别）、held-out文件的字节摘要、以及图像
+base64中段探针（转录里内联的图像）。命中即拒绝提交，拒绝信息只说哪个数据文件、哪类
+命中，不带held-out的值；Host日志 `training_data_refused` 记录实例与划分。
+train.describe 的 `held_out_check` 说明该检查是否生效。没有指纹记录的运行行为不变。
+
 wait的超时仅结束本次观察，不取消或重提；可再次观察原job_id。Host不自动改数据
 或再训练。allow_model_evolution=true时，Agent可选择当前运行内已完成训练的
 base_job_id作为模型来源，候选记录父版本；默认禁止。这个选择不更改Driver。

@@ -38,7 +38,7 @@ class TrainingAction:
                  data_roots=('data',),fixed_inputs=None,max_data_bytes=268435456,
                  max_request_bytes=65536,max_parallel=1,allow_model_evolution=False,max_manifest_bytes=4194304,
                  max_terminal_bytes=8388608,restore_terminal=False,ledger=None,restore_running=False,recovery_host=None,
-                 failure_feedback='code'):
+                 failure_feedback='code',held_out_guard=None):
         if type(restore_terminal) is not bool:raise ValueError('terminal restore selection must be boolean')
         if type(restore_running) is not bool or restore_running and (ledger is None or recovery_host is None):
             raise ValueError('running restoration requires the original Host and ledger')
@@ -47,6 +47,12 @@ class TrainingAction:
         if type(allow_model_evolution) is not bool:raise ValueError('model evolution flag must be boolean')
         if failure_feedback not in FAILURE_FEEDBACK:raise ValueError('training failure_feedback must be code or stderr_tail')
         self.failure_feedback=failure_feedback
+        # rsiplat.heldout_guard: fingerprints of held-out evaluation instances,
+        # recorded by the evaluation plugin; every submitted data snapshot is
+        # checked against them before a training lease is requested.
+        if held_out_guard is not None and not callable(getattr(held_out_guard,'check',None)):
+            raise ValueError('held-out guard must provide check(path)')
+        self.held_out_guard=held_out_guard
         if any(type(value) is not int or value<1 for value in (max_data_bytes,max_request_bytes,max_parallel)):
             raise ValueError('training limits must be positive integers')
         self.adapter,self.service,self.artifacts=adapter,service,artifacts
@@ -257,6 +263,8 @@ class TrainingAction:
             'mutable_fields':list(self.policy.mutable_fields),'base_recipe':thaw_json(self.policy.base_recipe),
             'recipe_policy_sha256':self.policy.sha256,'initial_model_sha256':self.model.sha256,
             'data_roots':[str(path) for path in self.data_roots],'allow_model_evolution':self.allow_model_evolution,
+            **({'held_out_check':self.held_out_guard.describe()} if self.held_out_guard is not None
+               and callable(getattr(self.held_out_guard,'describe',None)) else {}),
             'failure_feedback':self.failure_feedback,
             'resume_terminal':True,'resume_running':self._running_restore_selected}
 
@@ -366,6 +374,14 @@ class TrainingAction:
         if not any(data_path==root or root in data_path.parents for root in self.data_roots):
             raise TaskActionError('training data is outside configured modification roots')
         data=self._snapshot(str(data_path),self.limits[0])
+        if self.held_out_guard is not None:
+            from rsiplat.heldout_guard import HeldOutLeak
+            try:self.held_out_guard.check(self.artifacts.resolve(data))
+            except HeldOutLeak as leak:
+                self.journal.append('training_data_refused',request_id=identifier,data_sha256=data.sha256,
+                                    reason='held_out_fingerprint',match=leak.kind,path=leak.path,
+                                    held_out_instance=leak.instance,held_out_split=leak.split,research_owner='agent')
+                raise TaskActionError(leak.public_message) from None
         with self._lock:
             if self._closed:raise TaskActionError('training service is closed')
             model=self.model;parent=None
