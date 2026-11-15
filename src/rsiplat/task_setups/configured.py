@@ -839,7 +839,8 @@ class ConfiguredTaskSetup:
         self.observation_plan = plan
 
     def _stamp_observation(self, broker):
-        plan = self.observation_plan
+        # getattr: a setup restored or assembled without __init__ has bound no plan.
+        plan = getattr(self, "observation_plan", None)
         if broker is not None and plan is not None and plan.feeds_evaluation():
             broker.observation = plan.receipt_stamp()
 
@@ -858,7 +859,7 @@ class ConfiguredTaskSetup:
             if configured:
                 raise ValueError("agent.observations is configured but the task package declares no observations")
             return None
-        plan = self.observation_plan
+        plan = getattr(self, "observation_plan", None)
         if plan is None:
             plan = resolve_plan(declared, legacy=configured, sealed=list(configured.get("sealed", ())))
         if not plan.channels(OUTER_AGENT):
