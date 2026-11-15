@@ -1,0 +1,11 @@
+{
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "proxy_placement": "serving_lease"
+        }
+      }
+    }
+  }
+}

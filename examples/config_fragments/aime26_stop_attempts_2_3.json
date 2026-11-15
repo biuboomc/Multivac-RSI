@@ -1,0 +1,13 @@
+{
+  "task_setup": {
+    "options": {
+      "overrides": {
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 2,
+          "max_attempts": 3
+        }
+      }
+    }
+  }
+}

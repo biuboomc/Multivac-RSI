@@ -1,0 +1,13 @@
+{
+  "task_setup": {
+    "options": {
+      "final": {
+        "candidates": ["selected", "pristine_model"],
+        "report": {
+          "samples": 30,
+          "scope": "fixed final protocol: the selected weights and the pristine base re-measured side by side (avg@4) on Harbor AIME 2026 full_30_2026, the same 30 problems the gate scores with aggregate feedback; the package has no separate held-out split"
+        }
+      }
+    }
+  }
+}

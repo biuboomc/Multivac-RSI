@@ -1,0 +1,7 @@
+{
+  "compute": {
+    "options": {
+      "extra_submit_args": ["--negative-tags={site:rjob_avoid_nodes}"]
+    }
+  }
+}
