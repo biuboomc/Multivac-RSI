@@ -295,6 +295,18 @@ def test_offline_sandbox_runs_every_command_in_a_checked_loopback_only_namespace
     asyncio.run(environment.stop(delete=False))
 
 
+def test_an_unrouted_kernel_tunnel_device_does_not_fail_the_offline_check(env_factory, tmp_path):
+    # v02gpu-c2-aime26-20261115b: some Brainbox nodes give every new namespace a tunl0.
+    FakeSandbox.replies = {"check": execution(
+        0, "interfaces=lo,tunl0\ncapeff=00000000000005fb\nrouted=\nloopback=down\n")}
+    environment = env_factory(network="none")
+    environment._sandbox = asyncio.run(environment._create_sandbox(SDK))
+    [network] = records(tmp_path, "network")
+    assert network["mode"] == "none" and network["interfaces"] == ["lo"]
+    assert network["unrouted_fallback_devices"] == ["tunl0"]
+    asyncio.run(environment.stop(delete=False))
+
+
 def test_the_task_network_policy_decides_by_default(env_factory, tmp_path):
     public = env_factory()
     public._sandbox = asyncio.run(public._create_sandbox(SDK))
@@ -315,6 +327,14 @@ def test_the_task_network_policy_decides_by_default(env_factory, tmp_path):
     ({"check": execution(0, "interfaces=eth0,lo\ncapeff=00000000000005fb\nloopback=up\n")}, "check failed"),
     ({"check": execution(0, "interfaces=lo\ncapeff=00000000002005fb\nloopback=up\n")}, "check failed"),
     ({"check": execution(0, "interfaces=lo\ncapeff=00000000000005fb\n")}, "check failed"),
+    # A kernel fallback tunnel is accepted only unrouted and unconfigurable.
+    ({"check": execution(0, "interfaces=lo,tunl0\ncapeff=00000000000005fb\nloopback=down\n")}, "check failed"),
+    ({"check": execution(0, "interfaces=lo,tunl0\ncapeff=00000000000005fb\nrouted=tunl0\nloopback=down\n")},
+     "check failed"),
+    ({"check": execution(0, "interfaces=lo,tunl0\ncapeff=00000000000015fb\nrouted=\nloopback=down\n")},
+     "check failed"),
+    ({"check": execution(0, "interfaces=eth0,lo\ncapeff=00000000000005fb\nrouted=\nloopback=down\n")},
+     "check failed"),
 ])
 def test_an_unproven_isolation_stops_the_sandbox(env_factory, replies, message):
     FakeSandbox.replies = replies

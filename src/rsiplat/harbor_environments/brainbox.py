@@ -59,6 +59,13 @@ from rsiplat.sandboxes.brainbox import (BrainboxClient, environment_spec, resolv
 NETWORK_MODES = ("task", "none")
 OFFLINE_NAMESPACE = "/run/rsiplat/offline-net"
 _CAP_SYS_ADMIN = 1 << 21
+_CAP_NET_ADMIN = 1 << 12
+# Devices the kernel itself puts in every new network namespace once the matching tunnel module
+# is loaded on the node (v02gpu-c2-aime26-20261115b: some Brainbox nodes give each namespace a
+# tunl0). Created down and without an address; a namespace holding one is still offline as long
+# as nothing routes through it and the task cannot configure it (no CAP_NET_ADMIN).
+_FALLBACK_TUNNELS = frozenset({"tunl0", "sit0", "ip6tnl0", "gre0", "gretap0", "erspan0", "ip_vti0",
+                               "ip6_vti0", "ip6gre0"})
 # Best effort: needs CAP_NET_ADMIN, which Brainbox sandboxes lack.
 _LOOPBACK_UP_PY = ("import fcntl,socket,struct\n"
                    "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n"
@@ -80,6 +87,7 @@ nsenter --net={shlex.quote(OFFLINE_NAMESPACE)} -- bash -c {shlex.quote(_LOOPBACK
 _OFFLINE_CHECK = """export LC_ALL=C
 printf 'interfaces=%s\n' "$(tail -n +3 /proc/self/net/dev | cut -d: -f1 | tr -d ' ' | sort | paste -sd, -)"
 printf 'capeff=%s\n' "$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)"
+printf 'routed=%s\n' "$( { tail -n +2 /proc/self/net/route | cut -f1; sed 's/.* //' /proc/self/net/ipv6_route 2>/dev/null; } | grep -vx lo | sort -u | paste -sd, -)"
 if out=$( (exec 3<>/dev/tcp/127.0.0.1/9) 2>&1 ); then echo loopback=up
 else case $out in *refused*) echo loopback=up;; *) echo loopback=down;; esac; fi
 """
@@ -301,11 +309,16 @@ class BrainboxEnvironment(OpenSandboxEnvironment):
             capeff = int(facts.get("capeff", ""), 16)
         except ValueError:
             capeff = None
-        if (code != 0 or facts.get("interfaces") != "lo" or facts.get("loopback") not in ("up", "down")
-                or capeff is None or capeff & _CAP_SYS_ADMIN):
+        interfaces = [name for name in facts.get("interfaces", "").split(",") if name]
+        fallback = sorted(set(interfaces) - {"lo"})
+        if (code != 0 or "lo" not in interfaces or facts.get("loopback") not in ("up", "down")
+                or capeff is None or capeff & _CAP_SYS_ADMIN
+                or (fallback and (not set(fallback) <= _FALLBACK_TUNNELS or capeff & _CAP_NET_ADMIN
+                                  or facts.get("routed", None) != ""))):
             raise RuntimeError(f"offline network check failed (exit {code}): {facts} {err.strip()[-400:]}")
         self._record("network", sandbox_id=sandbox_id, mode="none", source=source, task_policy=policy,
-                     interfaces=["lo"], loopback=facts["loopback"], capeff=facts["capeff"])
+                     interfaces=["lo"], loopback=facts["loopback"], capeff=facts["capeff"],
+                     **({"unrouted_fallback_devices": fallback} if fallback else {}))
 
     async def exec(self, command: str, cwd: str | None = None, env: dict[str, str] | None = None,
                    timeout_sec: int | None = None, user: str | int | None = None) -> ExecResult:
