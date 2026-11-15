@@ -107,7 +107,8 @@ class RuntimeObserver:
         # And what ended it when evaluator infrastructure did: the evaluation,
         # lease, job and node (value-free; the backend's text stays in the
         # evaluator Host's ledger).
-        for name in ("agent_stop", "stop_request", "infrastructure_failure"):
+        # And, for any other abort, the stage and the error's type (never its text).
+        for name in ("agent_stop", "stop_request", "infrastructure_failure", "abort"):
             if report.get(name):
                 result[name] = report[name]
         if failure_stage is not None:

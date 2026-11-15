@@ -1374,6 +1374,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             report = _infrastructure_ending(host, setup, package, infrastructure,
                                             failure_stage=failure_stage,
                                             monitor_observer=monitor_observer)
+        elif not isinstance(error, ControllerStop):
+            # Any other abort ends as legibly as an infrastructure one: a stop
+            # naming where it failed, the error's type, and how the Agent
+            # session ended (or that it never started). Before this a run
+            # whose configured loop raised -- v02cpu-d3-rsihub-tasr26-20261115a,
+            # PartEditRefused 43 s in -- ended with stop null and no session.
+            report = _abort_ending(host, setup, report, error_type=failure_type,
+                                   failure_stage=failure_stage)
         if isinstance(error, ControllerStop):
             from rsiplat.compute.gateway import abort_active_leases
             request_stop()
@@ -1438,6 +1446,11 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     # which evaluation, lease, job and node ended it.
                     diagnostic['stop'] = INFRASTRUCTURE_FAILURE_STOP
                     diagnostic['infrastructure_failure'] = infrastructure
+                elif isinstance(report, Mapping) and isinstance(report.get('abort'), Mapping):
+                    # The same ending for every other abort, so this file and
+                    # monitor_result.json never disagree on how the run stopped.
+                    diagnostic['stop'] = report.get('stop')
+                    diagnostic['abort'] = dict(report['abort'])
                 try:
                     with (config.run_dir/'control/runtime_failure.json').open('x', encoding='utf-8') as output:
                         json.dump(diagnostic, output, indent=2)
@@ -1556,6 +1569,71 @@ INFRASTRUCTURE_FAILURE_STOP = "infrastructure_failure"
 
 #: Worker-session stages at which the Agent session itself had started.
 _SESSION_STARTED_STAGES = frozenset({"session", "evidence", "release"})
+
+
+#: Worker-session stages at which the Agent session had not started yet.
+_SESSION_NOT_STARTED_STAGES = frozenset({"configuration", "provisioning", "task_setup",
+                                         "configured_loop", "staging"})
+
+#: The run stop of an abort no stage was named for: the session had already
+#: returned its report, and what failed is the controller's own work after it
+#: (stopping unstarted research, the fixed final protocol, self-iteration).
+POST_SESSION_ABORT_STOP = "post_session_error"
+
+
+def _abort_ending(host, setup, report, *, error_type, failure_stage):
+    """The run report for a run that aborted for a reason other than evaluator
+    infrastructure or an operator's stop.
+
+    The run still fails -- the exception is re-raised and
+    ``runtime_failure.json`` is written -- but it no longer ends with ``stop:
+    null``. The stop is the stage's own (``agent_cpu.SESSION_FAILURE_STOPS``:
+    ``configured_loop_error``, ``task_setup_error``, ...); ``abort`` carries the
+    stage and the error's type (never its message, which can hold a credential
+    or private data); and the session record says how the Agent session ended,
+    or ``not_started`` when the abort came before it. Nothing is handed over:
+    unlike the configured endings, nobody chose to end the research here.
+    """
+    from rsiplat.agent_cpu import SESSION_FAILURE_STOPS
+    prior = dict(report) if isinstance(report, Mapping) else None
+    returned = prior is not None and prior.get("stop") is not None
+    if failure_stage is not None:
+        stop, stage = SESSION_FAILURE_STOPS[failure_stage], failure_stage
+    elif returned:
+        stop, stage = POST_SESSION_ABORT_STOP, "after_session"
+    else:
+        stop, stage = "unclassified_error", None
+    abort = {"failure_stage": stage, "error_type": str(error_type or "")}
+    if returned:
+        # The session ended on its own terms and reported; the abort came after.
+        session = {"agent_stop": prior.get("agent_stop") or prior["stop"],
+                   "session_stop": prior.get("session_stop") or prior["stop"]}
+        session["session_started"] = True
+    elif failure_stage in _SESSION_STARTED_STAGES:
+        session = {"agent_stop": "aborted", "session_stop": stop, "session_started": True}
+    elif host is None or failure_stage in _SESSION_NOT_STARTED_STAGES:
+        session = {"agent_stop": "not_started", "session_stop": "not_started", "session_started": False}
+    else:
+        # No stage was named and no session report came back: whether a session
+        # ran is not known here, and is said so rather than guessed.
+        session = {"agent_stop": "unknown", "session_stop": "unknown", "session_started": None}
+    ending = {**(prior or {}), "ok": False, "stop": stop, "abort": abort,
+              "agent_stop": session["agent_stop"], "session_stop": session["session_stop"]}
+    abort["session_started"] = session["session_started"]
+    broker = getattr(setup, "broker", None) or getattr(host, "_eval_broker", None)
+    count = getattr(broker, "completed_attempt_count", None)
+    if callable(count) and ending.get("completed_attempts") is None:
+        try:
+            ending["completed_attempts"] = int(count())
+        except Exception:  # noqa: BLE001 - reporting must not mask the failure
+            pass
+    if host is not None:
+        try:
+            host.trajectory_journal().append("run_aborted", stop=stop, **abort,
+                                             agent_stop=ending["agent_stop"])
+        except Exception:  # noqa: BLE001
+            pass
+    return ending
 
 
 def _infrastructure_failure_of(error):
