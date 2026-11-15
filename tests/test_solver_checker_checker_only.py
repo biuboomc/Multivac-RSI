@@ -125,3 +125,28 @@ def test_the_solver_view_drops_nested_matches_and_keeps_everything_else(tmp_path
 def test_checker_only_must_be_a_list_of_instance_relative_globs(tmp_path, value):
     with pytest.raises(ValueError, match="checker_only"):
         plugin(tmp_path, checker_only=value)
+
+
+def test_reference_values_leaves_no_bytecode_in_the_source(tmp_path):
+    """The references step runs the checker in place; a Python checker importing a helper must not write __pycache__."""
+    import sys
+    from rsiplat.task_evaluations.solver_checker import reference_values
+    source = tmp_path / "source"
+    (source / "instances" / "i1").mkdir(parents=True)
+    (source / "instances" / "i1" / "instance.json").write_text("{}")
+    checker = source / "checker"
+    checker.mkdir()
+    (checker / "helper.py").write_text("VALUE = 2.0\n")
+    (checker / "check.py").write_text("import json, sys\nsys.path.insert(0, sys.argv[1])\nimport helper\n"
+                                      "print(json.dumps({\"feasible\": True, \"objective\": helper.VALUE}))\n")
+    solver = tmp_path / "solver"
+    solver.mkdir()
+    (solver / "helper2.py").write_text("X = 1\n")
+    (solver / "solve.py").write_text("import sys\nsys.path.insert(0, sys.argv[1])\nimport helper2\n"
+                                     "open(sys.argv[2], \"w\").write(\"{}\")\n")
+    options = {"solver": {"argv": [sys.executable, "{solver}/solve.py", "{solver}", "{output}"], "output": "out.json",
+                          "time_limit_s": 30},
+               "checker": {"argv": [sys.executable, "{checker}/check.py", "{checker}"], "timeout_s": 30}}
+    values, failed = reference_values(options, source=source, solver=solver, work=tmp_path / "work")
+    assert failed == {} and values == {"i1": 2.0}
+    assert not list(source.rglob("__pycache__")) and not list(solver.rglob("__pycache__"))

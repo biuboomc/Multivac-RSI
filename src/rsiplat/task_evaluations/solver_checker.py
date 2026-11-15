@@ -371,6 +371,9 @@ def reference_values(options, *, source, solver, work, only=None, jobs=1):
 
     This is a source-preparation step outside any run: it executes on the
     preparing machine, so only use solvers the preparer wrote or reviewed.
+    The checker runs in place inside the source, so both programs run with
+    ``PYTHONDONTWRITEBYTECODE=1``: a Python checker must not leave
+    ``__pycache__`` in the folder that ``finalize`` then pins.
     """
     import os
     import subprocess
@@ -387,11 +390,12 @@ def reference_values(options, *, source, solver, work, only=None, jobs=1):
         values = {"solver": solver, "instance": instances / name, "output": output, "threads": run.get("threads", 1),
                   "time_limit_s": run["time_limit_s"], "checker": source / options.get("checker_dir", "checker")}
         env = {**os.environ, "RSI_TIME_LIMIT_S": str(run["time_limit_s"]),
-               "OMP_NUM_THREADS": str(run.get("threads", 1))}
+               "OMP_NUM_THREADS": str(run.get("threads", 1)), "PYTHONDONTWRITEBYTECODE": "1"}
         try:
             subprocess.run(_substitute(run["argv"], values), env=env, capture_output=True, check=True,
                            timeout=run["time_limit_s"] + run.get("grace_s", 30))
             checked = subprocess.run(_substitute(check["argv"], values), capture_output=True, text=True,
+                                     env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
                                      timeout=check["timeout_s"])
         except (subprocess.SubprocessError, OSError) as error:
             return name, {"feasible": False, "reason": type(error).__name__}
