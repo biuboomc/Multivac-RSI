@@ -17,6 +17,22 @@ of it for ``RSI_TURN_INACTIVITY_S`` seconds has its processes stopped and ends
 as an error of kind ``turn_inactive``, which the session loop reports as its
 stop, so the run ends with a report instead of a killed transport.
 
+**Waiting on the platform is progress.** v02cua-osworld-smoke-20261115e (dsh):
+the Agent submitted a candidate at 08:02:42Z and started ``rsiplat eval wait``
+as a background job, then polled ``eval attempt-status`` every ten minutes
+while the evaluation ran for 94 minutes. The wait process blocked on its Gate
+socket -- no bytes, no CPU -- and was the only process the watch could see:
+dsh runs in the runner process itself, so its model calls are invisible here,
+and each status poll started and ended between two samples. At 08:57:45Z,
+3300 s after the wait started, the watch stopped it; the turn carried on and
+ended with ``turn_inactive`` at 09:37Z. So before the watch fires it asks the
+Gate (``gate.activity``, :meth:`rsiplat.agent_gate.AgentGateServer.activity`):
+an Agent call the Gate is still serving, or an evaluation of this session
+still queued or running, suspends the clock; a call that started or ended
+``last_call_age_s`` ago moves the last progress there. Only a turn with no
+process progress, no Gate call within the bound and nothing in flight is
+stopped. A Gate that cannot answer is no evidence of progress.
+
 A turn that does make progress puts a heartbeat line on the session's channel
 (see :mod:`rsiplat.runner.session_liveness`), which is what lets the transport
 apply its own, longer inactivity bound to a session whose turns run for hours.
@@ -139,6 +155,55 @@ def progressed(before: Mapping[int, tuple[int, int]], after: Mapping[int, tuple[
     return cpu >= CPU_SHARE * window_s * ticks_per_s
 
 
+#: How long the watch waits for the Gate's answer before taking none.
+GATE_PROBE_TIMEOUT_S = 30.0
+
+
+def gate_activity_probe(environ: Mapping[str, str] | None = None) -> Callable[[], Mapping] | None:
+    """Read the Agent's activity from its Gate; None when the turn has no Gate.
+
+    The endpoint is read at each call, so a worker relay installed after the
+    watch was built is the one asked. A Gate that predates ``gate.activity``
+    is asked ``eval.status`` instead, which still tells an evaluation in flight.
+    """
+    from rsiplat.agent_gate import ACTIVITY_OP, AGENT_GATE_ENV, call_gate, gate_endpoint_from_env
+    source = os.environ if environ is None else environ
+    if not (source.get(AGENT_GATE_ENV) or "").strip():
+        return None
+
+    def probe() -> Mapping:
+        endpoint = gate_endpoint_from_env(os.environ if environ is None else environ)
+        response = call_gate(endpoint, {"op": ACTIVITY_OP}, timeout_s=GATE_PROBE_TIMEOUT_S)
+        if response.get("ok") and isinstance(response.get("result"), Mapping):
+            return response["result"]
+        response = call_gate(endpoint, {"op": "eval.status"}, timeout_s=GATE_PROBE_TIMEOUT_S)
+        result = response.get("result") if response.get("ok") else None
+        evaluations = result.get("evaluations") if isinstance(result, Mapping) else None
+        running = [entry for entry in evaluations or ()
+                   if isinstance(entry, Mapping)
+                   and entry.get("status") not in {"completed", "failed", "cancelled"}]
+        return {"evaluations_in_flight": len(running)}
+
+    return probe
+
+
+def platform_progress_at(activity: object, now: float) -> float | None:
+    """When the Gate last saw the turn progress, on the watch's clock; None for no evidence."""
+    if not isinstance(activity, Mapping):
+        return None
+
+    def count(key: str) -> int:
+        value = activity.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    if count("calls_open") > 0 or count("evaluations_in_flight") > 0:
+        return now
+    age = activity.get("last_call_age_s")
+    if isinstance(age, (int, float)) and not isinstance(age, bool) and age >= 0:
+        return now - float(age)
+    return None
+
+
 class TurnWatch:
     """Watch the runner's descendants for one turn; stop them when silent."""
 
@@ -147,8 +212,12 @@ class TurnWatch:
                  interval_s: float | None = None,
                  sampler: Callable[[int], Mapping[int, tuple[int, int]]] = sample,
                  clock: Callable[[], float] = time.monotonic,
-                 kill: Callable[[int], None] | None = None):
+                 kill: Callable[[int], None] | None = None,
+                 platform: Callable[[], object] | None = None):
         self.bound_s = float(bound_s)
+        self.platform = platform
+        #: The Gate's last answer before the watch fired (None: not asked or no answer).
+        self.platform_said: object = None
         self.root = os.getpid() if root is None else root
         self.beat = beat
         self.interval_s = interval_s if interval_s is not None else min(5.0, max(0.2, self.bound_s / 10))
@@ -199,13 +268,14 @@ class TurnWatch:
                 continue
             if before is None or progressed(before, after, max(now - at, 1e-6), self._ticks):
                 last = now
-                if self.beat is not None:
-                    try:
-                        self.beat()
-                    except Exception:
-                        pass
+                self._beat()
             before, at = after, now
             if now - last >= self.bound_s:
+                seen = self._platform_progress_at(now)
+                if seen is not None and seen > last and now - seen < self.bound_s:
+                    last = seen
+                    self._beat()
+                    continue
                 self.fired = True
                 self.silent_s = now - last
                 for pid in after:
@@ -215,16 +285,36 @@ class TurnWatch:
                         pass
                 return
 
+    def _beat(self) -> None:
+        if self.beat is not None:
+            try:
+                self.beat()
+            except Exception:
+                pass
+
+    def _platform_progress_at(self, now: float) -> float | None:
+        """Ask the Gate before firing; its evidence of progress, or None."""
+        if self.platform is None:
+            return None
+        try:
+            self.platform_said = self.platform()
+        except Exception as error:  # noqa: BLE001 - an unreachable Gate is no evidence
+            self.platform_said = {"error": type(error).__name__}
+            return None
+        return platform_progress_at(self.platform_said, now)
+
 
 class WatchedHarness:
     """A harness whose every turn runs under a :class:`TurnWatch`."""
 
     def __init__(self, harness, bound_s: int, *, beat: Callable[[int], object] | None = None,
-                 watch_factory: Callable[..., TurnWatch] = TurnWatch):
+                 watch_factory: Callable[..., TurnWatch] = TurnWatch,
+                 platform: Callable[[], object] | None = None):
         self._harness = harness
         self._bound_s = int(bound_s)
         self._beat = beat
         self._watch_factory = watch_factory
+        self._platform = platform
         self._turns = 0
 
     def __getattr__(self, name):
@@ -234,7 +324,8 @@ class WatchedHarness:
         self._turns += 1
         turns = self._turns
         beat = (lambda: self._beat(turns)) if self._beat is not None else None
-        watch = self._watch_factory(self._bound_s, beat=beat)
+        watch = (self._watch_factory(self._bound_s, beat=beat, platform=self._platform)
+                 if self._platform is not None else self._watch_factory(self._bound_s, beat=beat))
         error = None
         with watch:
             try:
@@ -248,7 +339,11 @@ class WatchedHarness:
         from rsiplat.runner.harness import HarnessTurnResult
         said = getattr(result, "error", None) or (str(error) if error is not None else None)
         message = (f"turn made no progress for {int(watch.silent_s)} s (bound {self._bound_s} s): "
-                   f"no output, I/O or CPU in any of its processes, so they were stopped")
+                   f"no output, I/O or CPU in any of its processes")
+        if self._platform is not None:
+            message += (", and no Agent call open or within the bound and no evaluation in flight "
+                        f"on the Gate (it said: {_said(getattr(watch, 'platform_said', None))})")
+        message += ", so they were stopped"
         if said:
             message += "; the engine then reported: " + str(said)[:2000]
         if isinstance(result, HarnessTurnResult):
@@ -256,9 +351,22 @@ class WatchedHarness:
         return HarnessTurnResult(messages=(), status="error", error=message, error_kind=ERROR_KIND)
 
 
-def watched(harness, environ: Mapping[str, str] | None = None, *, beat=None):
-    """``harness`` under the configured turn bound, or unchanged without one."""
+def _said(activity: object) -> str:
+    if not isinstance(activity, Mapping):
+        return "nothing"
+    keys = ("calls_open", "last_call_age_s", "evaluations_in_flight", "error")
+    return ", ".join(f"{key}={activity[key]!r}" for key in keys if key in activity) or "nothing"
+
+
+def watched(harness, environ: Mapping[str, str] | None = None, *, beat=None, platform=None):
+    """``harness`` under the configured turn bound, or unchanged without one.
+
+    ``platform`` is what the watch asks before firing; by default the turn's
+    Gate when ``RSI_AGENT_GATE`` is set (:func:`gate_activity_probe`).
+    """
     bound = turn_inactivity_s(environ)
     if bound is None:
         return harness
-    return WatchedHarness(harness, bound, beat=beat)
+    if platform is None:
+        platform = gate_activity_probe(environ)
+    return WatchedHarness(harness, bound, beat=beat, platform=platform)

@@ -23,6 +23,7 @@ import os
 import shutil
 import socket
 import threading
+import time
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -54,6 +55,11 @@ AGENT_GATE_ENV = "RSI_AGENT_GATE"
 # TCP listen and shared token are runtime env only. Never bake an address or token into an image.
 AGENT_GATE_TOKEN_ENV = "RSI_AGENT_GATE_TOKEN"
 AGENT_GATE_LISTEN_ENV = "RSI_AGENT_GATE_LISTEN"
+
+#: The runner's read of the Agent's activity on its gate
+#: (:meth:`AgentGateServer.activity`). Not an Agent call: never counted, never
+#: audited.
+ACTIVITY_OP = "gate.activity"
 
 
 def _jsonable(obj: Any) -> Any:
@@ -667,6 +673,11 @@ class AgentGateServer:
         self._tcp_address: tuple[str, int] | None = None
         self._audit_path = Path(audit_path) if audit_path else None
         self._audit_lock = threading.Lock()
+        # What the Agent's side is doing on this gate, for the runner's turn
+        # watch (``gate.activity``): calls open now, and when the last ended.
+        self._activity_lock = threading.Lock()
+        self._calls_open = 0
+        self._last_call_at: float | None = None
         self._trajectory = None
 
     def set_eval_broker(self, broker: Any | None) -> None:
@@ -957,6 +968,46 @@ class AgentGateServer:
             )
             return
         op = str(raw.get("op") or "")
+        if op == ACTIVITY_OP:
+            # The runner's own question about the Agent's calls; it is not one.
+            _send_json(conn, _ok(self.activity()))
+            return
+        with self._activity_lock:
+            self._calls_open += 1
+            self._last_call_at = time.monotonic()
+        try:
+            self._serve_call(conn, raw, op)
+        finally:
+            with self._activity_lock:
+                self._calls_open -= 1
+                self._last_call_at = time.monotonic()
+
+    def activity(self) -> dict[str, Any]:
+        """The Agent's activity on this gate, as the runner's turn watch reads it.
+
+        ``calls_open`` counts Agent calls the gate is still serving (an
+        ``eval.wait`` blocks here for as long as the evaluation runs);
+        ``last_call_age_s`` is how long ago the last one started or ended, on
+        the gate's own clock, so no clock is compared across hosts;
+        ``evaluations_in_flight`` counts this session's platform evaluations
+        that are still queued or running.
+        """
+        with self._activity_lock:
+            open_calls, last = self._calls_open, self._last_call_at
+        return {"calls_open": open_calls,
+                "last_call_age_s": None if last is None else max(0.0, time.monotonic() - last),
+                "evaluations_in_flight": self._evaluations_in_flight()}
+
+    def _evaluations_in_flight(self) -> int:
+        active = getattr(self._eval_broker, "active_evaluations", None)
+        if not callable(active):
+            return 0
+        try:
+            return int(active())
+        except Exception:  # noqa: BLE001 - no answer is not an evaluation
+            return 0
+
+    def _serve_call(self, conn: socket.socket, raw: dict[str, Any], op: str) -> None:
         if op == "lease.ssh_tunnel":
             self._handle_ssh_tunnel(conn, raw)
             return
@@ -1365,6 +1416,7 @@ def gate_path_from_env(env: Mapping[str, str] | None = None) -> Path:
 
 
 __all__ = [
+    "ACTIVITY_OP",
     "AGENT_GATE_ENV",
     "AgentGateHandler",
     "AgentGateServer",
