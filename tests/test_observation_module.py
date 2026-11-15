@@ -151,7 +151,7 @@ def _inner(**override):
     ({"role": "outer_agent"}, "delivers to inner_model, not to outer_agent"),
     ({"sources": ["nowhere"]}, "undeclared source"),
     ({"paths": ["x/*.png"]}, "names declared sources, not paths"),
-    ({"transform": {"agent_script": "digitize.py"}}, "Agent-authored transforms"),
+    ({"transform": {"agent_script": "digitize.py"}}, "is not declared in a package.*define_channel"),
     ({"transform": {"plugin": "keyframes"}}, "not run by this version"),
     ({"role": "critic"}, "role must be one of"),
 ])
