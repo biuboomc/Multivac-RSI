@@ -2385,6 +2385,51 @@ class EvalBroker:
             identities[identity['attempt_id']]=identity
         return identities
 
+    def _note_reference_identity(self, record: SubmitRecord, receipt: Any) -> None:
+        """Journal a candidate that is, or behaves as, a reference -- a fact, not a refusal.
+
+        Two identities are compared, each with what it is comparable to:
+
+        * **content** -- the candidate's digest (what the evaluator was handed
+          and, by ``validate_evaluation_receipt``, what it reports it executed)
+          against each reference's frozen digest;
+        * **behaviour** -- the receipt's ``output_artifact_sha256`` (a digest
+          of everything the candidate produced, for evaluators that report
+          one) against the same field of each completed reference receipt.
+
+        A candidate with new content and the reference's output scored exactly
+        the reference on every instance, and nothing said why. On tasr26
+        (rsihub run 20261115c) all three loop candidates did that, and the
+        identical outputs were read as the platform evaluating the baseline in
+        their place. It was not -- the candidates themselves wrote no
+        segment-routing path -- and this note is what makes the two cases tell
+        apart from the journal alone. It is diagnostic: a failure to read a
+        reference receipt never touches the candidate's result.
+        """
+        try:
+            metadata = getattr(receipt, "metadata", None)
+            output = metadata.get("output_artifact_sha256") if isinstance(metadata, Mapping) else None
+            same_content, same_output = [], []
+            for rid, raid in sorted(self._reference_attempts.items()):
+                bound = self._reference_candidates.get(rid)
+                if bound is not None and bound[1] == record.payload_sha256:
+                    same_content.append(rid)
+                entry = self._pending_evaluations.get(raid)
+                if not isinstance(output, str) or not output or entry is None \
+                        or not entry.get("finalized") or entry.get("error"):
+                    continue
+                theirs = getattr(self.evaluation_backend.receipt(entry["handle"]), "metadata", None)
+                if isinstance(theirs, Mapping) and theirs.get("output_artifact_sha256") == output:
+                    same_output.append(rid)
+        except Exception:  # noqa: BLE001 - a diagnostic never fails a measured attempt
+            return
+        if same_content or same_output:
+            self.monitor.note_gate(
+                "candidate_matches_reference", ok=True, attempt_id=record.attempt_id,
+                candidate_sha256=record.payload_sha256[:16],
+                content_same_as=same_content or None, output_same_as=same_output or None,
+                output_sha256=output[:23] if isinstance(output, str) else None)
+
     def attempt_status(self, req: Mapping[str, Any]) -> dict[str, Any]:
         aid = str(req.get("attempt_id") or "")
         with self._evaluation_result_lock:
@@ -2408,6 +2453,7 @@ class EvalBroker:
                                 attempt_id=aid, candidate_sha256=entry["candidate_sha256"], metrics=entry["metrics"])
                         else:
                             self._complete_record(entry["record"], self._adapter_metrics(receipt, candidate_sha256=expected_digest))
+                            self._note_reference_identity(entry["record"], receipt)
                     except EvalBrokerError as exc:
                         entry["error"] = str(exc)
                 entry["finalized"] = True
