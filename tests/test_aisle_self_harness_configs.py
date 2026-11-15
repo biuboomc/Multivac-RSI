@@ -49,7 +49,8 @@ def test_feedback_is_practice_promotion_is_validation_and_test_decides_nothing(n
     assert options["final"]["report_targets"] == {"test": {"split": "test"}}
     assert options["final"]["candidates"] == ["selected", "generation_harness"]
     assert options["sources"]["data"]["path"].endswith("_practice")
-    assert options["overrides"]["budget"]["max_cpu_per_lease"] <= 4
+    # The per-lease cap admits the managed vLLM lease (8 CPUs beside its card); CPU-only leases stay at 4.
+    assert options["overrides"]["budget"]["max_cpu_per_lease"] == 8
     assert evaluation["session"]["cpu"] <= 4
 
 
@@ -101,3 +102,14 @@ def test_pka_practice_feedback_is_validity_only():
     assert options["feedback_split"] == "practice" and options["feedback_detail"] == "validity"
     for name in ("color_001", "color_4targets", "color_safety"):
         assert "feedback_detail" not in load(name)["task_setup"]["options"]["evaluation"]["options"]
+
+
+@pytest.mark.parametrize("name", sorted(CONFIGS))
+def test_the_managed_driver_lease_is_admitted(name):
+    """The packages' deploy role allows no GPU and no network; the managed vLLM lease needs one card,
+    a reachable port and 8 CPUs (refused at the first launch, 2026-11-16, before these overrides)."""
+    config = load(name)
+    overrides = config["task_setup"]["options"]["overrides"]
+    assert overrides["roles"]["deploy"] == {"max_gpu": 1, "network": "open"}
+    assert overrides["budget"]["max_cpu_per_lease"] >= config["driver_service"]["options"]["cpu"]
+    assert overrides["budget"]["max_concurrent_gpus"] == 1

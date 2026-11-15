@@ -277,6 +277,12 @@
         "evaluation": {
           "feedback": "per_task"
         },
+        "roles": {
+          "deploy": {
+            "max_gpu": 1,
+            "network": "open"
+          }
+        },
         "budget": {
           "wall_s": 259200,
           "gpu_s": 259200,
@@ -284,7 +290,7 @@
           "max_concurrent_leases": 6,
           "max_gpu_per_lease": 1,
           "max_concurrent_gpus": 1,
-          "max_cpu_per_lease": 4
+          "max_cpu_per_lease": 8
         },
         "stop": {
           "mode": "attempts",
