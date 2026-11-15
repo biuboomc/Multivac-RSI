@@ -274,11 +274,11 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 
 | | 文件 | 行 |
 | --- | --- | --- |
-| 只属于一个 benchmark，可以搬进它的任务包 | 20 | **3330** |
+| 只属于一个 benchmark，可以搬进它的任务包 | 20 | **3345** |
 | 多个 benchmark 共用，留在平台 | 13 | 3382 |
 | 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
 | 什么都到不了，`src/` 和 `examples/` 里也没东西提到 | 2 | 373 |
-| 合计（不含 1 行的 `__init__.py`） | **36** | **7092** |
+| 合计（不含 1 行的 `__init__.py`） | **36** | **7107** |
 
 共用的 13 个文件分成六组：`solver_checker`（580 行，被 16 个任务包和 26 份配置按名字选）、
 `ai4ai_dpo*` 六个文件（1423 行，2 份配置）、`harbor_*` 两个（397 行，1 个任务包和 2 份配置）、
@@ -329,9 +329,9 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 
 - 18 个库从 `library_locked` / `descriptor_only` / `adapter_unverified` 走到 `smoke_verified`（其中 3 个已经有适配器，差的只是一次真跑）——
   装得上不等于跑得起来，训练框架要跑完一步、推理框架要真的载入权重。
-- 上面那 3330 行的搬动：它们属于四个 benchmark（`aar-sycophancy-native` 10 个文件 1922 行、
+- 上面那 3345 行的搬动：它们属于四个 benchmark（`aar-sycophancy-native` 10 个文件 1922 行、
   `godel-solver` 4 个 793 行、`posttrain-aime-official` 5 个 419 行、
-  `rsibench-gpqa-harness` 1 个 196 行），每一个都要那个 benchmark 自己的运行来证明没搬坏
+  `rsibench-gpqa-harness` 1 个 211 行），每一个都要那个 benchmark 自己的运行来证明没搬坏
   （各有 worker 侧部件和一份自指纹，读 diff 不够），而这四个都要 GPU。
   唯一纯 CPU 能跑的 `solver_checker` 恰恰在共用那一桶里（16 个任务包、26 份配置选它），不该搬。
 - 五项研究复现的验收（见 [REPRODUCTION_STATUS.md](REPRODUCTION_STATUS.md)）。

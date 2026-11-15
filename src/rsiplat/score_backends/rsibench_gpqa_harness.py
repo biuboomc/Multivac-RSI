@@ -3,8 +3,9 @@
 The candidate is a harness directory (``AGENTS.md`` plus ``skills/*.md``). A
 Host-owned evaluation lease from the Agent runner image runs one real DSH
 session per question with that harness, driven by the generation's Driver:
-the run's managed Driver service, or an external endpoint behind a metered
-Host proxy opened for the evaluation. Gold answers stay on the Host; the Agent
+the run's managed Driver service or an external endpoint, either way behind
+a metered Host proxy opened for the evaluation, so the sessions' tokens count
+toward the run budget. Gold answers stay on the Host; the Agent
 receives EvalBroker's projection.
 """
 from __future__ import annotations
@@ -59,22 +60,36 @@ class GpqaHarnessScorer:
             raise RuntimeError("managed Driver service is not running")
         return binding.base_url, binding.model
 
+    def _managed_transport(self):
+        """The run's managed Driver as the Agent reaches it: bound spec and metered transport."""
+        self._endpoint()
+        managed = getattr(self.host, "_managed_driver_spec", None)
+        transport = dict(getattr(managed, "driver_transport", None) or {})
+        if managed is None or transport.get("service_binding") != self.service:
+            raise ValueError("harness evaluation on the managed Driver needs the run's metered Driver transport; "
+                             "evaluated sessions are never sent to the service unmetered")
+        if not transport.get("advertise_host"):
+            raise ValueError("the managed Driver transport has no advertise_host for evaluation workers")
+        return managed.driver, transport
+
     @contextmanager
     def _session_driver(self):
-        """Yield (worker driver config, extra environment, credential or None)."""
-        protocol = self.protocol
-        if "driver" not in protocol:
-            base_url, model = self._endpoint()
-            yield ({"kind": "local_serve", "base_url": base_url, "model": model,
-                    "timeout_s": protocol["request_timeout_s"], "api_protocol": "chat_completions",
-                    "output_limit_parameter": "max_tokens"}, {}, None)
-            return
+        """Yield (worker driver config, extra environment, credential).
+
+        Both modes put a Host-side metered proxy in front of the model, so every
+        evaluated session's tokens are charged to the run budget: the managed
+        service through the run's own bound transport (the one the Agent's
+        traffic uses), an external Driver through its configured transport.
+        """
         from rsiplat.agent_driver import AgentDriverSpec
         from rsiplat.agent_process import DRIVER_CREDENTIAL_ENV
         from rsiplat.driver_proxy import DriverStreamProxy
         from rsiplat.driver_transport import SCOPE_ENV, configured_model_client
-        spec = AgentDriverSpec(**protocol["driver"])
-        transport = protocol["driver_transport"]
+        protocol = self.protocol
+        if "driver" not in protocol:
+            spec, transport = self._managed_transport()
+        else:
+            spec, transport = AgentDriverSpec(**protocol["driver"]), protocol["driver_transport"]
         journal = self.host.trajectory_journal()
         with configured_model_client(self.host, spec, transport) as client:
             proxy = DriverStreamProxy(client, host=transport.get("listen_host", "0.0.0.0"), port=transport.get("port", 0),

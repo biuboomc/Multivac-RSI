@@ -56,12 +56,57 @@ class FakeCompute:
         self.released.append(lease)
 
 
-def _host(tmp_path, compute, *, state=LeaseState.RUNNING):
+MANAGED_TRANSPORT = {"kind": "budgeted_proxy", "bounds_plugin": "vllm-reviewed-context", "options": {},
+                     "listen_host": "0.0.0.0", "advertise_host": "10.9.9.8", "port": 0,
+                     "service_binding": "configured-driver", "service_identity": "process"}
+
+
+def _host(tmp_path, compute, *, state=LeaseState.RUNNING, managed=True):
+    from rsiplat.agent_driver import AgentDriverSpec
     binding = SimpleNamespace(lease_id="D1", base_url="http://10.1.2.3:8000/v1", model="minicpm-driver")
-    return SimpleNamespace(run_dir=tmp_path / "run", host_compute=lambda: compute,
+    host = SimpleNamespace(run_dir=tmp_path / "run", host_compute=lambda: compute,
                            _driver_service_bindings={"configured-driver": binding},
                            gateway=SimpleNamespace(_live={"D1": SimpleNamespace(rec=SimpleNamespace(state=state))}),
-                           artifacts=SimpleNamespace(resolve=lambda ref: Path(ref)))
+                           artifacts=SimpleNamespace(resolve=lambda ref: Path(ref)),
+                           trajectory_journal=lambda: SimpleNamespace(append=lambda *a, **k: None))
+    if managed:
+        # What prepare_managed_driver records: the Agent's own bound spec and metered transport.
+        host._managed_driver_spec = SimpleNamespace(
+            driver=AgentDriverSpec(kind="local_serve", base_url="http://10.1.2.3:8000/v1", model="minicpm-driver",
+                                   timeout_s=60, api_protocol="chat_completions",
+                                   output_limit_parameter="max_tokens"),
+            driver_transport=MANAGED_TRANSPORT)
+    return host
+
+
+@pytest.fixture
+def metered(monkeypatch):
+    """configured_model_client and DriverStreamProxy doubles; records what each was given."""
+    import contextlib
+    import rsiplat.driver_proxy as driver_proxy
+    import rsiplat.driver_transport as driver_transport
+    seen = {"clients": [], "proxies": []}
+
+    @contextlib.contextmanager
+    def client(host, spec, transport):
+        seen["clients"].append((spec.model, transport.get("bounds_plugin"), transport.get("service_binding")))
+        yield SimpleNamespace(spec=spec)
+
+    class Proxy:
+        def __init__(self, driver, *, host, port, on_failure):
+            self.listen, self.api_key, self.scope_id = host, "scoped-proxy-credential", "scope-1"
+            self.server, self.closed = SimpleNamespace(server_port=4321), False
+            seen["proxies"].append(self)
+
+        def start(self):
+            return self
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(driver_transport, "configured_model_client", client)
+    monkeypatch.setattr(driver_proxy, "DriverStreamProxy", Proxy)
+    return seen
 
 
 @pytest.fixture
@@ -72,7 +117,7 @@ def staged(monkeypatch):
     monkeypatch.setattr(readiness, "wait_compute_ready", lambda compute, lease, deadline: None)
 
 
-def test_scorer_sends_questions_only_and_scores_on_host(tmp_path, staged):
+def test_scorer_sends_questions_only_and_scores_on_host(tmp_path, staged, metered):
     profile = _profile()
     gold = [item.answer for item in profile.items]
     wrong = next(letter for letter in "ABCD" if letter != gold[1])
@@ -86,10 +131,15 @@ def test_scorer_sends_questions_only_and_scores_on_host(tmp_path, staged):
     sent = json.loads(compute.puts["/job/questions.json"])
     assert [set(row) for row in sent] == [{"id", "prompt"}] * 2
     config = json.loads(compute.puts["/job/config.json"])
-    assert config["driver"] == {"kind": "local_serve", "base_url": "http://10.1.2.3:8000/v1", "model": "minicpm-driver",
-                                "timeout_s": 60, "api_protocol": "chat_completions", "output_limit_parameter": "max_tokens"}
+    # The managed service is reached through the run's metered transport, never directly.
+    assert config["driver"] == {"kind": "openai_compatible", "base_url": "http://10.9.9.8:4321/v1",
+                                "model": "minicpm-driver", "api_key_env": "RSI_AGENT_DRIVER_API_KEY", "timeout_s": 60,
+                                "api_protocol": "chat_completions", "output_limit_parameter": "max_tokens"}
+    assert metered["clients"] == [("minicpm-driver", "vllm-reviewed-context", "configured-driver")]
+    assert metered["proxies"][0].closed and "RSI_DRIVER_PROXY_SCOPE_ID=scope-1" in compute.argv
     assert compute.specs[0].role is Role.ENV and compute.specs[0].gpu == 0
-    assert "NO_PROXY=localhost,127.0.0.1,10.1.2.3" in compute.argv
+    assert "NO_PROXY=localhost,127.0.0.1,10.9.9.8" in compute.argv
+    assert not any("10.1.2.3" in part for part in compute.argv)
     assert compute.argv[-2:] == ["rsiplat.score_backends.dsh_harness_worker", "/job/config.json"]
     assert compute.released == ["L1"]
     evidence = next((host.run_dir / "heval").glob("gpqa-harness-*"))
@@ -97,7 +147,7 @@ def test_scorer_sends_questions_only_and_scores_on_host(tmp_path, staged):
     assert [row["letter"] for row in rows] == [gold[0], wrong]
 
 
-def test_scorer_fails_closed_when_no_session_reached_the_model(tmp_path, staged):
+def test_scorer_fails_closed_when_no_session_reached_the_model(tmp_path, staged, metered):
     profile = _profile()
     compute = FakeCompute(tmp_path, profile, ["", ""])
     original = compute.connect_exec
@@ -163,6 +213,11 @@ def test_scorer_never_scores_the_live_tree_or_a_stopped_driver(tmp_path, staged)
                                 runtime_source_root=tmp_path, service="configured-driver", protocol=PROTOCOL)
     with pytest.raises(RuntimeError, match="not running"):
         stopped(_harness(tmp_path / "frozen"), profile)
+    assert compute.specs == []
+    bare = GpqaHarnessScorer(_host(tmp_path, compute, managed=False), image="i", runtime_source_root=tmp_path,
+                             service="configured-driver", protocol=PROTOCOL)
+    with pytest.raises(ValueError, match="never sent to the service unmetered"):
+        bare(_harness(tmp_path / "frozen-bare"), profile)
     assert compute.specs == []
 
 
