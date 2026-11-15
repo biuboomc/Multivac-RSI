@@ -284,14 +284,28 @@ RSI_EOF
 """
 
 
+def guest_execute(environment, script: str, *, timeout_s: float = 90.0) -> str:
+    """Run ``bash -c script`` as the guest user through the VM server's ``/execute``; its output.
+
+    ``/execute`` is the endpoint every upstream setup step uses. The image's
+    ``/run_bash_script`` answered 500 on the pinned VM (run 20261115d).
+    """
+    server = str(getattr(environment.controller, "http_server"))
+    body = json.dumps({"command": ["bash", "-c", script], "shell": False}).encode("utf-8")
+    request = Request(server + "/execute", data=body, headers={"Content-Type": "application/json"}, method="POST")
+    # The VM server is on the loop's loopback: never through any proxy.
+    with build_opener(ProxyHandler({})).open(request, timeout=timeout_s) as response:
+        value = json.loads(response.read().decode("utf-8"))
+    return str(value.get("output") or "") if isinstance(value, dict) else ""
+
+
 def configure_guest_proxy(environment, variables: Mapping[str, str]) -> float:
     """Give the guest's shells and pip the egress proxy; the HTTP status a probe got through it (0 = none)."""
     exports = "\n".join("export " + name + "=" + _shell_quote(value) for name, value in sorted(variables.items()))
     try:
-        answer = environment.controller.run_bash_script(_GUEST_PROXY_SCRIPT.format(exports=exports), timeout=60)
+        output = guest_execute(environment, _GUEST_PROXY_SCRIPT.format(exports=exports))
     except Exception:
         return 0.0
-    output = str((answer or {}).get("output") or "")
     match = re.search(r"RSI_GUEST_EGRESS (\d+)", output)
     return float(match.group(1)) if match else 0.0
 

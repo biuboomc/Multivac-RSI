@@ -630,15 +630,17 @@ def test_without_egress_nothing_carries_a_proxy(tmp_path):
 
 def test_the_guest_gets_the_proxy_before_task_setup(tmp_path, monkeypatch):
     seen = []
+    loop = _loop_module()
 
-    class _Controller:
-        def run_bash_script(self, script, timeout=30):
-            seen.append(script)
-            return {"output": "RSI_GUEST_EGRESS 200\n"}
+    def guest_execute(environment, script, timeout_s=90.0):
+        seen.append(script)
+        return "RSI_GUEST_EGRESS 200\n"
+
+    monkeypatch.setattr(loop, "guest_execute", guest_execute)
 
     class _Env(_FakeDesktopEnv):
         def __init__(self, **kwargs):
-            self.controller = _Controller()
+            self.controller = SimpleNamespace(http_server="http://localhost:5000")
 
         def reset(self, task):
             seen.append("reset")
@@ -650,3 +652,29 @@ def test_the_guest_gets_the_proxy_before_task_setup(tmp_path, monkeypatch):
     assert seen[1] == "reset" and "export https_proxy='http://192.0.2.10:3128'" in seen[0]
     assert "~/.bashrc" in seen[0] and "pip.conf" in seen[0]
     assert result["timings"]["guest_egress_status"] == 200.0
+
+
+def test_guest_commands_go_to_the_vm_servers_execute_endpoint(monkeypatch):
+    loop = _loop_module()
+    sent = []
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"output": "RSI_GUEST_EGRESS 200\n", "returncode": 0}).encode()
+
+    class _Opener:
+        def open(self, request, timeout):
+            sent.append((request.full_url, json.loads(request.data)))
+            return _Response()
+
+    monkeypatch.setattr(loop, "build_opener", lambda *handlers: _Opener())
+    environment = SimpleNamespace(controller=SimpleNamespace(http_server="http://localhost:5000"))
+    assert loop.configure_guest_proxy(environment, {"https_proxy": "http://192.0.2.10:3128"}) == 200.0
+    (url, body), = sent
+    assert url == "http://localhost:5000/execute" and body["shell"] is False and body["command"][:2] == ["bash", "-c"]
