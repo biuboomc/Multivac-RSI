@@ -111,7 +111,7 @@ def test_provider_blocked_row_scores_wrong_and_other_rows_score_normally(tmp_pat
     host=SimpleNamespace(host_compute=lambda:Compute(),
         artifacts=SimpleNamespace(resolve=lambda artifact:artifact.path),
         budget=SimpleNamespace(remaining=lambda:SimpleNamespace(wall_s=100,llm_tokens=None),
-                               charge_tokens=lambda amount,ref:charges.append(ref)),
+                               charge_tokens=lambda amount,ref,**facts:charges.append(ref)),
         trajectory_journal=lambda:SimpleNamespace(append=lambda *args,**kwargs:None))
     monkeypatch.setattr('rsiplat.score_backends.godel_lease.build_protected_runtime',
         lambda programs:SimpleNamespace(sha256='bundle-fixture',stage=lambda *args,**kwargs:'/protected/runtime'))
@@ -190,7 +190,7 @@ def _budget_fixture(tmp_path,monkeypatch,*,model,host_tokens):
     host=SimpleNamespace(host_compute=lambda:Compute(),
         artifacts=SimpleNamespace(resolve=lambda artifact:artifact.path),
         budget=SimpleNamespace(remaining=lambda:SimpleNamespace(wall_s=100,llm_tokens=host_tokens),
-                               charge_tokens=lambda amount,ref:charged.append(amount)),
+                               charge_tokens=lambda amount,ref,**facts:charged.append(amount)),
         trajectory_journal=lambda:SimpleNamespace(append=lambda *args,**kwargs:None))
     monkeypatch.setattr('rsiplat.score_backends.godel_lease.build_protected_runtime',
         lambda programs:SimpleNamespace(sha256='bundle-fixture',stage=lambda *args,**kwargs:'/protected/runtime'))
