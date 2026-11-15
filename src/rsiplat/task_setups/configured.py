@@ -677,6 +677,7 @@ class ConfiguredTaskSetup:
     def prepare_package(self, package):
         from rsiplat.run_intent import from_mapping
         self.context = TaskContext(package=package, sources=self._verify_sources(),
+                                   observation_plan=getattr(self, "observation_plan", None),
                                    source_pins=thaw_json(self.sources_config),
                                    compute_resolver=self._resolver, training=self.training)
         for seed in self.workspace_config.get("seed", ()):
@@ -863,6 +864,8 @@ class ConfiguredTaskSetup:
     def bind_observation(self, plan):
         """Take the run's resolved observation plan (``rsiplat.observation``)."""
         self.observation_plan = plan
+        if getattr(self, "context", None) is not None:
+            self.context.observation_plan = plan
 
     def bind_derived_observation(self, host, spec=None):
         """Bind the run's derived observation channels once its workspace is bound.

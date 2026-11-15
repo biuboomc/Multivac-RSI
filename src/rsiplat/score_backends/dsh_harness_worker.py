@@ -8,7 +8,11 @@ which owns the answers and scoring.
 
     python -m rsiplat.score_backends.dsh_harness_worker CONFIG.json
 
-CONFIG names ``harness``, ``questions`` (JSON list of ``{id, prompt}``),
+CONFIG names ``harness``, ``questions`` (JSON list of ``{id, prompt}``, each
+optionally with ``files``: ``[{"from": <path in the lease>, "to": <path relative
+to the session workdir>}]``, the files a ``session_inline`` observation channel
+delivers with the opening turn -- placed before the session starts, named in
+its prompt by the Host, shown to the model by the engine's image tool),
 ``output`` (JSONL path), ``driver`` (AgentDriverSpec fields), ``concurrency``,
 ``session_timeout_s`` and optionally ``credential_file`` holding the key for
 the driver's ``api_key_env``. Each session runs in its own process so a stuck
@@ -39,6 +43,14 @@ def _session(config_path: Path, index: int) -> int:
         target = profile / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(Path(config["harness"]) / relative, target)
+    for item_file in item.get("files") or ():
+        relative = Path(item_file["to"])
+        if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] in {
+                ".rsi", "harness"}:
+            raise SystemExit("session file must be a plain workdir-relative path")
+        target = workdir / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(item_file["from"], target)
     harness = DshHarness()
     harness.start(workdir=workdir, config={"agent_driver": config["driver"]})
     try:

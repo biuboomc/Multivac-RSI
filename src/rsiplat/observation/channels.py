@@ -9,7 +9,10 @@ history length), for one role:
   workspace-relative globs its files are staged under (``paths``), which
   declares its source implicitly under the channel's own id;
 * an ``inner_model`` channel is delivered as ``step_request`` by the
-  benchmark's adapter plugin; it names declared ``environment_step`` sources.
+  benchmark's adapter plugin, naming declared ``environment_step`` sources, or
+  as ``session_inline`` by the platform's evaluated-session worker, naming
+  declared ``instance_files`` sources: each evaluated session receives the
+  matching files of the one instance it solves, with its opening turn.
 
 ``role`` defaults to ``outer_agent`` and ``transform`` to ``identity``, so a
 declaration written before either existed means what it always meant.
@@ -21,11 +24,12 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Mapping
 
-from rsiplat.observation.delivery import (DELIVERY_KINDS, STEP_REQUEST, TOOL_RESULT, WORKSPACE_FILE)
+from rsiplat.observation.delivery import (DELIVERY_KINDS, SESSION_INLINE, STEP_REQUEST, TOOL_RESULT,
+                                          WORKSPACE_FILE)
 from rsiplat.observation.errors import ObservationError
 from rsiplat.observation.roles import OUTER_AGENT, ROLES
-from rsiplat.observation.sources import (ENVIRONMENT_STEP, ID, MEDIA_TYPES, WORKSPACE_FILES, Source, load_source,
-                                         workspace_glob)
+from rsiplat.observation.sources import (ENVIRONMENT_STEP, ID, INSTANCE_FILES, MEDIA_TYPES, WORKSPACE_FILES, Source,
+                                         load_source, workspace_glob)
 from rsiplat.observation.transforms import declared_transform
 
 SCHEMA = "rsiplat.observations.v1"
@@ -146,9 +150,10 @@ def _channel(raw, index, sources):
             source = sources.get(name)
             if source is None:
                 raise ObservationError("%s names undeclared source %r" % (label, name))
-            if source["origin"] != ENVIRONMENT_STEP:
-                raise ObservationError("%s: a %s channel reads environment_step sources; %s is %s"
-                                       % (label, delivery, name, source["origin"]))
+            origin = INSTANCE_FILES if delivery == SESSION_INLINE else ENVIRONMENT_STEP
+            if source["origin"] != origin:
+                raise ObservationError("%s: a %s channel reads %s sources; %s is %s"
+                                       % (label, delivery, origin, name, source["origin"]))
             if role not in source["visible_to"]:
                 raise ObservationError("%s: source %s is not visible to %s" % (label, name, role))
             if source["modality"] != "image":
@@ -165,6 +170,9 @@ def _channel(raw, index, sources):
     })
     if type(channel["required"]) is not bool:
         raise ObservationError(label + ".required must be a boolean")
+    if delivery == SESSION_INLINE and channel["history"]["keep_last"]:
+        raise ObservationError(label + ": a session_inline channel is static (one instance's files); "
+                               "it has no history")
     total = raw.get("max_total_bytes", channel["max_images"] * channel["max_bytes_per_image"])
     channel["max_total_bytes"] = _positive_int(total, label + ".max_total_bytes")
     if "max_pixels" in raw:

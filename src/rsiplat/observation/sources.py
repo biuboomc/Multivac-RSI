@@ -1,7 +1,7 @@
 """Sources: the raw observables a task package or benchmark adapter declares.
 
 A source has a modality, an origin and a visibility ceiling (the roles that may
-ever read it). Two origins can be declared in this version:
+ever read it). Three origins can be declared in this version:
 
 ``workspace_files``
     files staged into the Agent's workspace, named by workspace-relative globs.
@@ -13,6 +13,12 @@ ever read it). Two origins can be declared in this version:
     (a desktop benchmark's per-step screenshot and accessibility tree). The benchmark's adapter
     plugin reads and delivers it; the declaration names the upstream types so
     a run can only choose among them.
+``instance_files``
+    files inside each evaluated task instance, named by instance-relative
+    globs (``spectra/*.png``). They exist only in the Host's frozen copy of a
+    split and reach no workspace: the platform's evaluated-session worker gives
+    one session the matching files of the one instance it is solving
+    (delivery ``session_inline``).
 
 ``evaluation_feedback``, ``rollout_recording`` and ``transform_output`` are
 named for the diagnostic sources and Agent-authored channels that come next
@@ -39,8 +45,11 @@ from rsiplat.observation.roles import ROLES
 MODALITIES = ("text", "image", "audio", "video")
 WORKSPACE_FILES = "workspace_files"
 ENVIRONMENT_STEP = "environment_step"
+INSTANCE_FILES = "instance_files"
 #: Origins a declaration may use now, and those reserved for later steps.
-ORIGINS = (WORKSPACE_FILES, ENVIRONMENT_STEP)
+ORIGINS = (WORKSPACE_FILES, ENVIRONMENT_STEP, INSTANCE_FILES)
+#: Origins whose ``paths`` are part of the declaration.
+PATH_ORIGINS = (WORKSPACE_FILES, INSTANCE_FILES)
 RESERVED_ORIGINS = {
     "evaluation_feedback": "evaluation feedback as a source is not produced yet",
     "rollout_recording": "rollout recordings as a source are not produced yet",
@@ -88,7 +97,7 @@ class Source:
     def to_dict(self) -> dict:
         out = {"id": self.id, "modality": self.modality, "origin": self.origin,
                "visible_to": list(self.visible_to), "description": self.description}
-        if self.origin == WORKSPACE_FILES:
+        if self.origin in PATH_ORIGINS:
             out["paths"] = list(self.paths)
         return out
 
@@ -121,14 +130,18 @@ def load_source(raw, index) -> dict:
         raise ObservationError(label + ".origin must be one of " + ", ".join(ORIGINS))
     source = Source(raw["id"], raw["modality"], origin, tuple(role_list(raw["visible_to"], label + ".visible_to")),
                     description=str(raw.get("description") or ""))
-    if origin == WORKSPACE_FILES:
+    if origin in PATH_ORIGINS:
         paths = raw.get("paths")
         if not isinstance(paths, list) or not paths:
             raise ObservationError(label + ".paths must list at least one glob")
         source = Source(source.id, source.modality, origin, source.visible_to,
                         tuple(workspace_glob(item, label + ".paths") for item in paths), source.description)
     elif "paths" in raw:
-        raise ObservationError(label + ": only a workspace_files source has paths")
+        raise ObservationError(label + ": only a workspace_files or instance_files source has paths")
+    if origin == INSTANCE_FILES and source.visible_to != ("inner_model",):
+        # Held-out instances are Host-private; an outer Agent reads an instance
+        # only through a split staged into its workspace (workspace_files).
+        raise ObservationError(label + ": an instance_files source is visible to inner_model only")
     return source.to_dict()
 
 

@@ -654,8 +654,36 @@ class RunConfig:
             spec = AgentProcessSpec.from_mapping(thaw_json(self.agent))
         plan = self.observation_plan(package)
         driver_models = dict(thaw_json((self.observation or {}).get("driver_models") or {}))
-        report = preflight(plan, {OUTER_AGENT: outer_agent_binding(spec, driver_models)})
+        bindings = {OUTER_AGENT: outer_agent_binding(spec, driver_models)}
+        session = self.evaluated_session_binding(spec, driver_models)
+        if session is not None:
+            bindings[session.role] = session
+        report = preflight(plan, bindings)
         return plan, report
+
+    def evaluated_session_binding(self, spec, driver_models):
+        """The ``inner_model`` binding an evaluation plugin declares for the sessions it runs.
+
+        A plugin that runs evaluated sessions itself (a candidate harness solving
+        task instances) says which engine and driver they use through a
+        ``evaluated_session(options, agent_spec) -> (engine, driver)`` attribute
+        on its class; the plugin is resolved, not constructed. None when the run
+        selects no such plugin.
+        """
+        from rsiplat.observation import evaluated_session_binding
+        evaluation = (dict(thaw_json(self.task_setup_options or {})).get("evaluation") or {})
+        name = evaluation.get("plugin") if isinstance(evaluation, Mapping) else None
+        if not isinstance(name, str) or not name:
+            return None
+        try:
+            entries = _selected_entries("rsiplat.task_evaluations", (name,), self.package)
+        except (ValueError, LookupError):
+            return None
+        declared = getattr(entries[0].load(), "evaluated_session", None) if entries else None
+        if not callable(declared):
+            return None
+        engine, driver = declared(dict(evaluation.get("options") or {}), spec)
+        return evaluated_session_binding(engine, driver, driver_models)
 
     def loop_structure(self):
         """The configured loop, or the all-free one, which is agent-driven.

@@ -9,6 +9,16 @@
     each step's observation is put into the model-under-test's request by the
     benchmark's adapter plugin. The platform validates and records the channel
     (and its digest on evaluation receipts); the plugin does the delivering.
+``session_inline`` (``inner_model``)
+    an evaluated session -- a model under test solving one task instance under
+    a candidate harness -- receives that instance's matching files with its
+    opening turn: the platform's evaluated-session worker places them in the
+    session's own working directory and names them in the opening prompt, and
+    the session's engine shows them to its model with the engine's own image
+    tool, which sends each as an inline image part. :func:`session_files`
+    checks one instance's files against the channel's budget on the Host before
+    anything leaves it; the launch preflight checks the session's engine and
+    model (``capabilities.evaluated_session_binding``).
 ``tool_result``
     an image returned inside a platform tool's result. Reserved: it needs every
     engine adapter and the driver bound to carry image content.
@@ -28,6 +38,7 @@ from rsiplat.observation.sources import EXTENSIONS, sniff_image, workspace_glob
 
 WORKSPACE_FILE = "workspace_file"
 STEP_REQUEST = "step_request"
+SESSION_INLINE = "session_inline"
 TOOL_RESULT = "tool_result"
 
 INDEX_SCHEMA = "rsiplat.observation_index.v1"
@@ -51,6 +62,7 @@ class Delivery:
 DELIVERY_KINDS = {
     WORKSPACE_FILE: Delivery(WORKSPACE_FILE, OUTER_AGENT, "platform"),
     STEP_REQUEST: Delivery(STEP_REQUEST, INNER_MODEL, "adapter_plugin"),
+    SESSION_INLINE: Delivery(SESSION_INLINE, INNER_MODEL, "platform"),
     TOOL_RESULT: Delivery(TOOL_RESULT, OUTER_AGENT, "platform", implemented=False),
 }
 #: The deliveries a declaration may name.
@@ -146,6 +158,58 @@ def index_observations(stage, declaration, *, sealed=frozenset(), hidden=()) -> 
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
     return index
+
+
+def session_files(instance_dir, channels, sources) -> list:
+    """One instance's files for its evaluated session, checked against each channel's budget.
+
+    ``channels`` are the ``inner_model`` channels delivered ``session_inline``;
+    ``sources`` maps source id to its declaration, whose ``paths`` are globs
+    relative to the instance directory. Returns ``[{channel, path, bytes,
+    sha256, media_type, width, height}]`` in channel then path order. Raises
+    :class:`ObservationError` on a link, a file that is not an image of a
+    declared type, a budget overrun, or a required channel with no file.
+    """
+    root = Path(instance_dir).resolve(strict=True)
+    files = list(_walk(root))
+    out, claimed = [], {}
+    for channel in channels:
+        if channel.get("delivery") != SESSION_INLINE:
+            continue
+        patterns = [glob for name in channel["sources"] for glob in sources[name]["paths"]]
+        matched = [(path, rel) for path, rel in files if _matches(rel, patterns)]
+        label = "observation channel %s (instance %s)" % (channel["id"], root.name)
+        if not matched and channel["required"]:
+            raise ObservationError(label + " is required and no instance file matches its sources")
+        if len(matched) > channel["max_images"]:
+            raise ObservationError("%s holds %d images, more than its max_images %d"
+                                   % (label, len(matched), channel["max_images"]))
+        total = 0
+        for path, rel in matched:
+            if path.is_symlink() or not path.is_file():
+                raise ObservationError(label + ": observation is not a regular file: " + rel)
+            if rel in claimed:
+                raise ObservationError("%s: %s already belongs to channel %s" % (label, rel, claimed[rel]))
+            claimed[rel] = channel["id"]
+            size = path.stat().st_size
+            if size > channel["max_bytes_per_image"]:
+                raise ObservationError("%s: %s is %d bytes, over max_bytes_per_image %d"
+                                       % (label, rel, size, channel["max_bytes_per_image"]))
+            facts = sniff_image(path)
+            if facts["media_type"] not in channel["media_types"]:
+                raise ObservationError("%s: %s is %s, not a declared media type" % (label, rel, facts["media_type"]))
+            if PurePosixPath(rel).suffix.lower() not in EXTENSIONS[facts["media_type"]]:
+                raise ObservationError("%s: %s's extension disagrees with its %s signature"
+                                       % (label, rel, facts["media_type"]))
+            if "max_pixels" in channel and facts["width"] * facts["height"] > channel["max_pixels"]:
+                raise ObservationError("%s: %s is %dx%d, over max_pixels %d"
+                                       % (label, rel, facts["width"], facts["height"], channel["max_pixels"]))
+            total += size
+            out.append({"channel": channel["id"], "path": rel, "bytes": size, "sha256": sha256_file(path), **facts})
+        if total > channel["max_total_bytes"]:
+            raise ObservationError("%s holds %d bytes, over max_total_bytes %d"
+                                   % (label, total, channel["max_total_bytes"]))
+    return out
 
 
 def _summary(channel, entries) -> dict:

@@ -16,7 +16,7 @@ keep working. How an image in the workspace reaches the driver model and how it 
 | **Source** | A raw observable: a staged file, an environment's per-step screenshot or accessibility tree. It has a modality, an origin and a visibility ceiling (`visible_to`: the roles that may ever read it). | task package, benchmark adapter | `observation/sources.py` |
 | **Channel** | What one role actually perceives: one or more sources, a transform, a delivery and a budget (image count, bytes per image and in total, pixels, history length). | package default; the run may narrow it | `observation/channels.py` |
 | **Transform** | The program that turns a channel's sources into what the role receives. A package's channels run `identity`; a derived channel runs `agent_script`. | registered plugin (`rsiplat.observation_transforms`), or the Agent for a derived channel | `observation/transforms.py` |
-| **Delivery** | How a channel reaches its role: `workspace_file` (the platform stages it), `step_request` (the benchmark adapter puts it into each model request). `tool_result` is reserved. | platform | `observation/delivery.py` |
+| **Delivery** | How a channel reaches its role: `workspace_file` (the platform stages it), `step_request` (the benchmark adapter puts it into each model request), `session_inline` (the platform gives an evaluated session its instance's files with the opening turn). `tool_result` is reserved. | platform | `observation/delivery.py` |
 | **Capability matrix** | Engine × model × modality, plus request features a model or gateway rejects. The launch preflight is built on it. | engine classes, driver presets, site profile | `observation/capabilities.py` |
 | Sealing | Material no role may hold, recognised by content. | run (`agent.observations.sealed`) | `observation/sealing.py` |
 | Plan | A run's `observation:` section resolved against the package, with a digest. | platform | `observation/plan.py` |
@@ -31,6 +31,9 @@ The two roles follow different rules:
 - **`inner_model`**: the model or policy under test inside a benchmark loop, such as OSWorld's per-step
   screenshot. What it sees is part of the candidate being evaluated. The benchmark fixes its sources
   (upstream observation types). Delivery is `step_request`, performed by the benchmark's adapter plugin.
+  The model under test can also be an **evaluated session**: a candidate harness solving one task instance
+  in a fresh session that the platform's own worker runs. Its images are the instance's own files (source
+  origin `instance_files`), delivered `session_inline`.
 
 ## Visibility and sealing
 
@@ -78,9 +81,31 @@ Channel fields:
 Source fields:
 
 - `modality` is one of `text`, `image`, `audio`, `video`. This version delivers only image channels.
-- `origin` is `workspace_files` or `environment_step`. `evaluation_feedback`, `rollout_recording` and
+- `origin` is `workspace_files`, `environment_step` or `instance_files`. An `instance_files` source names
+  instance-relative globs in `paths` and is visible to `inner_model` only. `evaluation_feedback`, `rollout_recording` and
   `transform_output` are reserved and refused. A transform's output is a derived channel, which the Agent
   defines at run time (below), not a source a package declares.
+
+An evaluated-session channel, from the pKa package: each harness-evaluation session that solves one
+instance gets that instance's nine spectra.
+
+```json
+{"sources": [
+   {"id": "instance_spectra", "modality": "image", "origin": "instance_files",
+    "paths": ["spectra/*.png"], "visible_to": ["inner_model"]}],
+ "channels": [
+   {"id": "session_spectra", "role": "inner_model", "modality": "image", "delivery": "session_inline",
+    "sources": ["instance_spectra"], "media_types": ["image/png"], "max_images": 9,
+    "max_bytes_per_image": 524288, "max_pixels": 9000000, "required": false}]}
+```
+
+`session_inline` is static (no `history`). On the Host, `session_files` checks one instance's matching
+files against the channel's budget before anything leaves it. The worker
+(`score_backends/dsh_harness_worker.py`) places them in the session's own working directory before the
+session starts, and the Host names them in the opening prompt. The session's engine shows each file to its
+model with the engine's image tool, which sends it as an inline image part, as for any image an engine
+reads (see [image input](IMAGE_INPUT.md)). Nothing else in the instance directory is placed: the plugin's
+own prompt allowlist decides which text files the prompt carries.
 
 ## How a run overrides
 
@@ -172,9 +197,17 @@ chat_completions, and model claude-opus-5-5-official rejects chat_completions.sy
 
 claude-code on Messages is unaffected.
 
-The `inner_model` role is bound by whoever calls the model under test, which is the adapter plugin. This
-version has no hook for the plugin to declare that binding, so inner channels are recorded as
-`{"checked": false}` rather than checked.
+The `inner_model` role is bound by whoever calls the model under test.
+
+- A benchmark adapter plugin (`step_request`) has no hook to declare that binding, so its channels are
+  recorded as `{"checked": false}` rather than checked.
+- An evaluation plugin that runs evaluated sessions itself declares them: its class carries
+  `evaluated_session(options, agent_spec) -> (engine, driver)`, read without constructing the plugin
+  (`RunConfig.evaluated_session_binding`). The preflight then checks every `session_inline` channel in the
+  plan against that engine and driver **as required**, whatever the package marks: an optional channel is
+  one a run may drop, not one a session may silently fail to see.
+- A required `session_inline` channel with no declared session is refused. An optional one is recorded
+  unchecked; a run that does not evaluate sessions drops it with `observation.roles.inner_model.channels: []`.
 
 ## Derived channels
 
@@ -336,7 +369,7 @@ registers the gate's `observation.*` operations and, in a stack, attaches it to 
 | `control/observation.json` | the resolved plan, its `digest` and what the preflight checked | every run whose package declares observations |
 | journal `observation_resolved` | digest, channels and visible sets per role | same |
 | `--check` output `observation_digest` | the digest | same |
-| `observation.json` beside an evaluation receipt (`heval/evaluation_runs/<attempt>/`, and each final label's receipt directory), plus `observation_digest` on the `submit` / `final_evaluation_completed` journal rows | the digest and the channels | when an `inner_model` channel feeds the thing being scored |
+| `observation.json` beside an evaluation receipt (`heval/evaluation_runs/<attempt>/`, and each final label's receipt directory), plus `observation_digest` on the `submit` / `final_evaluation_completed` journal rows | the digest and the channels | when an `inner_model` channel feeds the thing being scored, `session_inline` included |
 | `control/result.json` `observation`, and `observation_digest` on each receipt it reports | the digest | same as the records it reads |
 | `control/observation/` (`versions.jsonl`, `vNNNN.json`, `states.json`, `derived/<version>/<id>/provenance.json`, `index.json`), journal `observation_channel_defined` / `observation_plan_versioned` / `observation_channel_delivered` / `observation_channel_refused` / `observation_output_refused` | the derived channels, their versions, provenance and refusals | when a derived channel is defined |
 

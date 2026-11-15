@@ -117,6 +117,20 @@ def outer_agent_binding(spec, driver_models) -> RoleBinding:
     return RoleBinding(OUTER_AGENT, EngineCapability.of(engine), ModelCapability.of(spec.driver, driver_models))
 
 
+def evaluated_session_binding(engine_name, driver, driver_models) -> RoleBinding:
+    """The engine and model of an evaluated session: the ``inner_model`` of a harness evaluation.
+
+    An evaluation plugin whose sessions are run by the platform (delivery
+    ``session_inline``) names them: the engine its worker runs and the driver
+    its sessions call. Declared by the plugin, never guessed from a name.
+    """
+    from rsiplat.harness_engine import harness_engines
+    engine = harness_engines().get(str(engine_name).strip().lower())
+    if engine is None:
+        raise ObservationError("unknown evaluated-session engine " + safe_name(engine_name))
+    return RoleBinding(INNER_MODEL, EngineCapability.of(engine), ModelCapability.of(driver, driver_models))
+
+
 def _why_not(binding, modality) -> str:
     """Both halves, named, and which one is missing ``modality``."""
     engine, model = binding.engine, binding.model
@@ -126,7 +140,9 @@ def _why_not(binding, modality) -> str:
     text += "; model %s over %s accepts %s" % (safe_name(model.model), model.protocol, ", ".join(model.modalities))
     if modality not in model.modalities:
         if modality == "image" and not model.image_declared:
-            text += " (its driver does not declare image_input: agent.driver.image_input)"
+            text += (" (its driver does not declare image_input: agent.driver.image_input)"
+                     if binding.role == OUTER_AGENT else
+                     " (the evaluated session's driver does not declare image_input)")
         elif modality == "image":
             text += " (observation.driver_models: it rejects %s.image_input)" % model.protocol
     return text
@@ -173,18 +189,37 @@ def check_binding(binding: RoleBinding, channels) -> dict:
 def preflight(plan, bindings: Mapping) -> dict:
     """Check every role of ``plan`` against its binding; a role with none is recorded unchecked.
 
-    The ``inner_model`` role is bound by whoever calls the model under test --
-    the benchmark's adapter plugin -- and this version has no hook for it to
-    declare that binding, so its channels are recorded and not checked.
+    The ``inner_model`` role is bound by whoever calls the model under test.
+    A benchmark adapter plugin (``step_request``) declares no binding, so its
+    channels are recorded and not checked. A ``session_inline`` channel is
+    delivered by the platform to the sessions an evaluation plugin declares
+    (:func:`evaluated_session_binding`). Every such channel in the plan is
+    given to those sessions, so each one is checked as required, whatever the
+    package marks: an optional channel is one a run may drop, not one a session
+    may silently fail to see. A required ``session_inline`` channel with no
+    declared session is refused, because nothing could say whether the model
+    that solves the instance sees it.
     """
+    from rsiplat.observation.delivery import SESSION_INLINE
     report = {}
     for role in plan.roles():
         channels = plan.channels(role)
         binding = bindings.get(role)
         if binding is not None:
+            if role == INNER_MODEL:
+                channels = [dict(c, required=True) if c.get("delivery") == SESSION_INLINE else c for c in channels]
             report[role] = check_binding(binding, channels)
+        elif any(c.get("delivery") == SESSION_INLINE and c["required"] for c in channels):
+            first = next(c["id"] for c in channels if c.get("delivery") == SESSION_INLINE and c["required"])
+            raise CapabilityRefusal(
+                "observation preflight: role %s receives channel %s by session_inline, and the evaluation "
+                "plugin declares no evaluated session (engine and driver) to check it against. Select an "
+                "evaluation plugin that runs the sessions itself and declares them." % (role, first),
+                role=role, engine="", model="", channel=first)
         elif channels:
             report[role] = {"checked": False, "reason": (
+                "no evaluation plugin declares the sessions these optional channels would reach"
+                if any(c.get("delivery") == SESSION_INLINE for c in channels) else
                 "delivered by the benchmark adapter plugin, which declares no model binding"
                 if role == INNER_MODEL else "no binding for this role")}
     return report

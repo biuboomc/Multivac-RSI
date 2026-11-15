@@ -112,6 +112,10 @@ class TaskContext:
     host: Any = None
     private_dir: Path | None = None
     resume: bool = False
+    #: The run's resolved ``rsiplat.observation.ObservationPlan`` when the
+    #: controller bound one: what a plugin that delivers ``inner_model``
+    #: channels itself (``session_inline``) reads them from.
+    observation_plan: Any = None
 
 
 class TaskEvaluation(Protocol):
