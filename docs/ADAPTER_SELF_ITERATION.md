@@ -111,6 +111,68 @@ module over the same base. The rank comes from the adapter's
 `adapter_config.json`, rounded up to a rank vLLM allocates slots for. Server
 args cannot override any of the three LoRA flags.
 
+#### When the serving library cannot apply the adapter
+
+A LoRA-capable server is the normal way to serve a generation, and it is what
+`adapter_serving: "native"` — the default — asks for. Some images cannot do it
+for some architectures. The inference image this platform has today dies in
+vLLM's *own* dummy-LoRA warm-up on a `qwen3_5` base, before any request
+reaches it, whatever the adapter's shape:
+
+```
+vllm/lora/layers/column_parallel_linear.py set_lora
+  for i in range(self.n_slices)  ->  IndexError: list index out of range
+```
+
+`adapter_serving: "merge_on_serve"` serves the same weights without the
+library's LoRA at all: the deployment merges base and adapter in its own
+scratch (`/job/merged_model`), serves the merged tree under the same served
+model name, and keeps nothing. The generation still stores the adapter alone,
+the receipt and the journal record which way it was served, and the merged
+tree goes with the lease.
+
+```json
+"driver_service": {
+  "plugin": "managed-vllm",
+  "options": {
+    "model_source": "{self_base}",
+    "adapter_source": "{self_adapter}",
+    "base_revision": "{self_base_revision}",
+    "adapter_serving": "native",
+    "native_adapter_unsupported_architectures": ["Qwen3_5ForConditionalGeneration"],
+    "mem_gb": 192
+  }
+}
+```
+
+* `adapter_serving` — `native` (default) or `merge_on_serve`.
+* `native_adapter_unsupported_architectures` — a **capability declaration
+  about the image**, by architecture name. Whoever pinned the image states
+  which architectures its library cannot apply an adapter to; a generation
+  whose base matches is merged instead, and the receipt's reason says
+  `declared_unsupported:<name>`. The platform recognises no model: it matches
+  this list against the base's own `model_type` and `architectures` (and the
+  same two inside `text_config`, for a multimodal checkpoint). Nothing in the
+  platform names a model, so moving to an image that *does* support the
+  architecture is a one-line change in the deployment's configuration.
+* `base_revision` — recorded in the receipt beside the adapter's digest and
+  the merged tree's, so a reader of a merged generation can see exactly which
+  base those weights were. Write it as `{self_base_revision}`.
+
+A merge is the most expensive thing in the deployment: it loads the base on the
+CPU, applies the adapter and writes a second copy of the weights. For a 27B
+base that is roughly 54 GiB of RAM and a second 52 GiB inside the deployment's
+own filesystem, so a `merge_on_serve` deployment asks for more `mem_gb` than a
+native one, needs a backend whose units have the room, and needs a
+`ready_timeout_s` that covers the merge as well as the load. The
+receipt records the merged tree's digest, `merged_weight_dir` and
+`merged_tree_persisted: false`.
+
+What `merge_on_serve` does not change: the served model name, the context
+bound and its proof, the storage contract (adapters only), the lineage, or the
+promotion refusal — a run still cannot *promote* merged weights, and the
+merged tree is never an artifact.
+
 ### The serving image
 
 A serving library has to be able to parse the base model before any of this

@@ -60,12 +60,16 @@ class ManagedSglangService(ManagedModelService):
     def __init__(self, *, image, model_source, runtime_source_root, context, output_allowance,
                  ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,
                  python='/usr/bin/python3.12', port=8000, identity_profile='executable',
-                 environment=None, server_args=None, adapter_source=None):
+                 environment=None, server_args=None, adapter_source=None,
+                 adapter_serving='native', native_adapter_unsupported_architectures=(),
+                 base_revision=None):
         super().__init__(image=image, model_source=model_source, runtime_source_root=runtime_source_root,
                          context=context, output_allowance=output_allowance, ttl_s=ttl_s,
                          ready_timeout_s=ready_timeout_s, gpu=gpu, cpu=cpu, mem_gb=mem_gb,
                          python=python, port=port, identity_profile=identity_profile,
-                         environment=environment, adapter_source=adapter_source)
+                         environment=environment, adapter_source=adapter_source,
+                         adapter_serving=adapter_serving, base_revision=base_revision,
+                         native_adapter_unsupported_architectures=native_adapter_unsupported_architectures)
         # SGLang has --lora-paths, but no run here has served one, so this
         # implementation declares the contract's parameter and refuses it
         # rather than passing weights nothing has verified it applies.

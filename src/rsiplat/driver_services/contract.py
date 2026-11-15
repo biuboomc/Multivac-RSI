@@ -47,6 +47,25 @@ WEIGHTS_TARGET = '/job/model'
 #: name, so a generation chain that trains adapters never moves its base.
 ADAPTER_TARGET = '/job/adapter'
 
+#: Where a merged base-plus-adapter tree is written when the serving library
+#: cannot apply the adapter itself. It is the deployment's own scratch: it is
+#: built inside the lease, served from there, and removed with the lease. It is
+#: never taken into the run's storage, because what a generation of an adapter
+#: chain keeps is the adapter.
+MERGED_TARGET = '/job/merged_model'
+
+#: How an adapter reaches the weights it modifies.
+#:
+#: ``native`` -- the serving library applies the adapter itself, which is what
+#: a LoRA-capable server is for. ``merge_on_serve`` -- the adapter is merged
+#: into a copy of the base inside the lease and the merged weights are served
+#: with no adapter at all, for an image whose library cannot do the former for
+#: this architecture.
+ADAPTER_SERVING_MODES = ('native', 'merge_on_serve')
+
+#: The merge itself, in the staged platform runtime.
+MERGE_SCRIPT = 'rsiplat/runtime_adapters/merge_lora_adapter.py'
+
 #: Where the contract stages the implementation's request-bound probe, and
 #: where that probe writes the two artifacts the receipt then freezes.
 PROBE_TARGET = '/job/service_bound_probe.py'
@@ -156,7 +175,8 @@ class ManagedModelService:
     def __init__(self, *, image, model_source, runtime_source_root, context, output_allowance,
                  ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,
                  python='/usr/bin/python3.12', port=8000, identity_profile='executable',
-                 environment=None, adapter_source=None):
+                 environment=None, adapter_source=None, adapter_serving='native',
+                 native_adapter_unsupported_architectures=(), base_revision=None):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         self.image = assert_image_digest_pinned(image)
         self.model_source = Path(model_source)
@@ -168,6 +188,27 @@ class ManagedModelService:
         if self.adapter_source is not None:
             from rsiplat.self_iteration import validate_adapter
             self.adapter = validate_adapter(self.adapter_source)
+        if adapter_serving not in ADAPTER_SERVING_MODES:
+            raise ValueError('adapter_serving must be one of ' + ', '.join(ADAPTER_SERVING_MODES))
+        # A capability declaration about the *image*: the architectures whose
+        # adapters its serving library cannot apply itself. It names
+        # architectures, never a model this platform would have to know about,
+        # and it is stated by whoever pinned the image. An adapter chain's one
+        # configuration serves every generation, so it is accepted in
+        # generation 0 too, where there is no adapter yet.
+        declared = tuple(native_adapter_unsupported_architectures or ())
+        if any(not isinstance(name, str) or not name for name in declared):
+            raise ValueError('a declared unsupported architecture must be a non-empty string')
+        if base_revision is not None and (not isinstance(base_revision, str) or not base_revision):
+            raise ValueError('a base revision must be a non-empty string')
+        self.adapter_serving_option = adapter_serving
+        self.native_adapter_unsupported_architectures = declared
+        self.base_revision = base_revision
+        #: Resolved in :meth:`prepare`; None until then, and None without an adapter.
+        self.adapter_serving = None
+        self.adapter_serving_reason = None
+        #: The merge report, while a merged tree exists inside the lease.
+        self.merged = None
         self.runtime = Path(runtime_source_root)
         for value in (context, output_allowance, ttl_s, ready_timeout_s, cpu, mem_gb, port):
             if type(value) is not int or value <= 0:
@@ -191,6 +232,62 @@ class ManagedModelService:
             raise TypeError('a managed model service must declare its receipt schema and evidence kind')
         self.lease=None
         self.proxy_environment=None
+
+    def base_architectures(self):
+        """What the base checkpoint says it is, for a declaration to match.
+
+        Both spellings a checkpoint uses -- ``model_type`` and
+        ``architectures`` -- and the same two in a multimodal checkpoint's text
+        sub-config, because an image's LoRA support is a property of the layers
+        the adapter touches.
+        """
+        config = self.model_source / 'config.json' if self.model_source.is_dir() else None
+        if config is None or not config.is_file():
+            return ()
+        try:
+            document = json.loads(config.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return ()
+        if not isinstance(document, dict):
+            return ()
+        names = [document.get('model_type'), *(document.get('architectures') or [])]
+        nested = document.get('text_config')
+        if isinstance(nested, dict):
+            names += [nested.get('model_type'), *(nested.get('architectures') or [])]
+        return tuple(name for name in names if isinstance(name, str) and name)
+
+    def resolve_adapter_serving(self):
+        """How this adapter reaches its weights, decided before any lease.
+
+        ``(mode, reason)``, or None when there is no adapter to serve.
+        ``native`` is the default. A deployment whose image cannot apply an
+        adapter to this architecture says so in
+        ``native_adapter_unsupported_architectures``, and the adapter is merged
+        into the base inside the lease instead -- so the fallback is chosen by
+        a declaration about the image, not by this platform recognising a model.
+        """
+        if self.adapter_source is None:
+            return None
+        if self.adapter_serving_option == 'merge_on_serve':
+            return 'merge_on_serve', 'configured'
+        matched = sorted(set(self.native_adapter_unsupported_architectures)
+                         .intersection(self.base_architectures()))
+        if matched:
+            return 'merge_on_serve', 'declared_unsupported:' + ','.join(matched)
+        return 'native', 'configured'
+
+    def merge_adapter(self, environment):
+        """Merge base and adapter inside the lease, and digest what was written."""
+        argv = [*environment_argv(environment), self.python,
+                environment['PYTHONPATH'] + '/' + MERGE_SCRIPT,
+                WEIGHTS_TARGET, ADAPTER_TARGET, MERGED_TARGET]
+        merge = self.compute.connect_exec(self.lease, argv, timeout_s=self.ready_timeout)
+        if merge.exit_code or merge.timed_out:
+            raise RuntimeError('merging the adapter into the base failed')
+        report = json.loads(merge.stdout.strip().splitlines()[-1])
+        if report.get('ok') is not True or not report.get('sha256'):
+            raise RuntimeError('the merge produced no merged weights')
+        return report
 
     # -- what an implementation supplies ----------------------------------
 
@@ -250,6 +347,19 @@ class ManagedModelService:
             self.compute.put(self.lease,self.adapter_source,ADAPTER_TARGET)
             adapter=ADAPTER_TARGET
         env=stage_platform_runtime(self.compute,self.lease,self.runtime)
+        served_weights=WEIGHTS_TARGET
+        resolved=self.resolve_adapter_serving()
+        if resolved is not None:
+            self.adapter_serving,self.adapter_serving_reason=resolved
+            if self.adapter_serving=='merge_on_serve':
+                # The library cannot apply this adapter, so the lease merges it
+                # into a copy of the base and serves that, with no adapter and
+                # under the same served name. The merged tree is the
+                # deployment's scratch: it never enters the run's storage and
+                # it goes when the lease does.
+                self.merged=self.merge_adapter({'PYTHONPATH':env['PYTHONPATH'],**self.environment})
+                served_weights=MERGED_TARGET
+                adapter=None
         address=self.compute.connect_exec(self.lease,['python3','-c','import socket;print(socket.gethostbyname(socket.gethostname()))'],timeout_s=30)
         if address.exit_code or address.timed_out:
             raise RuntimeError('cannot observe service address')
@@ -258,9 +368,9 @@ class ManagedModelService:
         # one: a generation changes behind a name that does not change.
         self.served_name=driver.model
         environment={'PYTHONPATH':env['PYTHONPATH'],**self.environment}
-        argv=self.server_argv(driver=driver,weights=WEIGHTS_TARGET,adapter=adapter,
+        argv=self.server_argv(driver=driver,weights=served_weights,adapter=adapter,
                               environment=environment,runtime=env)
-        endpoint=host.launch_model_service(self.lease,weight_dir=WEIGHTS_TARGET,public_host=address.stdout.strip(),argv=argv,port=self.port)+self.api_path
+        endpoint=host.launch_model_service(self.lease,weight_dir=served_weights,public_host=address.stdout.strip(),argv=argv,port=self.port)+self.api_path
         # Host transport must reach the internal service directly even when
         # its control shell inherits a download proxy. Preserve both dialects.
         self.proxy_environment={key:os.environ.get(key) for key in ('NO_PROXY','no_proxy')}
@@ -345,6 +455,19 @@ class ManagedModelService:
             'max_model_len':self.context,'single_sequence_prompt_limit_verified':True,'completion_limit_verified':True,
             'reasoning_text_replay_verified':True,'reasoning_alias_text_replay_verified':True,
             'input_modalities':modalities,**({'tool_call_round_trip_verified':True} if tool_round_trip else {})}
+        if self.adapter_source is not None:
+            from rsiplat.artifacts import path_identity
+            # What was really served, for a reader of the generation's lineage:
+            # the adapter and the base it modifies, how it reached them, and --
+            # when it was merged -- the digest of the tree that was served and
+            # the statement that the tree was not kept.
+            manifest['adapter_serving']={'mode':self.adapter_serving,'reason':self.adapter_serving_reason,
+                'adapter_dir':str(self.adapter_source),
+                'adapter_sha256':path_identity(self.adapter_source)['sha256'],
+                'base_dir':str(self.model_source),'base_revision':self.base_revision,
+                'merged_weight_dir':None if self.merged is None else MERGED_TARGET,
+                'merged_tree_sha256':None if self.merged is None else self.merged['sha256'],
+                'merged_tree_persisted':False}
         for name in ('implementation','negative_test'):
             artifact=self.compute.get(self.lease,PROBE_OUTPUT+'/'+name+'.json')
             path=evidence/(name+'.json')
@@ -358,6 +481,10 @@ class ManagedModelService:
             manifest[name]={'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
         receipt=evidence/'reviewed_receipt.json'
         receipt.write_text(json.dumps(manifest,indent=2)+'\n')
+        if self.adapter_source is not None:
+            host.trajectory_journal().append('driver_service_adapter_served',lease_id=str(self.lease),
+                model=driver.model,**{key:value for key,value in manifest['adapter_serving'].items()
+                                      if key!='adapter_dir'})
         host.trajectory_journal().append('driver_service_prepared',lease_id=str(self.lease),model=driver.model,
             infrastructure_tokens=short_usage['total_tokens']+sum(row['total_tokens'] for row in replay_usage.values())
                 +(tool_round_trip or {}).get('total_tokens',0),
@@ -373,11 +500,22 @@ class ManagedModelService:
         return {'lease_id':self.lease,'weight_dir':str(self.model_source),'serve_url':self.endpoint,
                 'adapter_dir':None if self.adapter_source is None else str(self.adapter_source),
                 'adapter_rank':(self.adapter or {}).get('rank'),
+                'adapter_serving':self.adapter_serving,
+                'merged_tree_sha256':None if self.merged is None else self.merged['sha256'],
                 'served_model_name':getattr(self,'served_name',None)}
 
     def close(self, host):
         # Host.close drains fixed evaluations and releases all its own leases.
         # This is safe even after partially failed prepare; no external job exists.
+        if self.merged is not None and self.lease is not None:
+            # The merged weights die with the lease in any case; removing them
+            # here states it, and makes the end of their life observable.
+            try:
+                self.compute.connect_exec(self.lease,['rm','-rf',MERGED_TARGET],timeout_s=600)
+            except Exception:
+                # A lease already gone has already taken its scratch with it.
+                pass
+            self.merged=None
         if self.proxy_environment is not None:
             for key,value in self.proxy_environment.items():
                 if value is None:
@@ -400,5 +538,6 @@ def reserved_server_args(args, reserved, *, message='server args cannot override
     return values
 
 
-__all__ = ['ManagedModelService', 'PROBE_OUTPUT', 'PROBE_TARGET', 'SERVICE_BINDING',
+__all__ = ['ADAPTER_SERVING_MODES', 'ADAPTER_TARGET', 'MERGED_TARGET', 'MERGE_SCRIPT',
+           'ManagedModelService', 'PROBE_OUTPUT', 'PROBE_TARGET', 'SERVICE_BINDING',
            'WEIGHTS_TARGET', 'environment_argv', 'reserved_server_args']

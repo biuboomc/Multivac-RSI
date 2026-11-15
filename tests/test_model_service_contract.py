@@ -65,7 +65,17 @@ def test_the_contract_surface_names_no_serving_library():
                           # idea: it is a second artifact the contract
                           # transfers, and every serving library that has LoRA
                           # takes it. What the flags are called stays theirs.
-                          'adapter_source'}
+                          'adapter_source',
+                          # How that adapter reaches the weights, and the
+                          # declaration that decides it: an image whose library
+                          # cannot apply an adapter to some architecture serves
+                          # the two merged instead. Both are the contract's,
+                          # because the merge is the contract's and no serving
+                          # library performs it.
+                          'adapter_serving', 'native_adapter_unsupported_architectures',
+                          # Recorded, never computed here: a base model is
+                          # named by its publisher's revision.
+                          'base_revision'}
 
 
 def test_the_contract_is_abstract_about_the_parts_that_are_the_library_s():
@@ -293,6 +303,7 @@ def test_the_contract_carries_an_implementation_that_is_not_vllm(tmp_path, monke
     assert fields['gpu'] == 0 and fields['cpu'] == 2 and fields['infrastructure_tokens'] == 24
     assert service.served_model() == {'lease_id': 'L1', 'weight_dir': str(weights),
                                       'adapter_dir': None, 'adapter_rank': None,
+                                      'adapter_serving': None, 'merged_tree_sha256': None,
                                       'served_model_name': 'served',
                                       'serve_url': result['base_url']}
 

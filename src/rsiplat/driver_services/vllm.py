@@ -58,15 +58,23 @@ class ManagedVllmService(ManagedModelService):
                  ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,
                  python='/usr/bin/python3.12', port=8000, identity_profile='executable',
                  environment=None, server_args=None, tool_parser=None, adapter_source=None,
-                 max_lora_rank=None):
+                 max_lora_rank=None, adapter_serving='native',
+                 native_adapter_unsupported_architectures=(), base_revision=None):
         super().__init__(image=image, model_source=model_source, runtime_source_root=runtime_source_root,
                          context=context, output_allowance=output_allowance, ttl_s=ttl_s,
                          ready_timeout_s=ready_timeout_s, gpu=gpu, cpu=cpu, mem_gb=mem_gb,
                          python=python, port=port, identity_profile=identity_profile,
-                         environment=environment, adapter_source=adapter_source)
+                         environment=environment, adapter_source=adapter_source,
+                         adapter_serving=adapter_serving, base_revision=base_revision,
+                         native_adapter_unsupported_architectures=native_adapter_unsupported_architectures)
         reserved=set(RESERVED_SERVER_ARGS)
         self.max_lora_rank=None
-        if self.adapter_source is not None:
+        if self.adapter_source is not None and self.resolve_adapter_serving()[0]=='merge_on_serve':
+            # Merged weights are served as weights: no LoRA flags are passed,
+            # and a rank for an adapter this server will never see is refused.
+            if max_lora_rank is not None:
+                raise ValueError('merged weights are served without a LoRA rank')
+        elif self.adapter_source is not None:
             reserved|=RESERVED_WITH_ADAPTER
             self.max_lora_rank=lora_rank(self.adapter['rank'] if max_lora_rank is None else max_lora_rank)
         elif max_lora_rank is not None:
