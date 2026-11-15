@@ -1,8 +1,9 @@
 # Image input to the driver model
 
 How an image in the Agent's workspace reaches the model, and how it is metered.
-Image observations themselves (declaration, staging, sealing) are in
-`src/rsiplat/observations.py`; this page is the half after staging.
+Image observations themselves (sources, channels, roles, visibility, sealing,
+the capability preflight) are the [observation module](OBSERVATION.md),
+`src/rsiplat/observation/`; this page is the half after staging.
 
 ## Layers
 
@@ -117,6 +118,12 @@ system message but refuse the `tool` role ("Message role 'tool' is not
 supported by this model"), so no tool-using engine can run on them either. pi,
 opencode and dsh therefore need a non-Claude vision model there; claude-code
 uses Messages and is unaffected.
+
+This is a fact about one gateway, so the platform does not encode it: a site
+declares it once as `driver_models` in its site profile (see
+[observation: capability preflight](OBSERVATION.md#capability-preflight)), and a
+launch of pi, opencode or dsh on such a model is then refused at
+`--check-only` instead of failing on its first request.
 
 Azure-hosted chat models (`*-azure`) open every stream with a content-filter
 chunk whose `id` is `""`; the stream accounting now skips exactly that chunk

@@ -615,6 +615,13 @@ and `score_backends/` holds their scoring implementations inside a private lease
 `harness_engine.py` is the only place engine names are declared, and the engines themselves are in `runner/engines.py`.
 For the Driver's protocols, its output ceilings and the metering proxy, see [Agent drivers](docs/AGENT_DRIVERS.md).
 
+### Observation
+
+`observation/` says who sees what, when and in what form: sources, channels, transforms and deliveries for the two
+roles (`outer_agent`, the RSI Agent; `inner_model`, the model under test), the run's `observation:` section, the
+engine × model capability matrix and the launch preflight that refuses a role which cannot receive a required channel.
+See [observation](docs/OBSERVATION.md) and [image input](docs/IMAGE_INPUT.md).
+
 ## 📚 Documentation
 
 - [**Usage documentation (installing, launching, watching a run, reading scores)**](docs/USAGE.md)
@@ -628,6 +635,7 @@ For the Driver's protocols, its output ceilings and the metering proxy, see [Age
 - [Positions in the improvement loop](docs/IMPROVEMENT_LOOP_STEPS.md) · [Multi-layer RSI](docs/MULTILAYER_RSI.md)
 - [Evaluation invocation levels](docs/EVAL_INVOCATION_LEVELS.md) · [Evaluation adapters](docs/EVALUATION_ADAPTERS.md)
 - [Compute adapter contract](docs/ADAPTER_CONTRACT.md) · [SCP-Lab device profile](docs/SCP_LAB_COMPUTE_PROFILE.md) · [Direct ssh](docs/DIRECT_SSH.md)
+- [Observation (sources, channels, roles, capability preflight)](docs/OBSERVATION.md) · [Image input](docs/IMAGE_INPUT.md)
 - [Agent drivers](docs/AGENT_DRIVERS.md) · [Agent CLI](docs/AGENT_CLI.md) · [Harness availability matrix](docs/HARNESS_AVAILABILITY.md) · [Harness self-improvement](docs/HARNESS_SELF_IMPROVEMENT.md)
 - [Managed model services](docs/MANAGED_DRIVER_SERVICES.md) · [Library support matrix](docs/LIBRARY_SUPPORT.md) · [Delivery state](docs/DELIVERY_STATE.md)
 - [Driving the loop from one instruction (using the platform as your own harness)](docs/DSH_INSTRUCTION_PATH.md)
