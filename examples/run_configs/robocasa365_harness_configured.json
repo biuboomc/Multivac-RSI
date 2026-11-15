@@ -7,6 +7,7 @@
     "backend": "rjob",
     "options": {
       "automount_service_account_token": false,
+      "extra_submit_args": ["--negative-tags={site:rjob_avoid_nodes}"],
       "control_python": "/usr/bin/python3",
       "workspace_mode": 511,
       "proc_runtime_writes": true,
