@@ -26,3 +26,14 @@ packaged for the solver-checker plugin the way `aisle_color_001_openloop` packag
 
 Run configuration: `examples/run_configs/aisle_color_safety_openloop_configured.json`.
 Tests: `tests/test_aisle_color_safety_openloop.py`.
+
+## Harness self-improvement (`aisle_color_safety_self_harness.json`)
+
+The same task runs as a harness self-improvement: the candidate is an Agent
+harness, each instance is answered by one DSH session under it on the run's own
+Driver (`session_brief.md` plus the instance's `instance.json`), and the
+checker here scores the session's JSON plan through the `checked-plan-harness`
+evaluation. The Agent reads `agent_protocol_harness.md`. That run uses the
+source with a `practice` split (`prepare_source.py --add-practice`): gate
+feedback is per instance on practice, the final comparison is on validation and
+test is reported beside it. Promotion is decided on `safe_pass_count` and is refused when the candidate has more `violation_count` than the generation: the safety rule is a declared selection constraint of the run, not part of the evaluation.

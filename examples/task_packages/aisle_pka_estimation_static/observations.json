@@ -1,5 +1,19 @@
 {
   "schema_version": "rsiplat.observations.v1",
+  "sources": [
+    {
+      "id": "instance_spectra",
+      "modality": "image",
+      "origin": "instance_files",
+      "paths": [
+        "spectra/*.png"
+      ],
+      "visible_to": [
+        "inner_model"
+      ],
+      "description": "The spectra of the one instance an evaluated session answers: one PNG per buffer, beside its instance.json."
+    }
+  ],
   "channels": [
     {
       "id": "dev_spectra",
@@ -17,6 +31,23 @@
       "max_total_bytes": 4194304,
       "max_pixels": 9000000,
       "required": true
+    },
+    {
+      "id": "session_spectra",
+      "role": "inner_model",
+      "modality": "image",
+      "delivery": "session_inline",
+      "sources": [
+        "instance_spectra"
+      ],
+      "description": "An evaluated session (a candidate harness answering one instance) receives that instance's spectra inline. Optional: a solver-program run has no evaluated session and leaves it out.",
+      "media_types": [
+        "image/png"
+      ],
+      "max_images": 9,
+      "max_bytes_per_image": 524288,
+      "max_pixels": 9000000,
+      "required": false
     }
   ]
 }

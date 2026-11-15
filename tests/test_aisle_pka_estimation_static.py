@@ -171,8 +171,10 @@ def test_preparation_reads_the_reference_as_text_and_never_runs_the_verifier(tmp
 def test_the_package_declares_the_dev_spectra_as_its_image_channel():
     package = load_task_package(PACKAGE)
     declaration = load_package_declaration(package.root, package.host.manifest)
-    channel, = declaration["channels"]
+    channel, session = declaration["channels"]
     assert channel["id"] == "dev_spectra" and channel["paths"] == ["dev/instances/*/spectra/*.png"]
+    # The evaluated sessions' inline channel is optional, so a solver-program run leaves it out.
+    assert session["id"] == "session_spectra" and session["required"] is False
     assert channel["history"]["keep_last"] == 0 and channel["required"] is True
 
 

@@ -31,3 +31,14 @@ publishes and the stated oracle reward of its reference plates (`development_rec
 
 Run configuration: `examples/run_configs/aisle_color_4targets_openloop_configured.json`.
 Tests: `tests/test_aisle_color_4targets_openloop.py`.
+
+## Harness self-improvement (`aisle_color_4targets_self_harness.json`)
+
+The same task runs as a harness self-improvement: the candidate is an Agent
+harness, each instance is answered by one DSH session under it on the run's own
+Driver (`session_brief.md` plus the instance's `instance.json`), and the
+checker here scores the session's JSON plan through the `checked-plan-harness`
+evaluation. The Agent reads `agent_protocol_harness.md`. That run uses the
+source with a `practice` split (`prepare_source.py --add-practice`): gate
+feedback is per instance on practice, the final comparison is on validation and
+test is reported beside it. Promotion needs the mean best distance to fall by at least 0.6.

@@ -104,3 +104,14 @@ check its own conversion and writes none of them anywhere, and the committed fix
 records with every recipe stripped, which still pins the colour-difference formula and discloses
 nothing. An earlier draft of this package committed the full rows; that would have put the answer key
 in the repository the Agent's runtime is installed from.
+
+## Harness self-improvement (`aisle_color_001_self_harness.json`)
+
+The same task runs as a harness self-improvement: the candidate is an Agent
+harness, each instance is answered by one DSH session under it on the run's own
+Driver (`session_brief.md` plus the instance's `instance.json`), and the
+checker here scores the session's JSON plan through the `checked-plan-harness`
+evaluation. The Agent reads `agent_protocol_harness.md`. That run uses the
+source with a `practice` split (`prepare_source.py --add-practice`): gate
+feedback is per instance on practice, the final comparison is on validation and
+test is reported beside it. Promotion needs the mean best distance to fall by at least 1.0.

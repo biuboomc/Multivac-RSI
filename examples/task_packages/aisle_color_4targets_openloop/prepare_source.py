@@ -46,6 +46,9 @@ published ones included); kept targets are shuffled, grouped in fours and dealt
 dev, validation, test. Every drawn target is reachable by its own recipe, so a
 one-plate perfect answer exists for every instance (checked). The draw seed is
 secret and written only into ``sealed/``.
+
+PRACTICE. ``--add-practice N --from <finalized source> --out <new folder>`` adds a
+``practice`` split; see :func:`add_practice`.
 """
 import argparse
 import hashlib
@@ -262,15 +265,121 @@ def audit_source(out, checker):
     return {"instances_checked": len(list((out / "instances").iterdir())), "witness_plates_pass": len(witnesses)}
 
 
+# ---------------------------------------------------------------- practice split
+
+#: XORed into the sealed seed, so practice draws are a stream of their own.
+PRACTICE_SALT = 0x5052414354494345
+# A practice split added to a finalized source (``--add-practice N --from OLD --out NEW``).
+#
+# The Agent of a self-improvement run sees per-instance feedback on ``practice``
+# and never on ``validation`` or ``test``. Practice targets are drawn by the same
+# rule as every other target, from ``random.Random(seed ^ PRACTICE_SALT)`` with the
+# sealed seed, kept only at the source's ``min_separation`` from every target
+# already in the source, and get a witness in ``sealed/witnesses.json`` like the
+# others. Every existing instance, split, reference and the model are copied
+# unchanged; the old ``SHA256SUMS`` is not. Run the package's references step
+# with ``--only`` the practice ids, then ``finalize`` merges them and pins anew.
+
+
+def existing_labs(source):
+    labs = []
+    for path in sorted((source / "instances").glob("*/instance.json")):
+        body = json.loads(path.read_text(encoding="utf-8"))
+        targets = body.get("targets") or [body["target"]]
+        labs += [list(target["lab"]) for target in targets]
+    return labs
+
+
+def copy_for_practice(old, out):
+    """Copy a finalized source into a new folder, minus the pin a new finalize rewrites."""
+    old, out = Path(old).resolve(), Path(out).resolve()
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit("--out must be a new or empty folder")
+    for need in ("splits.json", "instances", "checker", "sealed/selection.json", "sealed/witnesses.json"):
+        if not (old / need).exists():
+            raise SystemExit("--from is not a prepared source: %s is missing" % need)
+    if sha256_file(old / "checker" / "score.py") != sha256_file(PACKAGE / "checker" / "score.py"):
+        raise SystemExit("--from was prepared with another checker than this package's; prepare it afresh")
+    splits = json.loads((old / "splits.json").read_text(encoding="utf-8"))
+    if "practice" in splits:
+        raise SystemExit("--from already has a practice split")
+    shutil.copytree(old, out, dirs_exist_ok=True,
+                    ignore=lambda folder, names: [n for n in names if Path(folder) == old
+                                                  and n == "SHA256SUMS"])
+    selection = json.loads((out / "sealed" / "selection.json").read_text(encoding="utf-8"))
+    return out, splits, selection
+
+
+def seal_practice(out, splits, selection, names, witnesses, spent, count, unit):
+    splits["practice"] = names
+    (out / "splits.json").write_text(json.dumps(splits, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    sealed = json.loads((out / "sealed" / "witnesses.json").read_text(encoding="utf-8"))
+    sealed.update(witnesses)
+    (out / "sealed" / "witnesses.json").write_text(json.dumps(sealed, indent=1, sort_keys=True) + "\n",
+                                                   encoding="utf-8")
+    selection["practice"] = {"count": count, "salt": PRACTICE_SALT, **spent,
+                             "rule": "the source's rule, from random.Random(seed ^ salt), kept at min_separation "
+                                     "from every target already in the source"}
+    (out / "sealed" / "selection.json").write_text(json.dumps(selection, indent=1, sort_keys=True) + "\n",
+                                                   encoding="utf-8")
+    with open(out / "SOURCE.md", "a", encoding="utf-8") as handle:
+        handle.write("\n## Practice split\n\n"
+                     "Added by prepare_source.py --add-practice: %d %s drawn by the same rule from the\n"
+                     "sealed seed XOR a fixed practice salt, each at least %g CIEDE2000 from every target\n"
+                     "already in the source, so practice colours are disjoint from dev, validation and\n"
+                     "test. Every earlier instance and the model are unchanged. A self-improvement run\n"
+                     "gives its Agent per-instance feedback on practice only.\n"
+                     % (count, unit, selection["min_separation"]))
+
+def add_practice(old, out, count):
+    out, splits, selection = copy_for_practice(old, out)
+    checker = packaged_checker()
+    model = json.loads((out / "checker" / "model_trees.json").read_text(encoding="utf-8"))
+    template = json.loads((out / "instances" / splits["validation"][0] / "instance.json").read_text(encoding="utf-8"))
+    threshold = float(template["success_threshold"])
+    total = int(template["budget"]["total_volume_ul"])
+    rng = random.Random(selection["seed"] ^ PRACTICE_SALT)
+    drawn, spent = draw_targets(checker, model, rng, WELLS * count, total, existing_labs(out),
+                                selection["min_separation"], threshold)
+    rng.shuffle(drawn)
+    names, witnesses = [], {}
+    for index in range(1, count + 1):
+        name = INSTANCE_BASE + "p%02d" % index
+        group = drawn[(index - 1) * WELLS:index * WELLS]
+        targets = [target_entry("%s-w%d" % (name, well), row["lab"], threshold) for well, row in enumerate(group, 1)]
+        body = {**template, "instance_id": name, "split_role": "practice", "target_origin": "simulator_drawn",
+                "targets": targets}
+        folder = out / "instances" / name
+        folder.mkdir(parents=True)
+        (folder / "instance.json").write_text(json.dumps(body, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        names.append(name)
+        witnesses[name] = {"split": "practice", "plate": [row["recipe"] for row in group],
+                           "target_labs": [row["lab"] for row in group],
+                           "simulated_labs": [row["simulated_lab"] for row in group],
+                           "witness_delta_e_2000": [row["witness_delta_e_2000"] for row in group]}
+    seal_practice(out, splits, selection, names, witnesses, spent, count, "plate layouts")
+    return {"practice": names, "draws": spent, "audited": audit_source(out, checker)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--repo", required=True, type=Path, help="clone of MasterAI-EAM/ai-scientists-last-exam")
+    parser.add_argument("--repo", type=Path, help="clone of MasterAI-EAM/ai-scientists-last-exam")
     parser.add_argument("--out", required=True, type=Path, help="new, empty source folder")
     parser.add_argument("--trees", type=Path, help="model_trees.json from the colour source (no pickle load)")
     parser.add_argument("--seed", type=int, help="target-draw seed; default: a fresh secret one")
     parser.add_argument("--sizes", help="drawn plate layouts per split, e.g. dev=2,validation=6,test=6")
     parser.add_argument("--min-separation", type=float, default=DEFAULT_MIN_SEPARATION)
+    parser.add_argument("--add-practice", type=int, metavar="N",
+                        help="add N practice instances to the finalized source --from, written to --out")
+    parser.add_argument("--from", dest="source", type=Path, help="finalized source to add practice instances to")
     args = parser.parse_args()
+    if args.add_practice is not None:
+        if args.source is None or args.add_practice < 1:
+            raise SystemExit("--add-practice N (N >= 1) needs --from <finalized source>")
+        print(json.dumps(add_practice(args.source, args.out, args.add_practice), indent=1))
+        return
+    if args.repo is None:
+        raise SystemExit("--repo is required to prepare a source")
     repo, out = args.repo.resolve(), args.out.resolve()
     if out.exists() and any(out.iterdir()):
         raise SystemExit("--out must be a new or empty folder")

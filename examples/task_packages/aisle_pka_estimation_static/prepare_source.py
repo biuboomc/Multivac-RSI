@@ -26,6 +26,16 @@ the same indicator and therefore the same pKa:
 so a held-out number measures whether a method reads a spectrum it has not
 seen at another signal level, never whether it generalises to another
 indicator. ``development_records/01_SPLITS.md`` says what a real split needs.
+
+PRACTICE. ``--add-practice --from <finalized source> --out <new folder>`` copies
+a source and adds a ``practice`` split for self-improvement runs, whose Agent
+gets per-instance feedback on practice only. Practice instances are the dev
+volumes' spectra cut into two buffer subsets each (odd and even buffers), with
+the reference: images disjoint from validation and test (checked by sha256),
+the same indicator and therefore **the same pKa**. Per-instance practice
+feedback therefore tells the Agent how far its answer is from the held-out
+answer; the split measures a reading method only as far as the Agent does not
+use that.
 """
 import argparse
 import hashlib
@@ -61,11 +71,68 @@ def read_reference(verifier_text):
     return values, float(threshold.group(1))
 
 
+def add_practice(old, out):
+    """Copy a finalized source and add the practice split (see PRACTICE above)."""
+    old, out = Path(old).resolve(), Path(out).resolve()
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit("--out must be a new or empty folder")
+    splits = json.loads((old / "splits.json").read_text(encoding="utf-8"))
+    if "practice" in splits:
+        raise SystemExit("--from already has a practice split")
+    if sha256_file(old / "checker" / "score.py") != sha256_file(PACKAGE / "checker" / "score.py"):
+        raise SystemExit("--from was prepared with another checker than this package's; prepare it afresh")
+    shutil.copytree(old, out, dirs_exist_ok=True,
+                    ignore=lambda folder, names: [n for n in names if Path(folder) == old
+                                                  and n == "SHA256SUMS"])
+    held = {sha256_file(path) for split in ("validation", "test") for name in splits[split]
+            for path in (out / "instances" / name / "spectra").glob("*.png")}
+    reference = (out / "instances" / splits["validation"][0] / "reference.json").read_bytes()
+    practice = []
+    for name in splits["dev"]:
+        source = json.loads((out / "instances" / name / "instance.json").read_text(encoding="utf-8"))
+        for part, buffers in (("a", source["buffers"][0::2]), ("b", source["buffers"][1::2])):
+            practice_id = "aisle-pka-p%dul-%s" % (source["indicator_volume_ul"], part)
+            folder = out / "instances" / practice_id
+            (folder / "spectra").mkdir(parents=True)
+            for row in buffers:
+                image = out / "instances" / name / row["spectrum"]
+                if sha256_file(image) in held:
+                    raise SystemExit("a dev spectrum is also a held-out spectrum: " + row["spectrum"])
+                shutil.copyfile(image, folder / row["spectrum"])
+            body = dict(source, instance_id=practice_id, split_role="practice", buffers=buffers,
+                        practice_of=name)
+            (folder / "instance.json").write_text(json.dumps(body, indent=1, sort_keys=True) + "\n",
+                                                  encoding="utf-8")
+            (folder / "reference.json").write_bytes(reference)
+            practice.append(practice_id)
+    splits["practice"] = practice
+    (out / "splits.json").write_text(json.dumps(splits, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with open(out / "SOURCE.md", "a", encoding="utf-8") as handle:
+        handle.write("\n## Practice split\n\n"
+                     "Added by prepare_source.py --add-practice: %s. Each is one dev volume's spectra\n"
+                     "cut into a buffer subset (odd or even buffers) with the reference added. The practice\n"
+                     "images are the dev images, disjoint by sha256 from every validation and test image,\n"
+                     "but the chemistry is the same indicator: practice, validation and test share one pKa,\n"
+                     "so a practice score says how far an answer is from the held-out answer too.\n"
+                     % ", ".join(practice))
+    return {"practice": practice, "held_out_images_checked": len(held)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--repo", required=True, type=Path, help="clone of MasterAI-EAM/ai-scientists-last-exam")
+    parser.add_argument("--repo", type=Path, help="clone of MasterAI-EAM/ai-scientists-last-exam")
     parser.add_argument("--out", required=True, type=Path, help="new, empty source folder")
+    parser.add_argument("--add-practice", action="store_true",
+                        help="add the practice split to the finalized source --from, written to --out")
+    parser.add_argument("--from", dest="source", type=Path, help="finalized source to add practice instances to")
     args = parser.parse_args()
+    if args.add_practice:
+        if args.source is None:
+            raise SystemExit("--add-practice needs --from <finalized source>")
+        print(json.dumps(add_practice(args.source, args.out), indent=1))
+        return
+    if args.repo is None:
+        raise SystemExit("--repo is required to prepare a source")
     repo, out = args.repo.resolve(), args.out.resolve()
     if out.exists() and any(out.iterdir()):
         raise SystemExit("--out must be a new or empty folder")
