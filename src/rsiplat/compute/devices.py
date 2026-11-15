@@ -3,7 +3,8 @@
 A device here is a capability of the *unit* a backend starts (or of the Host
 itself), not of the scheduler: ``kvm`` means a unit can run a hardware-
 accelerated virtual machine; ``container`` means a unit carries a container
-daemon that the ``compute.container.*`` device capabilities drive.
+daemon that the ``compute.container.*`` device capabilities drive; ``egl``
+means a unit can render off-screen on its GPU through EGL (``rjob-gpu-render``).
 
 * A backend declares what it offers in ``Capabilities.devices``.  Backends
   running on this machine (``local``, ``docker``) detect ``/dev/kvm``; a
@@ -26,6 +27,7 @@ from typing import Iterable
 KNOWN_DEVICES = {
     "kvm": "hardware virtualization (/dev/kvm) usable inside the unit",
     "container": "a container daemon inside the unit, driven by compute.container.* capabilities",
+    "egl": "a GPU usable for headless OpenGL through EGL inside the unit (off-screen rendering)",
 }
 
 

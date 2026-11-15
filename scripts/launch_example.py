@@ -284,9 +284,9 @@ def _bind_rjob(section: dict, site: dict) -> None:
 
 
 #: Backends that reach the cluster through the site's rjob access path. A
-#: device built on it (``rjob-container``) shares the gateway, user and GPFS
+#: device built on it (``rjob-container``, ``rjob-gpu-render``) shares the gateway, user and GPFS
 #: bases and states its own pool, image and namespace, which take precedence.
-RJOB_SITE_BACKENDS = ("rjob", "rjob-container")
+RJOB_SITE_BACKENDS = ("rjob", "rjob-container", "rjob-gpu-render")
 
 
 def _walk_compute(value, site):
