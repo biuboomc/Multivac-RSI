@@ -1,6 +1,8 @@
-"""Harbor weights scoring for the public evaluation lifecycle.
+"""Harbor scoring for the public evaluation lifecycle.
 
-The Broker receives a numeric receipt for the frozen checkpoint: Harbor's
+One adapter serves every Harbor evaluation (``harbor_weights``: a checkpoint;
+``harbor_harness``: an Agent harness on fixed weights). The Broker receives a
+numeric receipt for the frozen candidate: Harbor's
 reported mean reward as ``accuracy``, the share of trials that raised as
 ``errored_trial_rate``, and the gain over the bound reference when one exists.
 """
@@ -19,19 +21,28 @@ NAME = "harbor_weights"
 METRICS = frozenset({"accuracy", "accuracy_gain", "errored_trial_rate"})
 
 
-def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
+def evaluator_fingerprint(protocol: Mapping[str, object], *, extra_sources=()) -> str:
+    """Identity of the evaluation: its code, the staged runtime and the protocol.
+
+    ``extra_sources`` names further modules (beside this one) whose code decides
+    what is scored, such as ``harbor_harness.py`` for a harness candidate.
+    """
     from rsiplat.score_backends.harbor_weights import runtime_manifest
     manifest = {"plugin_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 "scorer_source_sha256": hashlib.sha256(Path(__file__).with_name("harbor_weights.py").read_bytes()).hexdigest(),
                 "runtime_sources": runtime_manifest(), "protocol": protocol}
+    if extra_sources:
+        manifest["extra_sources"] = {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+                                     for name in sorted(extra_sources)}
     return "harbor@sha256:" + hashlib.sha256(json.dumps(manifest, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
 class HarborEvaluationAdapter:
     name = NAME
 
-    def __init__(self, scorer, split, fingerprint, baseline_receipt_path=None):
+    def __init__(self, scorer, split, fingerprint, baseline_receipt_path=None, name=NAME):
         self.scorer, self.split, self.fingerprint = scorer, split, fingerprint
+        self.name = name
         self.baseline_receipt_path = baseline_receipt_path
         self._receipt = None
 
@@ -74,7 +85,7 @@ class HarborEvaluationAdapter:
             metrics["accuracy_gain"] = 0.0
         elif baseline_score is not None:
             metrics["accuracy_gain"] = metrics["accuracy"] - baseline_score
-        receipt = EvaluationReceipt(NAME, self.fingerprint, str(context.get("candidate_sha256") or "") or None, metrics,
+        receipt = EvaluationReceipt(self.name, self.fingerprint, str(context.get("candidate_sha256") or "") or None, metrics,
                                     str(run_dir / "receipt.json"),
                                     {"trials": total, "split": self.split, "errors_by_type": scores.get("errors_by_type", {}),
                                      "host_evidence": scores.get("generation"), "purpose": "reference" if reference else "candidate",
@@ -95,8 +106,10 @@ class HarborEvaluationAdapter:
         return {"metrics": {key: value for key, value in receipt.metrics.items() if key in names}}
 
 
-def register_harbor_evaluation(registry, *, scorer, protocol, split, baseline_receipt_path=None, max_parallel=1):
-    fingerprint = evaluator_fingerprint(protocol)
+def register_harbor_evaluation(registry, *, scorer, protocol, split, baseline_receipt_path=None, max_parallel=1,
+                               name=NAME, candidate_kind="weights", extra_sources=()):
+    """Register one Harbor evaluation under ``name``; ``candidate_kind`` is what it scores."""
+    fingerprint = evaluator_fingerprint(protocol, extra_sources=extra_sources)
 
     def adapter(target):
         if target.get("evaluator_runtime", {}).get("fingerprint") != fingerprint:
@@ -105,13 +118,13 @@ def register_harbor_evaluation(registry, *, scorer, protocol, split, baseline_re
             raise ValueError("configured Harbor split differs from the bound dataset")
         if any(metric.get("id") not in METRICS for metric in target.get("metrics", ())):
             raise ValueError("unsupported Harbor metric")
-        return HarborEvaluationAdapter(scorer, split, fingerprint, baseline_receipt_path)
+        return HarborEvaluationAdapter(scorer, split, fingerprint, baseline_receipt_path, name=name)
 
     def backend(target):
         adapter(target)
-        return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(name=NAME, modalities=frozenset({"llm"}),
-                                                                         candidate_kinds=frozenset({"weights"})),
+        return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(name=name, modalities=frozenset({"llm"}),
+                                                                         candidate_kinds=frozenset({candidate_kind})),
                                          max_workers=max_parallel)
-    registry.register("evaluation", NAME, adapter)
-    registry.register("evaluation_backend", NAME, backend)
+    registry.register("evaluation", name, adapter)
+    registry.register("evaluation_backend", name, backend)
     return fingerprint

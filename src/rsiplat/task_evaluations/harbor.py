@@ -76,6 +76,8 @@ class HarborWeightsEvaluation:
 
     # A run started from a run node adopts the node's measured baseline (rsiplat.run_nodes).
     supports_reference_adoption = True
+    #: Further score-backend modules whose code is part of the evaluation identity.
+    EXTRA_SOURCES = ()
 
     def __init__(self, *, dataset, agent, environment, proxy, serve, harbor_python, n_attempts=1, n_concurrent=8,
                  credential_files=None, served_model="candidate", delete_environment=True,
@@ -116,8 +118,7 @@ class HarborWeightsEvaluation:
         self.serve["image"] = assert_image_digest_pinned(self.serve["image"])
         from rsiplat.score_backends.harbor_weights import read_credentials
         read_credentials(self.credential_files)
-        if self.candidate_source == "training_service" and "train" not in package.task_spec.extra.get("service_only_roles", []):
-            raise ValueError("Harbor weights training requires the configured service-only TRAIN route")
+        self._check_candidate_source(package)
         root = Path(self.dataset["path"])
         if not root.is_dir() or tree_sha256(root) != self.dataset.get("sha256"):
             raise ValueError("Harbor dataset differs from its configured sha256")
@@ -141,15 +142,15 @@ class HarborWeightsEvaluation:
         if not self.agent.get("model_name") or not (self.agent.get("name") or self.agent.get("import_path")):
             raise ValueError("Harbor agent needs model_name and name or import_path")
         evaluation = package.host.run_intent.to_dict()["evaluation"]
-        if not evaluation.get("baseline", {}).get("reference_id"):
-            raise ValueError("Harbor evaluation configuration must declare a baseline reference_id")
+        self._check_baseline(evaluation)
         self.split = package.primary_profile.official_eval.dataset_order
         environment = {**self.environment, "kwargs": {k: v for k, v in self.environment.get("kwargs", {}).items()
                                                       if k != "record_path"}}
         self.protocol = {"dataset": self.dataset, "agent": self.agent, "environment": environment, "proxy": self.proxy,
                          "served_model": self.served_model, "serve": self.serve, **self.job,
-                         "harbor_python": self.harbor_python, "credential_envs": sorted(self.credential_files)}
-        self.fingerprint = evaluator_fingerprint(self.protocol)
+                         "harbor_python": self.harbor_python, "credential_envs": sorted(self.credential_files),
+                         **self._protocol_extra(context)}
+        self.fingerprint = evaluator_fingerprint(self.protocol, extra_sources=self.EXTRA_SOURCES)
         metrics = list(evaluation["metrics"])
         if not any(metric["id"] == "accuracy_gain" for metric in metrics):
             metrics.append({"id": "accuracy_gain", "direction": "maximize", "public": True})
@@ -157,6 +158,18 @@ class HarborWeightsEvaluation:
                 "required_capabilities": ["asynchronous"], "metrics": metrics,
                 "evaluator_runtime": {"image": self.serve["image"], "timeout_s": self.timeouts["execution_timeout_s"],
                                       "fingerprint": self.fingerprint}}
+
+    def _protocol_extra(self, context):
+        """Further protocol fields a variant of this evaluation scores under; none for weights."""
+        return {}
+
+    def _check_baseline(self, evaluation):
+        if not evaluation.get("baseline", {}).get("reference_id"):
+            raise ValueError("Harbor evaluation configuration must declare a baseline reference_id")
+
+    def _check_candidate_source(self, package):
+        if self.candidate_source == "training_service" and "train" not in package.task_spec.extra.get("service_only_roles", []):
+            raise ValueError("Harbor weights training requires the configured service-only TRAIN route")
 
     def candidate_digest(self, path):
         """The broker's own payload digest: the one candidate-digest convention.

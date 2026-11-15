@@ -56,7 +56,7 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 
 ## 那么哪些该搬进任务包
 
-`score_backends/` 里 36 个文件、6519 行，装的是彼此无关的 benchmark。
+`score_backends/` 里 37 个文件、7499 行，装的是彼此无关的 benchmark。
 但"把 benchmark 搬出平台"不能一刀切：一个 `package:` 引用**只能指向它自己的任务包内部**
 （这是故意的，见上面的约束），所以被多个任务共用的插件搬进任何一个包，
 要么其余的包看不见它，要么每个包各存一份。
@@ -74,6 +74,7 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 | `rsibench-gpqa-weights` | 0 | **4** | 平台能力：GPQA 的四种配置 |
 | `checked-plan-harness` | 0 | **4** | 平台能力：四个 AISLE 任务的 harness 自改进 |
 | `harbor-weights` | 1 | 1 | 一个 benchmark |
+| `harbor-harness` | 0 | 1 | 平台能力：Harbor 上的 harness 候选（权重固定），与 `harbor-weights` 共用打分端 |
 | `godel-solver` | 1 | 1 | 一个 benchmark |
 | `posttrain-aime-official` | 0 | 1 | 一个 benchmark |
 | `rsibench-gpqa-harness` | 0 | 1 | 一个 benchmark |
@@ -86,10 +87,10 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 | | 文件 | 行 |
 | --- | --- | --- |
 | 只属于一个 benchmark，可以搬 | 20 | **3345** |
-| 多个 benchmark 共用，留在平台 | 13 | 3382 |
+| 多个 benchmark 共用，留在平台 | 14 | 3774 |
 | 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
 | 什么都到不了，`src/` 和 `examples/` 里也没东西提到 | 2 | 373 |
-| 合计（不含 1 行的 `__init__.py`） | **36** | **7107** |
+| 合计（不含 1 行的 `__init__.py`） | **37** | **7499** |
 
 **可以搬的 20 个文件 3345 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
 来证明没搬坏——它们各自都有 worker 侧部件和一份自指纹，"代码一字不改、只换位置"也不能靠读代码确认。
