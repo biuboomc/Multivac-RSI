@@ -60,12 +60,17 @@ def test_the_contract_surface_names_no_serving_library():
     # the time to live.
     assert parameters == {'image', 'model_source', 'runtime_source_root', 'context',
                           'output_allowance', 'ttl_s', 'ready_timeout_s', 'gpu', 'cpu',
-                          'mem_gb', 'python', 'port', 'identity_profile', 'environment'}
+                          'mem_gb', 'python', 'port', 'identity_profile', 'environment',
+                          # An adapter over the weights is not one library's
+                          # idea: it is a second artifact the contract
+                          # transfers, and every serving library that has LoRA
+                          # takes it. What the flags are called stays theirs.
+                          'adapter_source'}
 
 
 def test_the_contract_is_abstract_about_the_parts_that_are_the_library_s():
     service = ManagedModelService.__new__(ManagedModelService)
-    for method, arguments in (('server_argv', {'driver': None, 'weights': None,
+    for method, arguments in (('server_argv', {'driver': None, 'weights': None, 'adapter': None,
                                                'environment': None, 'runtime': None}),
                               ('endpoint_serves', {'models': None, 'driver': None}),
                               ('bound_probe_source', {})):
@@ -127,7 +132,7 @@ def test_every_registered_service_refuses_arguments_that_move_its_own_bounds(nam
     service = cls(image=IMAGE, model_source=tmp_path, runtime_source_root=tmp_path,
                   context=4096, output_allowance=8, ttl_s=60)
     driver = AgentDriverSpec(kind='local_serve', base_url='http://pending/v1', model='served')
-    argv = service.server_argv(driver=driver, weights='/job/model',
+    argv = service.server_argv(driver=driver, weights='/job/model', adapter=None,
                                environment={'PYTHONPATH': '/job/runtime'},
                                runtime={'PYTHONPATH': '/job/runtime'})
     assert argv[0] == 'env' and 'PYTHONPATH=/job/runtime' in argv
@@ -153,8 +158,9 @@ class Example(ManagedModelService):
     receipt_schema_version = 'rsiplat.reviewed_context_bound.v1'
     evidence_kind = 'contract-test-only'
 
-    def server_argv(self, *, driver, weights, environment, runtime):
+    def server_argv(self, *, driver, weights, adapter, environment, runtime):
         from rsiplat.driver_services.contract import environment_argv
+        assert adapter is None, 'this library serves no adapter'
         return [*environment_argv(environment), self.python, '-m', 'example.serve',
                 '--weights', weights, '--name', driver.model, '--listen',
                 '0.0.0.0:' + str(self.port), '--window', str(self.context)]
@@ -286,6 +292,8 @@ def test_the_contract_carries_an_implementation_that_is_not_vllm(tmp_path, monke
     assert event == 'driver_service_prepared'
     assert fields['gpu'] == 0 and fields['cpu'] == 2 and fields['infrastructure_tokens'] == 24
     assert service.served_model() == {'lease_id': 'L1', 'weight_dir': str(weights),
+                                      'adapter_dir': None, 'adapter_rank': None,
+                                      'served_model_name': 'served',
                                       'serve_url': result['base_url']}
 
 
@@ -438,7 +446,7 @@ def test_the_vllm_implementation_keeps_the_argv_and_receipt_it_had(tmp_path):
                                  python='/usr/bin/python3.12', port=8000, tool_parser='minicpm5',
                                  server_args=['--gpu-memory-utilization', '0.85'])
     driver = AgentDriverSpec(kind='local_serve', base_url='http://pending/v1', model='gen0')
-    argv = service.server_argv(driver=driver, weights='/job/model',
+    argv = service.server_argv(driver=driver, weights='/job/model', adapter=None,
                                environment={'PYTHONPATH': '/job/runtime', 'HF_HUB_OFFLINE': '1'},
                                runtime={'PYTHONPATH': '/job/runtime'})
     assert argv == ['env', 'PYTHONPATH=/job/runtime', 'HF_HUB_OFFLINE=1',
@@ -488,7 +496,7 @@ def test_an_implementation_is_handed_no_host_compute_or_budget():
         assert not parameters & {'host', 'compute', 'budget', 'lease', 'gateway',
                                  'generations', 'evaluation', 'training'}, method
     assert set(inspect.signature(ManagedModelService.server_argv).parameters) == \
-        {'self', 'driver', 'weights', 'environment', 'runtime'}
+        {'self', 'driver', 'weights', 'adapter', 'environment', 'runtime'}
     assert set(inspect.signature(ManagedModelService.endpoint_serves).parameters) == \
         {'self', 'models', 'driver'}
     assert set(inspect.signature(ManagedModelService.bound_probe_source).parameters) == {'self'}

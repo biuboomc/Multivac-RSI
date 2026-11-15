@@ -12,10 +12,15 @@ class GpqaWeightsEvaluation:
     workspace (a setting where the Agent may train directly).
     """
 
-    def __init__(self, *, eval_image=None, require_training_service=None, candidate_source="training_service"):
+    def __init__(self, *, eval_image=None, require_training_service=None, candidate_source="training_service",
+                 adapter_base=None):
         if candidate_source not in ("training_service", "agent"):
             raise ValueError("candidate_source must be training_service or agent")
         self.image = eval_image
+        # A self-iteration run whose generations are LoRA adapters names the
+        # base here (``{self_base}``), and a candidate that is an adapter is
+        # scored served over it. Absent, only checkpoints are scoreable.
+        self.adapter_base = adapter_base
         self.candidate_source = candidate_source
         self.require_training_service = (candidate_source == "training_service" if require_training_service is None
                                          else require_training_service)
@@ -67,7 +72,8 @@ class GpqaWeightsEvaluation:
             triton_cache_manager=str(runtime.get("triton_cache_manager", "native")),
             candidate_authorizer=authorize,
             queue_timeout_s=float(runtime.get("queue_timeout_s", 172800)),
-            execution_timeout_s=float(runtime.get("execution_timeout_s", 7200)))
+            execution_timeout_s=float(runtime.get("execution_timeout_s", 7200)),
+            adapter_base=self.adapter_base)
         register_gpqa_evaluation(registry, scorer=self.scorer, profile=self.profile, image=self.image,
                                  baseline_receipt_path=host.run_dir / "heval/baseline_receipt.json")
 

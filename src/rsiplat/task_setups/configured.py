@@ -1152,6 +1152,16 @@ class ConfiguredTaskSetup:
             return None
         return self.broker.selected_payload_path()
 
+    def selected_provenance(self):
+        """What produced the selected candidate, as its trusted handoff recorded it.
+
+        A promotion record names the training job behind a promoted artifact
+        from this, rather than from the configuration that authorized a recipe.
+        """
+        if self.broker is None or not self.broker.selected_attempt_id:
+            return None
+        return dict(self.broker.selected_identity().get("provenance") or {})
+
     def scored_so_far(self) -> dict:
         """What this run has already measured, for a report that has no selection.
 

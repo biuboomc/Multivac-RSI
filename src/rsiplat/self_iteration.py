@@ -5,9 +5,16 @@ checkpoint served by the run's managed Driver service (``model``) or an
 external OpenAI-compatible endpoint (``driver``: ``base_url`` and ``model``).
 The ``self_iteration`` run-config section selects which part the run iterates:
 
-* ``driver_weights`` — the managed Driver serves the generation's model, the
-  Agent trains a successor checkpoint, and the selected checkpoint may become
-  the next generation's Driver;
+* ``driver_weights`` — the managed Driver serves the generation's weights,
+  the Agent trains a successor, and the selected result may become the next
+  generation's Driver. ``weights.form`` says what a generation's weights are:
+  ``full`` (the default, and what every earlier run did) is a whole
+  checkpoint; ``adapter`` is a fixed ``base`` model plus a LoRA adapter, and
+  then the generation artifact is the adapter alone -- the base never moves
+  and is never stored again, and the generation identifies it by its
+  publisher's revision rather than by a digest of its own tens of gigabytes. ``weights.lineage`` says whether
+  generation k+1 continues training from generation k's adapter
+  (``continue``, the default) or starts from the bare base (``restart``);
 * ``harness`` — a versioned behavior surface for an Agent. Its descriptor
   says whether it belongs to the outer RSI Agent or a target Agent, and which
   runtime reads it. An outer profile is installed into the RSI Agent; a target
@@ -41,14 +48,34 @@ selected candidate may not be worse on than the reference by more than
 large its gain -- a safety task's violation count, say, under a pass-count
 metric.
 
+An ``adapter`` generation is identified by its base revision and its own
+digest, and it records the digest of the adapter it was trained from. Nothing
+but a LoRA adapter may be promoted: an artifact that carries full or merged
+weights is refused rather than stored, because a generation artifact is what
+later generations and the storage policy are sized for.
+
 The section supplies placeholders to the rest of the run config:
 ``{self_model}`` and ``{self_model_sha256}`` (served model),
+``{self_base}``, ``{self_base_revision}``, ``{self_adapter}``,
+``{self_adapter_sha256}`` and ``{self_parent_adapter_sha256}`` (adapter form;
+the three adapter values are empty strings in generation 0, which has no
+adapter yet), ``{self_training_adapter}`` and
+``{self_training_adapter_sha256}`` (the adapter training continues from, which
+``lineage: restart`` leaves empty even when one is served) and
+``{self_adapter_input}``, the recipe value that names it inside a training
+unit: a configuration declares the adapter as the training asset
+``self_adapter`` and puts this placeholder in its library's own
+"continue from this adapter" field. All three are empty strings when there is
+nothing to continue from, which is how one configuration serves every
+generation of a chain: an empty training asset is absent, and a library's
+adapter field that is empty trains from the bare base,
 ``{self_driver_base_url}`` and ``{self_driver_model}`` (external Driver) and
 ``{self_harness}``, ``{self_harness_scope}``, and
 ``{self_harness_runtime}``.
 """
 from __future__ import annotations
 
+from fnmatch import fnmatch
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -63,6 +90,25 @@ GENERATIONS_DIR = "generations"
 SUBJECTS = {"driver_weights": "model", "harness": "harness"}
 PROMOTION_MODES = ("never", "after_final", "always")
 DIRECTIONS = ("maximize", "minimize")
+#: What a ``driver_weights`` generation's weights are.
+WEIGHT_FORMS = ("full", "adapter")
+#: Whether generation k+1 continues from generation k's adapter.
+LINEAGE_MODES = ("continue", "restart")
+#: The promoted part of an adapter generation, under ``self_iteration/generation``.
+ADAPTER_PART = "adapter"
+#: The training asset name a configuration declares the parent adapter under,
+#: so that ``{self_adapter_input}`` can name it inside the training unit.
+TRAINING_ADAPTER_ASSET = "self_adapter"
+ADAPTER_CONFIG = "adapter_config.json"
+ADAPTER_WEIGHTS = ("adapter_model.safetensors", "adapter_model.bin")
+#: File names that mean full or merged weights. An adapter artifact that holds
+#: one is refused: promoting it would store a second copy of the base and give
+#: the next generation weights nobody reviewed as an adapter.
+FULL_WEIGHT_NAMES = ("model*.safetensors", "model.safetensors.index.json",
+                     "pytorch_model*.bin", "pytorch_model*.index.json",
+                     "consolidated*.safetensors", "*.gguf", "*.pth")
+#: Default ceiling for one adapter artifact; ``weights.max_adapter_bytes`` moves it.
+ADAPTER_MAX_BYTES = 8 << 30
 HARNESS_SCOPES = ("outer_rsi_agent", "target_agent")
 # rsiplat owns the flat profile layout only for its outer Agent engines. A
 # target runtime is evaluator-owned and deliberately not globally enumerated.
@@ -89,6 +135,57 @@ def _fields(value, allowed, label):
 def _identity(path):
     from rsiplat.artifacts import path_identity
     return path_identity(path)["sha256"]
+
+
+def validate_adapter(path, *, max_bytes: int = ADAPTER_MAX_BYTES) -> dict:
+    """Check that ``path`` is a LoRA adapter and nothing more.
+
+    A generation artifact in the adapter form is ``adapter_config.json`` plus
+    ``adapter_model.safetensors`` (PEFT also writes ``.bin``), with whatever
+    tokenizer or bookkeeping files the training library saved beside them. Full
+    or merged weights are refused by name, so a run that trained a whole
+    checkpoint cannot promote it into an adapter chain, and the returned rank is
+    what the serving library is configured with.
+    """
+    root = Path(path)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("a weights adapter must be a directory")
+    names, total = [], 0
+    for item in sorted(root.rglob("*")):
+        relative = item.relative_to(root).as_posix()
+        if item.is_symlink():
+            raise ValueError("adapter may not contain links: " + relative)
+        if item.is_dir():
+            continue
+        name = PurePosixPath(relative).name
+        if any(fnmatch(name, pattern) for pattern in FULL_WEIGHT_NAMES):
+            raise ValueError("adapter artifact holds full or merged weights: " + relative)
+        total += item.stat().st_size
+        names.append(relative)
+    if ADAPTER_CONFIG not in names:
+        raise ValueError("adapter artifact requires " + ADAPTER_CONFIG)
+    if not any(name in names for name in ADAPTER_WEIGHTS):
+        raise ValueError("adapter artifact requires adapter_model.safetensors")
+    if total > max_bytes:
+        raise ValueError("adapter artifact exceeds its configured size limit")
+    config = json.loads((root / ADAPTER_CONFIG).read_text(encoding="utf-8"))
+    if not isinstance(config, Mapping):
+        raise ValueError("adapter_config.json must be an object")
+    rank = config.get("r")
+    if type(rank) is not int or rank <= 0:
+        raise ValueError("adapter_config.json must declare a positive LoRA rank r")
+    if config.get("peft_type") not in (None, "LORA"):
+        raise ValueError("a served weights adapter must be a LoRA adapter")
+    return {"files": names, "bytes": total, "rank": rank,
+            "alpha": config.get("lora_alpha"),
+            "target_modules": sorted(config["target_modules"])
+            if isinstance(config.get("target_modules"), (list, tuple, set)) else config.get("target_modules"),
+            "base_model_name_or_path": config.get("base_model_name_or_path")}
+
+
+def weights_form(generation: Mapping) -> str:
+    """The weights form of a generation record, including pre-adapter ones."""
+    return str((generation.get("weights") or {}).get("form", "full"))
 
 
 def _validate_profile_harness(path) -> list[str]:
@@ -221,14 +318,38 @@ def _constraints(raw) -> list:
 def parse_section(raw, config_dir: Path) -> dict:
     """Validate the run-config section; resolve paths against the config file."""
     section = _object(raw, "self_iteration")
-    _fields(section, ("subject", "initial", "parent", "promotion", "generations"), "self_iteration")
+    _fields(section, ("subject", "initial", "parent", "promotion", "generations", "weights"), "self_iteration")
     if section.get("subject") not in SUBJECTS:
         raise ValueError("self_iteration.subject must be driver_weights or harness")
+    weights = _object(section.get("weights", {}), "self_iteration.weights")
+    _fields(weights, ("form", "lineage", "max_adapter_bytes"), "self_iteration.weights")
+    form = weights.get("form", "full")
+    if form not in WEIGHT_FORMS:
+        raise ValueError("self_iteration.weights.form must be full or adapter")
+    lineage = weights.get("lineage", "continue")
+    if lineage not in LINEAGE_MODES:
+        raise ValueError("self_iteration.weights.lineage must be continue or restart")
+    limit = weights.get("max_adapter_bytes", ADAPTER_MAX_BYTES)
+    if type(limit) is not int or limit <= 0:
+        raise ValueError("self_iteration.weights.max_adapter_bytes must be a positive integer")
+    if form == "adapter" and section["subject"] != "driver_weights":
+        raise ValueError("the adapter weights form belongs to driver_weights self-iteration")
+    weights = {"form": form, "lineage": lineage, "max_adapter_bytes": limit}
     initial = _object(section.get("initial"), "self_iteration.initial")
-    _fields(initial, ("model", "driver", "harness"), "self_iteration.initial")
-    if ("model" in initial) == ("driver" in initial):
-        raise ValueError("self_iteration.initial names exactly one of model or driver")
+    _fields(initial, ("model", "driver", "harness", "base", "adapter"), "self_iteration.initial")
     resolve = lambda value: str((config_dir / value).resolve())  # noqa: E731
+    if form == "adapter":
+        if set(initial) & {"model", "driver"}:
+            raise ValueError("an adapter generation names a base, not a model or an external driver")
+        if "base" not in initial:
+            raise ValueError("the adapter weights form requires self_iteration.initial.base")
+        weights["base"] = _parse_base(initial["base"], resolve)
+        weights["adapter"] = _parse_initial_adapter(initial.get("adapter"), resolve, limit)
+    else:
+        if set(initial) & {"base", "adapter"}:
+            raise ValueError("base and adapter belong to the adapter weights form")
+        if ("model" in initial) == ("driver" in initial):
+            raise ValueError("self_iteration.initial names exactly one of model or driver")
     model = driver = None
     if "model" in initial:
         model = _object(initial["model"], "self_iteration.initial.model")
@@ -236,12 +357,12 @@ def parse_section(raw, config_dir: Path) -> dict:
         if not isinstance(model.get("path"), str) or not isinstance(model.get("sha256"), str) or len(model["sha256"]) != 64:
             raise ValueError("self_iteration.initial.model requires path and sha256")
         model = {"path": resolve(model["path"]), "sha256": model["sha256"]}
-    else:
+    elif "driver" in initial:
         driver = _object(initial["driver"], "self_iteration.initial.driver")
         _fields(driver, ("base_url", "model"), "self_iteration.initial.driver")
         if not all(isinstance(driver.get(key), str) and driver[key].strip() for key in ("base_url", "model")):
             raise ValueError("self_iteration.initial.driver requires base_url and model")
-    if section["subject"] == "driver_weights" and model is None:
+    if section["subject"] == "driver_weights" and model is None and form != "adapter":
         raise ValueError("driver_weights self-iteration requires an initial model")
     initial = {"model": model, "driver": driver,
                "harness": _parse_harness(initial.get("harness"), resolve)}
@@ -278,9 +399,49 @@ def parse_section(raw, config_dir: Path) -> dict:
         raise ValueError("self_iteration.generations must be a positive integer")
     if generations > 1 and promotion["mode"] == "never":
         raise ValueError("self_iteration.generations > 1 requires a promotion mode")
-    return {"subject": section["subject"], "initial": initial,
+    return {"subject": section["subject"], "initial": initial, "weights": weights,
             "parent": resolve(parent) if parent is not None else None, "promotion": promotion,
             "generations": generations}
+
+
+def _parse_base(value, resolve) -> dict:
+    """The fixed base model of an adapter generation: a path and its revision.
+
+    The base is identified by the revision its publisher gave it, not by a
+    digest of its own bytes: it is tens of gigabytes, it is read-only, and
+    every generation of a chain serves the same one, so hashing it would cost
+    minutes per generation and prove nothing a revision does not.
+    """
+    base = _object(value, "self_iteration.initial.base")
+    _fields(base, ("path", "revision", "sha256"), "self_iteration.initial.base")
+    if not isinstance(base.get("path"), str) or not base["path"].strip():
+        raise ValueError("self_iteration.initial.base requires a path")
+    if not isinstance(base.get("revision"), str) or not base["revision"].strip():
+        raise ValueError("self_iteration.initial.base requires the base model revision")
+    record = {"path": resolve(base["path"]), "revision": base["revision"].strip()}
+    if "sha256" in base:
+        # Declared, never computed here. A configuration states it when
+        # something downstream needs it -- the training service verifies its
+        # own model input by digest -- and the digest it states is then part of
+        # the lineage record, beside the revision.
+        if not isinstance(base["sha256"], str) or len(base["sha256"]) != 64:
+            raise ValueError("self_iteration.initial.base sha256 must be a sha256 digest")
+        record["sha256"] = base["sha256"]
+    return record
+
+
+def _parse_initial_adapter(value, resolve, limit) -> dict | None:
+    """A generation-0 adapter, for a chain that starts from an adapter it was given."""
+    if value is None:
+        return None
+    adapter = _object(value, "self_iteration.initial.adapter")
+    _fields(adapter, ("path", "sha256"), "self_iteration.initial.adapter")
+    if (not isinstance(adapter.get("path"), str) or not isinstance(adapter.get("sha256"), str)
+            or len(adapter["sha256"]) != 64):
+        raise ValueError("self_iteration.initial.adapter requires path and sha256")
+    path = resolve(adapter["path"])
+    validate_adapter(path, max_bytes=limit)
+    return {"path": path, "sha256": adapter["sha256"]}
 
 
 def resolve_generation(section: Mapping) -> dict:
@@ -297,7 +458,8 @@ def resolve_generation(section: Mapping) -> dict:
         generation = {"index": 0, "origin": "initial",
                       "model": dict(initial["model"]) if initial.get("model") else None,
                       "driver": dict(initial["driver"]) if initial.get("driver") else None,
-                      "harness": _generation_harness(initial.get("harness"))}
+                      "harness": _generation_harness(initial.get("harness")),
+                      "weights": _initial_weights(section)}
         return {"generation": generation, "parent": None, "depth": 0}
     parent_dir = Path(parent_dir)
     lineage = json.loads((parent_dir / "control/self_iteration/lineage.json").read_text(encoding="utf-8"))
@@ -313,7 +475,8 @@ def resolve_generation(section: Mapping) -> dict:
     generation = {"index": inherited["index"], "origin": "inherited",
                   "model": dict(inherited["model"]) if inherited.get("model") else None,
                   "driver": dict(inherited["driver"]) if inherited.get("driver") else None,
-                  "harness": _inherited_harness(inherited.get("harness"))}
+                  "harness": _inherited_harness(inherited.get("harness")),
+                  "weights": _inherited_weights(section, inherited)}
     if promotion.get("promoted") is True:
         subject = promotion.get("subject")
         if subject not in SUBJECTS:
@@ -326,6 +489,10 @@ def resolve_generation(section: Mapping) -> dict:
                 raise ValueError("parent promoted a harness without its scope and runtime")
             generation["harness"] = {"path": artifact["path"], "sha256": artifact["sha256"],
                                       "scope": previous["scope"], "runtime": previous["runtime"]}
+        elif weights_form(generation) == "adapter":
+            previous = generation["weights"].get("adapter")
+            generation["weights"]["parent_adapter_sha256"] = (previous or {}).get("sha256")
+            generation["weights"]["adapter"] = {"path": artifact["path"], "sha256": artifact["sha256"]}
         else:
             generation[part] = {"path": artifact["path"], "sha256": artifact["sha256"]}
         generation["index"] = inherited["index"] + 1
@@ -339,10 +506,79 @@ def resolve_generation(section: Mapping) -> dict:
                          scope=generation["harness"]["scope"])
         if _identity(generation["harness"]["path"]) != generation["harness"]["sha256"]:
             raise ValueError("generation harness differs from its recorded identity")
+    if weights_form(generation) == "adapter":
+        _check_inherited_adapter(generation["weights"], section["weights"])
     return {"generation": generation,
             "parent": {"run_dir": str(parent_dir), "run_id": lineage.get("run_id") or parent_dir.name,
                        "generation_index": inherited["index"], "promoted": promotion.get("promoted") is True},
             "depth": int(lineage.get("depth", 0)) + 1}
+
+
+def _initial_weights(section: Mapping) -> dict:
+    """This run's starting weights record, for either form."""
+    weights = section["weights"]
+    if weights["form"] != "adapter":
+        return {"form": "full"}
+    adapter = weights.get("adapter")
+    return {"form": "adapter", "base": dict(weights["base"]), "lineage": weights["lineage"],
+            "adapter": dict(adapter) if adapter else None, "parent_adapter_sha256": None}
+
+
+def _inherited_weights(section: Mapping, inherited: Mapping) -> dict:
+    """The parent generation's weights record, refusing a changed form or base.
+
+    A lineage record written before the adapter form existed carries no
+    ``weights``; it is a full-weights generation, which is what it was.
+    """
+    record = inherited.get("weights")
+    if record is None:
+        record = {"form": "full"}
+    record = dict(_object(record, "parent generation weights"))
+    configured = section["weights"]
+    if record.get("form", "full") != configured["form"]:
+        raise ValueError("parent generation weights form differs from this run's")
+    if configured["form"] != "adapter":
+        return {"form": "full"}
+    base = _object(record.get("base"), "parent generation base")
+    if (base.get("path") != configured["base"]["path"]
+            or base.get("revision") != configured["base"]["revision"]
+            or base.get("sha256") != configured["base"].get("sha256")):
+        raise ValueError("parent generation served a different base model or revision")
+    adapter = record.get("adapter")
+    return {"form": "adapter", "base": dict(base), "lineage": configured["lineage"],
+            "adapter": dict(_object(adapter, "parent generation adapter")) if adapter else None,
+            "parent_adapter_sha256": record.get("parent_adapter_sha256")}
+
+
+def _check_inherited_adapter(weights: Mapping, configured: Mapping) -> None:
+    """An inherited adapter must still be the adapter that was recorded."""
+    adapter = weights.get("adapter")
+    if adapter is None:
+        return
+    if not isinstance(adapter.get("path"), str) or not isinstance(adapter.get("sha256"), str):
+        raise ValueError("inherited generation adapter is invalid")
+    validate_adapter(adapter["path"], max_bytes=configured["max_adapter_bytes"])
+    if _identity(adapter["path"]) != adapter["sha256"]:
+        raise ValueError("generation adapter differs from its recorded identity")
+
+
+def training_base(state: Mapping) -> dict | None:
+    """The adapter the next training run continues from, under the lineage policy.
+
+    ``restart`` trains every generation from the bare base, so there is nothing
+    to continue from even when the generation serves an adapter.
+    """
+    generation = state["generation"]
+    if weights_form(generation) != "adapter":
+        return None
+    if section_lineage(state) == "restart":
+        return None
+    return generation["weights"].get("adapter")
+
+
+def section_lineage(state: Mapping) -> str:
+    """The lineage mode recorded with this generation's weights."""
+    return str((state["generation"].get("weights") or {}).get("lineage", "continue"))
 
 
 def placeholders(state: Mapping) -> dict[str, str]:
@@ -353,6 +589,21 @@ def placeholders(state: Mapping) -> dict[str, str]:
     if generation.get("driver"):
         values.update({"{self_driver_base_url}": generation["driver"]["base_url"],
                        "{self_driver_model}": generation["driver"]["model"]})
+    if weights_form(generation) == "adapter":
+        weights = generation["weights"]
+        adapter = weights.get("adapter") or {}
+        values.update({"{self_base}": weights["base"]["path"],
+                       "{self_base_revision}": weights["base"]["revision"],
+                       "{self_base_sha256}": weights["base"].get("sha256", ""),
+                       # Generation 0 has no adapter: the placeholders are empty,
+                       # which is how a configuration says "the bare base".
+                       "{self_adapter}": adapter.get("path", ""),
+                       "{self_adapter_sha256}": adapter.get("sha256", ""),
+                       "{self_parent_adapter_sha256}": weights.get("parent_adapter_sha256") or ""})
+        lineage = training_base(state) or {}
+        values.update({"{self_training_adapter}": lineage.get("path", ""),
+                       "{self_training_adapter_sha256}": lineage.get("sha256", ""),
+                       "{self_adapter_input}": "{input:" + TRAINING_ADAPTER_ASSET + "}" if lineage else ""})
     if generation.get("harness"):
         values["{self_harness}"] = generation["harness"]["path"]
         values["{self_harness_scope}"] = generation["harness"]["scope"]
@@ -369,6 +620,9 @@ def begin(host, section: Mapping, state: Mapping) -> dict:
     model = state["generation"].get("model")
     if model and _identity(model["path"]) != model["sha256"]:
         raise ValueError("generation model differs from its recorded identity")
+    weights = state["generation"].get("weights") or {"form": "full"}
+    if weights.get("form") == "adapter":
+        _begin_adapter(section, weights)
     directory = host.run_dir / "control/self_iteration"
     directory.mkdir(parents=True)
     lineage = {"schema_version": LINEAGE_SCHEMA, "run_id": host.run_dir.name, "subject": section["subject"],
@@ -381,6 +635,8 @@ def begin(host, section: Mapping, state: Mapping) -> dict:
     host.generations.register(gid)
     if model:
         host.generations.set_weight_dir(gid, model["path"])
+    elif weights.get("form") == "adapter":
+        host.generations.set_weight_dir(gid, weights["base"]["path"])
     host.set_rsi_id(host.run_dir.name)
     host.trajectory_journal().append("self_iteration_generation", generation_id=gid, subject=section["subject"],
         origin=state["generation"]["origin"], depth=state["depth"],
@@ -389,14 +645,37 @@ def begin(host, section: Mapping, state: Mapping) -> dict:
         driver_model=(state["generation"].get("driver") or {}).get("model"),
         harness_sha256=(state["generation"].get("harness") or {}).get("sha256"),
         harness_scope=(state["generation"].get("harness") or {}).get("scope"),
-        harness_runtime=(state["generation"].get("harness") or {}).get("runtime"))
+        harness_runtime=(state["generation"].get("harness") or {}).get("runtime"),
+        weights_form=weights.get("form", "full"),
+        base_revision=(weights.get("base") or {}).get("revision"),
+        adapter_sha256=(weights.get("adapter") or {}).get("sha256"),
+        parent_adapter_sha256=weights.get("parent_adapter_sha256"))
     return lineage
+
+
+def _begin_adapter(section: Mapping, weights: Mapping) -> None:
+    """Verify an adapter generation's base and adapter before the run starts."""
+    from rsiplat.model_architecture import declared_architecture
+    base = Path(weights["base"]["path"])
+    if base.is_symlink() or not base.is_dir():
+        raise ValueError("the generation base model must be a directory")
+    # Reads config.json, which is also the cheapest proof the base is a model.
+    declared_architecture(base)
+    revision = weights["base"]["revision"]
+    _check_inherited_adapter(weights, section["weights"])
+    if revision not in {part for part in base.resolve().parts}:
+        # A Hugging Face snapshot directory is named after its revision. A base
+        # kept anywhere else is accepted, and the record says the revision was
+        # declared rather than read off the path it was served from.
+        weights.setdefault("revision_source", "declared")
+    else:
+        weights.setdefault("revision_source", "path")
 
 
 def check_driver(state: Mapping, *, managed: bool, driver) -> None:
     """Refuse a run whose Agent Driver is not the generation's Driver."""
     generation = state["generation"]
-    if generation.get("model"):
+    if generation.get("model") or weights_form(generation) == "adapter":
         if not managed:
             raise ValueError("a generation model is served by the managed Driver service")
     elif managed:
@@ -416,8 +695,21 @@ def attach_external_driver(host, state: Mapping) -> None:
 
 def attach_driver(host, service, state: Mapping) -> None:
     """Bind the managed Driver to the generation it must serve."""
+    generation = state["generation"]
     served = service.served_model()
-    if Path(served["weight_dir"]).resolve() != Path(state["generation"]["model"]["path"]).resolve():
+    adapter_sha256 = None
+    if weights_form(generation) == "adapter":
+        weights = generation["weights"]
+        adapter = weights.get("adapter")
+        if Path(served["weight_dir"]).resolve() != Path(weights["base"]["path"]).resolve():
+            raise ValueError("managed Driver must serve the generation base model")
+        serving = served.get("adapter_dir")
+        if (serving is None) != (adapter is None) or (
+                adapter is not None and Path(serving).resolve() != Path(adapter["path"]).resolve()):
+            raise ValueError("managed Driver must serve the generation adapter")
+        if adapter is not None:
+            adapter_sha256 = adapter["sha256"]
+    elif Path(served["weight_dir"]).resolve() != Path(generation["model"]["path"]).resolve():
         raise ValueError("managed Driver must serve the generation model")
     gid = generation_id(state)
     host.generations.bind_deploy_lease(gid, served["lease_id"])
@@ -425,7 +717,12 @@ def attach_driver(host, service, state: Mapping) -> None:
     host.generations.mark_served(gid)
     host.generations.attach_harness(gid)
     host.trajectory_journal().append("self_iteration_driver_attached", generation_id=gid,
-        lease_id=str(served["lease_id"]), model_sha256=state["generation"]["model"]["sha256"])
+        lease_id=str(served["lease_id"]),
+        model_sha256=(generation.get("model") or {}).get("sha256"),
+        weights_form=weights_form(generation),
+        base_revision=((generation.get("weights") or {}).get("base") or {}).get("revision"),
+        served_model=served.get("served_model_name"), adapter_sha256=adapter_sha256,
+        adapter_dir=served.get("adapter_dir"))
 
 
 def profile_engines() -> tuple[str, ...]:
@@ -489,7 +786,8 @@ def install_harness(path, mount_root: Path, engine: str) -> list[str]:
     return files
 
 
-def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selected) -> dict:
+def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selected,
+            provenance: Mapping | None = None) -> dict:
     """Decide and record whether the selected candidate becomes the next generation."""
     from rsiplat.artifacts import link_or_copy_tree
     policy = section["promotion"]
@@ -531,16 +829,26 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
             record["reason"] = "selected candidate breaks the declared constraint on " + ", ".join(broken)
         elif policy["mode"] == "always" or exceeded:
             part = SUBJECTS[section["subject"]]
+            details = None
             if part == "harness":
                 harness = state["generation"].get("harness")
                 if harness is None:
                     raise ValueError("harness promotion requires a generation harness")
                 validate_harness(selected, runtime=harness["runtime"], scope=harness["scope"])
+            elif weights_form(state["generation"]) == "adapter":
+                # The refusal is the point: a candidate that carries full or
+                # merged weights is not an adapter generation's artifact, and
+                # promoting it would store the base again under another name.
+                part = ADAPTER_PART
+                details = validate_adapter(selected, max_bytes=section["weights"]["max_adapter_bytes"])
             destination = host.run_dir / "self_iteration/generation" / part
             link_or_copy_tree(selected, destination)
             record.update({"promoted": True, "artifact": {"path": str(destination), "sha256": _identity(destination)},
                            "reason": "selected candidate exceeded the reference" if exceeded
                            else "always promotion: selected candidate finalized"})
+            if details is not None:
+                record["adapter"] = {key: details[key] for key in ("rank", "alpha", "bytes", "target_modules")}
+                record["provenance"] = _adapter_provenance(host, state, provenance)
         else:
             record["reason"] = "selected candidate did not exceed the reference by min_delta"
     path = host.run_dir / "control/self_iteration/promotion.json"
@@ -551,7 +859,37 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
     os.replace(temporary, path)
     host.trajectory_journal().append("self_iteration_promotion", generation_id=record["generation_id"],
         subject=record["subject"], promoted=record["promoted"], reason=record["reason"],
-        gain=record.get("gain"), artifact_sha256=(record.get("artifact") or {}).get("sha256"))
+        gain=record.get("gain"), artifact_sha256=(record.get("artifact") or {}).get("sha256"),
+        adapter_rank=(record.get("adapter") or {}).get("rank"),
+        base_revision=(record.get("provenance") or {}).get("base_revision"),
+        parent_adapter_sha256=(record.get("provenance") or {}).get("parent_adapter_sha256"),
+        training_recipe_sha256=(record.get("provenance") or {}).get("training_recipe_sha256"))
+    return record
+
+
+def _adapter_provenance(host, state: Mapping, provenance: Mapping | None) -> dict:
+    """Where a promoted adapter came from: base revision, parent adapter, recipe.
+
+    The recipe digest is read from the training job the candidate's own
+    provenance names, so it is the recipe that really produced these weights
+    rather than the one the configuration authorized.
+    """
+    weights = state["generation"]["weights"]
+    adapter = weights.get("adapter") or {}
+    record = {"base_path": weights["base"]["path"], "base_revision": weights["base"]["revision"],
+              "revision_source": weights.get("revision_source"),
+              "parent_adapter_sha256": adapter.get("sha256"),
+              "lineage": weights.get("lineage", "continue"), "training_job_id": None, "training_plan_sha256": None,
+              "training_recipe_sha256": None, "recipe_policy_sha256": None, "training_library": None}
+    job_id = (provenance or {}).get("job_id")
+    action = host.training_action() if callable(getattr(host, "training_action", None)) else None
+    if job_id is not None and action is not None and callable(getattr(action, "recipe_provenance", None)):
+        found = action.recipe_provenance(job_id)
+        if found:
+            record.update({key: found.get(key) for key in
+                           ("training_job_id", "training_plan_sha256", "training_recipe_sha256",
+                            "recipe_policy_sha256", "training_library")})
+            record["trained_from_adapter"] = found.get("adapter_input")
     return record
 
 

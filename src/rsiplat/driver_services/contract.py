@@ -7,8 +7,8 @@ process-identity guard, and is reclaimed on a time to live. It does not train,
 it does not evaluate and it does not select candidates.
 
 This module is the contract, and it holds everything that is true whichever
-library serves: the DEPLOY lease, the weights transfer, the staged platform
-runtime, the address observation, the readiness wait, the process-identity
+library serves: the DEPLOY lease, the weights transfer, the optional adapter
+transfer, the staged platform runtime, the address observation, the readiness wait, the process-identity
 binding, the request-bound probe, the fixed one-token settlement and the
 reviewed receipt. What is left to an implementation is the part that really is
 the library's own -- the argv that starts its server, how its model listing
@@ -41,6 +41,11 @@ from rsiplat.serve import serve_pid_path
 #: it is the platform's choice rather than any library's, so every
 #: implementation serves from the same path.
 WEIGHTS_TARGET = '/job/model'
+
+#: Where an adapter goes, for the same reason. A service that is given one
+#: serves the base weights *with* the adapter applied, under one served model
+#: name, so a generation chain that trains adapters never moves its base.
+ADAPTER_TARGET = '/job/adapter'
 
 #: Where the contract stages the implementation's request-bound probe, and
 #: where that probe writes the two artifacts the receipt then freezes.
@@ -151,10 +156,18 @@ class ManagedModelService:
     def __init__(self, *, image, model_source, runtime_source_root, context, output_allowance,
                  ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,
                  python='/usr/bin/python3.12', port=8000, identity_profile='executable',
-                 environment=None):
+                 environment=None, adapter_source=None):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         self.image = assert_image_digest_pinned(image)
         self.model_source = Path(model_source)
+        # An empty adapter means the bare base: that is what generation 0 of an
+        # adapter chain serves, and the chain's configuration is one document
+        # for every generation, so the absence has to be expressible in it.
+        self.adapter_source = Path(adapter_source) if adapter_source else None
+        self.adapter = None
+        if self.adapter_source is not None:
+            from rsiplat.self_iteration import validate_adapter
+            self.adapter = validate_adapter(self.adapter_source)
         self.runtime = Path(runtime_source_root)
         for value in (context, output_allowance, ttl_s, ready_timeout_s, cpu, mem_gb, port):
             if type(value) is not int or value <= 0:
@@ -181,14 +194,18 @@ class ManagedModelService:
 
     # -- what an implementation supplies ----------------------------------
 
-    def server_argv(self, *, driver, weights, environment, runtime):
+    def server_argv(self, *, driver, weights, adapter, environment, runtime):
         """The command that starts this library's OpenAI-compatible server.
 
-        ``weights`` is the deployment path the weights were put at, ``runtime``
-        is what ``stage_platform_runtime`` returned, and ``environment`` is the
+        ``weights`` is the deployment path the weights were put at, ``adapter``
+        the path an adapter was put at or None, ``runtime`` is what
+        ``stage_platform_runtime`` returned, and ``environment`` is the
         environment the contract resolved -- prefix it with
         :func:`environment_argv`. The server must bind ``0.0.0.0:self.port``,
-        answer as ``driver.model``, and enforce ``self.context``.
+        answer as ``driver.model``, and enforce ``self.context``. With an
+        adapter, ``driver.model`` must be the name that reaches the base *with*
+        the adapter applied, so that the name a generation's Agent requests
+        does not change when the weights behind it do.
         """
         raise NotImplementedError
 
@@ -228,12 +245,21 @@ class ManagedModelService:
         from rsiplat.compute.readiness import wait_compute_ready
         wait_compute_ready(self.compute,self.lease,self.ready_timeout)
         self.compute.put(self.lease,self.model_source,WEIGHTS_TARGET)
+        adapter=None
+        if self.adapter_source is not None:
+            self.compute.put(self.lease,self.adapter_source,ADAPTER_TARGET)
+            adapter=ADAPTER_TARGET
         env=stage_platform_runtime(self.compute,self.lease,self.runtime)
         address=self.compute.connect_exec(self.lease,['python3','-c','import socket;print(socket.gethostbyname(socket.gethostname()))'],timeout_s=30)
         if address.exit_code or address.timed_out:
             raise RuntimeError('cannot observe service address')
+        # The name the Agent requests. With an adapter it is what reaches the
+        # base *with* the adapter applied, which is the whole point of serving
+        # one: a generation changes behind a name that does not change.
+        self.served_name=driver.model
         environment={'PYTHONPATH':env['PYTHONPATH'],**self.environment}
-        argv=self.server_argv(driver=driver,weights=WEIGHTS_TARGET,environment=environment,runtime=env)
+        argv=self.server_argv(driver=driver,weights=WEIGHTS_TARGET,adapter=adapter,
+                              environment=environment,runtime=env)
         endpoint=host.launch_model_service(self.lease,weight_dir=WEIGHTS_TARGET,public_host=address.stdout.strip(),argv=argv,port=self.port)+self.api_path
         # Host transport must reach the internal service directly even when
         # its control shell inherits a download proxy. Preserve both dialects.
@@ -344,7 +370,10 @@ class ManagedModelService:
         """The weights and endpoint this service actually serves, after prepare."""
         if self.lease is None or getattr(self,'endpoint',None) is None:
             raise ValueError('managed Driver is not prepared')
-        return {'lease_id':self.lease,'weight_dir':str(self.model_source),'serve_url':self.endpoint}
+        return {'lease_id':self.lease,'weight_dir':str(self.model_source),'serve_url':self.endpoint,
+                'adapter_dir':None if self.adapter_source is None else str(self.adapter_source),
+                'adapter_rank':(self.adapter or {}).get('rank'),
+                'served_model_name':getattr(self,'served_name',None)}
 
     def close(self, host):
         # Host.close drains fixed evaluations and releases all its own leases.

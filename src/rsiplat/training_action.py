@@ -497,6 +497,25 @@ class TrainingAction:
             for ref in candidate.artifacts:self.artifacts.resolve(ref)
             return candidate
 
+    def recipe_provenance(self,job_id):
+        """How a completed training job produced its artifact: library and recipe.
+
+        Read by the self-iteration promotion record, so that a promoted adapter
+        says which recipe trained it and which adapter it continued from, not
+        only which recipe the configuration authorized.
+        """
+        with self._lock:
+            entry=self._jobs.get(job_id)
+            if entry is None or entry['state']!='completed':
+                return None
+            plan=entry['plan'];metadata=dict(plan.metadata)
+            return {'training_job_id':entry['id'],'training_plan_sha256':plan.sha256,
+                    'training_library':plan.adapter,
+                    'training_recipe_sha256':metadata.get('recipe_sha256'),
+                    'recipe_policy_sha256':metadata.get('recipe_policy_sha256'),
+                    'adapter_input':metadata.get('adapter_input'),
+                    'base_job_id':entry['parent'].id if entry.get('parent') else None}
+
     def authorize_artifact(self,provenance,path,*,require_gpu=False):
         """Host-only validation of a frozen copy against a completed owned job.
 

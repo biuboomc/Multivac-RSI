@@ -19,6 +19,16 @@ it, and a promoted checkpoint is what the next generation's Driver serves.
 end to end with the prepared round in `gpqa_weights_chain/` and `always`
 promotion, so the trained checkpoint drives generation 1 whatever its score.
 
+`examples/run_configs/self_adapter_gpqa_chain.json` is that same chain in the
+adapter weights form (`self_iteration.weights.form: adapter`): the generation
+is a fixed base model plus a LoRA adapter, the promoted artifact is the adapter
+alone, the managed vLLM Driver serves base + adapter under one served model
+name, and generation 1 continues training from generation 0's adapter. It reuses
+`gpqa_weights_chain/`'s prepared round. `docs/ADAPTER_SELF_ITERATION.md` is the
+whole configuration surface, including what a large base model needs: real
+files rather than a Hugging Face cache snapshot of symlinks, and no copy of it
+into the Agent workspace.
+
 `osworld_target_gen0/` is the generation-0 target-Agent harness for
 `examples/run_configs/self_osworld_harness_smoke.json`. It uses the same
 `subject: harness` mechanism, but declares `scope: target_agent` and

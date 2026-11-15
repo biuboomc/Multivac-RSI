@@ -331,8 +331,14 @@ def _broker_states(run_dir: Path):
 
 
 def _protected(run_dir: Path) -> list[Path]:
-    """The selected candidates' frozen payloads: what a released run still answers for."""
-    keep = []
+    """What a released run still answers for: selected payloads and promotions.
+
+    A self-iteration generation artifact is kept because a later generation is
+    driven by it: dropping it would break a chain that is still running or
+    still resumable, and in the adapter form it is the one small thing the run
+    produced, beside a base model the run never copied at all.
+    """
+    keep = [path for path in (run_dir / "self_iteration/generation").glob("*") if path.is_dir()]
     for state in _broker_states(run_dir):
         try:
             raw = json.loads(state.read_text(encoding="utf-8"))

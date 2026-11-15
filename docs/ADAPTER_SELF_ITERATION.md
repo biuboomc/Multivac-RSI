@@ -1,0 +1,182 @@
+# Adapter self-iteration: a fixed base model, a LoRA generation
+
+A `driver_weights` self-iteration run iterates the weights that drive its own
+Agent. `self_iteration.weights.form` says what those weights are:
+
+| form | a generation is | the generation artifact is |
+|---|---|---|
+| `full` (default) | a whole checkpoint | a whole checkpoint |
+| `adapter` | a fixed **base** model plus a **LoRA adapter** | the adapter alone |
+
+The adapter form exists because a base model of tens of gigabytes must not be
+copied, hashed or stored once per generation. In it:
+
+* the base is named once and never moves. The generation record identifies it
+  by its publisher's **revision**, not by a digest of its own bytes;
+* the generation artifact is `adapter_config.json` plus
+  `adapter_model.safetensors` (PEFT also writes `.bin`) and whatever tokenizer
+  or bookkeeping files the training library saved beside them. An artifact that
+  carries full or merged weights — `model*.safetensors`,
+  `pytorch_model*.bin`, an index file, a `.gguf` — is **refused**, not stored;
+* the managed Driver serves base **with** adapter under one served model name,
+  so generation k+1's Agent requests reach generation k's adapter without the
+  Agent being reconfigured;
+* generation k+1 continues training from generation k's adapter by default.
+
+## The run-config surface
+
+```json
+"self_iteration": {
+  "subject": "driver_weights",
+  "weights": {"form": "adapter", "lineage": "continue", "max_adapter_bytes": 8589934592},
+  "initial": {
+    "base": {"path": "{site:my_base_model}", "revision": "1d4bf0f2...", "sha256": "8bcbfaff..."},
+    "adapter": {"path": "adapters/warm_start", "sha256": "..."}
+  },
+  "promotion": {"mode": "always"},
+  "generations": 2
+}
+```
+
+* `weights.form` — `full` or `adapter`. An `adapter` form belongs to
+  `driver_weights`; a `harness` run has no weights form.
+* `weights.lineage` — `continue` (the default: generation k+1 trains from
+  generation k's adapter) or `restart` (every generation trains from the bare
+  base, and an adapter is still served).
+* `weights.max_adapter_bytes` — the ceiling for one adapter artifact
+  (default 8 GiB).
+* `initial.base.path` — a directory of **real files**. A Hugging Face cache
+  snapshot is a tree of symlinks into `../../blobs`, and the platform refuses
+  links in a training input, so a cached model is materialized once (`cp -rL`)
+  into the deployment's own assets and named through a `{site:...}` value.
+* `initial.base.revision` — required, and recorded. When the path contains the
+  revision as a component (an HF snapshot directory), the lineage says
+  `revision_source: path`; otherwise `declared`.
+* `initial.base.sha256` — optional and **declared, never computed here**. State
+  it when something downstream needs it: the training service verifies its own
+  model input by digest, so `training.model.sha256` is written as
+  `{self_base_sha256}`.
+* `initial.adapter` — optional: a chain that starts warm, from an adapter it
+  was given. Generation 0 normally has none.
+
+### Placeholders
+
+| placeholder | generation 0 | generation k+1 |
+|---|---|---|
+| `{self_base}` | the base path | the same base path |
+| `{self_base_revision}` | the revision | the same |
+| `{self_base_sha256}` | the declared digest, or `""` | the same |
+| `{self_adapter}` | `""` | the promoted adapter's path |
+| `{self_adapter_sha256}` | `""` | its digest |
+| `{self_parent_adapter_sha256}` | `""` | the adapter *that* one was trained from |
+| `{self_training_adapter}` | `""` | the adapter training continues from (`""` under `lineage: restart`) |
+| `{self_training_adapter_sha256}` | `""` | its digest |
+| `{self_adapter_input}` | `""` | `{input:self_adapter}` |
+
+One run configuration serves every generation of a chain, so generation 0's
+absences have to be expressible. Two conventions do that, and both are checked:
+
+* a **training asset** whose `path` and `sha256` are both `""` is absent —
+  nothing is transferred and no input is bound;
+* a training library's "continue from this adapter" field that is `""` is
+  dropped from the recipe, and the run trains from the bare base.
+
+### The managed Driver
+
+```json
+"driver_service": {
+  "plugin": "managed-vllm",
+  "options": {
+    "model_source": "{self_base}",
+    "adapter_source": "{self_adapter}",
+    "context": 32768, "output_allowance": 8192, "gpu": 1, "cpu": 8, "mem_gb": 128
+  }
+}
+```
+
+`adapter_source` is the contract's, not vLLM's: any serving library with LoRA
+takes an adapter beside its weights, and `ManagedModelService` transfers it to
+`/job/adapter` and hands it to `server_argv`. What the flags are called is the
+library's. vLLM is served as:
+
+```
+--model /job/model --served-model-name <driver.model>-base \
+--enable-lora --lora-modules <driver.model>=/job/adapter --max-lora-rank <rank>
+```
+
+so **`agent.driver.model` is the stable name across generations** — in
+generation 0 it is the base's own card, and from generation 1 it is the adapter
+module over the same base. The rank comes from the adapter's
+`adapter_config.json`, rounded up to a rank vLLM allocates slots for. Server
+args cannot override any of the three LoRA flags.
+
+### Training
+
+```json
+"training": {
+  "adapter_config": {"adapter": "llamafactory", "version": "0.9.3", "lease": {"gpu": 1, ...}},
+  "model": {"path": "{self_base}", "sha256": "{self_base_sha256}"},
+  "assets": {"self_adapter": {"path": "{self_adapter}", "sha256": "{self_adapter_sha256}"}},
+  "recipe": {
+    "stage": "sft", "finetuning_type": "lora",
+    "adapter_name_or_path": "{self_adapter_input}",
+    "lora_rank": 8, "lora_alpha": 16, "lora_target": "q_proj,v_proj",
+    "create_new_adapter": false, "gradient_checkpointing": true, "bf16": true
+  }
+}
+```
+
+The asset name **`self_adapter`** is fixed: `{self_adapter_input}` expands to
+`{input:self_adapter}`, which the training bootstrap rebinds to the real path
+inside the unit. So the parent adapter travels as a digest-verified training
+input like every other input, and a recipe may not point the field at a
+filesystem path of its own.
+
+`finetuning_type: lora` output is validated as a PEFT adapter, and a LoRA run
+whose output also holds full weights is refused.
+
+### Evaluation
+
+A task evaluation that scores served weights needs the base too, because an
+adapter alone is not a model. `rsibench-gpqa-weights` takes
+`"adapter_base": "{self_base}"`: a candidate holding `adapter_config.json` and
+no `config.json` is then served as base + adapter under the candidate's own
+served name, and the base enters the evaluation fingerprint, because scoring an
+adapter over a base is not the same measurement as scoring a checkpoint.
+
+## Lineage and provenance
+
+`control/self_iteration/lineage.json` carries the generation's `weights`
+record: form, base (path, revision, declared digest, `revision_source`), the
+adapter it serves, and `parent_adapter_sha256`. `promotion.json` adds, for a
+promoted adapter:
+
+```json
+"adapter": {"rank": 8, "alpha": 16, "bytes": 23631240, "target_modules": [...]},
+"provenance": {"base_revision": "...", "parent_adapter_sha256": "...",
+               "training_job_id": "round-1", "training_recipe_sha256": "...",
+               "recipe_policy_sha256": "...", "training_library": "llamafactory",
+               "trained_from_adapter": "{input:self_adapter}", "lineage": "continue"}
+```
+
+The recipe digest is read from the training job the candidate's own provenance
+names, so it is the recipe that really produced those weights rather than the
+one the configuration authorized. The same fields are on the
+`self_iteration_promotion` and `self_iteration_driver_attached` journal events,
+and `control/self_iteration/chain.json` records the chain.
+
+## Storage
+
+A promoted generation artifact under `self_iteration/generation/` is protected
+from a storage release: a later generation is driven by it. In the adapter form
+that is the whole of what a generation keeps — megabytes, beside a base model
+the run never copied.
+
+## What a run configuration cannot do
+
+* promote an artifact that holds full or merged weights (refused);
+* serve an adapter generation with an external Driver (the generation's weights
+  are served by the managed Driver service);
+* continue a chain whose parent generation used the other weights form, or
+  served another base or revision;
+* change the adapter behind the served model name mid-generation.

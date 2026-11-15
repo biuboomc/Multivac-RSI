@@ -1,4 +1,18 @@
-"""LlamaFactory recipe adapter; dependencies belong in the selected image."""
+"""LlamaFactory recipe adapter; dependencies belong in the selected image.
+
+``finetuning_type`` selects what the output is. ``full`` writes a whole
+checkpoint. ``lora`` writes a PEFT adapter -- ``adapter_config.json`` plus
+``adapter_model.safetensors`` -- and nothing else, which is what a run that
+iterates a fixed base model promotes between generations.
+
+A LoRA run may also continue from an adapter it is given, through
+LlamaFactory's own ``adapter_name_or_path``. The platform does not invent a
+path for it: the recipe names a bound training input
+(``{input:<asset>}``), so the adapter travels as a digest-verified asset like
+every other input, and an empty value means "train from the bare base". That
+is how one configuration serves generation 0, which has no parent adapter, and
+generation k+1, which continues from generation k's.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -11,9 +25,41 @@ from rsiplat.compute.lease import LeaseSpec, Role
 from rsiplat.config_snapshot import freeze_json, thaw_json
 from rsiplat.training import TrainingCapabilities, TrainingInputError, TrainingPlan
 
+import re
+
+#: What each tuning type's output is, in the plan metadata every reader uses.
+_OUTPUT_FORMATS={'full':'hf-full-model','lora':'peft-adapter'}
+
+#: A recipe value that names one of the plan's own bound inputs.
+_INPUT_REF=re.compile(r'\{input:[A-Za-z0-9][A-Za-z0-9_-]{0,63}\}')
+
+
+def _without_empty_lineage(recipe):
+    """A recipe without an adapter field that names nothing."""
+    return {key:value for key,value in recipe.items() if not (key==_ADAPTER_FIELD and not value)}
+
+
+def _tuning_of(plan,path):
+    """Which output contract a result is held to.
+
+    The plan says it, because the recipe that ran is what decides; a caller
+    that has no plan to hand falls back to what the output itself looks like,
+    which is the same question asked less precisely.
+    """
+    if plan is not None:
+        return dict(plan.metadata).get('finetuning_type','full')
+    return 'lora' if (Path(path)/'adapter_config.json').is_file() else 'full'
+
 
 # LlamaFactory's default column names per formatting.
 _DEFAULT_COLUMNS={'alpaca':('instruction','output'),'sharegpt':('conversations',)}
+
+#: The tuning types this adapter has a validated output contract for.
+_FINETUNING_TYPES=('full','lora')
+
+#: LlamaFactory's own field for the adapter a run continues from. The platform
+#: binds it to a training input rather than to a filesystem path.
+_ADAPTER_FIELD='adapter_name_or_path'
 
 
 def _first_record(path:Path):
@@ -77,15 +123,19 @@ class LlamaFactoryAdapter:
         if '{config:recipe}' not in self.command:raise ValueError('LlamaFactory command must bind the prepared recipe')
 
     def capabilities(self):
-        # Initial implementation deliberately declares only validated full-weight
-        # paths. LoRA export and async restoration are not advertised.
+        # Full fine-tuning and LoRA, each with its own validated output
+        # contract. Async restoration is still not advertised.
         return TrainingCapabilities('llamafactory',frozenset({'sft','dpo'}),candidate_kinds=frozenset({'weights','final_model'}),
             input_contract={'model':{'type':'directory','format':'huggingface-full-model'},
                 'data':{'type':'directory','required_files':['dataset_info.json'],
                     'registry':'recipe.dataset names must exist in dataset_info.json',
                     'documentation':'https://llamafactory.readthedocs.io/en/latest/getting_started/data_preparation.html'},
                 'managed_recipe_fields':['model_name_or_path','dataset_dir','output_dir','do_train','overwrite_output_dir'],
-                'output':{'format':'huggingface-full-model','finetuning_type':'full'}})
+                'recipe':{'finetuning_type':'full writes a checkpoint; lora writes a PEFT adapter',
+                    _ADAPTER_FIELD:'a LoRA run continues from the adapter this bound input holds, '
+                                   'written as {input:<training asset>}; empty trains from the base model'},
+                'output':{'finetuning_type':list(_FINETUNING_TYPES),
+                    'format':{'full':'huggingface-full-model','lora':'peft-adapter'}}})
 
     def prepare(self,*,model: ArtifactRef,data: ArtifactRef,recipe: Mapping[str,object],artifacts):
         if not isinstance(model,ArtifactRef) or not model.is_dir or not isinstance(data,ArtifactRef) or not data.is_dir:
@@ -99,7 +149,21 @@ class LlamaFactoryAdapter:
         if set(prepared)&managed:raise TrainingInputError('model, data and output paths are bound by the adapter')
         algorithm=prepared.get('stage')
         if not isinstance(algorithm,str) or algorithm not in self.capabilities().algorithms:raise ValueError('LlamaFactory algorithm is not declared')
-        if prepared.get('finetuning_type')!='full':raise ValueError('initial LlamaFactory adapter requires full weights; LoRA export is not implemented')
+        tuning=prepared.get('finetuning_type')
+        if tuning not in _FINETUNING_TYPES:
+            raise ValueError('LlamaFactory finetuning_type must be '+' or '.join(_FINETUNING_TYPES))
+        lineage=prepared.get(_ADAPTER_FIELD)
+        if lineage is not None:
+            if not isinstance(lineage,str):
+                raise TrainingInputError(_ADAPTER_FIELD+' must name a bound training input')
+            if not lineage:
+                # An empty value is a generation with nothing to continue from.
+                prepared.pop(_ADAPTER_FIELD)
+            elif tuning!='lora':
+                raise TrainingInputError(_ADAPTER_FIELD+' continues a LoRA run; finetuning_type must be lora')
+            elif not _INPUT_REF.fullmatch(lineage):
+                raise TrainingInputError(_ADAPTER_FIELD+' must be written as {input:<training asset>}, so the '
+                                        'adapter travels as a digest-verified training input')
         names=prepared.get('dataset')
         if not isinstance(names,str) or not names.strip():raise TrainingInputError('recipe dataset names are required')
         try:declared=json.loads(info.read_text(encoding='utf-8'))
@@ -117,7 +181,8 @@ class LlamaFactoryAdapter:
         ref=artifacts.add_text(document,'llamafactory_recipe.json')
         return TrainingPlan('llamafactory',algorithm,{'model':model,'data':data,'recipe':ref},self.command,self.lease,
             json_inputs=('recipe',),python=self.python,env=self.env,dependencies=self.dependencies,
-            metadata={'recipe_sha256':ref.sha256,'output_format':'hf-full-model'})
+            metadata={'recipe_sha256':ref.sha256,'output_format':_OUTPUT_FORMATS[tuning],
+                      'finetuning_type':tuning,'adapter_input':prepared.get(_ADAPTER_FIELD)})
 
     def validate_plan(self,plan,*,artifacts):
         if not isinstance(plan,TrainingPlan) or plan.adapter!=self.capabilities().name or plan.algorithm not in self.capabilities().algorithms:
@@ -134,30 +199,50 @@ class LlamaFactoryAdapter:
                   'output_dir':'{output}','do_train':True,'overwrite_output_dir':False}
         if any(type(body.get(key)) is not type(value) or body.get(key)!=value for key,value in expected.items()):
             raise ValueError('training recipe managed paths or flags were rebound')
-        if body.get('stage')!=plan.algorithm or body.get('finetuning_type')!='full':
+        tuning=body.get('finetuning_type')
+        if body.get('stage')!=plan.algorithm or tuning not in _FINETUNING_TYPES or (
+                plan.metadata.get('output_format')!=_OUTPUT_FORMATS[tuning]):
             raise ValueError('training recipe differs from declared algorithm or output format')
+        lineage=body.get(_ADAPTER_FIELD)
+        if lineage is not None and (tuning!='lora' or not _INPUT_REF.fullmatch(str(lineage))
+                                    or str(lineage)[len('{input:'):-1] not in plan.inputs):
+            raise ValueError('training recipe continues from an adapter that is not a bound input')
+        if plan.metadata.get('adapter_input')!=lineage:
+            raise ValueError('training plan and recipe disagree about the adapter it continues from')
         registry=json.loads((Path(artifacts.resolve(plan.inputs['data']))/'dataset_info.json').read_text(encoding='utf-8'))
         names=body.get('dataset')
         if not isinstance(names,str) or not names.strip() or not isinstance(registry,dict) or any(name.strip() not in registry for name in names.split(',')):
             raise ValueError('training recipe datasets differ from the frozen registry')
-    def validate_result(self,result,*,artifacts):
+    def validate_result(self,result,*,artifacts,plan=None):
         if result.ok:
             path=Path(artifacts.resolve(result.candidate.artifacts[0]))
-            weights=[*path.glob('model*.safetensors'),*path.glob('pytorch_model*.bin')]
-            if not (path/'config.json').is_file() or not any(item.is_file() and item.stat().st_size>0 for item in weights):
-                raise ValueError('LlamaFactory output is not a full model checkpoint')
+            if _tuning_of(plan,path)=='lora':
+                if not (path/'adapter_config.json').is_file() or not any(
+                        item.is_file() and item.stat().st_size>0
+                        for item in [*path.glob('adapter_model.safetensors'),*path.glob('adapter_model.bin')]):
+                    raise ValueError('LlamaFactory LoRA output is not a PEFT adapter: adapter_config.json '
+                                     'and adapter weights are written at the root of the output directory')
+                if any(path.glob('model*.safetensors')) or any(path.glob('pytorch_model*.bin')):
+                    raise ValueError('LlamaFactory LoRA output also holds full weights')
+            else:
+                weights=[*path.glob('model*.safetensors'),*path.glob('pytorch_model*.bin')]
+                if not (path/'config.json').is_file() or not any(item.is_file() and item.stat().st_size>0 for item in weights):
+                    raise ValueError('LlamaFactory output is not a full model checkpoint')
         return result
 
     def validate_authorized_recipe(self,plan,expected,*,artifacts):
         recipe=json.loads(artifacts.read_text(plan.inputs['recipe']))
         managed={'model_name_or_path','dataset_dir','output_dir','do_train','overwrite_output_dir'}
-        if {key:value for key,value in recipe.items() if key not in managed}!=expected:
+        # An empty "continue from this adapter" is dropped before the recipe is
+        # written, so an authorized recipe that states one is the same recipe.
+        if _without_empty_lineage({key:value for key,value in recipe.items() if key not in managed})!=_without_empty_lineage(expected):
             raise ValueError('running training recipe differs from authorized changes')
 
     def train(self,plan,*,service,artifacts,parent=None):
         self.validate_plan(plan,artifacts=artifacts)
-        return self.validate_result(service.run_plan(plan,parent=parent),artifacts=artifacts)
+        return self.validate_result(service.run_plan(plan,parent=parent),artifacts=artifacts,plan=plan)
 
     def collect(self,plan,*,service,artifacts,lease,request_id,parent=None):
         self.validate_plan(plan,artifacts=artifacts)
-        return self.validate_result(service.collect_plan(plan,lease,request_id,parent=parent),artifacts=artifacts)
+        return self.validate_result(service.collect_plan(plan,lease,request_id,parent=parent),
+                                    artifacts=artifacts,plan=plan)

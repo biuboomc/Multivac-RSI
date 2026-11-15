@@ -1460,8 +1460,10 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if config.self_iteration:
             from rsiplat import self_iteration
             selected = getattr(setup, "selected_candidate", None)
+            provenance = getattr(setup, "selected_provenance", None)
             promotion = self_iteration.promote(host, thaw_json(config.self_iteration["section"]), thaw_json(config.self_iteration["state"]),
-                report.get("task_finalization") or {"ok": False}, selected() if callable(selected) else None)
+                report.get("task_finalization") or {"ok": False}, selected() if callable(selected) else None,
+                provenance=provenance() if callable(provenance) else None)
             report = {**report, "self_iteration": {key: promotion.get(key) for key in
                 ("subject", "generation_id", "promoted", "reason", "gain", "artifact")}}
         if resume is not None:

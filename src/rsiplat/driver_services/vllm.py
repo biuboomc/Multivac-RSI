@@ -33,6 +33,18 @@ BUILTIN_TOOL_PARSERS = ('hermes', 'qwen3_coder', 'qwen3_xml')
 #: the context bound, and the address the Host binds and then reaches.
 RESERVED_SERVER_ARGS = {'--model','--served-model-name','--max-model-len','--port','--host'}
 
+#: Also reserved once the contract hands this service an adapter: these three
+#: flags are how vLLM is told which adapter answers under the served name.
+RESERVED_WITH_ADAPTER = {'--enable-lora','--lora-modules','--max-lora-rank'}
+
+#: vLLM allocates its LoRA slots at a rank from this set, so an adapter's own
+#: rank is rounded up to the next one it can serve rather than passed through.
+LORA_RANKS = (8, 16, 32, 64, 128, 256, 320, 512)
+
+#: The base model's own card while an adapter answers under the served name.
+#: vLLM lists one card per name, so the two cannot share one.
+BASE_NAME_SUFFIX = '-base'
+
 #: Also reserved once a platform-shipped parser is selected, so free-form args
 #: cannot point the server at a different one alongside it.
 RESERVED_WITH_TOOL_PARSER = {'--tool-call-parser','--tool-parser-plugin','--enable-auto-tool-choice'}
@@ -45,13 +57,20 @@ class ManagedVllmService(ManagedModelService):
     def __init__(self, *, image, model_source, runtime_source_root, context, output_allowance,
                  ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,
                  python='/usr/bin/python3.12', port=8000, identity_profile='executable',
-                 environment=None, server_args=None, tool_parser=None):
+                 environment=None, server_args=None, tool_parser=None, adapter_source=None,
+                 max_lora_rank=None):
         super().__init__(image=image, model_source=model_source, runtime_source_root=runtime_source_root,
                          context=context, output_allowance=output_allowance, ttl_s=ttl_s,
                          ready_timeout_s=ready_timeout_s, gpu=gpu, cpu=cpu, mem_gb=mem_gb,
                          python=python, port=port, identity_profile=identity_profile,
-                         environment=environment)
+                         environment=environment, adapter_source=adapter_source)
         reserved=set(RESERVED_SERVER_ARGS)
+        self.max_lora_rank=None
+        if self.adapter_source is not None:
+            reserved|=RESERVED_WITH_ADAPTER
+            self.max_lora_rank=lora_rank(self.adapter['rank'] if max_lora_rank is None else max_lora_rank)
+        elif max_lora_rank is not None:
+            raise ValueError('a max LoRA rank without an adapter serves nothing')
         if tool_parser is not None:
             # A platform-shipped parser is resolved inside the staged runtime;
             # free-form server args cannot select a different one alongside it.
@@ -61,10 +80,16 @@ class ManagedVllmService(ManagedModelService):
         self.tool_parser=tool_parser
         self.args=reserved_server_args(server_args,reserved)
 
-    def server_argv(self, *, driver, weights, environment, runtime):
+    def server_argv(self, *, driver, weights, adapter, environment, runtime):
+        # With an adapter, the stable name the Agent requests is the adapter
+        # module's; the base keeps a name of its own so both are listed.
+        self.base_name=driver.model if adapter is None else driver.model+BASE_NAME_SUFFIX
         argv=[*environment_argv(environment),self.python,'-m','vllm.entrypoints.openai.api_server',
-              '--model',weights,'--served-model-name',driver.model,'--host','0.0.0.0','--port',str(self.port),
+              '--model',weights,'--served-model-name',self.base_name,'--host','0.0.0.0','--port',str(self.port),
               '--max-model-len',str(self.context),*self.args]
+        if adapter is not None:
+            argv+=['--enable-lora','--lora-modules',driver.model+'='+adapter,
+                   '--max-lora-rank',str(self.max_lora_rank)]
         if self.tool_parser is not None:
             argv+=['--enable-auto-tool-choice','--tool-call-parser',self.tool_parser]
             if self.tool_parser in TOOL_PARSER_PLUGINS:
@@ -77,7 +102,26 @@ class ManagedVllmService(ManagedModelService):
     def endpoint_serves(self, models, driver):
         # ``max_model_len`` is vLLM's own addition to the OpenAI model card;
         # the context a server was asked for is not an OpenAI field.
-        return any(r['id']==driver.model and r['max_model_len']==self.context for r in models['data'])
+        rows=models['data']
+        if self.adapter_source is None:
+            return any(r['id']==driver.model and r['max_model_len']==self.context for r in rows)
+        # An adapter is listed as its own card. vLLM has carried max_model_len
+        # on a LoRA card and has also left it off; the base card is where the
+        # bound is read, and a card absent the field is not read as a different
+        # bound, while one that states a different bound is refused.
+        base=any(r['id']==self.base_name and r['max_model_len']==self.context for r in rows)
+        served=next((r for r in rows if r['id']==driver.model),None)
+        return base and served is not None and served.get('max_model_len',self.context)==self.context
 
     def bound_probe_source(self):
         return Path(__file__).with_name('vllm_bound_probe.py')
+
+
+def lora_rank(rank):
+    """The rank vLLM is configured with for an adapter of rank ``rank``."""
+    if type(rank) is not int or rank <= 0:
+        raise ValueError('a LoRA rank must be a positive integer')
+    allowed=[value for value in LORA_RANKS if value >= rank]
+    if not allowed:
+        raise ValueError('adapter rank exceeds the ranks vLLM allocates: '+str(rank))
+    return allowed[0]

@@ -22,7 +22,14 @@ def parse_training_launch(value,config_dir):
     TrainingRecipePolicy(value.get('recipe'),value.get('mutable_fields',[]))
     result=thaw_json(freeze_json(value))
     result['alternative_adapters']=_alternative_adapters(value)
-    def source(raw):
+    def source(raw,*,optional=False):
+        if (optional and isinstance(raw,Mapping) and set(raw)=={'path','sha256'}
+                and raw['path']=='' and raw['sha256']==''):
+            # One run configuration serves every generation of a self-iteration
+            # chain, and generation 0 has no parent artifact to name. An asset
+            # whose path and digest are both empty is that absence stated, not
+            # a half-written asset: nothing is transferred and no input is bound.
+            return None
         if (not isinstance(raw,Mapping) or set(raw)!={'path','sha256'} or not isinstance(raw['path'],str)
                 or not raw['path'].strip() or not isinstance(raw['sha256'],str) or not re.fullmatch(r'[a-f0-9]{64}',raw['sha256'])):
             raise ValueError('training asset requires a path and sha256')
@@ -34,7 +41,9 @@ def parse_training_launch(value,config_dir):
     for name,raw in assets.items():
         if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',name) or name in {'model','data','recipe'}:
             raise ValueError('training asset name is invalid or reserved')
-        result['assets'][name]=source(raw)
+        asset=source(raw,optional=True)
+        if asset is not None:
+            result['assets'][name]=asset
     roots=value.get('data_roots',['data'])
     if not isinstance(roots,(list,tuple)) or not roots or len(set(roots))!=len(roots):raise ValueError('training data_roots must be a distinct list')
     result['data_roots']=[str(workspace_relative(root)) for root in roots]

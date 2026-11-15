@@ -90,9 +90,17 @@ class GpqaWeightsScorer:
 
     def __init__(self, host: Host, rsi_root: Path, *, image: str, port: int = 8000, serve_timeout_s: float = 7200,
                  triton_cache_manager: str = "native", candidate_authorizer=None,
-                 queue_timeout_s: float = 172800, execution_timeout_s: float = 7200):
+                 queue_timeout_s: float = 172800, execution_timeout_s: float = 7200,
+                 adapter_base=None):
         if "@sha256:" not in image:
             raise ValueError("GPQA evaluation image must be digest-pinned")
+        # The base model a LoRA candidate is scored over. Without it this
+        # evaluation scores checkpoints only, exactly as it did before.
+        self.adapter_base = None
+        if adapter_base:
+            self.adapter_base = Path(adapter_base).resolve()
+            if not (self.adapter_base / "config.json").is_file():
+                raise ValueError("the adapter base model must be a model directory")
         self.host = host
         self.rsi_root = Path(rsi_root).resolve()
         self.image = image
@@ -114,6 +122,10 @@ class GpqaWeightsScorer:
         self.triton_cache_manager = triton_cache_manager
         self.runtime_fingerprint_options = {"serve_timeout_s":self.serve_timeout_s,"triton_cache_manager":triton_cache_manager,
             'queue_timeout_s':self.queue_timeout_s,'execution_timeout_s':self.execution_timeout_s}
+        if self.adapter_base is not None:
+            # Scoring an adapter over a base is not the same measurement as
+            # scoring a checkpoint, so it does not share its fingerprint.
+            self.runtime_fingerprint_options['adapter_base'] = str(self.adapter_base)
         self.last_meta: dict[str, object] = {}
         self.baseline_reference: Path | None = None
 
@@ -129,9 +141,18 @@ class GpqaWeightsScorer:
             raise ValueError("GPQA weights submission needs a checkpoint directory")
         if (candidate / "DRY_RUN_NOT_WEIGHTS").exists():
             raise ValueError("dry-run marker is not a trained checkpoint")
-        if not (candidate / "config.json").is_file():
+        if (candidate / "adapter_config.json").is_file() and not (candidate / "config.json").is_file():
+            # A LoRA adapter is scoreable only over the base it was trained on,
+            # and only when this run configured which base that is: a served
+            # score belongs to the pair, never to the adapter alone.
+            if self.adapter_base is None:
+                raise ValueError("this evaluation scores checkpoints; an adapter candidate needs "
+                                 "the base model it is served over (evaluation option adapter_base)")
+            from rsiplat.self_iteration import validate_adapter
+            validate_adapter(candidate)
+        elif not (candidate / "config.json").is_file():
             raise ValueError("checkpoint lacks config.json; LoRA-only adapters are not directly scoreable")
-        if not any(candidate.glob("*.safetensors")):
+        elif not any(candidate.glob("*.safetensors")):
             raise ValueError("checkpoint lacks model safetensors")
         if baseline:
             if self.baseline_reference is None or candidate != self.baseline_reference.resolve():
@@ -146,6 +167,10 @@ class GpqaWeightsScorer:
         candidate = self._candidate(path, baseline=baseline,provenance=provenance)
         in_shared_mount = candidate.is_relative_to(self.rsi_root)
         worker_model = PurePosixPath(PLATFORM_MOUNT_ROOT.as_posix()) / candidate.relative_to(self.rsi_root).as_posix() if in_shared_mount else PurePosixPath("/job/frozen_model")
+        # An adapter candidate is served over the configured base: the model
+        # the server loads is the base, and the adapter answers under the
+        # candidate's own served name.
+        adapter_candidate = (candidate / "adapter_config.json").is_file() and not (candidate / "config.json").is_file()
         generation = "gpqa-heval-" + uuid.uuid4().hex[:10]
         compute = self.host.host_compute()
         lease = self.host.request_deploy(
@@ -167,11 +192,25 @@ class GpqaWeightsScorer:
                 # Transfer only the Host-frozen snapshot into this evaluator's
                 # private worker filesystem. Never score the live Agent tree.
                 compute.put(lease, candidate, str(worker_model))
-            argv = build_vllm_serve_argv(
-                worker_model,
-                port=self.port,
-                extra=("--trust-remote-code", "--served-model-name", "gpqa-candidate"),
-            )
+            if adapter_candidate:
+                from rsiplat.driver_services.vllm import lora_rank
+                from rsiplat.self_iteration import validate_adapter
+                worker_base = PurePosixPath("/job/base_model")
+                compute.put(lease, self.adapter_base, str(worker_base))
+                argv = build_vllm_serve_argv(
+                    worker_base,
+                    port=self.port,
+                    adapter=worker_model,
+                    adapter_name="gpqa-candidate",
+                    max_lora_rank=lora_rank(validate_adapter(candidate)["rank"]),
+                    extra=("--trust-remote-code", "--served-model-name", "gpqa-candidate-base"),
+                )
+            else:
+                argv = build_vllm_serve_argv(
+                    worker_model,
+                    port=self.port,
+                    extra=("--trust-remote-code", "--served-model-name", "gpqa-candidate"),
+                )
             if self.triton_cache_manager == "same_directory":
                 # Only public compatibility source is staged; no scheduling
                 # keys or private evaluator data enter this module.
@@ -179,7 +218,8 @@ class GpqaWeightsScorer:
                 compute.put(lease, helper, "/job/compat/triton_same_directory.py")
                 argv = ["env", "PYTHONPATH=/job/compat", "TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager", *argv]
             self.host.launch_vllm_serve(
-                lease, weight_dir=worker_model, port=self.port, argv=argv
+                lease, weight_dir=worker_base if adapter_candidate else worker_model,
+                port=self.port, argv=argv
             )
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             entry = compute.machine_entry(lease)

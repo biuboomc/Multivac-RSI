@@ -270,6 +270,7 @@ def test_gpqa_access_presets_prepare_the_real_package(preset, fragments, service
 @pytest.mark.parametrize("name", ["rsibench_gpqa_configured", "godel_gpqa_drop_configured",
                                   "posttrain_aime2025_configured", "aar_sycophancy_configured",
                                   "ai4ai_dpo_configured", "self_weights_gpqa", "self_weights_gpqa_chain",
+                                  "self_adapter_gpqa_chain",
                                   "self_harness_gpqa"])
 def test_configured_examples_select_one_setup_and_a_registered_plugin(name):
     from rsiplat.config_snapshot import thaw_json

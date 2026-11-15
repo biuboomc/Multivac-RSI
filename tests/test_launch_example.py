@@ -13,7 +13,8 @@ FIVE_TASKS = ("rsibench_gpqa", "godel_gpqa_drop", "posttrain_aime2025", "ai4ai_d
 CPU_SOLVER_TASKS = ("roadef2020_rte_maintenance", "epfl_lut6_synthesis", "roadef2026_segment_routing",
                     "miplib2017_primal", "iea37_wind_layout") + tuple(
     sorted(p.name for p in (ROOT / "examples/task_packages").glob("fewshots_p0*")))
-EXAMPLES = ([f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_weights_gpqa_chain", "self_harness_gpqa",
+EXAMPLES = ([f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_weights_gpqa_chain", "self_adapter_gpqa_chain",
+             "self_harness_gpqa",
              "self_osworld_harness_smoke", "self_outer_osworld_harness_smoke",
              "self_openclaw_wildclawbench_smoke", "self_outer_openclaw_wildclawbench_smoke",
              "self_openclaw_wildclawbench_full", "self_outer_openclaw_wildclawbench_full"]

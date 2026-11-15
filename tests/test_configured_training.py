@@ -106,8 +106,11 @@ def test_plan_has_immutable_inputs_and_recipe_authority(prepared):
     assert json.loads(host.artifacts.read_text(plan.inputs['recipe']))['optim_args']['value']==1
 
 
+# ``finetuning_type: lora`` is no longer among these: it is a supported output
+# contract, and tests/test_self_lora_training.py holds it to that one. What is
+# still refused is a tuning type with no validated output contract at all.
 @pytest.mark.parametrize('change',[{'model_name_or_path':'other'},{'output_dir':'other'},
-    {'dataset':'missing'},{'stage':'unsupported'},{'finetuning_type':'lora'}])
+    {'dataset':'missing'},{'stage':'unsupported'},{'finetuning_type':'freeze'}])
 def test_invalid_or_rebound_recipe_is_refused_before_allocation(prepared,change):
     host,adapter,refs,_=prepared
     recipe={'stage':'sft','dataset':'train','finetuning_type':'full',**change}

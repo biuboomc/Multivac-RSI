@@ -60,15 +60,24 @@ class ManagedSglangService(ManagedModelService):
     def __init__(self, *, image, model_source, runtime_source_root, context, output_allowance,
                  ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,
                  python='/usr/bin/python3.12', port=8000, identity_profile='executable',
-                 environment=None, server_args=None):
+                 environment=None, server_args=None, adapter_source=None):
         super().__init__(image=image, model_source=model_source, runtime_source_root=runtime_source_root,
                          context=context, output_allowance=output_allowance, ttl_s=ttl_s,
                          ready_timeout_s=ready_timeout_s, gpu=gpu, cpu=cpu, mem_gb=mem_gb,
                          python=python, port=port, identity_profile=identity_profile,
-                         environment=environment)
+                         environment=environment, adapter_source=adapter_source)
+        # SGLang has --lora-paths, but no run here has served one, so this
+        # implementation declares the contract's parameter and refuses it
+        # rather than passing weights nothing has verified it applies.
+        if self.adapter_source is not None:
+            raise ValueError('this SGLang service serves a base model without an adapter')
         self.args=reserved_server_args(server_args,RESERVED_SERVER_ARGS)
 
-    def server_argv(self, *, driver, weights, environment, runtime):
+    def server_argv(self, *, driver, weights, adapter, environment, runtime):
+        # SGLang serves LoRA adapters too, but nothing here has run one on a
+        # real unit, so this implementation declares that it serves none.
+        if adapter is not None:
+            raise ValueError('this SGLang service serves a base model without an adapter')
         return [*environment_argv(environment),self.python,'-m','sglang.launch_server',
                 '--model-path',weights,'--served-model-name',driver.model,'--host','0.0.0.0',
                 '--port',str(self.port),'--context-length',str(self.context),*self.args]

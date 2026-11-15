@@ -84,6 +84,9 @@ def build_vllm_serve_argv(
     port: int = DEFAULT_VLLM_PORT,
     module: str = DEFAULT_VLLM_MODULE,
     extra: Sequence[str] = (),
+    adapter: Path | str | None = None,
+    adapter_name: str | None = None,
+    max_lora_rank: int | None = None,
 ) -> list[str]:
     """Build a configurable vLLM OpenAI-API server argv.
 
@@ -93,7 +96,21 @@ def build_vllm_serve_argv(
 
     Override ``module`` / ``extra`` (or pass a full argv to Host.launch_vllm_serve)
     when the image uses ``vllm serve`` instead.
+
+    With ``adapter``, the server serves ``weight_dir`` *with* that LoRA applied
+    and answers for it under ``adapter_name``, at the rank vLLM must allocate
+    its slots for. The weights stay the base model's: this is how a run scores
+    an adapter candidate without ever merging or copying a base model.
     """
+    if (adapter is None) != (adapter_name is None) or (adapter is None) != (max_lora_rank is None):
+        raise ValueError("serving an adapter needs the adapter, the name it answers under and its rank")
+    lora = [] if adapter is None else [
+        "--enable-lora",
+        "--lora-modules",
+        f"{adapter_name}={adapter}",
+        "--max-lora-rank",
+        str(int(max_lora_rank)),
+    ]
     return [
         "python",
         "-m",
@@ -104,6 +121,7 @@ def build_vllm_serve_argv(
         host,
         "--port",
         str(int(port)),
+        *lora,
         *[str(x) for x in extra],
     ]
 
