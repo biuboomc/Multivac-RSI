@@ -262,8 +262,14 @@ def _held_out(run: Path, finalization: dict, paths: _Paths) -> dict | None:
     return None
 
 
-def _kind(run: Path, finalization: dict) -> str:
-    """weights when the finalization recorded weights built from the candidate, else harness."""
+def _kind(run: Path, finalization: dict, selection_kind=None) -> str:
+    """weights when the finalization recorded weights built from the candidate, else harness.
+
+    A weights selection is weights even when the finalization carries no provenance:
+    v02gpu-c2-aime26-20261115d selected merged Harbor weights and was reported as harness.
+    """
+    if selection_kind == "weights":
+        return "weights"
     provenance = finalization.get("artifact_provenance")
     if isinstance(provenance, dict):
         candidate = provenance.get("candidate")
@@ -310,7 +316,7 @@ def _candidate(run: Path, monitor: dict, events: dict, paths: _Paths) -> dict | 
     provenance = (finalization.get("artifact_provenance") or {}).get("candidate") \
         if isinstance(finalization.get("artifact_provenance"), dict) else None
     weights = provenance.get("weight_hashes") if isinstance(provenance, dict) else None
-    return {"attempt_id": attempt, "kind": _kind(run, finalization),
+    return {"attempt_id": attempt, "kind": _kind(run, finalization, selection.get("kind")),
             # The run keeps the recipe; these name the weights its evaluation built from it.
             **({"weight_hashes": weights} if isinstance(weights, dict) and weights else {}),
             "selection_kind": selection.get("kind"),
