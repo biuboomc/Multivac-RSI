@@ -96,6 +96,30 @@ def bound(tmp_path, evaluation, plan=None, images=False):
     return {**fields, "modality": "llm", "feedback": "aggregate"}, facts, stage, registry
 
 
+def test_the_prepared_target_negotiates_with_its_backend_over_a_program_package(tmp_path):
+    """The package's own target says modality "program" (its solver); the prepared
+    one must say what the harness backend serves, or binding refuses the run."""
+    evaluation = plugin(tmp_path)
+    context = TaskContext(package=package(tmp_path), sources={"toy": source(tmp_path)})
+    fields = evaluation.prepare(context)
+    context.host = SimpleNamespace(run_dir=tmp_path / "run")
+    context.private_dir = tmp_path / "run/control/task"
+    context.private_dir.mkdir(parents=True)
+    evaluation.freeze(context)
+    evaluation.stage(context, tmp_path / "stage")
+    registry = default_evaluation_registry()
+    evaluation.bind(context, registry, tmp_path / "workspace")
+    package_target = {"modality": "program", "candidate_kind": "solver_program", "feedback": "aggregate"}
+    target = {**package_target, **fields}
+    assert target["modality"] == backend_module.MODALITY
+    runner = evaluation_backend_from_config({**target, "split": "validation"}, registry=registry)
+    try:
+        assert backend_module.MODALITY in runner.capabilities().modalities
+    finally:
+        runner.close()
+        evaluation.close(None)
+
+
 def canned(replies):
     """Stand-in for the session lease: one reply per instance, keyed by instance id."""
     seen = []

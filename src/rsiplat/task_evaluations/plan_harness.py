@@ -209,7 +209,7 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
 
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
-        from rsiplat.score_backends.plan_harness import CANDIDATE_KIND, NAME, plan_harness_fingerprint
+        from rsiplat.score_backends.plan_harness import CANDIDATE_KIND, MODALITY, NAME, plan_harness_fingerprint
         target = super().prepare(context)
         missing = [name for name in self.agent_splits if name not in self.splits]
         if missing:
@@ -234,7 +234,12 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                          "agent_splits": list(self.agent_splits)})
         self.fingerprint = plan_harness_fingerprint(protocol)
         metric = target["metrics"][0]
-        return {**target, "adapter": NAME, "candidate_kind": CANDIDATE_KIND,
+        # The package's target describes its solver (modality "program"); the
+        # candidate here is a harness scored by Driver sessions, and the
+        # backend registered for it declares modality "llm". Keeping the
+        # package's modality refused every run at bind time
+        # ("unsupported modality=program") after its leases were up.
+        return {**target, "adapter": NAME, "candidate_kind": CANDIDATE_KIND, "modality": MODALITY,
                 "metrics": [metric, target["metrics"][1],
                             # A count is a measurement too (``passed`` is a threshold on the distance).
                             *({"id": name, "direction": spec["direction"], "public": self.feedback_detail == "measure"}

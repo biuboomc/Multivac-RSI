@@ -43,6 +43,8 @@ from rsiplat.score_backends.solver_checker import FEASIBLE_RATE, FEEDBACK_MODES,
 
 NAME = "checked_plan_harness"
 CANDIDATE_KIND = "agent_harness"
+#: What the evaluated candidate is measured through: Driver sessions, not a program.
+MODALITY = "llm"
 #: The fixed program a split's plans are packed as. ``$1`` is the instance
 #: directory, ``$2`` the output path the checker reads.
 PLAN_PROGRAM = """#!/bin/sh
@@ -405,12 +407,12 @@ def register_plan_harness_evaluation(registry, *, scorer, protocol):
     def backend(target):
         adapter(target)
         return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(name=NAME,
-            modalities=frozenset({"llm"}), candidate_kinds=frozenset({CANDIDATE_KIND}),
+            modalities=frozenset({MODALITY}), candidate_kinds=frozenset({CANDIDATE_KIND}),
             feedback_modes=frozenset(FEEDBACK_MODES)))
     registry.register("evaluation", NAME, adapter)
     registry.register("evaluation_backend", NAME, backend)
     return fingerprint
 
 
-__all__ = ["CANDIDATE_KIND", "NAME", "PLAN_PROGRAM", "PlanHarnessAdapter", "PlanHarnessScorer", "count_metrics",
+__all__ = ["CANDIDATE_KIND", "MODALITY", "NAME", "PLAN_PROGRAM", "PlanHarnessAdapter", "PlanHarnessScorer", "count_metrics",
            "extract_plan", "instance_prompt", "plan_harness_fingerprint", "register_plan_harness_evaluation"]
