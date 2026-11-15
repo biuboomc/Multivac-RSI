@@ -45,6 +45,19 @@ it into that form before the bound counts it; the bound itself never widens:
 
 A transport that serves an Agent's own engine keeps them off; a separate
 transport for such a client turns on only what it needs.
+
+Client-executed tool search. Codex sends ``{"type": "tool_search", "execution":
+"client"}`` for a model whose bundled metadata says ``supports_search_tool``
+(it matches a configured slug to that metadata by prefix, so
+``gpt-5.4-mini-azure`` gets ``gpt-5.4-mini``'s). The model asks with a
+``tool_search_call``; Codex searches its own deferred tool list (BM25, locally)
+and sends the matching definitions back as a ``tool_search_output`` input item
+of the next request. Nothing runs at the provider and nothing is fetched: the
+call and the definitions are request bytes like any function call and output,
+so they are admitted and counted as such. A ``tool_search`` without
+``execution: "client"`` is the provider-hosted search and is refused with the
+other server-side tools, and the tools a search returns must themselves be
+client tools.
 """
 from __future__ import annotations
 
@@ -85,7 +98,11 @@ _RESPONSES_FIELDS = frozenset({
     "client_metadata", "metadata", "user",
 })
 _RESPONSES_ITEMS = frozenset({"message", "function_call", "function_call_output", "custom_tool_call",
-                              "custom_tool_call_output", "reasoning", "additional_tools"})
+                              "custom_tool_call_output", "reasoning", "additional_tools",
+                              "tool_search_call", "tool_search_output"})
+#: The only tool search the bound covers: the client runs it over tools it
+#: already holds, so it adds request bytes and no provider-side work.
+_CLIENT_EXECUTION = "client"
 _RESPONSES_PARTS = frozenset({"input_text", "output_text", "refusal", "summary_text", "reasoning_text"})
 _INLINE_IMAGE_URL = re.compile(r"data:(image/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})\Z")
 _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg"})
@@ -389,10 +406,13 @@ class DeclaredApiBound:
         if not isinstance(items, list) or not items:
             raise ValueError("an input item sequence is required")
         def tools(value):
-            # Codex groups its function tools in namespaces; hosted tools are refused.
+            # Codex groups its function tools in namespaces; hosted tools are refused,
+            # and so is a tool search the provider would run (see the module docstring).
             return isinstance(value, list) and all(
                 isinstance(tool, dict) and (tool.get("type") in {"function", "custom"}
-                                            or tool.get("type") == "namespace" and tools(tool.get("tools", [])))
+                                            or tool.get("type") == "namespace" and tools(tool.get("tools", []))
+                                            or tool.get("type") == "tool_search"
+                                            and tool.get("execution") == _CLIENT_EXECUTION)
                 for tool in value)
         found = []
         def text(content):
@@ -405,6 +425,10 @@ class DeclaredApiBound:
             if kind not in _RESPONSES_ITEMS:
                 raise ValueError("unsupported input item or non-text input")
             if kind == "additional_tools" and not tools(item.get("tools")):
+                raise ValueError("server-side tools are not covered")
+            if kind in {"tool_search_call", "tool_search_output"} and (
+                    item.get("execution") != _CLIENT_EXECUTION
+                    or kind == "tool_search_output" and not tools(item.get("tools"))):
                 raise ValueError("server-side tools are not covered")
             if kind in {"message", "function_call_output", "custom_tool_call_output"} and not text(
                     item.get("content", item.get("output"))):

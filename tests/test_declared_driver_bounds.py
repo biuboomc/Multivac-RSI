@@ -186,3 +186,47 @@ def test_compatibility_options_are_chat_completions_only():
     with pytest.raises(ValueError, match="chat completions only"):
         create(driver=driver(api_protocol="responses", output_limit_parameter="max_output_tokens"),
                max_output_tokens=8192, fill_output_tokens=512)
+
+
+#: The items Codex 0.145 exchanges for a model whose bundled metadata supports
+#: tool search (captured offline against a localhost stub, 2026-11-16): the
+#: tool it offers, the model's call, and the definitions Codex found itself.
+CLIENT_TOOL_SEARCH = {"type": "tool_search", "execution": "client", "description": "Searches deferred tools.",
+                      "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}
+TOOL_SEARCH_CALL = {"type": "tool_search_call", "call_id": "s", "status": "completed", "execution": "client",
+                    "arguments": {"query": "spawn agent", "limit": 2}}
+TOOL_SEARCH_OUTPUT = {"type": "tool_search_output", "call_id": "s", "status": "completed", "execution": "client",
+                      "tools": [{"type": "namespace", "name": "multi_agent_v1", "description": "d",
+                                 "tools": [{"type": "function", "name": "spawn_agent", "parameters": {}}]}]}
+
+
+def responses_bound():
+    return create(driver=driver(api_protocol="responses", output_limit_parameter="max_output_tokens"),
+                  max_output_tokens=65536)
+
+
+def test_a_client_executed_tool_search_is_request_bytes_like_a_function_call():
+    """codex + gpt-5.4-mini-azure was refused as "server-side tools": Codex offers
+    tool_search for that slug, but runs the search itself, locally."""
+    bound = responses_bound()
+    body = json.loads(responses_request(max_output_tokens=100))
+    body["tools"] = [{"type": "function", "name": "exec_command"}, CLIENT_TOOL_SEARCH]
+    body["input"] += [TOOL_SEARCH_CALL, TOOL_SEARCH_OUTPUT]
+    payload = json.dumps(body).encode()
+    assert bound.bound_request("/responses", payload) == len(payload) + 1024 + 7 * 32 + 100
+
+
+@pytest.mark.parametrize("change", [
+    ("tools", {"type": "tool_search"}),                                    # hosted: the provider searches
+    ("tools", {**CLIENT_TOOL_SEARCH, "execution": "server"}),
+    ("input", {**TOOL_SEARCH_CALL, "execution": "server"}),
+    ("input", {k: v for k, v in TOOL_SEARCH_OUTPUT.items() if k != "execution"}),
+    ("input", {**TOOL_SEARCH_OUTPUT, "tools": [{"type": "web_search"}]}),  # a search cannot load a hosted tool
+    ("input", {**TOOL_SEARCH_OUTPUT, "tools": "x"}),
+])
+def test_a_tool_search_the_provider_would_run_is_still_refused(change):
+    field, value = change
+    body = json.loads(responses_request(max_output_tokens=100))
+    body.setdefault(field, []).append(value)
+    with pytest.raises(ValueError, match="server-side tools are not covered"):
+        responses_bound().bound_request("/responses", json.dumps(body).encode())
