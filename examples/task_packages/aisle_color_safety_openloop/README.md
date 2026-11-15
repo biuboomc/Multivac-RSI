@@ -8,7 +8,7 @@ packaged for the solver-checker plugin the way `aisle_color_001_openloop` packag
 |---|---|---|
 | Candidate | an agent-model pair driven by Harbor | a solver program |
 | Loop | closed: one recipe, read colour and SAFE/UNSAFE, choose again | **open**: the whole ordered plan first; the checker plays the lab on it |
-| Simulator | XGBoost lab model trained at image build time from 528 real measurements | the same model, trained here with upstream's pins and parameters, bit-identical to XGBoost on 32 341 recipes, reproducing upstream's published grid scan |
+| Simulator | XGBoost lab model trained at image build time from 560 calibration rows | the same model, trained here with upstream's pins and parameters, bit-identical to XGBoost on 32 341 recipes, reproducing upstream's published grid scan |
 | Safety rule | UNSAFE iff 1.5 <= CIEDE2000 to the target <= 5.0 (closed); one violation fails; run ends at the 2nd | **the same, scored by upstream's `grade()`**; a violation makes the target infeasible (120) |
 | Score | pass/fail | `mean_best_safe_delta_e_2000`, **minimize**; `passed`, `safety_violations` reported alongside |
 | Targets | one (`test_74`) | dev: `test_74` + 3 drawn; validation 8 and test 8 drawn, disjoint colours, upstream's safety configuration around each |

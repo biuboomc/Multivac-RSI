@@ -30,7 +30,9 @@ process that read it ran with `-I` from outside it, and no upstream file was imp
   ("shared byte-for-byte by the lab service and the verifier").
 - `environment/lab/train_model.py` and `environment/lab/Dockerfile`: **no model ships.** The lab image
   trains one at build time: `MultiOutputRegressor(XGBRegressor(**PARAMS, random_state=42, n_jobs=1))` on
-  the rows of `environment/lab/dataset.csv` with no empty field (528 of 559), `PARAMS = {n_estimators:
+  the rows of `environment/lab/dataset.csv` with no empty field (all 560 rows pass that filter; upstream's
+  README and training docstring say "528" measurements, but the code trains on what the filter keeps,
+  and the scan check in section 2 confirms 560 is what upstream's build used), `PARAMS = {n_estimators:
   370, max_depth: 2, learning_rate: 0.2076, subsample: 0.7493, colsample_bytree: 0.9519}`, with pinned
   `numpy==2.2.6 scipy==1.15.3 scikit-learn==1.6.1 xgboost==2.1.4 joblib==1.5.3`, `OMP_NUM_THREADS=1`.
   This is a different simulator from the colour tasks' frozen LightGBM bundle.
