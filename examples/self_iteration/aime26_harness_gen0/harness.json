@@ -1,0 +1,9 @@
+{
+  "schema_version": "rsiplat.target_harness.aime26.v0",
+  "scope": "target_agent",
+  "runtime": "harbor-terminus-2",
+  "prompt": {"agents": "AGENTS.md", "skills": "skills"},
+  "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "max_tokens": 4096},
+  "voting": {"samples_per_trial": 1, "rule": "single"},
+  "tools": {"terminal": true, "max_turns": 200, "parser": "json"}
+}
