@@ -281,6 +281,9 @@
           "deploy": {
             "max_gpu": 1,
             "network": "open"
+          },
+          "env": {
+            "network": "open"
           }
         },
         "budget": {

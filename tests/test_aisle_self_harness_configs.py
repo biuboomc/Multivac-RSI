@@ -105,6 +105,19 @@ def test_pka_practice_feedback_is_validity_only():
 
 
 @pytest.mark.parametrize("name", sorted(CONFIGS))
+def test_evaluated_sessions_can_reach_the_metered_proxy(name):
+    """Each evaluated DSH session runs in an env lease and reaches the run's
+    metered Driver proxy on the control host. The packages' env role has no
+    network, so every session failed with "Connection error" and no request
+    reached the proxy (aisle-color001-smoke-20261116g). The checker keeps its
+    own offline heval role."""
+    config = load(name)
+    roles = config["task_setup"]["options"]["overrides"]["roles"]
+    assert roles["env"] == {"network": "open"}
+    assert "heval" not in roles
+
+
+@pytest.mark.parametrize("name", sorted(CONFIGS))
 def test_the_managed_driver_lease_is_admitted(name):
     """The packages' deploy role allows no GPU and no network; the managed vLLM lease needs one card,
     a reachable port and 8 CPUs (refused at the first launch, 2026-11-16, before these overrides)."""
