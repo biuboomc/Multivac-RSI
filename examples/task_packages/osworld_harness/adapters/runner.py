@@ -134,8 +134,18 @@ class RunnerSettings:
     #: ``max_steps`` and the model is asked again, with no other cap. ``0`` ends
     #: the task on the first one (what this loop did before the option existed).
     max_invalid_replies: int | None = None
+    #: Outbound proxy for the loop container (upstream setup downloads and
+    #: evaluator gold files) and the VM guest (a task may install packages in
+    #: it, as upstream's own VMs, which have the internet, allow). ``None``, the
+    #: default, is no egress. ``{"proxy": URL, "no_proxy": [...]}`` from the
+    #: run config, normally ``{site:...}``; see :mod:`rsiplat.compute.egress`.
+    egress: object = None
 
     def __post_init__(self) -> None:
+        from rsiplat.compute.egress import EgressProxy
+
+        if not isinstance(self.egress, EgressProxy):
+            object.__setattr__(self, "egress", EgressProxy.from_config(self.egress))
         if self.provider_name != "docker":
             raise ValueError("OSWorld on a container device runs the upstream Docker VM image: provider_name=docker")
         if self.os_type != "Ubuntu":
@@ -173,7 +183,14 @@ class RunnerSettings:
             raise ValueError("the pinned OSWorld profile excludes proxy tasks: enable_proxy must be false")
 
     def protocol(self) -> dict[str, object]:
-        return asdict(self)
+        """Every setting, with egress described but its address left out of fingerprints and receipts."""
+        out = {key: value for key, value in asdict(self).items() if key != "egress"}
+        out["egress"] = self.egress.protocol() if self.egress is not None else None
+        return out
+
+    def guest_proxy_environment(self) -> dict[str, str] | None:
+        """The proxy variables the VM guest's shells and pip get, or ``None`` without egress."""
+        return self.egress.environment() if self.egress is not None else None
 
     def vm_environment(self) -> dict[str, str]:
         """The VM image's own settings: user-mode networking forwarding the OSWorld ports.
@@ -483,8 +500,13 @@ class OsWorldUnitRunner:
         if endpoint is not None and endpoint.transport == "shared_file":
             mounts = ((endpoint.bridge_root, _BRIDGE_PATH),)
         secrets = _secrets(endpoint)
+        # The loop downloads upstream setup files and gold files itself; the
+        # model relay is on its loopback (always direct) or, over TCP, at the
+        # endpoint's host, which is kept off the egress proxy.
+        bypass = (endpoint.base_url,) if endpoint is not None and endpoint.transport != "shared_file" else ()
         with self.containers.lease(name, settings.env_image, cpus=settings.env_cpus, mem_gb=settings.env_mem_gb,
-                                   network=settings.network, mounts=mounts, secrets=secrets):
+                                   network=settings.network, mounts=mounts, secrets=secrets,
+                                   egress=settings.egress, egress_bypass=bypass):
             self._exec(name, ["mkdir", "-p", _SOURCE_DIR, _WORK_ROOT], timeout_s=60)
             self.containers.copy_in(name, self.source_root / "desktop_env", _SOURCE_DIR + "/desktop_env",
                                     secrets=secrets)
@@ -526,6 +548,7 @@ class OsWorldUnitRunner:
                 "action_pause_s": settings.action_pause_s, "model_max_tokens": settings.model_max_tokens,
                 "vm_ready_timeout_s": settings.vm_ready_timeout_s,
                 "max_invalid_replies": settings.max_invalid_replies,
+                "guest_proxy": settings.guest_proxy_environment(),
                 "model": self._model(endpoint) if endpoint is not None else None,
                 "scripted_actions": list(scripted_actions) if scripted_actions is not None else None,
                 "screenshot_path": work + "/first.png" if screenshot_to is not None else None,

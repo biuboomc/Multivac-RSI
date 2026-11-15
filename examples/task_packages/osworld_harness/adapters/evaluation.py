@@ -46,7 +46,7 @@ def _safe_source_pin(value: Mapping[str, object] | None) -> dict[str, object]:
 
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     from rsiplat import driver_file_bridge
-    from rsiplat.compute import containers
+    from rsiplat.compute import containers, egress
 
     sources = {
         "evaluation.py": _sha256(Path(__file__)),
@@ -54,6 +54,7 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
         "unit_loop.py": _sha256(Path(__file__).with_name("unit_loop.py")),
         "rsiplat/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
         "rsiplat/compute/containers.py": _sha256(Path(containers.__file__)),
+        "rsiplat/compute/egress.py": _sha256(Path(egress.__file__)),
     }
     payload = json.dumps({"sources": sources, "protocol": dict(protocol)}, ensure_ascii=False,
                          sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -345,7 +346,8 @@ class OsWorldHarnessEvaluation:
                  model_max_tokens: int = 4096, action_pause_s: float = 1.0, enable_proxy: bool = False,
                  vm_cpus: int = 4, vm_ram_gb: int = 4, vm_mem_gb: int = 6, vm_disk_size_gb: int = 32,
                  vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
-                 network: str = "default", relay_port: int = 18790, max_invalid_replies: int | None = None):
+                 network: str = "default", relay_port: int = 18790, max_invalid_replies: int | None = None,
+                 egress: Mapping[str, object] | None = None):
         if not isinstance(source, str) or not source or "/" in source:
             raise ValueError("OSWorld source must name one configured source")
         if not isinstance(split, str) or not split:
@@ -361,7 +363,7 @@ class OsWorldHarnessEvaluation:
             model_max_tokens=model_max_tokens, action_pause_s=action_pause_s, enable_proxy=enable_proxy,
             vm_cpus=vm_cpus, vm_ram_gb=vm_ram_gb, vm_mem_gb=vm_mem_gb, vm_disk_size_gb=vm_disk_size_gb,
             vm_ready_timeout_s=vm_ready_timeout_s, env_cpus=env_cpus, env_mem_gb=env_mem_gb, network=network,
-            relay_port=relay_port, max_invalid_replies=max_invalid_replies)
+            relay_port=relay_port, max_invalid_replies=max_invalid_replies, egress=egress)
         self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
                                                                               settings=self.settings)
         self.resolver = None

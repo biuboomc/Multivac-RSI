@@ -146,8 +146,16 @@ class RunnerSettings:
     verifier_network: str = "open"
     grade_on_agent_error: bool = False
     ambient_env_names: tuple[str, ...] = ()
+    #: Outbound proxy for the target container (warmups, the evaluated agent's
+    #: own web tools) and for the verifier's dependency install only. ``None``,
+    #: the default, is no egress; see :mod:`rsiplat.compute.egress`.
+    egress: object = None
 
     def __post_init__(self):
+        from rsiplat.compute.egress import EgressProxy
+
+        if not isinstance(self.egress, EgressProxy):
+            object.__setattr__(self, "egress", EgressProxy.from_config(self.egress))
         if self.network not in {"none", "open"} or self.verifier_network not in {"none", "open"}:
             raise ValueError("WildClaw runner network must be none or open")
         if self.proxy_transport not in {"tcp", "shared_file"}:
@@ -196,6 +204,7 @@ class RunnerSettings:
             "verifier_network": self.verifier_network,
             "grade_on_agent_error": self.grade_on_agent_error,
             "ambient_env_names": list(self.ambient_env_names),
+            "egress": self.egress.protocol() if self.egress is not None else None,
         }
 
 
@@ -621,12 +630,21 @@ class WildClawOpenClawRunner:
     def _container_name(self, purpose: str, task: TaskSpec) -> str:
         return "rsi-wildclaw-" + purpose + "-" + task.id.lower()[:40] + "-" + uuid.uuid4().hex[:12]
 
-    def _container(self, name: str, *, network: str, secrets: Iterable[str], bridge_root: str | None = None):
-        """A platform container lease: started now, removed on every exit."""
+    def _container(self, name: str, *, network: str, secrets: Iterable[str], bridge_root: str | None = None,
+                   egress_proxy: ProxyEndpoint | None = None):
+        """A platform container lease: started now, removed on every exit.
+
+        ``egress_proxy`` (the model endpoint, kept direct) gives the container
+        the declared egress, when the run declares one; only the target gets it.
+        """
+        options = {}
+        if egress_proxy is not None and self.settings.egress is not None:
+            options = {"egress": self.settings.egress,
+                       "egress_bypass": (egress_proxy.base_url, self.settings.proxy_advertise_host)}
         return self.containers.lease(
             name, self.settings.image, cpus=self.settings.cpu, mem_gb=self.settings.mem_gb,
             pids_limit=self.settings.pids_limit, network=_CONTAINER_NETWORK[network], secrets=secrets,
-            mounts=((bridge_root, _DRIVER_BRIDGE_PATH),) if bridge_root is not None else ())
+            mounts=((bridge_root, _DRIVER_BRIDGE_PATH),) if bridge_root is not None else (), **options)
 
     def _stop(self, name: str, *, secrets: Iterable[str]) -> None:
         self.containers.stop(name, secrets=secrets)
@@ -652,7 +670,8 @@ class WildClawOpenClawRunner:
                           "rsi-wildclaw-put", destination], input_text=value, timeout_s=30,
                    secrets=secrets)
 
-    def _task_environment(self, task: TaskSpec, proxy: ProxyEndpoint, *, loopback_proxy: bool = False) -> tuple[str, tuple[str, ...]]:
+    def _task_environment(self, task: TaskSpec, proxy: ProxyEndpoint, *, loopback_proxy: bool = False,
+                          egress: bool = False) -> tuple[str, tuple[str, ...]]:
         values: dict[str, str] = {}
         for name in (*self.settings.ambient_env_names, *task.env_names):
             if name not in _CONTROLLED_ENV_NAMES and name in os.environ:
@@ -671,8 +690,36 @@ class WildClawOpenClawRunner:
             # localhost proxy, so clear every inherited proxy variable too.
             values.update({"NO_PROXY": "*", "no_proxy": "*", "http_proxy": "", "https_proxy": "",
                            "HTTP_PROXY": "", "HTTPS_PROXY": "", "all_proxy": "", "ALL_PROXY": ""})
+        if egress and self.settings.egress is not None:
+            # The declared egress proxy replaces whatever the image inherited;
+            # the model endpoint (loopback relay or the Host's proxy) stays direct.
+            values.update(self._egress_environment(proxy))
         text = "".join(name + "=" + shlex.quote(value) + "\n" for name, value in sorted(values.items()))
         return text, tuple(values.values())
+
+    def _egress_environment(self, proxy: ProxyEndpoint) -> dict[str, str]:
+        if self.settings.egress is None:
+            return {}
+        return self.settings.egress.environment(bypass=(proxy.base_url, self.settings.proxy_advertise_host))
+
+    #: A warmup line that installs Python packages. Upstream grades in the
+    #: container the agent ran in; this evaluator grades in a fresh verifier,
+    #: so the packages a task's checker imports are installed there too.
+    _PIP_WARMUP = re.compile(r"\s*(pip3?|python3? -m pip) install\b")
+
+    def _install_grader_dependencies(self, name: str, task: TaskSpec, proxy: ProxyEndpoint, *,
+                                     secrets: Iterable[str]) -> None:
+        commands = [line for line in task.warmup if self._PIP_WARMUP.match(line) and not line.rstrip().endswith("&")]
+        if not commands:
+            return
+        environment = self._egress_environment(proxy)
+        exports = "".join("export " + key + "=" + shlex.quote(value) + "; " for key, value in sorted(environment.items()))
+        for command in commands:
+            # The proxy is in this command's environment only, never in the
+            # task environment file the checker itself runs with.
+            self._exec(name, ["/bin/bash", "-lc", exports + 'export PATH="$HOME/.local/bin:$PATH"; eval "$1"',
+                              "rsi-wildclaw-grader-deps", command],
+                       timeout_s=min(300, self.settings.task_timeout_s), secrets=secrets)
 
     @staticmethod
     def _provider_model(proxy: ProxyEndpoint) -> str:
@@ -831,11 +878,12 @@ class WildClawOpenClawRunner:
             background = command.rstrip().endswith("&")
             payload = command.rstrip()[:-1].strip() if background else command
             if background:
-                script = ('set -a; . "$1"; set +a; cd ' + _WORKSPACE_PATH
+                script = ('set -a; . "$1"; set +a; export PATH="$HOME/.local/bin:$PATH"; cd ' + _WORKSPACE_PATH
                           + '; nohup /bin/bash -lc "$2" >/tmp/rsi-wildclaw-warmup-' + str(index)
                           + '.log 2>&1 < /dev/null &')
             else:
-                script = 'set -a; . "$1"; set +a; cd ' + _WORKSPACE_PATH + '; eval "$2"'
+                script = ('set -a; . "$1"; set +a; export PATH="$HOME/.local/bin:$PATH"; cd ' + _WORKSPACE_PATH
+                          + '; eval "$2"')
             self._exec(name, ["/bin/bash", "-lc", script, "rsi-wildclaw-warmup", _TASK_ENV_PATH, payload],
                        timeout_s=min(300, self.settings.task_timeout_s), secrets=secrets)
 
@@ -941,7 +989,10 @@ class WildClawOpenClawRunner:
             task_evidence = evidence_root / ("task-" + task.id)
             target_proxy = self._target_proxy(proxy)
             task_env, task_secrets = self._task_environment(task, target_proxy,
-                                                             loopback_proxy=proxy.transport == "shared_file")
+                                                             loopback_proxy=proxy.transport == "shared_file",
+                                                             egress=True)
+            # The checker runs without the egress proxy.
+            grade_env, _ = self._task_environment(task, target_proxy, loopback_proxy=proxy.transport == "shared_file")
             secrets = tuple({proxy.api_key, *task_secrets})
             started = time.monotonic()
             transcript_sha = None
@@ -963,7 +1014,7 @@ class WildClawOpenClawRunner:
                     bridge_root = proxy.bridge_root if proxy.transport == "shared_file" else None
                     target = containers.enter_context(self._container(
                         self._container_name("target", task), network=self.settings.network, secrets=secrets,
-                        bridge_root=bridge_root))
+                        bridge_root=bridge_root, egress_proxy=target_proxy))
                     self._copy_to(target, public_input, _APP_PATH, secrets=secrets)
                     self._prepare_workspace(target, copy_from_app=True, secrets=secrets)
                     self._copy_to(target, candidate, "/root", secrets=secrets)
@@ -1005,7 +1056,8 @@ class WildClawOpenClawRunner:
                             secrets=secrets, bridge_root=bridge_root))
                         self._copy_to(verifier, task.workspace, _APP_PATH, secrets=secrets)
                         self._start_file_relay(verifier, proxy, task, secrets=secrets)
-                        score, _ = self._grade(verifier, task, verifier_workspace, transcript, task_env=task_env,
+                        self._install_grader_dependencies(verifier, task, target_proxy, secrets=secrets)
+                        score, _ = self._grade(verifier, task, verifier_workspace, transcript, task_env=grade_env,
                                                secrets=secrets)
                         value = score.get("overall_score")
                         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):

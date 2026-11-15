@@ -1,0 +1,11 @@
+{
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "egress": {"proxy": "{site:cua_egress_proxy}"}
+        }
+      }
+    }
+  }
+}

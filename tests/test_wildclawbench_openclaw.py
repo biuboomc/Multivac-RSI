@@ -775,3 +775,33 @@ def test_every_global_the_runner_reads_is_defined():
 
     walk(symtable.symtable(source, module.__file__, "exec"))
     assert missing == set()
+
+
+
+# ------------------------------------------------------------------ declared egress
+def test_wildclaw_egress_is_for_the_target_and_the_graders_install_only(tmp_path):
+    module = _adapter_module()
+    runner_module = importlib.import_module(module.__package__ + ".runner")
+    settings = runner_module.RunnerSettings(image="img@sha256:" + "0" * 64, proxy_advertise_host="control.test",
+                                            egress={"proxy": "http://192.0.2.10:3128"})
+    assert "192.0.2.10" not in json.dumps(settings.protocol()) and settings.protocol()["egress"]["enabled"]
+    runner = runner_module.WildClawOpenClawRunner.__new__(runner_module.WildClawOpenClawRunner)
+    runner.settings = settings
+    proxy = runner_module.ProxyEndpoint("http://127.0.0.1:18790/v1", "k", "m", "s")
+    task = SimpleNamespace(env_names=(), warmup=("pip install openai Pillow", "npm install -g agent-browser",
+                                                 "python3 /tmp_workspace/server.py &"))
+    target_env, _ = runner._task_environment(task, proxy, loopback_proxy=True, egress=True)
+    grade_env, _ = runner._task_environment(task, proxy, loopback_proxy=True)
+    assert "HTTPS_PROXY=http://192.0.2.10:3128" in target_env
+    assert "control.test" in target_env and "127.0.0.1" in target_env
+    assert "192.0.2.10" not in grade_env  # the checker itself runs without egress
+    calls = []
+    runner._exec = lambda name, argv, **options: calls.append(argv)
+    runner._install_grader_dependencies("verifier", task, proxy, secrets=())
+    assert len(calls) == 1 and calls[0][-1] == "pip install openai Pillow"
+    assert "export HTTPS_PROXY=http://192.0.2.10:3128;" in calls[0][2]
+    # Without egress the install still runs (the image may carry its own index), unproxied.
+    runner.settings = runner_module.RunnerSettings(image="img@sha256:" + "0" * 64, proxy_advertise_host="control.test")
+    calls.clear()
+    runner._install_grader_dependencies("verifier", task, proxy, secrets=())
+    assert len(calls) == 1 and "PROXY" not in calls[0][2]

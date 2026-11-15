@@ -46,7 +46,7 @@ def _sha256(path: Path) -> str:
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     """Pin code plus task bytes/configuration, never a provider credential."""
     from rsiplat import driver_file_bridge
-    from rsiplat.compute import containers
+    from rsiplat.compute import containers, egress
 
     sources = {
         "evaluation.py": _sha256(Path(__file__)),
@@ -54,6 +54,7 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
         "openclaw_harness.py": _sha256(Path(__file__).with_name("openclaw_harness.py")),
         "rsiplat/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
         "rsiplat/compute/containers.py": _sha256(Path(containers.__file__)),
+        "rsiplat/compute/egress.py": _sha256(Path(egress.__file__)),
     }
     manifest = {"sources": sources, "protocol": dict(protocol)}
     encoded = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -419,7 +420,7 @@ class WildClawBenchEvaluation:
                  grader_timeout_s: int = 180, driver_relay_port: int = 18790,
                  input_max_bytes: int = 8 << 30, output_max_bytes: int = 256 << 20,
                  network: str = "open", verifier_network: str = "open", grade_on_agent_error: bool = False,
-                 ambient_env_names: Sequence[str] = ()):
+                 ambient_env_names: Sequence[str] = (), egress: Mapping[str, object] | None = None):
         if not isinstance(source, str) or not source.strip() or "/" in source:
             raise ValueError("WildClaw source must name one configured source")
         profile = _load_task_profile(task_profile) if task_profile is not None else None
@@ -462,7 +463,7 @@ class WildClawBenchEvaluation:
             proxy_transport=transport.get("delivery", "tcp"),
             input_max_bytes=input_max_bytes, output_max_bytes=output_max_bytes, network=network,
             verifier_network=verifier_network, grade_on_agent_error=grade_on_agent_error,
-            ambient_env_names=tuple(ambient_env_names),
+            ambient_env_names=tuple(ambient_env_names), egress=egress,
         )
         if transport["advertise_host"] != self.settings.proxy_advertise_host:
             raise ValueError("WildClaw proxy_advertise_host must match driver_transport.advertise_host")
