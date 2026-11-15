@@ -940,7 +940,8 @@ def test_both_configs_declare_a_reasoning_allowance():
     from pathlib import Path as _Path
 
     root = _Path(__file__).resolve().parents[1]
-    for name in ("val_epfl6_rsihub.json", "val_epfl6_flashrsi.json"):
+    for name in ("val_epfl6_rsihub.json", "val_epfl6_flashrsi.json",
+                 "val_tasr26_rsihub.json", "val_tasr26_flashrsi.json"):
         doc = json.loads((root / "examples/run_configs" / name).read_text(encoding="utf-8"))
         allowance = doc["loop"]["driver"].get("reasoning_allowance")
         assert isinstance(allowance, int) and allowance > 0, name

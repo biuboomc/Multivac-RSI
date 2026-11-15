@@ -178,6 +178,10 @@
           "as": "solver"
         }
       },
+      "improvement_objects": {
+        "tasr26-solver-harness": "workspace:",
+        "tasr26-benchmark-data": "source:data"
+      },
       "final": {
         "candidates": [
           "baseline-solver",
