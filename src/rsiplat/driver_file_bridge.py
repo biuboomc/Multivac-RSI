@@ -98,6 +98,21 @@ requests, responses = root / "requests", root / "responses"
 api_key, operation, scope = config["api_key"], config["operation"], config["scope_id"]
 deadline_s, max_body = float(config["timeout_s"]), int(config["max_body_bytes"])
 
+def hand_to_host(descriptor):
+    # The Host bridge reads this file as the user that created the bridge
+    # directory. A relay running as root in a container (OSWorld's loop
+    # container, WildClawBench's task container) created it root-owned 0600,
+    # and every request failed Host-side with PermissionError. Give the file to
+    # the directory's owner; keep 0600, it carries the scoped token. Only if
+    # that is refused (a root-squashing mount) fall back to world-readable.
+    owner = requests.stat()
+    if os.fstat(descriptor).st_uid == owner.st_uid:
+        return
+    try:
+        os.fchown(descriptor, owner.st_uid, owner.st_gid)
+    except OSError:
+        os.fchmod(descriptor, 0o644)
+
 def write_request(request_id, value):
     temporary = requests / ("." + request_id + "." + uuid4().hex + ".tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
@@ -105,6 +120,7 @@ def write_request(request_id, value):
         flags |= os.O_NOFOLLOW
     descriptor = os.open(temporary, flags, 0o600)
     try:
+        hand_to_host(descriptor)
         encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         view = memoryview(encoded)
         while view:

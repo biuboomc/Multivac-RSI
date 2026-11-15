@@ -234,3 +234,27 @@ def test_a_configuration_with_no_driver_has_nothing_to_pre_flight(declared):
     reading = module.probe_driver(config, {KEY_ENV: PROBE_KEY})
     assert reading.outcome == "not_probed" and reading.billed is False
     assert "no agent.driver" in reading.reason
+
+
+def test_a_self_iteration_driver_is_probed_at_the_generation_it_resolves(tmp_path):
+    """``{self_driver_base_url}``/``{self_driver_model}`` are bound by the run, not the launcher.
+
+    The pre-flight used to send the literal placeholder, so every self-iteration
+    example (OSWorld, WildClawBench, ...) was refused as could_not_bill with
+    "unknown url type" before any request left the host.
+    """
+    module = launcher()
+    harness = ROOT / "examples/self_iteration/osworld_target_gen0"
+    with _Gateway(BILLS) as gateway:
+        config = {
+            "agent": {"driver": {"kind": "openai_compatible", "base_url": "{self_driver_base_url}",
+                                 "model": "{self_driver_model}", "api_key_env": KEY_ENV,
+                                 "api_protocol": "chat_completions"}},
+            "self_iteration": {"subject": "harness", "initial": {
+                "driver": {"base_url": gateway.base_url, "model": "probe-model"},
+                "harness": {"path": str(harness), "scope": "target_agent", "runtime": "osworld"}}},
+        }
+        reading = module.probe_driver(config, {KEY_ENV: PROBE_KEY}, tmp_path)
+        assert gateway.sent == ["/v1/chat/completions"]
+    assert reading.outcome == "billed" and reading.billed is True
+    assert reading.to_dict()["model"] == "probe-model"
