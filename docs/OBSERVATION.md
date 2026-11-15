@@ -15,11 +15,12 @@ keep working. How an image in the workspace reaches the driver model and how it 
 |---|---|---|---|
 | **Source** | A raw observable: a staged file, an environment's per-step screenshot or accessibility tree. It has a modality, an origin and a visibility ceiling (`visible_to`: the roles that may ever read it). | task package, benchmark adapter | `observation/sources.py` |
 | **Channel** | What one role actually perceives: one or more sources, a transform, a delivery and a budget (image count, bytes per image and in total, pixels, history length). | package default; the run may narrow it | `observation/channels.py` |
-| **Transform** | The program that turns a channel's sources into what the role receives. This version runs only `identity`. | registered plugin (`rsiplat.observation_transforms`) | `observation/transforms.py` |
+| **Transform** | The program that turns a channel's sources into what the role receives. A package's channels run `identity`; a derived channel runs `agent_script`. | registered plugin (`rsiplat.observation_transforms`), or the Agent for a derived channel | `observation/transforms.py` |
 | **Delivery** | How a channel reaches its role: `workspace_file` (the platform stages it), `step_request` (the benchmark adapter puts it into each model request). `tool_result` is reserved. | platform | `observation/delivery.py` |
 | **Capability matrix** | Engine × model × modality, plus request features a model or gateway rejects. The launch preflight is built on it. | engine classes, driver presets, site profile | `observation/capabilities.py` |
 | Sealing | Material no role may hold, recognised by content. | run (`agent.observations.sealed`) | `observation/sealing.py` |
 | Plan | A run's `observation:` section resolved against the package, with a digest. | platform | `observation/plan.py` |
+| Derived channel | A channel the Agent defines at run time: a script over sources it can already see, run in an offline lease, versioned with the plan. | the run's Agent, or the layer above it | `observation/derived.py` |
 
 ## Two roles
 
@@ -38,7 +39,7 @@ The two roles follow different rules:
 | A role reads only its visible set | The package's `visible_to` on each source sets the ceiling. A run may narrow a role's set but never widen it past the ceiling. Every source a role's channels read must be in its set. |
 | A file outside the Agent's visible set is refused | When the stage is indexed, a staged file that matches a declared workspace source outside `outer_agent`'s set is refused. |
 | Held-out material is never visible | Sealing is by content. A staged file whose bytes equal a sealed file is refused, whatever its name. No visibility setting relaxes this. |
-| The Agent cannot change any of it | The visible sets come from the package and the run configuration. Nothing the Agent writes is read as either. |
+| The Agent cannot change any of it | The visible sets come from the package and the run configuration. Nothing the Agent writes is read as either. A derived channel adds what the Agent perceives, never what it may read: its inputs must already be in the visible set. |
 
 ## How a task declares
 
@@ -78,7 +79,8 @@ Source fields:
 
 - `modality` is one of `text`, `image`, `audio`, `video`. This version delivers only image channels.
 - `origin` is `workspace_files` or `environment_step`. `evaluation_feedback`, `rollout_recording` and
-  `transform_output` are reserved and refused.
+  `transform_output` are reserved and refused. A transform's output is a derived channel, which the Agent
+  defines at run time (below), not a source a package declares.
 
 ## How a run overrides
 
@@ -174,6 +176,159 @@ The `inner_model` role is bound by whoever calls the model under test, which is 
 version has no hook for the plugin to declare that binding, so inner channels are recorded as
 `{"checked": false}` rather than checked.
 
+## Derived channels
+
+An Agent may define channels of its own. A layer above may define them for the Agent of a strictly lower
+layer. A derived channel is a small script that reads sources the receiving Agent can already see and
+writes text or image files for it to look at. Examples are a table read off the spectra, or a cropped or
+annotated image. Code: `observation/derived.py`.
+
+### Definition
+
+The definition (`rsiplat.observation_channel.v1`) is data:
+
+```json
+{"schema_version": "rsiplat.observation_channel.v1",
+ "id": "peak_table", "modality": "text", "description": "what the files are",
+ "inputs": ["dev_spectra"],
+ "transform": {"files": {"main.py": "..."}, "entry": "main.py", "argv": [],
+               "cpu": 1, "mem_gb": 2, "timeout_s": 300},
+ "budget": {"max_files": 16, "max_bytes_per_file": 65536, "max_total_bytes": 900000,
+            "model_calls": 0, "max_output_tokens": 2048},
+ "layer": 0, "note": "why"}
+```
+
+Field rules:
+
+- `id` is a new lower-case id. It may not be a package channel or source.
+- `modality` is `text` or `image`.
+- `inputs` lists source ids, at most 8.
+- `layer` is optional and names which layer's Agent receives the channel.
+- The transform has no field for network, image, mounts or GPU. A definition that names one is refused.
+- `role: inner_model` is refused. What the model under test perceives is not edited here.
+
+### The one path
+
+A definition always travels as a loop patch (`rsiplat.loop_patch.v1`) whose ops are all
+`{"op": "define_channel", "channel": {...}}`. Its `base_version` is the receiving run's **observation-plan
+digest**, not a loop structure's.
+
+There are two ways to send it:
+
+| Sender | Command | Gate operation |
+|---|---|---|
+| The run's own Agent | `rsiplat observation define --channel <file.json> -m "<why>"`, or `--patch <file.json>` for a whole patch. `--base-version` defaults to the current digest. | `observation.patch` |
+| The layer above | `rsiplat layer commit-patch -m "<why>" --patch <file.json>`. This ends the activation, like any commit. | `layer.commit_patch`, which the lower run receives as `layer_apply_patch` |
+
+Both reach `DerivedChannels.install`, the one place a definition is checked.
+
+A patch carries either `define_channel` ops or loop ops, never both. `apply_patch` refuses `define_channel`,
+because a loop structure has no observation plan.
+
+`rsiplat observation status` (gate `observation.status`) shows:
+
+- the plan version and digest;
+- the visible sources;
+- each derived channel and its state (`pending`, `delivered`, `refused`, `failed`, `superseded`);
+- the definition template, the script protocol and the limits.
+
+From above, `rsiplat layer status` carries the same view as `observation`.
+
+### What is checked
+
+| Check | Refusal code |
+|---|---|
+| Patch shape, and `base_version` equal to the current plan digest | `invalid`, `conflict` |
+| Every input is in the receiver's `outer_agent` visible set and is a `workspace_files` source. The reason names the inputs and the visible set. | `not_visible` |
+| A layer's patch names only a strictly lower layer (author `L<k>`, target `< k`). A run's own Agent may define channels only for itself. | `not_allowed` |
+| The script, as an `rsiplat.opdef.v1` definition of kind `script`, passes the closed key set, CPU ≤ 4, `mem_gb`, `timeout_s` and the evaluator-side path scan (`opdef-path-scan`). | `invalid`, `review` |
+
+Every refusal is journaled as `observation_channel_refused`, with its code and reason. One refused op
+refuses the whole patch, and nothing changes.
+
+### Versioning
+
+A new or changed definition becomes a new plan version, recorded in `control/observation/versions.jsonl`
+and `vNNNN.json`. Each version records its parent, digest, author, round and the channel refs.
+`v0000` is the configuration's own plan. A resubmitted identical definition is not a new version.
+
+When a new version is recorded:
+
+- the plan gains the channel, with transform `{"plugin": "agent_script", "definition": "<id>@sha256:…",
+  "script": "observe.<id>@sha256:…", "inputs": [...]}`, so the plan digest changes;
+- `control/observation.json` is rewritten with the new `digest` and `version`, the `launch_digest`, and the
+  `derived` ids;
+- the script is stored content-addressed in `loop/opdefs`;
+- the journal gets `loop_op_reviewed` (kind `observation_transform`), `observation_channel_defined` and
+  `observation_plan_versioned`.
+
+### Running the transform
+
+The transform runs in an `env` script lease (`rsiplat.script_lease`) with these limits:
+
+- no GPU;
+- the definition's CPU (≤ 4, and ≤ the run's `max_cpu_per_lease`) and memory;
+- the run's `env` network policy, which must be `none`. Otherwise the channel is refused with code
+  `network`, and no lease is requested.
+
+The lease is given only two things. `/job/code` holds the definition's files. `/job/part/<source>/<path>`
+holds copies of the input sources' staged files. A staged file with sealed bytes is refused before it is
+copied.
+
+The entry is run as `python3 main.py --inputs IN.json --part /job/part --out OUT.json`. `IN.json` holds:
+
+- `inputs`: `[{source, path, sha256}]`;
+- `responses`;
+- `model_calls_left`.
+
+`OUT.json` is one of:
+
+- `{"items": [{"name": "x.txt", "text": "..."}]}` for a text channel;
+- `{"items": [{"name": "x.png", "base64": "..."}]}` for an image channel.
+
+**Model calls.** When the budget declares `model_calls > 0`, a phase may instead write
+`{"model_requests": [{"messages": [...], "system": "...", "max_tokens": N}]}`. The Host sends each request
+through the run's own metered driver client (`configured_model_client`: the driver bound, then the run's
+token budget). It then runs the script again, with the replies as `responses`. The lease itself never has
+a network route.
+
+A request beyond the declared count, or above `max_output_tokens`, is refused with code `budget` before
+the driver is called. The calls and tokens are recorded as the channel's `budget_charge`. The lease is
+charged like any lease.
+
+### Output, sealing and delivery
+
+The items are written to `control/observation/derived/<version>/<id>/stage/observations/<id>/`. They are
+then indexed with `index_observations(sealed=, hidden=)`, against the run's sealed digests and the hidden
+sources' globs.
+
+- An image is sniffed, and its extension must match its type.
+- A text file must be UTF-8 and named `.txt`, `.md`, `.csv`, `.tsv` or `.json`.
+- A file with sealed bytes refuses the whole output, with code `sealed` and journal
+  `observation_output_refused`. Nothing is delivered.
+
+What passes is copied into the receiving Agent's workspace (the submission workspace mount) under
+`observations/<id>/`, and indexed in `observations/index.json` there. Each channel's index entry carries
+`provenance`:
+
+- `transform`;
+- `definition_sha256`;
+- `input_sha256`, over every input's source, path and sha256;
+- `version`;
+- `author`.
+
+`control/observation/derived/<version>/<id>/provenance.json` adds the inputs, the lease id, the outputs
+and the budget charge. The journal records `observation_channel_delivered`. A transform whose definition
+was replaced while it ran is `superseded`, and the newer version delivers instead.
+
+The channel appears in the Agent's index on its next round, once its transform has run. The opening brief
+of an Agent that observes declared channels has one paragraph saying the capability exists. It says how
+to define a channel, and not which channel to write. A layer's activation brief has the same line for the
+layer below.
+
+Wiring: the configured task setup binds this after the worker workspace (`bind_derived_observation`). It
+registers the gate's `observation.*` operations and, in a stack, attaches it to the run's `LayerLink`.
+
 ## Records
 
 | Record | What | When |
@@ -183,6 +338,7 @@ version has no hook for the plugin to declare that binding, so inner channels ar
 | `--check` output `observation_digest` | the digest | same |
 | `observation.json` beside an evaluation receipt (`heval/evaluation_runs/<attempt>/`, and each final label's receipt directory), plus `observation_digest` on the `submit` / `final_evaluation_completed` journal rows | the digest and the channels | when an `inner_model` channel feeds the thing being scored |
 | `control/result.json` `observation`, and `observation_digest` on each receipt it reports | the digest | same as the records it reads |
+| `control/observation/` (`versions.jsonl`, `vNNNN.json`, `states.json`, `derived/<version>/<id>/provenance.json`, `index.json`), journal `observation_channel_defined` / `observation_plan_versioned` / `observation_channel_delivered` / `observation_channel_refused` / `observation_output_refused` | the derived channels, their versions, provenance and refusals | when a derived channel is defined |
 
 The digest covers everything that decides what a role perceives:
 
