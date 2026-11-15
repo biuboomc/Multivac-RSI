@@ -142,6 +142,33 @@ def retry_after_s(error: BaseException, *, now: Callable[[], float] = time.time)
     return max(0.0, seconds)
 
 
+_ERROR_TOKEN = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+
+
+def upstream_error_facts(error: BaseException) -> dict[str, str]:
+    """The provider's own ``code`` / ``type`` for an HTTP refusal, for the run journal.
+
+    Only those two identifiers, and only when each is a short plain token
+    (``insufficient_quota``, ``rate_limit_exceeded``, ``new_api_error``):
+    never the provider's message, which can echo request text or a key.
+    A 403 alone does not say whether the gateway refused the model, the
+    endpoint, the size or the key; these two fields usually do.
+    """
+    if not isinstance(error, HTTPError):
+        return {}
+    try:
+        raw = error.read(1 << 16)
+        parsed = json.loads(raw.decode("utf-8", errors="replace")) if raw else None
+    except Exception:  # noqa: BLE001 - an unreadable body states nothing
+        return {}
+    code, kind, _ = _error_body_fields(parsed)
+    facts = {}
+    for name, value in (("provider_error_code", code), ("provider_error_type", kind)):
+        if isinstance(value, (str, int)) and not isinstance(value, bool) and _ERROR_TOKEN.fullmatch(str(value)):
+            facts[name] = str(value)
+    return facts
+
+
 def _error_body_fields(body: object) -> tuple[Any, Any, Any]:
     """``(code, type, message)`` as the body states them, at either nesting.
 

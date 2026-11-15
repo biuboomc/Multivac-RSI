@@ -204,9 +204,10 @@ class DriverStreamProxy:
                     # Do not expose provider exception text or retry upstream.
                     # 502 lets the harness client retry with a new request.
                     if owner.on_failure is not None:
+                        from rsiplat.agent_driver import upstream_error_facts
                         try:owner.on_failure(error_type=type(failure).__name__,
                             http_status=getattr(failure,'code',None) if type(getattr(failure,'code',None)) is int else None,
-                            response_started=started)
+                            response_started=started,**upstream_error_facts(failure))
                         except Exception:pass
                     if not started:self.error(502,'driver_upstream_failed')
                 finally:

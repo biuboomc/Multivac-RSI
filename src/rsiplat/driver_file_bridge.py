@@ -353,15 +353,20 @@ class SharedFileDriverBridge:
         except (ValueError, DriverUsageUnavailable) as failure:
             if self.on_rejection is not None:
                 with suppress(Exception):
-                    self.on_rejection(error_type=type(failure).__name__, request_shape=shape)
+                    # ``reason`` is this platform's own message about the
+                    # request (as the TCP proxy journals it), never provider text.
+                    self.on_rejection(error_type=type(failure).__name__, request_shape=shape,
+                                      reason=str(failure)[:200] or None)
             result = self._error(400, "driver_request_or_usage_invalid")
         except Exception as failure:
             if self.on_failure is not None:
+                from rsiplat.agent_driver import upstream_error_facts
+
                 with suppress(Exception):
                     self.on_failure(error_type=type(failure).__name__,
                                     http_status=(getattr(failure, "code", None)
                                                  if type(getattr(failure, "code", None)) is int else None),
-                                    response_started=False)
+                                    response_started=False, **upstream_error_facts(failure))
             result = self._error(502, "driver_upstream_failed")
         finally:
             with suppress(FileNotFoundError):
