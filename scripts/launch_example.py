@@ -91,7 +91,8 @@ PLACEHOLDERS = {"REPLACE_WITH_CONTROL_HOST": "control_host", "REPLACE_WITH_EGRES
 #: The cost of True is one token per launch and one round trip. It is bounded
 #: because the pre-flight decides for itself whether it can run at all: with no
 #: ``agent.driver``, no value for the driver's ``api_key_env``, or no route to
-#: the endpoint, it reports NOT_PROBED and the launch proceeds. ``--check-only``
+#: the endpoint, or a Driver the run deploys itself (``driver_service``), it
+#: reports NOT_PROBED and the launch proceeds. ``--check-only``
 #: never probes, and ``run_config.check`` stays entirely offline.
 PROBE_DRIVER_BY_DEFAULT = True
 
@@ -526,6 +527,9 @@ def probe_driver(config: dict, env: dict, config_dir: Path | None = None):
     variable therefore gets NOT_PROBED, which is the correct reading: nothing
     was established, and nothing was sent anywhere.
 
+    A run that deploys its own Driver (``driver_service``) is NOT_PROBED: the
+    endpoint does not exist yet, and the service probes itself after it does.
+
     Scope, stated because it is narrower than "the launch is pre-flighted":
     this probes the top-level ``agent.driver`` only. A layer stack's lower
     layers, a ``loop.driver`` and a task evaluation's monitor driver each carry
@@ -537,6 +541,20 @@ def probe_driver(config: dict, env: dict, config_dir: Path | None = None):
     if not isinstance(declared, dict) or not declared:
         return DriverProbe(NOT_PROBED, reason="this run configuration declares no agent.driver, "
                                               "so there is no credential to pre-flight")
+    service = config.get("driver_service")
+    if isinstance(service, dict) and service:
+        # A managed Driver has no endpoint before the run: the controller
+        # leases the card, starts the server and binds agent.driver to it, so
+        # the declared base_url is a placeholder (``*.invalid``) and a
+        # completion sent to it is answered by the egress proxy -- a 502 that
+        # reads as could_not_bill and refused every managed launch that did not
+        # pass --no-probe-driver. The service checks itself once it exists: a
+        # bounded completion, the replays and the tool-call round trip, in
+        # control/driver_service/reviewed_receipt.json, before the Agent starts.
+        return DriverProbe(NOT_PROBED, reason="agent.driver is served by this run's driver_service "
+                                              f"({service.get('plugin', 'unnamed')!s}); its endpoint "
+                                              "exists only once the run deploys it, and the service's "
+                                              "own probe is recorded in its receipt")
     values = self_iteration_values(config, config_dir)
     if values:
         declared = {key: _expand_values(value, values) for key, value in declared.items()}

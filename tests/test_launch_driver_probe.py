@@ -236,6 +236,25 @@ def test_a_configuration_with_no_driver_has_nothing_to_pre_flight(declared):
     assert "no agent.driver" in reading.reason
 
 
+def test_a_managed_driver_is_not_probed_before_the_run_deploys_it():
+    """A ``driver_service`` run has no endpoint yet; its placeholder is never sent anything.
+
+    The AISLE and self-weights examples declare ``http://managed-driver.invalid/v1``
+    and let the run bind the served model. The pre-flight used to send a
+    completion there; the egress proxy answered 502, which reads as
+    could_not_bill, so every managed launch needed --no-probe-driver.
+    """
+    module = launcher()
+    with _Gateway(OUT_OF_QUOTA) as gateway:
+        config = {"driver_service": {"plugin": "managed-vllm"},
+                  "agent": {"driver": {"kind": "local_serve", "base_url": gateway.base_url,
+                                       "model": "served-model", "api_protocol": "chat_completions"}}}
+        reading = module.probe_driver(config, {KEY_ENV: PROBE_KEY})
+        assert gateway.sent == []
+    assert reading.outcome == "not_probed" and reading.billed is False
+    assert "driver_service" in reading.reason and "managed-vllm" in reading.reason
+
+
 def test_a_self_iteration_driver_is_probed_at_the_generation_it_resolves(tmp_path):
     """``{self_driver_base_url}``/``{self_driver_model}`` are bound by the run, not the launcher.
 
