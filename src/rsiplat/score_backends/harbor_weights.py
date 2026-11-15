@@ -61,6 +61,23 @@ def stage_runtime(directory):
     return Path(directory)
 
 
+def bypass_proxy_for(env, url):
+    """Add ``url``'s host to the NO_PROXY variables of ``env`` (in place) and return ``env``.
+
+    The job runner's model calls go to the token proxy. On the serving lease that is a pod
+    address, which a site's NO_PROXY may name only as a CIDR range, and the job runner's HTTP
+    client does not match ranges: v02gpu-c2-aime26-20261115b sent every trial's model call
+    through the cluster's HTTP proxy and got 502 back. The exact host always matches.
+    """
+    host = urllib.parse.urlsplit(url).hostname
+    for key in ("NO_PROXY", "no_proxy"):
+        names = [name for name in env.get(key, "").split(",") if name]
+        if host and host not in names:
+            names.append(host)
+        env[key] = ",".join(names)
+    return env
+
+
 def read_credentials(files, environ=None):
     """Values for the environment's credential variables: from a Host file, or
     (path ``None``) from the controller's own environment. Never logged."""
@@ -256,6 +273,7 @@ class HarborWeightsScorer:
                                              evidence=evidence)
             else:
                 proxy, api_base = self._host_proxy(candidate, upstream=upstream, evidence=evidence, env=env)
+            bypass_proxy_for(env, api_base)
             job = self.job_protocol(evidence / "environment_records.jsonl")
             (evidence / "protocol.json").write_text(json.dumps(job, indent=2) + "\n")
             with (evidence / "job.log").open("w") as log:

@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from rsiplat.adapters import AdapterRegistry
 from rsiplat.score_backends.harbor_evaluation import register_harbor_evaluation
-from rsiplat.score_backends.harbor_weights import read_credentials,stage_runtime
+from rsiplat.score_backends.harbor_weights import bypass_proxy_for,read_credentials,stage_runtime
 
 PROTOCOL={"dataset":{"path":"/d","sha256":"0"*64},"n_attempts":4}
 
@@ -68,6 +68,14 @@ def test_credentials_come_from_file_or_controller_environment(tmp_path):
     with pytest.raises(ValueError,match="B") as error:
         read_credentials({"B":None},{})
     assert "value" not in str(error.value)
+
+
+def test_the_job_runner_reaches_a_lease_placed_proxy_directly():
+    env={"NO_PROXY":"127.0.0.1,198.51.100.0/24","no_proxy":"","HTTP_PROXY":"http://proxy:3128"}
+    assert bypass_proxy_for(env,"http://198.51.100.7:8100/v1") is env
+    assert env["NO_PROXY"]=="127.0.0.1,198.51.100.0/24,198.51.100.7" and env["no_proxy"]=="198.51.100.7"
+    bypass_proxy_for(env,"http://198.51.100.7:8100/v1")
+    assert env["NO_PROXY"].count("198.51.100.7")==1 and env["HTTP_PROXY"]=="http://proxy:3128"
 
 
 def test_staged_runtime_imports_without_the_platform_package(tmp_path):
