@@ -1,0 +1,35 @@
+{
+  "schema_version": "rsiplat.observations.v1",
+  "NOTE": "What the target model under test sees each OSWorld step. The adapter plugin (adapters/unit_loop.py, request_action) delivers it; the platform validates and records this declaration and stamps its digest on every evaluation receipt. The sources are OSWorld's own upstream observation types; a run can only choose among them.",
+  "sources": [
+    {
+      "id": "screenshot",
+      "modality": "image",
+      "origin": "environment_step",
+      "visible_to": ["inner_model"],
+      "description": "OSWorld's per-step desktop screenshot (upstream observation type screenshot), PNG from the VM's /screenshot endpoint."
+    },
+    {
+      "id": "a11y_tree",
+      "modality": "text",
+      "origin": "environment_step",
+      "visible_to": ["inner_model"],
+      "description": "OSWorld's accessibility tree (upstream observation type a11y_tree). Declared so a run can choose it; the adapter does not request it (require_a11y_tree=False)."
+    }
+  ],
+  "channels": [
+    {
+      "id": "screen",
+      "role": "inner_model",
+      "modality": "image",
+      "delivery": "step_request",
+      "sources": ["screenshot"],
+      "description": "The current step's screenshot, sent to the target model as one image_url part (detail high) beside the task instruction and the recent action kinds.",
+      "media_types": ["image/png"],
+      "max_images": 1,
+      "max_bytes_per_image": 10485760,
+      "history": {"keep_last": 1, "max_keep_last": 1},
+      "required": true
+    }
+  ]
+}

@@ -11,5 +11,6 @@
   "monitor_rules": "monitor_rules.json",
   "readable_files": [".rsi/inventory.json"],
   "harness_model": "deepseek-v4.1-flash",
-  "target_model": "OSWorld visual target-Agent harness"
+  "target_model": "OSWorld visual target-Agent harness",
+  "observations": "observations.json"
 }
