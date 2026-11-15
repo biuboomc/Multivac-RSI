@@ -179,8 +179,10 @@ def tighten(config: dict, *, budget: dict | None = None, deadline_s: float | Non
 
 #: Wall allowed per evaluation for its leases to be provisioned and its
 #: checker to run, beside the solver time (epfl6: about 35 s per lease, two
-#: leases per shard, and a checker under a minute).
-EVALUATION_OVERHEAD_S = 120.0
+#: leases per shard, and a checker under a minute). The default only: a run
+#: sets ``task_setup.options.overrides.evaluation_overhead_s`` and a task
+#: package its spec's ``extra`` of that name (``rsiplat.evaluation_timing``).
+from rsiplat.evaluation_timing import EVALUATION_OVERHEAD_S
 
 
 def split_sizes(config: dict, site: dict | None) -> dict | None:
@@ -213,7 +215,9 @@ def final_evaluation_need_s(config: dict, split_sizes: dict | None = None) -> fl
     lets it finish), then each final candidate (``final.candidates``, measured
     in turn). Each evaluation runs its split on ``shards`` leases, so a shard
     solves ``ceil(instances / shards)`` instances in turn at the solver's
-    ``time_limit_s + grace_s``, plus :data:`EVALUATION_OVERHEAD_S`. Without
+    ``time_limit_s + grace_s``, plus the evaluation overhead
+    (``rsiplat.evaluation_timing.evaluation_overhead_s``: the run's override,
+    else the task package's, else :data:`EVALUATION_OVERHEAD_S`). Without
     split sizes a shard is counted as one instance. inb-e4-epfl6-20261112c
     needed 16 + 3 + 19 min of the 30 it had. Configs whose evaluation declares
     no solver time say nothing to estimate from: None.
@@ -232,7 +236,9 @@ def final_evaluation_need_s(config: dict, split_sizes: dict | None = None) -> fl
     split = ((final.get("target") or {}).get("split")) or "test"
     instances = (split_sizes or {}).get(split)
     rounds = math.ceil(instances / shards) if isinstance(instances, int) and instances > 0 else 1
-    per_evaluation = rounds * (float(limit) + float(grace)) + EVALUATION_OVERHEAD_S
+    from rsiplat.evaluation_timing import evaluation_overhead_s, package_extra
+    overhead = evaluation_overhead_s(options.get("overrides") or {}, package_extra(config.get("package")))
+    per_evaluation = rounds * (float(limit) + float(grace)) + overhead
     candidates = final.get("candidates") or ["selected"]
     return float(len(candidates) + 1) * per_evaluation
 

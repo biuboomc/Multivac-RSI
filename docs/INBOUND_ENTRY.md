@@ -49,7 +49,8 @@ failing that, the `BudgetSpec` default.
   still running, which it lets finish, then each final candidate in turn. Each
   evaluation takes `ceil(instances / shards)` solver runs per shard (split sizes
   read from the site-resolved source; one run when unreadable) plus 120 s of
-  lease and checker time. The reserve is capped at half the deadline. The
+  lease and checker time (`evaluation_overhead_s`: a run override or the task
+  package's task spec `extra` replaces it; see `docs/CONFIGURED_TASK_SETUP.md`). The reserve is capped at half the deadline. The
   Agent session's budget deadline comes `final_reserve_s` before the run's, so
   the final evaluation runs inside both the budget and the deadline. A turn
   still running at that budget deadline is ended there (CLI engines by their

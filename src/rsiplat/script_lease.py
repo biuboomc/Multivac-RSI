@@ -46,8 +46,10 @@ OUTPUT_BYTES_CAP = 1_000_000
 READY_TIMEOUT_S = 1800
 #: How long the lease is kept for each evaluation a script may ask for: the
 #: lease is held while the run measures them between phase 1 and phase 2, and
-#: one probe evaluation of an EPFL candidate took ~22 min in v02lay-s67.
-EVALUATION_ALLOWANCE_S = 3600
+#: one probe evaluation of an EPFL candidate took ~22 min in v02lay-s67. The
+#: default only: a run sets ``overrides.script_evaluation_allowance_s`` and a
+#: task package its spec's ``extra`` of that name (``rsiplat.evaluation_timing``).
+from rsiplat.evaluation_timing import SCRIPT_EVALUATION_ALLOWANCE_S as EVALUATION_ALLOWANCE_S
 RECORD = "loop/script_leases.jsonl"
 
 
@@ -76,7 +78,7 @@ class ScriptSession:
         spec = LeaseSpec(role=Role.ENV, image=self.owner.image, gpu=0,
                          cpu=float(definition["cpu"]), mem_gb=int(definition["mem_gb"]), disk_gb=5,
                          timeout_s=READY_TIMEOUT_S + 2 * int(definition["timeout_s"]) + 300
-                         + int(definition.get("max_evaluations") or 0) * EVALUATION_ALLOWANCE_S,
+                         + int(definition.get("max_evaluations") or 0) * self.owner.evaluation_allowance_s,
                          label="script:" + str(definition["name"]))
         self.spec = spec
         self.lease = self.owner.compute.request(spec)
@@ -162,8 +164,10 @@ class ScriptLeases:
     """The run's handle for ``script`` operations (``call["script_leases"]``)."""
 
     def __init__(self, compute: Any, artifacts: Any, *, image: str, run_dir: Path | str,
-                 journal: Any = None, policy: Any = None, max_cpu: float = SCRIPT_MAX_CPU):
+                 journal: Any = None, policy: Any = None, max_cpu: float = SCRIPT_MAX_CPU,
+                 evaluation_allowance_s: int = EVALUATION_ALLOWANCE_S):
         self.compute, self.artifacts, self.image = compute, artifacts, image
+        self.evaluation_allowance_s = int(evaluation_allowance_s)
         self.run_dir = Path(run_dir)
         self.journal, self.policy = journal, policy
         self.max_cpu = min(float(max_cpu), float(SCRIPT_MAX_CPU))
@@ -235,9 +239,12 @@ def for_host(host: Any) -> ScriptLeases | None:
     roles = getattr(task, "roles", None) or {}
     budget = getattr(task, "budget", None)
     cap = getattr(budget, "max_cpu_per_lease", None)
+    from rsiplat.evaluation_timing import script_evaluation_allowance_s
     return ScriptLeases(compute, artifacts, image=str(image), run_dir=host.run_dir,
                         journal=host.trajectory_journal(), policy=roles.get(Role.ENV),
-                        max_cpu=float(cap) if isinstance(cap, (int, float)) and cap > 0 else SCRIPT_MAX_CPU)
+                        max_cpu=float(cap) if isinstance(cap, (int, float)) and cap > 0 else SCRIPT_MAX_CPU,
+                        evaluation_allowance_s=script_evaluation_allowance_s(
+                            getattr(task, "extra", None) or {}))
 
 
 __all__ = ["EVALUATION_ALLOWANCE_S", "READY_TIMEOUT_S", "ScriptLeaseError", "ScriptLeases", "ScriptSession", "for_host"]

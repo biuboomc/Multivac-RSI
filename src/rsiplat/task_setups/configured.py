@@ -62,6 +62,24 @@ Both land in ``TaskSpec.extra`` under their own key, which is where the gateway
 and ``human_step.OutsidePolicy.from_task`` read them, so they are part of the
 frozen run authority like every other override here.
 
+Two timing allowances, both calibrated on epfl6 and kept as the defaults,
+are per-run numbers here too; a task package may also declare either in its
+task spec's ``extra``, and a run's override wins over the package:
+
+``script_evaluation_allowance_s``
+    How long a ``script`` operation's lease is held for each evaluation the
+    script may ask for (``rsiplat.script_lease``; default
+    ``EVALUATION_ALLOWANCE_S`` = 3600, sized on one ~22 min EPFL probe
+    evaluation). A task whose evaluations take longer needs more, or phase 2
+    finds its lease gone.
+
+``evaluation_overhead_s``
+    Wall per evaluation for its leases to be provisioned and its checker to
+    run, beside the solver time, in the inbound final-evaluation estimate
+    (``rsiplat.inbound.final_evaluation_need_s``; default
+    ``EVALUATION_OVERHEAD_S`` = 120, epfl6's ~35 s per lease, two per shard,
+    and a sub-minute checker).
+
 ``unselected_fallback`` says what finalization does when the run ends with
 scores and no selection. ``none`` is the default and is what the platform did
 before: the run reports its best measured attempt as a reason and stops there.
@@ -113,6 +131,7 @@ import subprocess
 from rsiplat.config_snapshot import thaw_json
 from rsiplat.plugin_reference import needs_package_root
 from rsiplat.task_evaluation import TaskContext, load_task_evaluation
+from rsiplat.evaluation_timing import TIMING_ALLOWANCES, check_allowances
 
 _ROOTS = ("package", "source", "workspace", "private")
 _ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "evaluation")
@@ -124,7 +143,7 @@ _ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "
 #: finalization: the session's budget deadline comes that much before the run's,
 #: so the fixed final protocol still has budget to measure in.
 _LIMITS = ("provisioning_timeout_s", "queue_timeout_s", "lease_ready_retries", "outside_step",
-           "final_reserve_s")
+           "final_reserve_s", *TIMING_ALLOWANCES)
 #: Agent session stops that mean a run budget ran out (wall through the
 #: session's budget deadline, tokens through the driver), not the Agent's choice.
 BUDGET_STOPS = frozenset({"budget_exhausted"})
@@ -254,6 +273,7 @@ def _check_limits(overrides):
         value = overrides["lease_ready_retries"]
         if type(value) is not int or not 0 <= value <= 10:
             raise ValueError("overrides.lease_ready_retries must be an integer from 0 to 10")
+    check_allowances(overrides, "overrides")
     if "final_reserve_s" in overrides:
         value = overrides["final_reserve_s"]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:

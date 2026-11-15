@@ -80,6 +80,20 @@ Agent说明文字从Python字符串移入各task package的 `agent_protocol.md`�
 - 未配置 `final` 时只检查Agent已选定完成的候选；配置后依次评测候选；
   插件实现 `final()` 时完全由插件执行（AAR能力门槛、AI4AI Formal重训）。
 
+### 评测相关的时间余量
+
+两个原先按 epfl6 校准、写死在代码里的数，现在是默认值，可按 run 或按任务包改
+（`src/rsiplat/evaluation_timing.py`）。读取顺序：run 配置的
+`task_setup.options.overrides.<名称>`（configured 任务准备把它放进 `TaskSpec.extra`）、
+任务包 task spec 的 `extra.<名称>`、默认值。都必须是正的秒数，否则检查时拒绝。
+
+| 名称 | 默认 | 用在哪里 | 默认值的来历 |
+| --- | --- | --- | --- |
+| `script_evaluation_allowance_s` | 3600 | `script` 操作的 env 租约为脚本可请求的每次评测（`max_evaluations`）多保留的时间（`rsiplat.script_lease`） | v02lay-s67 中一次 EPFL 探针评测约 22 分钟 |
+| `evaluation_overhead_s` | 120 | inbound 估算最终评测所需墙钟时，每次评测在求解时间之外的租约与 checker 时间（`rsiplat.inbound.final_evaluation_need_s`） | epfl6 每个租约约 35 秒、每个 shard 两个租约、checker 不到一分钟 |
+
+评测比 epfl6 慢的任务应在任务包里声明更大的值；单次 run 需要不同的值时用 overrides。
+
 ## 评测插件接口
 
 见 `src/rsiplat/task_evaluation.py`。必须实现 `prepare(context)`（返回合并进
