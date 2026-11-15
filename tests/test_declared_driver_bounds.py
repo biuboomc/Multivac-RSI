@@ -113,3 +113,76 @@ def test_responses_outside_the_declared_bound_are_refused(changes):
                    max_output_tokens=65536)
     with pytest.raises(ValueError):
         bound.bound_request("/responses", bound.prepare_request("/responses", responses_request(**changes)))
+
+
+# ------------------------------------------------------------------ client compatibility (opt-in)
+def _judge(**changes):
+    body = {"model": "glm-5.3-flash", "messages": [{"role": "user", "content": "grade this"}], "temperature": 0}
+    body.update(changes)
+    return json.dumps(body).encode()
+
+
+def _sent(bound, payload):
+    prepared = bound.prepare_request("/chat/completions", payload)
+    return prepared, bound.bound_request("/chat/completions", prepared)
+
+
+@pytest.mark.parametrize("payload", [_judge(), _judge(max_tokens=128), _judge(max_completion_tokens=128, response_format={"type": "json_object"})])
+def test_without_the_options_a_judge_shape_is_refused_and_sent_unchanged(payload):
+    bound = create(driver=driver(output_limit_parameter="max_completion_tokens"), max_output_tokens=8192)
+    assert bound.prepare_request("/chat/completions", payload) == payload
+    assert "fill_output_tokens" not in bound.capabilities() and "admit_response_format" not in bound.capabilities()
+    with pytest.raises(ValueError):
+        bound.bound_request("/chat/completions", payload)
+
+
+def test_a_missing_allowance_is_filled_and_the_filled_allowance_is_what_is_counted():
+    bound = create(driver=driver(output_limit_parameter="max_completion_tokens"), max_output_tokens=8192,
+                   fill_output_tokens=1024)
+    prepared, total = _sent(bound, _judge())
+    assert json.loads(prepared)["max_completion_tokens"] == 1024
+    assert total == len(prepared) + 1024 + 32 + 1024
+    assert bound.capabilities()["fill_output_tokens"] == 1024
+
+
+def test_the_other_output_spelling_is_renamed_with_its_value_and_still_capped():
+    bound = create(driver=driver(output_limit_parameter="max_completion_tokens"), max_output_tokens=8192,
+                   accept_output_alias=True)
+    prepared, total = _sent(bound, _judge(max_tokens=128))
+    body = json.loads(prepared)
+    assert "max_tokens" not in body and body["max_completion_tokens"] == 128
+    assert total == len(prepared) + 1024 + 32 + 128
+    with pytest.raises(ValueError, match="cap"):
+        _sent(bound, _judge(max_tokens=8193))
+    # Both spellings at once stay ambiguous and are refused, never merged.
+    both = _judge(max_tokens=128, max_completion_tokens=64)
+    assert bound.prepare_request("/chat/completions", both) == both
+    with pytest.raises(ValueError):
+        bound.bound_request("/chat/completions", both)
+
+
+def test_response_format_is_admitted_only_when_declared_and_only_known_types():
+    plain = create(driver=driver(), max_output_tokens=8192)
+    judge = create(driver=driver(), max_output_tokens=8192, admit_response_format=True)
+    payload = _judge(max_tokens=300, response_format={"type": "json_object"})
+    with pytest.raises(ValueError, match="outside"):
+        plain.bound_request("/chat/completions", payload)
+    assert judge.bound_request("/chat/completions", payload) == len(payload) + 1024 + 32 + 300
+    with pytest.raises(ValueError, match="response_format"):
+        judge.bound_request("/chat/completions", _judge(max_tokens=300, response_format={"type": "grammar"}))
+    # Admitting response_format widens nothing else.
+    with pytest.raises(ValueError):
+        judge.bound_request("/chat/completions", _judge(max_tokens=300, logit_bias={}))
+
+
+@pytest.mark.parametrize("options", [{"fill_output_tokens": 0}, {"fill_output_tokens": 8193}, {"fill_output_tokens": True},
+                                     {"accept_output_alias": "yes"}, {"admit_response_format": 1}])
+def test_malformed_compatibility_options_are_refused(options):
+    with pytest.raises(ValueError):
+        create(driver=driver(), max_output_tokens=8192, **options)
+
+
+def test_compatibility_options_are_chat_completions_only():
+    with pytest.raises(ValueError, match="chat completions only"):
+        create(driver=driver(api_protocol="responses", output_limit_parameter="max_output_tokens"),
+               max_output_tokens=8192, fill_output_tokens=512)

@@ -27,6 +27,24 @@ loose but valid upper bound) and Messages/Responses images are refused.
 
 A Responses client may omit the output field (Codex does); ``prepare_request``
 then adds the declared cap, so the provider enforces the allowance counted here.
+
+Client compatibility (chat completions, opt-in per transport, all off by
+default). A fixed client the operator does not control -- a benchmark's own
+grader calling a judge model, say -- may send a shape that is still exactly
+meterable but not in the driver's declared form. ``prepare_request`` can put
+it into that form before the bound counts it; the bound itself never widens:
+
+* ``fill_output_tokens``: a request with no output field is sent with this
+  allowance (at most ``max_output_tokens``), so the provider enforces it.
+* ``accept_output_alias``: a request whose only output field is the other
+  OpenAI spelling (``max_tokens`` / ``max_completion_tokens``) has it renamed
+  to the driver's declared parameter, value unchanged.
+* ``admit_response_format``: ``response_format`` of type ``text``,
+  ``json_object`` or ``json_schema`` is admitted. It constrains the form of
+  the output, which is still generated inside the explicit allowance.
+
+A transport that serves an Agent's own engine keeps them off; a separate
+transport for such a client turns on only what it needs.
 """
 from __future__ import annotations
 
@@ -42,6 +60,9 @@ _CHAT_FIELDS = frozenset({
     "max_tokens", "max_completion_tokens", "temperature", "top_p", "seed", "stop",
     "frequency_penalty", "presence_penalty", "user", "store", "reasoning_effort", "n",
 })
+#: ``response_format`` types admitted under ``admit_response_format``.
+_RESPONSE_FORMATS = frozenset({"text", "json_object", "json_schema"})
+_CHAT_OUTPUT_FIELDS = ("max_tokens", "max_completion_tokens")
 _MESSAGE_FIELDS = frozenset({"role", "content", "name", "tool_call_id", "tool_calls", "function_call",
                              "reasoning_content", "reasoning"})
 #: Anthropic Messages request fields and content blocks covered by the bound.
@@ -171,7 +192,8 @@ def _chat_content(content, found):
 
 class DeclaredApiBound:
     def __init__(self, driver, *, max_output_tokens, template_tokens=1024, message_tokens=32,
-                 image_tokens_per_image=None):
+                 image_tokens_per_image=None, fill_output_tokens=None, accept_output_alias=False,
+                 admit_response_format=False):
         for name, value in (("max_output_tokens", max_output_tokens), ("template_tokens", template_tokens),
                             ("message_tokens", message_tokens)):
             if type(value) is not int or value < (1 if name == "max_output_tokens" else 0):
@@ -189,6 +211,17 @@ class DeclaredApiBound:
             # Messages/Responses image is refused, so a vision driver would
             # either exhaust its budget on a few images or fail its first one.
             raise ValueError("a driver that declares image_input needs the bound's image_tokens_per_image")
+        if fill_output_tokens is not None and (type(fill_output_tokens) is not int
+                                               or not 1 <= fill_output_tokens <= max_output_tokens):
+            raise ValueError("declared driver bound fill_output_tokens must be an integer within max_output_tokens")
+        if type(accept_output_alias) is not bool or type(admit_response_format) is not bool:
+            raise ValueError("declared driver bound accept_output_alias and admit_response_format are booleans")
+        compat = fill_output_tokens is not None or accept_output_alias or admit_response_format
+        if compat and (driver.api_protocol != "chat_completions"
+                       or driver.output_limit_parameter not in _CHAT_OUTPUT_FIELDS):
+            raise ValueError("client compatibility options cover chat completions only")
+        self.fill_output_tokens = fill_output_tokens
+        self.accept_output_alias, self.admit_response_format = accept_output_alias, admit_response_format
         self.driver = driver
         self.max_output_tokens = max_output_tokens
         self.template_tokens, self.message_tokens = template_tokens, message_tokens
@@ -218,7 +251,10 @@ class DeclaredApiBound:
                 "protocols": [self.driver.api_protocol], "evidence_kind": "request-bytes-and-declared-output-cap",
                 "max_output_tokens": self.max_output_tokens,
                 **({"image_tokens_per_image": self.image_tokens_per_image}
-                   if self.image_tokens_per_image is not None else {})}
+                   if self.image_tokens_per_image is not None else {}),
+                **({"fill_output_tokens": self.fill_output_tokens} if self.fill_output_tokens is not None else {}),
+                **({"accept_output_alias": True} if self.accept_output_alias else {}),
+                **({"admit_response_format": True} if self.admit_response_format else {})}
 
     def bound_request(self, operation, payload):
         if self.driver.api_protocol == "messages":
@@ -230,8 +266,13 @@ class DeclaredApiBound:
         request = json.loads(payload, object_pairs_hook=_unique_object)
         if not isinstance(request, dict) or request.get("model") != self.driver.model:
             raise ValueError("request model differs from the configured driver")
-        if set(request) - _CHAT_FIELDS:
+        admitted = _CHAT_FIELDS | ({"response_format"} if self.admit_response_format else frozenset())
+        if set(request) - admitted:
             raise ValueError("request feature is outside the declared API bound")
+        if "response_format" in request:
+            form = request["response_format"]
+            if not isinstance(form, dict) or form.get("type") not in _RESPONSE_FORMATS:
+                raise ValueError("unsupported response_format")
         if request.get("n", 1) != 1 or request.get("store", False) is not False:
             raise ValueError("multiple choices and stored state are not covered")
         messages = request.get("messages")
@@ -299,13 +340,37 @@ class DeclaredApiBound:
         return self._total(payload, len(messages), output, found)
 
     def prepare_request(self, operation, payload):
-        """The request as sent upstream: a Responses request without an output allowance gets the declared cap."""
+        """The request as sent upstream: a Responses request without an output allowance gets the declared cap.
+
+        A chat request is changed only under the client compatibility options;
+        a request that already has the declared parameter is sent unchanged.
+        """
+        if self.driver.api_protocol == "chat_completions":
+            return self._prepare_chat(payload)
         if self.driver.api_protocol != "responses":
             return payload
         request = json.loads(payload, object_pairs_hook=_unique_object)
         if not isinstance(request, dict) or "max_output_tokens" in request:
             return payload
         request["max_output_tokens"] = self.max_output_tokens
+        return json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    def _prepare_chat(self, payload):
+        if self.fill_output_tokens is None and not self.accept_output_alias:
+            return payload
+        request = json.loads(payload, object_pairs_hook=_unique_object)
+        if not isinstance(request, dict):
+            return payload
+        declared = self.driver.output_limit_parameter
+        present = [name for name in _CHAT_OUTPUT_FIELDS if name in request]
+        if present == [declared]:
+            return payload
+        if not present and self.fill_output_tokens is not None:
+            request[declared] = self.fill_output_tokens
+        elif present and declared not in present and len(present) == 1 and self.accept_output_alias:
+            request[declared] = request.pop(present[0])
+        else:
+            return payload  # the bound refuses it as before
         return json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
     def _bound_responses(self, operation, payload):
@@ -352,7 +417,9 @@ class DeclaredApiBound:
         return self._total(payload, len(items), output, found)
 
 
-def create(*, driver, max_output_tokens, template_tokens=1024, message_tokens=32, image_tokens_per_image=None):
+def create(*, driver, max_output_tokens, template_tokens=1024, message_tokens=32, image_tokens_per_image=None,
+           fill_output_tokens=None, accept_output_alias=False, admit_response_format=False):
     return DeclaredApiBound(driver, max_output_tokens=max_output_tokens,
                             template_tokens=template_tokens, message_tokens=message_tokens,
-                            image_tokens_per_image=image_tokens_per_image)
+                            image_tokens_per_image=image_tokens_per_image, fill_output_tokens=fill_output_tokens,
+                            accept_output_alias=accept_output_alias, admit_response_format=admit_response_format)
