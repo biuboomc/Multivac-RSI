@@ -10,7 +10,7 @@ ever read it). Two origins can be declared in this version:
     before sources had a name of their own.
 ``environment_step``
     what a benchmark environment produces each step for the model under test
-    (OSWorld's ``screenshot`` and ``a11y_tree``). The benchmark's adapter
+    (a desktop benchmark's per-step screenshot and accessibility tree). The benchmark's adapter
     plugin reads and delivers it; the declaration names the upstream types so
     a run can only choose among them.
 

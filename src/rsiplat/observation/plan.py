@@ -7,7 +7,7 @@ stepped channel's history inside the package's ceiling::
 
     "observation": {
       "roles": {
-        "outer_agent": {"channels": {"dev_spectra": {}}, "visible": ["dev_spectra"]},
+        "outer_agent": {"channels": {"dev_images": {}}, "visible": ["dev_images"]},
         "inner_model": {"channels": {"screen": {"keep_last": 1}}}
       },
       "driver_models": {"<model glob>": {"rejects": ["chat_completions.system_message"]}}

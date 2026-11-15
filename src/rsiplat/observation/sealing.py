@@ -2,8 +2,8 @@
 
 A run names the material the Agent must never hold before evaluation
 (held-out instances). A staged file whose bytes equal a sealed file is refused
-whatever its name or channel: the same spectrum copied under a dev name is
-still the held-out spectrum. Sealing is not a visibility choice and no run or
+whatever its name or channel: the same image copied under a dev name is
+still the held-out image. Sealing is not a visibility choice and no run or
 Agent setting relaxes it.
 """
 from __future__ import annotations
