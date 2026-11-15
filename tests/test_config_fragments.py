@@ -30,22 +30,31 @@ DIMENSIONS = ("agent", "task_setup", "inference", "training", "framework_images"
               "fork", "storage", "plugins", "compute", "driver_service", "self_iteration",
               "service_scopes", "service_only_roles")
 
-#: The fragments that touch two sections because neither half does anything
-#: alone, with the reason. Everything else is one section.
+#: The fragments that touch two sections, with the reason. Everything else is one
+#: section. Only the first two are coupled because neither half does anything
+#: alone. The rjob_* entries are not a property of the work but a platform gap:
+#: an evaluator's (or an OSWorld VM container's, or a layer stack's base run's)
+#: compute is a separate backend
+#: configured under task_setup, and it does not inherit ``compute.options``. Until
+#: a run-wide placement setting exists, a placement fragment has to repeat itself
+#: in both places, and the reasons below say what breaks when it does not.
 COUPLED = {
     "research_service_routes": "a service scope is what makes a role service-only",
     "startup_node": "a startup node is recorded from the baseline that runs before the Agent",
-    "rjob_cpu_shared_pool": "an agent pod in one namespace whose evaluator pod stays in another "
+    "rjob_cpu_shared_pool": "platform gap: evaluator compute does not inherit compute.options, and an "
+                             "agent pod in one namespace whose evaluator pod stays in another "
                              "submits fine and strands the evaluation hours later",
-    "rjob_avoid_nodes": "a run that keeps its agent pod off a bad node but lets its evaluator "
-                        "pod land there still fails on that node",
-    "rjob_avoid_nodes_layer": "a layer stack's top and its base run each submit their own "
-                              "pods; avoiding the node in one of them alone still lands on it",
-    "rjob_avoid_nodes_osworld": "an OSWorld run whose agent pod avoids a bad node but whose VM "
-                                "container unit lands there still fails on that node",
-    "rjob_avoid_failed_nodes": "the evaluator submits its leases through its own backend; steering "
-                               "only the agent's would let an evaluator's replacement lease land "
-                               "on the node its last one failed on",
+    "rjob_avoid_nodes": "platform gap: evaluator compute does not inherit compute.options, so a run "
+                        "that keeps its agent pod off a bad node still lets its evaluator pod land there",
+    "rjob_avoid_nodes_layer": "platform gap: a layer stack's top and its base run each submit their own "
+                              "pods and neither inherits the other's placement; avoiding the node in "
+                              "one of them alone still lands on it",
+    "rjob_avoid_nodes_osworld": "platform gap: the OSWorld evaluation's container_compute does not "
+                                "inherit compute.options, so a VM container unit can land on the node "
+                                "the agent pod avoids",
+    "rjob_avoid_failed_nodes": "platform gap: the evaluator submits its leases through its own backend; "
+                               "steering only the agent's would let an evaluator's replacement lease "
+                               "land on the node its last one failed on",
 }
 
 
