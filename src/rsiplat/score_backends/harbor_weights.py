@@ -28,7 +28,11 @@ from rsiplat.serve import wait_serve_healthy
 # environment never imports the platform package's own dependencies.
 RUNTIME_SOURCES = ("harbor_runtime/__init__.py", "harbor_runtime/job_runner.py",
                    "harbor_runtime/token_sampling_proxy.py", "harbor_environments/__init__.py",
-                   "harbor_environments/brainbox.py", "sandboxes/__init__.py", "sandboxes/brainbox.py")
+                   "harbor_environments/brainbox.py", "sandboxes/__init__.py", "sandboxes/brainbox.py",
+                   "compute/placeholder.py")
+# Staged with an empty __init__.py: the real one imports the whole compute stack, and the staged
+# module (the finite keep-alive of a Brainbox sandbox) needs only the standard library.
+RUNTIME_EMPTY_PACKAGES = ("compute",)
 TRITON_COMPAT = Path(__file__).parents[1] / "runtime_compat" / "triton_cache.py"
 TRITON_CACHE_MANAGERS = ("native", "same_directory")
 PROXY_PLACEMENTS = ("control_host", "serving_lease")
@@ -48,6 +52,9 @@ def stage_runtime(directory):
     package = Path(directory) / "rsiplat"
     package.mkdir(parents=True, exist_ok=True)
     (package / "__init__.py").write_text("", encoding="utf-8")
+    for name in RUNTIME_EMPTY_PACKAGES:
+        (package / name).mkdir(parents=True, exist_ok=True)
+        (package / name / "__init__.py").write_text("", encoding="utf-8")
     for name in RUNTIME_SOURCES:
         (package / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / name, package / name)

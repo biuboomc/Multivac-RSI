@@ -37,6 +37,20 @@ def test_reference_then_candidate_reports_gain_and_error_rate(tmp_path):
     assert candidate.project_feedback(receipt,policy={"metrics":["accuracy"]})=={"metrics":{"accuracy":0.40}}
 
 
+def test_a_job_whose_every_trial_errored_is_an_infrastructure_failure_not_a_zero(tmp_path):
+    from rsiplat.evaluation_backend import EvaluationExecutionError
+    registry=AdapterRegistry()
+    scorer=Scorer([{"harbor_score":0.0,"n_total":120,"n_errored_trials":120,
+                    "errors_by_type":{"ModuleNotFoundError":120}}])
+    fingerprint=register_harbor_evaluation(registry,scorer=scorer,protocol=PROTOCOL,split="full_30_2026",
+                                           baseline_receipt_path=tmp_path/"baseline.json")
+    reference=registry.create("evaluation","harbor_weights",target=target(fingerprint,"reference"))
+    with pytest.raises(EvaluationExecutionError,match="ModuleNotFoundError") as error:
+        reference.score(tmp_path/"base",target(fingerprint,"reference"),run_dir=tmp_path/"r")
+    assert error.value.failure.kind=="infrastructure"
+    assert not (tmp_path/"baseline.json").exists() and not (tmp_path/"r"/"receipt.json").exists()
+
+
 def test_protocol_and_metric_mismatch_are_refused(tmp_path):
     registry=AdapterRegistry()
     fingerprint=register_harbor_evaluation(registry,scorer=Scorer([]),protocol=PROTOCOL,split="full_30_2026")
@@ -63,6 +77,14 @@ def test_staged_runtime_imports_without_the_platform_package(tmp_path):
     result=subprocess.run([sys.executable,"-c",code],env={**os.environ,"PYTHONPATH":str(root)},cwd=tmp_path,
                           capture_output=True,text=True)
     assert result.returncode==0 and "brainbox" in result.stdout
+    # v02gpu-c2-aime26-20261115a: every trial died on the keep-alive import that a template
+    # without an entrypoint makes lazily, so build one the way the Harbor environment does.
+    code=("from rsiplat.sandboxes.brainbox import environment_spec\n"
+          "spec=environment_spec('img@sha256:'+'0'*64,cpu='1',memory='2Gi',lifecycle_minutes=120)\n"
+          "print(spec['entrypoint'])")
+    result=subprocess.run([sys.executable,"-c",code],env={**os.environ,"PYTHONPATH":str(root)},cwd=tmp_path,
+                          capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
 
 
 def test_same_directory_triton_cache_is_staged_beside_the_server(tmp_path,monkeypatch):

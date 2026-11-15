@@ -62,6 +62,12 @@ class HarborEvaluationAdapter:
         total = int(scores["n_total"])
         if total <= 0:
             raise ValueError("Harbor job reported no trials")
+        if int(scores["n_errored_trials"]) >= total:
+            # Not a score of zero: no trial ever reached the candidate (v02gpu-c2-aime26-20261115a
+            # recorded a 0.0 reference from 120 trials that all failed to start their sandbox).
+            kinds = ", ".join(sorted(scores.get("errors_by_type") or {})) or "unknown"
+            raise EvaluationExecutionError(f"every Harbor trial errored ({total}/{total}: {kinds})",
+                                           kind="infrastructure")
         metrics = {"accuracy": float(scores["harbor_score"]),
                    "errored_trial_rate": int(scores["n_errored_trials"]) / total}
         if reference:
