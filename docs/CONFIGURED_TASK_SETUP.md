@@ -79,6 +79,10 @@ Agent说明文字从Python字符串移入各task package的 `agent_protocol.md`�
 - `references.*.as` 先冻结一份Host副本（目录经共享object store去重）再绑定。
 - 未配置 `final` 时只检查Agent已选定完成的候选；配置后依次评测候选；
   插件实现 `final()` 时完全由插件执行（AAR能力门槛、AI4AI Formal重训）。
+- `final.report_targets`：`{"<name>": {<评测目标覆盖，如 "split": "test">}}`。final 协议测完
+  `metrics` 之后，再在每个报告集上用独立的 Host-only 会话测同一组候选，结果写在
+  `report_metrics.<name>`（收据在 `report_targets/<name>/final_evaluation`）。选择与晋升只读
+  `metrics`，报告集不参与任何决定；某个报告集失败只记录该标签的错误，不让已完成的 final 失败。
 
 ### 评测相关的时间余量
 

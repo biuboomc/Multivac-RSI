@@ -124,6 +124,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 import hashlib
 import json
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
@@ -506,7 +507,16 @@ class ConfiguredTaskSetup:
         from rsiplat.eval_levels import load_invocation_level
         self.invocation_levels = tuple(load_invocation_level(row)
                                        for row in tuple(invocation_levels or ()))
-        self.final_config = _keys(dict(final), ("candidates", "target", "report"), "final") if final is not None else None
+        self.final_config = (_keys(dict(final), ("candidates", "target", "report", "report_targets"), "final")
+                             if final is not None else None)
+        # Further held-out sets measured on the same final candidates and
+        # reported beside the final metrics, never in them: what selection and
+        # promotion read is ``metrics``, so a report target cannot steer either.
+        for name, overlay in dict((self.final_config or {}).get("report_targets") or {}).items():
+            if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", name):
+                raise ValueError("final.report_targets keys are short lower-case names")
+            if not isinstance(overlay, Mapping) or not overlay:
+                raise ValueError("final.report_targets.%s overlays the run's evaluation target" % name)
         # A second, unbilled set for the levels that name it. Shaped exactly
         # like ``final``: an overlay on the run's own evaluation target, which
         # is how the one other second-set session in this file is configured.
@@ -1435,9 +1445,59 @@ class ConfiguredTaskSetup:
                     same_candidate_as[label] = str(answer["same_candidate_as"])
         finally:
             final.close()
+        reported = self._report_targets(host, package)
         return {**result, "metrics": metrics,
                 **({"same_candidate_as": same_candidate_as} if same_candidate_as else {}),
+                **({"report_metrics": reported} if reported else {}),
                 **thaw_json(self.final_config.get("report", {}))}
+
+    def _report_targets(self, host, package):
+        """Score the final candidates on each ``final.report_targets`` set, for the record only.
+
+        Runs after the final protocol has measured everything selection and
+        promotion read, each set in its own Host-only session under
+        ``report_targets/<name>/final_evaluation``. A failed set is recorded as such;
+        it never turns a completed final protocol into a failed one.
+        """
+        from rsiplat.eval_broker import DesignatedCandidate, EvalBroker, EvalBrokerError
+        from rsiplat.evaluation_runtime import evaluation_backend_from_config
+        from rsiplat.monitor import Monitor
+        out = {}
+        for name, overlay in dict(self.final_config.get("report_targets") or {}).items():
+            target = {**thaw_json(package.host.run_intent.evaluation), **thaw_json(self.final_config.get("target", {})),
+                      **thaw_json(overlay), "feedback": "none"}
+            session = EvalBroker.open_final(
+                target, receipt_root=host.run_dir / "report_targets" / name / "final_evaluation",
+                evaluation_backend=evaluation_backend_from_config(target, registry=self.registry),
+                monitor=Monitor(journal=host.trajectory_journal(), rules=self.broker.monitor.rules))
+            self._stamp_observation(session)
+            measured = {}
+            try:
+                for label in self.final_config.get("candidates", ["selected"]):
+                    identity = (self.broker.selected_identity() if label == "selected"
+                                else self.broker.reference_identity(label))
+                    source = Path(identity["path"]).resolve()
+                    designated = DesignatedCandidate(
+                        label=label, attempt_id=str(identity["attempt_id"] or label),
+                        kind=str(identity["kind"] or target.get("candidate_kind") or ""),
+                        source_path=source, recorded_sha256=str(identity["recorded_sha256"]),
+                        candidate_sha256=self._digest(source),
+                        purpose="selected" if label == "selected" else "reference",
+                        reference_id=None if label == "selected" else label,
+                        provenance=identity.get("provenance") or {})
+                    try:
+                        answer = session.submit_attempt({"kind": designated.kind, "resume": bool(host.resumed)},
+                                                        designated=designated)
+                    except EvalBrokerError as error:
+                        measured[label] = {"error": str(error)}
+                        continue
+                    measured[label] = dict(answer["metrics"])
+            finally:
+                session.close()
+            host.trajectory_journal().append("final_report_target_completed", report_target=name,
+                                             split=target.get("split"), labels=sorted(measured))
+            out[name] = {"split": target.get("split"), "metrics": measured}
+        return out
 
     def close(self, host):
         hook = getattr(self.plugin, "close", None)
