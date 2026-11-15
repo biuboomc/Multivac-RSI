@@ -52,6 +52,6 @@ evaluation plugin is `checked-plan-harness`: one DSH session per instance under
 the candidate harness writes a JSON plan, and the task's own checker scores it.
 Gate feedback is per instance on each package's `practice` split, promotion is
 decided on `validation`, and `test` is a `final.report_targets` entry that
-decides nothing. The managed Driver's image is the pending site value
-`pending_qwen3_5_vllm_image`, to be renamed once the qwen3_5-capable vLLM
-image is pushed by digest; until then these configurations do not bind.
+decides nothing. The managed Driver's image is the site value
+`gpu_vllm_qwen3_5_lora`: vLLM 0.32.0, which serves the 27B base and a LoRA
+adapter together on one H200.

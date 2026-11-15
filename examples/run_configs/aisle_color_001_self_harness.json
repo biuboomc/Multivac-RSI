@@ -20,7 +20,7 @@
   "driver_service": {
     "plugin": "managed-vllm",
     "options": {
-      "image": "{site:pending_qwen3_5_vllm_image}",
+      "image": "{site:gpu_vllm_qwen3_5_lora}",
       "model_source": "{self_model}",
       "runtime_source_root": "{config_dir}/../..",
       "context": 131072,

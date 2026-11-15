@@ -31,8 +31,8 @@ def test_the_run_iterates_its_own_harness_on_its_own_served_model(name):
     assert config["agent"]["driver"]["kind"] == "local_serve"
     evaluation = config["task_setup"]["options"]["evaluation"]
     assert evaluation["plugin"] == "checked-plan-harness" and "driver" not in evaluation["options"]
-    # The inference image is named by the self-lora lane, never guessed here.
-    assert config["driver_service"]["options"]["image"] == "{site:pending_qwen3_5_vllm_image}"
+    # The inference image is the one the self-lora lane verified (base plus LoRA on one H200).
+    assert config["driver_service"]["options"]["image"] == "{site:gpu_vllm_qwen3_5_lora}"
 
 
 @pytest.mark.parametrize("name", sorted(CONFIGS))
