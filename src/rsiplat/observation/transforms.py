@@ -1,19 +1,19 @@
 """Transforms: the program that turns a channel's sources into what the role receives.
 
-This version runs one transform, ``identity``: a channel delivers its sources'
-items as they are, which is what every channel did before transforms had a
-name. The interface and the registry are here so that a channel can already
-*say* which transform it uses, and so that the next step has a place to plug
-into rather than a shape to invent.
+A package-declared channel runs one transform, ``identity``: it delivers its
+sources' items as they are, which is what every channel did before transforms
+had a name. The interface and the registry are here so that a channel can
+*say* which transform it uses.
 
 A registered transform is a class or object reached through the entry-point
 group :data:`ENTRY_POINT_GROUP` (or :data:`BUILTIN`), the same way harness
-engines and task setups are. An Agent-authored transform (``{"agent_script":
-...}``) is refused with a message that says it is not available yet. When it
-arrives it will run as a script lease (``rsiplat.script_lease``) under that
-lease's rules -- CPU only, no network, no mounts but the declared sources, which
-must be in the caller's visible set -- and its output will be indexed with
-sealing like any staged file, carrying :data:`PROVENANCE_FIELDS`.
+engines and task setups are. An Agent-authored transform (``agent_script``) is
+not declared in a package: the Agent defines it at run time, through a
+``define_channel`` patch (:mod:`rsiplat.observation.derived`). It runs as a
+script lease (``rsiplat.script_lease``) under that lease's rules -- CPU only,
+no network, nothing put but the declared sources, which must be in the caller's
+visible set -- and its output is indexed with sealing like any staged file,
+carrying :data:`PROVENANCE_FIELDS`.
 """
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ from rsiplat.observation.errors import ObservationError
 
 ENTRY_POINT_GROUP = "rsiplat.observation_transforms"
 IDENTITY = "identity"
+#: The transform of a channel the Agent defined (:mod:`rsiplat.observation.derived`).
+AGENT_SCRIPT = "agent_script"
 #: What a transform output will carry so its channel can be audited: the
 #: transform definition's digest and the digest of every input item it read.
 PROVENANCE_FIELDS = ("transform", "definition_sha256", "input_sha256")
@@ -99,8 +101,9 @@ def declared_transform(raw, label) -> dict:
     if not isinstance(raw, Mapping):
         raise ObservationError(label + ".transform is a transform name or {plugin, options}")
     if "agent_script" in raw:
-        raise ObservationError(label + ": Agent-authored transforms (agent_script) are not available yet; "
-                               "a channel delivers its sources unchanged")
+        raise ObservationError(label + ": an Agent-authored transform (agent_script) is not declared in a "
+                               "package; the Agent defines it at run time with a define_channel patch "
+                               "(rsiplat.observation.derived)")
     unknown = set(raw) - {"plugin", "options"}
     if unknown:
         raise ObservationError(label + ".transform has unknown fields: " + ", ".join(sorted(unknown)))

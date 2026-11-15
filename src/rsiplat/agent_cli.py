@@ -804,6 +804,41 @@ def cmd_layer(args: argparse.Namespace) -> int:
                           raw=args.raw)
 
 
+def _channel_patch(args: argparse.Namespace) -> dict[str, Any]:
+    """The define_channel patch ``observation define`` sends: a whole patch, or one channel wrapped in one."""
+    source = Path(args.patch or args.channel)
+    try:
+        value = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"cannot read {source}: {error}") from None
+    if not isinstance(value, dict):
+        raise RuntimeError(f"{source} is not a JSON object")
+    if args.channel:
+        value = {"ops": [{"op": "define_channel", "channel": value}]}
+    patch = dict(value)
+    patch.setdefault("schema_version", "rsiplat.loop_patch.v1")
+    if args.base_version:
+        patch["base_version"] = args.base_version
+    elif "base_version" not in patch:
+        # The plan this Agent sees now; a patch from the layer above in between
+        # makes this one a conflict, which is said and changes nothing.
+        status = _call("observation.status", {}, timeout_s=float(args.timeout))
+        if not status.get("ok"):
+            return {"error": status}
+        patch["base_version"] = (status.get("result") or {}).get("digest")
+    return patch
+
+
+def cmd_observation(args: argparse.Namespace) -> int:
+    if args.observation_cmd == "status":
+        return _emit_response(_call("observation.status", {}, timeout_s=float(args.timeout)), raw=args.raw)
+    patch = _channel_patch(args)
+    if "error" in patch:
+        return _emit_response(patch["error"], raw=args.raw)
+    return _emit_response(_call("observation.patch", {"patch": patch, "message": args.message},
+                                timeout_s=float(args.timeout)), raw=args.raw)
+
+
 def cmd_ssh_proxy(args: argparse.Namespace) -> int:
     """ProxyCommand: stdin/stdout <-> Host gate tunnel to the unit's sshd."""
     return _ssh_proxy({"op": "lease.ssh_tunnel", "id": args.id, "grant_id": args.grant_id},
@@ -1109,6 +1144,25 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("lease", "grant_id"):
         layer_proxy.add_argument(name)
     layer_proxy.set_defaults(func=cmd_layer_ssh_proxy)
+    observation = sub.add_parser("observation", help="your observation plan: the sources you can see and the "
+                                 "derived channels you define (scripts whose output you then read)")
+    observation_sub = observation.add_subparsers(dest="observation_cmd", required=True)
+    for command, text in (("status", "plan version and digest, visible sources, your derived channels and their "
+                                     "state, the definition template and limits"),
+                          ("define", "define or change a derived channel (rsiplat.observation_channel.v1); its "
+                                     "transform runs in its own offline CPU lease and its files appear under "
+                                     "observations/<id>/ in your workspace")):
+        operation = observation_sub.add_parser(command, help=text)
+        if command == "define":
+            source = operation.add_mutually_exclusive_group(required=True)
+            source.add_argument("--channel", metavar="PATH", help="a JSON file holding one channel definition")
+            source.add_argument("--patch", metavar="PATH",
+                                help="a JSON file holding a whole rsiplat.loop_patch.v1 of define_channel ops")
+            operation.add_argument("--base-version", metavar="DIGEST", default=None,
+                                   help="the plan digest this is written against (default: the current one)")
+            operation.add_argument("-m", "--message", required=True, help="what the channel is for")
+        operation.add_argument("--timeout", type=float, default=120)
+        operation.set_defaults(func=cmd_observation)
     run = sub.add_parser("run", help="operator commands on a run directory of this control host")
     run_sub = run.add_subparsers(dest="run_cmd", required=True)
     patch_loop = run_sub.add_parser(

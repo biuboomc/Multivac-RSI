@@ -140,6 +140,16 @@ def _append(path: Path, row: Mapping[str, Any]) -> None:
 
 
 # ------------------------------------------------------------ activation
+#: The activation brief's line about derived observation channels for the layer below.
+OBSERVATION_LINE = (
+    "If `rsiplat layer status` shows an observation section, L{below}'s Agent has an observation plan, and you "
+    "may end this activation by giving that Agent a derived observation channel instead: `rsiplat layer "
+    "commit-patch -m \"<why>\" --patch <file.json>` with define_channel ops only, "
+    "{{\"op\": \"define_channel\", \"channel\": {{...}}}}, whose base_version is observation.digest (the plan's, not "
+    "the loop's) and whose channel reads only sources in observation.visible (observation.template and "
+    "observation.protocol give the shape). Its script runs offline in its own CPU lease and its files reach "
+    "that Agent under observations/<id>/; a channel for your own layer or one above is refused.")
+
 class ScheduleActivation:
     """Active at round ``first_round`` and every ``every`` rounds after it."""
 
@@ -1386,11 +1396,13 @@ class LayerCoordinator:
                     "A loop commit will be refused until this layer names the improvement object of the cycle "
                     f"below it: declare lower_object in layers[{self.index - 1}] of the run configuration. Until "
                     "then the decisions open to you are the harness ones and pass.")
+            lines.append(OBSERVATION_LINE.format(below=self.level - 1))
             lines.append(
                 f"The other endings: `rsiplat layer pass -m \"<why>\"` leaves the cycle below as it is; editing "
                 f"{act['workdir']}/ (AGENTS.md and skills/*.md) and `rsiplat layer commit -m \"<why>\"`, or "
                 "`rsiplat layer revert vNNN -m \"<why>\"`, decides on that Agent session's harness instead.")
         elif act["kind"] == "round":
+            lines.append(OBSERVATION_LINE.format(below=self.level - 1))
             lines.append(f"Edit {act['workdir']}/ (AGENTS.md and skills/*.md; it holds {current['version']}) and "
                          "end this activation with `rsiplat layer commit -m \"<what you changed and why>\"`, which "
                          f"applies it to L{self.level - 1} before its next round, or `rsiplat layer pass -m \"<why>\"`."
@@ -1567,12 +1579,17 @@ class LayerCoordinator:
         base), and the activation stays open so the Agent can write it again
         or decide otherwise.
         """
-        from rsiplat.loop_patch import LoopPatchError, read_patch
+        from rsiplat.loop_patch import LoopPatchError, is_channel_patch, read_patch
         act = self._open("round")
         if not isinstance(note, str) or not note.strip():
             raise LayerError("commit_patch needs a message with what you changed and why", "invalid")
-        self._loop_below_or_refuse()
         journal = self.host.trajectory_journal()
+        try:
+            if is_channel_patch(read_patch(dict(patch or {}))):
+                return self._commit_channel_patch(act, note, read_patch(dict(patch)))
+        except LoopPatchError:
+            pass  # refused below with the loop patch's own record
+        self._loop_below_or_refuse()
         try:
             patch = read_patch(dict(patch or {}))
         except LoopPatchError as error:
@@ -1615,6 +1632,38 @@ class LayerCoordinator:
         return {"committed": decision.get("version"), "structure_digest": applied.get("digest"),
                 "structure_version": applied.get("next_version"), "ops": applied.get("ops"),
                 "object": f"L{self.level}-lower-loop", "inner_object": self.lower_object}
+
+    def _commit_channel_patch(self, act: dict, note: str, patch: Mapping) -> dict:
+        """A derived observation channel for the Agent of the layer below (``define_channel``).
+
+        Whatever that layer runs -- an Agent session or a configured loop -- its
+        Agent's observation plan is its own, so this needs no loop below. The
+        lower run installs it (``LayerLink.apply_channel_patch``), where the
+        layer rule, the visible set and the script review are checked; a
+        refusal comes back as this call's error and the activation stays open.
+        """
+        journal = self.host.trajectory_journal()
+        note = scrub(note)[:4000]
+        try:
+            applied = self.service.control(self.lower_id).call(
+                "layer_apply_patch", patch=dict(patch), note=note, author=f"L{self.level}")
+        except ChildRunError as error:
+            journal.append("observation_channel_refused", index=self.index, round=act["round"],
+                           author=f"L{self.level}", code=error.code, reason=scrub(str(error))[:600],
+                           source="layer")
+            raise LayerError(scrub(str(error))[:2000], error.code) from None
+        number = len(self.activations)
+        root = Path(self.workspace) / "layer" / f"a{number:03d}" / "lower_observation"
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "patch.json").write_text(json.dumps(dict(patch), indent=2, sort_keys=True) + "\n",
+                                         encoding="utf-8")
+        decision = {"kind": "observation", "note": note, "observation_digest": applied.get("digest"),
+                    "observation_version": applied.get("version"), "channels": applied.get("channels"),
+                    "base_version": applied.get("base_version")}
+        self._close(act, decision)
+        return {"committed": applied.get("version"), "observation_digest": applied.get("digest"),
+                "channels": applied.get("channels"), "state": applied.get("state"),
+                "unchanged": bool(applied.get("unchanged"))}
 
     def _loop_declaration(self) -> ObjectDeclaration:
         return ObjectDeclaration(

@@ -831,12 +831,58 @@ class ConfiguredTaskSetup:
         parts = [package.agent.opening_brief.rstrip()] if self.agent_config.get("package_brief", True) else []
         parts += [self._resolve(ref).read_text(encoding="utf-8").rstrip() for ref in self.agent_config.get("brief", ())]
         parts = plugin_opening_brief(self.plugin, self.context, package.agent.opening_brief, parts)
+        if observed is not None:
+            # The Agent observes declared channels, so it may derive its own
+            # (``rsiplat.observation.derived``); a capability nobody mentions is
+            # one nobody uses. What to derive is the Agent's own decision.
+            from rsiplat.observation.derived import brief_line
+            parts.append(brief_line())
         (rsi / "opening_brief.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
         return stage
 
     def bind_observation(self, plan):
         """Take the run's resolved observation plan (``rsiplat.observation``)."""
         self.observation_plan = plan
+
+    def bind_derived_observation(self, host, spec=None):
+        """Bind the run's derived observation channels once its workspace is bound.
+
+        The Agent Gate's ``observation.*`` operations, and in a layer stack the
+        link the layer above sends ``define_channel`` patches through. Nothing
+        when the Agent observes no declared channel. Transforms run in the
+        run's script leases; their model calls, when a definition declares
+        any, go through the Agent's own metered driver (``spec``).
+        """
+        from rsiplat.observation import OUTER_AGENT, sealed_digests
+        from rsiplat.observation.derived import DerivedChannels, ObservationAction
+        from rsiplat.script_lease import for_host
+        plan = getattr(self, "observation_plan", None)
+        if plan is None or not plan.declared or not plan.channels(OUTER_AGENT):
+            return None
+        configured = thaw_json(self.agent_config.get("observations") or {})
+        sealed = sealed_digests(self._resolve(ref) for ref in configured.get("sealed", ()))
+        driver, transport = getattr(spec, "driver", None), getattr(spec, "driver_transport", None)
+        session = None
+        if driver is not None and transport:
+            from rsiplat.driver_transport import configured_model_client
+
+            def session():
+                return configured_model_client(host, driver, transport)
+        link = getattr(host, "layer_link", None)
+        derived = DerivedChannels(run_dir=host.run_dir, plan=plan, stage=host.run_dir / "agent_stage",
+                                  workspace=getattr(self, "workspace", None), sealed=sealed, scripts=for_host(host),
+                                  model_session=session, journal=host.trajectory_journal(),
+                                  layer_index=getattr(link, "index", None))
+        broker = host.evaluation_session()
+
+        def round_source():
+            if broker is None:
+                return None
+            return int((broker.iteration_status() or {}).get("completed_attempts") or 0)
+        host.bind_observation_action(ObservationAction(derived, round_source=round_source))
+        if callable(getattr(link, "attach_observation", None)):
+            link.attach_observation(derived)
+        return derived
 
     def _stamp_observation(self, broker):
         # getattr: a setup restored or assembled without __init__ has bound no plan.

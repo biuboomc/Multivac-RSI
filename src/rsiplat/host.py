@@ -92,6 +92,7 @@ class Host:
     _storage_guard: object | None = field(default=None, repr=False)
     _layer_action: object | None = field(default=None, repr=False)
     _loop_action: object | None = field(default=None, repr=False)
+    _observation_action: object | None = field(default=None, repr=False)
     #: An environment this Host built from configuration and therefore owns.
     #: One passed in as an object belongs to its caller and is not closed here.
     _evaluation_environment: object | None = field(default=None, repr=False)
@@ -454,6 +455,8 @@ class Host:
             gate.set_layer_action(self._layer_action)
         if self._loop_action is not None:
             gate.set_loop_action(self._loop_action)
+        if self._observation_action is not None:
+            gate.set_observation_action(self._observation_action)
         # Also expose to the current process (tests / host-local CLI).
         os.environ[AGENT_GATE_ENV] = str(path)
         # Optional authenticated TCP for workers that cannot see the Unix socket.
@@ -540,6 +543,20 @@ class Host:
         self._loop_action = action
         if self._agent_gate is not None:
             self._agent_gate.set_loop_action(action)
+
+    def bind_observation_action(self, action):
+        """Trusted startup binds the run's derived observation channels (``rsiplat.observation.derived``)."""
+        if not callable(getattr(action, "call", None)):
+            raise TypeError("observation action must provide call")
+        if self._observation_action is not None and self._observation_action is not action:
+            raise ValueError("observation binding cannot change during a live run")
+        self._observation_action = action
+        if self._agent_gate is not None:
+            self._agent_gate.set_observation_action(action)
+
+    @property
+    def observation_action(self):
+        return self._observation_action
 
     @property
     def agent_gate_path(self) -> Path | None:

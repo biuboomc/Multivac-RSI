@@ -24,6 +24,12 @@ structure, written against one version of it::
        {"op": "define_op",    "name": "reflect_v2", "definition": {...}},
        {"op": "replace_structure", "structure": {...}}]}
 
+``define_channel`` (``{"op": "define_channel", "channel": {...}}``) is read
+here too, so a channel travels the same path as every other edit, but it
+edits the run's *observation plan* (:mod:`rsiplat.observation.derived`): its
+``base_version`` is the plan's digest, a patch carrying it carries nothing
+else (:func:`is_channel_patch`), and :func:`apply_patch` refuses it.
+
 What holds, and where it is enforced:
 
 * **Addressing.** ``position:name`` names an operation (names are unique per
@@ -105,13 +111,20 @@ CHAIN_SCHEMA = "rsiplat.loop_structure_versions.v1"
 #: The operations a patch may carry, in the order the spec lists them.
 PATCH_OPS: tuple[str, ...] = ("set_options", "swap_plugin", "replace_op", "insert_op",
                               "remove_op", "set_position", "define_op",
-                              "replace_structure", "insert_layer", "remove_layer")
+                              "replace_structure", "insert_layer", "remove_layer",
+                              "define_channel")
 
 #: The ops that edit a stack's tree of process newloops rather than one loop
 #: structure (design §3.4). They are read like every op here and checked by
 #: :meth:`rsiplat.loop_operations.stack.StackTree.check`; the run whose own
 #: lower run they change executes them, so :func:`apply_patch` never does.
 STACK_OPS: frozenset[str] = frozenset({"insert_layer", "remove_layer"})
+
+#: The ops that edit a run's observation plan rather than its loop structure:
+#: an Agent-defined channel (:mod:`rsiplat.observation.derived`). A patch of
+#: them is written against the plan's digest, not a structure's, and the run
+#: whose plan it is installs it; :func:`apply_patch` never does.
+CHANNEL_OPS: frozenset[str] = frozenset({"define_channel"})
 
 #: The keys a patch carries. Anything else is refused: a patch that says more
 #: than this says something nothing reads.
@@ -129,6 +142,7 @@ OP_KEYS: Mapping[str, frozenset[str]] = {
     "replace_structure": frozenset({"structure"}),
     "insert_layer": frozenset({"above", "layer", "settings"}),
     "remove_layer": frozenset({"at"}),
+    "define_channel": frozenset({"channel"}),
 }
 
 #: Prefix of every digest this module writes.
@@ -211,6 +225,21 @@ def read_patch(raw: Any) -> dict[str, Any]:
             "ops": [dict(op) for op in ops]}
 
 
+def is_channel_patch(patch: Mapping[str, Any]) -> bool:
+    """True when ``patch`` (already read) edits the observation plan; refused when it mixes.
+
+    A patch edits a loop structure or an observation plan, never both: the
+    two are versioned separately and written against different digests.
+    """
+    kinds = {op["op"] for op in patch["ops"]}
+    if not kinds & CHANNEL_OPS:
+        return False
+    if kinds - CHANNEL_OPS:
+        raise LoopPatchError("a patch edits the observation plan (define_channel) or a loop structure, "
+                             "not both; send them as two patches")
+    return True
+
+
 def ops_text(ops: Sequence[Mapping[str, Any]]) -> list[str]:
     """``["set_options change:evolve", ...]``: the journal's spelling of a summary.
 
@@ -225,6 +254,8 @@ def summary(patch: Mapping[str, Any]) -> list[dict[str, Any]]:
     rows = []
     for op in patch.get("ops") or ():
         at = op.get("at") or op.get("position") or op.get("name") or ""
+        if not at and isinstance(op.get("channel"), Mapping):
+            at = op["channel"].get("id") or ""
         row = {"op": str(op.get("op")), "at": str(at)}
         rows.append(row)
     return rows
@@ -371,6 +402,9 @@ def _pin_definitions(positions: Mapping[str, Any], definitions: Mapping[str, Any
 def _apply_one(raw: dict[str, Any], op: Mapping[str, Any], *, define: Any,
                definitions: dict[str, Any]) -> None:
     kind = op["op"]
+    if kind in CHANNEL_OPS:
+        raise LoopPatchError(f"{kind} edits the observation plan, not a loop structure: the run whose "
+                             "plan it is installs it (rsiplat.observation.derived)", code="unsupported")
     if kind in STACK_OPS:
         raise LoopPatchError(f"{kind} edits the stack, not a loop structure: the layer run whose own "
                              "lower run it changes executes it at a held boundary",

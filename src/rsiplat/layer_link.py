@@ -177,6 +177,11 @@ class LayerLink:
         #: none, ``define_op`` is refused as unsupported.
         self.opdefs = None
         self._define = None
+        #: The run's derived observation channels (``observation.derived``),
+        #: attached by the task setup when its Agent observes declared
+        #: channels; a ``define_channel`` patch from above is installed there.
+        self.observation = None
+        self._pending_observation: dict | None = None
         self._cond = threading.Condition()
         #: The driver lease (``child_runs`` "Owner and driver"): the owner's
         #: token, set by its claim at the first boundary, and who drives now.
@@ -291,6 +296,11 @@ class LayerLink:
             self.opdefs = opdefs
             self._define = definer(opdefs) if opdefs is not None else None
 
+    def attach_observation(self, derived) -> None:
+        """Say where this run's derived observation channels live."""
+        with self._cond:
+            self.observation = derived
+
     def declare_cycle(self, cycle: str) -> None:
         """Say what this run walks in its rounds (:data:`CYCLE_KINDS`).
 
@@ -319,6 +329,12 @@ class LayerLink:
             structure = self._structure_view()
         if structure is not None:
             out["structure"] = structure
+        if self.observation is not None:
+            # What a define_channel patch from above is written against.
+            view = self.observation.status()
+            out["observation"] = {key: view[key] for key in
+                                  ("version", "digest", "layer", "visible", "channels", "limits", "template",
+                                   "protocol")}
         return out
 
     def _structure_view(self) -> dict | None:
@@ -370,10 +386,11 @@ class LayerLink:
             if self.boundary is None or self.boundary["round"] != round_ or self.boundary["state"] != "held":
                 raise LayerError("no held boundary for that round", "invalid")
             harness, loop = self._pending_harness, self._pending_loop
-            self._pending_harness = self._pending_loop = None
+            observation = self._pending_observation
+            self._pending_harness = self._pending_loop = self._pending_observation = None
             self.boundary = {**self.boundary, "state": "released", "released_at": _now(),
                              "notice": scrub(str(notice or ""))[:20000], "harness": harness,
-                             "loop": loop}
+                             "loop": loop, "observation": observation}
             self.released_round = round_
             self._cond.notify_all()
         self.host.trajectory_journal().append("layer_boundary_released", round=round_,
@@ -456,6 +473,13 @@ class LayerLink:
             if self.boundary is None or self.boundary["state"] != "held":
                 raise LayerError(
                     "a loop patch is applied only while this layer holds at a boundary", "policy")
+        from rsiplat.loop_patch import LoopPatchError, is_channel_patch, read_patch
+        try:
+            channel = is_channel_patch(read_patch(dict(patch or {})))
+        except LoopPatchError:
+            channel = False  # refused below, with the loop patch's own record
+        if channel:
+            return self.apply_channel_patch(patch, note, author)
         if self.structure_chain is None:
             raise LayerError("this run walks no configured loop, so there is no structure to patch",
                              "not_configured")
@@ -464,6 +488,34 @@ class LayerLink:
         return {"installed": record["version"], "digest": record["digest"],
                 "base_version": record["base_version"], "next_version": record.get("next_version"),
                 "ops": record["ops"], "depth": record["depth"], "loop": record["loop"]}
+
+    def apply_channel_patch(self, patch: Mapping, note: str, author: str) -> dict:
+        """A ``define_channel`` patch from the layer above: a channel for this run's Agent.
+
+        Installed by the run's :class:`~rsiplat.observation.derived.DerivedChannels`
+        under the rule every author meets there (inputs in this Agent's visible
+        set, the script reviewed, a new plan version) plus the layered one: the
+        author is ``L<k>`` and this run is a strictly lower layer.
+        """
+        import re
+        from rsiplat.observation.derived import DerivedChannelError
+        derived = self.observation
+        if derived is None:
+            raise LayerError("this run's Agent observes no declared channel, so it has no observation plan to "
+                             "derive a channel from", "not_configured")
+        match = re.fullmatch(r"L(\d+)", str(author or ""))
+        if match is None:
+            raise LayerError("a channel patch from above names its author layer as L<k>", "invalid")
+        round_ = (self.boundary or {}).get("round")
+        try:
+            result = derived.install(dict(patch or {}), author=str(author), author_layer=int(match.group(1)),
+                                     round_=round_, note=note)
+        except DerivedChannelError as error:
+            raise LayerError("channel patch rejected: " + scrub(str(error))[:1500], error.code) from None
+        with self._cond:
+            self._pending_observation = {"version": result.get("version"), "digest": result.get("digest"),
+                                         "channels": result.get("channels"), "note": scrub(str(note))[:4000]}
+        return {**result, "kind": "observation"}
 
     def _install(self, patch: Mapping, *, note: str, author: str, kind: str, version: str,
                  check_base: bool, label: str) -> dict:
@@ -613,6 +665,13 @@ def base_notice(released: Mapping) -> str:
     """The platform notice the base Agent receives when its round is released."""
     harness = released.get("harness")
     parts = []
+    observation = released.get("observation")
+    if observation and observation.get("channels"):
+        parts.append(f"[platform notice] The layer above defined derived observation channels for you: "
+                     f"{', '.join(observation['channels'])} (plan {observation.get('version')}). Its note: "
+                     f"{observation.get('note')}\nTheir files appear under observations/<id>/ in your workspace, "
+                     "indexed in observations/index.json, once their transforms have run; `rsiplat observation "
+                     "status` shows each one's state.")
     if harness:
         parts.append(f"[platform notice] The layer above reviewed your round {released.get('round')} and updated "
                      f"your harness to {harness['version']}. Its note: {harness['note']}\n"
