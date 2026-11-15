@@ -69,6 +69,11 @@ OPTIONAL_RJOB_FIELDS = {
     "placeholder_max_s": "placeholder_max_s",
 }
 REQUIRED_FIELDS = ("control_host", "snapshots_root", "runs_root", "records_root", "python", "tmp_root")
+#: The profile's own fields a configuration may name as ``{site:NAME}``: the
+#: required ones, and ``egress_proxy`` when the site declares it (``load_site``
+#: validates it as an http(s) proxy URL). A ``values`` entry of the same name
+#: would be the same fact kept twice, so loading refuses one.
+PROFILE_VALUE_FIELDS = (*REQUIRED_FIELDS, "egress_proxy")
 SITE_FIELDS = {"schema_version", "description", "credential_files", "controller_profile", "no_proxy", "egress_proxy",
                "driver_models",
                "values", "storage", "operator_ssh", "web_public_base",
@@ -216,7 +221,7 @@ def load_site(path: str | Path) -> dict:
     if not isinstance(values, dict) or not all(isinstance(name, str) and VALUE_NAME.fullmatch(name)
                                                and isinstance(value, str) and value for name, value in values.items()):
         raise ValueError("site values must map lower_snake_case names to nonempty strings")
-    shadowed = sorted(name for name in values if name in REQUIRED_FIELDS)
+    shadowed = sorted(name for name in values if name in PROFILE_VALUE_FIELDS)
     if shadowed:
         # bind_values reads these from the profile's own fields, so a values entry
         # of the same name is a second place to keep one fact, and they drift.
@@ -245,9 +250,10 @@ def bind_values(text: str, site: Mapping) -> str:
     """Replace each ``{site:NAME}`` in JSON text with that site fact; a missing name is an error.
 
     A name is read from ``values``, or, failing that, from the profile's own
-    required fields -- ``control_host`` and the roots are site facts already, and
-    a configuration that needs one should not make the operator write it twice
-    under a second name.  ``load_site`` refuses a profile that defines both.
+    fields in ``PROFILE_VALUE_FIELDS`` -- ``control_host``, the roots and
+    ``egress_proxy`` are site facts already, and a configuration that needs one
+    should not make the operator write it twice under a second name.
+    ``load_site`` refuses a profile that defines both.
     """
     values = site.get("values") or {}
 
@@ -255,7 +261,7 @@ def bind_values(text: str, site: Mapping) -> str:
         name = match.group(1)
         if name in values:
             found = values[name]
-        elif name in REQUIRED_FIELDS and isinstance(site.get(name), str) and site[name]:
+        elif name in PROFILE_VALUE_FIELDS and isinstance(site.get(name), str) and site[name]:
             found = site[name]
         else:
             raise ValueError(f"{match.group(0)} needs the site profile's values.{name}")

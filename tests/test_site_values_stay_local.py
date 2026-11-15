@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.site_profile import REQUIRED_FIELDS, VALUE_PLACEHOLDER
+from rsiplat.site_profile import PROFILE_VALUE_FIELDS, VALUE_PLACEHOLDER
 from site_examples import example
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -417,7 +417,7 @@ def test_the_template_documents_every_site_value_the_examples_write():
     # bind_values reads a name from values, or from the profile's own required
     # fields -- control_host is a site fact the template already carries, and
     # repeating it under values would be one fact in two places to edit.
-    documented = set(template.get("values") or {}) | {name for name in REQUIRED_FIELDS if template.get(name)}
+    documented = set(template.get("values") or {}) | {name for name in PROFILE_VALUE_FIELDS if template.get(name)}
     missing = {name: files for name, files in written_placeholders().items()
                if name not in documented}
     assert not missing, "\n".join(

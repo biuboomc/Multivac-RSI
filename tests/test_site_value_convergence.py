@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.site_profile import REQUIRED_FIELDS, bind_values, load_site
+from rsiplat.site_profile import PROFILE_VALUE_FIELDS, bind_values, load_site
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -90,6 +90,24 @@ def test_a_self_harness_config_needs_only_deployment_facts_of_its_own(path):
     its_own = {"osworld_provider", "osworld_vm_path", "osworld_docker_image", "osworld_env_image",
                "wildclawbench_openclaw_image"}
     shared = set(json.loads((ROOT / "examples/sites/example.json").read_text(encoding="utf-8"))["values"])
-    shared = (shared - its_own) | set(REQUIRED_FIELDS)
+    shared = (shared - its_own) | set(PROFILE_VALUE_FIELDS)
     asked = set(re.findall(r"\{site:([a-z0-9_]+)\}", path.read_text(encoding="utf-8")))
     assert asked - its_own <= shared
+
+
+def test_the_egress_proxy_binds_from_the_profiles_own_field():
+    """One proxy fact: {site:egress_proxy} reads the validated top-level field."""
+    site = {"control_host": "10.0.0.10", "egress_proxy": "http://10.0.0.10:17890", "values": {}}
+    assert bind_values('{"proxy": "{site:egress_proxy}"}', site) == '{"proxy": "http://10.0.0.10:17890"}'
+    with pytest.raises(ValueError, match="values.egress_proxy"):
+        bind_values('{"proxy": "{site:egress_proxy}"}', {"control_host": "h", "values": {}})
+
+
+def test_values_egress_proxy_would_be_a_second_copy_and_is_refused(tmp_path):
+    profile = json.loads((ROOT / "examples/sites/example.json").read_text(encoding="utf-8"))
+    profile["values"]["egress_proxy"] = profile["egress_proxy"]
+    path = tmp_path / "site.json"
+    path.write_text(json.dumps(profile), encoding="utf-8")
+    with pytest.raises(ValueError, match="egress_proxy"):
+        load_site(path)
+
