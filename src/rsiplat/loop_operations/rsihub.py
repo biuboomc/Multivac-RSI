@@ -63,6 +63,7 @@ from rsiplat.loop_operations.part_edit import (
     full_target_text,
     read_target,
     remember_staged,
+    last_reply,
     require_text,
     stage_candidate,
     target_inside,
@@ -271,7 +272,7 @@ def mutate(call: Mapping[str, Any]) -> dict[str, Any]:
     # An empty answer is never a proposal: staging it writes an empty file
     # that scores infeasible on any task, which reads as a bad program rather
     # than as no program.
-    proposed = require_text(proposed, what)
+    proposed = require_text(proposed, what, reply=last_reply(call["model"]))
     mark = digest(proposed)
     attempts[-1] = mark
     fresh = remember_staged(call, mark)

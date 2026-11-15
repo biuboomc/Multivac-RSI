@@ -582,10 +582,13 @@ def test_when_every_seat_raises_the_lap_says_which_cause_that_was(world):
     assert "reasoning_allowance" not in message
 
 
-def test_when_every_seat_answers_nothing_the_allowance_is_named(world):
+def test_when_every_seat_answers_nothing_the_cause_is_not_guessed(world):
+    # The fake driver reports nothing about its replies, so the refusal says
+    # the cause is unknown rather than naming the reasoning allowance.
     driver = Driver(default="")
-    with pytest.raises(PartEditRefused, match="reasoning_allowance"):
+    with pytest.raises(PartEditRefused, match="returned no text") as refusal:
         three_seat_run(world, driver=driver, evaluate=Evaluator(scored(1.58)))
+    assert "reasoning_allowance" not in str(refusal.value)
 
 
 # ---------------------------------------------------------------- refusals

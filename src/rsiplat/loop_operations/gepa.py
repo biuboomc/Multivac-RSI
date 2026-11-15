@@ -114,6 +114,7 @@ from rsiplat.loop_operations.part_edit import (
     part_path,
     per_task_lines,
     remember_staged,
+    last_reply,
     require_text,
     stage_candidate,
     target_inside,
@@ -736,7 +737,7 @@ def reflect_mutate(call: Mapping[str, Any]) -> dict[str, Any]:
         calls += more
         asked_again = True
 
-    proposed = require_text(proposed, what)
+    proposed = require_text(proposed, what, reply=last_reply(call["model"]))
     mark = digest(proposed)
     fresh = remember_staged(call, mark)
     _remember_text(call, mark, proposed)

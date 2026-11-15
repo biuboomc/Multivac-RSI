@@ -64,6 +64,7 @@ from rsiplat.loop_operations.part_edit import (
     read_target,
     remember_staged,
     ask_for_text,
+    last_reply,
     require_text,
     stage_candidate,
     target_inside,
@@ -200,7 +201,8 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
     if not variants:
         # Named by require_text, which is also what says which setting
         # governs it -- there is one message for this cause, not two.
-        require_text("", "any variant of " + (target or part.name))
+        require_text("", "any variant of " + (target or part.name),
+                     reply=last_reply(call["model"]))
 
     # ---- observe. The part as it stands, staged the same way the variants
     # are, so the comparison is between like and like.

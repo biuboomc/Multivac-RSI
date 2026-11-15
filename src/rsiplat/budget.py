@@ -23,7 +23,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 
 from rsiplat.compute.lease import LeaseReceipt
 from rsiplat.spec import BudgetSpec
@@ -415,10 +415,24 @@ class Budget:
                                data={'started_at_wall': self._started_at_wall, 'inherited_s': offset_s,
                                      'inherited_from': dict(origin)})
 
-    def charge_tokens(self, n: int, ref: str = "", *, charge_id: str | None = None) -> None:
-        """A stable logical charge_id deduplicates a replayed receipt, not ref."""
-        entry=LedgerEntry(ts=time.time(),kind=LedgerKind.LLM,ref=ref,tokens=n,
-            data={} if charge_id is None else {'charge_id':charge_id})
+    def charge_tokens(self, n: int, ref: str = "", *, charge_id: str | None = None,
+                      reply: Mapping[str, Any] | None = None,
+                      tokens_from: str | None = None) -> None:
+        """A stable logical charge_id deduplicates a replayed receipt, not ref.
+
+        ``reply`` is the reply's counts and stop reason
+        (:func:`rsiplat.driver_reply.checked_facts`; never text) and
+        ``tokens_from`` says whether ``n`` is the provider's own usage or an
+        estimate, so a row can be read without knowing which path wrote it.
+        """
+        from rsiplat.driver_reply import checked_facts
+        data: dict[str, Any] = {} if charge_id is None else {'charge_id': charge_id}
+        facts = checked_facts(reply)
+        if facts:
+            data['reply'] = facts
+        if tokens_from:
+            data['tokens_from'] = str(tokens_from)
+        entry=LedgerEntry(ts=time.time(),kind=LedgerKind.LLM,ref=ref,tokens=n,data=data)
         with self._lock:
             if charge_id in self._token_requests:
                 raise LedgerIntegrityError('reserved requests require explicit settlement')
@@ -436,6 +450,14 @@ class Budget:
             raise LedgerIntegrityError('invalid token-request ledger state')
         settled = state in {'settled', 'overrun'}
         keys = {'request_budget', 'request_id', 'state', 'max_tokens'} | ({'charge_id'} if settled else set())
+        # A settled row may carry the reply's counts and stop reason; only a
+        # settled one, and only in the checked shape.
+        if settled and 'reply' in data:
+            from rsiplat.driver_reply import checked_facts
+            reply = data['reply']
+            if not isinstance(reply, dict) or not reply or checked_facts(reply) != reply:
+                raise LedgerIntegrityError('invalid token-request reply facts')
+            keys = keys | {'reply'}
         identity = data.get('request_id')
         bound = data.get('max_tokens')
         if (set(data) != keys or data.get('request_budget') != 'v1' or not isinstance(identity, str) or not identity
@@ -484,11 +506,16 @@ class Budget:
             if request.state == 'overrun':
                 self._token_bound_failed = True
 
-    def _commit_token_request_event(self, request, state, tokens=0):
+    def _commit_token_request_event(self, request, state, tokens=0, reply=None):
         settled = state in {'settled', 'overrun'}
         data = {'request_budget': 'v1', 'request_id': request.request_id, 'max_tokens': request.max_tokens, 'state': state}
         if settled:
             data['charge_id'] = request.request_id
+            if reply:
+                from rsiplat.driver_reply import checked_facts
+                facts = checked_facts(reply)
+                if facts:
+                    data['reply'] = facts
         entry = LedgerEntry(ts=time.time(), kind=LedgerKind.LLM if settled else LedgerKind.LLM_REQUEST,
             ref=request.ref, tokens=tokens, charged=settled, data=data)
         if self._check_token_request_event(entry) is not None:
@@ -559,13 +586,15 @@ class Budget:
                 return request
             return self._commit_token_request_event(request, 'uncertain')
 
-    def settle_token_request(self, request_id: str, actual_tokens: int) -> TokenRequest:
+    def settle_token_request(self, request_id: str, actual_tokens: int, *,
+                             reply: Mapping[str, Any] | None = None) -> TokenRequest:
+        """Settle on measured usage; ``reply`` is the reply's counts, never text."""
         if type(actual_tokens) is not int or actual_tokens < 0:
             raise ValueError('actual token usage must be a nonnegative integer')
         with self._lock:
             request = self._token_requests[request_id]
             state = 'overrun' if actual_tokens > request.max_tokens else 'settled'
-            saved = self._commit_token_request_event(request, state, actual_tokens)
+            saved = self._commit_token_request_event(request, state, actual_tokens, reply)
             if saved.state == 'overrun':
                 raise TokenBoundExceeded('measured usage retained; driver transport exceeded its reserved bound')
             return saved

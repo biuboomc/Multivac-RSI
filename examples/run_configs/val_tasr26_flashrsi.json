@@ -260,7 +260,7 @@
       "timeout_s": 1800,
       "api_protocol": "chat_completions",
       "output_limit_parameter": "max_tokens",
-      "reasoning_allowance": 16384
+      "reasoning_allowance": 57344
     },
     "note": "FlashRSI's integral group of operations as one coarse operation. OPRO does its baseline evaluation, its re-ranking selection and its probe evaluations inside one evolve(), so this one operation is anchored at the change fill and covers observe, change and experiment -- it runs once, and names the outputs that account for each. The candidate's own official evaluation is still the framework's. All six positions are declared: evolve's covers accounts for observe, change and experiment, and the three connections are declared nobody with the reason each -- the Agent is declared nowhere here, because this arm exists to measure OPRO.",
     "positions": {

@@ -77,31 +77,46 @@ def remember_staged(call: Mapping[str, Any], mark: str) -> bool:
     return fresh
 
 
-def require_text(answer: str, what: str) -> str:
-    """An answer with nothing in it, named for what it most likely is.
+def last_reply(model) -> dict | None:
+    """The counts and stop reason of ``model``'s last call, or None if it keeps none.
 
-    ``OpenAICompatibleDriver.complete`` returns the response's text and an
+    :class:`rsiplat.agent._MeteredLLM` keeps them per handle; a test double or
+    a model handle without the method simply has none, and
+    :func:`require_text` then says the cause is unknown rather than guessing.
+    """
+    read = getattr(model, "last_reply", None)
+    if not callable(read):
+        return None
+    try:
+        facts = read()
+    except Exception:  # noqa: BLE001 - a diagnostic never replaces the refusal
+        return None
+    return dict(facts) if isinstance(facts, Mapping) else None
+
+
+def require_text(answer: str, what: str, *, reply: Mapping[str, Any] | None = None) -> str:
+    """An answer with nothing in it, refused with the cause the reply reported.
+
+    ``OpenAICompatibleDriver.complete`` returns the response's text, and an
     empty string is a string, so a model that answered **nothing** reaches the
-    caller as ``""`` and is indistinguishable from one that answered the empty
-    string. On a reasoning model that is the signature of an exhausted
-    allowance: ``complete`` sends ``max_tokens + reasoning_allowance``, and a
-    driver declaring no allowance spends the whole ask on hidden reasoning.
-    Measured on this platform's own endpoint: one request came back
-    ``reasoning_tokens: 32, text_tokens: 0`` with an empty reply.
-
-    Staging that answer produces an empty file, which scores
+    caller as ``""``. Staging that answer produces an empty file, which scores
     ``infeasible_score`` on any task -- a result that reads as "the model wrote
-    a bad program" when the model wrote no program. So it is refused here, by
-    name, with the setting that governs it.
+    a bad program" when the model wrote no program. So it is refused here.
+
+    What the refusal *says* comes from ``reply`` -- the last call's counts and
+    stop reason (:func:`last_reply`, :mod:`rsiplat.driver_reply`). This used to
+    say "Declare loop.driver.reasoning_allowance" unconditionally, which on
+    tasr26 was a misdiagnosis: the allowance was declared (16384), and the
+    reply was ``finish_reason=length`` with all 24384 completion tokens
+    reported as reasoning. The allowance hint is now given only when that is
+    what the reply reported; any other cause is named as itself.
     """
     if (answer or "").strip():
         return answer
+    from rsiplat.driver_reply import empty_reply_cause
     raise PartEditRefused(
         "the model returned no text for " + what + ", so there is nothing to "
-        "stage; on a reasoning model this is an exhausted output allowance -- "
-        "the driver sends max_tokens plus reasoning_allowance, and a driver "
-        "that declares no reasoning_allowance spends the whole ask on hidden "
-        "reasoning. Declare loop.driver.reasoning_allowance")
+        "stage: " + empty_reply_cause(reply))
 
 
 #: How many instance rows an operation puts in front of a model. A suite can
@@ -164,7 +179,11 @@ def ask_for_text(model, lines, *, max_tokens: int, what: str):
 
     Returns the answer, which may still be empty, and how many calls it took.
     The refusal stays with :func:`require_text` at the call site, so each
-    caller decides whether an empty answer loses one variant or the lap.
+    caller decides whether an empty answer loses one variant or the lap; the
+    caller passes :func:`last_reply` so the refusal names what happened.
+
+    The retry is not a cure for an output limit the ask needs more than: on
+    tasr26 the shortened retry also spent all 24384 tokens on reasoning.
     """
     answer = model.complete("\n".join(lines), max_tokens=max_tokens)
     if (answer or "").strip():
@@ -292,6 +311,6 @@ def stage_candidate(call: Mapping[str, Any], source: Path, target: str,
 
 
 __all__ = ["PartEditRefused", "STAGED_DIGESTS", "TEXT_WINDOW", "already_staged",
-           "declaration_of", "digest", "full_target_text", "mutable_part",
+           "declaration_of", "digest", "full_target_text", "last_reply", "mutable_part",
            "part_path", "read_target", "remember_staged", "require_text",
            "stage_candidate", "target_inside"]
