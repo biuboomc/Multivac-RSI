@@ -57,7 +57,10 @@ OPTIONAL_RJOB_FIELDS = {
     # "0/1936 nodes are unavailable: 1936 task node selector does not match
     # node labels", and the run died of a provisioning timeout with a carded
     # deployment lease idling beside it. A deployment whose 0-card queue has
-    # no private machines declares "no" here.
+    # no private machines declares it here: "" sends no selector at all,
+    # which is what a submission by hand does, and any other value is sent as
+    # --private-machine=<value>. The carded side falls back to this when
+    # rjob_gpu_private_machine is absent, as it always has.
     "rjob_private_machine": "private_machine",
     "rjob_gpu_charged_group": "gpu_charged_group",
     "rjob_gpu_namespace": "gpu_namespace",

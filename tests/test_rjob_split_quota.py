@@ -160,3 +160,8 @@ def test_a_site_may_declare_the_selector_for_its_uncarded_leases():
     assert "private_machine" not in rjob_options(site)
     declared = rjob_options({**site, "rjob_private_machine": "no"})
     assert declared["private_machine"] == "no"
+    # And the declaration that this deployment needs: no selector at all,
+    # which is what submitting by hand does. It is a value, not an absence,
+    # so it has to survive the optional-field copy.
+    omitted = rjob_options({**site, "rjob_private_machine": ""})
+    assert omitted["private_machine"] == ""
