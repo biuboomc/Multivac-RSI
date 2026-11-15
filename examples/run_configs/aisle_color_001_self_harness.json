@@ -156,7 +156,7 @@
             "infeasible_score": 120.0
           },
           "reference_id": "generation_harness",
-          "session_brief": "session_brief.md",
+          "session_brief": "agent_session_brief.md",
           "prompt_files": [
             "instance.json"
           ],

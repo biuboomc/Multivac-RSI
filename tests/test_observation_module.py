@@ -53,6 +53,10 @@ def pka_dev_stage(root):
     return stage, held
 
 
+#: The solver-program pKa run leaves the optional evaluated-session channel out.
+PKA_SOLVER_OBSERVATION = {"roles": {"inner_model": {"channels": [], "visible": []}}}
+
+
 def pka_declaration():
     package = load_task_package(PKA)
     return load_package_declaration(PKA, package.host.manifest)
@@ -84,9 +88,11 @@ def test_the_compatibility_name_still_indexes_the_same_stage(tmp_path):
 
 def test_a_v1_declaration_means_one_outer_agent_channel_with_its_implied_source():
     declared = pka_declaration()
-    channel, = declared["channels"]
+    # The package also declares an inner_model session channel over a declared source; the
+    # v1-style workspace channel is the one whose source is implied.
+    channel, = [item for item in declared["channels"] if item["delivery"] == "workspace_file"]
     assert channel["role"] == OUTER_AGENT and channel["transform"] == {"plugin": "identity", "options": {}}
-    source, = declared["sources"]
+    source, = [item for item in declared["sources"] if item["origin"] == "workspace_files"]
     assert source == {"id": "dev_spectra", "modality": "image", "origin": "workspace_files",
                       "visible_to": [OUTER_AGENT], "paths": channel["paths"], "description": channel["description"]}
 
@@ -416,7 +422,7 @@ def test_the_site_profile_carries_gateway_facts_and_the_launch_copies_them(tmp_p
     written.write_text(json.dumps(profile))
     assert module.load_site(written)["driver_models"] == GATEWAY
     config = module.derive_launch(profile, ROOT, "aisle_pka_estimation_static_configured", "run-o")
-    assert config["observation"] == {"driver_models": parse_driver_models(GATEWAY)}
+    assert config["observation"] == {**PKA_SOLVER_OBSERVATION, "driver_models": parse_driver_models(GATEWAY)}
     written.write_text(json.dumps({**profile, "driver_models": {"m": {"rejects": ["nope"]}}}))
     with pytest.raises(ObservationError, match="site driver_models"):
         module.load_site(written)
@@ -425,7 +431,7 @@ def test_the_site_profile_carries_gateway_facts_and_the_launch_copies_them(tmp_p
 def test_without_site_facts_a_launch_binds_the_example_as_before(tmp_path):
     from test_launch_example import site
     config = _launcher().derive_launch(site(tmp_path), ROOT, "aisle_pka_estimation_static_configured", "run-o")
-    assert "observation" not in config
+    assert config["observation"] == PKA_SOLVER_OBSERVATION
 
 
 @pytest.mark.parametrize("example", ["aisle_pka_estimation_static_configured", "self_osworld_harness_smoke",
@@ -437,7 +443,9 @@ def test_the_examples_whose_packages_declare_observations_pass_the_preflight(tmp
     package = load_task_package(Path(config["package"]))
     declared = load_package_declaration(Path(config["package"]), package.host.manifest)
     legacy = config["task_setup"]["options"]["agent"].get("observations") or {}
-    plan = resolve_plan(declared, legacy=legacy, sealed=legacy.get("sealed", ()))
+    section = {key: value for key, value in (config.get("observation") or {}).items() if key == "roles"}
+    plan = resolve_plan(declared, parse_run_section(section) if section else None, legacy=legacy,
+                        sealed=legacy.get("sealed", ()))
     from rsiplat.observation import outer_agent_binding
     report = preflight(plan, {OUTER_AGENT: outer_agent_binding(SimpleNamespace(harness=config["agent"]["harness"],
                                                                                 driver=spec), {})})
@@ -465,10 +473,16 @@ def test_a_broker_stamps_the_digest_beside_a_receipt_only_when_a_channel_feeds_t
 
 def test_the_configured_setup_stamps_only_an_evaluation_a_channel_feeds():
     from rsiplat.task_setups.configured import ConfiguredTaskSetup
-    setup = SimpleNamespace(observation_plan=resolve_plan(pka_declaration()))
+    outer_only = parse_run_section(PKA_SOLVER_OBSERVATION)
+    setup = SimpleNamespace(observation_plan=resolve_plan(pka_declaration(), outer_only))
     broker = SimpleNamespace(observation={})
     ConfiguredTaskSetup._stamp_observation(setup, broker)
     assert broker.observation == {}
+    # The pKa session images feed the evaluated sessions, so a harness run stamps its receipts.
+    setup.observation_plan = resolve_plan(pka_declaration())
+    ConfiguredTaskSetup._stamp_observation(setup, broker)
+    assert broker.observation["digest"] == setup.observation_plan.digest
+    broker = SimpleNamespace(observation={})
     setup.observation_plan = resolve_plan(osworld_declaration())
     ConfiguredTaskSetup._stamp_observation(setup, broker)
     assert broker.observation["digest"] == setup.observation_plan.digest

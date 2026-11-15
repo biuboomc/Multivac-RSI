@@ -156,7 +156,7 @@
             "infeasible_score": 120.0
           },
           "reference_id": "generation_harness",
-          "session_brief": "session_brief.md",
+          "session_brief": "agent_session_brief.md",
           "prompt_files": [
             "instance.json"
           ],
@@ -198,7 +198,7 @@
         "data": {
           "path": "{site:rsi_root}/source/sources/aisle_color_4targets_openloop_practice",
           "files": {
-            "SHA256SUMS": "e19b906ae0ac11b4a912daa4e62e37e7c5f51917d3deea766739c31b2eae92f9"
+            "SHA256SUMS": "bab4088c42ad54c6d66de3295174ad7659b24a9ca27de2847acf28fcdfbb9ab4"
           }
         },
         "harness": {

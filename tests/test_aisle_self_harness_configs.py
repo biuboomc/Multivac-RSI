@@ -83,7 +83,7 @@ def test_the_shared_generation_zero_harness_is_a_valid_harness():
     assert names == ["color-mixing.md", "pka-from-images.md", "plan-output.md", "safety-rules.md"]
     # Strategy lives in the harness, which the Agent may change; the session briefs only state the task.
     for package in ("aisle_color_001_openloop", "aisle_color_safety_openloop"):
-        brief = (ROOT / "examples/task_packages" / package / "session_brief.md").read_text(encoding="utf-8")
+        brief = (ROOT / "examples/task_packages" / package / "agent_session_brief.md").read_text(encoding="utf-8")
         assert "usually" not in brief and "aim inside" not in brief
 
 
