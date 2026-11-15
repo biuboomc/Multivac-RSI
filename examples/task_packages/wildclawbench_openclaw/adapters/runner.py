@@ -981,8 +981,13 @@ class WildClawOpenClawRunner:
             (directory / "gateway-output.log").write_text(_tail(gateway_output) + "\n", encoding="utf-8")
 
     def evaluate(self, candidate: str | Path, tasks: Sequence[TaskSpec], proxy: ProxyEndpoint, *,
-                 evidence_dir: str | Path) -> list[TaskResult]:
-        """Evaluate a frozen candidate sequentially, keeping all credentials transient."""
+                 evidence_dir: str | Path, judge: ProxyEndpoint | None = None) -> list[TaskResult]:
+        """Evaluate a frozen candidate sequentially, keeping all credentials transient.
+
+        ``judge``, when given, is the separate scoped endpoint the task's own
+        checker reaches (its judge/VLM calls); the evaluated agent never sees
+        it. Without it the checker shares the agent's endpoint, as before.
+        """
         from .openclaw_harness import validate_openclaw_harness
 
         candidate = Path(candidate).resolve()
@@ -991,6 +996,9 @@ class WildClawOpenClawRunner:
             raise ValueError("WildClaw evaluation needs nested containers on a container compute device")
         if not tasks:
             raise ValueError("WildClaw evaluation needs at least one task")
+        judge = proxy if judge is None else judge
+        if judge.transport != proxy.transport:
+            raise ValueError("WildClaw judge endpoint must use the agent endpoint's delivery")
         evidence_root = Path(evidence_dir)
         evidence_root.mkdir(parents=True, exist_ok=True)
         results: list[TaskResult] = []
@@ -1000,9 +1008,10 @@ class WildClawOpenClawRunner:
             task_env, task_secrets = self._task_environment(task, target_proxy,
                                                              loopback_proxy=proxy.transport == "shared_file",
                                                              egress=True)
-            # The checker runs without the egress proxy.
-            grade_env, _ = self._task_environment(task, target_proxy, loopback_proxy=proxy.transport == "shared_file")
-            secrets = tuple({proxy.api_key, *task_secrets})
+            # The checker runs without the egress proxy, against the judge endpoint.
+            judge_proxy = self._target_proxy(judge)
+            grade_env, _ = self._task_environment(task, judge_proxy, loopback_proxy=proxy.transport == "shared_file")
+            secrets = tuple({proxy.api_key, judge.api_key, *task_secrets})
             started = time.monotonic()
             transcript_sha = None
             score: dict[str, object] = {}
@@ -1062,10 +1071,11 @@ class WildClawOpenClawRunner:
                         # Host-owned bridge.
                         verifier = containers.enter_context(self._container(
                             self._container_name("verifier", task), network=self.settings.verifier_network,
-                            secrets=secrets, bridge_root=bridge_root))
+                            secrets=secrets,
+                            bridge_root=judge.bridge_root if judge.transport == "shared_file" else None))
                         self._copy_to(verifier, task.workspace, _APP_PATH, secrets=secrets)
-                        self._start_file_relay(verifier, proxy, task, secrets=secrets)
-                        self._install_grader_dependencies(verifier, task, target_proxy, secrets=secrets)
+                        self._start_file_relay(verifier, judge, task, secrets=secrets)
+                        self._install_grader_dependencies(verifier, task, judge_proxy, secrets=secrets)
                         score, _ = self._grade(verifier, task, verifier_workspace, transcript, task_env=grade_env,
                                                secrets=secrets)
                         value = score.get("overall_score")

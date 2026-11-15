@@ -20,6 +20,7 @@ from typing import Mapping, Sequence
 
 from .evaluation import (
     WildClawBenchScorer,
+    _judge_transport,
     bind_container_host,
     container_device_config,
     create_container_backend,
@@ -154,6 +155,7 @@ class WildClawBenchOuterHarnessScorer:
         forbidden_agent_root: str | Path | None = None,
         container_host=None,
         container_unit: Mapping[str, object] | None = None,
+        judge_driver_transport: Mapping[str, object] | None = None,
     ):
         self.host = host
         self.source_root = Path(source_root).resolve()
@@ -181,6 +183,7 @@ class WildClawBenchOuterHarnessScorer:
             forbidden_agent_root=self.forbidden_agent_root,
             container_host=container_host,
             container_unit=container_unit,
+            judge_driver_transport=judge_driver_transport,
         )
 
     def candidate_digest(self, path: str | Path) -> str:
@@ -558,6 +561,7 @@ class WildClawBenchOuterHarnessEvaluation:
         grade_on_agent_error: bool = False,
         ambient_env_names: Sequence[str] = (),
         egress: Mapping[str, object] | None = None,
+        judge_driver_transport: Mapping[str, object] | None = None,
         outer_python: str = "python3",
         outer_session_timeout_s: int = 7200,
         outer_execution_timeout_s: int = 9000,
@@ -633,6 +637,7 @@ class WildClawBenchOuterHarnessEvaluation:
                                                                               cpu=cpu, mem_gb=mem_gb)
         self.resolver = self.container_backend = self.container_host = None
         self.target_driver, self.target_driver_transport = target_spec.to_dict(), dict(target_transport)
+        self.judge_driver_transport = _judge_transport(judge_driver_transport, target_transport)
         self.outer_driver, self.outer_driver_transport = outer_spec.to_dict(), dict(outer_transport)
         self.worker = OuterWorkerSettings(
             image=outer_worker_image,
@@ -713,6 +718,8 @@ class WildClawBenchOuterHarnessEvaluation:
             "runner": self.target_settings.protocol(),
             "driver": _driver_protocol(self.target_driver),
             "driver_transport": _transport_protocol(self.target_driver_transport),
+            **({"judge_driver_transport": _transport_protocol(self.judge_driver_transport)}
+               if self.judge_driver_transport is not None else {}),
         }
         self.inner_fingerprint = inner_evaluator_fingerprint(inner_protocol)
         prompt = Path(__file__).resolve().parents[1] / "agent_outer_protocol.md"
@@ -802,6 +809,7 @@ class WildClawBenchOuterHarnessEvaluation:
             forbidden_agent_root=workspace,
             container_host=self.container_host,
             container_unit=self.container_unit,
+            judge_driver_transport=self.judge_driver_transport,
         )
         register_wildclawbench_outer_harness_evaluation(
             registry,

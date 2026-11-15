@@ -7,7 +7,7 @@ model proxy; a second fresh container grades a reconstructed workspace delta.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 import hashlib
 import json
@@ -196,6 +196,20 @@ def bind_container_host(context, backend, unit):
     return Host.create(task, backend, context.host.run_dir / "container_host", accounting_host=context.host)
 
 
+def _judge_transport(judge, agent):
+    """The checker's own budgeted transport: same proxy and delivery as the agent's, its own bound options."""
+    if judge is None:
+        return None
+    from rsiplat.driver_transport import validate_transport
+
+    judge = validate_transport(judge)
+    if not judge or not judge.get("advertise_host") or judge.get("service_binding"):
+        raise ValueError("WildClaw judge_driver_transport must be a metered external driver transport")
+    if judge["advertise_host"] != agent["advertise_host"] or judge.get("delivery", "tcp") != agent.get("delivery", "tcp"):
+        raise ValueError("WildClaw judge_driver_transport must share the agent transport's advertise_host and delivery")
+    return dict(judge)
+
+
 class WildClawBenchScorer:
     """Host-only candidate runner: one container lease and one scoped proxy per eval.
 
@@ -208,7 +222,8 @@ class WildClawBenchScorer:
                  input_manifest: Mapping[str, object], driver: Mapping[str, object],
                  driver_transport: Mapping[str, object], forbidden_agent_root: str | Path | None = None,
                  runner_factory: Callable[..., WildClawOpenClawRunner] = WildClawOpenClawRunner,
-                 container_host=None, container_unit: Mapping[str, object] | None = None):
+                 container_host=None, container_unit: Mapping[str, object] | None = None,
+                 judge_driver_transport: Mapping[str, object] | None = None):
         self.host = host
         self.container_host = container_host
         self.container_unit = dict(container_unit or {})
@@ -218,6 +233,8 @@ class WildClawBenchScorer:
         self.input_manifest = dict(input_manifest)
         self.driver = dict(driver)
         self.driver_transport = dict(driver_transport)
+        #: The checker's own scoped endpoint (judge/VLM calls); None shares the agent's.
+        self.judge_driver_transport = dict(judge_driver_transport) if judge_driver_transport else None
         self.forbidden_agent_root = (Path(forbidden_agent_root).resolve() if forbidden_agent_root is not None else None)
         self.runner_factory = runner_factory
         self.baseline_reference: Path | None = None
@@ -272,11 +289,21 @@ class WildClawBenchScorer:
             # The lease's own Host-shared mount carries the bridge; nothing site-specific.
             shared = {"shared_root": compute.host_mount_path(lease),
                       "consumer_shared_root": compute.agent_mount_path(lease)}
-        with budgeted_endpoint(self.host, AgentDriverSpec(**self.driver), self.driver_transport,
-                               purpose=ADAPTER, **shared) as endpoint:
-            yield ProxyEndpoint(endpoint.base_url, endpoint.api_key, endpoint.model, endpoint.scope_id,
-                                operation=endpoint.operation, transport=endpoint.delivery,
-                                bridge_root=endpoint.bridge_root)
+
+        def proxy_endpoint(endpoint):
+            return ProxyEndpoint(endpoint.base_url, endpoint.api_key, endpoint.model, endpoint.scope_id,
+                                 operation=endpoint.operation, transport=endpoint.delivery,
+                                 bridge_root=endpoint.bridge_root)
+
+        spec = AgentDriverSpec(**self.driver)
+        with ExitStack() as stack:
+            agent = stack.enter_context(budgeted_endpoint(self.host, spec, self.driver_transport,
+                                                          purpose=ADAPTER, **shared))
+            judge = None
+            if self.judge_driver_transport is not None:
+                judge = proxy_endpoint(stack.enter_context(budgeted_endpoint(
+                    self.host, spec, self.judge_driver_transport, purpose=ADAPTER + "_judge", **shared)))
+            yield proxy_endpoint(agent), judge
 
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path) -> list[TaskResult]:
         candidate = Path(candidate).resolve()
@@ -287,9 +314,12 @@ class WildClawBenchScorer:
         elif self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
         self._assert_inputs_unchanged()
-        with self._container_lease() as (compute, lease, boxes), self._session_driver(compute, lease) as endpoint:
+        with self._container_lease() as (compute, lease, boxes), \
+                self._session_driver(compute, lease) as (endpoint, judge):
             runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
-            return runner.evaluate(candidate, self.tasks, endpoint, evidence_dir=run_dir)
+            if judge is None:
+                return runner.evaluate(candidate, self.tasks, endpoint, evidence_dir=run_dir)
+            return runner.evaluate(candidate, self.tasks, endpoint, evidence_dir=run_dir, judge=judge)
 
 
 class WildClawBenchAdapter:
@@ -420,7 +450,8 @@ class WildClawBenchEvaluation:
                  grader_timeout_s: int = 180, warmup_timeout_s: int = 300, driver_relay_port: int = 18790,
                  input_max_bytes: int = 8 << 30, output_max_bytes: int = 256 << 20,
                  network: str = "open", verifier_network: str = "open", grade_on_agent_error: bool = False,
-                 ambient_env_names: Sequence[str] = (), egress: Mapping[str, object] | None = None):
+                 ambient_env_names: Sequence[str] = (), egress: Mapping[str, object] | None = None,
+                 judge_driver_transport: Mapping[str, object] | None = None):
         if not isinstance(source, str) or not source.strip() or "/" in source:
             raise ValueError("WildClaw source must name one configured source")
         profile = _load_task_profile(task_profile) if task_profile is not None else None
@@ -468,6 +499,7 @@ class WildClawBenchEvaluation:
         if transport["advertise_host"] != self.settings.proxy_advertise_host:
             raise ValueError("WildClaw proxy_advertise_host must match driver_transport.advertise_host")
         self.driver, self.driver_transport = spec.to_dict(), dict(transport)
+        self.judge_driver_transport = _judge_transport(judge_driver_transport, transport)
         self.tasks: tuple[TaskSpec, ...] = ()
         self.source_root: Path | None = None
         self.input_manifest: Mapping[str, object] = {}
@@ -519,6 +551,10 @@ class WildClawBenchEvaluation:
                        if key in self.driver},
             "driver_transport": {key: self.driver_transport[key] for key in
                                  ("kind", "bounds_plugin", "options", "advertise_host") if key in self.driver_transport},
+            **({"judge_driver_transport": {key: self.judge_driver_transport[key] for key in
+                                           ("kind", "bounds_plugin", "options", "advertise_host")
+                                           if key in self.judge_driver_transport}}
+               if self.judge_driver_transport is not None else {}),
         }
         self.fingerprint = evaluator_fingerprint(protocol)
         metrics = [dict(metric) for metric in evaluation.get("metrics", ())]
@@ -562,7 +598,8 @@ class WildClawBenchEvaluation:
                                           settings=self.settings, input_manifest=self.input_manifest,
                                           driver=self.driver, driver_transport=self.driver_transport,
                                           forbidden_agent_root=workspace, container_host=self.container_host,
-                                          container_unit=self.container_unit)
+                                          container_unit=self.container_unit,
+                                          judge_driver_transport=self.judge_driver_transport)
         register_wildclawbench_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint, split=self.split,
                                           baseline_receipt_path=context.host.run_dir / "heval/baseline_receipt.json")
 

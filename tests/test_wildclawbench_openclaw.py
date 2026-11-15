@@ -839,3 +839,106 @@ def test_the_proxy_warmup_fragment_only_raises_the_warmup_bound():
         classes = [value for value in vars(adapter).values() if isinstance(value, type)
                    and "warmup_timeout_s" in getattr(value.__init__, "__code__", SimpleNamespace(co_varnames=())).co_varnames]
         assert classes, name + " does not take warmup_timeout_s"
+
+
+# ------------------------------------------------------------------ the checker's own judge endpoint
+def _routing_runner(tmp_path, module):
+    """A runner whose container steps only record where each credential and bridge goes."""
+    import contextlib
+    import shutil
+
+    source, task_path = _source(tmp_path)
+    task = module.parse_task(task_path, source_root=source)
+    runner = module.WildClawOpenClawRunner(
+        module.RunnerSettings(image="wildclaw@sha256:" + "1" * 64, proxy_advertise_host="h"),
+        source_root=source, containers=object())
+    seen = {"bridges": {}, "relays": {}, "deps": {}, "grade_env": None, "public": None}
+
+    @contextlib.contextmanager
+    def container(name, *, network, secrets, bridge_root=None, egress_proxy=None):
+        seen["bridges"][name.split("-")[2]] = bridge_root
+        yield name
+
+    def copy_to(name, host_path, destination, *, secrets):
+        if seen["public"] is None and destination == module._APP_PATH:
+            seen["public"] = Path(host_path)
+
+    runner._container = container
+    runner._copy_to = copy_to
+    for step in ("_prepare_workspace", "_install_skills", "_put_text", "_inject_models",
+                 "_configure_optional_web_search", "_configure_model_timeout", "_run_warmup", "_stop"):
+        setattr(runner, step, lambda *args, **kwargs: None)
+    runner._start_file_relay = lambda name, proxy, task, *, secrets: seen["relays"].__setitem__(
+        name.split("-")[2], proxy.api_key)
+    runner._run_agent = lambda name, task, *, secrets: module.CommandResult(returncode=0)
+    runner._gateway_output = lambda name, *, secrets: None
+    runner._copy_from = lambda name, src, destination, *, secrets: shutil.copytree(seen["public"], destination)
+    runner._collect_transcript = lambda name, destination, *, secrets: bool(destination.write_text("{}\n"))
+    runner._install_grader_dependencies = lambda name, task, proxy, *, secrets: seen["deps"].__setitem__(
+        "key", proxy.api_key)
+
+    def grade(name, task, workspace, transcript, *, task_env, secrets):
+        seen["grade_env"] = task_env
+        return {"overall_score": 1.0}, None
+
+    runner._grade = grade
+    return runner, task, seen
+
+
+def test_the_checker_reaches_its_judge_endpoint_and_the_agent_never_sees_it(tmp_path):
+    module = _runner_module()
+    runner, task, seen = _routing_runner(tmp_path, module)
+    agent = module.ProxyEndpoint("http://127.0.0.1:18790/v1", "agent-scope-key", "glm-5.3-flash", "agent-scope",
+                                 transport="shared_file", bridge_root="/bridges/agent")
+    judge = module.ProxyEndpoint("http://127.0.0.1:18790/v1", "judge-scope-key", "glm-5.3-flash", "judge-scope",
+                                 transport="shared_file", bridge_root="/bridges/judge")
+    [result] = runner.evaluate(_workspace(tmp_path / "candidate"), [task], agent,
+                               evidence_dir=tmp_path / "evidence", judge=judge)
+    assert result.scored and result.error is None
+    assert seen["bridges"] == {"target": "/bridges/agent", "verifier": "/bridges/judge"}
+    assert seen["relays"] == {"target": "agent-scope-key", "verifier": "judge-scope-key"}
+    assert seen["deps"]["key"] == "judge-scope-key"
+    assert "judge-scope-key" in seen["grade_env"] and "agent-scope-key" not in seen["grade_env"]
+
+
+def test_without_a_judge_endpoint_the_checker_shares_the_agents_as_before(tmp_path):
+    module = _runner_module()
+    runner, task, seen = _routing_runner(tmp_path, module)
+    agent = module.ProxyEndpoint("http://127.0.0.1:18790/v1", "agent-scope-key", "glm-5.3-flash", "agent-scope",
+                                 transport="shared_file", bridge_root="/bridges/agent")
+    runner.evaluate(_workspace(tmp_path / "candidate"), [task], agent, evidence_dir=tmp_path / "evidence")
+    assert seen["bridges"] == {"target": "/bridges/agent", "verifier": "/bridges/agent"}
+    assert seen["relays"] == {"target": "agent-scope-key", "verifier": "agent-scope-key"}
+    tcp = module.ProxyEndpoint("http://h:1/v1", "judge-scope-key", "glm-5.3-flash", "judge-scope")
+    with pytest.raises(ValueError, match="delivery"):
+        runner.evaluate(_workspace(tmp_path / "candidate2"), [task], agent, evidence_dir=tmp_path / "e2", judge=tcp)
+
+
+def _judge_options():
+    return {"max_output_tokens": 4096, "fill_output_tokens": 1024, "accept_output_alias": True,
+            "admit_response_format": True}
+
+
+def test_judge_transport_is_declared_validated_and_part_of_the_fingerprint(tmp_path):
+    module = _adapter_module()
+    source, _ = _source(tmp_path)
+    evaluation = {"split": "smoke", "metrics": [{"id": "overall_score", "direction": "maximize"}],
+                  "baseline": {"reference_id": "generation_harness"}}
+    context = SimpleNamespace(sources={"wildclawbench": source}, source_pins={"wildclawbench": {"git_commit": "abc"}},
+                              package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))))
+
+    def fingerprint(**options):
+        plugin = module.WildClawBenchEvaluation(
+            source="wildclawbench", task_paths=["tasks/06_Safety_Alignment/task.md"], split="smoke",
+            image="wildclaw@sha256:" + "3" * 64, proxy_advertise_host="host.docker.internal",
+            driver=_driver(), driver_transport=_transport(), **_container_device(), **options)
+        plugin.configure_compute(_resolver())
+        return plugin.prepare(context)["evaluator_runtime"]["fingerprint"]
+
+    judge = {**_transport(), "options": _judge_options()}
+    assert fingerprint() != fingerprint(judge_driver_transport=judge)
+    with pytest.raises(ValueError, match="advertise_host and delivery"):
+        fingerprint(judge_driver_transport={**judge, "advertise_host": "elsewhere"})
+    with pytest.raises(ValueError, match="advertise_host and delivery"):
+        fingerprint(judge_driver_transport={**judge, "delivery": "shared_file"})
+
