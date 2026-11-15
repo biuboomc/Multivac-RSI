@@ -261,3 +261,27 @@ def test_the_job_runner_protocol_carries_the_configured_runtime_threads(tmp_path
     job=scorer.job_protocol(tmp_path/"records.jsonl")
     assert job["runtime_threads"]==64 and job["n_concurrent"]==32 and "proxy" not in job
     assert job["environment"]["kwargs"]=={"network":"none","record_path":str(tmp_path/"records.jsonl")}
+
+
+def test_harbor_weights_fingerprints_the_candidate_with_the_payload_digest(tmp_path):
+    """v02gpu-c2-aime26-20261115d: the final protocol recorded the ArtifactStore digest of the
+    selected checkpoint and the run result recomputed payload_digest, so digest_verified was false."""
+    from rsiplat.artifacts import path_identity
+    from rsiplat.monitor import payload_digest
+    from rsiplat.run_result import derive_result
+    from rsiplat.task_evaluations.harbor import HarborWeightsEvaluation
+    run=tmp_path/"run"
+    checkpoint=run/"heval/frozen_candidates/eval-r3/output";checkpoint.mkdir(parents=True)
+    (checkpoint/"config.json").write_text("{}");(checkpoint/"model.safetensors").write_bytes(b"\0w")
+    digest=HarborWeightsEvaluation(dataset={"path":"/d","sha256":"0"*64},agent={"name":"terminus-2","model_name":"m"},
+                                     environment={"type":"brainbox"},proxy={},serve={"image":"img@sha256:"+"0"*64},
+                                     harbor_python=sys.executable).candidate_digest(checkpoint)
+    assert digest==payload_digest(kind="",answers=None,path=checkpoint)!=path_identity(checkpoint)["sha256"]
+    (run/"control").mkdir()
+    (run/"control/monitor_result.json").write_text(json.dumps({"ok":True,"stop":"selected","task_finalization":{
+        "ok":True,"selected_attempt_id":"eval-r3","metrics":{"selected":{"accuracy":0.38}}}}))
+    (run/"heval/candidate_selection.json").write_text(json.dumps({"attempt_id":"eval-r3","kind":"weights","selected":True}))
+    (run/"monitor_trajectory.jsonl").write_text(json.dumps({"event":"task_fixed_final_protocol","attempt_id":"eval-r3",
+                                                             "candidate_sha256":digest})+"\n")
+    candidate=derive_result(run)["candidate"]
+    assert candidate["digest_verified"] is True and candidate["path"]=="heval/frozen_candidates/eval-r3/output"

@@ -158,6 +158,17 @@ class HarborWeightsEvaluation:
                 "evaluator_runtime": {"image": self.serve["image"], "timeout_s": self.timeouts["execution_timeout_s"],
                                       "fingerprint": self.fingerprint}}
 
+    def candidate_digest(self, path):
+        """The broker's own payload digest: the one candidate-digest convention.
+
+        Without this hook the final protocol fingerprinted the checkpoint with the
+        ArtifactStore digest while the gate and the run result use
+        ``payload_digest``, so every harbor-weights run reported
+        ``digest_verified: false`` (v02gpu-c2-aime26-20261115d).
+        """
+        from rsiplat.monitor import payload_digest
+        return payload_digest(kind="weights", answers={}, path=Path(path))
+
     def bind(self, context, registry, workspace):
         from rsiplat.score_backends.harbor_evaluation import register_harbor_evaluation
         from rsiplat.score_backends.harbor_weights import HarborWeightsScorer
