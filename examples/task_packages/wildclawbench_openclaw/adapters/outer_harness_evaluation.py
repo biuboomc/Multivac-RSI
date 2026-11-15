@@ -556,6 +556,7 @@ class WildClawBenchOuterHarnessEvaluation:
         verifier_network: str = "open",
         grade_on_agent_error: bool = False,
         ambient_env_names: Sequence[str] = (),
+        egress: Mapping[str, object] | None = None,
         outer_python: str = "python3",
         outer_session_timeout_s: int = 7200,
         outer_execution_timeout_s: int = 9000,
@@ -622,6 +623,7 @@ class WildClawBenchOuterHarnessEvaluation:
             verifier_network=verifier_network,
             grade_on_agent_error=grade_on_agent_error,
             ambient_env_names=tuple(ambient_env_names),
+            egress=egress,
         )
         if outer_transport.get("delivery", "tcp") != "tcp":
             raise ValueError("the outer builder reaches its driver over tcp")

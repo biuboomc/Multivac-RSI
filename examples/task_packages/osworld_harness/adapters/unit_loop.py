@@ -264,6 +264,42 @@ def _scripted(actions: object, *, width: int, height: int) -> list[tuple[str, st
         raise LoopError("scripted_actions_invalid") from error
 
 
+#: Where the guest's shells and pip read the egress proxy (upstream's own
+#: ``_proxy_setup`` exports the same variables from ``~/.bashrc``).
+_GUEST_PROXY_SCRIPT = """set -e
+{exports}
+grep -q '^# rsi-egress' ~/.bashrc 2>/dev/null || {{ echo '# rsi-egress'; cat <<'RSI_EOF'
+{exports}
+RSI_EOF
+}} >> ~/.bashrc
+mkdir -p ~/.config/pip
+printf '[global]\\nproxy = %s\\n' "$https_proxy" > ~/.config/pip/pip.conf
+python3 - <<'RSI_EOF'
+import urllib.request
+try:
+    print("RSI_GUEST_EGRESS", urllib.request.urlopen("https://pypi.org/simple/pip/", timeout=20).status)
+except Exception as error:
+    print("RSI_GUEST_EGRESS", 0)
+RSI_EOF
+"""
+
+
+def configure_guest_proxy(environment, variables: Mapping[str, str]) -> float:
+    """Give the guest's shells and pip the egress proxy; the HTTP status a probe got through it (0 = none)."""
+    exports = "\n".join("export " + name + "=" + _shell_quote(value) for name, value in sorted(variables.items()))
+    try:
+        answer = environment.controller.run_bash_script(_GUEST_PROXY_SCRIPT.format(exports=exports), timeout=60)
+    except Exception:
+        return 0.0
+    output = str((answer or {}).get("output") or "")
+    match = re.search(r"RSI_GUEST_EGRESS (\d+)", output)
+    return float(match.group(1)) if match else 0.0
+
+
+def _shell_quote(value: str) -> str:
+    return "'" + str(value).replace("'", "'\"'\"'") + "'"
+
+
 def _score(environment) -> float:
     raw = environment.evaluate()
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
@@ -309,6 +345,9 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
     timings["vm_ready_s"] = provider.ready_after_s if provider.ready_after_s is not None else -1.0
     timings["attach_s"] = round(time.monotonic() - started, 3)
     try:
+        guest_proxy = request.get("guest_proxy")
+        if guest_proxy:
+            timings["guest_egress_status"] = configure_guest_proxy(environment, guest_proxy)
         try:
             observation = environment.reset(task)
         except Exception as error:

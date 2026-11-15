@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -506,7 +507,7 @@ def _run_loop(tmp_path, monkeypatch, replies, **request):
     loop = _loop_module()
     package = types.ModuleType("desktop_env")
     upstream = types.ModuleType("desktop_env.desktop_env")
-    upstream.DesktopEnv = _FakeDesktopEnv
+    upstream.DesktopEnv = globals()["_FakeDesktopEnv"]
     package.desktop_env = upstream
     monkeypatch.setitem(sys.modules, "desktop_env", package)
     monkeypatch.setitem(sys.modules, "desktop_env.desktop_env", upstream)
@@ -580,3 +581,72 @@ def test_max_invalid_replies_is_an_adapter_option_with_the_upstream_default():
     for bad in (-1, 16, True, 1.0):
         with pytest.raises(ValueError, match="max_invalid_replies"):
             runner.RunnerSettings(**settings, max_invalid_replies=bad)
+
+
+# ------------------------------------------------------------------ declared egress
+_EGRESS = {"proxy": "http://192.0.2.10:3128"}
+
+
+def test_egress_reaches_the_loop_container_and_the_vm_guest_only(tmp_path):
+    from rsiplat.compute.containers import LeaseContainers
+
+    runner, source, entry, _ = _source_and_profile(tmp_path)
+    task = runner.parse_task(source, entry)
+    settings = runner.RunnerSettings(vm_image=VM_IMAGE, env_image=ENV_IMAGE, path_to_vm="/data/vms/Ubuntu.qcow2",
+                                     egress=_EGRESS)
+    device = _RecordingDevice(tmp_path, loop_stdout="no result line")
+    endpoint = runner.DriverEndpoint("http://control.test:1/v1", "scoped-key-value", "m", 60, scope_id="s",
+                                     transport="tcp")
+    unit = runner.OsWorldUnitRunner(settings, source_root=source, containers=LeaseContainers(device, label="t"))
+    unit.evaluate(_target_harness(tmp_path / "harness"), [task], endpoint)
+    loop_run, vm_run = device.named("compute.container.run")
+    assert loop_run["env"]["HTTPS_PROXY"] == "http://192.0.2.10:3128"
+    # The model endpoint is never reached through the egress proxy.
+    assert "control.test" in loop_run["env"]["NO_PROXY"].split(",")
+    assert not any("proxy" in key.lower() for key in vm_run["env"])  # QEMU itself needs none
+    request = json.loads(next(arguments["input_text"] for arguments in device.named("compute.container.exec")
+                              if arguments["argv"][-1].endswith("/request.json")))
+    assert request["guest_proxy"]["https_proxy"] == "http://192.0.2.10:3128"
+    assert "192.0.2.10" not in json.dumps(settings.protocol())
+    assert settings.protocol()["egress"]["enabled"] is True
+
+
+def test_without_egress_nothing_carries_a_proxy(tmp_path):
+    from rsiplat.compute.containers import LeaseContainers
+
+    runner, source, entry, _ = _source_and_profile(tmp_path)
+    task = runner.parse_task(source, entry)
+    settings = runner.RunnerSettings(vm_image=VM_IMAGE, env_image=ENV_IMAGE, path_to_vm="/data/vms/Ubuntu.qcow2")
+    device = _RecordingDevice(tmp_path, loop_stdout="no result line")
+    unit = runner.OsWorldUnitRunner(settings, source_root=source, containers=LeaseContainers(device, label="t"))
+    with unit.loop() as loop:
+        unit.run_task(loop, task, harness="h", scripted_actions=[{"action": "done"}])
+    for arguments in device.named("compute.container.run"):
+        assert not any("proxy" in key.lower() for key in arguments.get("env", {}))
+    request = json.loads(next(arguments["input_text"] for arguments in device.named("compute.container.exec")
+                              if arguments["argv"][-1].endswith("/request.json")))
+    assert request["guest_proxy"] is None and settings.protocol()["egress"] is None
+
+
+def test_the_guest_gets_the_proxy_before_task_setup(tmp_path, monkeypatch):
+    seen = []
+
+    class _Controller:
+        def run_bash_script(self, script, timeout=30):
+            seen.append(script)
+            return {"output": "RSI_GUEST_EGRESS 200\n"}
+
+    class _Env(_FakeDesktopEnv):
+        def __init__(self, **kwargs):
+            self.controller = _Controller()
+
+        def reset(self, task):
+            seen.append("reset")
+            return super().reset(task)
+
+    monkeypatch.setattr(sys.modules[__name__], "_FakeDesktopEnv", _Env)
+    result, _, _ = _run_loop(tmp_path, monkeypatch, ["DONE"],
+                             guest_proxy={"https_proxy": "http://192.0.2.10:3128"})
+    assert seen[1] == "reset" and "export https_proxy='http://192.0.2.10:3128'" in seen[0]
+    assert "~/.bashrc" in seen[0] and "pip.conf" in seen[0]
+    assert result["timings"]["guest_egress_status"] == 200.0
