@@ -1,0 +1,53 @@
+{
+  "schema_version": "rsiplat.image_mirror_receipt.v1",
+  "mirrored_at": "2026-11-16T02:40+08:00",
+  "purpose": "serve a qwen3_5 checkpoint with a LoRA adapter through the platform's managed vLLM Driver",
+  "supersedes_for_this_purpose": "docs/evidence/2026-11-16-vllm-qwen3-5-image.json (site value gpu_base_qwen3_5), which can parse this model but cannot apply an adapter to it",
+  "mirror": {
+    "what": "the upstream release image, mirrored rather than built: the reference build is the thing to test",
+    "source": "docker.io/vllm/vllm-openai:v0.32.0",
+    "source_manifest_list_digest_amd64": "sha256:082ca6f035279109041ffd3fe0695cb568b29bc580b35c4f297a66a08b216c1b",
+    "commands": [
+      "sudo docker pull vllm/vllm-openai:v0.32.0",
+      "sudo docker tag vllm/vllm-openai:v0.32.0 <project_images>:rsiplat-vllm-0-32-0-20261116",
+      "sudo docker push <project_images>:rsiplat-vllm-0-32-0-20261116"
+    ],
+    "tag": "rsiplat-vllm-0-32-0-20261116",
+    "pushed_digest": "sha256:6ee133356d49ed24cee03dd0cda3d3980279a11c107ce3e752c89e76540f41c9",
+    "site_value": "gpu_vllm_qwen3_5_lora",
+    "registry": "the internal registry only"
+  },
+  "why_this_version": {
+    "chosen": "v0.32.0 (2026-10-18)",
+    "past_the_crash_we_hit": "the fused-QKV LoRA mapping fix for GQA models (issue #36372, commit a497778, 2026-03-10) is long in",
+    "past_the_later_regression": "partial LoRA on a Qwen3.5/3.6 GatedDeltaNet crashed in expand_packed_lora from v0.21.0 to v0.24.0 (issue #47639); v0.29.0 lists the fix (#47640)",
+    "names_this_family": "the v0.32.0 notes carry 'Qwen3-VL, Qwen3.5 and Qwen3.8 M-RoPE cache is 4x smaller, and Qwen3.5 YaRN now matches Transformers' (#59853)",
+    "not_the_newest": "v0.33.0 (2026-11-02) was two weeks old; this one has a month of field use and the same fixes",
+    "no_patch_needed": "the rope-config TypeError that the older image needed a patch for is gone; this image parses the checkpoint as shipped"
+  },
+  "verified": {
+    "job": "selflora-serve-20261116g-26938380, 1 x H200, charged group {site:gpu_pool_charged_group}, node gpu-lg-cmc-h-h200-2167 excluded, GPU power sampled every minute",
+    "versions": {"vllm": "0.32.0", "torch": "2.13.0+cu130", "transformers": "5.19.0", "peft": "absent"},
+    "base": "{site:base_model_qwen3_8_27b} (52 GB of real files, site value base_model_qwen3_8_27b)",
+    "adapter": "a rank-8 PEFT adapter over q_proj,k_proj,v_proj, from the TRL+PEFT training run",
+    "with_lora": {
+      "argv": "--model <base> --served-model-name rsi-driver-base --max-model-len 32768 --gpu-memory-utilization 0.90 --enable-lora --lora-modules rsi-driver=<adapter> --max-lora-rank 8",
+      "startup": "Application startup complete (ready after 15 polls)",
+      "models": [
+        {"id": "rsi-driver-base", "max_model_len": 32768, "root": "<base>"},
+        {"id": "rsi-driver", "max_model_len": null, "root": "<adapter>"}
+      ],
+      "completions": "both names answered: rsi-driver and rsi-driver-base each returned 8 completion tokens for prompt_tokens 59"
+    },
+    "base_only": {
+      "startup": "Application startup complete (ready after 8 polls)",
+      "models": [{"id": "rsi-driver-base", "max_model_len": 32768, "root": "<base>"}],
+      "completions": "rsi-driver-base answered"
+    },
+    "gpu": "peak 56,153 MiB observed in the one-minute samples; the card was released when the job ended (0 MiB, 120 W)"
+  },
+  "what_this_settles": {
+    "the_platform_path": "the managed vLLM Driver's adapter form -- --enable-lora --lora-modules <driver.model>=/job/adapter --max-lora-rank, the base card renamed <driver.model>-base, the Agent's served name unchanged -- is exactly the argv proved here, so an adapter chain on this 27B base can be served natively",
+    "the_fallback": "adapter_serving: merge_on_serve stays, for an image whose library cannot apply an adapter; note it needs transformers *and* peft inside the serving image, and this image has no peft"
+  }
+}
