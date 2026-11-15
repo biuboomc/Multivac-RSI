@@ -120,6 +120,32 @@ def test_the_prepared_target_negotiates_with_its_backend_over_a_program_package(
         evaluation.close(None)
 
 
+def test_the_backend_accepts_the_digest_the_broker_writes(tmp_path, monkeypatch):
+    """The broker freezes a reference or attempt and records ``payload_digest``;
+    the backend and the final protocol must name the same digest, or every
+    Agent evaluation is refused before a session runs."""
+    from rsiplat.monitor import payload_digest
+    evaluation = plugin(tmp_path)
+    target, _facts, _stage, registry = bound(tmp_path, evaluation)
+    sessions, driver, seen = canned({"b": "```json\n[3]\n```", "c": "```json\n[3]\n```"})
+    monkeypatch.setattr(backend_module.PlanHarnessScorer, "_sessions", sessions)
+    monkeypatch.setattr(backend_module.PlanHarnessScorer, "_session_driver", driver)
+    candidate = harness(tmp_path / "frozen/candidate", "Largest values first.")
+    broker_digest = payload_digest(kind=backend_module.CANDIDATE_KIND, answers={}, path=candidate)
+    assert evaluation.candidate_digest(candidate) == broker_digest
+    runner = evaluation_backend_from_config({**target, "split": "validation"}, registry=registry)
+    try:
+        configured = {**target, "split": "validation",
+                      "execution_context": {"candidate_sha256": broker_digest, "purpose": "reference"}}
+        handle = runner.evaluate(candidate, configured, run_dir=tmp_path / "eval/ref")
+        status = runner.wait(handle, timeout_s=120)
+        assert status.state == "completed", status.error
+        assert seen and seen[0][0] == "validation"
+    finally:
+        runner.close()
+        evaluation.close(None)
+
+
 def canned(replies):
     """Stand-in for the session lease: one reply per instance, keyed by instance id."""
     seen = []

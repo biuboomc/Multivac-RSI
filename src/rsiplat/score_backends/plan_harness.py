@@ -45,6 +45,20 @@ NAME = "checked_plan_harness"
 CANDIDATE_KIND = "agent_harness"
 #: What the evaluated candidate is measured through: Driver sessions, not a program.
 MODALITY = "llm"
+
+
+def harness_digest(path) -> str:
+    """The one identity of a harness candidate: the broker's own payload digest.
+
+    The broker writes ``payload_digest`` into every reference's and attempt's
+    ``execution_context.candidate_sha256``; this backend compared it with
+    ``path_identity`` instead, so every Agent reference and attempt failed with
+    "harness differs from the frozen candidate" before a session ran
+    (aisle-color001-smoke-20261116f). The final protocol and the plugin's
+    ``candidate_digest`` use this too, so there is one digest, not two.
+    """
+    from rsiplat.monitor import payload_digest
+    return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
 #: The fixed program a split's plans are packed as. ``$1`` is the instance
 #: directory, ``$2`` the output path the checker reads.
 PLAN_PROGRAM = """#!/bin/sh
@@ -341,14 +355,13 @@ class PlanHarnessAdapter:
         return run_dir
 
     def score(self, candidate, target, *, run_dir):
-        from rsiplat.artifacts import path_identity
         from rsiplat.self_iteration import validate_harness
         self.prepare(target, run_dir=run_dir)
         try:
             validate_harness(candidate)
         except ValueError as error:
             raise EvaluationExecutionError(str(error), kind="candidate") from error
-        digest = path_identity(candidate)["sha256"]
+        digest = harness_digest(candidate)
         expected = target.get("execution_context", {}).get("candidate_sha256")
         if expected and expected != digest:
             raise PlanHarnessError("harness differs from the frozen candidate")
@@ -364,7 +377,7 @@ class PlanHarnessAdapter:
                 or any(isinstance(metrics[k], bool) or not isinstance(metrics[k], (int, float))
                        or not math.isfinite(metrics[k]) for k in names)):
             raise PlanHarnessError("checked-plan harness result is incomplete or mismatches the split")
-        if path_identity(candidate)["sha256"] != digest:
+        if harness_digest(candidate) != digest:
             raise PlanHarnessError("harness changed during evaluation")
         metadata = {"split": target["split"], "instances": len(raw["instances"]),
                     "output_artifact_sha256": raw["output_artifact_sha256"], "score": self.protocol["metric"]["score"],
@@ -414,5 +427,5 @@ def register_plan_harness_evaluation(registry, *, scorer, protocol):
     return fingerprint
 
 
-__all__ = ["CANDIDATE_KIND", "MODALITY", "NAME", "PLAN_PROGRAM", "PlanHarnessAdapter", "PlanHarnessScorer", "count_metrics",
+__all__ = ["CANDIDATE_KIND", "MODALITY", "NAME", "harness_digest", "PLAN_PROGRAM", "PlanHarnessAdapter", "PlanHarnessScorer", "count_metrics",
            "extract_plan", "instance_prompt", "plan_harness_fingerprint", "register_plan_harness_evaluation"]

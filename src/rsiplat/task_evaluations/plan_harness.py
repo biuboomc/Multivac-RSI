@@ -324,7 +324,7 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
         register_plan_harness_evaluation(registry, scorer=self.scorer, protocol=self.protocol)
 
     def candidate_digest(self, path):
-        from rsiplat.artifacts import path_identity
+        from rsiplat.score_backends.plan_harness import harness_digest
         from rsiplat.self_iteration import validate_harness
         validate_harness(path)
-        return path_identity(path)["sha256"]
+        return harness_digest(path)
