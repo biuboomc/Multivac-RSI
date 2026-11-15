@@ -480,3 +480,27 @@ def test_all_zero_placeholder_usage_before_the_terminal_receipt_is_not_metered()
         parser=OpenAIStreamUsage('chat_completions')
         with pytest.raises(DriverUsageUnavailable):
             parser.feed(b'data: '+json.dumps({'id':'m','usage':partial}).encode()+b'\n\n')
+
+
+def test_azure_content_filter_preamble_does_not_bind_the_response_identity():
+    # Measured 2026-11-15 on gpt-5.4-mini-azure through the site gateway: the
+    # first chunk is {"id":"","choices":[],"prompt_filter_results":[...]}.
+    parser=OpenAIStreamUsage('chat_completions')
+    parser.feed(b'data: '+json.dumps({'id':'','object':'','created':0,'model':'','choices':[],
+                                      'prompt_filter_results':[{'prompt_index':0}]}).encode()+b'\n\n')
+    parser.feed(b'data: '+json.dumps({'id':'chatcmpl-a','choices':[{'index':0,'delta':{'content':'OK'}}]}).encode()+b'\n\n')
+    final={'prompt_tokens':13,'completion_tokens':2,'total_tokens':15}
+    parser.feed(b'data: '+json.dumps({'id':'chatcmpl-a','choices':[],'usage':final}).encode()+b'\n\n')
+    parser.feed(b'data: [DONE]\n\n')
+    assert parser.finish()['usage']==final
+
+
+@pytest.mark.parametrize('chunk',[
+    {'id':'','choices':[]},                                            # no filter results: not the preamble
+    {'id':'','choices':[{'index':0,'delta':{'content':'x'}}],'prompt_filter_results':[]},  # carries content
+    {'id':'','choices':[],'prompt_filter_results':[],'usage':{'prompt_tokens':1,'completion_tokens':1}},
+])
+def test_an_empty_identity_that_is_not_the_azure_preamble_is_still_refused(chunk):
+    parser=OpenAIStreamUsage('chat_completions')
+    with pytest.raises(DriverUsageUnavailable):
+        parser.feed(b'data: '+json.dumps(chunk).encode()+b'\n\n')

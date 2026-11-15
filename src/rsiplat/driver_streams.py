@@ -67,6 +67,14 @@ class OpenAIStreamUsage:
         except (ValueError,UnicodeError):self._fail('invalid provider SSE JSON')
         if not isinstance(value,Mapping):self._fail('provider SSE data is not an object')
         if self.protocol=='chat_completions':
+            # Azure OpenAI opens every stream with a content-filter preamble:
+            # ``id`` is "" and it carries no choices and no usage, only
+            # ``prompt_filter_results``. Nothing in it is metered or bound, so
+            # it neither names nor changes the response identity; any other
+            # empty identity is still refused.
+            if (value.get('id')=='' and value.get('choices')==[] and value.get('usage') is None
+                    and 'prompt_filter_results' in value):
+                return
             self._bind_id(value.get('id'))
             usage=value.get('usage')
             # Some providers (MiniMax) attach an all-zero placeholder to every
