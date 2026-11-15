@@ -181,7 +181,7 @@ my-task = "my_package.setup:setup_factory"
 
 ## 原生会话证据
 
-`agent.evidence` 接受 `native_trace="disabled"|"optional"|"required"` 和正整数 `max_bytes`，默认 optional、64 MiB。只有正式复现示例和证据留存示例显式 required：前者是 `examples/task_packages/five_reproduction_registry.json` 所列五个任务的 `examples/run_configs/<task>_configured.json`，后者是把两份归档摘要写入 `docs/evidence` 的 `examples/minimal_agent_loop`；其余示例均为 optional，导出失败只记录回执、不使运行失败。调用者不能用 `agent.env` 覆盖这一控制配置。required 要求 Harness 声明 `native_trace_export` 并实现 `trace_sources(session_id)`；不支持时在进入研究会话前拒绝。
+`agent.evidence` 接受 `native_trace="disabled"|"optional"|"required"` 和正整数 `max_bytes`，默认 optional、64 MiB。只有正式复现示例和证据留存示例显式 required：前者是 `examples/task_packages/five_reproduction_registry.json` 所列五个任务的 `examples/run_configs/<task>_configured.json`，后者是把两份归档摘要写入 `docs/evidence` 的 `examples/minimal_agent_loop`；其余示例均为 optional，导出失败只记录回执、不使运行失败。调用者不能用 `agent.env` 覆盖这一控制配置。required 要求 Harness 声明 `native_trace_export` 并实现 `trace_sources(session_id)`；不支持时在进入研究会话前拒绝。`native_checkpoint` 同理：Harness 类声明 `native_checkpoint_export`（与 `native_trace_export`、`prompt_delivery` 一样逐引擎声明，见 `rsiplat.harness_engine`；内置五个引擎中只有 DSH 声明），Worker 只对声明了它的引擎导出、Host 只对声明了它的引擎留存 checkpoint，平台不再按引擎名判断。未声明的引擎上 `native_checkpoint="required"` 在 `--check-only`/启动前拒绝（含分层的下层 run）；`optional` 时不尝试导出，留存回执与 `native_checkpoint_retained` 轨迹行记为 `status: not_applicable`（引擎不导出 native checkpoint），不是留存失败。
 
 Harness adapter 声明当前会话的 JSONL/zstd JSONL 来源及标签。DSH 使用其 SDK 事件文件及对应原生 session 文件；exporter 不扫描整个 profile。Worker 在 Harness 结束后导出，按已知进程凭据和凭据字段脱敏，记录来源/保留字节摘要、行数、engine/session。Host 在同一 Compute lease 释放前取回并验证，再保存到 `agent_process/native_trace`（目录 0700、文件 0600）；Monitor 记录摘要与 session 的关联。上限覆盖解压源与保留数据，不能通过截断获得“完整”标记。
 

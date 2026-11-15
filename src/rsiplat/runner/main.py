@@ -456,7 +456,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
                             error_type=type(error).__name__)
     if evidence.native_trace == "required" and not getattr(caps, "native_trace_export", False):
         return startup_exit("evidence_capability_error", "harness does not declare native trace export", caps.name)
-    if evidence.native_checkpoint == 'required' and caps.name != 'dsh':
+    if evidence.native_checkpoint == 'required' and not getattr(caps, "native_checkpoint_export", False):
         return startup_exit("checkpoint_capability_error", "harness has no native checkpoint", caps.name)
     from rsiplat.runner.harness import accepted_proprietary_harnesses, require_open_source
     try:
@@ -659,8 +659,14 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
         if evidence.native_checkpoint != 'disabled':
             from rsiplat.runner.native_checkpoint import ARCHIVE_REL as CHECKPOINT_ARCHIVE, RECEIPT_REL as CHECKPOINT_RECEIPT, export_native_checkpoint
             try:
-                checkpoint = export_native_checkpoint(harness, session_id=args.session_id,
-                    destination=workdir/CHECKPOINT_ARCHIVE,max_bytes=evidence.max_bytes,secrets=sensitive)
+                if not getattr(caps, "native_checkpoint_export", False):
+                    # Declared: this engine has no native checkpoint. Not attempted, not failed.
+                    checkpoint = {'ok': True, 'status': 'not_applicable', 'engine': caps.name,
+                                  'session_id': args.session_id,
+                                  'reason': 'engine does not export native checkpoints'}
+                else:
+                    checkpoint = export_native_checkpoint(harness, session_id=args.session_id,
+                        destination=workdir/CHECKPOINT_ARCHIVE,max_bytes=evidence.max_bytes,secrets=sensitive)
             except Exception as error:
                 checkpoint = {'ok':False,'engine':caps.name,'session_id':args.session_id,
                     'error_type':type(error).__name__,'reason':'native checkpoint export failed'}

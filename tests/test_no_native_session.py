@@ -139,7 +139,8 @@ def test_a_runner_whose_session_left_no_native_data_keeps_its_report(tmp_path, m
     """No native sources at the end: receipts say so, the session report is the last line."""
     from rsiplat.runner.main import _run_harness
     turn = SimpleNamespace(status="ok", error=None, error_kind=None, messages=[])
-    fake = SimpleNamespace(capabilities=lambda: HarnessCapabilities("dsh", True, native_trace_export=True),
+    fake = SimpleNamespace(capabilities=lambda: HarnessCapabilities("dsh", True, native_trace_export=True,
+                                                                    native_checkpoint_export=True),
                            start=lambda **kwargs: None, stop=lambda: None,
                            run_turn=lambda prompt, session_id=None: turn,
                            trace_sources=lambda session_id: ())

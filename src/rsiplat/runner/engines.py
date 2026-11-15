@@ -225,6 +225,9 @@ class DshHarness(CliHarnessGlue):
     # capabilities() reports this too; declared here so the registry reads the
     # same answer off the class that the live adapter gives.
     native_trace_export = True
+    # Its SDK session store is the one native checkpoint format the platform
+    # restores (runner/native_checkpoint.py, runner/dsh_restore.py).
+    native_checkpoint_export = True
 
     def __init__(self):
         super().__init__()
@@ -270,6 +273,7 @@ class DshHarness(CliHarnessGlue):
             subagents=caps.subagents,
             notes=tuple(notes),
             native_trace_export=True,
+            native_checkpoint_export=self.native_checkpoint_export,
         )
 
     def resolve_binary(self) -> str | None:

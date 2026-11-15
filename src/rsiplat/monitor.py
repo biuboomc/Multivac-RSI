@@ -702,6 +702,7 @@ class TrajectoryJournal:
                 "decision",
                 "evidence_ok",
                 "execution_status",
+                "status",
                 "stop_reason",
                 "error",
             ):

@@ -93,6 +93,10 @@ class CliHarnessGlue:
     needs_pty: bool = False
     # The adapter exports the session as a native trace (see trace_sources).
     native_trace_export: bool = False
+    # The adapter exports a resumable native checkpoint of the session
+    # (runner/native_checkpoint.py). Declared per engine, like the trace,
+    # so the Host's retention asks the engine instead of naming one.
+    native_checkpoint_export: bool = False
     # Every model request the engine makes goes to the configured driver
     # endpoint with the scoped key, so a Host budget proxy can meter it.
     driver_proxy_routed: bool = False
@@ -235,6 +239,7 @@ class CliHarnessGlue:
             subagents=False,
             notes=tuple(notes),
             native_trace_export=self.native_trace_export,
+            native_checkpoint_export=self.native_checkpoint_export,
         )
 
     def resolve_binary(self) -> str | None:

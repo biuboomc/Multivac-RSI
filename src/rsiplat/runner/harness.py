@@ -24,6 +24,9 @@ class HarnessCapabilities:
     subagents: bool = False
     notes: tuple[str, ...] = ()
     native_trace_export: bool = False
+    #: The adapter exports a resumable native checkpoint of the session
+    #: (``rsiplat.runner.native_checkpoint``), not only a trace of it.
+    native_checkpoint_export: bool = False
 
 
 @dataclass(frozen=True)

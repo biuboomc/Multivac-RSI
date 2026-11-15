@@ -533,8 +533,11 @@ class RunConfig:
         from rsiplat.task_package import load_task_package
         package = load_task_package(self.package)
         spec=AgentProcessSpec.from_mapping(thaw_json(self.agent))
-        from rsiplat.harness_engine import harness_engine_class
+        from rsiplat.harness_engine import harness_engine_class, native_checkpoint_refusal
         harness_engine_class(spec.harness)
+        refusal = native_checkpoint_refusal(spec.harness, spec.evidence.to_dict())
+        if refusal:
+            raise ValueError(refusal)
         # What each role perceives, and whether its engine and model can
         # receive it: refused here, before anything is leased or billed.
         self.observation_preflight(package, spec)
@@ -978,6 +981,10 @@ def _check_layer_lower_runs(options) -> None:
     if agent.get("transport", "compute_worker") != "compute_worker":
         return
     refusal = pty_device_refusal(agent.get("harness"), compute.get("backend"), compute.get("options") or {})
+    if refusal:
+        raise ValueError("the layer's lower run: " + refusal)
+    from rsiplat.harness_engine import native_checkpoint_refusal
+    refusal = native_checkpoint_refusal(agent.get("harness"), agent.get("evidence") or {})
     if refusal:
         raise ValueError("the layer's lower run: " + refusal)
 

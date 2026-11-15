@@ -378,11 +378,17 @@ def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapp
                 report = _evidence_absent(report, "checkpoint_capture_error", retained)
             else:
                 report = _evidence_failure(report, "checkpoint_capture_error")
+        from rsiplat.harness_engine import CHECKPOINT_NOT_APPLICABLE
         report["native_checkpoint"] = {key: retained[key] for key in
-            ("ok", "retained", "archive_sha256", "session_sha256", "minimum_seq") if key in retained}
-        journal.append("native_checkpoint_retained", session_id=spec.session_id, engine=spec.harness,
-            ok=retained.get("retained") is True, archive_sha256=retained.get("archive_sha256"),
-            minimum_seq=retained.get("minimum_seq"))
+            ("ok", "retained", "status", "archive_sha256", "session_sha256", "minimum_seq") if key in retained}
+        if retained.get("status") == CHECKPOINT_NOT_APPLICABLE:
+            # The engine exports no native checkpoint: recorded as such, not as a failure.
+            journal.append("native_checkpoint_retained", session_id=spec.session_id, engine=spec.harness,
+                status=CHECKPOINT_NOT_APPLICABLE, reason=retained.get("reason"))
+        else:
+            journal.append("native_checkpoint_retained", session_id=spec.session_id, engine=spec.harness,
+                ok=retained.get("retained") is True, archive_sha256=retained.get("archive_sha256"),
+                minimum_seq=retained.get("minimum_seq"))
     # The cause an evidence failure displaced is in "agent_stop"; carry it onto
     # the row too, so a reader of the trajectory alone sees it without report.json.
     displaced = report.get("agent_stop")

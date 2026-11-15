@@ -29,7 +29,7 @@ def fixture(root,monkeypatch,case='ok'):
     elif case=='identity':rows[0]['id']='other'
     elif case=='attachment':rows[2]['data']={'attachment':{'id':'dependency'}}
     path.write_bytes(('\n'.join(json.dumps(row) for row in rows)+'\n').encode())
-    harness=SimpleNamespace(capabilities=lambda:HarnessCapabilities('dsh',True),
+    harness=SimpleNamespace(capabilities=lambda:HarnessCapabilities('dsh',True,native_checkpoint_export=True),
         trace_sources=lambda sid:(TraceSource(profile,path.relative_to(profile).as_posix(),'native/session.jsonl',format='zstd_jsonl'),))
     return harness,path
 

@@ -68,7 +68,7 @@ def _session(raw,*,session_id,max_bytes,secrets=()):
 
 
 def export_native_checkpoint(harness,*,session_id,destination,max_bytes,secrets=()):
-    if harness.capabilities().name!='dsh':raise TraceEvidenceError('native checkpoint is unsupported by this harness')
+    if not getattr(harness.capabilities(),'native_checkpoint_export',False):raise TraceEvidenceError('native checkpoint is unsupported by this harness')
     sources=[source for source in harness.trace_sources(session_id) if source.kind=='native_jsonl' and source.format=='zstd_jsonl']
     if len(sources)!=1:raise TraceEvidenceError('native checkpoint source is missing or ambiguous')
     source=sources[0];relative=_relative(source.relative_path)

@@ -94,6 +94,9 @@ class HarnessEngine:
     prompt_delivery: str = "argv"
     needs_pty: bool = False
     native_trace_export: bool = False
+    #: The engine exports a resumable native checkpoint of its session; the
+    #: Host retains one only from an engine that declares it.
+    native_checkpoint_export: bool = False
     driver_proxy_routed: bool = False
     #: The engine's surface receives the packaged platform skills.
     platform_skills: bool = True
@@ -142,6 +145,7 @@ class HarnessEngine:
             prompt_delivery=str(declared("prompt_delivery", "argv")),
             needs_pty=bool(declared("needs_pty", False)),
             native_trace_export=bool(declared("native_trace_export", False)),
+            native_checkpoint_export=bool(declared("native_checkpoint_export", False)),
             driver_proxy_routed=bool(declared("driver_proxy_routed", False)),
             platform_skills=bool(declared("platform_skills", True)),
             harness_profile=bool(declared("harness_profile", False)),
@@ -181,6 +185,7 @@ class HarnessEngine:
             "prompt_delivery": self.prompt_delivery,
             "needs_pty": self.needs_pty,
             "native_trace_export": self.native_trace_export,
+            "native_checkpoint_export": self.native_checkpoint_export,
             "driver_proxy_routed": self.driver_proxy_routed,
             "observation": {"modalities": list(self.observation_modalities),
                             "request_features": list(self.driver_request_features)},
@@ -338,6 +343,39 @@ def harness_engine_class(name: str) -> type:
     except KeyError as e:
         raise ValueError(f"unknown harness {name!r}; known open-source adapters: "
                          f"{known_harness_engines()}") from e
+
+
+#: Evidence status of a native checkpoint an engine does not export at all:
+#: nothing was attempted, so nothing failed.
+CHECKPOINT_NOT_APPLICABLE = "not_applicable"
+
+
+def native_checkpoint_refusal(harness, evidence) -> str | None:
+    """Why ``evidence`` (an agent ``evidence`` mapping) cannot be met by ``harness``, or None.
+
+    ``native_checkpoint: required`` on an engine that declares no native
+    checkpoint export could only fail when the session ends; the run is
+    refused before anything is leased instead.
+    """
+    if not isinstance(harness, str) or not isinstance(evidence, Mapping):
+        return None
+    if evidence.get("native_checkpoint") != "required" or exports_native_checkpoint(harness):
+        return None
+    return ("agent.evidence.native_checkpoint is required, but harness %r declares no native "
+            "checkpoint export (native_checkpoint_export); use optional or disabled" % harness)
+
+
+def exports_native_checkpoint(name: str) -> bool:
+    """Whether the engine ``name`` declares a native checkpoint export.
+
+    False for a name no engine is registered under: retention then records
+    that nothing was exported, as it does for an engine that exports none.
+    """
+    try:
+        engine_class = harness_engine_class(name)
+    except ValueError:
+        return False
+    return bool(getattr(engine_class, "native_checkpoint_export", False))
 
 
 def known_harness_engines() -> str:

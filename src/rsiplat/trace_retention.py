@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import time
 
+from rsiplat.harness_engine import CHECKPOINT_NOT_APPLICABLE, exports_native_checkpoint
 from rsiplat.runner.trace_evidence import (
     ARCHIVE_REL, RECEIPT_REL, STREAM_ARCHIVE_REL, STREAM_RECEIPT_REL,
     AgentEvidenceSpec, TraceEvidenceError, validate_native_trace,
@@ -206,9 +207,17 @@ def retain_worker_native_checkpoint(compute,lease,*,workdir,destination,engine,s
     if spec.native_checkpoint=='disabled':return {'retained':False,'mode':'disabled'}
     destination=Path(destination);destination.mkdir(parents=True,exist_ok=True,mode=0o700);os.chmod(destination,0o700)
     session_fact={}
+    if not exports_native_checkpoint(engine) and spec.native_checkpoint!='required':
+        # Nothing to retain and nothing attempted: not a retention failure.
+        result={'ok':True,'retained':False,'mode':spec.native_checkpoint,'status':CHECKPOINT_NOT_APPLICABLE,
+            'engine':engine,'session_id':session_id,'reason':'engine does not export native checkpoints'}
+        path=destination/'retention_receipt.json'
+        with path.open('w',encoding='utf-8') as output:
+            os.chmod(path,0o600);json.dump(result,output,indent=2);output.write('\n')
+        return result
     try:
         receipt,receipt_path=_worker_receipt(compute,lease,str(PurePosixPath(workdir)/CHECKPOINT_RECEIPT),resolver,session_fact)
-        if engine!='dsh' or receipt.get('ok') is not True or receipt.get('engine')!=engine or receipt.get('session_id')!=session_id:
+        if not exports_native_checkpoint(engine) or receipt.get('ok') is not True or receipt.get('engine')!=engine or receipt.get('session_id')!=session_id:
             raise TraceEvidenceError('worker did not export selected native checkpoint')
         ref=compute.get(lease,str(PurePosixPath(workdir)/CHECKPOINT_ARCHIVE))
         source=_resolve(compute,ref,resolver)
@@ -249,7 +258,7 @@ def pull_native_checkpoint_snapshot(compute, lease, *, workdir: str, destination
     """
     from rsiplat.runner.native_checkpoint import (STREAM_ARCHIVE_REL as CP_ARCHIVE,
         STREAM_RECEIPT_REL as CP_RECEIPT, validate_native_checkpoint)
-    if spec.native_checkpoint == "disabled" or engine != "dsh":
+    if spec.native_checkpoint == "disabled" or not exports_native_checkpoint(engine):
         return None
     try:
         receipt_path = _resolve(compute, compute.get(lease, str(PurePosixPath(workdir) / CP_RECEIPT)), resolver)

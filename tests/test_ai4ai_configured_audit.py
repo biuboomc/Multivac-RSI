@@ -218,7 +218,7 @@ def recovery_fixture(root, monkeypatch, *, alter_prefix=False):
     path.parent.mkdir(parents=True)
     def export(destination):
         path.write_bytes(b'\n'.join(json.dumps(row).encode() for row in records))
-        harness = SimpleNamespace(capabilities=lambda: SimpleNamespace(name='dsh'),
+        harness = SimpleNamespace(capabilities=lambda: SimpleNamespace(name='dsh', native_checkpoint_export=True),
             trace_sources=lambda sid: (TraceSource(source, path.relative_to(source).as_posix(),
                 'native/session.jsonl', format='zstd_jsonl'),))
         return export_native_checkpoint(harness, session_id='test-session', destination=destination, max_bytes=67108864)
