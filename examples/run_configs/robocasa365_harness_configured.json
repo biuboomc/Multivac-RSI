@@ -151,6 +151,7 @@
       "final": {
         "candidates": ["generation_harness", "selected"],
         "target": {"split": "test"},
+        "report_targets": {"validation": {"split": "validation"}},
         "report": {"scope": "policy-harness improvement on 12 held-out Atomic-Seen tasks in held-out target kitchens; smolvla frozen"}
       },
       "overrides": {
