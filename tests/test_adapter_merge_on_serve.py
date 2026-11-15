@@ -320,6 +320,11 @@ def test_the_vllm_service_passes_no_lora_flags_for_merged_weights(tmp_path):
     # A rank for an adapter this server will never be given is refused.
     with pytest.raises(ValueError, match='without a LoRA rank'):
         ManagedVllmService(**shared, adapter_serving='merge_on_serve', max_lora_rank=8)
+    # And the LoRA flags stay reserved under a merge: free-form server args
+    # are not a way to hand this server an adapter the run never verified.
+    with pytest.raises(ValueError, match='cannot override'):
+        ManagedVllmService(**shared, adapter_serving='merge_on_serve',
+                           server_args=['--enable-lora'])
 
     # Native serving is untouched: the adapter is vLLM's own LoRA module.
     native = ManagedVllmService(**shared)

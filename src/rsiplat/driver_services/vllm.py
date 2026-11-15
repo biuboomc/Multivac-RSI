@@ -69,13 +69,17 @@ class ManagedVllmService(ManagedModelService):
                          native_adapter_unsupported_architectures=native_adapter_unsupported_architectures)
         reserved=set(RESERVED_SERVER_ARGS)
         self.max_lora_rank=None
+        if self.adapter_source is not None:
+            # Reserved whichever way the adapter is served. Under a merge this
+            # server is given no LoRA at all, and free-form args are not a way
+            # to hand it one the run never verified.
+            reserved|=RESERVED_WITH_ADAPTER
         if self.adapter_source is not None and self.resolve_adapter_serving()[0]=='merge_on_serve':
             # Merged weights are served as weights: no LoRA flags are passed,
             # and a rank for an adapter this server will never see is refused.
             if max_lora_rank is not None:
                 raise ValueError('merged weights are served without a LoRA rank')
         elif self.adapter_source is not None:
-            reserved|=RESERVED_WITH_ADAPTER
             self.max_lora_rank=lora_rank(self.adapter['rank'] if max_lora_rank is None else max_lora_rank)
         elif max_lora_rank is not None:
             raise ValueError('a max LoRA rank without an adapter serves nothing')
