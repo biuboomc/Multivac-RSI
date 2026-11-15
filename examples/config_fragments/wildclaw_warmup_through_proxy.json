@@ -1,0 +1,11 @@
+{
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "warmup_timeout_s": 1200
+        }
+      }
+    }
+  }
+}
