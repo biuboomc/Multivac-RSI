@@ -577,3 +577,83 @@ def test_a_vision_driver_is_proved_on_the_running_server_before_the_receipt_admi
     result = service.prepare(host, text)
     assert json.loads(Path(result['bounds_options']['receipt']).read_text())['input_modalities'] == ['text']
     assert not any(isinstance(m['content'], list) for _p, body in calls['requests'] for m in body['messages'])
+
+
+class ExampleWithTools(Example):
+    def parses_tool_calls(self):
+        return True
+
+
+def _tool_driver(monkeypatch, calls, *, structured=True):
+    class Driver:
+        def __init__(self, *args, **kwargs):
+            self._usage = {'prompt_tokens': 0, 'completion_tokens': 0}
+            calls['requests'] = []
+        def request_json(self, path, payload):
+            calls['requests'].append((path, payload))
+            self._usage = {'prompt_tokens': self._usage['prompt_tokens'] + 7,
+                           'completion_tokens': self._usage['completion_tokens'] + 1}
+            if payload.get('tools') and payload['messages'][-1]['role'] == 'user' and len(payload['messages']) == 1:
+                if not structured:
+                    return {'choices': [{'message': {'role': 'assistant', 'content':
+                            '<tool_call>\n<function=status>\n<parameter=detail>\nready\n</parameter>\n</function>\n</tool_call>'}}]}
+                return {'choices': [{'message': {'role': 'assistant', 'content': None, 'tool_calls': [
+                    {'id': 'call-7', 'type': 'function',
+                     'function': {'name': 'status', 'arguments': '{"detail": "ready"}'}}]}}]}
+            return {'choices': [{'message': {'role': 'assistant', 'content': 'OK'}}]}
+        def usage(self):
+            return dict(self._usage)
+    monkeypatch.setattr('rsiplat.agent_driver.OpenAICompatibleDriver', Driver)
+
+
+def _tool_service(tmp_path):
+    weights = tmp_path/'weights'; weights.mkdir()
+    return ExampleWithTools(image=IMAGE, model_source=weights, runtime_source_root=tmp_path,
+                            context=4096, output_allowance=256, ttl_s=900, gpu=0, cpu=2, mem_gb=8,
+                            ready_timeout_s=30, port=8111, environment={})
+
+
+def test_a_service_that_parses_tool_calls_proves_a_round_trip_before_binding(tmp_path, monkeypatch):
+    service = _tool_service(tmp_path)
+    driver = AgentDriverSpec(kind='local_serve', base_url='http://pending/v1', model='served')
+    host, calls = _doubles(monkeypatch, tmp_path, service, driver)
+    _tool_driver(monkeypatch, calls)
+    (tmp_path/'control').mkdir()
+    result = service.prepare(host, driver)
+    tool_requests = [body for _path, body in calls['requests'] if body.get('tools') and
+                     body['tools'][0]['function']['name'] == 'status' and 'tool_choice' in body]
+    assert len(tool_requests) == 1 and tool_requests[0]['max_tokens'] == 256
+    replay = calls['requests'][-1][1]['messages']
+    assert replay[-2]['tool_calls'][0]['id'] == 'call-7' and replay[-1] == {
+        'role': 'tool', 'tool_call_id': 'call-7', 'content': 'ready'}
+    receipt = json.loads(Path(result['bounds_options']['receipt']).read_text())
+    assert receipt['tool_call_round_trip_verified'] is True
+    negative = json.loads((tmp_path/'control/driver_service/negative_test.json').read_text())
+    assert negative['tool_call_round_trip']['arguments'] == {'detail': 'ready'}
+    assert calls['journal'][0][1]['infrastructure_tokens'] == 24 + 16
+
+
+def test_a_tool_call_returned_as_text_stops_the_service_before_it_is_used(tmp_path, monkeypatch):
+    service = _tool_service(tmp_path)
+    driver = AgentDriverSpec(kind='local_serve', base_url='http://pending/v1', model='served')
+    host, calls = _doubles(monkeypatch, tmp_path, service, driver)
+    _tool_driver(monkeypatch, calls, structured=False)
+    (tmp_path/'control').mkdir()
+    with pytest.raises(RuntimeError, match='no structured tool call'):
+        service.prepare(host, driver)
+    assert not (tmp_path/'control/driver_service').exists()
+
+
+def test_vllm_ships_qwen_parsers_by_name_with_no_plugin_file(tmp_path):
+    from rsiplat.driver_services.vllm import BUILTIN_TOOL_PARSERS, ManagedVllmService
+    assert 'qwen3_coder' in BUILTIN_TOOL_PARSERS and 'hermes' in BUILTIN_TOOL_PARSERS
+    service = ManagedVllmService(image=IMAGE, model_source=tmp_path, runtime_source_root=tmp_path, context=16,
+                                 output_allowance=8, ttl_s=60, tool_parser='qwen3_coder')
+    argv = service.server_argv(driver=AgentDriverSpec(kind='local_serve', base_url='http://x/v1', model='m'),
+                               weights='/job/model', environment={}, runtime={'PYTHONPATH': '/job/runtime'})
+    assert argv[-3:] == ['--enable-auto-tool-choice', '--tool-call-parser', 'qwen3_coder']
+    assert '--tool-parser-plugin' not in argv and service.parses_tool_calls() is True
+    with pytest.raises(ValueError, match='cannot override'):
+        ManagedVllmService(image=IMAGE, model_source=tmp_path, runtime_source_root=tmp_path, context=16,
+                           output_allowance=8, ttl_s=60, tool_parser='qwen3_coder',
+                           server_args=['--tool-call-parser', 'hermes'])

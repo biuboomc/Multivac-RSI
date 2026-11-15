@@ -31,6 +31,7 @@
       "mem_gb": 64,
       "python": "/usr/bin/python3.12",
       "identity_profile": "lifecycle",
+      "tool_parser": "qwen3_coder",
       "server_args": [
         "--reasoning-parser",
         "qwen3",

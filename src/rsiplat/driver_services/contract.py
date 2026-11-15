@@ -61,6 +61,51 @@ def environment_argv(environment):
     return ['env', *[key + '=' + value for key, value in environment.items()]]
 
 
+STATUS_TOOL = {'type': 'function', 'function': {'name': 'status', 'description': 'Return the service status.',
+                                                 'parameters': {'type': 'object', 'properties': {
+                                                     'detail': {'type': 'string', 'description': 'Which status.'}},
+                                                     'required': ['detail']}}}
+
+
+def tool_call_round_trip(measured, model, max_tokens):
+    """One structured tool call and its result, as an Agent harness sends them; returns usage and what came back.
+
+    The first request must come back with ``tool_calls`` naming ``status``
+    with JSON-object arguments (not the call written out as text); the second
+    replays that call with a tool result and must be answered. Thinking is
+    switched off where the chat template has the switch, so the probe stays
+    short; it is settled like every infrastructure request.
+    """
+    usage = measured.usage()
+    messages = [{'role': 'user', 'content': 'Call the status tool with detail set to "ready". Do not reply in text.'}]
+    first = measured.request_json('/chat/completions', {
+        'model': model, 'messages': messages, 'tools': [STATUS_TOOL], 'tool_choice': 'auto',
+        'max_tokens': max_tokens, 'chat_template_kwargs': {'enable_thinking': False}})
+    message = ((first.get('choices') or [{}])[0] or {}).get('message') or {}
+    calls = message.get('tool_calls') or []
+    function = (calls[0].get('function') or {}) if calls and isinstance(calls[0], dict) else {}
+    try:
+        arguments = json.loads(function.get('arguments') or '')
+    except ValueError:
+        arguments = None
+    if function.get('name') != 'status' or not isinstance(arguments, dict):
+        raise RuntimeError('the served model returned no structured tool call: check the tool-call parser '
+                           'against the model chat template')
+    call_id = calls[0].get('id') or 'probe-status'
+    messages += [{'role': 'assistant', 'content': None, 'tool_calls': [
+                     {'id': call_id, 'type': 'function', 'function': {'name': 'status',
+                                                                      'arguments': function['arguments']}}]},
+                 {'role': 'tool', 'tool_call_id': call_id, 'content': 'ready'}]
+    second = measured.request_json('/chat/completions', {
+        'model': model, 'messages': messages, 'tools': [STATUS_TOOL], 'max_tokens': max_tokens,
+        'chat_template_kwargs': {'enable_thinking': False}})
+    if not ((second.get('choices') or [{}])[0] or {}).get('message'):
+        raise RuntimeError('the served model did not answer a tool result')
+    after = measured.usage()
+    delta = {key: after[key] - usage[key] for key in ('prompt_tokens', 'completion_tokens')}
+    return {**delta, 'total_tokens': sum(delta.values()), 'tool': 'status', 'arguments': arguments}
+
+
 def probe_image_data_url(size=32):
     """A plain ``size`` x ``size`` PNG as a data URL: the image a vision probe sends.
 
@@ -159,6 +204,15 @@ class ManagedModelService:
         """The local file this implementation's request-bound probe lives in."""
         raise NotImplementedError
 
+    def parses_tool_calls(self):
+        """Whether the server was started to return structured ``tool_calls``.
+
+        When it was, :meth:`prepare` proves it with one tool-call round trip
+        before the service is bound: an Agent harness whose tool calls came
+        back as text would run a whole generation without acting once.
+        """
+        return False
+
     # -- the contract -----------------------------------------------------
 
     def prepare(self, host, driver):
@@ -243,6 +297,9 @@ class ManagedModelService:
             if not 0 < delta['completion_tokens'] <= 1:
                 raise ValueError('service did not enforce replay completion allowance')
             replay_usage[field]=delta
+        tool_round_trip=None
+        if self.parses_tool_calls():
+            tool_round_trip=tool_call_round_trip(measured,driver.model,min(self.output,2048))
         modalities=['text']
         if getattr(driver,'image_input',False):
             # The driver says the served model takes images: prove it on the
@@ -261,7 +318,7 @@ class ManagedModelService:
         manifest={'schema_version':self.receipt_schema_version,'base_url':endpoint,'model':driver.model,
             'max_model_len':self.context,'single_sequence_prompt_limit_verified':True,'completion_limit_verified':True,
             'reasoning_text_replay_verified':True,'reasoning_alias_text_replay_verified':True,
-            'input_modalities':modalities}
+            'input_modalities':modalities,**({'tool_call_round_trip_verified':True} if tool_round_trip else {})}
         for name in ('implementation','negative_test'):
             artifact=self.compute.get(self.lease,PROBE_OUTPUT+'/'+name+'.json')
             path=evidence/(name+'.json')
@@ -270,12 +327,14 @@ class ManagedModelService:
                 negative=json.loads(path.read_text())
                 negative['short_usage']=short_usage
                 negative['reasoning_replay_usage']=replay_usage
+                if tool_round_trip:negative['tool_call_round_trip']=tool_round_trip
                 path.write_text(json.dumps(negative,indent=2)+'\n')
             manifest[name]={'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
         receipt=evidence/'reviewed_receipt.json'
         receipt.write_text(json.dumps(manifest,indent=2)+'\n')
         host.trajectory_journal().append('driver_service_prepared',lease_id=str(self.lease),model=driver.model,
-            infrastructure_tokens=short_usage['total_tokens']+sum(row['total_tokens'] for row in replay_usage.values()),
+            infrastructure_tokens=short_usage['total_tokens']+sum(row['total_tokens'] for row in replay_usage.values())
+                +(tool_round_trip or {}).get('total_tokens',0),
             gpu=self.gpu,cpu=self.cpu,mem_gb=self.mem,identity_profile=self.identity_profile)
         self.endpoint=endpoint
         return {'base_url':endpoint,'service_binding':SERVICE_BINDING,'bounds_options':

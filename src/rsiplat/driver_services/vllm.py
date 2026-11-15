@@ -21,6 +21,14 @@ from rsiplat.driver_services.contract import (ManagedModelService, environment_a
 # Parsers shipped with the staged platform runtime, selectable by name.
 TOOL_PARSER_PLUGINS = {'minicpm5': 'rsiplat/runtime_adapters/minicpm5_tool_parser.py'}
 
+#: Parsers vLLM ships itself, selectable by their vLLM name with no plugin
+#: file. ``qwen3_coder`` parses the XML calls (``<tool_call><function=...>
+#: <parameter=...>``) the Qwen3.5-family chat templates (Qwen3.8-27B among
+#: them) ask the model for; ``hermes`` parses the JSON-in-``<tool_call>`` form
+#: of Qwen2.5/Qwen3. Which one a model needs is in its chat template, and the
+#: managed service proves the choice with a tool-call round trip at startup.
+BUILTIN_TOOL_PARSERS = ('hermes', 'qwen3_coder', 'qwen3_xml')
+
 #: vLLM's spellings for what the contract fixes: the weights, the served name,
 #: the context bound, and the address the Host binds and then reaches.
 RESERVED_SERVER_ARGS = {'--model','--served-model-name','--max-model-len','--port','--host'}
@@ -47,7 +55,7 @@ class ManagedVllmService(ManagedModelService):
         if tool_parser is not None:
             # A platform-shipped parser is resolved inside the staged runtime;
             # free-form server args cannot select a different one alongside it.
-            if tool_parser not in TOOL_PARSER_PLUGINS:
+            if tool_parser not in TOOL_PARSER_PLUGINS and tool_parser not in BUILTIN_TOOL_PARSERS:
                 raise ValueError('unknown platform tool parser')
             reserved|=RESERVED_WITH_TOOL_PARSER
         self.tool_parser=tool_parser
@@ -58,9 +66,13 @@ class ManagedVllmService(ManagedModelService):
               '--model',weights,'--served-model-name',driver.model,'--host','0.0.0.0','--port',str(self.port),
               '--max-model-len',str(self.context),*self.args]
         if self.tool_parser is not None:
-            argv+=['--enable-auto-tool-choice','--tool-call-parser',self.tool_parser,
-                   '--tool-parser-plugin',runtime['PYTHONPATH']+'/'+TOOL_PARSER_PLUGINS[self.tool_parser]]
+            argv+=['--enable-auto-tool-choice','--tool-call-parser',self.tool_parser]
+            if self.tool_parser in TOOL_PARSER_PLUGINS:
+                argv+=['--tool-parser-plugin',runtime['PYTHONPATH']+'/'+TOOL_PARSER_PLUGINS[self.tool_parser]]
         return argv
+
+    def parses_tool_calls(self):
+        return self.tool_parser is not None
 
     def endpoint_serves(self, models, driver):
         # ``max_model_len`` is vLLM's own addition to the OpenAI model card;
