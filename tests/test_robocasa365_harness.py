@@ -119,3 +119,15 @@ def test_plugin_options_are_checked_before_any_device():
             source="robocasa365", split="nope", pins={},
             layout={"robocasa": "a", "robosuite": "b", "assets": [], "checkpoint": "c", "vlm_config": "d"},
             render_compute={"backend": "local"}, render_unit={"image": "x"})
+
+
+def test_backend_capabilities_accept_every_package_evaluation_target():
+    # c7-harness-20261116f aborted at bind: evaluation.json says modality "embodied" and the
+    # backend declared {"agent", "vision"} ("unsupported modality=embodied").
+    module = _module()
+    config = json.loads((PACKAGE / "evaluation.json").read_text(encoding="utf-8"))
+    capabilities = module.backend_capabilities()
+    assert config["targets"]
+    for target in config["targets"]:
+        assert capabilities.unsupported(target) == [], target["id"]
+        assert capabilities.unsupported({**target, "split": "test", "feedback": "none"}) == []

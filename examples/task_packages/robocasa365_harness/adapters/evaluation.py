@@ -55,6 +55,13 @@ def load_profile(name: str) -> dict:
     return {**profile, "sha256": _sha256(path)}
 
 
+def backend_capabilities():
+    """What the evaluation backend accepts: evaluation.json's targets are ``embodied`` / ``agent_harness``."""
+    from rsiplat.evaluation_backend import EvaluationCapabilities
+    return EvaluationCapabilities(name=ADAPTER, modalities=frozenset({"embodied"}),
+                                  candidate_kinds=frozenset({CANDIDATE_KIND}), feedback_modes=frozenset(FEEDBACK_MODES))
+
+
 def instruction_source(profile: dict) -> str:
     """What the policy is told each episode: the task class name or the episode's language (profile ``instruction``)."""
     source = profile.get("instruction", "lang")
@@ -305,9 +312,7 @@ def register_robocasa_evaluation(registry, *, scorer: RoboCasaScorer, fingerprin
 
     def backend(target):
         adapter(target)
-        return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(
-            name=ADAPTER, modalities=frozenset({"agent", "vision"}), candidate_kinds=frozenset({CANDIDATE_KIND}),
-            feedback_modes=frozenset(FEEDBACK_MODES)))
+        return ThreadedEvaluationBackend(adapter, backend_capabilities())
 
     registry.register("evaluation", ADAPTER, adapter)
     registry.register("evaluation_backend", ADAPTER, backend)
