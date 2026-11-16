@@ -16,8 +16,17 @@ its prompt by the Host, shown to the model by the engine's image tool),
 ``output`` (JSONL path), ``driver`` (AgentDriverSpec fields), ``concurrency``,
 ``session_timeout_s`` and optionally ``credential_file`` holding the key for
 the driver's ``api_key_env``. Each session runs in its own process so a stuck
-session is killed at its deadline without affecting the others; the first
-runs alone so the DSH runtime's native cache is complete before the rest.
+session is killed at its deadline without affecting the others.
+
+The DSH runtime unpacks its native modules (``$HOME/.cache/pkg``) on first
+start, and concurrent first starts race on partly written files
+(ERR_DLOPEN_FAILED, SIGBUS). Before any session, one warm-up process starts the
+runtime and initializes it -- no session, no model request -- which unpacks the
+same cache; every evaluated session then runs at the configured concurrency
+from the first. Until 11-16 the first *evaluated* session ran alone for that
+purpose, which with a 3600 s session limit could add an hour to an evaluation.
+If the warm-up fails, the first session runs alone as before, so the cache is
+complete before concurrent sessions start either way.
 """
 from __future__ import annotations
 
@@ -68,6 +77,42 @@ def _session(config_path: Path, index: int) -> int:
     return 0
 
 
+#: Seconds the warm-up may take; the runtime's own initialize bound is 30 s.
+WARM_TIMEOUT_S = 300.0
+#: Placeholder bearer for the warm-up runtime; it sends no request.
+_WARM_KEY = "rsiplat-warm-up-no-request"
+
+
+def _warm(config_path: Path) -> int:
+    """Child process: start and initialize the DSH runtime once, then close it.
+
+    Initializing starts the bundled runtime, which unpacks its native modules
+    into the shared cache; it opens no session and sends no model request.
+    """
+    from deepseek_harness import DeepSeekHarness
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    root = Path(config["workroot"]) / "warm-up"
+    (root / "cwd").mkdir(parents=True, exist_ok=True)
+    (root / "dsh_home").mkdir(parents=True, exist_ok=True)
+    harness = DeepSeekHarness(cwd=str(root / "cwd"), dsh_home=str(root / "dsh_home"), api_key=_WARM_KEY)
+    try:
+        harness.start()
+    finally:
+        harness.close()
+    print(json.dumps({"warm": True}))
+    return 0
+
+
+def _warm_cache(config_path: Path) -> bool:
+    """Run the warm-up child to completion; whether it succeeded."""
+    try:
+        done = subprocess.run([sys.executable, "-m", "rsiplat.score_backends.dsh_harness_worker", "--warm",
+                               str(config_path)], capture_output=True, text=True, timeout=WARM_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return done.returncode == 0
+
+
 def _run(config_path: Path) -> int:
     config = json.loads(config_path.read_text(encoding="utf-8"))
     if config.get("credential_file"):
@@ -96,11 +141,14 @@ def _run(config_path: Path) -> int:
         return row
 
     # The DSH runtime unpacks native modules into a shared cache on first use;
-    # concurrent first uses race on partly written files. One session runs
-    # alone first so the parallel ones find the cache complete.
-    rows = [answer(0)] if questions else []
+    # concurrent first uses race on partly written files. A warm-up that only
+    # initializes the runtime fills it, so every session starts concurrently.
+    # Without a warm-up the first session runs alone, as before.
+    rows = []
+    if questions and not _warm_cache(config_path):
+        rows.append(answer(0))
     with ThreadPoolExecutor(max_workers=int(config["concurrency"])) as pool:
-        rows += list(pool.map(answer, range(1, len(questions))))
+        rows += list(pool.map(answer, range(len(rows), len(questions))))
     output = Path(config["output"])
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
@@ -111,6 +159,8 @@ def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) == 3 and args[0] == "--session":
         return _session(Path(args[1]), int(args[2]))
+    if len(args) == 2 and args[0] == "--warm":
+        return _warm(Path(args[1]))
     if len(args) != 1:
         raise SystemExit("usage: dsh_harness_worker CONFIG.json")
     os.environ.setdefault("PYTHONUNBUFFERED", "1")

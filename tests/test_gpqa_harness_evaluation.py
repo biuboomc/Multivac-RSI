@@ -171,14 +171,21 @@ def test_scorer_fails_closed_when_no_session_reached_the_model(tmp_path, staged,
     assert compute.released == ["L1"]
 
 
-def test_worker_runs_the_first_session_alone(tmp_path, monkeypatch):
+def _concurrency_probe(tmp_path, monkeypatch, *, warm_rc):
+    """Fake session children that record overlap; the warm-up returns ``warm_rc``."""
     import threading
-    calls, active, peak = [], [0], [0]
+    calls, active, peak, order = [], [0], [0], []
     lock = threading.Lock()
 
     def fake_run(argv, **kwargs):
+        if "--warm" in argv:
+            with lock:
+                order.append("warm")
+                assert active[0] == 0
+            return SimpleNamespace(returncode=warm_rc, stdout="", stderr="")
         index = int(argv[-1])
         with lock:
+            order.append(index)
             active[0] += 1
             peak[0] = max(peak[0], active[0])
             calls.append((index, active[0]))
@@ -194,9 +201,51 @@ def test_worker_runs_the_first_session_alone(tmp_path, monkeypatch):
     config.write_text(json.dumps({"questions": str(tmp_path / "questions.json"), "workroot": str(tmp_path / "s"),
                                   "output": str(tmp_path / "out.jsonl"), "concurrency": 4, "session_timeout_s": 60}))
     assert dsh_harness_worker.main([str(config)]) == 0
-    assert calls[0] == (0, 1) and peak[0] > 1
     rows = [json.loads(line) for line in (tmp_path / "out.jsonl").read_text().splitlines()]
     assert [row["id"] for row in rows] == [f"q{i}" for i in range(5)]
+    return calls, peak[0], order
+
+
+def test_worker_warms_the_cache_then_runs_every_session_concurrently(tmp_path, monkeypatch):
+    """The warm-up completes before any session starts, and session 0 no longer runs alone."""
+    calls, peak, order = _concurrency_probe(tmp_path, monkeypatch, warm_rc=0)
+    assert order[0] == "warm" and order.count("warm") == 1
+    assert peak == 4
+    # Session 0 started alongside the others rather than alone.
+    first_wave = {index for index, _active in calls[:4]}
+    assert 0 in first_wave and len(first_wave) == 4
+
+
+def test_worker_falls_back_to_one_session_alone_when_the_warm_up_fails(tmp_path, monkeypatch):
+    calls, peak, order = _concurrency_probe(tmp_path, monkeypatch, warm_rc=1)
+    assert order[:2] == ["warm", 0] and calls[0] == (0, 1) and peak > 1
+
+
+def test_the_warm_up_initializes_the_runtime_without_a_session(tmp_path, monkeypatch, capsys):
+    import sys
+    import types
+    seen = {}
+
+    class FakeHarness:
+        def __init__(self, **kwargs):
+            seen["kwargs"] = kwargs
+
+        def start(self):
+            seen["started"] = True
+
+        def start_session(self, *a, **k):  # pragma: no cover - must not be called
+            raise AssertionError("the warm-up opens no session")
+
+        def close(self):
+            seen["closed"] = True
+
+    monkeypatch.setitem(sys.modules, "deepseek_harness", types.SimpleNamespace(DeepSeekHarness=FakeHarness))
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"workroot": str(tmp_path / "s")}))
+    assert dsh_harness_worker.main(["--warm", str(config)]) == 0
+    assert seen["started"] and seen["closed"]
+    assert seen["kwargs"]["dsh_home"].startswith(str(tmp_path / "s"))
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1]) == {"warm": True}
 
 
 def test_scorer_never_scores_the_live_tree_or_a_stopped_driver(tmp_path, staged):
