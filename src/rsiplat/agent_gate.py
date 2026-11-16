@@ -360,9 +360,20 @@ class AgentGateHandler:
         if op == "eval.task_view":
             return _ok(broker.task_view(req))
         if op == "eval.status":
-            return _ok(broker.iteration_status())
+            return _ok(self._with_handoff_reconciliation(broker.iteration_status(), None))
         if op == "eval.attempt_status":
-            return _ok(broker.attempt_status(req))
+            identifier = req.get("attempt_id")
+            reconciled = self._reconcile_handoff(identifier)
+            if reconciled.get(identifier) == "absent":
+                # The Broker holds nothing under this identity, so there is no
+                # attempt to report on -- and saying so is what lets the Agent
+                # submit it again instead of asking a Broker that never saw it.
+                return _ok({"attempt_id": identifier, "submission_absent": True,
+                            "handoff_reconciled": reconciled,
+                            "next_step": "this identity holds no submission in the Broker; "
+                                         "submit the same candidate under it once more"})
+            return _ok(self._with_handoff_reconciliation(broker.attempt_status(req), identifier,
+                                                         reconciled=reconciled))
         if op == "eval.wait":
             return _ok(broker.wait_attempt(req))
         if op == "eval.cancel":
@@ -376,6 +387,29 @@ class AgentGateHandler:
         if op == "eval.request_final":
             return _ok(broker.request_final(req))
         raise ValueError(f"unknown eval op: {op}")
+
+    def _reconcile_handoff(self, attempt_id: str | None) -> dict[str, Any]:
+        """What this observation resolved in the artifact handoff registry.
+
+        An acknowledgment whose dispatch raised is latched unresolved, and only
+        an observation against the Broker can say whether that dispatch landed.
+        Without this, an Agent that was told to observe had no operation that
+        resolved the latch, and its attempt identity stayed refused for the
+        rest of the generation.
+        """
+        action = self._training_action
+        observe = getattr(action, "observe_handoff", None)
+        if observe is None:
+            return {}
+        return observe(attempt_id) or {}
+
+    def _with_handoff_reconciliation(self, response: Any, attempt_id: str | None,
+                                     reconciled: dict[str, Any] | None = None) -> Any:
+        if reconciled is None:
+            reconciled = self._reconcile_handoff(attempt_id)
+        if reconciled and isinstance(response, dict):
+            return {**response, "handoff_reconciled": reconciled}
+        return response
 
     def _op_describe(self) -> dict[str, Any]:
         if self._describe_view is None:

@@ -78,6 +78,67 @@ class EvaluationHandoffs:
         entry['ack']=thaw_json(freeze_json(ack));entry['unresolved']=False
         self.journal.append('evaluation_handoff_acknowledged',attempt_id=entry['id'],terminal_sha256=state['terminal_sha256'])
 
+    #: What an Agent must call to resolve an unresolved acknowledgment. The
+    #: refusal names it: an Agent told only to "observe" has no way to know
+    #: which observation reconciles its submission, and the one that does not
+    #: -- a training job's own status -- leaves the identity refused for the
+    #: rest of the generation.
+    OBSERVE_OPERATION = 'eval.attempt_status'
+
+    def _reconcile_entry(self,evaluator,validate_source,entry,*,allow_resubmit=False):
+        """One entry against the Broker, with the identity check reconcile does.
+
+        ``'acknowledged'`` -- the Broker really holds this submission, so the
+        latch is cleared and the acknowledgment is sealed from what the Broker
+        says. ``'absent'`` -- it does not, which is a *positive* observation
+        that the dispatch never landed; only then, and only when the caller is
+        the live observation path, is one further submission of the same
+        binding a first attempt rather than a redispatch.
+        """
+        payload=entry['payload'];request=payload['request'];validate_source(payload)
+        identity=evaluator.submission_identity(entry['id'])
+        if identity is None:
+            if entry['ack'] is not None:raise ValueError('acknowledged handoff is absent from the Broker')
+            if allow_resubmit:entry['resubmit_allowed']=True
+            return 'absent'
+        expected={'attempt_id':entry['id'],'kind':request['kind'],'rationale':request['rationale'],
+            'changed_surface':request['changed_surface'],'artifact_sha256':payload['artifact_sha256'],
+            'provenance':payload['provenance']}
+        if identity!=expected:raise ValueError('Broker handoff source or metadata differs')
+        if entry['ack'] is None:
+            observed=evaluator.attempt_status({'attempt_id':entry['id']})
+            ack={'attempt_id':entry['id'],'accepted':True,'status':observed['status']}
+            if 'evaluation_handle' in observed:ack['evaluation_handle']=observed['evaluation_handle']
+            self._complete(entry,ack)
+        entry['unresolved']=False;entry['resubmit_allowed']=False
+        return 'acknowledged'
+
+    def observe(self,evaluator,validate_source,attempt_id=None):
+        """Reconcile what an Agent is observing: the way out of the latch.
+
+        A dispatch whose call raised leaves the acknowledgment unresolved, and
+        nothing the Agent could call used to resolve it -- the registry waited
+        for a restore. An observation is exactly the right moment: it asks the
+        Broker what it holds, and the answer either completes the
+        acknowledgment or frees the identity for one more submission.
+
+        Returns ``{attempt_id: 'acknowledged' | 'absent'}`` for the entries it
+        reconciled, and ``{}`` when there was nothing unresolved to reconcile.
+        """
+        with self._lock:
+            if attempt_id is None:
+                entries=[entry for entry in self._entries.values() if entry['unresolved']]
+            else:
+                entry=self._entries.get(attempt_id)
+                entries=[entry] if entry is not None and entry['unresolved'] else []
+            outcomes={}
+            for entry in entries:
+                outcome=self._reconcile_entry(evaluator,validate_source,entry,allow_resubmit=True)
+                outcomes[entry['id']]=outcome
+                self.journal.append('evaluation_handoff_observed',attempt_id=entry['id'],
+                                    outcome=outcome,manifest_sha256=entry['manifest_sha256'])
+            return outcomes
+
     def submit(self,evaluator,request,source):
         identifier=request['attempt_id']
         payload=thaw_json(freeze_json({'request':request,'provenance':source.provenance,'artifact_sha256':source.artifact.sha256}))
@@ -86,14 +147,28 @@ class EvaluationHandoffs:
             previous=self._entries.get(identifier)
             if previous is not None:
                 if previous['binding']!=binding:raise TaskActionError('evaluation identity already binds another request')
-                if previous['unresolved']:raise TaskActionError('evaluation acknowledgment is unresolved; observe the original attempt without redispatch')
-                if previous['ack'] is None:return {'attempt_id':identifier,'submission_pending':True}
-                return {**previous['ack'],**evaluator.attempt_status({'attempt_id':identifier})}
-            sha=self.evidence.commit(identifier,binding,payload,{'candidate':source.artifact})
-            entry={'id':identifier,'binding':binding,'manifest_sha256':sha,'payload':payload,'ack':None,'unresolved':False}
-            self._write(entry,{'job_id':identifier,'state':'queued','manifest_sha256':sha,'binding_sha256':binding})
-            self._entries[identifier]=entry
-            self.journal.append('evaluation_handoff_requested',attempt_id=identifier,manifest_sha256=sha)
+                if previous['unresolved']:
+                    if not previous.get('resubmit_allowed'):
+                        raise TaskActionError('evaluation acknowledgment is unresolved; observe it with '
+                            +self.OBSERVE_OPERATION+' (attempt_id '+identifier+'), which reconciles this '
+                            'submission against the Broker, before submitting it again')
+                    # The observation found no submission under this identity in
+                    # the Broker, so this dispatch never landed: repeating the
+                    # same binding once is a first attempt, not a redispatch.
+                    # The allowance is spent here, whether or not it succeeds.
+                    previous['resubmit_allowed']=False
+                    entry=previous
+                    self.journal.append('evaluation_handoff_redispatched',attempt_id=identifier,
+                                        manifest_sha256=entry['manifest_sha256'])
+                elif previous['ack'] is None:return {'attempt_id':identifier,'submission_pending':True}
+                else:return {**previous['ack'],**evaluator.attempt_status({'attempt_id':identifier})}
+            else:
+                sha=self.evidence.commit(identifier,binding,payload,{'candidate':source.artifact})
+                entry={'id':identifier,'binding':binding,'manifest_sha256':sha,'payload':payload,'ack':None,
+                       'unresolved':False,'resubmit_allowed':False}
+                self._write(entry,{'job_id':identifier,'state':'queued','manifest_sha256':sha,'binding_sha256':binding})
+                self._entries[identifier]=entry
+                self.journal.append('evaluation_handoff_requested',attempt_id=identifier,manifest_sha256=sha)
         try:
             ack=evaluator.submit_artifact(request,source,requester=Requester.AGENT)
             with self._lock:self._complete(entry,ack)
@@ -103,21 +178,14 @@ class EvaluationHandoffs:
             raise
 
     def reconcile(self,evaluator,validate_source):
-        """Observe original Broker identities; never call submit_artifact here."""
+        """Observe original Broker identities; never call submit_artifact here.
+
+        The restore path, and deliberately stricter than :meth:`observe`: a
+        retained entry the Broker does not hold is left unresolved and is not
+        freed for another dispatch, because ``validate_retained_sources`` has
+        already refused that case for this run.
+        """
         with self._lock:
             for entry in self._entries.values():
-                payload=entry['payload'];request=payload['request'];validate_source(payload)
-                identity=evaluator.submission_identity(entry['id'])
-                if identity is None:
-                    if entry['ack'] is not None:raise ValueError('acknowledged handoff is absent from the Broker')
-                    continue
-                expected={'attempt_id':entry['id'],'kind':request['kind'],'rationale':request['rationale'],
-                    'changed_surface':request['changed_surface'],'artifact_sha256':payload['artifact_sha256'],
-                    'provenance':payload['provenance']}
-                if identity!=expected:raise ValueError('Broker handoff source or metadata differs')
-                if entry['ack'] is None:
-                    observed=evaluator.attempt_status({'attempt_id':entry['id']})
-                    ack={'attempt_id':entry['id'],'accepted':True,'status':observed['status']}
-                    if 'evaluation_handle' in observed:ack['evaluation_handle']=observed['evaluation_handle']
-                    self._complete(entry,ack)
+                if self._reconcile_entry(evaluator,validate_source,entry)=='absent':continue
                 self.journal.append('evaluation_handoff_restored',attempt_id=entry['id'],manifest_sha256=entry['manifest_sha256'])

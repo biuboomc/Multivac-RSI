@@ -313,6 +313,17 @@ class TrainingAction:
                             training_plan_sha256=entry['plan'].sha256,research_owner='agent')
         return ack
 
+    def observe_handoff(self,attempt_id=None):
+        """Reconcile an unresolved acknowledgment that the Agent is observing.
+
+        Called from the gate when the Agent observes an attempt, because the
+        registry cannot tell on its own whether a dispatch whose call raised
+        reached the Broker -- and the Agent had no operation that would ask.
+        """
+        if self.evaluator is None:return {}
+        return self.handoffs.observe(self.evaluator,
+            lambda payload:self.validate_handoff_source(payload,self._jobs),attempt_id)
+
     def _snapshot(self,value,limit):
         ref=snapshot_workspace_input(self.artifacts,self.workroot,value,limit)
         if ref.size_bytes>limit:raise TaskActionError('training input exceeds configured size limit')

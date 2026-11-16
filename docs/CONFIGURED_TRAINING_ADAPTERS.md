@@ -323,6 +323,20 @@ max_terminal_bytes默认8388608，可配置。可信Host可显式restore_termina
 未确认的原ID保持unresolved，Broker身份冲突拒绝。正式native入口在后端构造
 前核验研究证据，worker就绪后再次核验。不能确认原评测时拒绝启动，不重发。
 
+运行中提交调用本身抛错时，该attempt_id同样保持unresolved——这是为了不让不确定
+变成重复派发。解开它的动作是**观察**：`eval.attempt_status`（或不带id的
+`eval.status`）会对未确认条目做与恢复路径同一套带身份校验的对账，并在响应里给
+出`handoff_reconciled`：
+`acknowledged`表示Broker确实收了这次提交，ack按Broker所说封存，此后再提交只回
+报它、不再派发；`absent`表示Broker在这个身份下什么都没有，响应给出
+`submission_absent`与`next_step`，并**只允许同一binding再提交一次**——那不是重复
+派发，因为已经positively观察到上一次没有落地。这一次用完即止：再失败就重新
+latch，要再观察一次才会再放开。拒绝文案点名`eval.attempt_status`，因为只被告知
+"observe"的Agent无法知道哪个观察才算数：v02lora-chain-20261116e里gen0的Agent
+就是在这里反复撞了约240步，整代没有产出候选。恢复路径仍比它严格：
+retained条目Broker没有时保持unresolved、不放开重投，因为
+validate_retained_sources已经先拒绝过那种情形。
+
 可信评测插件可调用TrainingAction.authorize_artifact(provenance, frozen_path,
 require_gpu=...)，核对公共训练注册表中的完整候选、计划、摘要与终态证据。
 GPU要求还核对已释放的TRAIN资源回执。provenance来自Broker的可信artifact
