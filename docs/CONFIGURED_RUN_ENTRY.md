@@ -124,7 +124,8 @@ CPU 池,训练/打分的 1 卡租约仍记到 site 的池子。要让 run 的有
 
 ### 放置超时(`placement_timeout_s`)
 
-租约在调度器队列里(`BackendState.PENDING`)等待放置的时间有上限,默认 **1800 秒**
+租约在调度器队列里(`BackendState.PENDING`)等待放置的时间有上限,默认 **1800 秒**;有卡角色
+(`train`、`infer`、`worker`、`heval`)默认 **7200 秒**(`GPU_ROLE_PLACEMENT_TIMEOUT_S`,评测打分原来就等 7200 秒)
 (`rsiplat.compute.gateway.DEFAULT_PLACEMENT_TIMEOUT_S`,原来是一天;11-16 一个 AIME26 run 的
 Agent 租约被配额拒绝 60390 秒,控制端一直轮询)。超时后网关:先读调度器最后一条原因
 (rjob 设备读 `rjob events <job>`),再停掉作业并确认释放,租约记 FAILED(不计费、不换新租约重试,

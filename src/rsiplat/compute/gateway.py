@@ -208,6 +208,11 @@ DEFAULT_PROVISIONING_TIMEOUT_S = 3600.0
 #: queue longer says so per unit and per role (``placement.placement_timeout_s``,
 #: ``rsiplat.placement``); ``0`` disables it.
 DEFAULT_PLACEMENT_TIMEOUT_S = 1800.0
+#: GPU roles wait longer by default: their scorers used to wait 7200 s, and a
+#: busy GPU queue ending an evaluation after hours of Agent work costs more
+#: than two hours of waiting on a dead lease.
+GPU_ROLE_PLACEMENT_TIMEOUT_S = 7200.0
+GPU_ROLES = frozenset({"train", "infer", "worker", "heval"})
 #: The older name of the same bound (``overrides.queue_timeout_s``).
 DEFAULT_QUEUE_TIMEOUT_S = DEFAULT_PLACEMENT_TIMEOUT_S
 #: The run's stop when a lease it waited on was never placed.
@@ -865,7 +870,9 @@ class PolicyGateway:
     def placement_timeout_s(self, role: Role | str) -> float:
         """Seconds a lease of ``role`` may wait to be placed (unit > run > site > default)."""
         from rsiplat.placement import placement_timeout_for
-        return placement_timeout_for(self._placement_levels, Role(role).value, DEFAULT_PLACEMENT_TIMEOUT_S)
+        role = Role(role).value
+        default = GPU_ROLE_PLACEMENT_TIMEOUT_S if role in GPU_ROLES else DEFAULT_PLACEMENT_TIMEOUT_S
+        return placement_timeout_for(self._placement_levels, role, default)
 
     def _scheduler_reason(self, live: _Live) -> str | None:
         """The scheduler's own last word on why the unit is not placed, when the backend has one.

@@ -24,7 +24,8 @@ from test_rjob_rlaunch import CmdResult, FakeTransport, _req
 from rsiplat.budget import LedgerKind
 from rsiplat.compute.backend import BackendState
 from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.gateway import DEFAULT_PLACEMENT_TIMEOUT_S, PLACEMENT_TIMEOUT_STOP
+from rsiplat.compute.gateway import (DEFAULT_PLACEMENT_TIMEOUT_S, GPU_ROLE_PLACEMENT_TIMEOUT_S, GPU_ROLES,
+                                    PLACEMENT_TIMEOUT_STOP)
 from rsiplat.compute.lease import LeaseSpec, LeaseState, PlacementTimeout, Role
 from rsiplat.compute.resolver import ComputeBackendResolver
 from rsiplat.evaluation_backend import classify_failure
@@ -126,11 +127,13 @@ def test_a_placement_timeout_is_not_replaced_by_a_fresh_lease(tmp_path):
         host.close()
 
 
-def test_the_default_bound_is_half_an_hour_for_every_role(tmp_path):
+def test_the_default_bound_is_half_an_hour_and_two_hours_for_gpu_roles(tmp_path):
     host = open_host(tmp_path)
     try:
-        assert DEFAULT_PLACEMENT_TIMEOUT_S == 1800.0
-        assert {host.gateway.placement_timeout_s(role) for role in Role} == {1800.0}
+        assert DEFAULT_PLACEMENT_TIMEOUT_S == 1800.0 and GPU_ROLE_PLACEMENT_TIMEOUT_S == 7200.0
+        for role in Role:
+            expected = 7200.0 if role.value in GPU_ROLES else 1800.0
+            assert host.gateway.placement_timeout_s(role) == expected, role
     finally:
         host.close()
 
