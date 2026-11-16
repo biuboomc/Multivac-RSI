@@ -120,6 +120,10 @@ class EvaluationHandoffs:
         entry['unresolved']=False;entry['resubmit_allowed']=False
         return 'acknowledged'
 
+    def holds(self,attempt_id):
+        """Whether this registry has claimed ``attempt_id`` for a training handoff."""
+        with self._lock:return attempt_id in self._entries
+
     def observe(self,evaluator,validate_source,attempt_id=None):
         """Reconcile what an Agent is observing: the way out of the latch.
 

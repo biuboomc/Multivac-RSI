@@ -388,6 +388,16 @@ class AgentGateHandler:
         if op == "eval.cancel":
             return _ok(broker.cancel_attempt(req))
         if op == "eval.submit_attempt":
+            # An attempt id a training handoff has claimed belongs to that
+            # handoff. In v02lora-chain-20261117b the Agent submitted the same
+            # id straight to the Broker; the Broker then held a submission the
+            # handoff had not recorded and every later operation conflicted.
+            holds = getattr(self._training_action, "handoff_holds", None)
+            identifier = req.get("attempt_id")
+            if not self._as_host and holds is not None and identifier is not None and holds(str(identifier)):
+                raise LeaseRejected(
+                    "attempt_id " + str(identifier) + " belongs to a training evaluation handoff; "
+                    "observe it with eval.attempt_status, or submit a candidate under a new attempt_id", "policy")
             return _ok(broker.submit_attempt(req, requester=Requester.HOST if self._as_host else Requester.AGENT))
         if op == "eval.submit_reference":
             return _ok(broker.submit_reference(req, requester=Requester.HOST if self._as_host else Requester.AGENT))

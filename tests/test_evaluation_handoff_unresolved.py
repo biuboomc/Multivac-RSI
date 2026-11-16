@@ -206,3 +206,20 @@ def test_observing_an_attempt_with_nothing_unresolved_changes_nothing(connected)
     unknown = gate(action, broker).handle({'op': 'eval.attempt_status',
                                            'attempt_id': 'never-submitted'})
     assert 'result' not in unknown and 'error' in unknown
+
+
+def test_an_attempt_id_a_handoff_claimed_cannot_be_submitted_straight_to_the_broker(connected):
+    """The other half of v02lora-chain-20261117b: the Agent sent the handoff's
+    attempt id straight to the Broker with eval.submit_attempt, and from then on
+    the Broker held a submission the handoff had not recorded."""
+    host, action, cli, write, broker = connected
+    Raising(broker, landed=False).install()
+    job = trained(cli, write)
+    evaluate(cli, job, 'owned-eval', ok=False)
+    answer = gate(action, broker).handle({'op': 'eval.submit_attempt', 'attempt_id': 'owned-eval',
+                                          'kind': 'answers', 'rationale': 'direct', 'changed_surface': 'answers'})
+    assert answer.get('ok') is False
+    assert 'belongs to a training evaluation handoff' in json.dumps(answer)
+    assert broker.submission_identity('owned-eval') is None
+    # The handoff's own path still takes it.
+    assert evaluate(cli, job, 'owned-eval')['result']['attempt_id'] == 'owned-eval'

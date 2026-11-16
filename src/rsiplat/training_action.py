@@ -313,6 +313,10 @@ class TrainingAction:
                             training_plan_sha256=entry['plan'].sha256,research_owner='agent')
         return ack
 
+    def handoff_holds(self,attempt_id):
+        """Whether a training evaluation handoff has claimed ``attempt_id``."""
+        return self.handoffs.holds(attempt_id)
+
     def observe_handoff(self,attempt_id=None):
         """Reconcile an unresolved acknowledgment that the Agent is observing.
 
