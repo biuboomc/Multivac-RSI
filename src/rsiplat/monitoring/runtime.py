@@ -108,7 +108,10 @@ class RuntimeObserver:
         # lease, job and node (value-free; the backend's text stays in the
         # evaluator Host's ledger).
         # And, for any other abort, the stage and the error's type (never its text).
-        for name in ("agent_stop", "stop_request", "infrastructure_failure", "abort"):
+        # And, when a lease was never placed, which lease and role, how long it
+        # waited against which bound, the scheduler's last reason and whether
+        # its release was confirmed (stop: placement_timeout).
+        for name in ("agent_stop", "stop_request", "infrastructure_failure", "abort", "placement_timeout"):
             if report.get(name):
                 result[name] = report[name]
         if failure_stage is not None:

@@ -70,6 +70,10 @@ OPTIONAL_RJOB_FIELDS = {
     # leased unit alive (rsiplat.compute.placeholder). Absent, the sleep is
     # bounded by the lease's own lifetime alone.
     "placeholder_max_s": "placeholder_max_s",
+    # How long a unit may wait to be placed before the run ends with
+    # stop placement_timeout (rsiplat.placement): seconds, or seconds per
+    # lease role. It sits below a unit's and a run's own value.
+    "placement_timeout_s": "site_placement_timeout_s",
 }
 REQUIRED_FIELDS = ("control_host", "snapshots_root", "runs_root", "records_root", "python", "tmp_root")
 #: The profile's own fields a configuration may name as ``{site:NAME}``: the

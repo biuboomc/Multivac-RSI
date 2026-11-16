@@ -53,6 +53,24 @@ rjob_cpu_shared_pool.json``) filled into a task's ``formal_compute`` would
 carry its one-card training and scoring leases into the CPU pool through that
 fallback. To put a run's carded leases in a pool, name it: ``gpu_charged_group``
 (with ``gpu_namespace``, ``gpu_ssh_namespace``, ``gpu_private_machine`` as needed).
+
+**How long a unit may wait to be placed** is a placement field too:
+``placement_timeout_s`` is seconds (``0`` disables the bound), or an object
+naming seconds per lease role with ``default`` for the rest::
+
+    "placement": {"placement_timeout_s": {"default": 1800, "train": 7200}}
+
+It bounds the time a lease spends in the scheduler's queue (``BackendState.
+PENDING``) before the gateway stops it, confirms its release and ends the run
+with ``stop: placement_timeout`` (``rsiplat.compute.gateway``). It is
+inherited as a block, like a quota target: a unit that names it keeps all of it
+its own, and the run's value reaches only units that name none. Below both, a
+run's ``overrides.placement_timeout_s`` (``queue_timeout_s`` is its older
+name), then the site profile's ``placement_timeout_s``, then
+:data:`rsiplat.compute.gateway.DEFAULT_PLACEMENT_TIMEOUT_S`. Unlike the other
+fields it reaches every backend, not only the rjob ones: the compute resolver
+takes it off the options before the backend is built
+(``rsiplat.compute.resolver``).
 """
 from __future__ import annotations
 
@@ -73,7 +91,14 @@ OPTION_FIELDS = ("charged_group", "namespace", "ssh_namespace", "private_machine
 #: Nodes no unit may land on: a comma-separated string (or a list), turned into
 #: the unit's ``--negative-tags`` submit flag unless the unit sets that flag itself.
 AVOID_NODES = "avoid_nodes"
-FIELDS = (*OPTION_FIELDS, AVOID_NODES)
+#: Seconds (or seconds per lease role) a unit may wait to be placed; see the
+#: module docstring and :func:`parse_placement_timeout`.
+PLACEMENT_TIMEOUT = "placement_timeout_s"
+#: The unit option the site profile's placement timeout arrives under. It is
+#: kept apart from the unit's own so that a run's ``overrides`` value still
+#: wins over the site's (unit > run > site).
+SITE_PLACEMENT_TIMEOUT = "site_placement_timeout_s"
+FIELDS = (*OPTION_FIELDS, AVOID_NODES, PLACEMENT_TIMEOUT)
 NEGATIVE_TAGS = "--negative-tags"
 #: Keys whose values are merge patches for another run, not this run's units.
 _PATCH_KEYS = ("base_patch", "patch")
@@ -92,6 +117,42 @@ ZERO_CARD_ONLY = "placement_zero_card_only"
 CARDED_FALLBACK = "placement_carded_fallback"
 
 
+def parse_placement_timeout(raw, label: str = "placement_timeout_s") -> dict:
+    """A placement timeout as ``{role or "default": seconds}``.
+
+    A number is ``{"default": number}``. An object names lease roles
+    (``rsiplat.compute.lease.Role`` values) and ``default``. A role the object
+    does not name takes the object's ``default``; with no ``default`` there, it
+    falls through to the next level (unit > run > site > platform default).
+    ``0`` disables the bound for what it covers.
+    """
+    from rsiplat.compute.lease import Role
+
+    def seconds(value, where):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value < 0:
+            raise ValueError(where + " must be a non-negative number of seconds, or 0 to disable the bound")
+        return float(value)
+
+    if isinstance(raw, Mapping):
+        known = {role.value for role in Role} | {"default"}
+        unknown = sorted(set(map(str, raw)) - known)
+        if unknown or not raw:
+            raise ValueError(label + " names unknown roles %s; known: %s" % (unknown, sorted(known)))
+        return {str(key): seconds(value, label + "." + str(key)) for key, value in raw.items()}
+    return {"default": seconds(raw, label)}
+
+
+def placement_timeout_for(levels, role: str, default: float) -> float:
+    """The bound for ``role``: the first level that names the role or a default."""
+    for level in levels:
+        if level:
+            if role in level:
+                return float(level[role])
+            if "default" in level:
+                return float(level["default"])
+    return float(default)
+
+
 def parse_placement(raw, label: str = "placement") -> dict:
     """A placement section, checked: known fields, nonempty string values."""
     if raw is None:
@@ -103,6 +164,11 @@ def parse_placement(raw, label: str = "placement") -> dict:
         raise ValueError(label + " has unknown fields %s; known: %s" % (unknown, list(FIELDS)))
     placement = {}
     for key, value in raw.items():
+        if key == PLACEMENT_TIMEOUT:
+            # Kept as written (a number or a role object), checked here.
+            parse_placement_timeout(value, label + "." + key)
+            placement[key] = json.loads(json.dumps(value))
+            continue
         if key == AVOID_NODES and isinstance(value, (list, tuple)):
             if not value or not all(isinstance(item, str) and item.strip() and "," not in item for item in value):
                 raise ValueError(label + ".avoid_nodes as a list must name nodes, one per entry")
@@ -144,7 +210,7 @@ def unit_options(options: Mapping, placement: Mapping) -> dict:
             if not any(argument.startswith(NEGATIVE_TAGS) for argument in args):
                 merged["extra_submit_args"] = [*args, NEGATIVE_TAGS + "=" + value]
         elif key not in pool:
-            merged.setdefault(key, value)
+            merged.setdefault(key, json.loads(json.dumps(value)))
     return merged
 
 

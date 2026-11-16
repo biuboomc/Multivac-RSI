@@ -860,6 +860,34 @@ class RjobRlaunchBackend:
             job = self._jobs.get(str(h))
         return None if job is None else job.node
 
+    #: One ``rjob events`` line: "MM-DD HH:MM:SS: <message> (<count>)".
+    _EVENT_LINE = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d: (?P<message>.*?)(?: \((?P<count>\d*)\))?$")
+
+    def scheduler_reason(self, h: Handle) -> str | None:
+        """The scheduler's last event on this job -- why it is not placed, when it says.
+
+        Read from ``rjob events <job>`` in the job's own namespace (the CLI
+        prints "MM-DD HH:MM:SS: <message> (<count>)" per event, oldest first).
+        The gateway reads it before it stops a lease that waited past its
+        placement timeout, so the record names the quota refusal or the
+        unschedulable selector rather than only "pending". None when the job
+        was never created or the scheduler says nothing.
+        """
+        with self._lock:
+            job = self._jobs.get(str(h))
+        if job is None:
+            return None
+        out, _err = self._run_rjob(["events", job.job_name], timeout_s=60, namespace=job.namespace)
+        for line in reversed([line.strip() for line in (out or "").splitlines() if line.strip()]):
+            match = self._EVENT_LINE.match(line)
+            if match is None:
+                continue
+            message = match.group("message").strip()
+            count = match.group("count")
+            if message:
+                return message + (f" (x{count})" if count and count != "1" else "")
+        return None
+
     def avoid_node(self, node: str) -> bool:
         """Keep later submissions of this backend off ``node``; whether it can.
 

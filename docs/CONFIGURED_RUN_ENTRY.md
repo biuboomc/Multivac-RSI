@@ -98,7 +98,8 @@ site profile 的 `rjob_*` 值(`scripts/launch_example.py` 绑定)只补两者都
 逐字段优先;以路径给出的下层 run 由层插件在启动时作为补丁传下去。`base_patch` 等合并补丁
 不是单元,在它所补的 run 加载时再继承。字段:`charged_group`、`namespace`、
 `ssh_namespace`、`private_machine`、`gpu_charged_group`、`gpu_namespace`、
-`gpu_ssh_namespace`、`gpu_private_machine`、`avoid_node_tag`、`avoid_nodes`;未知字段在加载时拒绝。
+`gpu_ssh_namespace`、`gpu_private_machine`、`avoid_node_tag`、`avoid_nodes`、`placement_timeout_s`
+(见下文"放置超时");未知字段在加载时拒绝。
 实现见 `src/rsiplat/placement.py`,`control/run_config.json` 记录实际生效的 placement。
 
 **池子是一个整体,并按卡数分开,和 rjob 设备自己的配额一致。** rjob 设备把 0 卡租约记到
@@ -120,6 +121,31 @@ site profile 的 `rjob_*` 值(`scripts/launch_example.py` 绑定)只补两者都
 例:`rjob_cpu_shared_pool` 套到 `ai4ai_dpo_configured` 上,`formal_compute` 的 0 卡侧进
 CPU 池,训练/打分的 1 卡租约仍记到 site 的池子。要让 run 的有卡租约进某个池子,显式写
 `gpu_charged_group`(以及需要时 `gpu_namespace`、`gpu_ssh_namespace`、`gpu_private_machine`)。
+
+### 放置超时(`placement_timeout_s`)
+
+租约在调度器队列里(`BackendState.PENDING`)等待放置的时间有上限,默认 **1800 秒**
+(`rsiplat.compute.gateway.DEFAULT_PLACEMENT_TIMEOUT_S`,原来是一天;11-16 一个 AIME26 run 的
+Agent 租约被配额拒绝 60390 秒,控制端一直轮询)。超时后网关:先读调度器最后一条原因
+(rjob 设备读 `rjob events <job>`),再停掉作业并确认释放,租约记 FAILED(不计费、不换新租约重试,
+新提交会在同一个队列里等),账本记 `placement timeout` 注记;run 以 **`stop: placement_timeout`**
+结束,`monitor_result.json`、`runtime_failure.json` 和轨迹里的 `placement_timeout` 条目写明
+租约、角色、卡数、已等秒数、上限、调度器原因和释放是否确认(`release_confirmed`)。
+Host 自己等待的评测租约超时也一样结束 run;评测分类为 `infrastructure` 且 `retryable: false`。
+
+值是秒数,或按租约角色给秒数并用 `default` 兜底;`0` 关闭:
+
+```json
+"placement": {"placement_timeout_s": {"default": 1800, "train": 7200, "heval": 7200}}
+```
+
+优先级 **单元 > run > site > 平台默认**,和其它 placement 字段一样:单元自己的
+`options.placement_timeout_s` 整块优先(写了就全部算它自己的);run 的 `placement` 段补没写的单元;
+再往下是 run 的 `task_setup.options.overrides.placement_timeout_s`(旧名 `queue_timeout_s`,
+单个秒数),然后是 site profile 的 `placement_timeout_s`,最后是默认值。同一层里没点名的角色用该层的
+`default`,该层没有 `default` 才落到下一层。和其它字段不同,它对所有后端生效(不只 rjob 系):
+`ComputeBackendResolver` 在构造后端前把它从 options 里取走交给网关。0 卡(CPU)和有卡(GPU)
+租约都受它约束。
 
 `examples/config_fragments/rjob_avoid_nodes.json`、`rjob_avoid_failed_nodes.json`、
 `rjob_cpu_shared_pool.json` 现在只写这一段;原来按 run 形状分出的 `*_layer`、`*_osworld`

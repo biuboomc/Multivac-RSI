@@ -102,11 +102,15 @@ def classify_failure(error: BaseException) -> EvaluationFailure:
         declared = error.failure
         cause = infrastructure_cause(error) if declared.kind == "infrastructure" else None
         if cause is not None and callable(getattr(cause, "detail", None)):
-            return EvaluationFailure(declared.kind, declared.retryable, detail=_failure_detail(cause))
+            return EvaluationFailure(declared.kind, declared.retryable and getattr(cause, "retryable", True) is not False,
+                                     detail=_failure_detail(cause))
         return declared
     cause = infrastructure_cause(error)
     if cause is not None:
-        return EvaluationFailure("infrastructure", True, detail=_failure_detail(cause))
+        # A lease that was never placed (compute.lease.PlacementTimeout) is not
+        # retried: a fresh one would wait in the same queue.
+        return EvaluationFailure("infrastructure", getattr(cause, "retryable", True) is not False,
+                                 detail=_failure_detail(cause))
     return EvaluationFailure("unknown")
 
 

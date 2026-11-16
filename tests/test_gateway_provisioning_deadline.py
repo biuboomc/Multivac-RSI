@@ -128,9 +128,9 @@ def test_the_defaults_apply_when_nothing_states_them(tmp_path):
     try:
         assert host.gateway._provisioning_timeout_s == DEFAULT_PROVISIONING_TIMEOUT_S
         assert host.gateway._queue_timeout_s == DEFAULT_QUEUE_TIMEOUT_S
-        # The queue is allowed far longer than the boot, because a queued lease
-        # holds no device and a pod that cannot come up never will.
-        assert host.gateway._queue_timeout_s > host.gateway._provisioning_timeout_s
+        # The queue is now the placement timeout (tests/test_placement_timeout.py):
+        # half an hour, because a day let a quota-refused Agent lease sit 16.8 h.
+        assert host.gateway._queue_timeout_s == 1800.0
     finally:
         host.close()
 

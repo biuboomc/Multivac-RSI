@@ -36,12 +36,19 @@ a run configuration before -- only by editing the task package, which is the
 wrong place for a number that belongs to one run:
 
 ``provisioning_timeout_s`` (how long a lease may spend coming up),
-``queue_timeout_s`` (how long it may spend in the scheduler's queue)
+``placement_timeout_s`` (how long it may wait in the scheduler's queue)
     How long a lease may stay PROVISIONING before it is called unusable
     (``rsiplat.compute.gateway``). ``0`` disables the deadline. It matters
     because this is the deadline that ends a lease that never becomes usable:
     healthy provisioning here takes 52 to 198 seconds, and the arms that
     produced this setting sat on that condition for 50072.
+    ``placement_timeout_s`` is seconds or seconds per lease role
+    (``{"default": 1800, "train": 7200}``); a lease that waits past it is
+    stopped and the run ends with ``stop: placement_timeout``. A compute
+    unit's own ``placement_timeout_s`` (or the run's ``placement`` section's)
+    wins over this one, and this one over the site profile's
+    (``rsiplat.placement``). ``queue_timeout_s`` is its older name, a single
+    number for every role, used when ``placement_timeout_s`` is absent.
 
 ``lease_ready_retries``
     How many fresh leases replace one that failed before it became READY
@@ -143,7 +150,7 @@ _ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "
 #: ``final_reserve_s`` is the run wall the Agent session leaves unspent for
 #: finalization: the session's budget deadline comes that much before the run's,
 #: so the fixed final protocol still has budget to measure in.
-_LIMITS = ("provisioning_timeout_s", "queue_timeout_s", "lease_ready_retries", "outside_step",
+_LIMITS = ("provisioning_timeout_s", "queue_timeout_s", "placement_timeout_s", "lease_ready_retries", "outside_step",
            "final_reserve_s", *TIMING_ALLOWANCES)
 #: Agent session stops that mean a run budget ran out (wall through the
 #: session's budget deadline, tokens through the driver), not the Agent's choice.
@@ -270,6 +277,9 @@ def _check_limits(overrides):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
                 raise ValueError("overrides." + name + " must be a non-negative number"
                                  " of seconds, or 0 to disable the deadline")
+    if "placement_timeout_s" in overrides:
+        from rsiplat.placement import parse_placement_timeout
+        parse_placement_timeout(overrides["placement_timeout_s"], "overrides.placement_timeout_s")
     if "lease_ready_retries" in overrides:
         value = overrides["lease_ready_retries"]
         if type(value) is not int or not 0 <= value <= 10:

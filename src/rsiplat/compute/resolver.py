@@ -34,8 +34,20 @@ class ComputeBackendResolver:
         if not isinstance(name, str) or not name or not isinstance(options, Mapping):
             raise ValueError("Compute backend and options are invalid")
         options = thaw_json(options)
+        # How long a unit may wait to be placed is the gateway's bound, not a
+        # backend argument: taken off here so every backend accepts it, and
+        # handed to the gateway on the backend (rsiplat.placement).
+        from rsiplat.placement import PLACEMENT_TIMEOUT, SITE_PLACEMENT_TIMEOUT, parse_placement_timeout
+        timeouts = {}
+        for key in (PLACEMENT_TIMEOUT, SITE_PLACEMENT_TIMEOUT):
+            if key in options:
+                timeouts[key] = parse_placement_timeout(options.pop(key), "compute options " + key)
         if name in self._factories:
-            return self._factories[name](**options)
-        if name not in available():
+            backend = self._factories[name](**options)
+        elif name not in available():
             raise ValueError("Compute backend was not explicitly selected or builtin")
-        return get_backend(name, **options)
+        else:
+            backend = get_backend(name, **options)
+        for key, value in timeouts.items():
+            setattr(backend, key, value)
+        return backend

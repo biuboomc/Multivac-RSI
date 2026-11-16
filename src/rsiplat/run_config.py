@@ -1233,6 +1233,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     failure_detail = {}
     failure_stage = None
     infrastructure = None
+    placement_timeout = None
     try:
         # A package-local task-evaluation plugin must be imported before its
         # setup's backend hook can inspect it. The package root is already
@@ -1505,8 +1506,12 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # A code-set stage name (agent_cpu.SESSION_FAILURE_STOPS), never a value.
         from rsiplat.agent_cpu import failure_stage as _session_failure_stage
         failure_stage=_session_failure_stage(error)
-        infrastructure = _infrastructure_failure_of(error)
-        if infrastructure is not None:
+        placement_timeout = None if isinstance(error, ControllerStop) else _placement_timeout_of(error)
+        infrastructure = None if placement_timeout is not None else _infrastructure_failure_of(error)
+        if placement_timeout is not None:
+            placement_timeout = {**placement_timeout, "failure_stage": failure_stage}
+            report = _placement_timeout_ending(host, setup, placement_timeout, failure_stage=failure_stage)
+        elif infrastructure is not None:
             infrastructure = {**infrastructure, "failure_stage": failure_stage}
             report = _infrastructure_ending(host, setup, package, infrastructure,
                                             failure_stage=failure_stage,
@@ -1578,7 +1583,10 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     'failure_stage': failure_stage,
                     **failure_detail,
                 }
-                if infrastructure is not None:
+                if placement_timeout is not None:
+                    diagnostic['stop'] = PLACEMENT_TIMEOUT_STOP
+                    diagnostic['placement_timeout'] = placement_timeout
+                elif infrastructure is not None:
                     # The ending the run report carries, so this file alone says
                     # which evaluation, lease, job and node ended it.
                     diagnostic['stop'] = INFRASTRUCTURE_FAILURE_STOP
@@ -1704,6 +1712,11 @@ _IDENTIFIER_LIMIT = 64
 #: (``eval_broker.EvaluationInfrastructureError``).
 INFRASTRUCTURE_FAILURE_STOP = "infrastructure_failure"
 
+#: The run's stop when a lease it waited on was never placed within its
+#: placement timeout (``rsiplat.compute.gateway``).
+#: (Kept equal to ``rsiplat.compute.gateway.PLACEMENT_TIMEOUT_STOP``.)
+PLACEMENT_TIMEOUT_STOP = "placement_timeout"
+
 #: Worker-session stages at which the Agent session itself had started.
 _SESSION_STARTED_STAGES = frozenset({"session", "evidence", "release"})
 
@@ -1771,6 +1784,58 @@ def _abort_ending(host, setup, report, *, error_type, failure_stage):
         except Exception:  # noqa: BLE001
             pass
     return ending
+
+
+def _placement_timeout_of(error):
+    """The placement timeout behind ``error``, or None.
+
+    Either a lease the controller itself waited on
+    (``compute.lease.PlacementTimeout.placement_timeout``) or an evaluation the
+    Host waited on that failed on one (its ``infrastructure_failure`` detail
+    carries ``placement_timeout``). Followed through ``__cause__``/``__context__``.
+    """
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        detail = getattr(current, "placement_timeout", None)
+        if isinstance(detail, Mapping):
+            return dict(detail)
+        infrastructure = getattr(current, "infrastructure_failure", None)
+        if isinstance(infrastructure, Mapping) and isinstance(infrastructure.get("placement_timeout"), Mapping):
+            return dict(infrastructure["placement_timeout"])
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _placement_timeout_ending(host, setup, placement_timeout, *, failure_stage):
+    """The run report for a run that ended because a lease was never placed.
+
+    The gateway has already stopped the unit and tried to confirm its release
+    (``placement_timeout.release_confirmed``). The run fails with ``stop:
+    placement_timeout``, the lease, its role, how long it waited against which
+    bound and the scheduler's last reason, and a trajectory entry saying the
+    same. Nothing is handed over: no measurement can run on a queue that does
+    not move.
+    """
+    started = failure_stage in _SESSION_STARTED_STAGES
+    report = {"ok": False, "stop": PLACEMENT_TIMEOUT_STOP, "placement_timeout": dict(placement_timeout),
+              "agent_stop": "aborted" if started else "not_started",
+              "session_stop": PLACEMENT_TIMEOUT_STOP if started else "not_started"}
+    broker = getattr(setup, "broker", None) or getattr(host, "_eval_broker", None)
+    count = getattr(broker, "completed_attempt_count", None)
+    if callable(count):
+        try:
+            report["completed_attempts"] = int(count())
+        except Exception:  # noqa: BLE001 - reporting must not mask the failure
+            pass
+    if host is not None:
+        try:
+            host.trajectory_journal().append("placement_timeout", **placement_timeout,
+                                             agent_stop=report["agent_stop"])
+        except Exception:  # noqa: BLE001
+            pass
+    return report
 
 
 def _infrastructure_failure_of(error):

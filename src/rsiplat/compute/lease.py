@@ -149,6 +149,27 @@ class LeaseNotReady(RuntimeError):
                 "handle": self.handle, "node": self.node}
 
 
+class PlacementTimeout(LeaseNotReady):
+    """The scheduler never placed the lease within its placement timeout.
+
+    The gateway stopped the unit and confirmed (or failed to confirm) its
+    release. ``placement_timeout`` names the lease, its role, how long it
+    waited, the bound, the scheduler's last reason and the release outcome; it
+    travels in :meth:`detail` so an evaluation that failed on it carries it into
+    the run's ending (``stop: placement_timeout``). Not replaced by a fresh
+    lease, and not retryable: a new submission would wait in the same queue.
+    """
+
+    retryable = False
+
+    def __init__(self, message: str, *, detail: Mapping[str, object], **kwargs):
+        super().__init__(message, **kwargs)
+        self.placement_timeout = dict(detail)
+
+    def detail(self) -> dict[str, object]:
+        return {**super().detail(), "placement_timeout": dict(self.placement_timeout)}
+
+
 def lease_refusal(error: BaseException) -> dict[str, object] | None:
     """The admission refusal behind a failed service operation, as the Agent may see it.
 

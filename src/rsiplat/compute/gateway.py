@@ -50,6 +50,7 @@ from rsiplat.compute.lease import (
     LeaseReceipt,
     LeaseNotReady,
     LeaseRecord,
+    PlacementTimeout,
     LeaseRejected,
     LeaseSpec,
     LeaseState,
@@ -192,19 +193,27 @@ class SshTunnel:
 #: the run's own wall -- is the fix; this constant is what stands in until then.
 DEFAULT_PROVISIONING_TIMEOUT_S = 3600.0
 
-#: Seconds a lease may spend in the scheduler's queue -- BackendState.PENDING --
-#: before the gateway stops waiting for a machine that may never come free. A
-#: queued lease holds no device, so what this bounds is wall time and a run that
-#: is going nowhere, not hardware.
+#: Seconds a lease may wait for the scheduler to place it -- BackendState.PENDING
+#: -- before the gateway stops it, confirms its release, and the run ends with
+#: ``stop: placement_timeout`` (:data:`PLACEMENT_TIMEOUT_STOP`). A queued lease
+#: holds no device, so what this bounds is wall time and a run that is going
+#: nowhere, not hardware.
 #:
-#: It is deliberately generous and it gives something up. The three dead control
-#: arms of 2026-11-02 (ctrl-epfl6/tasr26/iea37-20261101b: provisioning_s 50072 =
-#: 13h54m, queued_s ~0, no agent_lease_ready.json, zero lease.exec) were PENDING
-#: throughout, so a bound that used to catch them inside an hour now lets them
-#: sit for a day. Catching those for the right reason needs the scheduler's own
-#: account of why it will not place the job -- rjob has it, the backend does not
-#: surface it yet -- rather than a shorter clock on every queue.
-DEFAULT_QUEUE_TIMEOUT_S = 86400.0
+#: It used to be a day. On 2026-11-16 an AIME26 run's Agent lease was refused
+#: by the quota for 60390 s (16.8 h: scheduler_queue_s 60390, boot_s 0) while
+#: the controller polled, under that bound, until an operator stopped it; the
+#: three dead control arms of 2026-11-02 (provisioning_s 50072) were the same
+#: shape. Healthy placement here takes 52 to 1309 s, so half an hour ends those
+#: runs early without cutting a busy-but-moving queue. A run that expects to
+#: queue longer says so per unit and per role (``placement.placement_timeout_s``,
+#: ``rsiplat.placement``); ``0`` disables it.
+DEFAULT_PLACEMENT_TIMEOUT_S = 1800.0
+#: The older name of the same bound (``overrides.queue_timeout_s``).
+DEFAULT_QUEUE_TIMEOUT_S = DEFAULT_PLACEMENT_TIMEOUT_S
+#: The run's stop when a lease it waited on was never placed.
+PLACEMENT_TIMEOUT_STOP = "placement_timeout"
+#: Characters of the scheduler's own last word on a lease kept in the record.
+_SCHEDULER_REASON_CHARS = 500
 
 #: Fresh leases ``request_ready`` asks for after one that failed before READY,
 #: unless the task says otherwise (``TaskSpec.extra["lease_ready_retries"]``,
@@ -253,6 +262,13 @@ class _Live:
     #: where the scheduler had placed it, when it had (``backend.node_of``).
     failure_reason: str | None = None
     node: str | None = None
+    #: What the backend's release reported as the unit's final state
+    #: (``gone`` is a confirmed release), or ``unconfirmed`` when it raised.
+    release_state: str | None = None
+    #: Set when the lease was stopped for never being placed: the lease, role,
+    #: how long it waited, the bound, the scheduler's last reason and whether
+    #: the release was confirmed (``PlacementTimeout.placement_timeout``).
+    placement_timeout: dict | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
     ssh_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -379,6 +395,23 @@ class PolicyGateway:
         self._provisioning_timeout_s = seconds("provisioning_timeout_s", provisioning_timeout_s,
                                                DEFAULT_PROVISIONING_TIMEOUT_S)
         self._queue_timeout_s = seconds("queue_timeout_s", queue_timeout_s, DEFAULT_QUEUE_TIMEOUT_S)
+        # How long a lease may wait to be placed, per role: unit (the compute
+        # specification's own placement_timeout_s, the run's placement section
+        # already merged into it) > run (overrides.placement_timeout_s, else
+        # the caller's or the package's queue_timeout_s) > site > default.
+        from rsiplat.placement import parse_placement_timeout
+        def unit_level(name):
+            raw = getattr(backend, name, None)
+            if isinstance(raw, Mapping) or (isinstance(raw, (int, float)) and not isinstance(raw, bool)):
+                return parse_placement_timeout(raw, "compute " + name)
+            return {}
+        run_level = {}
+        if queue_timeout_s is None and task.extra.get("placement_timeout_s") is not None:
+            run_level = parse_placement_timeout(task.extra["placement_timeout_s"], "placement_timeout_s")
+        elif queue_timeout_s is not None or "queue_timeout_s" in task.extra:
+            run_level = {"default": self._queue_timeout_s}
+        self._placement_levels = (unit_level("placement_timeout_s"), run_level,
+                                  unit_level("site_placement_timeout_s"))
         retries = task.extra.get("lease_ready_retries", DEFAULT_LEASE_READY_RETRIES)
         if type(retries) is not int or retries < 0:
             raise ValueError("lease_ready_retries must be a nonnegative integer")
@@ -829,6 +862,51 @@ class PolicyGateway:
                       "final_state": final.value, "role": live.rec.spec.role.value})
         return report
 
+    def placement_timeout_s(self, role: Role | str) -> float:
+        """Seconds a lease of ``role`` may wait to be placed (unit > run > site > default)."""
+        from rsiplat.placement import placement_timeout_for
+        return placement_timeout_for(self._placement_levels, Role(role).value, DEFAULT_PLACEMENT_TIMEOUT_S)
+
+    def _scheduler_reason(self, live: _Live) -> str | None:
+        """The scheduler's own last word on why the unit is not placed, when the backend has one.
+
+        Optional (``scheduler_reason``; the rjob device reads ``rjob events``).
+        Never raises: it only labels the record.
+        """
+        reason_of = getattr(self.backend, "scheduler_reason", None) if live.handle else None
+        if not callable(reason_of):
+            return None
+        try:
+            reason = reason_of(live.handle)
+        except Exception:  # noqa: BLE001 - a label, never a failure of its own
+            return None
+        if not isinstance(reason, str) or not reason.strip():
+            return None
+        return reason.strip()[:_SCHEDULER_REASON_CHARS]
+
+    def _expire_placement(self, live: _Live, message: str, *, waited_s: float, bound_s: float) -> None:
+        """Stop a lease the scheduler never placed, confirm its release, and record why.
+
+        The scheduler's reason is read before the unit is stopped, because a
+        stopped job's events no longer say why it was waiting. The lease ends
+        FAILED (nothing ran on it, nothing is billed), but unlike a lease that
+        failed it is not replaced (``request_ready``): a fresh submission would
+        wait in the same queue. ``wait`` raises :class:`PlacementTimeout`, and
+        the run ends with ``stop: placement_timeout`` (``rsiplat.run_config``).
+        """
+        rec = live.rec
+        reason = self._scheduler_reason(live)
+        handle = str(live.handle) if live.handle else None
+        self._fail(live, message)
+        detail = {"lease_id": str(rec.id), "role": rec.spec.role.value, "label": rec.spec.label,
+                  "gpu": rec.spec.gpu, "handle": handle, "waited_s": round(float(waited_s), 3),
+                  "bound_s": float(bound_s), "scheduler_reason": reason,
+                  "release_final_state": live.release_state,
+                  "release_confirmed": live.release_state in (BackendState.GONE.value, "no_unit")}
+        live.placement_timeout = detail
+        self.budget.ledger.record(LedgerKind.NOTE, ref=str(rec.id), charged=False,
+                                  note="placement timeout", data={"operation": "placement_timeout", **detail})
+
     def _fail(self, live: _Live, reason: str) -> None:
         rec = live.rec
         if rec.state.terminal:
@@ -836,9 +914,15 @@ class PolicyGateway:
         if rec.state in (LeaseState.READY, LeaseState.RUNNING):
             rec.transition(LeaseState.COLLECTING)
         try:
-            usage = self._destroy(live).usage if live.handle else None
+            if live.handle:
+                report = self._destroy(live)
+                usage = report.usage
+                final = getattr(report, "final_state", None)
+                live.release_state = str(getattr(final, "value", final) or BackendState.GONE.value)
+            else:
+                usage, live.release_state = None, "no_unit"
         except BackendError:
-            usage = None
+            usage, live.release_state = None, "unconfirmed"
         live.failure_reason = reason
         node = self._placement(live)
         rec.transition(LeaseState.FAILED)
@@ -1004,6 +1088,13 @@ class PolicyGateway:
                     if st in (LeaseState.READY, LeaseState.RUNNING) or st == LeaseState.TIMEOUT:
                         # TIMEOUT here is the placeholder expiring: the unit is done.
                         return st
+                if st.terminal and live.placement_timeout is not None:
+                    detail = dict(live.placement_timeout)
+                    raise PlacementTimeout(
+                        f"lease {lid} reached terminal state {st.value} before {until}: it was not "
+                        f"placed within {detail['bound_s']:g}s (role={detail['role']}) and was stopped",
+                        lease_id=str(live.rec.id), state=st.value, reason=live.failure_reason,
+                        handle=str(live.handle) if live.handle else None, node=None, detail=detail)
                 if st.terminal and until != "READY":
                     raise RuntimeError(
                         f"lease {lid} reached terminal state {st.value} before {until}"
@@ -1056,7 +1147,9 @@ class PolicyGateway:
             except LeaseNotReady as error:
                 failed.append(error.lease_id)
                 self._release_quietly(lid, requester)
-                if error.state != LeaseState.FAILED.value:
+                if isinstance(error, PlacementTimeout) or error.state != LeaseState.FAILED.value:
+                    # A placement timeout is not replaced either: a fresh
+                    # submission would wait in the same queue.
                     # KILLED, TIMEOUT, REJECTED: somebody ended it on purpose
                     # (a controller stop, research closing, its own deadline);
                     # a replacement would undo that rather than recover.
@@ -1134,13 +1227,18 @@ class PolicyGateway:
             # broken image, and one of them is worth waiting out.
             queue_s = self._phase_spent(live, BackendState.PENDING.value)
             boot_s = self._phase_spent(live, BackendState.STARTING.value)
-            for spent, bound, what in ((queue_s, self._queue_timeout_s, "waiting for a machine"),
-                                       (boot_s, self._provisioning_timeout_s, "coming up")):
+            for placing, spent, bound, what in (
+                    (True, queue_s, self.placement_timeout_s(rec.spec.role), "waiting for a machine"),
+                    (False, boot_s, self._provisioning_timeout_s, "coming up")):
                 if bound > 0 and spent > bound:
                     live.phase, live.phase_at = None, None
-                    self._fail(live, f"role={rec.spec.role.value} never became ready: {spent:.0f}s "
-                                     f"{what} is past the {bound:g}s bound "
-                                     f"(queue {queue_s:.0f}s, coming up {boot_s:.0f}s)")
+                    message = (f"role={rec.spec.role.value} never became ready: {spent:.0f}s "
+                               f"{what} is past the {bound:g}s bound "
+                               f"(queue {queue_s:.0f}s, coming up {boot_s:.0f}s)")
+                    if placing:
+                        self._expire_placement(live, message, waited_s=queue_s, bound_s=bound)
+                    else:
+                        self._fail(live, message)
                     return
         if live.ready_deadline is not None and not rec.state.terminal and time.monotonic() > live.ready_deadline:
             self._close_interactive(live)
