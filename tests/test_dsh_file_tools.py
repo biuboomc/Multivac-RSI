@@ -43,3 +43,12 @@ def test_configured_shell_composition_reaches_sdk(tmp_path, monkeypatch):
         assert [{'id': 'tool-fs', 'disabled': True}] in patches
     finally:
         harness.stop()
+
+
+def test_web_tools_can_be_removed_for_a_driver_only_session(tmp_path, monkeypatch):
+    from rsiplat.runner.engines import _dsh_web_tools_patch
+    assert _dsh_web_tools_patch(tmp_path, 'native') is None
+    path = _dsh_web_tools_patch(tmp_path, 'disabled')
+    assert json.loads(path.read_text()) == [{'id': 'tool-web', 'disabled': True}]
+    with pytest.raises(ValueError):
+        _dsh_web_tools_patch(tmp_path, 'off')

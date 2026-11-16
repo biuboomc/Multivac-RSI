@@ -112,6 +112,32 @@ def _dsh_compaction_patch(profile: Path, max_tokens: int) -> Path:
     return path
 
 
+def _dsh_web_tools_patch(profile: Path, mode: str) -> Path | None:
+    """``RSI_DSH_WEB_TOOLS``: ``native`` keeps DSH's ``web_search``/``web_fetch``; ``disabled`` removes them.
+
+    DSH's ``tool-web`` row gives the model ``web_search`` (the DeepSeek search
+    API, called with the key in ``DEEPSEEK_API_KEY`` -- under a configured
+    gateway that is the session's Driver credential) and ``web_fetch``. A
+    session that must reach only its Driver (an evaluated session) disables
+    the row; the search and fetch services stay mounted with no tool over them.
+    """
+    if mode == 'native':
+        return None
+    if mode != 'disabled':
+        raise ValueError('RSI_DSH_WEB_TOOLS must be native or disabled')
+    data = (json.dumps([{'id': 'tool-web', 'disabled': True}], sort_keys=True) + '\n').encode()
+    directory = Path(profile)/'runtime_patches'
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory/('web-tools-'+hashlib.sha256(data).hexdigest()[:16]+'.json')
+    try:
+        with path.open('xb') as stream:
+            stream.write(data)
+    except FileExistsError:
+        if path.read_bytes() != data:
+            raise ValueError('DSH web tool configuration changed during the session')
+    return path
+
+
 def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
     """Select a supported tool composition without changing OS permissions.
 
@@ -500,6 +526,12 @@ class DshHarness(CliHarnessGlue):
         except (OSError, ValueError) as error:
             return HarnessTurnResult(messages=(), status='error',
                                      error='DSH compaction configuration is invalid or changed: ' + str(error))
+        try:
+            web_tools = _dsh_web_tools_patch(self._surface.paths.profile, engine_env.get('RSI_DSH_WEB_TOOLS', 'native'))
+            if web_tools is not None:
+                kwargs['patches'] = (*kwargs.get('patches', ()), str(web_tools))
+        except (OSError, ValueError):
+            return HarnessTurnResult(messages=(), status='error', error='DSH web tool configuration is invalid or changed')
         try:
             file_tools = _dsh_file_tools_patch(self._surface.paths.profile,
                 engine_env.get('RSI_DSH_FILE_TOOLS', 'native'))
