@@ -105,6 +105,20 @@ def test_pka_practice_feedback_is_validity_only():
 
 
 @pytest.mark.parametrize("name", sorted(CONFIGS))
+def test_evaluated_sessions_have_serving_capacity_and_time(name):
+    """One card serves the Agent and the evaluated sessions. At concurrency 4
+    with a 1800 s deadline, 5 of 8 reference sessions timed out without a plan
+    (aisle-color001-smoke-20261116h). Two at a time, an hour each; the token
+    allowance and thinking stay, since running out of tokens is plan behaviour
+    the harness is meant to learn to avoid."""
+    session = load(name)["task_setup"]["options"]["evaluation"]["options"]["session"]
+    assert session["concurrency"] == 2
+    assert session["session_timeout_s"] == session["request_timeout_s"] == 3600
+    assert session["execution_timeout_s"] >= 8 // session["concurrency"] * session["session_timeout_s"]
+    assert session["environment"]["RSI_MAX_TOKENS"] == "32768"
+
+
+@pytest.mark.parametrize("name", sorted(CONFIGS))
 def test_evaluated_sessions_can_reach_the_metered_proxy(name):
     """Each evaluated DSH session runs in an env lease and reaches the run's
     metered Driver proxy on the control host. The packages' env role has no
