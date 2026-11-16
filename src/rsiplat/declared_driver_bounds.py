@@ -42,6 +42,11 @@ it into that form before the bound counts it; the bound itself never widens:
 * ``admit_response_format``: ``response_format`` of type ``text``,
   ``json_object`` or ``json_schema`` is admitted. It constrains the form of
   the output, which is still generated inside the explicit allowance.
+* ``min_output_tokens``: an explicit allowance below this floor is raised to
+  it (never above ``max_output_tokens``). A fixed client written for a
+  non-reasoning model -- a grader asking for 128 tokens of JSON, say -- gets
+  an empty answer from a reasoning model that spends the allowance thinking.
+  The raised value is what is sent and what is counted.
 
 A transport that serves an Agent's own engine keeps them off; a separate
 transport for such a client turns on only what it needs.
@@ -110,6 +115,12 @@ _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg"})
 # proxy's 16 MiB request-frame limit for its JSON envelope and visual prompt.
 # This is a transport/safety bound, the same for every protocol.
 _MAX_INLINE_IMAGE_BYTES = 10 << 20
+#: The decoded-size limit for one inline image, for a client that wants to
+#: check an image before it sends one (the OSWorld loop checks its screenshots).
+MAX_INLINE_IMAGE_BYTES = _MAX_INLINE_IMAGE_BYTES
+#: Every image refusal starts with this, then names the check that failed --
+#: never any of the image's content.
+IMAGE_REFUSAL = "only text or bounded inline image input is covered"
 #: A declared per-image ceiling above this is a configuration error, not a
 #: provider formula: no documented provider charges more for one image.
 _MAX_IMAGE_TOKENS = 1 << 20
@@ -124,37 +135,59 @@ def _unique_object(pairs):
     return value
 
 
+def _image_refused(check):
+    """The refusal for one inline image: which check failed, no content."""
+    return ValueError(IMAGE_REFUSAL + ": image " + check)
+
+
 def _inline_image(media_type, encoded, found):
     """Check one self-contained PNG/JPEG and record its encoded length.
 
     A remote URL or a provider file id would make the provider fetch an
     unreviewed resource the bound never saw, so only inline base64 is
     admitted, and its own signature must agree with the declared media type.
+    A refusal names the failed check (media type, encoding, size, signature).
     """
     from rsiplat.observation import ObservationError, sniff_image_bytes
 
-    if media_type not in _IMAGE_MEDIA_TYPES or not isinstance(encoded, str) or not encoded or len(encoded) % 4:
-        return False
+    if media_type not in _IMAGE_MEDIA_TYPES:
+        raise _image_refused("media type is not png or jpeg")
+    if not isinstance(encoded, str) or not encoded or len(encoded) % 4:
+        raise _image_refused("encoding is not padded base64")
     try:
         decoded = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError):
-        return False
-    if not 0 < len(decoded) <= _MAX_INLINE_IMAGE_BYTES:
-        return False
+        raise _image_refused("encoding is not padded base64") from None
+    if not decoded:
+        raise _image_refused("size is zero")
+    if len(decoded) > _MAX_INLINE_IMAGE_BYTES:
+        raise _image_refused("size exceeds the inline image limit")
     try:
-        if sniff_image_bytes(decoded)["media_type"] != media_type:
-            return False
+        sniffed = sniff_image_bytes(decoded)["media_type"]
     except ObservationError:
-        return False
+        raise _image_refused("signature is not a png or jpeg signature") from None
+    if sniffed != media_type:
+        raise _image_refused("signature does not match its declared media type")
     found.append(len(encoded))
     return True
+
+
+#: A data URL with an image media type; the strict pattern below then decides.
+_DATA_IMAGE_URL = re.compile(r"data:(image/[A-Za-z0-9.+-]+);base64,")
 
 
 def _data_url_image(url, found):
     if not isinstance(url, str):
         return False
     match = _INLINE_IMAGE_URL.fullmatch(url)
-    return match is not None and _inline_image(match.group(1), match.group(2), found)
+    if match is None:
+        claimed = _DATA_IMAGE_URL.match(url)
+        if claimed is not None and claimed.group(1) not in _IMAGE_MEDIA_TYPES:
+            raise _image_refused("media type is not png or jpeg")
+        if claimed is not None:
+            raise _image_refused("encoding is not padded base64")
+        return False
+    return _inline_image(match.group(1), match.group(2), found)
 
 
 def _inline_image_part(part, found):
@@ -210,7 +243,7 @@ def _chat_content(content, found):
 class DeclaredApiBound:
     def __init__(self, driver, *, max_output_tokens, template_tokens=1024, message_tokens=32,
                  image_tokens_per_image=None, fill_output_tokens=None, accept_output_alias=False,
-                 admit_response_format=False):
+                 admit_response_format=False, min_output_tokens=None):
         for name, value in (("max_output_tokens", max_output_tokens), ("template_tokens", template_tokens),
                             ("message_tokens", message_tokens)):
             if type(value) is not int or value < (1 if name == "max_output_tokens" else 0):
@@ -231,13 +264,18 @@ class DeclaredApiBound:
         if fill_output_tokens is not None and (type(fill_output_tokens) is not int
                                                or not 1 <= fill_output_tokens <= max_output_tokens):
             raise ValueError("declared driver bound fill_output_tokens must be an integer within max_output_tokens")
+        if min_output_tokens is not None and (type(min_output_tokens) is not int
+                                              or not 1 <= min_output_tokens <= max_output_tokens):
+            raise ValueError("declared driver bound min_output_tokens must be an integer within max_output_tokens")
         if type(accept_output_alias) is not bool or type(admit_response_format) is not bool:
             raise ValueError("declared driver bound accept_output_alias and admit_response_format are booleans")
-        compat = fill_output_tokens is not None or accept_output_alias or admit_response_format
+        compat = (fill_output_tokens is not None or accept_output_alias or admit_response_format
+                  or min_output_tokens is not None)
         if compat and (driver.api_protocol != "chat_completions"
                        or driver.output_limit_parameter not in _CHAT_OUTPUT_FIELDS):
             raise ValueError("client compatibility options cover chat completions only")
         self.fill_output_tokens = fill_output_tokens
+        self.min_output_tokens = min_output_tokens
         self.accept_output_alias, self.admit_response_format = accept_output_alias, admit_response_format
         self.driver = driver
         self.max_output_tokens = max_output_tokens
@@ -271,7 +309,8 @@ class DeclaredApiBound:
                    if self.image_tokens_per_image is not None else {}),
                 **({"fill_output_tokens": self.fill_output_tokens} if self.fill_output_tokens is not None else {}),
                 **({"accept_output_alias": True} if self.accept_output_alias else {}),
-                **({"admit_response_format": True} if self.admit_response_format else {})}
+                **({"admit_response_format": True} if self.admit_response_format else {}),
+                **({"min_output_tokens": self.min_output_tokens} if self.min_output_tokens is not None else {})}
 
     def bound_request(self, operation, payload):
         if self.driver.api_protocol == "messages":
@@ -300,7 +339,7 @@ class DeclaredApiBound:
             if not isinstance(message, dict) or set(message) - _MESSAGE_FIELDS:
                 raise ValueError("unsupported chat message feature")
             if not _chat_content(message.get("content"), found):
-                raise ValueError("only text or bounded inline image input is covered")
+                raise ValueError(IMAGE_REFUSAL)
         tools = request.get("tools", [])
         if not isinstance(tools, list) or any(not isinstance(t, dict) or t.get("type") != "function" for t in tools):
             raise ValueError("server-side tools are not covered")
@@ -373,21 +412,28 @@ class DeclaredApiBound:
         return json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
     def _prepare_chat(self, payload):
-        if self.fill_output_tokens is None and not self.accept_output_alias:
+        if self.fill_output_tokens is None and not self.accept_output_alias and self.min_output_tokens is None:
             return payload
         request = json.loads(payload, object_pairs_hook=_unique_object)
         if not isinstance(request, dict):
             return payload
         declared = self.driver.output_limit_parameter
         present = [name for name in _CHAT_OUTPUT_FIELDS if name in request]
-        if present == [declared]:
-            return payload
+        changed = False
         if not present and self.fill_output_tokens is not None:
             request[declared] = self.fill_output_tokens
+            changed = True
         elif present and declared not in present and len(present) == 1 and self.accept_output_alias:
             request[declared] = request.pop(present[0])
-        else:
+            changed = True
+        elif present != [declared]:
             return payload  # the bound refuses it as before
+        value = request[declared]
+        if (self.min_output_tokens is not None and type(value) is int and 1 <= value < self.min_output_tokens):
+            request[declared] = self.min_output_tokens
+            changed = True
+        if not changed:
+            return payload
         return json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
     def _bound_responses(self, operation, payload):
@@ -448,11 +494,12 @@ def input_modalities(driver, options=None):
 
 
 def create(*, driver, max_output_tokens, template_tokens=1024, message_tokens=32, image_tokens_per_image=None,
-           fill_output_tokens=None, accept_output_alias=False, admit_response_format=False):
+           fill_output_tokens=None, accept_output_alias=False, admit_response_format=False, min_output_tokens=None):
     return DeclaredApiBound(driver, max_output_tokens=max_output_tokens,
                             template_tokens=template_tokens, message_tokens=message_tokens,
                             image_tokens_per_image=image_tokens_per_image, fill_output_tokens=fill_output_tokens,
-                            accept_output_alias=accept_output_alias, admit_response_format=admit_response_format)
+                            accept_output_alias=accept_output_alias, admit_response_format=admit_response_format,
+                            min_output_tokens=min_output_tokens)
 
 
 create.input_modalities = input_modalities

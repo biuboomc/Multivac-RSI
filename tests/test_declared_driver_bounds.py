@@ -230,3 +230,86 @@ def test_a_tool_search_the_provider_would_run_is_still_refused(change):
     body.setdefault(field, []).append(value)
     with pytest.raises(ValueError, match="server-side tools are not covered"):
         responses_bound().bound_request("/responses", json.dumps(body).encode())
+
+
+# ------------------------------------------------------------------ output floor and image refusal reasons
+def test_a_lower_explicit_allowance_is_raised_to_the_floor_and_the_floor_is_counted():
+    bound = create(driver=driver(output_limit_parameter="max_completion_tokens"), max_output_tokens=8192,
+                   accept_output_alias=True, min_output_tokens=2048)
+    prepared, total = _sent(bound, _judge(max_tokens=128))
+    assert json.loads(prepared)["max_completion_tokens"] == 2048
+    assert total == len(prepared) + 1024 + 32 + 2048
+    # At or above the floor the allowance is the client's own, unchanged.
+    at_floor = _judge(max_completion_tokens=4096)
+    assert bound.prepare_request("/chat/completions", at_floor) == at_floor
+    assert bound.capabilities()["min_output_tokens"] == 2048
+
+
+def test_the_floor_applies_after_a_fill_and_never_rescues_a_refused_shape():
+    bound = create(driver=driver(output_limit_parameter="max_completion_tokens"), max_output_tokens=8192,
+                   fill_output_tokens=512, min_output_tokens=1024)
+    prepared, _ = _sent(bound, _judge())
+    assert json.loads(prepared)["max_completion_tokens"] == 1024
+    # Without the alias option the other spelling is still refused, floor or not.
+    other = _judge(max_tokens=128)
+    assert bound.prepare_request("/chat/completions", other) == other
+    with pytest.raises(ValueError, match="explicit unique output allowance"):
+        bound.bound_request("/chat/completions", other)
+
+
+def test_without_the_floor_a_small_allowance_is_sent_unchanged():
+    bound = create(driver=driver(output_limit_parameter="max_completion_tokens"), max_output_tokens=8192)
+    payload = _judge(max_completion_tokens=128)
+    assert bound.prepare_request("/chat/completions", payload) == payload
+    assert "min_output_tokens" not in bound.capabilities()
+
+
+@pytest.mark.parametrize("floor", [0, 8193, True, "2048"])
+def test_a_malformed_floor_is_refused(floor):
+    with pytest.raises(ValueError, match="min_output_tokens"):
+        create(driver=driver(), max_output_tokens=8192, min_output_tokens=floor)
+
+
+def test_the_floor_is_chat_completions_only():
+    with pytest.raises(ValueError, match="chat completions only"):
+        create(driver=driver(api_protocol="responses", output_limit_parameter="max_output_tokens"),
+               max_output_tokens=8192, min_output_tokens=512)
+
+
+_PNG = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLkYQAAAABJRU5ErkJggg==")
+
+
+@pytest.mark.parametrize("url, check", [
+    ("data:image/gif;base64,R0lGODlhAQABAAAAACw=", "media type"),
+    ("data:image/jpeg;base64," + _PNG, "signature does not match"),
+    ("data:image/png;base64,QUFBQUFBQUE=", "signature is not a png or jpeg"),
+    ("data:image/png;base64,iVBORw0KGgo", "encoding"),
+])
+def test_an_image_refusal_names_the_failed_check_and_never_the_content(url, check):
+    bound = create(driver=driver(), max_output_tokens=65536)
+    payload = request(stream=False, messages=[{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": url}}]}])
+    with pytest.raises(ValueError) as refused:
+        bound.bound_request("/chat/completions", payload)
+    message = str(refused.value)
+    assert message.startswith("only text or bounded inline image input is covered: image ") and check in message
+    assert url.split(",", 1)[1][:8] not in message
+
+
+def test_an_oversized_image_is_refused_by_size(monkeypatch):
+    import rsiplat.declared_driver_bounds as module
+
+    monkeypatch.setattr(module, "_MAX_INLINE_IMAGE_BYTES", 10)
+    bound = create(driver=driver(), max_output_tokens=65536)
+    payload = request(stream=False, messages=[{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + _PNG}}]}])
+    with pytest.raises(ValueError, match="image size exceeds the inline image limit"):
+        bound.bound_request("/chat/completions", payload)
+
+
+def test_a_remote_image_url_keeps_the_general_refusal():
+    bound = create(driver=driver(), max_output_tokens=65536)
+    payload = request(stream=False, messages=[{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "https://example.org/a.png"}}]}])
+    with pytest.raises(ValueError, match=r"^only text or bounded inline image input is covered$"):
+        bound.bound_request("/chat/completions", payload)
