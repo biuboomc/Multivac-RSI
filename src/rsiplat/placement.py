@@ -49,7 +49,7 @@ named (``RjobRlaunchBackend._quota_target``). Two rules follow.
   the unit's own again.
 
 Without this, a run-level CPU pool (``examples/config_fragments/
-rjob_cpu_shared_pool.json``) filled into AI4AI's ``formal_compute`` would
+rjob_cpu_shared_pool.json``) filled into a task's ``formal_compute`` would
 carry its one-card training and scoring leases into the CPU pool through that
 fallback. To put a run's carded leases in a pool, name it: ``gpu_charged_group``
 (with ``gpu_namespace``, ``gpu_ssh_namespace``, ``gpu_private_machine`` as needed).

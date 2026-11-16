@@ -46,7 +46,7 @@ OUTPUT_BYTES_CAP = 1_000_000
 READY_TIMEOUT_S = 1800
 #: How long the lease is kept for each evaluation a script may ask for: the
 #: lease is held while the run measures them between phase 1 and phase 2, and
-#: one probe evaluation of an EPFL candidate took ~22 min in v02lay-s67. The
+#: one probe evaluation of a solver candidate has been observed to take ~22 min. The
 #: default only: a run sets ``overrides.script_evaluation_allowance_s`` and a
 #: task package its spec's ``extra`` of that name (``rsiplat.evaluation_timing``).
 from rsiplat.evaluation_timing import SCRIPT_EVALUATION_ALLOWANCE_S as EVALUATION_ALLOWANCE_S

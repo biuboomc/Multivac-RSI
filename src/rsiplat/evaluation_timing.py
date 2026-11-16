@@ -1,18 +1,19 @@
-"""Timing allowances around an evaluation that used to be constants calibrated on epfl6.
+"""Timing allowances around an evaluation that used to be constants calibrated on one task.
 
 Two numbers sized one task's evaluations and then applied to every task:
 
 ``script_evaluation_allowance_s`` (default :data:`SCRIPT_EVALUATION_ALLOWANCE_S`)
     How long a ``script`` operation's ``env`` lease is held for each
     evaluation the script may ask for (``rsiplat.script_lease``). The lease is
-    held while the run measures them between the script's two phases; one
-    probe evaluation of an EPFL candidate took ~22 min in v02lay-s67.
+    held while the run measures them between the script's two phases; a single
+    probe evaluation of one solver candidate has been observed to take ~22 min.
 
 ``evaluation_overhead_s`` (default :data:`EVALUATION_OVERHEAD_S`)
     Wall per evaluation for its leases to be provisioned and its checker to
     run, beside the solver time, in the estimate of what a run's final
-    evaluation needs (``rsiplat.inbound.final_evaluation_need_s``); epfl6 took
-    about 35 s per lease, two leases per shard, and a checker under a minute.
+    evaluation needs (``rsiplat.inbound.final_evaluation_need_s``); the task it
+    was sized on took about 35 s per lease, two leases per shard, and a checker
+    under a minute.
 
 Each is read, in order, from the run configuration
 (``task_setup.options.overrides.<name>``, which the configured task setup

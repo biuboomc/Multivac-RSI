@@ -22,11 +22,10 @@ from rsiplat.driver_services.contract import (ManagedModelService, environment_a
 TOOL_PARSER_PLUGINS = {'minicpm5': 'rsiplat/runtime_adapters/minicpm5_tool_parser.py'}
 
 #: Parsers vLLM ships itself, selectable by their vLLM name with no plugin
-#: file. ``qwen3_coder`` parses the XML calls (``<tool_call><function=...>
-#: <parameter=...>``) the Qwen3.5-family chat templates (Qwen3.8-27B among
-#: them) ask the model for; ``hermes`` parses the JSON-in-``<tool_call>`` form
-#: of Qwen2.5/Qwen3. Which one a model needs is in its chat template, and the
-#: managed service proves the choice with a tool-call round trip at startup.
+#: file. ``qwen3_coder`` parses XML-style calls (``<tool_call><function=...>
+#: <parameter=...>``); ``hermes`` parses JSON inside ``<tool_call>``. Which
+#: one a model needs is in its chat template, and the managed service proves
+#: the choice with a tool-call round trip at startup.
 BUILTIN_TOOL_PARSERS = ('hermes', 'qwen3_coder', 'qwen3_xml')
 
 #: vLLM's spellings for what the contract fixes: the weights, the served name,

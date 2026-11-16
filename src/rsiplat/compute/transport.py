@@ -109,11 +109,12 @@ class SshTransport:
     port: int = 22
     identity_file: Path | None = None
     extra_ssh_args: tuple[str, ...] = ()
-    # Remote login shell prelude so kubebrain env is present for rjob.
-    remote_prelude: str = (
-        "source /etc/profile.d/ssh-init.sh 2>/dev/null || true; "
-        "source /etc/profile.d/ssh-init.sh 2>/dev/null || true; "
-    )
+    #: Shell text run before the command on the remote host, e.g. sourcing a
+    #: site's login profile so its scheduler CLI finds its environment. Empty by
+    #: default: which profile (if any) a control host needs is a site fact, so
+    #: the caller passes it (from its site profile) rather than this module
+    #: naming a path.
+    remote_prelude: str = ""
 
     def _ssh_base(self) -> list[str]:
         argv = [

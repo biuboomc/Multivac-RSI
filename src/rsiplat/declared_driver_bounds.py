@@ -53,8 +53,8 @@ transport for such a client turns on only what it needs.
 
 Client-executed tool search. Codex sends ``{"type": "tool_search", "execution":
 "client"}`` for a model whose bundled metadata says ``supports_search_tool``
-(it matches a configured slug to that metadata by prefix, so
-``gpt-5.4-mini-azure`` gets ``gpt-5.4-mini``'s). The model asks with a
+(it matches a configured slug to that metadata by prefix, so a deployment
+alias ``<model>-<suffix>`` gets ``<model>``'s). The model asks with a
 ``tool_search_call``; Codex searches its own deferred tool list (BM25, locally)
 and sends the matching definitions back as a ``tool_search_output`` input item
 of the next request. Nothing runs at the provider and nothing is fetched: the
@@ -116,7 +116,7 @@ _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg"})
 # This is a transport/safety bound, the same for every protocol.
 _MAX_INLINE_IMAGE_BYTES = 10 << 20
 #: The decoded-size limit for one inline image, for a client that wants to
-#: check an image before it sends one (the OSWorld loop checks its screenshots).
+#: check an image before it sends one (a screenshot-driven loop checks each frame).
 MAX_INLINE_IMAGE_BYTES = _MAX_INLINE_IMAGE_BYTES
 #: Every image refusal starts with this, then names the check that failed --
 #: never any of the image's content.

@@ -266,7 +266,8 @@ def _kind(run: Path, finalization: dict, selection_kind=None) -> str:
     """weights when the finalization recorded weights built from the candidate, else harness.
 
     A weights selection is weights even when the finalization carries no provenance:
-    v02gpu-c2-aime26-20261115d selected merged Harbor weights and was reported as harness.
+    a run that selected merged weights from a harness-trained candidate was otherwise
+    reported as harness.
     """
     if selection_kind == "weights":
         return "weights"
