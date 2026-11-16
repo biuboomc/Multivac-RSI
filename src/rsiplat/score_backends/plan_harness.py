@@ -204,6 +204,19 @@ class PlanHarnessScorer:
             finally:
                 proxy.close()
 
+    def _record_egress(self, compute, lease, run_dir):
+        """Keep the sessions' egress report, journal it, and refuse the evaluation when configured to."""
+        report = _egress_report(compute, lease, self.host)
+        (Path(run_dir) / "egress.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n",
+                                                   encoding="utf-8")
+        seen = report.get("non_driver_endpoints")
+        self.host.trajectory_journal().append(
+            "evaluated_session_egress", purpose="harness_evaluation", enforcement="advisory",
+            non_driver_endpoints=seen, samples=report.get("samples"), missing=report.get("missing"))
+        if self.session.get("egress_violation") == "fail" and (seen is None or seen > 0):
+            raise BackendError("evaluated sessions reached %s endpoint(s) other than the Driver proxy (or left no "
+                               "egress report); see Host egress.json" % ("unknown" if seen is None else seen))
+
     # -- one evaluation ---------------------------------------------------------------
 
     def __call__(self, candidate, *, split, run_dir):
@@ -301,10 +314,24 @@ class PlanHarnessScorer:
             environment["no_proxy"] = environment["NO_PROXY"]
             if session["image_input"]:
                 environment["RSI_AGENT_IMAGE_INPUT"] = "1"
+            command = [session["python"], "-m", "rsiplat.score_backends.dsh_harness_worker", "/job/config.json"]
+            driver_only = session.get("egress") == "driver_only"
+            if driver_only:
+                # Advisory routing plus detection; the unit itself stays open
+                # (rsiplat.egress_watch says why nothing stronger is available).
+                from rsiplat.egress_watch import advisory_environment
+                from urllib.parse import urlsplit
+                endpoint = urlsplit(base_url)
+                environment.update(advisory_environment(endpoint.hostname))
+                environment["RSI_DSH_WEB_TOOLS"] = "disabled"
+                command = [session["python"], "-m", "rsiplat.egress_watch",
+                           "--allow", "%s:%d" % (endpoint.hostname, endpoint.port or 80),
+                           "--out", "/job/out/egress.json", "--", *command]
             started = time.monotonic()
             result = compute.connect_exec(lease, ["env", *[f"{k}={v}" for k, v in sorted(environment.items())],
-                session["python"], "-m", "rsiplat.score_backends.dsh_harness_worker", "/job/config.json"],
-                timeout_s=int(session["execution_timeout_s"]))
+                *command], timeout_s=int(session["execution_timeout_s"]))
+            if driver_only:
+                self._record_egress(compute, lease, run_dir)
             (run_dir / "worker.json").write_text(json.dumps({"exit_code": result.exit_code,
                 "timed_out": result.timed_out, "stdout_tail": result.stdout[-4000:], "stderr_tail": result.stderr[-8000:],
                 "elapsed_s": round(time.monotonic() - started, 3), "lease_id": str(lease),
@@ -319,6 +346,14 @@ class PlanHarnessScorer:
         if [row.get("id") for row in rows] != ids:
             raise BackendError("harness evaluation returned a different instance set")
         return rows
+
+
+def _egress_report(compute, lease, host):
+    try:
+        artifact = compute.get(lease, "/job/out/egress.json")
+        return json.loads(host.artifacts.resolve(artifact).read_text(encoding="utf-8"))
+    except Exception as error:  # noqa: BLE001 -- a missing report is itself the finding
+        return {"schema": "rsiplat.egress_watch.v1", "missing": type(error).__name__}
 
 
 class PlanHarnessAdapter:

@@ -37,7 +37,13 @@ import shutil
 from rsiplat.task_evaluations.solver_checker import SolverCheckerEvaluation, _require
 
 _SESSION_FIELDS = {"worker_image", "runtime_source_root", "python", "concurrency", "session_timeout_s",
-                   "request_timeout_s", "execution_timeout_s", "queue_timeout_s", "cpu", "mem_gb", "environment"}
+                   "request_timeout_s", "execution_timeout_s", "queue_timeout_s", "cpu", "mem_gb", "environment",
+                   "egress", "egress_violation"}
+#: ``session.egress``: ``open`` (the default) leaves the env lease as it is;
+#: ``driver_only`` makes the sessions' egress advisory-only-to-the-Driver and
+#: detected (``rsiplat.egress_watch``). ``egress_violation`` says what a
+#: detected non-Driver connection does: ``record`` it, or ``fail`` the evaluation.
+EGRESS_MODES, EGRESS_VIOLATIONS = ("open", "driver_only"), ("record", "fail")
 _PLAN_FIELDS = {"output", "max_bytes"}
 _COUNT_FIELDS = {"field", "equals", "sum", "direction"}
 _HELD_OUT_FIELDS = {"numbers", "tolerance"}
@@ -146,6 +152,16 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
             raise ValueError("session.environment must be strings")
         if {"PYTHONPATH", "NO_PROXY", "no_proxy", "RSI_AGENT_IMAGE_INPUT"} & set(session["environment"]):
             raise ValueError("session.environment cannot replace runtime selection or the image declaration")
+        if session.get("egress", "open") not in EGRESS_MODES:
+            raise ValueError("session.egress is open or driver_only")
+        if session.get("egress_violation", "record") not in EGRESS_VIOLATIONS:
+            raise ValueError("session.egress_violation is record or fail")
+        if "egress_violation" in session and session.get("egress") != "driver_only":
+            raise ValueError("session.egress_violation applies to egress driver_only")
+        if session.get("egress") == "driver_only":
+            from rsiplat.egress_watch import PROXY_VARIABLES
+            if set(PROXY_VARIABLES) & set(session["environment"]):
+                raise ValueError("session.environment cannot name an egress proxy for driver_only sessions")
         if type(image_input) is not bool:
             raise ValueError("image_input must be a boolean")
         if (driver is None) != (driver_transport is None):
