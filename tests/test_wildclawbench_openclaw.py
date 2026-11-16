@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import importlib
 import json
+import os
 from pathlib import Path
 import time
 from types import SimpleNamespace
@@ -260,7 +261,11 @@ def test_shared_file_bridge_forwards_only_scoped_requests_and_cleans_up(tmp_path
                           "max_tokens": 4, "stream": False}, separators=(",", ":")).encode()
     request = {"authorization": "Bearer " + scoped_key, "path": "/v1/chat/completions",
                "body_b64": base64.b64encode(payload).decode("ascii")}
-    (bridge.requests / (request_id + ".json")).write_text(json.dumps(request), encoding="utf-8")
+    # Publish the envelope the way the unit-side client does: write a dot-temporary, then rename.
+    # A direct write_text can be claimed by the 1 ms poll while still empty and answered 400.
+    temporary = bridge.requests / ("." + request_id + ".tmp")
+    temporary.write_text(json.dumps(request), encoding="utf-8")
+    os.replace(temporary, bridge.requests / (request_id + ".json"))
     response_path = bridge.responses / (request_id + ".json")
     deadline = time.monotonic() + 3
     while not response_path.is_file() and time.monotonic() < deadline:
