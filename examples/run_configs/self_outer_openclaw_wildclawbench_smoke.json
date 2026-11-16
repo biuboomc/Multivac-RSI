@@ -131,11 +131,22 @@
             "port": 0,
             "delivery": "shared_file"
           },
+          "judge_driver": {
+            "kind": "openai_compatible",
+            "base_url": "{site:llm_gateway}",
+            "model": "gpt-5.4-azure",
+            "api_key_env": "RSI_DRIVER_KEY",
+            "timeout_s": 600,
+            "api_protocol": "chat_completions",
+            "output_limit_parameter": "max_completion_tokens",
+            "image_input": true
+          },
           "judge_driver_transport": {
             "kind": "budgeted_proxy",
             "bounds_plugin": "declared-api-limits",
             "options": {"max_output_tokens": 8192, "fill_output_tokens": 4096,
-                        "accept_output_alias": true, "admit_response_format": true},
+                        "accept_output_alias": true, "admit_response_format": true,
+                        "image_tokens_per_image": 2048, "min_output_tokens": 2048},
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
             "port": 0,
