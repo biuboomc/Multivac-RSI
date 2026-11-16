@@ -941,4 +941,45 @@ def test_judge_transport_is_declared_validated_and_part_of_the_fingerprint(tmp_p
         fingerprint(judge_driver_transport={**judge, "advertise_host": "elsewhere"})
     with pytest.raises(ValueError, match="advertise_host and delivery"):
         fingerprint(judge_driver_transport={**judge, "delivery": "shared_file"})
+    # Its own judge model is part of the identity too, and needs its own transport.
+    vision = {**_driver(), "model": "vision-judge", "image_input": True}
+    assert fingerprint(judge_driver_transport=judge) != fingerprint(judge_driver_transport=judge, judge_driver=vision)
+    with pytest.raises(ValueError, match="needs its own judge_driver_transport"):
+        fingerprint(judge_driver=vision)
+    with pytest.raises(ValueError, match="openai_compatible"):
+        fingerprint(judge_driver_transport=judge, judge_driver={**vision, "kind": "local_serve"})
+
+
+def test_the_checker_judges_with_its_own_driver_behind_its_own_transport(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    import rsiplat.driver_transport as driver_transport
+
+    module = _adapter_module()
+    opened = []
+
+    @contextmanager
+    def fake_endpoint(host, spec, transport, *, purpose, **shared):
+        opened.append((purpose, spec.model, spec.image_input, transport["options"]))
+        yield SimpleNamespace(base_url="http://h:1/v1", api_key=purpose + "-key", model=spec.model,
+                              scope_id=purpose, operation="/chat/completions", delivery="tcp", bridge_root=None)
+
+    monkeypatch.setattr(driver_transport, "budgeted_endpoint", fake_endpoint)
+    judge_options = {**_judge_options(), "image_tokens_per_image": 2048, "min_output_tokens": 2048}
+    vision = {**_driver(), "model": "vision-judge", "image_input": True}
+
+    def scorer(**judge):
+        return module.WildClawBenchScorer(SimpleNamespace(), source_root=tmp_path, tasks=(), settings=None,
+                                          input_manifest={}, driver=_driver(), driver_transport=_transport(), **judge)
+
+    with scorer(judge_driver_transport={**_transport(), "options": judge_options},
+                judge_driver=vision)._session_driver() as (agent, judge):
+        assert (agent.model, judge.model) == ("glm-5.3-flash", "vision-judge")
+    assert opened == [(module.ADAPTER, "glm-5.3-flash", False, {"max_output_tokens": 4096}),
+                      (module.ADAPTER + "_judge", "vision-judge", True, judge_options)]
+    opened.clear()
+    with scorer(judge_driver_transport={**_transport(), "options": _judge_options()})._session_driver() as (_, judge):
+        assert judge.model == "glm-5.3-flash"
+    with pytest.raises(ValueError, match="needs its own judge_driver_transport"):
+        scorer(judge_driver=vision)
 

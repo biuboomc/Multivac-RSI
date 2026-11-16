@@ -210,6 +210,35 @@ def _judge_transport(judge, agent):
     return dict(judge)
 
 
+#: The judge driver fields that are part of the evaluator's identity.
+JUDGE_DRIVER_PROTOCOL_KEYS = ("kind", "model", "timeout_s", "api_protocol", "output_limit_parameter",
+                              "reasoning_allowance", "image_input")
+
+
+def _judge_driver(judge_driver, judge_transport):
+    """The checker's own model behind its own transport; None judges with the evaluated driver.
+
+    WildClaw's graders are fixed clients written for a vision, non-reasoning
+    judge (upstream defaults to a GPT model): they send screenshots and ask
+    for small JSON answers. A run can name such a model here instead of
+    judging with the target model it is evaluating.
+    """
+    if judge_driver is None:
+        return None
+    if judge_transport is None:
+        raise ValueError("WildClaw judge_driver needs its own judge_driver_transport")
+    from rsiplat.agent_driver import AgentDriverSpec
+
+    spec = AgentDriverSpec(**dict(judge_driver))
+    if spec.kind != "openai_compatible":
+        raise ValueError("WildClaw judge_driver must be an openai_compatible driver")
+    return spec.to_dict()
+
+
+def judge_driver_protocol(judge_driver):
+    return {key: judge_driver[key] for key in JUDGE_DRIVER_PROTOCOL_KEYS if key in judge_driver}
+
+
 class WildClawBenchScorer:
     """Host-only candidate runner: one container lease and one scoped proxy per eval.
 
@@ -223,7 +252,8 @@ class WildClawBenchScorer:
                  driver_transport: Mapping[str, object], forbidden_agent_root: str | Path | None = None,
                  runner_factory: Callable[..., WildClawOpenClawRunner] = WildClawOpenClawRunner,
                  container_host=None, container_unit: Mapping[str, object] | None = None,
-                 judge_driver_transport: Mapping[str, object] | None = None):
+                 judge_driver_transport: Mapping[str, object] | None = None,
+                 judge_driver: Mapping[str, object] | None = None):
         self.host = host
         self.container_host = container_host
         self.container_unit = dict(container_unit or {})
@@ -235,6 +265,10 @@ class WildClawBenchScorer:
         self.driver_transport = dict(driver_transport)
         #: The checker's own scoped endpoint (judge/VLM calls); None shares the agent's.
         self.judge_driver_transport = dict(judge_driver_transport) if judge_driver_transport else None
+        #: The checker's own model; None judges with ``driver``.
+        self.judge_driver = dict(judge_driver) if judge_driver else None
+        if self.judge_driver is not None and self.judge_driver_transport is None:
+            raise ValueError("WildClaw judge_driver needs its own judge_driver_transport")
         self.forbidden_agent_root = (Path(forbidden_agent_root).resolve() if forbidden_agent_root is not None else None)
         self.runner_factory = runner_factory
         self.baseline_reference: Path | None = None
@@ -301,8 +335,9 @@ class WildClawBenchScorer:
                                                           purpose=ADAPTER, **shared))
             judge = None
             if self.judge_driver_transport is not None:
+                judge_spec = AgentDriverSpec(**self.judge_driver) if self.judge_driver is not None else spec
                 judge = proxy_endpoint(stack.enter_context(budgeted_endpoint(
-                    self.host, spec, self.judge_driver_transport, purpose=ADAPTER + "_judge", **shared)))
+                    self.host, judge_spec, self.judge_driver_transport, purpose=ADAPTER + "_judge", **shared)))
             yield proxy_endpoint(agent), judge
 
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path) -> list[TaskResult]:
@@ -451,7 +486,8 @@ class WildClawBenchEvaluation:
                  input_max_bytes: int = 8 << 30, output_max_bytes: int = 256 << 20,
                  network: str = "open", verifier_network: str = "open", grade_on_agent_error: bool = False,
                  ambient_env_names: Sequence[str] = (), egress: Mapping[str, object] | None = None,
-                 judge_driver_transport: Mapping[str, object] | None = None):
+                 judge_driver_transport: Mapping[str, object] | None = None,
+                 judge_driver: Mapping[str, object] | None = None):
         if not isinstance(source, str) or not source.strip() or "/" in source:
             raise ValueError("WildClaw source must name one configured source")
         profile = _load_task_profile(task_profile) if task_profile is not None else None
@@ -500,6 +536,7 @@ class WildClawBenchEvaluation:
             raise ValueError("WildClaw proxy_advertise_host must match driver_transport.advertise_host")
         self.driver, self.driver_transport = spec.to_dict(), dict(transport)
         self.judge_driver_transport = _judge_transport(judge_driver_transport, transport)
+        self.judge_driver = _judge_driver(judge_driver, self.judge_driver_transport)
         self.tasks: tuple[TaskSpec, ...] = ()
         self.source_root: Path | None = None
         self.input_manifest: Mapping[str, object] = {}
@@ -555,6 +592,7 @@ class WildClawBenchEvaluation:
                                            ("kind", "bounds_plugin", "options", "advertise_host")
                                            if key in self.judge_driver_transport}}
                if self.judge_driver_transport is not None else {}),
+            **({"judge_driver": judge_driver_protocol(self.judge_driver)} if self.judge_driver is not None else {}),
         }
         self.fingerprint = evaluator_fingerprint(protocol)
         metrics = [dict(metric) for metric in evaluation.get("metrics", ())]
@@ -599,7 +637,8 @@ class WildClawBenchEvaluation:
                                           driver=self.driver, driver_transport=self.driver_transport,
                                           forbidden_agent_root=workspace, container_host=self.container_host,
                                           container_unit=self.container_unit,
-                                          judge_driver_transport=self.judge_driver_transport)
+                                          judge_driver_transport=self.judge_driver_transport,
+                                          judge_driver=self.judge_driver)
         register_wildclawbench_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint, split=self.split,
                                           baseline_receipt_path=context.host.run_dir / "heval/baseline_receipt.json")
 
