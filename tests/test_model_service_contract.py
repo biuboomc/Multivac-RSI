@@ -668,7 +668,7 @@ def test_vllm_ships_qwen_parsers_by_name_with_no_plugin_file(tmp_path):
     assert 'qwen3_coder' in BUILTIN_TOOL_PARSERS and 'hermes' in BUILTIN_TOOL_PARSERS
     service = ManagedVllmService(image=IMAGE, model_source=tmp_path, runtime_source_root=tmp_path, context=16,
                                  output_allowance=8, ttl_s=60, tool_parser='qwen3_coder')
-    argv = service.server_argv(driver=AgentDriverSpec(kind='local_serve', base_url='http://x/v1', model='m'),
+    argv = service.server_argv(adapter=None, driver=AgentDriverSpec(kind='local_serve', base_url='http://x/v1', model='m'),
                                weights='/job/model', environment={}, runtime={'PYTHONPATH': '/job/runtime'})
     assert argv[-3:] == ['--enable-auto-tool-choice', '--tool-call-parser', 'qwen3_coder']
     assert '--tool-parser-plugin' not in argv and service.parses_tool_calls() is True
