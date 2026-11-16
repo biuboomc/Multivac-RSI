@@ -152,6 +152,9 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
             raise ValueError("session.environment must be strings")
         if {"PYTHONPATH", "NO_PROXY", "no_proxy", "RSI_AGENT_IMAGE_INPUT"} & set(session["environment"]):
             raise ValueError("session.environment cannot replace runtime selection or the image declaration")
+        if session["environment"].get("RSI_DSH_WEB_TOOLS", "disabled") != "disabled":
+            raise ValueError("evaluated sessions run without web tools: session.environment.RSI_DSH_WEB_TOOLS "
+                             "may only be disabled")
         if session.get("egress", "open") not in EGRESS_MODES:
             raise ValueError("session.egress is open or driver_only")
         if session.get("egress_violation", "record") not in EGRESS_VIOLATIONS:

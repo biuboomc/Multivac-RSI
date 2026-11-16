@@ -79,6 +79,38 @@ class PlanHarnessError(ValueError):
     pass
 
 
+#: What an evaluated session could act on to reach the network: a URL to a
+#: non-loopback host, a fetching command or library, or a DSH web tool. A
+#: candidate harness is model-written text the sessions follow, so one that
+#: names these is refused before any lease (run i's sessions, and its Agent,
+#: tried to fetch the task's upstream benchmark repository). This is a
+#: tripwire on the text, not containment: the tools themselves are removed
+#: (``RSI_DSH_WEB_TOOLS=disabled``) and egress is the session's ``egress`` mode.
+_NETWORK_INSTRUCTIONS = (
+    ("url", re.compile(r"\b(?:https?|ftp)://(?!(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?:[:/]|\b))\S+", re.I)),
+    ("fetch command", re.compile(r"\b(?:curl|wget|aria2c|git\s+(?:clone|fetch|pull|ls-remote)"
+                                 r"|pip3?\s+(?:install|download)|-m\s+pip\s+(?:install|download)"
+                                 r"|npm\s+(?:install|i)|apt(?:-get)?\s+install)\b", re.I)),
+    ("fetch library", re.compile(r"\b(?:urllib\.request|urlopen|requests\.(?:get|post|session|request)"
+                                 r"|httpx|aiohttp|http\.client|socket\.create_connection)\b", re.I)),
+    ("web tool", re.compile(r"\bweb[_-](?:fetch|search)\b", re.I)),
+)
+
+
+def network_instructions(path) -> list[str]:
+    """``file:line: kind 'match'`` for each network reach a harness's text names."""
+    from rsiplat.self_iteration import validate_harness
+    root = Path(path)
+    found = []
+    for relative in validate_harness(root):
+        for number, line in enumerate((root / relative).read_text(encoding="utf-8").splitlines(), 1):
+            for kind, pattern in _NETWORK_INSTRUCTIONS:
+                match = pattern.search(line)
+                if match:
+                    found.append("%s:%d: %s %r" % (relative, number, kind, match.group(0)[:80]))
+    return found
+
+
 def plan_harness_fingerprint(protocol) -> str:
     root = Path(__file__).parents[1]
     manifest = {"sources": {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in _SOURCES},
@@ -225,6 +257,11 @@ class PlanHarnessScorer:
         if self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
             raise PlanHarnessError("score the Host-frozen candidate, never the live Agent tree")
         validate_harness(candidate)
+        reach = network_instructions(candidate)
+        if reach:
+            raise PlanHarnessError(
+                "evaluated sessions run offline with no web tools; the candidate harness names network access "
+                "it could act on, so it is not evaluated. Remove these and resubmit: " + "; ".join(reach[:20]))
         ids = sorted(self.protocol["splits"].get(split) or ())
         if not ids:
             raise PlanHarnessError("split is not part of the frozen protocol: " + str(split))
@@ -312,6 +349,10 @@ class PlanHarnessScorer:
             environment = {**session["environment"], **driver_environment, "PYTHONPATH": runtime["PYTHONPATH"],
                            "NO_PROXY": "localhost,127.0.0.1," + base_url.split("//", 1)[1].split(":", 1)[0].split("/", 1)[0]}
             environment["no_proxy"] = environment["NO_PROXY"]
+            # Evaluated sessions never get DSH web_search/web_fetch, whatever the
+            # egress mode: web_search also sends the session's scoped Driver
+            # credential to a third-party search API.
+            environment["RSI_DSH_WEB_TOOLS"] = "disabled"
             if session["image_input"]:
                 environment["RSI_AGENT_IMAGE_INPUT"] = "1"
             command = [session["python"], "-m", "rsiplat.score_backends.dsh_harness_worker", "/job/config.json"]
