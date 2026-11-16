@@ -392,6 +392,16 @@ class RoboCasaHarnessEvaluation:
     def configure_compute(self, resolver):
         self.resolver = resolver
 
+    def evaluation_capabilities(self):
+        """The registered backend's capabilities, checked before any lease (``rsiplat.evaluation_preflight``)."""
+        return backend_capabilities()
+
+    def evaluation_fields(self):
+        """The capability fields :meth:`prepare` sets; ``modality`` stays the package's (``embodied``)."""
+        return {"adapter": ADAPTER, "candidate_kind": CANDIDATE_KIND, "feedback": self.feedback,
+                "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
+                "required_capabilities": ["asynchronous"]}
+
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         from rsiplat.compute.devices import require_devices
@@ -438,10 +448,7 @@ class RoboCasaHarnessEvaluation:
             {"id": "success_rate", "direction": "maximize", "public": True},
             {"id": "success_rate_gain", "direction": "maximize", "public": True},
             {"id": "episode_error_rate", "direction": "minimize", "public": True}]
-        return {"adapter": ADAPTER, "split": self.split, "candidate_kind": CANDIDATE_KIND,
-                "feedback": self.feedback, "metrics": metrics,
-                "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
-                "required_capabilities": ["asynchronous"],
+        return {**self.evaluation_fields(), "split": self.split, "metrics": metrics,
                 "evaluator_runtime": {"fingerprint": self.fingerprint, "profile": self.profile["profile_id"],
                                       "image": self.unit["image"]},
                 "baseline": {"required": True, "reference_id": "generation_harness",
