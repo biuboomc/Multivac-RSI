@@ -9,6 +9,7 @@ RecursiveSubject.
 from __future__ import annotations
 
 import os
+import errno
 import shutil
 import time
 from pathlib import Path
@@ -74,6 +75,57 @@ def copy_model_tree(source: Path | str, dest: Path | str) -> Path:
         raise FileNotFoundError(f"model source is not a directory: {src}")
     dst.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, dst, dirs_exist_ok=True)
+    return dst
+
+
+def link_model_tree(source: Path | str, dest: Path | str) -> Path:
+    """Materialize a weight tree as hard links instead of a second copy.
+
+    Everything on this path reads a base model and nothing writes it, so its
+    bytes need not exist twice: the chain example seeds 5 GB per generation
+    into the Agent workspace, and the same seed on a 27B base is about 52 GB
+    per generation.
+
+    But a hard link is the *same inode*, and a write through it reaches every
+    other reference to those bytes -- in this deployment one base blob in the
+    artifact store carries 55 links, across runs. So this refuses to link a
+    tree that anything can write: with every file read-only, an Agent that
+    tries to scribble on its own base gets EACCES instead of corrupting what
+    other runs read. Making the asset read-only is the deployment's action, so
+    the refusal names the first file that is not.
+
+    Selected by ``materialize: "link"`` on a ``workspace.seed``; the default
+    stays a copy, which is safe whatever the asset's modes are.
+    """
+    src = Path(source)
+    dst = Path(dest)
+    if not src.is_dir():
+        raise FileNotFoundError(f"model source is not a directory: {src}")
+    files = []
+    for path in sorted(src.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"a linked model tree cannot hold links: {path}")
+        if path.is_dir():
+            continue
+        if path.stat().st_mode & 0o222:
+            raise ValueError(
+                "a linked model tree must be read-only for everyone, because its inode is "
+                f"shared with every other reference to those bytes; this file is writable: {path}"
+            )
+        files.append(path)
+    dst.mkdir(parents=True, exist_ok=True)
+    for path in files:
+        target = dst / path.relative_to(src)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(path, target)
+        except OSError as error:
+            if error.errno == errno.EXDEV:
+                raise ValueError(
+                    "a linked model tree must share a filesystem with the workspace; "
+                    f"{src} and {dst} do not"
+                ) from error
+            raise
     return dst
 
 
@@ -265,6 +317,7 @@ __all__ = [
     "build_vllm_serve_argv",
     "copy_model_tree",
     "health_check_serve",
+    "link_model_tree",
     "serve_pid_path",
     "serve_url_for",
     "wait_serve_healthy",

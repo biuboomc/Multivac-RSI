@@ -279,7 +279,33 @@ and `control/self_iteration/chain.json` records the chain.
 A promoted generation artifact under `self_iteration/generation/` is protected
 from a storage release: a later generation is driven by it. In the adapter form
 that is the whole of what a generation keeps — megabytes, beside a base model
-the run never copied.
+the run itself never copies.
+
+What the run does copy is the Agent's own view of the base. The chain example
+seeds it into the workspace so the Agent can look at the weights it iterates:
+
+```json
+{"from": "source:model", "to": "self/base", "generation": "base",
+ "verify": "training_model", "materialize": "copy"}
+```
+
+`materialize` is `copy` by default, which costs the base once per generation:
+5.03 GB in the MiniCPM chain, and about 52 GB per generation for a 27B base.
+`materialize: "link"` hard-links the tree instead, so the seeded generation adds
+no bytes at all; `verify: training_model` digests the same content either way.
+
+A hard link is the *same inode*, and a write through it reaches every other
+reference to those bytes — in this deployment one base blob in the artifact
+store carries dozens of links, across runs — while `workspace.writable` lists
+`self`. So linking is refused unless every file in the source tree is read-only
+for everyone, and the refusal names the first file that is not. Making the
+deployment's base asset read-only (`chmod -R a-w`) is the deployment's action,
+not the platform's; until it is taken, a link seed is refused rather than
+silently copied, because a silent copy is the 52 GB this setting exists to
+avoid. Linking also requires the source and the workspace to share a
+filesystem, and refuses a source tree that holds symlinks — a Hugging Face
+snapshot directory is a symlink farm, and linking one would hide what it
+points at.
 
 ## What a run configuration cannot do
 

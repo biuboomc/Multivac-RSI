@@ -565,7 +565,14 @@ class ConfiguredTaskSetup:
         if not isinstance(observations.get("history", {}), Mapping):
             raise ValueError("agent.observations.history maps channel ids to keep_last")
         for seed in self.workspace_config.get("seed", ()):
-            _keys(seed, ("from", "to", "generation", "verify", "mode", "file_mode"), "workspace.seed")
+            _keys(seed, ("from", "to", "generation", "verify", "mode", "file_mode",
+                         "materialize"), "workspace.seed")
+            if seed.get("materialize", "copy") not in {"copy", "link"}:
+                raise ValueError("workspace.seed materialize is copy or link")
+            if seed.get("materialize") == "link" and not seed.get("generation"):
+                # Only a weight tree is big enough to be worth the inode
+                # sharing, and only that path knows how to refuse a writable one.
+                raise ValueError("workspace.seed materialize link belongs to a generation seed")
             _relative(seed["to"], "workspace.seed.to")
             _split_ref(seed["from"], "workspace.seed.from", ("package", "source", "private"))
             if seed.get("verify") not in (None, "training_model"):
@@ -1033,7 +1040,8 @@ class ConfiguredTaskSetup:
             if seed.get("generation"):
                 if PurePosixPath(seed["to"]) != PurePosixPath("self", seed["generation"]):
                     raise ValueError("generation seeds must target self/<generation>")
-                host.copy_base_model_into(seed["generation"], source=source, mount_root=mount)
+                host.copy_base_model_into(seed["generation"], source=source, mount_root=mount,
+                                          materialize=seed.get("materialize", "copy"))
             else:
                 _copy(source, destination)
             if seed.get("verify") == "training_model" and path_identity(destination)["sha256"] != self.training["model"]["sha256"]:

@@ -606,6 +606,7 @@ class Host:
         source: str | Path | None = None,
         mount_root: str | Path | None = None,
         weight_dir: str | Path | None = None,
+        materialize: str = "copy",
     ) -> Path:
         """Host-side copy of base weights INTO an allocated ``self/<gen>/`` dir.
 
@@ -618,7 +619,17 @@ class Host:
             generation_id, mount_root=mount_root
         )
         src = resolve_base_model_source(source)
-        copy_model_tree(src, dest)
+        if materialize == "link":
+            # Hard links, for a base whose bytes a generation does not need a
+            # second copy of. Refused unless the asset is read-only: the inode
+            # is shared, so a writable one would give the Agent a write path
+            # into what every other reference to those bytes reads.
+            from rsiplat.serve import link_model_tree
+            link_model_tree(src, dest)
+        elif materialize == "copy":
+            copy_model_tree(src, dest)
+        else:
+            raise ValueError("a base model is materialized as copy or link")
         self.generations.set_weight_dir(generation_id, dest)
         return dest
 
