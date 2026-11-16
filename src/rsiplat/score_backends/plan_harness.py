@@ -409,6 +409,13 @@ class PlanHarnessAdapter:
         return out
 
 
+def plan_harness_capabilities():
+    """What the registered backend accepts: a harness candidate measured through ``llm`` sessions."""
+    return EvaluationCapabilities(name=NAME, modalities=frozenset({MODALITY}),
+                                  candidate_kinds=frozenset({CANDIDATE_KIND}),
+                                  feedback_modes=frozenset(FEEDBACK_MODES))
+
+
 def register_plan_harness_evaluation(registry, *, scorer, protocol):
     fingerprint = plan_harness_fingerprint(protocol)
 
@@ -419,13 +426,11 @@ def register_plan_harness_evaluation(registry, *, scorer, protocol):
 
     def backend(target):
         adapter(target)
-        return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(name=NAME,
-            modalities=frozenset({MODALITY}), candidate_kinds=frozenset({CANDIDATE_KIND}),
-            feedback_modes=frozenset(FEEDBACK_MODES)))
+        return ThreadedEvaluationBackend(adapter, plan_harness_capabilities())
     registry.register("evaluation", NAME, adapter)
     registry.register("evaluation_backend", NAME, backend)
     return fingerprint
 
 
 __all__ = ["CANDIDATE_KIND", "MODALITY", "NAME", "harness_digest", "PLAN_PROGRAM", "PlanHarnessAdapter", "PlanHarnessScorer", "count_metrics",
-           "extract_plan", "instance_prompt", "plan_harness_fingerprint", "register_plan_harness_evaluation"]
+           "extract_plan", "instance_prompt", "plan_harness_capabilities", "plan_harness_fingerprint", "register_plan_harness_evaluation"]

@@ -585,6 +585,7 @@ class ConfiguredTaskSetup:
         #: and then the package's declaration is resolved here exactly as before.
         self.observation_plan = None
         self.reference_paths = {}
+        self.capability_check = None
         self.training = None
         self._resolver = None
 
@@ -709,7 +710,33 @@ class ConfiguredTaskSetup:
         if adapt is not None:
             package = adapt(self.context, package)
         self.context.package = package
+        # The targets are final now and nothing is leased yet: a backend that
+        # would refuse one refuses it here, not when its session opens.
+        self.capability_check = self.evaluation_capability_check(package, prepared=True)
         return package
+
+    def evaluation_capability_check(self, package, *, prepared):
+        """Check every target this run will open a session on against the plugin's declared backend.
+
+        ``prepared`` is True once ``prepare_package`` has run: the targets are
+        then the ones the sessions will be given. Before that (``--check-plugins``)
+        the package's target is taken with this run's feedback override and the
+        capability fields the plugin declares its ``prepare`` sets
+        (``rsiplat.evaluation_preflight``). Either way nothing is leased yet.
+        """
+        from rsiplat.evaluation_preflight import check_targets, declared_fields, run_targets
+        if getattr(self.plugin, "selection_free", False) is True:
+            return {"checked": [], "unchecked": [], "skipped": "the plugin scores nothing"}
+        evaluation = thaw_json(package.host.run_intent.evaluation)
+        if not prepared:
+            # Of this run's overrides only the feedback mode is a capability
+            # field (``_override``); the others need bindings made at launch.
+            asked = dict(thaw_json(self.overrides.get("evaluation") or {}))
+            if "feedback" in asked:
+                evaluation["feedback"] = asked["feedback"]
+            evaluation.update(declared_fields(self.plugin))
+        targets = run_targets(evaluation, final_config=self.final_config, probe_config=self.probe_config)
+        return check_targets(targets, self.plugin, label="evaluation plugin " + repr(self.evaluation_config["plugin"]))
 
     def _override(self, package):
         from rsiplat.run_intent import from_mapping
@@ -1045,9 +1072,9 @@ class ConfiguredTaskSetup:
             return None
         from rsiplat.eval_broker import EvalBroker
         from rsiplat.evaluation_runtime import evaluator_for_target
+        from rsiplat.evaluation_preflight import probe_target
         name = str(self.probe_config["set"]).strip()
-        target = {**thaw_json(package.host.run_intent.evaluation),
-                  **thaw_json(self.probe_config.get("target", {}))}
+        target = probe_target(package.host.run_intent.evaluation, self.probe_config)
         adapter, backend = evaluator_for_target(target, registry=self.registry,
                                                 runtime_context=self.context)
         return {name: EvalBroker.open(
@@ -1396,8 +1423,8 @@ class ConfiguredTaskSetup:
         from rsiplat.monitor import Monitor
         host.trajectory_journal().append("task_fixed_final_protocol", candidate_sha256=self._digest(selected),
             attempt_id=self.broker.selected_attempt_id, initiator="configured_protocol", research_owner="agent")
-        target = {**thaw_json(package.host.run_intent.evaluation), **thaw_json(self.final_config.get("target", {})),
-                  "feedback": "none"}
+        from rsiplat.evaluation_preflight import final_target
+        target = final_target(package.host.run_intent.evaluation, self.final_config)
         # The final measurement goes through the evaluation module like every
         # other score in the run. It cannot go through the Agent's own session:
         # that session is bound to the gate target, its anti-cheat refuses the
@@ -1473,9 +1500,9 @@ class ConfiguredTaskSetup:
         from rsiplat.evaluation_runtime import evaluation_backend_from_config
         from rsiplat.monitor import Monitor
         out = {}
+        from rsiplat.evaluation_preflight import final_target
         for name, overlay in dict(self.final_config.get("report_targets") or {}).items():
-            target = {**thaw_json(package.host.run_intent.evaluation), **thaw_json(self.final_config.get("target", {})),
-                      **thaw_json(overlay), "feedback": "none"}
+            target = final_target(package.host.run_intent.evaluation, self.final_config, overlay)
             session = EvalBroker.open_final(
                 target, receipt_root=host.run_dir / "report_targets" / name / "final_evaluation",
                 evaluation_backend=evaluation_backend_from_config(target, registry=self.registry),

@@ -191,6 +191,18 @@ class SolverCheckerEvaluation:
         name = self.split_names["agent"]
         return list(self.splits[name]) if name else []
 
+    def evaluation_capabilities(self):
+        """The registered backend's capabilities, checked before any lease (``rsiplat.evaluation_preflight``)."""
+        from rsiplat.score_backends.solver_checker import solver_checker_capabilities
+        return solver_checker_capabilities(self.candidate_kind)
+
+    def evaluation_fields(self):
+        """The capability fields :meth:`prepare` sets on the target."""
+        from rsiplat.score_backends.solver_checker import NAME
+        return {"adapter": NAME, "candidate_kind": self.candidate_kind,
+                "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
+                "required_capabilities": ["asynchronous"]}
+
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         from rsiplat.artifacts import path_identity
@@ -242,8 +254,7 @@ class SolverCheckerEvaluation:
         # Every score mode is oriented so that lower is better.
         disclosed = self.feedback_detail == "measure"
         metric = {"id": self.metric["id"], "direction": "minimize", "public": disclosed}
-        return {"adapter": NAME, "suite": self.suite, "split": self.split_names["feedback"],
-                "candidate_kind": self.candidate_kind,
+        return {**self.evaluation_fields(), "suite": self.suite, "split": self.split_names["feedback"],
                 "metrics": [metric, {"id": FEASIBLE_RATE, "direction": "maximize", "public": True},
                             # Reported, never optimised: the Agent reads its own number and the record.
                             # An objective score is already that number and names no record.
@@ -251,8 +262,6 @@ class SolverCheckerEvaluation:
                               for name in extra_metrics(self.protocol, self.split_names["feedback"]))],
                 "baseline": {"required": True, "comparison": "matched_reference_solver", "metric": self.metric["id"],
                              "reference_id": self.reference_id},
-                "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
-                "required_capabilities": ["asynchronous"],
                 "evaluator_runtime": {"fingerprint": self.fingerprint}}
 
     def freeze(self, context):

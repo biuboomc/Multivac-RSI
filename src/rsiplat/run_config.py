@@ -821,11 +821,39 @@ class RunConfig:
                 factories[label] = _load_configured_factory(entry, options, label)
         return factories
 
-    def check_plugins(self):
-        """Opt-in imports validate task/service arguments; no constructors or hooks."""
+    def check_plugins(self, findings: dict | None = None):
+        """Opt-in imports validate task/service arguments; no services, hooks or leases.
+
+        Also runs :meth:`evaluation_capability_preflight`; what it checked is put
+        in ``findings["evaluation_capabilities"]`` when a dict is passed.
+        """
         package = self.check()
-        self._launch_factories()
+        factories = self._launch_factories()
+        capability = self.evaluation_capability_preflight(package, factories)
+        if findings is not None and capability is not None:
+            findings["evaluation_capabilities"] = capability
         return package
+
+    def evaluation_capability_preflight(self, package, factories=None) -> dict | None:
+        """Check the run's evaluation targets against the backend its plugin declares.
+
+        Only a task setup that offers the check (``evaluation_capability_check``,
+        the configured task setup) is built for it; building one validates its
+        options and loads its evaluation plugin, and takes nothing. Returns what
+        was checked and what could not be, or None when the setup offers no
+        check. Refuses (``EvaluationCapabilityError``) a target the declared
+        backend would refuse when the target's session opens.
+        """
+        if not self.task_setup:
+            return None
+        factory = (factories if factories is not None else self._launch_factories())["task_setup"]
+        if not callable(getattr(factory, "evaluation_capability_check", None)):
+            return None
+        setup = factory(**thaw_json(self.task_setup_options))
+        bind_package_root = getattr(setup, "bind_package_root", None)
+        if bind_package_root is not None:
+            bind_package_root(self.package)
+        return setup.evaluation_capability_check(package, prepared=False)
 
 
 def _initial_run_dir_available(config: RunConfig) -> bool:
@@ -1975,7 +2003,8 @@ def main(argv=None):
         from rsiplat.run_resume import RunResume
         resume=RunResume.load(args.resume) if args.resume is not None else None
         if args.check or args.check_plugins:
-            package = config.check_plugins() if args.check_plugins else config.check()
+            findings = {}
+            package = config.check_plugins(findings) if args.check_plugins else config.check()
             if resume is not None:resume.validate(config)
             report = {"ok": True, "mode": "plugin_configuration_check" if args.check_plugins else "configuration_check", "task_id": package.task_spec.task_id,
                       "transport": config.transport, "backend": config.backend,
@@ -1986,6 +2015,7 @@ def main(argv=None):
             plan, _checked = config.observation_preflight(package)
             if plan.declared:
                 report["observation_digest"] = plan.digest
+            report.update(findings)
         else:
             _install_stop_signals()
             try:

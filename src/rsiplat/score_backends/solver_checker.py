@@ -621,6 +621,13 @@ class SolverCheckerAdapter:
         return out
 
 
+def solver_checker_capabilities(candidate_kind):
+    """What the registered backend accepts: a ``program`` candidate of the configured kind."""
+    return EvaluationCapabilities(name=NAME, modalities=frozenset({"program"}),
+                                  candidate_kinds=frozenset({candidate_kind}),
+                                  feedback_modes=frozenset(FEEDBACK_MODES))
+
+
 def register_solver_checker_evaluation(registry, *, runner, protocol):
     fingerprint = evaluator_fingerprint(protocol)
 
@@ -631,9 +638,7 @@ def register_solver_checker_evaluation(registry, *, runner, protocol):
 
     def backend(target):
         adapter(target)
-        return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(name=NAME,
-            modalities=frozenset({"program"}), candidate_kinds=frozenset({protocol["candidate_kind"]}),
-            feedback_modes=frozenset(FEEDBACK_MODES)))
+        return ThreadedEvaluationBackend(adapter, solver_checker_capabilities(protocol["candidate_kind"]))
     registry.register("evaluation", NAME, adapter)
     registry.register("evaluation_backend", NAME, backend)
     return fingerprint
