@@ -151,3 +151,12 @@ def test_evaluated_sessions_have_no_web_tools_and_watched_egress(name):
     session = load(name)["task_setup"]["options"]["evaluation"]["options"]["session"]
     assert session["environment"]["RSI_DSH_WEB_TOOLS"] == "disabled"
     assert session["egress"] == "driver_only" and session["egress_violation"] == "record"
+
+
+@pytest.mark.parametrize("name", sorted(CONFIGS))
+def test_the_agent_has_no_web_tools(name):
+    """The Agent is the same model on the same DSH runtime. In
+    aisle-color001-smoke-20261117i it tried web_fetch, git clone, the GitHub
+    API and pip against the task's upstream repository before its first
+    evaluation; it could write what it found into the harness it submits."""
+    assert load(name)["agent"]["env"]["RSI_DSH_WEB_TOOLS"] == "disabled"
