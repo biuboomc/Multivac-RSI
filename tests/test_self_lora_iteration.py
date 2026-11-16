@@ -351,6 +351,36 @@ def test_the_model_listing_must_show_the_adapter_under_the_served_name(tmp_path)
                                                  {'id': 'rsi-driver', 'max_model_len': 1024}]}, driver)
 
 
+def test_a_lora_card_whose_bound_is_null_states_no_bound_of_its_own(tmp_path):
+    """The listing a real vLLM produced, which this service used to refuse.
+
+    In run v02lora-chain-20261117a gen1's server was up, had logged ``Loaded
+    new LoRA adapter: name 'minicpm-driver', path '/job/adapter'``, and
+    answered ``/v1/models`` 200 with exactly these two cards -- and the managed
+    service polled it for 50 minutes until the run was stopped by hand, because
+    a LoRA card carrying ``max_model_len: null`` was read as a card stating a
+    *different* bound. A null bound is no bound: the base card is where the
+    context is read.
+    """
+    driver = AgentDriverSpec(kind='local_serve', base_url='http://pending/v1', model='rsi-driver')
+    service = service_for(tmp_path, adapter_source=adapter_dir(tmp_path / 'a'))
+    service.server_argv(driver=driver, weights='/job/model', adapter='/job/adapter',
+                        environment={}, runtime={'PYTHONPATH': '/job/runtime'})
+    served = {'data': [
+        {'id': 'rsi-driver-base', 'max_model_len': 4096, 'root': '/job/model', 'parent': None},
+        {'id': 'rsi-driver', 'max_model_len': None, 'root': '/job/adapter',
+         'parent': 'rsi-driver-base'}]}
+    assert service.endpoint_serves(served, driver)
+    # A card that really states another bound is still refused, and so is a
+    # listing whose base card states one.
+    assert not service.endpoint_serves({'data': [
+        {'id': 'rsi-driver-base', 'max_model_len': 4096},
+        {'id': 'rsi-driver', 'max_model_len': 1024}]}, driver)
+    assert not service.endpoint_serves({'data': [
+        {'id': 'rsi-driver-base', 'max_model_len': None},
+        {'id': 'rsi-driver', 'max_model_len': None}]}, driver)
+
+
 def test_a_generation_is_bound_to_the_driver_that_serves_its_adapter(tmp_path):
     adapter = adapter_dir(tmp_path / 'a')
     section = section_for(tmp_path, adapter=adapter)

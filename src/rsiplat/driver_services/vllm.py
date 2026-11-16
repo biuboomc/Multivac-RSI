@@ -116,13 +116,22 @@ class ManagedVllmService(ManagedModelService):
         rows=models['data']
         if self.adapter_source is None:
             return any(r['id']==driver.model and r['max_model_len']==self.context for r in rows)
-        # An adapter is listed as its own card. vLLM has carried max_model_len
-        # on a LoRA card and has also left it off; the base card is where the
-        # bound is read, and a card absent the field is not read as a different
-        # bound, while one that states a different bound is refused.
+        # An adapter is listed as its own card, with the base as its parent.
+        # The bound is read from the base card: a LoRA card carries
+        # ``max_model_len`` in some builds, omits it in others, and in the one
+        # this platform runs sets it to **null** -- which is a card stating no
+        # bound of its own, not a card stating a different one. Reading null as
+        # a different bound is how a correctly served generation was refused
+        # for the whole of its readiness window: in v02lora-chain-20261117a
+        # gen1's server was up, had logged ``Loaded new LoRA adapter``, and
+        # answered /v1/models 200 with exactly the two cards below, while the
+        # service polled it until the run was stopped by hand.
         base=any(r['id']==self.base_name and r['max_model_len']==self.context for r in rows)
         served=next((r for r in rows if r['id']==driver.model),None)
-        return base and served is not None and served.get('max_model_len',self.context)==self.context
+        if not base or served is None:
+            return False
+        stated=served.get('max_model_len')
+        return stated is None or stated==self.context
 
     def bound_probe_source(self):
         return Path(__file__).with_name('vllm_bound_probe.py')
