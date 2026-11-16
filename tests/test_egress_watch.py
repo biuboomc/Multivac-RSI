@@ -115,6 +115,7 @@ def test_driver_only_sessions_are_wrapped_routed_and_recorded(tmp_path, monkeypa
     scorer.host, scorer.splits_root, scorer.brief = host, tmp_path / "splits", "Brief."
     scorer.channels, scorer.sources, scorer.runtime_source_root = [], {}, tmp_path
     scorer.protocol = {"prompt_files": ["items.json"]}
+    scorer.session_trace_max_bytes = 0
     scorer.session = {"worker_image": "img", "execution_timeout_s": 60, "cpu": 1, "mem_gb": 1, "queue_timeout_s": 60,
                       "concurrency": 1, "session_timeout_s": 60, "environment": {}, "image_input": False,
                       "python": "python3", "egress": "driver_only"}
