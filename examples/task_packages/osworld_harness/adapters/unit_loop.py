@@ -42,6 +42,12 @@ ACTION_TYPES = frozenset({"click", "double_click", "right_click", "drag", "hotke
 _KEY = re.compile(r"[a-z0-9_+\-]{1,32}\Z")
 #: The upstream port layout of the OSWorld VM image: server, Chrome, VNC, VLC.
 VM_PORTS = (5000, 9222, 8006, 8080)
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+#: Used only when a request names no limit; the evaluator passes the platform's.
+_DEFAULT_SCREENSHOT_MAX_BYTES = 10 << 20
+#: How many times a screenshot that fails the check is taken again.
+SCREENSHOT_RETAKES = 2
+SCREENSHOT_RETAKE_WAIT_S = 1.0
 
 
 class ModelRequestFailure(RuntimeError):
@@ -61,6 +67,31 @@ class ModelResponseInvalid(ModelRequestFailure):
 
 class LoopError(RuntimeError):
     """A stable, receipt-safe failure category."""
+
+
+class ScreenshotInvalid(ModelRequestFailure):
+    """The screenshot failed the check the model endpoint's bound would apply.
+
+    Sending it would only be refused (and spend the step); the loop retakes it
+    and, if it still fails, ends the task as a model failure would.
+    """
+
+
+def screenshot_problem(data: object, *, max_bytes: int) -> str | None:
+    """Which check a screenshot fails, or None: what the endpoint's image bound checks for a PNG."""
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        return "empty"
+    if not bytes(data).startswith(_PNG_SIGNATURE):
+        return "signature"
+    if len(data) > max_bytes:
+        return "size"
+    return None
+
+
+def screenshot_facts(data: object, problem: str) -> dict[str, object]:
+    """Receipt-safe facts about a refused screenshot: its length, first 8 bytes in hex, the failed check."""
+    raw = bytes(data) if isinstance(data, (bytes, bytearray)) else b""
+    return {"check": problem, "bytes": len(raw), "head": raw[:8].hex()}
 
 
 # --------------------------------------------------------------- the actions
@@ -337,6 +368,8 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
     result: dict[str, object] = {"score": 0.0, "scored": False, "steps": 0, "invalid_replies": 0, "error": None,
                                  "timings": timings}
     invalid_limit = request.get("max_invalid_replies")
+    limits = request.get("screenshot_limits") or {}
+    max_bytes = int(limits.get("max_bytes", _DEFAULT_SCREENSHOT_MAX_BYTES))
 
     sys.path.insert(0, str(request["source_root"]))
     try:
@@ -385,6 +418,7 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
                 if scripted is not None:
                     commands = [scripted[index]]
                 else:
+                    screenshot = checked_screenshot(environment, screenshot, max_bytes=max_bytes, result=result)
                     try:
                         commands = request_action(
                             model, harness=harness, instruction=str(task["instruction"]),
@@ -430,6 +464,31 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
         except Exception:
             pass
     return result
+
+
+def checked_screenshot(environment, screenshot, *, max_bytes: int, result: dict,
+                       retakes: int = SCREENSHOT_RETAKES) -> bytes:
+    """The screenshot, or a retaken one, that passes :func:`screenshot_problem`.
+
+    A screenshot the endpoint would refuse is taken again from the VM up to
+    ``retakes`` times. If none passes, ``result["screenshot_invalid"]`` records
+    the last one's facts and :class:`ScreenshotInvalid` ends the task before
+    any model call.
+    """
+    problem = screenshot_problem(screenshot, max_bytes=max_bytes)
+    for _ in range(retakes):
+        if problem is None:
+            break
+        time.sleep(SCREENSHOT_RETAKE_WAIT_S)
+        try:
+            screenshot = environment.controller.get_screenshot()
+        except Exception:
+            screenshot = None
+        problem = screenshot_problem(screenshot, max_bytes=max_bytes)
+    if problem is not None:
+        result["screenshot_invalid"] = screenshot_facts(screenshot, problem)
+        raise ScreenshotInvalid("screenshot_invalid")
+    return bytes(screenshot)
 
 
 def main(argv: Sequence[str]) -> int:

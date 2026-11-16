@@ -28,11 +28,13 @@ from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import re
 import time
 from typing import Iterator, Mapping, Sequence
 import uuid
 
 from rsiplat.compute.containers import ContainerCommandError
+from rsiplat.declared_driver_bounds import MAX_INLINE_IMAGE_BYTES
 
 from .unit_loop import (
     RESULT_MARKER,
@@ -212,6 +214,8 @@ class TaskResult:
     elapsed_s: float
     error: str | None = None
     invalid_replies: int = 0
+    #: Set only when the loop ended the task on a screenshot the endpoint would refuse.
+    screenshot_invalid: Mapping[str, object] | None = None
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -407,6 +411,18 @@ def _secrets(endpoint: DriverEndpoint | None) -> tuple[str, ...]:
     return (endpoint.api_key,) if endpoint is not None else ()
 
 
+_SCREENSHOT_CHECKS = frozenset({"empty", "signature", "size"})
+
+
+def _screenshot_facts(value: object) -> dict[str, object]:
+    """The loop's refused-screenshot facts, kept only in their structural shape."""
+    if (not isinstance(value, dict) or set(value) != {"check", "bytes", "head"}
+            or value["check"] not in _SCREENSHOT_CHECKS or type(value["bytes"]) is not int or value["bytes"] < 0
+            or not isinstance(value["head"], str) or not re.fullmatch(r"[0-9a-f]{0,16}", value["head"])):
+        raise OsWorldRunnerError("loop_result_invalid")
+    return {"check": value["check"], "bytes": value["bytes"], "head": value["head"]}
+
+
 def parse_loop_result(stdout: str) -> dict[str, object]:
     """The loop's one structural line; anything else is a fixed failure category."""
     lines = [line for line in stdout.splitlines() if line.startswith(RESULT_MARKER)]
@@ -425,9 +441,12 @@ def parse_loop_result(stdout: str) -> dict[str, object]:
     invalid = value.get("invalid_replies", 0)
     if type(invalid) is not int or invalid < 0:
         raise OsWorldRunnerError("loop_result_invalid")
+    facts = value.get("screenshot_invalid")
+    if facts is not None:
+        facts = _screenshot_facts(facts)
     timings = value.get("timings") if isinstance(value.get("timings"), dict) else {}
     return {"score": float(score), "scored": scored, "steps": steps, "invalid_replies": invalid,
-            "error": error[:80] if isinstance(error, str) else None,
+            "error": error[:80] if isinstance(error, str) else None, "screenshot_invalid": facts,
             "timings": {str(key): float(item) for key, item in timings.items()
                         if isinstance(item, (int, float)) and not isinstance(item, bool)}}
 
@@ -539,6 +558,7 @@ class OsWorldUnitRunner:
         secrets = _secrets(endpoint)
         timings: dict[str, float] = {}
         steps, score, scored, error, invalid = 0, 0.0, False, None, 0
+        shot = None
         try:
             payload = self._task_bytes(task)
             request = {
@@ -548,6 +568,7 @@ class OsWorldUnitRunner:
                 "action_pause_s": settings.action_pause_s, "model_max_tokens": settings.model_max_tokens,
                 "vm_ready_timeout_s": settings.vm_ready_timeout_s,
                 "max_invalid_replies": settings.max_invalid_replies,
+                "screenshot_limits": {"max_bytes": MAX_INLINE_IMAGE_BYTES},
                 "guest_proxy": settings.guest_proxy_environment(),
                 "model": self._model(endpoint) if endpoint is not None else None,
                 "scripted_actions": list(scripted_actions) if scripted_actions is not None else None,
@@ -568,6 +589,7 @@ class OsWorldUnitRunner:
                 parsed = parse_loop_result(result.stdout)
                 steps, score, scored, error = parsed["steps"], parsed["score"], parsed["scored"], parsed["error"]
                 invalid = parsed["invalid_replies"]
+                shot = parsed["screenshot_invalid"]
                 timings.update(parsed["timings"])
                 if screenshot_to is not None:
                     self.containers.copy_out(loop, work + "/first.png", Path(screenshot_to), secrets=secrets)
@@ -582,7 +604,8 @@ class OsWorldUnitRunner:
         timings["task_s"] = round(time.monotonic() - started, 3)
         self.timings.append(timings)
         return TaskResult(category=task.category, task_id=task.task_id, score=score, scored=scored, steps=steps,
-                          elapsed_s=timings["task_s"], error=error, invalid_replies=invalid)
+                          elapsed_s=timings["task_s"], error=error, invalid_replies=invalid,
+                          screenshot_invalid=shot)
 
     def evaluate(self, harness_path: str | Path, tasks: Sequence[TaskSpec], endpoint: DriverEndpoint) -> list[TaskResult]:
         harness = _harness_prompt(Path(harness_path).resolve())

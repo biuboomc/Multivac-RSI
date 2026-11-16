@@ -394,6 +394,9 @@ def test_a_task_runs_in_a_fresh_vm_container_beside_the_loop(tmp_path):
     request = json.loads(next(arguments["input_text"] for arguments in device.named("compute.container.exec")
                               if arguments["argv"][-1].endswith("/request.json")))
     assert request["model"] is None and request["scripted_actions"] == [{"action": "click", "x": 3, "y": 4}]
+    # The loop checks screenshots against the endpoint bound's own image limit.
+    from rsiplat.declared_driver_bounds import MAX_INLINE_IMAGE_BYTES
+    assert request["screenshot_limits"] == {"max_bytes": MAX_INLINE_IMAGE_BYTES}
     assert (tmp_path / "first.png").read_bytes().startswith(b"\x89PNG")
 
 
@@ -431,7 +434,7 @@ def test_the_unit_loop_attaches_to_the_sibling_vm_and_reports_structure_only():
     parsed = runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
         {"score": 1, "scored": True, "steps": 2, "error": None, "timings": {"x": 1}, "instruction": "dropped"}))
     assert parsed == {"score": 1.0, "scored": True, "steps": 2, "invalid_replies": 0, "error": None,
-                      "timings": {"x": 1.0}}
+                      "screenshot_invalid": None, "timings": {"x": 1.0}}
     assert runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
         {"score": 0, "scored": True, "steps": 1, "invalid_replies": 3, "error": None}))["invalid_replies"] == 3
     with pytest.raises(runner.OsWorldRunnerError, match="loop_result_invalid"):
@@ -480,18 +483,36 @@ def test_key_names_are_case_insensitive_like_upstream():
             loop.action_to_command({"action": "hotkey", "keys": keys}, width=10, height=10)
 
 
+_SHOT = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+
+
+class _FakeController:
+    def __init__(self):
+        self.retakes = []  # what each get_screenshot() returns, in order; then a valid shot
+        self.calls = 0
+
+    def get_screenshot(self):
+        self.calls += 1
+        shot = self.retakes.pop(0) if self.retakes else _SHOT
+        if isinstance(shot, Exception):
+            raise shot
+        return shot
+
+
 class _FakeDesktopEnv:
     executed: list = []
+    first_shot: object = _SHOT
+    controller = None
 
     def __init__(self, **kwargs):
-        pass
+        self.controller = _FakeDesktopEnv.controller
 
     def reset(self, task):
-        return {"screenshot": b"png"}
+        return {"screenshot": _FakeDesktopEnv.first_shot}
 
     def step(self, command, pause=0):
         _FakeDesktopEnv.executed.append(command)
-        return {"screenshot": b"png"}, 0, command == "DONE", {}
+        return {"screenshot": _SHOT}, 0, command == "DONE", {}
 
     def evaluate(self):
         return 1.0
@@ -532,7 +553,11 @@ def _run_loop(tmp_path, monkeypatch, replies, **request):
             return _Response(pending.pop(0))
 
     monkeypatch.setattr(loop, "build_opener", lambda *handlers: _Opener())
+    monkeypatch.setattr(loop, "SCREENSHOT_RETAKE_WAIT_S", 0)
     _FakeDesktopEnv.executed = []
+    _FakeDesktopEnv.first_shot = request.pop("first_shot", _SHOT)
+    _FakeDesktopEnv.controller = _FakeController()
+    _FakeDesktopEnv.controller.retakes = list(request.pop("retakes", []))
     task = tmp_path / "task.json"
     task.write_text(json.dumps({"instruction": "synthetic"}), encoding="utf-8")
     full = {"screen_width": 100, "screen_height": 100, "max_steps": 15, "action_pause_s": 0, "task_timeout_s": 60,
@@ -570,6 +595,57 @@ def test_max_invalid_replies_bounds_the_retries_and_the_task_is_still_graded(tmp
     assert (result["invalid_replies"], executed) == (1, [])
     result, _, _ = _run_loop(tmp_path, monkeypatch, [_BARE, "x", "x", "x"], max_invalid_replies=2)
     assert result["error"] == "model_response_invalid" and result["invalid_replies"] == 3 and result["steps"] == 1
+
+
+# ----------------------------------------------- screenshots the endpoint would refuse
+@pytest.mark.parametrize("data, problem", [
+    (b"", "empty"), (None, "empty"), ("text", "empty"),
+    (b"\xff\xd8\xff\xe0 jpeg", "signature"), (b"png", "signature"),
+    (_SHOT + b"\x00" * 100, "size"),
+])
+def test_a_screenshot_check_names_the_failed_check(data, problem):
+    loop = _loop_module()
+    assert loop.screenshot_problem(data, max_bytes=64) == problem
+    assert loop.screenshot_problem(_SHOT, max_bytes=64) is None
+
+
+def test_an_invalid_screenshot_is_retaken_before_the_model_is_asked(tmp_path, monkeypatch):
+    result, executed, asked = _run_loop(tmp_path, monkeypatch, ["DONE"], first_shot=b"", retakes=[b"\x00" * 8])
+    assert result["error"] is None and result["scored"] and executed == ["DONE"]
+    assert _FakeDesktopEnv.controller.calls == 2 and asked == ["none"]
+    assert "screenshot_invalid" not in result
+
+
+def test_a_screenshot_still_invalid_after_two_retakes_ends_the_task_without_a_model_call(tmp_path, monkeypatch):
+    bad = b"\xff\xd8\xff\xe0" + b"\x00" * 40
+    result, executed, asked = _run_loop(tmp_path, monkeypatch, [], first_shot=b"",
+                                        retakes=[RuntimeError("vm"), bad])
+    assert result["error"] == "screenshot_invalid" and result["scored"] and result["score"] == 1.0
+    assert (executed, asked, _FakeDesktopEnv.controller.calls) == ([], [], 2)
+    assert result["screenshot_invalid"] == {"check": "signature", "bytes": 44, "head": bad[:8].hex()}
+
+
+def test_a_screenshot_over_the_adapter_limit_is_refused_by_size(tmp_path, monkeypatch):
+    big = _SHOT + b"\x00" * 200
+    result, _, asked = _run_loop(tmp_path, monkeypatch, [], first_shot=big, retakes=[big, big],
+                                 screenshot_limits={"max_bytes": 100})
+    assert result["error"] == "screenshot_invalid" and asked == []
+    assert result["screenshot_invalid"] == {"check": "size", "bytes": len(big), "head": _SHOT[:8].hex()}
+    loop, runner = _loop_module(), _runner_module()
+    parsed = runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(result))
+    assert parsed["error"] == "screenshot_invalid" and parsed["screenshot_invalid"] == result["screenshot_invalid"]
+
+
+@pytest.mark.parametrize("facts", [
+    {"check": "size", "bytes": 1}, {"check": "other", "bytes": 1, "head": "00"},
+    {"check": "size", "bytes": -1, "head": "00"}, {"check": "size", "bytes": 1, "head": "zz"},
+    {"check": "size", "bytes": 1, "head": "00" * 9}, {"check": "size", "bytes": True, "head": "00"}, "size",
+])
+def test_malformed_screenshot_facts_are_refused(facts):
+    loop, runner = _loop_module(), _runner_module()
+    with pytest.raises(runner.OsWorldRunnerError, match="loop_result_invalid"):
+        runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
+            {"score": 0, "scored": True, "steps": 0, "error": "screenshot_invalid", "screenshot_invalid": facts}))
 
 
 def test_max_invalid_replies_is_an_adapter_option_with_the_upstream_default():
