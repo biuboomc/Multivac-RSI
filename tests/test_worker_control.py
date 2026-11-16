@@ -19,6 +19,15 @@ from rsiplat.compute.worker_control_ssh import SshWorkerControlClient
 from rsiplat.compute.lease import ExecResult
 
 
+def _with_src_on_path(env):
+    """Child interpreters import this checkout's src/, not whatever rsiplat the host may have installed.
+
+    pyproject's ``pythonpath = ["src"]`` only reaches the pytest process itself.
+    """
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    return {**env, "PYTHONPATH": src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")}
+
+
 def _worker(root, ready, stop):
     root = Path(root)
     def launch(resource, request):
@@ -80,7 +89,8 @@ c=WorkerControlClient(sys.argv[1],resource='original-worker',authority_sha256='a
 c.begin(ExecutionRequest('original',(sys.executable,'-c',sys.argv[2]),{'SECRET_SENTINEL':'memory-only'},10))
 os._exit(23)
 '''
-    controller = subprocess.run([sys.executable, '-c', script, str(root / 'control.sock'), command], timeout=10)
+    controller = subprocess.run([sys.executable, '-c', script, str(root / 'control.sock'), command], timeout=10,
+                                env=_with_src_on_path(os.environ))
     assert controller.returncode == 23 and process.is_alive()
     # A fresh client/controller performs only original lookup/observation.
     fresh = WorkerControlClient(root / 'control.sock', resource='original-worker', authority_sha256='a'*64)

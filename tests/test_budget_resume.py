@@ -4,11 +4,21 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+import os
 
 import pytest
 
 from rsiplat.budget import Budget, Ledger, LedgerKind, LedgerIntegrityError
 from rsiplat.spec import BudgetSpec
+
+
+def _with_src_on_path(env):
+    """Child interpreters import this checkout's src/, not whatever rsiplat the host may have installed.
+
+    pyproject's ``pythonpath = ["src"]`` only reaches the pytest process itself.
+    """
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    return {**env, "PYTHONPATH": src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")}
 
 
 class _Clocks:
@@ -197,7 +207,7 @@ print(json.dumps({'tokens':budget.remaining().llm_tokens,'records':len(ledger.of
     'started':ledger.of_kind(LedgerKind.NOTE)[0].data['started_at_wall']}))
 '''
     result=subprocess.run([sys.executable,'-c',program,str(path)],
-        capture_output=True,text=True,check=True,timeout=30)
+        capture_output=True,text=True,check=True,timeout=30,env=_with_src_on_path(os.environ))
     restored=json.loads(result.stdout)
     assert restored['tokens']==87 and restored['records']==1
     assert restored['started']==budget.ledger.of_kind(LedgerKind.NOTE)[0].data['started_at_wall']

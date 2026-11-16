@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -34,6 +35,15 @@ from rsiplat.host import Host
 from conftest import make_task
 
 _KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb0nJ3ZK0bZ1W8ZcV0h8n8a0bq3o5m9rZQyYb0dYx9P agent@x"
+
+
+def _with_src_on_path(env):
+    """Child interpreters import this checkout's src/, not whatever rsiplat the host may have installed.
+
+    pyproject's ``pythonpath = ["src"]`` only reaches the pytest process itself.
+    """
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    return {**env, "PYTHONPATH": src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")}
 
 
 def _sh(script: str, home, **env) -> subprocess.CompletedProcess:
@@ -165,7 +175,7 @@ def test_tunnel_relays_bytes_and_release_revokes(ssh_host):
     grant_id = grant["result"]["grant_id"]
     assert grant["result"]["user"] == getpass.getuser()
     assert f"rsiplat:{grant_id}" in (home / ".ssh" / "authorized_keys").read_text()
-    env = {**os.environ}
+    env = _with_src_on_path(os.environ)
     proxy = subprocess.run([sys.executable, "-m", "rsiplat.agent_cli", "ssh-proxy", lid, grant_id],
                            input=b"ping over the gate", capture_output=True, env=env, timeout=30)
     assert proxy.returncode == 0, proxy.stderr
@@ -196,7 +206,7 @@ def test_tunnel_through_the_worker_gate_relay(tmp_path):
             _sock, lid = _worker(host)
             grant = call_gate(path, {"op": "lease.ssh_grant", "id": lid, "public_key": _KEY})
             assert grant["ok"], grant
-            env = {**os.environ, "RSI_AGENT_GATE": path}
+            env = _with_src_on_path({**os.environ, "RSI_AGENT_GATE": path})
             env.pop("RSI_AGENT_GATE_TOKEN", None)
             proxy = subprocess.run([sys.executable, "-m", "rsiplat.agent_cli", "ssh-proxy", lid,
                                     grant["result"]["grant_id"]],
@@ -241,6 +251,7 @@ def test_real_sshd_session_through_the_gate(tmp_path, monkeypatch):
                     pytest.skip(f"sshd cannot run here: {sshd.stderr.read().decode()[-300:]}")
                 time.sleep(0.1)
         monkeypatch.setenv("RSIPLAT_SSH_DIR", str(tmp_path / "agent-ssh"))
+        monkeypatch.setenv("PYTHONPATH", _with_src_on_path(os.environ)["PYTHONPATH"])  # ssh's ProxyCommand
         host = Host.create(_task(), SshLocalBackend(tmp_path / "units", home, port), tmp_path / "run")
         try:
             host.start_agent_gate()
