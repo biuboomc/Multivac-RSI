@@ -372,8 +372,17 @@ class AgentGateHandler:
                             "handoff_reconciled": reconciled,
                             "next_step": "this identity holds no submission in the Broker; "
                                          "submit the same candidate under it once more"})
-            return _ok(self._with_handoff_reconciliation(broker.attempt_status(req), identifier,
-                                                         reconciled=reconciled))
+            answer = self._with_handoff_reconciliation(broker.attempt_status(req), identifier,
+                                                       reconciled=reconciled)
+            if reconciled.get(identifier) == "conflict" and isinstance(answer, dict):
+                # The Broker holds a submission under this identity that is not
+                # the one the handoff recorded. In v02lora-chain-20261117b the
+                # Agent had submitted the same attempt id directly, beside its
+                # own training handoff, and then had no operation that said so.
+                answer = {**answer, "next_step": "this attempt identity holds a submission that is "
+                                                 "not the one your training handoff recorded; "
+                                                 "evaluate the candidate under a new attempt_id"}
+            return _ok(answer)
         if op == "eval.wait":
             return _ok(broker.wait_attempt(req))
         if op == "eval.cancel":

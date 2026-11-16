@@ -104,7 +104,14 @@ class EvaluationHandoffs:
         expected={'attempt_id':entry['id'],'kind':request['kind'],'rationale':request['rationale'],
             'changed_surface':request['changed_surface'],'artifact_sha256':payload['artifact_sha256'],
             'provenance':payload['provenance']}
-        if identity!=expected:raise ValueError('Broker handoff source or metadata differs')
+        if identity!=expected:
+            # On the restore path this is an integrity alarm and stays one. On
+            # the live path it must not be: an observation that raises leaves
+            # the Agent with no operation that answers, which is the very
+            # thing this reconciliation exists to fix. It is reported instead,
+            # and the entry stays unresolved -- nothing is redispatched.
+            if not allow_resubmit:raise ValueError('Broker handoff source or metadata differs')
+            return 'conflict'
         if entry['ack'] is None:
             observed=evaluator.attempt_status({'attempt_id':entry['id']})
             ack={'attempt_id':entry['id'],'accepted':True,'status':observed['status']}
@@ -147,19 +154,19 @@ class EvaluationHandoffs:
             previous=self._entries.get(identifier)
             if previous is not None:
                 if previous['binding']!=binding:raise TaskActionError('evaluation identity already binds another request')
-                if previous['unresolved']:
-                    if not previous.get('resubmit_allowed'):
-                        raise TaskActionError('evaluation acknowledgment is unresolved; observe it with '
-                            +self.OBSERVE_OPERATION+' (attempt_id '+identifier+'), which reconciles this '
-                            'submission against the Broker, before submitting it again')
-                    # The observation found no submission under this identity in
-                    # the Broker, so this dispatch never landed: repeating the
+                if previous.get('resubmit_allowed'):
+                    # The Broker has been asked and holds nothing under this
+                    # identity, so this dispatch never landed: repeating the
                     # same binding once is a first attempt, not a redispatch.
                     # The allowance is spent here, whether or not it succeeds.
                     previous['resubmit_allowed']=False
                     entry=previous
                     self.journal.append('evaluation_handoff_redispatched',attempt_id=identifier,
                                         manifest_sha256=entry['manifest_sha256'])
+                elif previous['unresolved']:
+                    raise TaskActionError('evaluation acknowledgment is unresolved; observe it with '
+                        +self.OBSERVE_OPERATION+' (attempt_id '+identifier+'), which reconciles this '
+                        'submission against the Broker, before submitting it again')
                 elif previous['ack'] is None:return {'attempt_id':identifier,'submission_pending':True}
                 else:return {**previous['ack'],**evaluator.attempt_status({'attempt_id':identifier})}
             else:
@@ -174,8 +181,36 @@ class EvaluationHandoffs:
             with self._lock:self._complete(entry,ack)
             return ack
         except Exception:
-            with self._lock:entry['unresolved']=True
+            with self._lock:self._settle_failed_dispatch(evaluator,entry)
             raise
+
+    def _settle_failed_dispatch(self,evaluator,entry):
+        """What became of a dispatch whose call raised: ask, do not assume.
+
+        Every such dispatch used to be latched as uncertain -- a plain policy
+        refusal included. In run v02lora-chain-20261117b the Broker refused a
+        submission outright ("request and complete the configured reference
+        evaluation first"), the registry latched that refusal, and the Agent's
+        only attempt identity was never usable again.
+
+        One question settles it. The Broker holding nothing means the dispatch
+        did not land, so the identity is free for one more submission once the
+        Agent has fixed what the refusal told it. The Broker holding it means
+        it landed, and the latch stands until an observation reconciles it --
+        uncertainty is still never redispatched, it is just no longer assumed.
+        """
+        try:
+            identity=evaluator.submission_identity(entry['id'])
+        except Exception:
+            entry['unresolved']=True
+            return
+        if identity is None:
+            entry['unresolved']=False
+            entry['resubmit_allowed']=True
+            self.journal.append('evaluation_handoff_not_dispatched',attempt_id=entry['id'],
+                                manifest_sha256=entry['manifest_sha256'])
+            return
+        entry['unresolved']=True
 
     def reconcile(self,evaluator,validate_source):
         """Observe original Broker identities; never call submit_artifact here.

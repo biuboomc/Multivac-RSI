@@ -1,26 +1,29 @@
-"""A handoff whose dispatch raised: observing it is the way out.
+"""A handoff whose dispatch raised: ask the Broker, then observe if unsure.
 
-``EvaluationHandoffs`` latches an acknowledgment whose ``submit_artifact``
-call raised, so that uncertainty never causes a redispatch. What was missing
-was any way for the Agent to *resolve* that latch: the refusal told it to
-"observe the original attempt", the only code that cleared the latch was the
-restore path, and an Agent that hit it spent the rest of its generation being
-refused -- which is exactly what happened in run v02lora-chain-20261116e, where
-``eval.wait --timeout 30`` kept timing out against an evaluation that brings up
-its own server, the first dispatch raised, and the generation ended with no
-candidate at all.
+``EvaluationHandoffs`` must never repeat a dispatch that may have landed. It
+used to achieve that by assuming the worst of every failure: any exception from
+``submit_artifact`` latched the attempt identity, and nothing the Agent could
+call cleared the latch.
 
-So an observation now reconciles it, against the Broker, and the two answers
-differ: a submission the Broker holds is acknowledged from what the Broker
-says, and a submission it does not hold frees the identity for exactly one
-more attempt -- which is not a redispatch, because the dispatch is known not
-to have landed.
+Two real runs showed what that costs. In v02lora-chain-20261116e a timed-out
+observation left the latch on and gen0's Agent spent ~240 steps being refused,
+ending with no candidate. In v02lora-chain-20261117b the Broker *refused* a
+submission outright -- "request and complete the configured reference
+evaluation first" -- the registry latched that refusal too, and the Agent's
+only attempt identity was never usable again; it ended in a progress error.
+
+So a failed dispatch now asks the Broker what became of it. Nothing it holds
+means nothing landed, and the identity is free for one more submission once
+the Agent has fixed what the refusal told it. Something it holds means the
+latch stands until an observation reconciles it -- and an observation reports
+what it found, including a conflict, rather than raising at the Agent.
 """
 import json
 
 import pytest
 
 from rsiplat.agent_gate import AgentGateHandler
+from rsiplat.eval_broker import EvalBrokerError
 from test_configured_training import prepared  # noqa: F401  (fixture)
 from test_training_agent_entry import entry  # noqa: F401  (fixture)
 from test_training_evaluation_handoff import connected, evaluate  # noqa: F401  (fixture)
@@ -30,7 +33,8 @@ class Raising:
     """The Broker, with a dispatch whose call raises.
 
     ``landed`` decides what the Agent is left with: a submission the Broker
-    recorded before the call failed, or no submission at all.
+    recorded before the call failed, or no submission at all -- which is what
+    a policy refusal looks like from here.
     """
 
     def __init__(self, broker, *, landed, times=1):
@@ -47,7 +51,10 @@ class Raising:
             if self.landed:
                 self.dispatched += 1
                 self.original(request, source, **kwargs)
-            raise RuntimeError('observation timed out while acknowledging the submission')
+            # The Broker's own error type, because that is what reaches the
+            # Agent: a bare exception is reported as "research operation
+            # failed; private diagnostics retained" and tells it nothing.
+            raise EvalBrokerError('request and complete the configured reference evaluation first')
         self.dispatched += 1
         return self.original(request, source, **kwargs)
 
@@ -72,75 +79,119 @@ def trained(cli, write, job='owned'):
     return job
 
 
-def test_a_dispatch_that_never_reached_the_broker_is_freed_by_observing_it(connected):
+def refused(cli, job, attempt='owned-eval'):
+    return cli('evaluate', job, '--attempt-id', attempt,
+               '--rationale', 'Agent selected this trained candidate',
+               '--changed-surface', 'training_data', ok=False)
+
+
+def handoff_events(host):
+    rows = [json.loads(line) for line in
+            (host.run_dir / 'monitor_trajectory.jsonl').read_text().splitlines()]
+    return [row['event'] for row in rows if row['event'].startswith('evaluation_handoff')]
+
+
+def test_a_dispatch_that_never_reached_the_broker_frees_its_identity(connected):
+    """The v02lora-chain-20261117b cascade: a refusal is not uncertainty."""
     host, action, cli, write, broker = connected
     dispatch = Raising(broker, landed=False).install()
     job = trained(cli, write)
 
-    assert dispatch.dispatched == 0
-    evaluate(cli, job, 'owned-eval', ok=False)
-
-    # Refused, and the refusal names the call that resolves it rather than
-    # asking for an observation the Agent cannot identify.
-    refused = cli('evaluate', job, '--attempt-id', 'owned-eval',
-                  '--rationale', 'Agent selected this trained candidate',
-                  '--changed-surface', 'training_data', ok=False)
-    assert 'eval.attempt_status' in json.dumps(refused)
-    assert 'owned-eval' in json.dumps(refused)
-
-    # Observing it asks the Broker, which holds nothing under this identity.
-    seen = observe(action, broker, 'owned-eval')
-    assert seen['handoff_reconciled'] == {'owned-eval': 'absent'}
-    assert seen['submission_absent'] is True
-
-    # So submitting it again is a first attempt, and it is evaluated.
+    # The Broker's refusal reaches the Agent, as it should.
+    assert 'reference evaluation first' in json.dumps(evaluate(cli, job, 'owned-eval', ok=False))
+    # And the identity is free at once -- the registry asked the Broker, which
+    # holds nothing -- so the same attempt goes through without an observation.
     accepted = evaluate(cli, job, 'owned-eval')['result']
     assert accepted['attempt_id'] == 'owned-eval'
     assert broker.wait_attempt({'attempt_id': 'owned-eval', 'timeout_s': 60})['status'] == 'completed'
-    assert dispatch.dispatched == 1, 'the failed call never reached the Broker'
+    assert dispatch.dispatched == 1, 'the refused call never reached the Broker'
+    events = handoff_events(host)
+    assert 'evaluation_handoff_not_dispatched' in events
+    assert 'evaluation_handoff_redispatched' in events
 
 
-def test_a_dispatch_that_landed_is_acknowledged_by_observing_it(connected):
+def test_every_failure_that_did_not_land_frees_the_identity_again(connected):
+    """Each attempt is a first attempt; the Broker's own limits stop a loop."""
+    host, action, cli, write, broker = connected
+    dispatch = Raising(broker, landed=False, times=2).install()
+    job = trained(cli, write)
+    evaluate(cli, job, 'owned-eval', ok=False)
+    evaluate(cli, job, 'owned-eval', ok=False)
+    evaluate(cli, job, 'owned-eval')
+    assert dispatch.dispatched == 1
+    assert broker.wait_attempt({'attempt_id': 'owned-eval', 'timeout_s': 60})['status'] == 'completed'
+
+
+def test_a_dispatch_that_landed_is_latched_and_observing_it_acknowledges_it(connected):
     host, action, cli, write, broker = connected
     dispatch = Raising(broker, landed=True).install()
     job = trained(cli, write)
 
     evaluate(cli, job, 'owned-eval', ok=False)
     assert dispatch.dispatched == 1
+    # It landed, so the identity is not free: a blind resubmit is refused, and
+    # the refusal names the call that resolves it.
+    assert 'eval.attempt_status' in json.dumps(refused(cli, job))
 
     seen = observe(action, broker, 'owned-eval')
     assert seen['handoff_reconciled'] == {'owned-eval': 'acknowledged'}
-    assert 'submission_absent' not in seen
     assert seen['attempt_id'] == 'owned-eval'
-
-    # The acknowledgment is sealed from what the Broker says, so a further
-    # submission reports it instead of dispatching a second one.
     again = evaluate(cli, job, 'owned-eval')['result']
     assert again['accepted'] is True
     assert dispatch.dispatched == 1, 'an acknowledged submission is never dispatched again'
     assert broker.wait_attempt({'attempt_id': 'owned-eval', 'timeout_s': 60})['status'] == 'completed'
 
 
-def test_the_allowance_is_one_submission_and_an_observation_each_time(connected):
-    """A freed identity that fails again is latched again, not freed again."""
+def test_a_broker_that_cannot_be_asked_leaves_the_latch_on(connected):
+    """The one genuinely uncertain case, and the observation that resolves it."""
     host, action, cli, write, broker = connected
-    dispatch = Raising(broker, landed=False, times=2).install()
+    dispatch = Raising(broker, landed=False).install()
     job = trained(cli, write)
+    identity = broker.submission_identity
 
-    evaluate(cli, job, 'owned-eval', ok=False)
-    assert observe(action, broker, 'owned-eval')['handoff_reconciled'] == {'owned-eval': 'absent'}
-    evaluate(cli, job, 'owned-eval', ok=False)
-    refused = cli('evaluate', job, '--attempt-id', 'owned-eval',
-                  '--rationale', 'Agent selected this trained candidate',
-                  '--changed-surface', 'training_data', ok=False)
-    assert 'eval.attempt_status' in json.dumps(refused)
+    def unavailable(attempt_id):
+        raise RuntimeError('the Broker cannot be reached right now')
 
-    # And the second observation frees it once more, for a dispatch that now
-    # succeeds: the allowance is per observation, never standing.
+    broker.submission_identity = unavailable
+    evaluate(cli, job, 'owned-eval', ok=False)
+    assert 'eval.attempt_status' in json.dumps(refused(cli, job)), 'unknown is still never redispatched'
+
+    broker.submission_identity = identity
     assert observe(action, broker, 'owned-eval')['handoff_reconciled'] == {'owned-eval': 'absent'}
     evaluate(cli, job, 'owned-eval')
     assert dispatch.dispatched == 1
     assert broker.wait_attempt({'attempt_id': 'owned-eval', 'timeout_s': 60})['status'] == 'completed'
+
+
+def test_a_conflicting_identity_is_reported_to_the_agent_not_raised(connected):
+    """An observation that raises leaves the Agent with no answer at all.
+
+    This is what wedged gen0 in v02lora-chain-20261117b: eval.status and
+    eval.attempt_status both failed with "Broker handoff source or metadata
+    differs", so every operation the Agent had either refused it or errored.
+    """
+    host, action, cli, write, broker = connected
+    Raising(broker, landed=True).install()
+    job = trained(cli, write)
+    evaluate(cli, job, 'owned-eval', ok=False)
+
+    def different(attempt_id):
+        return {'attempt_id': attempt_id, 'kind': 'final_model', 'rationale': 'somebody else',
+                'changed_surface': 'training_data', 'artifact_sha256': 'a' * 64, 'provenance': {}}
+
+    broker.submission_identity = different
+    seen = observe(action, broker, 'owned-eval')
+    assert seen['handoff_reconciled'] == {'owned-eval': 'conflict'}
+    # And the answer says what to do about it, which is the point of
+    # answering at all: that identity is spoken for, so use a fresh one.
+    assert 'new attempt_id' in seen['next_step']
+    # And it is still not redispatched: a conflict is not permission.
+    assert 'eval.attempt_status' in json.dumps(refused(cli, job))
+
+    # The restore path keeps raising on the same mismatch, which is where an
+    # identity that differs really is an integrity alarm.
+    with pytest.raises(ValueError, match='source or metadata differs'):
+        action.handoffs.reconcile(broker, lambda payload: None)
 
 
 def test_observing_an_attempt_with_nothing_unresolved_changes_nothing(connected):
@@ -155,20 +206,3 @@ def test_observing_an_attempt_with_nothing_unresolved_changes_nothing(connected)
     unknown = gate(action, broker).handle({'op': 'eval.attempt_status',
                                            'attempt_id': 'never-submitted'})
     assert 'result' not in unknown and 'error' in unknown
-
-
-def test_the_journal_records_what_the_observation_resolved(connected):
-    host, action, cli, write, broker = connected
-    Raising(broker, landed=False).install()
-    job = trained(cli, write)
-    evaluate(cli, job, 'owned-eval', ok=False)
-    observe(action, broker, 'owned-eval')
-    evaluate(cli, job, 'owned-eval')
-
-    events = [json.loads(line) for line in
-              (host.run_dir / 'monitor_trajectory.jsonl').read_text().splitlines()]
-    kinds = [row['event'] for row in events if row['event'].startswith('evaluation_handoff')]
-    assert 'evaluation_handoff_observed' in kinds
-    assert 'evaluation_handoff_redispatched' in kinds
-    observed = next(row for row in events if row['event'] == 'evaluation_handoff_observed')
-    assert observed['attempt_id'] == 'owned-eval' and observed['outcome'] == 'absent'
