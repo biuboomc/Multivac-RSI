@@ -175,11 +175,14 @@
             "queue_timeout_s": 7200,
             "cpu": 4,
             "mem_gb": 16,
+            "egress": "driver_only",
+            "egress_violation": "record",
             "environment": {
               "DSH_PERMISSION_MODE": "danger-full-access",
               "RSI_DSH_FILE_TOOLS": "shell",
               "RSI_MAX_TOKENS": "32768",
-              "RSI_DSH_CONTEXT_WINDOW": "131072"
+              "RSI_DSH_CONTEXT_WINDOW": "131072",
+              "RSI_DSH_WEB_TOOLS": "disabled"
             }
           },
           "counts": {

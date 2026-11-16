@@ -140,3 +140,14 @@ def test_the_managed_driver_lease_is_admitted(name):
     assert overrides["roles"]["deploy"] == {"max_gpu": 1, "network": "open"}
     assert overrides["budget"]["max_cpu_per_lease"] >= config["driver_service"]["options"]["cpu"]
     assert overrides["budget"]["max_concurrent_gpus"] == 1
+
+
+@pytest.mark.parametrize("name", sorted(CONFIGS))
+def test_evaluated_sessions_have_no_web_tools_and_watched_egress(name):
+    """In aisle-color001-smoke-20261117i an evaluated session tried web_fetch,
+    web_search (which posts to a third-party API with the session's Driver
+    credential), git clone, urllib and pip against the task's upstream
+    repository. None connected only because the pod had no route out."""
+    session = load(name)["task_setup"]["options"]["evaluation"]["options"]["session"]
+    assert session["environment"]["RSI_DSH_WEB_TOOLS"] == "disabled"
+    assert session["egress"] == "driver_only" and session["egress_violation"] == "record"
