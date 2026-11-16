@@ -18,7 +18,15 @@ class GpqaHarnessEvaluation:
     def __init__(self, *, worker_image, runtime_source_root, reference_id, service="configured-driver",
                  driver=None, driver_transport=None,
                  python="python3", concurrency=4, session_timeout_s=1800, request_timeout_s=1800,
-                 execution_timeout_s=21600, queue_timeout_s=7200, cpu=8, mem_gb=32, environment=None):
+                 execution_timeout_s=21600, queue_timeout_s=7200, cpu=8, mem_gb=32, environment=None,
+                 session_trace_max_bytes=None):
+        # Bytes of evaluated sessions' native traces each evaluation keeps
+        # (score_backends/harness_session_evidence; default 256 MiB, 0 none).
+        # Kept out of the protocol, so it does not change the fingerprint.
+        from rsiplat.score_backends.harness_session_evidence import (DEFAULT_SESSION_TRACE_MAX_BYTES,
+                                                                     parse_trace_cap)
+        self.session_trace_max_bytes = parse_trace_cap(
+            DEFAULT_SESSION_TRACE_MAX_BYTES if session_trace_max_bytes is None else session_trace_max_bytes)
         self.image, self.runtime_source_root, self.service = worker_image, Path(runtime_source_root), service
         if (driver is None) != (driver_transport is None):
             raise ValueError("an external session driver requires driver and driver_transport together")
@@ -75,7 +83,8 @@ class GpqaHarnessEvaluation:
         from rsiplat.score_backends.rsibench_gpqa_harness import GpqaHarnessScorer, register_gpqa_harness_evaluation
         host = context.host
         self.scorer = GpqaHarnessScorer(host, image=self.image, runtime_source_root=self.runtime_source_root,
-                                        service=self.service, protocol=self.protocol, forbidden_agent_root=workspace)
+                                        service=self.service, protocol=self.protocol, forbidden_agent_root=workspace,
+                                        session_trace_max_bytes=self.session_trace_max_bytes)
         register_gpqa_harness_evaluation(registry, scorer=self.scorer, profile=self.profile,
                                          fingerprint=self.fingerprint,
                                          baseline_receipt_path=host.run_dir / "heval/baseline_receipt.json")

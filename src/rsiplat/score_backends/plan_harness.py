@@ -168,8 +168,14 @@ class PlanHarnessScorer:
     """Candidate harness -> one session per instance -> plans -> the task's checker."""
 
     def __init__(self, host, runner, protocol, *, splits_root, brief, session_channels, sources,
-                 runtime_source_root, forbidden_agent_root=None):
+                 runtime_source_root, forbidden_agent_root=None, session_trace_max_bytes=None):
+        from rsiplat.score_backends.harness_session_evidence import (DEFAULT_SESSION_TRACE_MAX_BYTES,
+                                                                     parse_trace_cap)
         self.host, self.runner, self.protocol = host, runner, thaw_json(protocol)
+        # Not part of the protocol: how much evidence is kept does not change
+        # what is measured, so it must not change the evaluator's fingerprint.
+        self.session_trace_max_bytes = parse_trace_cap(
+            DEFAULT_SESSION_TRACE_MAX_BYTES if session_trace_max_bytes is None else session_trace_max_bytes)
         self.splits_root, self.brief = Path(splits_root), brief
         self.channels, self.sources = list(session_channels), dict(sources)
         self.runtime_source_root = Path(runtime_source_root)
@@ -285,8 +291,11 @@ class PlanHarnessScorer:
         detail = json.loads((run_dir / "checker" / "private_instance_results.json").read_text(encoding="utf-8"))
         metrics = dict(raw["metrics"])
         metrics.update(count_metrics(self.protocol["counts"], detail, ids))
+        from rsiplat.score_backends.harness_session_evidence import token_receipt
+        tokens = token_receipt(rows)
         summary = {"split": split, "instances": len(ids), "sessions_ok": sum(r.get("status") == "ok" for r in rows),
-                   "plans_extracted": len(plans), "plans_sha256": plans, "metrics": metrics}
+                   "plans_extracted": len(plans), "plans_sha256": plans, "metrics": metrics,
+                   "session_tokens": tokens}
         (run_dir / "plan_harness.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n",
                                                    encoding="utf-8")
         if rows and not summary["sessions_ok"]:
@@ -294,7 +303,7 @@ class PlanHarnessScorer:
             raise BackendError("no harness evaluation session completed; see Host sessions.jsonl")
         return {"status": "passed", "split": split, "instances": ids, "metrics": metrics,
                 "per_task": raw.get("per_task"), "output_artifact_sha256": raw["output_artifact_sha256"],
-                "sessions_ok": summary["sessions_ok"], "plans_extracted": len(plans)}
+                "sessions_ok": summary["sessions_ok"], "plans_extracted": len(plans), "session_tokens": tokens}
 
     def _sessions(self, candidate, split, ids, run_dir, driver, driver_environment, credential):
         from rsiplat.agent_cpu import stage_platform_runtime
@@ -382,6 +391,10 @@ class PlanHarnessScorer:
             artifact = compute.get(lease, "/job/out/answers.jsonl")
             rows = [json.loads(line) for line in
                     self.host.artifacts.resolve(artifact).read_text(encoding="utf-8").splitlines() if line]
+            # Before the release: the traces exist only in the lease.
+            from rsiplat.score_backends.harness_session_evidence import retain_session_traces
+            retain_session_traces(compute, lease, rows, run_dir / "sessions", max_bytes=self.session_trace_max_bytes,
+                                  resolve=self.host.artifacts.resolve)
         finally:
             compute.release(lease)
         if [row.get("id") for row in rows] != ids:
@@ -458,6 +471,10 @@ class PlanHarnessAdapter:
         metadata = {"split": target["split"], "instances": len(raw["instances"]),
                     "output_artifact_sha256": raw["output_artifact_sha256"], "score": self.protocol["metric"]["score"],
                     "sessions_ok": raw["sessions_ok"], "plans_extracted": raw["plans_extracted"]}
+        if isinstance(raw.get("session_tokens"), Mapping):
+            # Per-session token totals read from the retained traces (Host-side
+            # receipt only; project_feedback shows the Agent metrics alone).
+            metadata["session_tokens"] = thaw_json(raw["session_tokens"])
         if target.get("feedback") == PER_TASK:
             rows = raw.get("per_task")
             if not isinstance(rows, Mapping) or sorted(rows) != sorted(raw["instances"]):

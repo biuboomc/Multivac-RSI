@@ -27,6 +27,9 @@ from rsiplat.score_backends.rsibench_gpqa_weights import extract_letter
 ADAPTER = "rsibench_gpqa_harness"
 CANDIDATE_KIND = "agent_harness"
 PROMPT_SUFFIX = "\n\nChoose A, B, C, or D. End your response with a separate line FINAL: X."
+#: Written beside the evaluation receipt: per-session token totals, which the
+#: adapter records in the receipt's metadata.
+SESSION_TOKENS = "session_tokens.json"
 _SOURCES = ("score_backends/rsibench_gpqa_harness.py", "score_backends/dsh_harness_worker.py",
             "score_backends/rsibench_gpqa_evaluation.py", "self_iteration.py", "runner/engines.py")
 
@@ -42,8 +45,15 @@ def harness_fingerprint(profile: EvalProfile, image: str, protocol: dict) -> str
 class GpqaHarnessScorer:
     """Callable for the GPQA adapter: candidate harness -> answer letters."""
 
-    def __init__(self, host, *, image, runtime_source_root, service, protocol, forbidden_agent_root=None):
+    def __init__(self, host, *, image, runtime_source_root, service, protocol, forbidden_agent_root=None,
+                 session_trace_max_bytes=None):
+        from rsiplat.score_backends.harness_session_evidence import (DEFAULT_SESSION_TRACE_MAX_BYTES,
+                                                                     parse_trace_cap)
         self.host, self.image, self.service = host, image, service
+        # Not part of the protocol, so not of the fingerprint: it changes what
+        # is kept, not what is measured.
+        self.session_trace_max_bytes = parse_trace_cap(
+            DEFAULT_SESSION_TRACE_MAX_BYTES if session_trace_max_bytes is None else session_trace_max_bytes)
         self.runtime_source_root = Path(runtime_source_root)
         self.protocol = dict(protocol)
         self.forbidden_agent_root = Path(forbidden_agent_root).resolve() if forbidden_agent_root else None
@@ -107,7 +117,8 @@ class GpqaHarnessScorer:
             finally:
                 proxy.close()
 
-    def __call__(self, path: Path, profile: EvalProfile, *, baseline: bool = False, provenance=None) -> dict[str, str]:
+    def __call__(self, path: Path, profile: EvalProfile, *, baseline: bool = False, provenance=None,
+                 run_dir: Path | None = None) -> dict[str, str]:
         from rsiplat.self_iteration import validate_harness
         candidate = Path(path).resolve()
         if baseline and (self.baseline_reference is None or candidate != self.baseline_reference.resolve()):
@@ -116,9 +127,9 @@ class GpqaHarnessScorer:
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
         validate_harness(candidate)
         with self._session_driver() as (driver, driver_environment, credential):
-            return self._evaluate(candidate, profile, baseline, driver, driver_environment, credential)
+            return self._evaluate(candidate, profile, baseline, driver, driver_environment, credential, run_dir)
 
-    def _evaluate(self, candidate, profile, baseline, driver, driver_environment, credential):
+    def _evaluate(self, candidate, profile, baseline, driver, driver_environment, credential, run_dir=None):
         from rsiplat.agent_cpu import stage_platform_runtime
         from rsiplat.compute.lease import LeaseSpec, Role
         from rsiplat.compute.readiness import wait_compute_ready
@@ -168,6 +179,12 @@ class GpqaHarnessScorer:
                 raise RuntimeError("harness evaluation worker failed; see Host worker.json")
             artifact = compute.get(lease, "/job/out/answers.jsonl")
             rows = [json.loads(line) for line in self.host.artifacts.resolve(artifact).read_text(encoding="utf-8").splitlines() if line]
+            # Before the release: the traces exist only in the lease. They go
+            # beside the evaluation's receipt (heval/evaluation_runs/<attempt>)
+            # when the adapter says where that is, else beside this evidence.
+            from rsiplat.score_backends.harness_session_evidence import retain_session_traces
+            retain_session_traces(compute, lease, rows, Path(run_dir or evidence) / "sessions",
+                                  max_bytes=self.session_trace_max_bytes, resolve=self.host.artifacts.resolve)
         finally:
             compute.release(lease)
         if [row.get("id") for row in rows] != [item.id for item in profile.items]:
@@ -176,6 +193,13 @@ class GpqaHarnessScorer:
         (evidence / "sessions.jsonl").write_text("".join(json.dumps({**row, "letter": answers[row["id"]]},
             ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
         sessions_ok = sum(row.get("status") == "ok" for row in rows)
+        from rsiplat.score_backends.harness_session_evidence import token_receipt
+        tokens = token_receipt(rows)
+        (evidence / "session_tokens.json").write_text(json.dumps(tokens, indent=2) + "\n", encoding="utf-8")
+        if run_dir is not None:
+            # Read back by the adapter into the evaluation receipt.
+            Path(run_dir).mkdir(parents=True, exist_ok=True)
+            (Path(run_dir) / SESSION_TOKENS).write_text(json.dumps(tokens, indent=2) + "\n", encoding="utf-8")
         (evidence / "candidate.json").write_text(json.dumps({"harness": str(candidate),
             "purpose": "reference" if baseline else "candidate", "n_items": len(rows),
             "sessions_ok": sessions_ok, "driver_model": model,

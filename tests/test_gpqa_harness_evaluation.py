@@ -371,7 +371,9 @@ def test_session_runs_one_dsh_turn_with_the_candidate_profile(tmp_path, monkeypa
                                   "workroot": str(tmp_path / "sessions"), "driver": {"kind": "local_serve"}}))
     assert dsh_harness_worker.main(["--session", str(config), "0"]) == 0
     row = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert row == {"status": "ok", "final": "FINAL: B", "error": None, "finish_reason": "stop", "trace_events": 0}
+    # No native trace was written, so none is listed and no tokens are counted.
+    assert row == {"status": "ok", "final": "FINAL: B", "error": None, "finish_reason": "stop", "trace_events": 0,
+                   "trace_files": [], "tokens": None}
     assert seen["profile"] == ["harness/dsh/profile/AGENTS.md", "harness/dsh/profile/skills/careful.md"]
     assert seen["config"] == {"agent_driver": {"kind": "local_serve"}}
     assert seen["prompt"] == "Pick one." and seen["session"] == "harness-eval-0000" and seen["stopped"]

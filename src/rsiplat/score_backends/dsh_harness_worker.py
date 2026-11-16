@@ -15,7 +15,9 @@ delivers with the opening turn -- placed before the session starts, named in
 its prompt by the Host, shown to the model by the engine's image tool),
 ``output`` (JSONL path), ``driver`` (AgentDriverSpec fields), ``concurrency``,
 ``session_timeout_s`` and optionally ``credential_file`` holding the key for
-the driver's ``api_key_env``. Each session runs in its own process so a stuck
+the driver's ``api_key_env``. Each row also lists the session's native trace
+files (``trace_files``) and the tokens they record (``tokens``), which the Host
+keeps before it releases the lease (``harness_session_evidence``). Each session runs in its own process so a stuck
 session is killed at its deadline without affecting the others.
 
 The DSH runtime unpacks its native modules (``$HOME/.cache/pkg``) on first
@@ -72,8 +74,12 @@ def _session(config_path: Path, index: int) -> int:
     trace = workdir / ".rsi/harness_trajectory.jsonl"
     if trace.is_file():
         events = sum(1 for _ in trace.open(encoding="utf-8"))
+    # The session's native traces and the tokens they record, for the Host to
+    # keep before it releases the lease (harness_session_evidence).
+    from rsiplat.score_backends.harness_session_evidence import session_trace_summary
     print(json.dumps({"status": result.status, "final": final, "error": result.error,
-                      "finish_reason": meta.get("finish_reason"), "trace_events": events}))
+                      "finish_reason": meta.get("finish_reason"), "trace_events": events,
+                      **session_trace_summary(workdir)}))
     return 0
 
 

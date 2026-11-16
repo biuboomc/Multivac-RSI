@@ -95,7 +95,13 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                  references="references.json", suite="checked plan task", require_offline=True, checksums=None,
                  shards=1, max_output_mb=16, ready_timeout_s=7200, max_evaluator_leases=400,
                  service="configured-driver", driver=None, driver_transport=None, image_input=False,
-                 checker_only=(), feedback_detail="measure"):
+                 checker_only=(), feedback_detail="measure", session_trace_max_bytes=None):
+        # Bytes of evaluated sessions' native traces each evaluation keeps
+        # (score_backends/harness_session_evidence; default 256 MiB, 0 none).
+        from rsiplat.score_backends.harness_session_evidence import (DEFAULT_SESSION_TRACE_MAX_BYTES,
+                                                                     parse_trace_cap)
+        self.session_trace_max_bytes = parse_trace_cap(
+            DEFAULT_SESSION_TRACE_MAX_BYTES if session_trace_max_bytes is None else session_trace_max_bytes)
         plan = _require(plan, _PLAN_FIELDS, {"output"}, "plan")
         plan.setdefault("max_bytes", 262144)
         if isinstance(plan["max_bytes"], bool) or not isinstance(plan["max_bytes"], int) or not 0 < plan["max_bytes"] <= 16 << 20:
@@ -352,7 +358,8 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                                         brief=self.brief, session_channels=self.channels,
                                         sources=self.observation_sources,
                                         runtime_source_root=self.session["runtime_source_root"],
-                                        forbidden_agent_root=workspace)
+                                        forbidden_agent_root=workspace,
+                                        session_trace_max_bytes=self.session_trace_max_bytes)
         register_plan_harness_evaluation(registry, scorer=self.scorer, protocol=self.protocol)
 
     def candidate_digest(self, path):

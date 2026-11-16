@@ -32,6 +32,17 @@ def evaluator_fingerprint(profile: EvalProfile, image: str, runtime_options: Map
     return "rsibench-gpqa@sha256:" + hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
 
 
+def _session_tokens(run_dir: Path) -> dict:
+    """Per-session token totals a harness scorer left beside the receipt, if any."""
+    path = Path(run_dir) / "session_tokens.json"
+    if not path.is_file():
+        return {}
+    try:
+        return {"session_tokens": json.loads(path.read_text(encoding="utf-8"))}
+    except ValueError:
+        return {}
+
+
 class GpqaEvaluationAdapter:
     name = "rsibench_gpqa_heval"
 
@@ -58,8 +69,15 @@ class GpqaEvaluationAdapter:
                 if baseline.get("model_fingerprint") != payload_digest(kind="weights", answers={}, path=reference_path):
                     raise ValueError("baseline receipt differs from bound reference model")
             baseline_score = float(baseline["metrics"]["accuracy"])
-        answers = self.scorer(Path(candidate), self.profile, baseline=True) if reference else self.scorer(
-            Path(candidate),self.profile,provenance=context.get('artifact_source'))
+        # A scorer that keeps per-session evidence is told where this
+        # evaluation's run directory is (heval/evaluation_runs/<attempt>).
+        import inspect
+        try:
+            where = {"run_dir": run_dir} if "run_dir" in inspect.signature(self.scorer).parameters else {}
+        except (TypeError, ValueError):
+            where = {}
+        answers = self.scorer(Path(candidate), self.profile, baseline=True, **where) if reference else self.scorer(
+            Path(candidate),self.profile,provenance=context.get('artifact_source'), **where)
         correct = sum(answers.get(item.id) == item.answer for item in self.profile.items)
         count = len(self.profile.items)
         if not count:
@@ -75,7 +93,8 @@ class GpqaEvaluationAdapter:
                                     str(run_dir / "receipt.json"),
                                     {"samples": count, "split": self.profile.official_eval.dataset_order, "invalid_answers": invalid,
                                      "purpose": "reference" if reference else "candidate", "requester": context.get("requester"),
-                                     **({"reference_id": context["reference_id"]} if reference else {})})
+                                     **({"reference_id": context["reference_id"]} if reference else {}),
+                                     **_session_tokens(run_dir)})
         (run_dir / "receipt.json").write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
         if reference and self.baseline_receipt_path is not None:
             self.baseline_receipt_path.parent.mkdir(parents=True, exist_ok=True)

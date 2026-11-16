@@ -107,6 +107,18 @@ model with the engine's image tool, which sends it as an inline image part, as f
 reads (see [image input](IMAGE_INPUT.md)). Nothing else in the instance directory is placed: the plugin's
 own prompt allowlist decides which text files the prompt carries.
 
+What each evaluated session did is kept with the evaluation (`score_backends/harness_session_evidence.py`,
+both `checked_plan_harness` and `rsibench_gpqa_harness`). The worker lists the session's native traces
+(`qNNNN/harness/dsh/profile/sessions/*/session.v3.jsonl.zstd`) and sums the model usage they record
+(`input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `model_calls`). Before the
+evaluation lease is released the Host copies the traces to
+`heval/evaluation_runs/<attempt>/sessions/<instance>/<session>/`, in instance order, until the
+evaluation's cap is reached, and writes `sessions/retention.json` (kept, skipped at the cap, failed). The
+cap is the task evaluation option `session_trace_max_bytes` (default 256 MiB per evaluation, `0` keeps
+none); it is not part of the evaluator's fingerprint. The receipt's `metadata.session_tokens` has each
+session's totals and their sum. These are diagnostics read from traces written inside the lease; the run is
+charged by the Host's metered Driver proxy.
+
 ## How a run overrides
 
 A run configuration gets a top-level `observation` section. Everything in it is optional, and without it
