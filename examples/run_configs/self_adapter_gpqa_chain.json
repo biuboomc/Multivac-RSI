@@ -256,7 +256,8 @@
         "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
         "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
       },
-      "adapter_source": "{self_adapter}"
+      "adapter_source": "{self_adapter}",
+      "base_revision": "{self_base_revision}"
     }
   },
   "self_iteration": {
