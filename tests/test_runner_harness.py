@@ -311,9 +311,12 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, paramet
     # reads need their own configured deadline; otherwise SDK defaults to 5m.
     assert captured.get("request_timeout_seconds") == 7200
     patches = captured.get("patches")
-    assert patches and len(patches) == 1
-    body = Path(patches[0]).read_text(encoding="utf-8")
     import json
+    # The provider patch, then the compaction cap: the session's allowance.
+    assert patches and len(patches) == 2
+    assert json.loads(Path(patches[1]).read_text(encoding="utf-8")) == [
+        {"id": "compaction-basic", "name": "@deepseek-ai/dsh-compaction-basic", "config": {"maxTokens": 128_000}}]
+    body = Path(patches[0]).read_text(encoding="utf-8")
     if parameter == "max_tokens" and reasoning_effort is None:
         assert json.loads(body) == [{"id": "llm-deepseek", "name": "@deepseek-ai/dsh-llm-deepseek",
                                    "config": {"streamIdleTimeoutMs": 7200000}}]

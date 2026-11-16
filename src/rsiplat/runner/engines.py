@@ -53,6 +53,65 @@ def _dsh_provider_timeout_patch(profile: Path, timeout_s: float) -> Path:
     return path
 
 
+#: ``agent.env`` name for the output cap of DSH's context-compaction request.
+COMPACTION_MAX_TOKENS_ENV = "RSI_DSH_COMPACTION_MAX_TOKENS"
+#: Its value that leaves DSH's own cap (``@deepseek-ai/dsh-compaction-basic``'s
+#: ``maxTokens``, 8192 in 0.1.5) in force.
+COMPACTION_HARNESS_DEFAULT = "harness"
+
+
+def dsh_compaction_max_tokens(env: Mapping[str, str], allowance: int) -> int | None:
+    """The output cap for DSH's summarization request, or None to keep DSH's own.
+
+    DSH condenses an over-threshold conversation with one extra model call
+    (``dsh-compaction-basic``, ``purpose: compaction``) whose output cap is its
+    own ``maxTokens`` setting, 8192 by default, which "may include reasoning
+    tokens", and the call sets no reasoning effort. A thinking model can spend
+    all of it reasoning and return ``finish_reason=length`` with no summary;
+    DSH then keeps the over-budget history and asks again at the next step, so
+    each retry re-bills the whole prompt for nothing.
+
+    Unset, the cap is the Driver's per-request allowance -- the same
+    ``max_tokens`` every turn of the session gets (``RSI_MAX_TOKENS`` /
+    ``resolve_max_tokens``). That is also what keeps the request inside the
+    window: the provider patch gives DSH ``contextWindow = window - allowance``,
+    so a summarized span plus this cap fits the Driver's declared window. A
+    positive integer up to the allowance sets it explicitly; ``harness`` keeps
+    DSH's default.
+    """
+    raw = str(env.get(COMPACTION_MAX_TOKENS_ENV) or "").strip()
+    if not raw:
+        return allowance
+    if raw == COMPACTION_HARNESS_DEFAULT:
+        return None
+    if not raw.isdigit() or not 0 < int(raw) <= allowance:
+        raise ValueError(COMPACTION_MAX_TOKENS_ENV + " must be a positive integer up to the session's"
+                         " output allowance, or " + repr(COMPACTION_HARNESS_DEFAULT))
+    return int(raw)
+
+
+def _dsh_compaction_patch(profile: Path, max_tokens: int) -> Path:
+    """Give DSH's compaction request the output cap :func:`dsh_compaction_max_tokens` chose.
+
+    A loader patch replaces the row's ``config``; the shipped row has none, so
+    the other compaction settings keep their DSH defaults.
+    """
+    if type(max_tokens) is not int or max_tokens < 1:
+        raise ValueError("DSH compaction output cap must be a positive integer")
+    data = (json.dumps([{"id": "compaction-basic", "name": "@deepseek-ai/dsh-compaction-basic",
+                         "config": {"maxTokens": max_tokens}}], sort_keys=True) + "\n").encode()
+    directory = Path(profile) / "runtime_patches"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / ("compaction-" + hashlib.sha256(data).hexdigest()[:16] + ".json")
+    try:
+        with path.open("xb") as stream:
+            stream.write(data)
+    except FileExistsError:
+        if path.read_bytes() != data:
+            raise ValueError("DSH compaction patch changed during the session")
+    return path
+
+
 def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
     """Select a supported tool composition without changing OS permissions.
 
@@ -433,6 +492,14 @@ class DshHarness(CliHarnessGlue):
             kwargs["patches"] = (str(patch),)
         elif parameter != "max_tokens":
             return HarnessTurnResult(messages=(), status="error", error="unsupported driver output limit parameter")
+        try:
+            compaction_cap = dsh_compaction_max_tokens(engine_env, int(kwargs["max_tokens"]))
+            if compaction_cap is not None:
+                compaction = _dsh_compaction_patch(self._surface.paths.profile, compaction_cap)
+                kwargs['patches'] = (*kwargs.get('patches', ()), str(compaction))
+        except (OSError, ValueError) as error:
+            return HarnessTurnResult(messages=(), status='error',
+                                     error='DSH compaction configuration is invalid or changed: ' + str(error))
         try:
             file_tools = _dsh_file_tools_patch(self._surface.paths.profile,
                 engine_env.get('RSI_DSH_FILE_TOOLS', 'native'))
