@@ -380,8 +380,8 @@ def test_managed_driver_sessions_go_through_the_metered_proxy(tmp_path, monkeypa
     seen = {}
 
     @contextmanager
-    def client(host, spec, transport):
-        seen.update(spec=spec, transport=transport)
+    def client(host, spec, transport, *, purpose=None):
+        seen.update(spec=spec, transport=transport, purpose=purpose)
         yield "metered-client"
 
     class Proxy:
@@ -400,6 +400,8 @@ def test_managed_driver_sessions_go_through_the_metered_proxy(tmp_path, monkeypa
     assert seen["upstream"] == "metered-client" and seen["closed"] is True
     assert seen["transport"]["service_binding"] == "configured-driver"
     assert seen["transport"]["bounds_plugin"] == "vllm-reviewed-context"
+    # Every token request of an evaluated session is booked as harness_evaluation.
+    assert seen["purpose"] == "harness_evaluation"
 
 
 def test_managed_driver_sessions_are_refused_without_the_metered_transport(tmp_path):

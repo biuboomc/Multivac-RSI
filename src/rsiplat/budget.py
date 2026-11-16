@@ -19,6 +19,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 from dataclasses import asdict, dataclass, field, replace
@@ -47,12 +48,38 @@ class TokenUsageUnresolved(RuntimeError):
 
 @dataclass(frozen=True)
 class TokenRequest:
-    """max_tokens bounds total input plus output, not the generation allowance."""
+    """max_tokens bounds total input plus output, not the generation allowance.
+
+    ``purpose`` names the consumer the request was made for (``agent``,
+    ``harness_evaluation``, ...; None on rows written before 11-16 or by a
+    consumer that names none). ``settlement`` says how a settled request's
+    tokens were measured when they are not the provider's terminal receipt:
+    one of :data:`TOKEN_SETTLEMENTS`.
+    """
     request_id: str
     max_tokens: int
     ref: str
     state: str = 'reserved'
     actual_tokens: int | None = None
+    purpose: str | None = None
+    settlement: str | None = None
+
+
+#: How a request the client left mid-stream is settled when the provider's
+#: terminal receipt never arrived: ``partial_stream`` with the counters the
+#: stream had reported (Messages streams count input up front), ``bound`` with
+#: the request's whole reserved bound (streams that count nothing before
+#: their end).
+TOKEN_SETTLEMENTS = ('partial_stream', 'bound')
+#: A request purpose: a short lower-case name.
+_PURPOSE = re.compile(r'[a-z][a-z0-9_]{0,63}')
+
+
+def check_purpose(purpose):
+    """``purpose`` itself, or ValueError: a short lower-case name, or None."""
+    if purpose is not None and (not isinstance(purpose, str) or not _PURPOSE.fullmatch(purpose)):
+        raise ValueError('a token request purpose is a short lower-case name')
+    return purpose
 
 
 class LedgerKind(str, enum.Enum):
@@ -450,6 +477,19 @@ class Budget:
             raise LedgerIntegrityError('invalid token-request ledger state')
         settled = state in {'settled', 'overrun'}
         keys = {'request_budget', 'request_id', 'state', 'max_tokens'} | ({'charge_id'} if settled else set())
+        purpose = data.get('purpose')
+        if 'purpose' in data:
+            try:
+                check_purpose(purpose)
+            except ValueError:
+                raise LedgerIntegrityError('invalid token-request purpose') from None
+            if purpose is None:
+                raise LedgerIntegrityError('invalid token-request purpose')
+            keys = keys | {'purpose'}
+        if settled and 'settlement' in data:
+            if data['settlement'] not in TOKEN_SETTLEMENTS:
+                raise LedgerIntegrityError('invalid token-request settlement')
+            keys = keys | {'settlement'}
         # A settled row may carry the reply's counts and stop reason; only a
         # settled one, and only in the checked shape.
         if settled and 'reply' in data:
@@ -479,9 +519,9 @@ class Budget:
         if state == 'reserved':
             if old is not None or ('llm', identity) in self._charges:
                 raise LedgerIntegrityError('token-request identity was already used')
-            new = TokenRequest(identity, bound, entry.ref)
+            new = TokenRequest(identity, bound, entry.ref, purpose=purpose)
         else:
-            if old is None or (old.max_tokens, old.ref) != (bound, entry.ref):
+            if old is None or (old.max_tokens, old.ref, old.purpose) != (bound, entry.ref, purpose):
                 raise LedgerIntegrityError('token-request binding is missing or changed')
             allowed = {'dispatched': {'reserved'}, 'released': {'reserved'},
                 'uncertain': {'dispatched'}, 'settled': {'dispatched', 'uncertain'},
@@ -490,7 +530,8 @@ class Budget:
                 raise LedgerIntegrityError('invalid token-request state transition')
             if settled and (entry.tokens > bound) != (state == 'overrun'):
                 raise LedgerIntegrityError('token settlement disagrees with admitted bound')
-            new = replace(old, state=state, actual_tokens=entry.tokens if settled else None)
+            new = replace(old, state=state, actual_tokens=entry.tokens if settled else None,
+                          settlement=data.get('settlement') if settled else None)
         return new, signature
 
     def _apply_token_request_event(self, entry):
@@ -506,11 +547,15 @@ class Budget:
             if request.state == 'overrun':
                 self._token_bound_failed = True
 
-    def _commit_token_request_event(self, request, state, tokens=0, reply=None):
+    def _commit_token_request_event(self, request, state, tokens=0, reply=None, settlement=None):
         settled = state in {'settled', 'overrun'}
         data = {'request_budget': 'v1', 'request_id': request.request_id, 'max_tokens': request.max_tokens, 'state': state}
+        if request.purpose is not None:
+            data['purpose'] = request.purpose
         if settled:
             data['charge_id'] = request.request_id
+            if settlement is not None:
+                data['settlement'] = settlement
             if reply:
                 from rsiplat.driver_reply import checked_facts
                 facts = checked_facts(reply)
@@ -535,11 +580,19 @@ class Budget:
             raise LedgerIntegrityError('invalid configured driver token budget or deadline')
 
     def reserve_tokens(self, request_id: str, max_tokens: int, *, ref: str = 'driver',
-                       reject_unresolved: bool = False) -> TokenRequest:
-        """Admit a transport-enforced total-request bound without sending."""
-        request = TokenRequest(request_id, max_tokens, ref)
-        entry = LedgerEntry(ts=time.time(), kind=LedgerKind.LLM_REQUEST, ref=ref, charged=False,
-            data={'request_budget': 'v1', 'request_id': request_id, 'max_tokens': max_tokens, 'state': 'reserved'})
+                       reject_unresolved: bool = False, purpose: str | None = None) -> TokenRequest:
+        """Admit a transport-enforced total-request bound without sending.
+
+        ``purpose`` names the consumer (``agent``, ``harness_evaluation``...);
+        every row of the request carries it and :meth:`token_accounting` sums
+        settled tokens by it.
+        """
+        check_purpose(purpose)
+        request = TokenRequest(request_id, max_tokens, ref, purpose=purpose)
+        data = {'request_budget': 'v1', 'request_id': request_id, 'max_tokens': max_tokens, 'state': 'reserved'}
+        if purpose is not None:
+            data['purpose'] = purpose
+        entry = LedgerEntry(ts=time.time(), kind=LedgerKind.LLM_REQUEST, ref=ref, charged=False, data=data)
         with self._lock:
             self._validate_token_admission_spec()
             if type(reject_unresolved) is not bool:
@@ -587,14 +640,21 @@ class Budget:
             return self._commit_token_request_event(request, 'uncertain')
 
     def settle_token_request(self, request_id: str, actual_tokens: int, *,
-                             reply: Mapping[str, Any] | None = None) -> TokenRequest:
-        """Settle on measured usage; ``reply`` is the reply's counts, never text."""
+                             reply: Mapping[str, Any] | None = None,
+                             settlement: str | None = None) -> TokenRequest:
+        """Settle on measured usage; ``reply`` is the reply's counts, never text.
+
+        ``settlement`` (one of :data:`TOKEN_SETTLEMENTS`) marks tokens that are
+        not the provider's terminal receipt -- a stream its client left.
+        """
         if type(actual_tokens) is not int or actual_tokens < 0:
             raise ValueError('actual token usage must be a nonnegative integer')
+        if settlement is not None and settlement not in TOKEN_SETTLEMENTS:
+            raise ValueError('unknown token settlement: ' + str(settlement))
         with self._lock:
             request = self._token_requests[request_id]
             state = 'overrun' if actual_tokens > request.max_tokens else 'settled'
-            saved = self._commit_token_request_event(request, state, actual_tokens, reply)
+            saved = self._commit_token_request_event(request, state, actual_tokens, reply, settlement)
             if saved.state == 'overrun':
                 raise TokenBoundExceeded('measured usage retained; driver transport exceeded its reserved bound')
             return saved
@@ -602,6 +662,27 @@ class Budget:
     def token_request(self, request_id: str) -> TokenRequest:
         with self._lock:
             return self._token_requests[request_id]
+
+    def token_accounting(self) -> dict:
+        """Charged tokens by request purpose, with how many were settled partially.
+
+        ``by_purpose`` sums settled requests that named a purpose;
+        ``unattributed`` is the rest of ``total`` (requests that named none,
+        plain receipts, child runs and inherited charges).
+        """
+        with self._lock:
+            by_purpose: dict[str, int] = {}
+            partial = 0
+            for request in self._token_requests.values():
+                if request.state not in {'settled', 'overrun'}:
+                    continue
+                if request.settlement is not None:
+                    partial += 1
+                if request.purpose is not None:
+                    by_purpose[request.purpose] = by_purpose.get(request.purpose, 0) + int(request.actual_tokens or 0)
+            attributed = sum(by_purpose.values())
+            return {'total': self._tokens, 'by_purpose': dict(sorted(by_purpose.items())),
+                    'unattributed': self._tokens - attributed, 'partial_settlements': partial}
 
     def note_rejected(self, ref: str, reason: str, code: str) -> None:
         self.ledger.record(LedgerKind.REJECTED, ref=ref, charged=False, note=reason, data={"code": code})

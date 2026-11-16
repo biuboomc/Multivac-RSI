@@ -571,7 +571,7 @@ def counts(run: Path) -> dict:
     """Driver health and lease traffic over the run's whole journals."""
     def compute():
         tally = {"llm_request": 0, "llm": 0, "lease": 0, "turn_error": 0,
-                 "driver_upstream_failure": 0, "refusal": 0}
+                 "driver_upstream_failure": 0, "driver_client_disconnect": 0, "refusal": 0}
         for row in stream_lines(run / "ledger.jsonl"):
             kind = str(row.get("kind") or "")
             if kind in tally:

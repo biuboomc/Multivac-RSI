@@ -88,7 +88,8 @@ def metered(monkeypatch):
     seen = {"clients": [], "proxies": []}
 
     @contextlib.contextmanager
-    def client(host, spec, transport):
+    def client(host, spec, transport, *, purpose=None):
+        assert purpose == "harness_evaluation"
         seen["clients"].append((spec.model, transport.get("bounds_plugin"), transport.get("service_binding")))
         yield SimpleNamespace(spec=spec)
 
@@ -283,7 +284,8 @@ def test_external_driver_sessions_go_through_a_scoped_host_proxy(tmp_path, stage
     proxies, clients = [], []
 
     @contextlib.contextmanager
-    def client(host, spec, transport):
+    def client(host, spec, transport, *, purpose=None):
+        assert purpose == "harness_evaluation"
         clients.append((spec.model, spec.api_key_env, transport["bounds_plugin"]))
         yield SimpleNamespace(spec=spec)
 

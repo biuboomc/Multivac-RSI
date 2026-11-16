@@ -3,6 +3,14 @@
 The transport must provide a genuinely enforced conservative bound. This
 module does not turn a token estimate or a caller declaration into such a bound.
 Upstream credentials and actual dispatch remain with the selected transport.
+
+A stream whose client went away before the provider's terminal usage arrived
+(the proxy throws :class:`DriverClientDisconnected` into it) is settled, not
+left ``uncertain``: with the counters the stream had reported
+(``settlement: partial_stream``) or, when the protocol counts nothing before
+its end, with the request's reserved bound (``settlement: bound``). An
+``uncertain`` request holds its bound and, in a capped run, refuses every
+later request as unresolved; a client that disconnected is not a reason to.
 """
 from __future__ import annotations
 
@@ -10,7 +18,7 @@ import hashlib
 from typing import Callable, Mapping
 from uuid import uuid4
 
-from rsiplat.budget import Budget
+from rsiplat.budget import Budget, TokenBoundExceeded
 
 
 class DriverUsageUnavailable(RuntimeError):
@@ -19,6 +27,15 @@ class DriverUsageUnavailable(RuntimeError):
 
 class DriverRequestAlreadySent(RuntimeError):
     """A persisted request identity must not dispatch another upstream call."""
+
+
+class DriverClientDisconnected(ConnectionError):
+    """The client of a proxied stream went away before the stream ended.
+
+    Thrown into :meth:`BudgetedDriverRequests.execute_stream` by the HTTP owner
+    when writing to its client fails; the request is settled from what was
+    streamed and the exception is raised back to the owner.
+    """
 
 
 def openai_usage_tokens(response: Mapping, *, protocol: str) -> int:
@@ -79,8 +96,12 @@ def _stream_facts(receipt: Mapping, finish_reason: str | None = None) -> dict | 
 class BudgetedDriverRequests:
     """One shared Budget for local serve and remote driver transports."""
 
-    def __init__(self, budget: Budget):
+    def __init__(self, budget: Budget, *, purpose: str | None = None):
+        from rsiplat.budget import check_purpose
         self.budget = budget
+        #: Stamped on every request this gateway admits (``agent``,
+        #: ``harness_evaluation``, ...), so accounting can say who spent what.
+        self.purpose = check_purpose(purpose)
 
     def execute(self, *, operation: str, payload: bytes, token_bound: int,
                 send: Callable[[], Mapping], usage: Callable[[Mapping], int],
@@ -97,7 +118,7 @@ class BudgetedDriverRequests:
             raise ValueError('driver operation and exact request bytes are required')
         identity = request_id if request_id is not None else 'driver-'+uuid4().hex
         binding = hashlib.sha256(operation.encode()+bytes([0])+payload).hexdigest()
-        self.budget.reserve_tokens(identity, token_bound, ref='driver-request:'+binding)
+        self.budget.reserve_tokens(identity, token_bound, ref='driver-request:'+binding, purpose=self.purpose)
         if not self.budget.dispatch_token_request(identity):
             raise DriverRequestAlreadySent('driver request identity already dispatched or terminated')
         try:
@@ -137,7 +158,7 @@ class BudgetedDriverRequests:
         identity=request_id if request_id is not None else 'driver-'+uuid4().hex
         binding=hashlib.sha256(operation.encode()+bytes([0])+payload).hexdigest()
         self.budget.reserve_tokens(identity,token_bound,ref='driver-request:'+binding,
-            reject_unresolved=reject_unresolved)
+            reject_unresolved=reject_unresolved,purpose=self.purpose)
         if not self.budget.dispatch_token_request(identity):
             raise DriverRequestAlreadySent('driver stream identity already dispatched or terminated')
         source=None
@@ -147,6 +168,18 @@ class BudgetedDriverRequests:
                 parser.feed(chunk)
                 yield chunk
             receipt=parser.finish()
+        except DriverClientDisconnected:
+            try:receipt=parser.finish()
+            except DriverUsageUnavailable:
+                streamed=parser.streamed_tokens()
+                tokens,settlement=(streamed,'partial_stream') if streamed is not None else (token_bound,'bound')
+                try:self.budget.settle_token_request(identity,tokens,settlement=settlement,
+                                                     reply=_stream_facts({'usage':parser.streamed_usage()})
+                                                     if streamed is not None else None)
+                except TokenBoundExceeded:pass  # Retained as overrun; the disconnect is what is raised.
+            else:self.budget.settle_token_request(identity,openai_usage_tokens(receipt,protocol=protocol),
+                                                  reply=_stream_facts(receipt,parser.finish_reason))
+            raise
         except BaseException:
             try:receipt=parser.finish()
             except DriverUsageUnavailable:self.budget.mark_token_request_uncertain(identity)

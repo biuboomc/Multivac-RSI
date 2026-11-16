@@ -7,7 +7,7 @@ import os
 from urllib.parse import urlsplit
 
 from rsiplat.agent_driver import OpenAICompatibleDriver
-from rsiplat.driver_proxy import DriverStreamProxy,validate_request_identity
+from rsiplat.driver_proxy import DriverStreamProxy,failure_event,validate_request_identity
 
 GROUP='rsiplat.driver_bounds'
 BOUND_VERSION='rsiplat.driver_bound.v1'
@@ -82,8 +82,11 @@ class DriverTransportBinding:
 
 
 @contextmanager
-def configured_model_client(host,driver_spec,transport,*,opener=None):
+def configured_model_client(host,driver_spec,transport,*,opener=None,purpose=None):
     """Trusted clients and Agent proxies share admission, binding and settlement.
+
+    ``purpose`` (``agent``, ``harness_evaluation``, ``evaluator``...) is stamped
+    on every token request the client makes, so accounting can sum by it.
 
     Caller owns the context lifetime. This does not relax worker isolation or
     supply a bound for an unknown route. Credentials never leave the Host.
@@ -115,7 +118,7 @@ def configured_model_client(host,driver_spec,transport,*,opener=None):
         if driver_spec.api_key_env and not key:raise ValueError('configured model credential environment variable is missing')
         yield OpenAICompatibleDriver(driver_spec,api_key=key,budget=host.budget,request_token_bound=bound.bound_request,
             request_prepare=getattr(bound,'prepare_request',None),
-            request_context=request_scope,opener=opener)
+            request_context=request_scope,opener=opener,purpose=purpose)
     finally:
         active=False
         close=getattr(bound,'close',None)
@@ -144,13 +147,12 @@ def configured_driver_transport(host,spec,*,worker=None):
     if config.get('delivery','tcp')!='tcp':
         raise ValueError('an Agent harness reaches its driver proxy over tcp; shared_file delivery is for evaluator consumers')
     proxy=None
-    with configured_model_client(host,spec.driver,config) as driver:
+    with configured_model_client(host,spec.driver,config,purpose='agent') as driver:
         try:
             proxy=DriverStreamProxy(driver,host=config.get('listen_host','0.0.0.0' if worker is not None else '127.0.0.1'),
                 port=config.get('port',0),request_identity_header=config.get('request_identity_header'),
                 request_identity_namespace=config.get('request_identity_namespace'),
-                on_failure=lambda **fields:host.trajectory_journal().append(
-                    'driver_refused_request' if fields.get('code') else 'driver_upstream_failure',**fields)).start()
+                on_failure=lambda **fields:host.trajectory_journal().append(failure_event(fields),purpose='agent',**fields)).start()
             host_name=config.get('advertise_host') or urlsplit(proxy.base_url).hostname
             host_part='['+host_name+']' if ':' in host_name else host_name
             endpoint=f'http://{host_part}:{proxy.server.server_port}/v1'
@@ -200,11 +202,11 @@ def budgeted_endpoint(host,driver_spec,transport,*,shared_root=None,consumer_sha
     except (AttributeError,TypeError):journal=None
     def failure(**fields):
         if on_failure is not None:on_failure(**fields)
-        if journal is not None:journal.append('driver_upstream_failure',purpose=purpose,**fields)
+        if journal is not None:journal.append(failure_event(fields),purpose=purpose,**fields)
     def rejection(**fields):
         if on_rejection is not None:on_rejection(**fields)
         if journal is not None:journal.append('driver_request_rejected',purpose=purpose,**fields)
-    with configured_model_client(host,driver_spec,config) as client:
+    with configured_model_client(host,driver_spec,config,purpose=purpose) as client:
         proxy=DriverStreamProxy(client,host=config.get('listen_host','0.0.0.0'),port=config.get('port',0),
                                 on_failure=failure)
         proxy.start()

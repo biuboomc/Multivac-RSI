@@ -114,6 +114,14 @@ class RuntimeObserver:
         for name in ("agent_stop", "stop_request", "infrastructure_failure", "abort", "placement_timeout"):
             if report.get(name):
                 result[name] = report[name]
+        try:
+            # Charged tokens by request purpose (agent, harness_evaluation...)
+            # and how many requests were settled from a stream their client left.
+            accounting = self.host.budget.token_accounting()
+        except Exception:  # noqa: BLE001 - observation never fails a run
+            accounting = None
+        if accounting is not None:
+            result["token_accounting"] = accounting
         if failure_stage is not None:
             # Which stage of the worker session raised (agent_cpu.SESSION_FAILURE_STOPS).
             result["failure_stage"] = failure_stage

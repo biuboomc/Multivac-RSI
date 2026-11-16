@@ -488,6 +488,7 @@ class OpenAICompatibleDriver:
         request_context=None,
         request_prepare: Callable[[str, bytes], bytes] | None = None,
         sleeper: Callable[[float], None] | None = None,
+        purpose: str | None = None,
     ) -> None:
         self.spec = spec
         self._sleep = sleeper or time.sleep
@@ -502,7 +503,8 @@ class OpenAICompatibleDriver:
         if request_token_bound is not None and not callable(request_token_bound):
             raise ValueError('driver request-bound transport must be callable')
         from rsiplat.driver_requests import BudgetedDriverRequests
-        self._request_budget = BudgetedDriverRequests(budget) if budget is not None else None
+        # ``purpose`` names whose requests these are on every ledger row.
+        self._request_budget = BudgetedDriverRequests(budget, purpose=purpose) if budget is not None else None
         self._request_token_bound = request_token_bound
         if request_prepare is not None and request_token_bound is None:
             raise ValueError('driver request preparation belongs to an enforced request-bound transport')

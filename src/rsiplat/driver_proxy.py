@@ -18,8 +18,29 @@ from socketserver import TCPServer
 from threading import Thread
 
 from rsiplat.budget import TokenBudgetRejected,TokenUsageUnresolved
-from rsiplat.driver_requests import DriverRequestAlreadySent,DriverUsageUnavailable
+from rsiplat.driver_requests import DriverClientDisconnected,DriverRequestAlreadySent,DriverUsageUnavailable
 from rsiplat.driver_service import DriverServiceUnavailable
+
+
+def failure_event(fields):
+    """The journal event for one ``on_failure`` report of this proxy.
+
+    ``driver_client_disconnect``: the proxy's own client went away mid-reply
+    (writing to it failed); the upstream answered and the request is settled
+    (:mod:`rsiplat.driver_requests`). ``driver_refused_request``: the proxy
+    refused the request (``code``). Anything else is ``driver_upstream_failure``.
+    Until 11-16 a client that left mid-stream was reported as an upstream
+    failure with ``response_started`` true, indistinguishable from the provider
+    dropping the stream.
+    """
+    if fields.get('client_disconnect'):return 'driver_client_disconnect'
+    return 'driver_refused_request' if fields.get('code') else 'driver_upstream_failure'
+
+
+class _ClientGone(Exception):
+    """Writing to this proxy's client failed; ``error`` is the socket error."""
+    def __init__(self,error):
+        super().__init__(type(error).__name__);self.error=error
 
 
 def _unique_json_object(items):
@@ -171,21 +192,40 @@ class DriverStreamProxy:
                         kwargs.pop('reject_unresolved')
                         payload=_normalize_nonstream_output_limit(owner.driver,payload)
                         result=owner.driver.forward_request(payload,**kwargs)
-                        started=True;self.reply(200,dict(result));return
+                        started=True
+                        try:self.reply(200,dict(result))
+                        except OSError as gone:raise _ClientGone(gone) from gone
+                        return
                     stream=owner.driver.stream_request(payload,**kwargs)
                     first=next(stream)  # Admission/dispatch precede successful headers.
-                    self.send_response(200);self.send_header('Content-Type','text/event-stream')
-                    # An HTTP/1.1 client cannot reliably treat connection
-                    # teardown as an SSE body delimiter.  Chunk framing keeps
-                    # the response streaming while giving it an explicit end.
-                    self.send_header('Transfer-Encoding','chunked')
-                    self.send_header('Connection','close')
-                    self.end_headers()
-                    started=True
-                    chunked=True
-                    self.stream_chunk(first)
+                    try:
+                        self.send_response(200);self.send_header('Content-Type','text/event-stream')
+                        # An HTTP/1.1 client cannot reliably treat connection
+                        # teardown as an SSE body delimiter.  Chunk framing keeps
+                        # the response streaming while giving it an explicit end.
+                        self.send_header('Transfer-Encoding','chunked')
+                        self.send_header('Connection','close')
+                        self.end_headers()
+                        started=True
+                        chunked=True
+                        self.stream_chunk(first)
+                    except OSError as gone:raise _ClientGone(gone) from gone
+                    # Reading the upstream stays outside the guard: an error
+                    # there is the provider's, never the client's.
                     for chunk in stream:
-                        self.stream_chunk(chunk)
+                        try:self.stream_chunk(chunk)
+                        except OSError as gone:raise _ClientGone(gone) from gone
+                except _ClientGone as gone:
+                    # The client left; the provider did not fail. The stream
+                    # settles from what it had streamed, and the report says so.
+                    if stream is not None:
+                        try:stream.throw(DriverClientDisconnected(str(gone)))
+                        except (DriverClientDisconnected,StopIteration):pass
+                        except Exception:pass  # Settlement already recorded what it could.
+                    if owner.on_failure is not None:
+                        try:owner.on_failure(error_type=type(gone.error).__name__,client_disconnect=True,
+                                             response_started=started)
+                        except Exception:pass
                 except TokenBudgetRejected:
                     if not started:self.error(402,'budget_exhausted')
                 except TokenUsageUnresolved as failure:

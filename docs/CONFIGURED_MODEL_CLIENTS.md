@@ -32,3 +32,32 @@ The interfaces and failure paths are tested; fresh AAR acceptance still requires
 verified route-bound evidence for its fixed monitor/judge models. Neither complete
 all-role accounting nor a fresh AAR experiment is claimed. Fixed judge models
 and prompts have not been replaced with the temporary Agent Driver.
+
+## Request purpose, client disconnects and partial settlement (11-16)
+
+`configured_model_client(..., purpose=NAME)` stamps `purpose` on every
+token-request ledger row the client writes (reserved through settled). The
+Agent's proxy uses `agent`, harness evaluations (`plan_harness`,
+`gpqa_harness`) use `harness_evaluation`, and `budgeted_endpoint` uses its own
+`purpose` argument (default `evaluator`). Rows written earlier, or by a client
+opened without a purpose, carry none. `Budget.token_accounting()` sums settled
+tokens by purpose (`by_purpose`, `unattributed`, `total`, `partial_settlements`),
+`monitor_result.json` records it as `token_accounting`, and the console's usage
+projection adds `tokens_by_purpose` and `partial_settlements`.
+
+When a `DriverStreamProxy` client goes away mid-reply (a write to it raises
+`BrokenPipeError`, `ConnectionResetError` or `ConnectionAbortedError`), the
+proxy reports `client_disconnect: true` and the journal event is
+`driver_client_disconnect` (`driver_proxy.failure_event`), not
+`driver_upstream_failure`. The stream is settled instead of being left
+`uncertain`: with the counters the provider had streamed when the client left
+(`settlement: partial_stream`; Messages streams report input up front and
+cumulative output in each `message_delta`), or with the request's reserved
+bound when the protocol counts nothing before its end (`settlement: bound`;
+Chat and Responses streams). A stream whose terminal receipt already arrived
+settles on that receipt. A `partial_stream` count is what the provider had
+reported, so it can be lower than what the provider bills for tokens generated
+after the last counter. Any other early close (Host shutdown, upstream error)
+still leaves the request `uncertain` at its full bound. In a run with a token
+cap, an `uncertain` request refuses every later request as `usage_unresolved`;
+a settled disconnect does not.

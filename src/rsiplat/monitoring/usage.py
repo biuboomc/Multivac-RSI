@@ -35,6 +35,9 @@ def project_ledger(blob):
     tokens, gpu_s, charged_gpu_s, queued_s, provisioning_s = 0, 0, 0, 0, 0
     missing_durations = set()
     charges, requests, leases, links, request_events = set(), {}, [], {}, set()
+    # Charged tokens by the purpose their request named (``agent``,
+    # ``harness_evaluation``...); rows that name none are ``unattributed``.
+    by_purpose, partial = {}, 0
     for entry in entries:
         data = entry.data
         link = data.get('operation_compute')
@@ -58,6 +61,10 @@ def project_ledger(blob):
             charges.add(key)
         if entry.kind == LedgerKind.LLM and entry.charged:
             tokens += entry.tokens
+            purpose = data.get('purpose') or 'unattributed'
+            by_purpose[purpose] = by_purpose.get(purpose, 0) + entry.tokens
+            if data.get('settlement'):
+                partial += 1
         if entry.kind in {LedgerKind.LEASE, LedgerKind.INFRA_FAILURE}:
             gpu_s += entry.gpu_s
             if entry.charged:
@@ -79,6 +86,7 @@ def project_ledger(blob):
     return {'status': 'recorded', 'source': 'ledger.jsonl',
         'partial_tail': bool(blob and not blob.endswith(b'\n')),
         'settled_tokens': tokens, 'reserved_tokens': sum(r['max_tokens'] for r in pending),
+        'tokens_by_purpose': dict(sorted(by_purpose.items())), 'partial_settlements': partial,
         'uncertain_tokens_bound': sum(r['max_tokens'] for r in uncertain),
         'pending_requests': len(pending), 'uncertain_requests': len(uncertain),
         'gpu_s': gpu_s, 'charged_gpu_s': charged_gpu_s,
@@ -90,6 +98,7 @@ def project_ledger(blob):
 def unknown_usage(reason):
     return {'status': 'unknown', 'source': 'ledger.jsonl', 'issue': reason,
         **dict.fromkeys(('settled_tokens', 'reserved_tokens', 'uncertain_tokens_bound',
+            'tokens_by_purpose', 'partial_settlements',
             'pending_requests', 'uncertain_requests', 'gpu_s', 'charged_gpu_s',
             'queued_s', 'provisioning_s')), 'leases': []}
 

@@ -93,7 +93,7 @@ class GpqaHarnessScorer:
         """
         from rsiplat.agent_driver import AgentDriverSpec
         from rsiplat.agent_process import DRIVER_CREDENTIAL_ENV
-        from rsiplat.driver_proxy import DriverStreamProxy
+        from rsiplat.driver_proxy import DriverStreamProxy, failure_event
         from rsiplat.driver_transport import SCOPE_ENV, configured_model_client
         protocol = self.protocol
         if "driver" not in protocol:
@@ -101,11 +101,10 @@ class GpqaHarnessScorer:
         else:
             spec, transport = AgentDriverSpec(**protocol["driver"]), protocol["driver_transport"]
         journal = self.host.trajectory_journal()
-        with configured_model_client(self.host, spec, transport) as client:
+        with configured_model_client(self.host, spec, transport, purpose="harness_evaluation") as client:
             proxy = DriverStreamProxy(client, host=transport.get("listen_host", "0.0.0.0"), port=transport.get("port", 0),
                                       on_failure=lambda **fields: journal.append(
-                                          "driver_refused_request" if fields.get("code") else "driver_upstream_failure",
-                                          purpose="harness_evaluation", **fields))
+                                          failure_event(fields), purpose="harness_evaluation", **fields))
             proxy.start()
             try:
                 host = transport["advertise_host"]

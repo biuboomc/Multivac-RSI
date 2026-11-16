@@ -157,6 +157,27 @@ class OpenAIStreamUsage:
         if len(self._buffer)+self._event_size>self.limit:
             self._fail('unfinished provider SSE event exceeds its bound')
 
+    def streamed_usage(self) -> Mapping | None:
+        """The provider's counters as the stream has reported them so far, or None.
+
+        Only a Messages stream reports any before its end (``message_start``
+        carries the input counters, each ``message_delta`` the cumulative
+        output); Chat and Responses streams count nothing until their terminal
+        event. Never a receipt: it is what a stream whose client went away is
+        settled with (``settlement: partial_stream``).
+        """
+        if self._invalid or self.protocol!='messages' or self._messages_usage is None:return None
+        return dict(self._messages_usage)
+
+    def streamed_tokens(self) -> int | None:
+        """:meth:`streamed_usage` summed the way a Messages receipt is, or None."""
+        usage=self.streamed_usage()
+        if usage is None:return None
+        values=[usage.get(name) for name in ('input_tokens','output_tokens',
+                'cache_creation_input_tokens','cache_read_input_tokens') if usage.get(name) is not None]
+        if not values or any(type(value) is not int or value<0 for value in values):return None
+        return sum(values)
+
     def finish(self) -> Mapping:
         if self._invalid or self._buffer.strip() or self._data or not self._terminal or self._receipt is None:
             raise DriverUsageUnavailable('driver stream has no complete terminal usage receipt')
