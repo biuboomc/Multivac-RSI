@@ -18,8 +18,9 @@
     }
   },
   "agent": {
-    "transport": "local_process",
+    "transport": "compute_worker",
     "harness": "dsh",
+    "python": "python3",
     "timeout_s": 600,
     "session_id": "lm-eval-group-score-only",
     "driver": {
@@ -28,6 +29,21 @@
       "model": "unused-score-only",
       "api_key_env": "RSI_DRIVER_KEY",
       "timeout_s": 600
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 1,
+        "mem_gb": 2,
+        "disk_gb": 5
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
     }
   },
   "task_setup": {
