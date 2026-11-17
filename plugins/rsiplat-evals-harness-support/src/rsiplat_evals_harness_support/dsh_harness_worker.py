@@ -143,6 +143,15 @@ def _run(config_path: Path) -> int:
                             "stderr_tail": done.stderr[-2000:]})
         except subprocess.TimeoutExpired:
             row.update({"status": "timeout", "final": "", "error": "session deadline exceeded"})
+        if "trace_files" not in row:
+            # A session that timed out or exited without its row still left its
+            # native traces in its workdir; those are the sessions whose traces
+            # say most, so list them here for the Host to keep before release.
+            from rsiplat_evals_harness_support.harness_session_evidence import session_trace_summary
+            try:
+                row.update(session_trace_summary(Path(config["workroot"]) / f"q{index:04d}"))
+            except Exception as error:  # noqa: BLE001 - a diagnostic must not fail the evaluation
+                row.update({"trace_files": [], "tokens": None, "tokens_error": type(error).__name__})
         row["elapsed_s"] = round(time.monotonic() - started, 3)
         return row
 

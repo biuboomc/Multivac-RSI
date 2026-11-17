@@ -185,6 +185,34 @@ def test_the_worker_row_carries_the_traces_and_tokens(tmp_path, monkeypatch, cap
     assert row["trace_files"][0]["path"] == str(tmp_path / "sessions/q0000" / TRACE_DIR / "s1" / TRACE_NAME)
 
 
+
+@pytest.mark.parametrize("outcome", ["timeout", "exit"])
+def test_a_session_that_timed_out_or_died_still_lists_its_traces(tmp_path, monkeypatch, outcome):
+    """The sessions that never return a row are the ones whose traces matter most."""
+    import subprocess
+    from rsiplat_evals_harness_support import dsh_harness_worker
+
+    (tmp_path / "questions.json").write_text(json.dumps([{"id": "q1", "prompt": "?"}]))
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"harness": str(tmp_path / "harness"), "questions": str(tmp_path / "questions.json"),
+                                  "workroot": str(tmp_path / "sessions"), "driver": {"kind": "local_serve"},
+                                  "session_timeout_s": 1, "concurrency": 1,
+                                  "output": str(tmp_path / "out/rows.jsonl")}))
+    monkeypatch.setattr(dsh_harness_worker, "_warm_cache", lambda config_path: True)
+
+    def fake_run(argv, **kwargs):
+        session_workdir(tmp_path / "sessions/q0000")
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        return SimpleNamespace(returncode=9, stdout="", stderr="killed")
+
+    monkeypatch.setattr(dsh_harness_worker.subprocess, "run", fake_run)
+    assert dsh_harness_worker._run(config) == 0
+    row = json.loads((tmp_path / "out/rows.jsonl").read_text().splitlines()[0])
+    assert row["status"] == ("timeout" if outcome == "timeout" else "error")
+    assert row["trace_files"][0]["path"] == str(tmp_path / "sessions/q0000" / TRACE_DIR / "s1" / TRACE_NAME)
+    assert row["tokens"] == TOTALS
+
 # ------------------------------------------------------------- the GPQA path
 
 def test_the_gpqa_harness_keeps_traces_before_release_and_records_tokens(tmp_path, monkeypatch):
