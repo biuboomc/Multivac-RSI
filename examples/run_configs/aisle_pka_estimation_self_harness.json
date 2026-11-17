@@ -75,7 +75,7 @@
     "env": {
       "NO_PROXY": "localhost,127.0.0.1",
       "DSH_PERMISSION_MODE": "danger-full-access",
-      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_DSH_FILE_TOOLS": "shell_with_read",
       "RSI_MAX_TOKENS": "32768",
       "RSI_PROVIDER_REFUSAL_RETRIES": "3",
       "RSI_AGENT_CONTINUATION_RETRIES": "2",
@@ -180,7 +180,7 @@
             "egress_violation": "record",
             "environment": {
               "DSH_PERMISSION_MODE": "danger-full-access",
-              "RSI_DSH_FILE_TOOLS": "shell",
+              "RSI_DSH_FILE_TOOLS": "shell_with_read",
               "RSI_MAX_TOKENS": "32768",
               "RSI_DSH_CONTEXT_WINDOW": "131072",
               "RSI_DSH_WEB_TOOLS": "disabled"

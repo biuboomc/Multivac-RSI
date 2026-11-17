@@ -207,3 +207,34 @@ def test_the_run_configuration_seals_every_held_out_instance_and_selects_the_dev
         "source:data/instances/aisle-pka-3ul", "source:data/instances/aisle-pka-4ul",
         "source:data/instances/aisle-pka-5ul"]
     assert evaluation["reference_id"] in options["references"]
+
+
+# -- the self-harness run: DSH must keep its image tool for the Agent and the sessions --
+
+SELF_HARNESS = ROOT / "examples/run_configs/aisle_pka_estimation_self_harness.json"
+
+
+def _self_harness(file_tools=None):
+    from site_examples import site_patch
+    from rsiplat.run_config import RunConfig
+    overlay = site_patch(SELF_HARNESS)
+    if file_tools is not None:
+        overlay.setdefault("agent", {}).setdefault("env", {})["RSI_DSH_FILE_TOOLS"] = file_tools
+    return RunConfig.load(SELF_HARNESS, overlay=overlay)
+
+
+def test_the_self_harness_run_gives_the_agent_and_its_sessions_read_image():
+    raw = json.loads(SELF_HARNESS.read_text())
+    session = raw["task_setup"]["options"]["evaluation"]["options"]["session"]["environment"]
+    assert raw["agent"]["env"]["RSI_DSH_FILE_TOOLS"] == session["RSI_DSH_FILE_TOOLS"] == "shell_with_read"
+    config = _self_harness()
+    _plan, report = config.observation_preflight(load_task_package(config.package))
+    assert report["outer_agent"]["accepts"] == ["text", "image"]
+    assert report["inner_model"]["accepts"] == ["text", "image"] and report["inner_model"]["engine"] == "dsh"
+
+
+def test_the_self_harness_run_is_refused_when_the_agents_dsh_has_no_image_tool():
+    from rsiplat.observation import CapabilityRefusal
+    config = _self_harness("shell")
+    with pytest.raises(CapabilityRefusal, match="RSI_DSH_FILE_TOOLS=shell removes DSH's file tools"):
+        config.observation_preflight(load_task_package(config.package))
