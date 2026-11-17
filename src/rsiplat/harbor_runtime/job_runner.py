@@ -2,8 +2,11 @@
 
 Runs under the interpreter that has the pinned Harbor installed. The protocol
 names the dataset directory, the agent (built-in ``name`` or ``import_path``,
-``model_name`` and ``kwargs``), the environment section resolved through
-``rsiplat.harbor_environments``, and the job shape. The agent's ``api_base``
+``model_name``, ``kwargs`` and ``skills``), the environment section resolved
+through ``rsiplat.harbor_environments``, and the job shape. ``skills`` are
+directories Harbor uploads into each task environment for the agent to
+discover, which is how a candidate harness reaches an agent that has its own
+skills mechanism. The agent's ``api_base``
 is supplied separately so a per-run endpoint does not change the protocol.
 
 The score is Harbor's first reported metric mean, as RSIBench-Data reads it;
@@ -46,7 +49,7 @@ def build_job_config(protocol, *, api_base, jobs_dir, job_name):
     agent = dict(protocol["agent"])
     kwargs = dict(agent.get("kwargs") or {})
     kwargs["api_base"] = api_base
-    agent_fields = {key: agent[key] for key in ("name", "import_path") if agent.get(key)}
+    agent_fields = {key: agent[key] for key in ("name", "import_path", "skills") if agent.get(key)}
     dataset = {"path": Path(protocol["dataset"]["path"])}
     if protocol["dataset"].get("n_tasks"):
         dataset["n_tasks"] = int(protocol["dataset"]["n_tasks"])

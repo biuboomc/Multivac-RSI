@@ -6,16 +6,33 @@ The model is the configured fixed checkpoint, served exactly as
 token proxy where configured, the pinned Harbor job). What the harness changes
 is what the agent is told and how it samples:
 
-* ``prompt``: the instruction each task's agent receives. ``agents`` (a file,
-  e.g. ``AGENTS.md``) and ``skills`` (a directory of ``*.md`` files with
-  ``name``/``description`` frontmatter) become a context block; ``template``
-  (a file holding ``{instruction}`` once and ``{context}`` at most once) places
-  it, by default before the instruction; ``prefix``/``suffix`` strings wrap the
-  result. The rendered text is written as ``instruction.md`` of a per-evaluation
-  copy of the dataset; everything else in each task (environment, tests,
-  solution) is the configured dataset's bytes. An agent built into Harbor has
-  no option to take a prompt file, and the instruction is the one input every
-  Harbor agent reads.
+* ``prompt``: the standing instructions the agent runs under. ``agents`` (a
+  file, e.g. ``AGENTS.md``) and ``skills`` (a directory of ``*.md`` files with
+  ``name``/``description`` frontmatter) are what the harness says;
+  ``prefix``/``suffix`` strings wrap it. How it reaches the model is the
+  configured ``delivery``, one of :data:`DELIVERIES`:
+
+  ``"system_prompt"`` -- the text becomes the token proxy's ``system`` message,
+  which heads every conversation of the evaluation. The task statement is the
+  configured dataset's bytes, untouched, and no copy of the dataset is made.
+  This is what a harness is: standing instructions, separate from the problem.
+
+  ``"custom_agent"`` -- as ``system_prompt`` for the ``agents`` file, and each
+  skill is staged as a ``SKILL.md`` directory passed to the Harbor agent's own
+  ``skills``. Harbor uploads them into each task environment and tells the agent
+  each skill's name, description and path; the agent reads the body when it
+  wants it. Only an engine with a skills mechanism can take this.
+
+  ``"instruction"`` -- the text is rendered into ``instruction.md`` of a
+  per-evaluation copy of the dataset, ``template`` (a file holding
+  ``{instruction}`` once and ``{context}`` at most once) placing it. Everything
+  else in each task (environment, tests, solution) is the configured dataset's
+  bytes. This was the only mechanism, and it is kept to reproduce the runs made
+  under it -- not because it measures a harness. It does not: it changes the
+  task statement, and `docs/AGENT_HARNESS_DELIVERY.md` has what that measured.
+
+  A ``template`` is refused under any delivery that does not write the
+  instruction, because the evaluation would not place it.
 * ``sampling``: the token proxy's fixed sampling for this evaluation. It is the
   configured ``proxy.fixed`` with the candidate's keys put over it -- the
   candidate's sampling sets the proxy, it is not overridden by it -- within the
@@ -23,6 +40,11 @@ is what the agent is told and how it samples:
 * ``tools``: agent keyword arguments, only through the configured
   ``tool_options`` table (``{"kwarg", "choices"? | "range"?}`` or
   ``{"fixed": value}``).
+
+The delivery is a declared option of the run, never a default chosen here, and
+it is part of the evaluation protocol: two deliveries are two protocols, so a
+score measured under one is never compared with a baseline measured under the
+other.
 
 Every other top-level field must be named in the configured ``fixed`` mapping
 and equal its value there (for example ``scope``, ``runtime``, or a ``voting``
@@ -46,6 +68,12 @@ from rsiplat_evals_harbor.harbor_weights import HarborWeightsScorer
 NAME = "harbor_harness"
 CANDIDATE_KIND = "agent_harness"
 DESCRIPTOR = "harness.json"
+#: How a candidate harness reaches the evaluated model. A run declares one.
+DELIVERIES = ("instruction", "system_prompt", "custom_agent")
+#: Deliveries that leave the configured task statement exactly as it is.
+SYSTEM_DELIVERIES = ("system_prompt", "custom_agent")
+#: The Agent Skills file name an engine's own skills mechanism reads.
+SKILL_FILE = "SKILL.md"
 #: Upper bound for one harness candidate; it is instructions, not data.
 MAX_BYTES = 1 << 20
 INTEGER_SAMPLING = ("max_tokens", "top_k")
@@ -57,6 +85,13 @@ INSTRUCTION, CONTEXT = "{instruction}", "{context}"
 
 def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def validate_delivery(delivery):
+    """One of :data:`DELIVERIES`; there is no default, so no run is scored under an unstated one."""
+    if delivery not in DELIVERIES:
+        raise ValueError(f"harness delivery must be one of {DELIVERIES}")
+    return str(delivery)
 
 
 def validate_policy(policy, *, base_fixed, max_context=None):
@@ -106,6 +141,12 @@ def _inside(root, relative, label):
 
 
 def _skill(path, relative):
+    """``{"name", "description", "block", "source"}`` of one harness skill file.
+
+    ``block`` is the whole skill as a context block, for a delivery that says
+    everything up front; ``source`` is the file's own bytes, for a delivery that
+    hands the engine the skill and lets the agent read it.
+    """
     text = path.read_text(encoding="utf-8")
     if not text.startswith("---\n") or "\n---\n" not in text[4:]:
         raise ValueError("harness skill needs name/description frontmatter: " + relative)
@@ -113,15 +154,21 @@ def _skill(path, relative):
     fields = {line.split(":", 1)[0].strip(): line.split(":", 1)[1].strip() for line in header.splitlines() if ":" in line}
     if not fields.get("name") or not fields.get("description"):
         raise ValueError("harness skill needs name/description frontmatter: " + relative)
-    return f"## Skill: {fields['name']}\n{fields['description']}\n\n{body.strip()}"
+    return {"name": fields["name"], "description": fields["description"], "source": text,
+            "directory": path.stem,
+            "block": f"## Skill: {fields['name']}\n{fields['description']}\n\n{body.strip()}"}
 
 
-def load_harness(path, policy, *, base_fixed):
+def load_harness(path, policy, *, base_fixed, delivery):
     """Validate a harness candidate under ``policy``; return what the evaluation applies.
 
-    ``{"context", "template", "prefix", "suffix", "sampling", "agent_kwargs"}``,
-    where ``sampling`` is the complete fixed sampling of the proxy.
+    ``{"delivery", "context", "template", "prefix", "suffix", "sampling",
+    "agent_kwargs", "skills"}``, where ``sampling`` is the complete fixed
+    sampling of the proxy. ``delivery`` decides what the candidate's prompt
+    becomes: ``context`` holds the text this delivery says up front, and
+    ``skills`` the skills it hands to the engine instead (empty otherwise).
     """
+    delivery = validate_delivery(delivery)
     root = Path(path)
     if root.is_symlink() or not root.is_dir():
         raise ValueError("harness must be a directory")
@@ -153,7 +200,7 @@ def load_harness(path, policy, *, base_fixed):
     prompt = declared.get("prompt", {})
     if not isinstance(prompt, dict) or set(prompt) - set(PROMPT_FIELDS):
         raise ValueError(f"{DESCRIPTOR} prompt takes only {PROMPT_FIELDS}")
-    parts = []
+    parts, skills_declared = [], []
     if "agents" in prompt:
         agents = _inside(root, prompt["agents"], "prompt.agents")
         if not agents.is_file():
@@ -167,9 +214,16 @@ def load_harness(path, policy, *, base_fixed):
         for skill in sorted(skills.glob("*.md")):
             relative = skill.relative_to(root).as_posix()
             used.add(relative)
-            parts.append(_skill(skill, relative))
+            parsed = _skill(skill, relative)
+            if delivery == "custom_agent":
+                skills_declared.append(parsed)
+            else:
+                parts.append(parsed["block"])
     template = None
     if "template" in prompt:
+        if delivery != "instruction":
+            raise ValueError(f"harness prompt.template is not applied under {delivery} delivery, "
+                             "which does not write the task instruction")
         source = _inside(root, prompt["template"], "prompt.template")
         if not source.is_file():
             raise ValueError("harness prompt.template names no file")
@@ -180,6 +234,10 @@ def load_harness(path, policy, *, base_fixed):
     for key in ("prefix", "suffix"):
         if not isinstance(prompt.get(key, ""), str):
             raise ValueError(f"harness prompt.{key} must be a string")
+        if prompt.get(key) and delivery in SYSTEM_DELIVERIES and not parts:
+            # They wrap what the harness says; under these deliveries there is no
+            # instruction for them to wrap instead, so they would be dropped.
+            raise ValueError(f"harness prompt.{key} wraps what the harness says, and it says nothing")
     unused = sorted(files - used)
     if unused:
         raise ValueError("harness files are not applied by this evaluation: " + ", ".join(unused))
@@ -219,13 +277,16 @@ def load_harness(path, policy, *, base_fixed):
             if not _number(value) or (whole and type(value) is not int) or not low <= value <= high:
                 raise ValueError(f"harness tools.{key} must lie in {rule['range']}" + (" (integer)" if whole else ""))
         kwargs[rule["kwarg"]] = value
-    return {"context": "\n\n".join(part for part in parts if part), "template": template,
+    return {"delivery": delivery, "context": "\n\n".join(part for part in parts if part), "template": template,
             "prefix": prompt.get("prefix", ""), "suffix": prompt.get("suffix", ""),
-            "sampling": {**base_fixed, **sampling}, "agent_kwargs": kwargs}
+            "sampling": {**base_fixed, **sampling}, "agent_kwargs": kwargs,
+            "skills": tuple(skills_declared)}
 
 
 def render_instruction(instruction, harness):
-    """The instruction an agent receives under ``harness`` (from :func:`load_harness`)."""
+    """The instruction an agent receives under an ``instruction`` ``harness``."""
+    if harness["delivery"] != "instruction":
+        raise ValueError("only instruction delivery rewrites the task instruction")
     context = harness["context"]
     if harness["template"] is not None:
         body = harness["template"].replace(CONTEXT, context).replace(INSTRUCTION, instruction) \
@@ -233,6 +294,43 @@ def render_instruction(instruction, harness):
     else:
         body = f"{context}\n\n{instruction}" if context else instruction
     return harness["prefix"] + body + harness["suffix"]
+
+
+def system_prompt(harness):
+    """The system message ``harness`` heads every conversation of the evaluation with.
+
+    Empty when the harness says nothing up front: a control arm that applies no
+    harness adds no system message at all, so its conversations are the ones the
+    configured dataset and agent produce on their own. ``prefix``/``suffix``
+    wrap the system text here, as they wrap the instruction under ``instruction``
+    delivery: they are the harness's own framing of what it says.
+    """
+    if harness["delivery"] not in SYSTEM_DELIVERIES:
+        raise ValueError(f"only {SYSTEM_DELIVERIES} deliver the harness as a system message")
+    if not harness["context"]:
+        return ""  # load_harness has already refused a prefix/suffix with nothing to wrap
+    return harness["prefix"] + harness["context"] + harness["suffix"]
+
+
+def stage_agent_skills(harness, destination):
+    """Write each declared skill as ``<destination>/<name>/SKILL.md``; return those directories.
+
+    This is the engine's own skills mechanism rather than a context block: the
+    agent is told each skill's name, description and path, and reads the body
+    itself when it decides the skill applies. The file is the candidate's own
+    bytes, frontmatter included, so what the engine parses is what the Agent
+    wrote.
+    """
+    if harness["delivery"] != "custom_agent":
+        raise ValueError("only custom_agent delivery stages agent skills")
+    destination = Path(destination)
+    staged = []
+    for skill in harness["skills"]:
+        directory = destination / skill["directory"]
+        directory.mkdir(parents=True, exist_ok=False)
+        (directory / SKILL_FILE).write_text(skill["source"], encoding="utf-8")
+        staged.append(str(directory))
+    return staged
 
 
 def _link_or_copy(source, destination):
@@ -273,20 +371,22 @@ def derive_dataset(source, destination, harness, *, task_names=None):
 class HarborHarnessScorer(HarborWeightsScorer):
     """Serve the fixed model and run the configured Harbor job under a candidate harness."""
 
-    def __init__(self, host, rsi_root, *, model, harness_policy, forbidden_agent_root=None, **options):
+    def __init__(self, host, rsi_root, *, model, harness_policy, delivery, forbidden_agent_root=None, **options):
         super().__init__(host, rsi_root, **options)
         self.model = Path(model).resolve()
         self.harness_policy = dict(harness_policy)
+        self.delivery = validate_delivery(delivery)
         self.forbidden_agent_root = Path(forbidden_agent_root).resolve() if forbidden_agent_root else None
 
     def load(self, path):
-        return load_harness(path, self.harness_policy, base_fixed=self.protocol["proxy"]["fixed"])
+        return load_harness(path, self.harness_policy, base_fixed=self.protocol["proxy"]["fixed"],
+                            delivery=self.delivery)
 
     def __call__(self, path, *, baseline=False, provenance=None):
         candidate = Path(path).resolve()
         if baseline:
-            if self.baseline_reference is None or candidate != Path(self.baseline_reference).resolve():
-                raise ValueError("baseline must be the Host-bound reference harness")
+            if not self._bound_reference(candidate):
+                raise ValueError("baseline must be a Host-bound reference harness")
         elif self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
         self.load(candidate)
@@ -294,13 +394,32 @@ class HarborHarnessScorer(HarborWeightsScorer):
             return self._score(self.model, purpose="reference" if baseline else "candidate", subject=candidate)
 
     def _variant(self, evidence, subject):
+        """What the configured delivery changes in the configured job for this candidate.
+
+        The record names the delivery, so a reader of the evidence can tell
+        which mechanism produced the score beside it.
+        """
         from rsiplat.monitor import payload_digest
         harness = self.load(subject)
         dataset = self.protocol["dataset"]
-        tasks = derive_dataset(dataset["path"], evidence / "dataset", harness, task_names=dataset.get("task_names"))
-        record = {"harness": str(subject),
+        record = {"harness": str(subject), "delivery": self.delivery,
                   "harness_sha256": payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(subject)),
-                  "sampling": harness["sampling"], "agent_kwargs": harness["agent_kwargs"], "tasks": len(tasks)}
+                  "sampling": harness["sampling"], "agent_kwargs": harness["agent_kwargs"]}
+        variant = {"fixed": harness["sampling"], "agent_kwargs": harness["agent_kwargs"]}
+        if self.delivery == "instruction":
+            tasks = derive_dataset(dataset["path"], evidence / "dataset", harness,
+                                   task_names=dataset.get("task_names"))
+            record["tasks"] = len(tasks)
+            variant["dataset_path"] = evidence / "dataset"
+        else:
+            system = system_prompt(harness)
+            (evidence / "system_prompt.md").write_text(system, encoding="utf-8")
+            record["system_prompt_chars"] = len(system)
+            variant["system"] = system
+            if self.delivery == "custom_agent":
+                staged = stage_agent_skills(harness, evidence / "skills")
+                record["agent_skills"] = [Path(item).name for item in staged]
+                variant["agent_skills"] = staged
         (evidence / "harness_applied.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-        return {"fixed": harness["sampling"], "agent_kwargs": harness["agent_kwargs"],
-                "dataset_path": evidence / "dataset", "record": record}
+        variant["record"] = record
+        return variant

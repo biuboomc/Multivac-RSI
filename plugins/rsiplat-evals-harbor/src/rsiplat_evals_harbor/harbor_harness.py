@@ -22,12 +22,23 @@ class HarborHarnessEvaluation(HarborWeightsEvaluation):
     served with; ``sha256`` is its ArtifactStore digest, checked when the Host
     freezes it at bind;
     ``harness``: ``{"fixed"?, "sampling_bounds"?, "tool_options"?}``;
-    ``reference_id``: the bound reference harness that candidates are compared with.
+    ``delivery``: how a candidate harness reaches the model -- one of
+    ``rsiplat_evals_harbor.harbor_harness_backend.DELIVERIES``. There is no
+    default: the mechanism decides what is measured, so a run states it, and it
+    is part of the evaluation protocol and of every receipt. ``"system_prompt"``
+    and ``"custom_agent"`` leave the task statement exactly as the configured
+    dataset ships it; ``"instruction"`` rewrites it (see
+    ``docs/AGENT_HARNESS_DELIVERY.md`` for what that measured);
+    ``reference_id``: the bound reference harness that candidates are compared
+    with. Further references a run declares -- a no-harness control arm, for
+    one -- are measured as themselves and never become the gain baseline.
     """
 
     EXTRA_SOURCES = ("harbor_harness.py",)
 
-    def __init__(self, *, model, harness, reference_id, **options):
+    def __init__(self, *, model, harness, reference_id, delivery, **options):
+        from rsiplat_evals_harbor.harbor_harness_backend import validate_delivery
+        self.delivery = validate_delivery(delivery)
         if "candidate_source" in options:
             raise ValueError("a harness evaluation has no training candidate source")
         if (not isinstance(model, dict) or set(model) != {"path", "sha256"} or not isinstance(model["path"], str)
@@ -49,7 +60,11 @@ class HarborHarnessEvaluation(HarborWeightsEvaluation):
         model = Path(self.model["path"])
         if not model.is_dir() or not (model / "config.json").is_file():
             raise ValueError("harness evaluation model must be a checkpoint directory with config.json")
-        return {"model_sha256": self.model["sha256"], "harness_policy": self.harness_policy}
+        # In the protocol, so the delivery is part of the evaluator fingerprint:
+        # a score measured under one mechanism can never adopt a baseline
+        # measured under another.
+        return {"model_sha256": self.model["sha256"], "harness_policy": self.harness_policy,
+                "harness_delivery": self.delivery}
 
     def prepare(self, context):
         from rsiplat_evals_harbor.harbor_harness_backend import CANDIDATE_KIND, NAME
@@ -71,7 +86,8 @@ class HarborHarnessEvaluation(HarborWeightsEvaluation):
         if ref.sha256 != self.model["sha256"]:
             raise ValueError("harness evaluation model differs from its configured sha256")
         self.scorer = HarborHarnessScorer(host, workspace, model=host.artifacts.resolve(ref),
-                                          harness_policy=self.harness_policy, forbidden_agent_root=workspace,
+                                          harness_policy=self.harness_policy, delivery=self.delivery,
+                                          forbidden_agent_root=workspace,
                                           protocol=self.protocol, harbor_python=self.harbor_python,
                                           serve=self.serve, credential_files=self.credential_files,
                                           max_parallel=self.max_parallel_evaluations,
@@ -82,11 +98,12 @@ class HarborHarnessEvaluation(HarborWeightsEvaluation):
         register_harbor_evaluation(registry, scorer=self.scorer, protocol=self.protocol, split=self.split,
                                    max_parallel=self.max_parallel_evaluations,
                                    baseline_receipt_path=self.baseline_receipt_path, name=NAME,
-                                   candidate_kind=CANDIDATE_KIND, extra_sources=self.EXTRA_SOURCES)
+                                   candidate_kind=CANDIDATE_KIND, extra_sources=self.EXTRA_SOURCES,
+                                   baseline_reference_id=self.reference_id)
 
     def candidate_digest(self, path):
         """Validated under the configured policy; the broker's own payload digest."""
         from rsiplat.monitor import payload_digest
         from rsiplat_evals_harbor.harbor_harness_backend import CANDIDATE_KIND, load_harness
-        load_harness(path, self.harness_policy, base_fixed=self.proxy["fixed"])
+        load_harness(path, self.harness_policy, base_fixed=self.proxy["fixed"], delivery=self.delivery)
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))

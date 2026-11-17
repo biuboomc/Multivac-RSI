@@ -54,3 +54,19 @@ def test_the_default_executor_is_sized_by_configuration_not_the_machine(monkeypa
     for bad in (0,True,"8"):
         with pytest.raises(ValueError,match="runtime_threads"):
             runtime_executor({"n_concurrent":4,"runtime_threads":bad})
+
+
+def test_agent_skill_directories_reach_the_harbor_agent_config(tmp_path):
+    """``custom_agent`` harness delivery: Harbor uploads each directory and the agent discovers it."""
+    skill=tmp_path/"skills/check";skill.mkdir(parents=True)
+    (skill/"SKILL.md").write_text("---\nname: check\ndescription: Check once.\n---\nVerify.\n")
+    protocol={"dataset":{"path":str(tmp_path)},
+              "agent":{"name":"terminus-2","model_name":"openai/candidate","skills":[str(skill)]},
+              "environment":{"type":"brainbox","kwargs":{"api_base":"https://x","project":"p","credential_env":"K"}},
+              "n_attempts":1,"n_concurrent":1}
+    config=build_job_config(protocol,api_base="a",jobs_dir=tmp_path,job_name="j")
+    assert config.agents[0].skills==[str(skill)]
+    # An agent that declares none keeps the field empty rather than carrying a null.
+    plain=build_job_config({**protocol,"agent":{"name":"terminus-2","model_name":"openai/candidate"}},
+                           api_base="a",jobs_dir=tmp_path,job_name="j")
+    assert plain.agents[0].skills==[]

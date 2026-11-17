@@ -66,8 +66,14 @@ TRAJECTORY_EVENTS = ("designated_candidate", "task_fixed_final_protocol", "reque
 HANDOVER_FIELDS = ("trigger", "agent_stop", "session_stop", "select", "gate_score", "gate_metric",
                    "gate_split", "scored_attempts", "completed_attempts")
 GROUNDS_CHARS = 1200
-#: Every attempt kind a run records, by the result kind it delivers. A kind
-#: missing here is reported ``unknown``, never defaulted.
+#: Every attempt kind a run records, by the **family** of result it delivers. A
+#: kind missing here is reported ``unknown``, never defaulted.
+#:
+#: The family is not the attempt kind. A gate, an ``eval submit-attempt --kind``
+#: and an evaluation target all name the exact kind -- ``agent_harness`` for a
+#: Harbor harness candidate -- and the result reports ``harness`` for it, with
+#: ``candidate_attempt_kind`` beside it holding the kind itself. The two names
+#: are one thing, and this mapping is the relation between them.
 KIND_OF = {
     "reference": "reference",
     "weights": "weights", "final_model": "weights",
@@ -253,6 +259,13 @@ def _receipt(path: Path, paths: _Paths) -> dict | None:
     out = {"receipt": paths.rel(path), "metrics": dict(metrics),
            "scale": {k: v for k, v in scale.items() if not isinstance(v, (dict, list))},
            "evaluator": payload.get("evaluator_fingerprint")}
+    # Not what the number measured but what produced it: an evaluation with a
+    # choice of mechanisms names the one it used (a candidate harness delivered
+    # as a system prompt, as agent skills, or rendered into the task
+    # instruction). Two mechanisms are two protocols, so a reader comparing two
+    # scores has to be able to see which is which without the run directory.
+    if meta.get("delivery"):
+        out["delivery"] = str(meta["delivery"])
     # A channel fed the evaluated thing: the score is one of this observation
     # configuration's, and is compared only with others that carry the same digest.
     observed = _load(path.parent / OBSERVATION_FILE)
@@ -578,7 +591,9 @@ def derive_result(run: Path) -> dict:
         "layered": layered,
         "verdict": {**verdict, "level": "L0" if layered else "run"},
         "run_verdict": top_verdict,
+        # The family (``KIND_OF``), not the kind the gate used; that is below.
         "candidate_kind": kind,
+        "candidate_attempt_kind": (candidate or {}).get("selection_kind"),
         # Plainly: the selection is the reference, so no improvement was promoted.
         "reference_selected": kept,
         "candidate": candidate,

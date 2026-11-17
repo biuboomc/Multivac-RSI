@@ -343,7 +343,8 @@ def status(site: dict, run_id: str) -> dict:
         if ended:
             result = read_result(run)
             out.update(verdict=result.get("verdict"), run_verdict=result.get("run_verdict"),
-                       candidate_kind=result.get("candidate_kind"))
+                       candidate_kind=result.get("candidate_kind"),
+                       candidate_attempt_kind=result.get("candidate_attempt_kind"))
     return out
 
 
@@ -373,7 +374,8 @@ def fetch(site: dict, run_id: str, destination: Path, *, run_dir: Path | None = 
                                              encoding="utf-8")
     out = {"run_id": result.get("run_id"), "result": str(destination / "result.json"),
            "result_was_recorded": (run / RESULT_FILE).is_file(),
-           "verdict": result.get("verdict"), "candidate_kind": result.get("candidate_kind")}
+           "verdict": result.get("verdict"), "candidate_kind": result.get("candidate_kind"),
+           "candidate_attempt_kind": result.get("candidate_attempt_kind")}
     for label in ("candidate", "strategy"):
         item = result.get(label)
         if not isinstance(item, dict) or not item.get("path"):

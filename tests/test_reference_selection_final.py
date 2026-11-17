@@ -106,7 +106,7 @@ def gate(tmp_path):
                                  {"mode": "attempts", "max_attempts": 2, "min_attempts": 1}),
                              monitor=Monitor(journal=journal))
     try:
-        scorer.baseline_reference = broker.bind_reference("pristine_model", work / "base")
+        scorer.bind_reference("pristine_model", broker.bind_reference("pristine_model", work / "base"))
         reference = broker.submit_reference({"reference_id": "pristine_model"})
         assert broker.wait_attempt({"attempt_id": reference["attempt_id"], "timeout_s": 10})["status"] == "completed"
         trained = broker.submit_attempt({"kind": "weights", "path": "trained", "changed_surface": "weights",

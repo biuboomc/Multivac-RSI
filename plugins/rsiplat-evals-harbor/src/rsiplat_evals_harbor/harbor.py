@@ -209,7 +209,7 @@ class HarborWeightsEvaluation:
                                    baseline_receipt_path=self.baseline_receipt_path)
 
     def reference_bound(self, reference_id, path):
-        self.scorer.baseline_reference = path
+        self.scorer.bind_reference(reference_id, path)
 
     def reference_adopted(self, reference_id, directory):
         """Candidates compare against the adopted receipt, as the evaluator itself writes it."""

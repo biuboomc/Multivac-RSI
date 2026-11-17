@@ -98,3 +98,23 @@ def test_http_handler_requires_key_and_rejects_streaming(upstream,codec,tmp_path
         assert status==200 and reply["model"]=="candidate"
         assert json.loads((tmp_path/"log.jsonl").read_text().splitlines()[0])["finish_reason"]=="stop"
     finally:server.shutdown();server.server_close()
+
+
+def test_a_configured_system_prompt_heads_every_conversation(tmp_path,upstream,codec):
+    """How a harness arrives when it is a harness and not part of the task statement."""
+    url,seen=upstream
+    def sampler(system=None):
+        return TokenSampler(tokenizer=Tokenizer(),codec=codec,upstream=url,served_model="candidate",
+                            fixed={"max_tokens":8,"temperature":1.0,"top_p":0.9,"top_k":20},max_context=4096,
+                            max_prompt=4096,timeout_s=5,system=system)
+    conversation={"messages":[{"role":"user","content":"solve this"}]}
+    assert sampler().render(conversation)=="solve this"
+    assert sampler("").render(conversation)=="solve this"
+    assert sampler("ALWAYS CHECK").render(conversation)=="ALWAYS CHECKsolve this"
+    # A system message the client already sent keeps its place, after the configured one:
+    # it is the engine's own operating contract and belongs nearest the turns it governs.
+    both=sampler("ALWAYS CHECK").render({"messages":[{"role":"system","content":"reply in JSON"},
+                                                     {"role":"user","content":"solve this"}]})
+    assert both=="ALWAYS CHECK\n\nreply in JSONsolve this"
+    # The client's messages are not mutated on the way through.
+    assert conversation["messages"]==[{"role":"user","content":"solve this"}]

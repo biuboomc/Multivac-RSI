@@ -122,18 +122,34 @@ class HarborWeightsScorer:
         self.credential_files = dict(credential_files)
         self.candidate_authorizer = candidate_authorizer
         self.queue_timeout_s, self.execution_timeout_s = float(queue_timeout_s), float(execution_timeout_s)
-        self.baseline_reference = None
+        self.bound_references = {}
         self.runtime_threads = runtime_threads
         self.proxy_placement, self.proxy_lease = proxy_placement, proxy_lease
         # Each evaluation has its own lease, evidence directory and proxy port.
         self._slots = threading.BoundedSemaphore(max_parallel)
 
+    def bind_reference(self, reference_id, path):
+        """Record a Host-bound reference this evaluation may measure as a baseline.
+
+        A run may declare more than one -- a no-harness control arm beside the
+        reference candidates are compared with -- and each is measured as the
+        reference it is. Which one the gain is computed against is the
+        configured ``baseline.reference_id``, not whichever was bound last (see
+        ``register_harbor_evaluation``).
+        """
+        resolved = Path(path).resolve()
+        self.bound_references[str(reference_id)] = resolved
+        return resolved
+
+    def _bound_reference(self, candidate):
+        return any(Path(candidate) == path for path in self.bound_references.values())
+
     def job_protocol(self, record_path, variant=None):
         """The job runner's protocol: the evaluated job plus execution-only settings.
 
         ``variant`` (see :meth:`_variant`) replaces the dataset directory and
-        adds agent keyword arguments for one evaluation; the configured
-        protocol itself is never changed.
+        adds agent keyword arguments or skill directories for one evaluation;
+        the configured protocol itself is never changed.
         """
         variant = variant or {}
         job = {key: self.protocol[key] for key in ("dataset", "agent", "environment", "n_attempts", "n_concurrent",
@@ -145,6 +161,9 @@ class HarborWeightsScorer:
         if variant.get("agent_kwargs"):
             job["agent"] = {**job["agent"], "kwargs": {**(job["agent"].get("kwargs") or {}),
                                                        **variant["agent_kwargs"]}}
+        if variant.get("agent_skills"):
+            # Harbor uploads each directory into the task environment; the agent discovers them.
+            job["agent"] = {**job["agent"], "skills": list(variant["agent_skills"])}
         if self.runtime_threads is not None:
             job["runtime_threads"] = self.runtime_threads
         return job
@@ -161,8 +180,8 @@ class HarborWeightsScorer:
         if not (candidate / "tokenizer_config.json").is_file():
             raise ValueError("checkpoint lacks tokenizer assets")
         if baseline:
-            if self.baseline_reference is None or candidate != Path(self.baseline_reference).resolve():
-                raise ValueError("baseline must be the Host-frozen reference model")
+            if not self._bound_reference(candidate):
+                raise ValueError("baseline must be a Host-frozen reference model")
             return candidate
         if self.candidate_authorizer is None:
             raise ValueError("checkpoint requires completed owned training provenance")
@@ -208,13 +227,21 @@ class HarborWeightsScorer:
         (evidence / "serve.json").write_text(json.dumps({"lease_id": str(lease), "url": url, "argv": argv}, indent=2) + "\n")
         return url + "/v1", worker_model
 
-    def _proxy_settings(self, fixed=None):
-        """The proxy's configured parameters, with this evaluation's fixed sampling when it sets one."""
-        return {**self.protocol["proxy"], **({"fixed": dict(fixed)} if fixed is not None else {})}
+    def _proxy_settings(self, fixed=None, system=None):
+        """The proxy's configured parameters, with what this evaluation sets for itself.
 
-    def _host_proxy(self, candidate, *, upstream, evidence, env, fixed=None):
+        ``fixed`` is its sampling and ``system`` the system message every
+        conversation is headed with -- how a candidate harness reaches the model
+        when the evaluation does not write the task statement. An empty or
+        absent ``system`` leaves the proxy's conversations as the agent built
+        them.
+        """
+        return {**self.protocol["proxy"], **({"fixed": dict(fixed)} if fixed is not None else {}),
+                **({"system": str(system)} if system else {})}
+
+    def _host_proxy(self, candidate, *, upstream, evidence, env, fixed=None, system=None):
         """Start the token proxy on the control host; return the process and its api_base."""
-        config = {**self._proxy_settings(fixed), "tokenizer": str(candidate), "upstream": upstream,
+        config = {**self._proxy_settings(fixed, system), "tokenizer": str(candidate), "upstream": upstream,
                   "served_model": self.protocol["served_model"], "port": 0, "bind": "127.0.0.1",
                   "log": str(evidence / "proxy_requests.jsonl")}
         (evidence / "proxy.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -227,7 +254,7 @@ class HarborWeightsScorer:
             raise RuntimeError("Harbor token proxy failed to start; see Host proxy.stderr")
         return proxy, json.loads(line)["listening"]
 
-    def _lease_proxy(self, compute, lease, *, worker_model, upstream, evidence, fixed=None):
+    def _lease_proxy(self, compute, lease, *, worker_model, upstream, evidence, fixed=None, system=None):
         """Start the token proxy on the serving worker; return its api_base.
 
         The proxy is the same pinned code wherever it runs, so this does not
@@ -243,7 +270,7 @@ class HarborWeightsScorer:
         compute.put(lease, stage_runtime(evidence / "lease_runtime") / "rsiplat", str(root / "rsiplat"))
         compute.put(lease, Path(self.protocol["proxy"]["codec"]), str(root / "codec.py"))
         port = int(self.proxy_lease.get("port", DEFAULT_LEASE_PROXY_PORT))
-        config = {**self._proxy_settings(fixed), "codec": str(root / "codec.py"), "tokenizer": str(worker_model),
+        config = {**self._proxy_settings(fixed, system), "codec": str(root / "codec.py"), "tokenizer": str(worker_model),
                   "upstream": upstream, "served_model": self.protocol["served_model"], "port": port,
                   "bind": "0.0.0.0", "log": str(root / "proxy_requests.jsonl")}
         (evidence / "proxy.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -276,8 +303,11 @@ class HarborWeightsScorer:
 
         ``subject`` is what the evaluation scores when it is not the served
         weights (``None`` for weights). A subclass that scores such a subject returns
-        ``{"fixed"?: proxy sampling, "agent_kwargs"?: {...}, "dataset_path"?: dir,
-        "record"?: {...}}`` -- built in ``evidence`` before any lease is requested.
+        ``{"fixed"?: proxy sampling, "system"?: proxy system message,
+        "agent_kwargs"?: {...}, "agent_skills"?: [dir], "dataset_path"?: dir,
+        "record"?: {...}}`` -- built in ``evidence`` before any lease is
+        requested. A ``record`` is merged into the scores, so what it names
+        (the delivery mechanism, for one) travels with the number.
         """
         return {}
 
@@ -300,10 +330,11 @@ class HarborWeightsScorer:
             upstream, worker_model = self._serve(compute, lease, candidate, evidence)
             if self.proxy_placement == "serving_lease":
                 api_base = self._lease_proxy(compute, lease, worker_model=worker_model, upstream=upstream,
-                                             evidence=evidence, fixed=variant.get("fixed"))
+                                             evidence=evidence, fixed=variant.get("fixed"),
+                                             system=variant.get("system"))
             else:
                 proxy, api_base = self._host_proxy(candidate, upstream=upstream, evidence=evidence, env=env,
-                                                   fixed=variant.get("fixed"))
+                                                   fixed=variant.get("fixed"), system=variant.get("system"))
             bypass_proxy_for(env, api_base)
             job = self.job_protocol(evidence / "environment_records.jsonl", variant)
             (evidence / "protocol.json").write_text(json.dumps(job, indent=2) + "\n")

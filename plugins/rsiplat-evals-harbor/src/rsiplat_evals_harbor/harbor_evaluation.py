@@ -5,6 +5,11 @@ One adapter serves every Harbor evaluation (``harbor_weights``: a checkpoint;
 numeric receipt for the frozen candidate: Harbor's
 reported mean reward as ``accuracy``, the share of trials that raised as
 ``errored_trial_rate``, and the gain over the bound reference when one exists.
+
+The receipt also names what produced the number where the scorer had a choice:
+``delivery``, the mechanism a candidate harness reached the model through. Two
+deliveries are two protocols (the fingerprint differs), so their scores are
+never compared, and a reader of a receipt can tell which one it is.
 """
 from __future__ import annotations
 
@@ -40,10 +45,12 @@ def evaluator_fingerprint(protocol: Mapping[str, object], *, extra_sources=()) -
 class HarborEvaluationAdapter:
     name = NAME
 
-    def __init__(self, scorer, split, fingerprint, baseline_receipt_path=None, name=NAME):
+    def __init__(self, scorer, split, fingerprint, baseline_receipt_path=None, name=NAME,
+                 baseline_reference_id=None):
         self.scorer, self.split, self.fingerprint = scorer, split, fingerprint
         self.name = name
         self.baseline_receipt_path = baseline_receipt_path
+        self.baseline_reference_id = baseline_reference_id
         self._receipt = None
 
     def prepare(self, target, *, run_dir):
@@ -90,13 +97,27 @@ class HarborEvaluationAdapter:
                                     {"trials": total, "split": self.split, "errors_by_type": scores.get("errors_by_type", {}),
                                      "host_evidence": scores.get("generation"), "purpose": "reference" if reference else "candidate",
                                      "requester": context.get("requester"),
+                                     # How the candidate reached the model, when the scorer has a
+                                     # choice of mechanisms: a score says nothing without it.
+                                     **({"delivery": str(scores["delivery"])} if scores.get("delivery") else {}),
                                      **({"reference_id": context["reference_id"]} if reference else {})})
         (run_dir / "receipt.json").write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
-        if reference and self.baseline_receipt_path is not None:
+        if reference and self.baseline_receipt_path is not None and self._is_gain_baseline(context):
             Path(self.baseline_receipt_path).parent.mkdir(parents=True, exist_ok=True)
             Path(self.baseline_receipt_path).write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
         self._receipt = receipt
         return receipt
+
+    def _is_gain_baseline(self, context):
+        """Whether this reference is the one candidates' ``accuracy_gain`` is measured against.
+
+        A run may declare several references -- a no-harness control arm beside
+        the compared reference -- and each is measured as itself. Only the
+        configured ``baseline.reference_id`` becomes the baseline receipt;
+        otherwise the arm measured last would silently become what every
+        candidate is compared with.
+        """
+        return self.baseline_reference_id is None or context.get("reference_id") == self.baseline_reference_id
 
     def receipt(self):
         return self._receipt
@@ -107,8 +128,13 @@ class HarborEvaluationAdapter:
 
 
 def register_harbor_evaluation(registry, *, scorer, protocol, split, baseline_receipt_path=None, max_parallel=1,
-                               name=NAME, candidate_kind="weights", extra_sources=()):
-    """Register one Harbor evaluation under ``name``; ``candidate_kind`` is what it scores."""
+                               name=NAME, candidate_kind="weights", extra_sources=(), baseline_reference_id=None):
+    """Register one Harbor evaluation under ``name``; ``candidate_kind`` is what it scores.
+
+    ``baseline_reference_id`` names the reference whose measurement becomes the
+    gain baseline; other references the run declares are measured as themselves.
+    ``None`` keeps the earlier behaviour, where the last reference measured wins.
+    """
     fingerprint = evaluator_fingerprint(protocol, extra_sources=extra_sources)
 
     def adapter(target):
@@ -118,7 +144,8 @@ def register_harbor_evaluation(registry, *, scorer, protocol, split, baseline_re
             raise ValueError("configured Harbor split differs from the bound dataset")
         if any(metric.get("id") not in METRICS for metric in target.get("metrics", ())):
             raise ValueError("unsupported Harbor metric")
-        return HarborEvaluationAdapter(scorer, split, fingerprint, baseline_receipt_path, name=name)
+        return HarborEvaluationAdapter(scorer, split, fingerprint, baseline_receipt_path, name=name,
+                                       baseline_reference_id=baseline_reference_id)
 
     def backend(target):
         adapter(target)

@@ -6,6 +6,10 @@ fixed by the evaluation rather than by the server or the agent. The proxy:
 
 * normalizes messages and parses tool calls with a configured codec module
   (for example a benchmark's own proxy source, pinned by sha256);
+* heads the conversation with the configured ``system`` message, when there is
+  one, so an evaluation can give the model standing instructions without
+  touching what the client sends. That is how an evaluated *harness* arrives:
+  as a system message, not as text pasted in front of the task statement;
 * renders the prompt with the tokenizer's chat template, falling back to the
   codec's renderer, and keeps the last ``allowed_prompt`` tokens, tokenizing
   only the tail of the conversation those tokens can come from;
@@ -39,6 +43,8 @@ from pathlib import Path
 from typing import Any
 
 FIXED_KEYS = ("max_tokens", "temperature", "top_p", "top_k")
+#: Between the configured system message and one the client already sent.
+SYSTEM_JOIN = "\n\n"
 # Tokens dropped from the tail's own start: a cut lands mid pre-token, so the
 # first few ids there can differ from the whole render's. Everything after one
 # pre-token is identical, and this is far past the longest of them.
@@ -80,7 +86,8 @@ def load_codec(path: str, sha256: str):
 
 class TokenSampler:
     def __init__(self, *, tokenizer, codec, upstream: str, served_model: str, fixed: dict[str, Any],
-                 max_context: int, max_prompt: int, timeout_s: float, extra_body: dict[str, Any] | None = None):
+                 max_context: int, max_prompt: int, timeout_s: float, extra_body: dict[str, Any] | None = None,
+                 system: str | None = None):
         if set(fixed) != set(FIXED_KEYS):
             raise ValueError(f"fixed sampling must set exactly {FIXED_KEYS}")
         self.tokenizer, self.codec = tokenizer, codec
@@ -88,10 +95,32 @@ class TokenSampler:
         self.fixed, self.timeout_s = dict(fixed), timeout_s
         self.allowed_prompt = max(1, min(int(max_prompt), int(max_context) - int(fixed["max_tokens"])))
         self.extra_body = dict(extra_body or {})
+        self.system = str(system or "")
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
+    def with_system(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """``messages`` headed by the configured system message, when one is configured.
+
+        A chat template renders one system message at the head of the
+        conversation, so a system message the client already sent is kept in
+        that message after the configured text: the client's is the engine's own
+        operating contract (how to answer, which format), and it belongs nearest
+        the turns it governs. Nothing the client sent is modified in place.
+
+        The head is rendered with the rest of the conversation, so a long enough
+        transcript truncates it away exactly as it truncates the first user
+        turn. Pinning it against truncation would be a separate change, and one
+        that should be made with a measurement that shows it matters.
+        """
+        if not self.system:
+            return messages
+        if messages and messages[0].get("role") == "system":
+            head = {**messages[0], "content": self.system + SYSTEM_JOIN + str(messages[0].get("content") or "")}
+            return [head, *messages[1:]]
+        return [{"role": "system", "content": self.system}, *messages]
+
     def render(self, payload: dict[str, Any]) -> str:
-        messages = self.codec.normalize_messages_for_qwen(payload.get("messages") or [])
+        messages = self.with_system(self.codec.normalize_messages_for_qwen(payload.get("messages") or []))
         tools = payload.get("tools") or []
         try:
             kwargs: dict[str, Any] = {"tokenize": False, "add_generation_prompt": True}
@@ -216,7 +245,8 @@ def make_handler(sampler: TokenSampler, access_key: str | None, log_path: Path |
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True, help="JSON: tokenizer, codec, codec_sha256, upstream, "
-                        "served_model, fixed, max_context, max_prompt, timeout_s, extra_body, port, log")
+                        "served_model, fixed, max_context, max_prompt, timeout_s, extra_body, system, "
+                        "port, log")
     parser.add_argument("--access-key-stdin", action="store_true")
     args = parser.parse_args(argv)
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
@@ -226,7 +256,8 @@ def main(argv=None):
                            codec=load_codec(config["codec"], config["codec_sha256"]), upstream=config["upstream"],
                            served_model=config["served_model"], fixed=config["fixed"],
                            max_context=config["max_context"], max_prompt=config["max_prompt"],
-                           timeout_s=float(config.get("timeout_s", 1800)), extra_body=config.get("extra_body"))
+                           timeout_s=float(config.get("timeout_s", 1800)), extra_body=config.get("extra_body"),
+                           system=config.get("system"))
     server = ThreadingHTTPServer((config.get("bind", "127.0.0.1"), int(config.get("port", 0))),
                                  make_handler(sampler, access_key, Path(config["log"]) if config.get("log") else None))
     server.daemon_threads = True
