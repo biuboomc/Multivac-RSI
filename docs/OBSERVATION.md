@@ -109,7 +109,8 @@ own prompt allowlist decides which text files the prompt carries.
 
 What each evaluated session did is kept with the evaluation (`rsiplat_evals_harness_support/harness_session_evidence.py`,
 both `checked_plan_harness` and `rsibench_gpqa_harness`). The worker lists the session's native traces
-(`qNNNN/harness/dsh/profile/sessions/*/session.v3.jsonl.zstd`) and sums the model usage they record
+(`qNNNN/harness/dsh/profile/sessions/<cwd>/<session>/session.v3.jsonl.zstd` -- DSH names a
+directory for the session's cwd above the session's own) and sums the model usage they record
 (`input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `model_calls`). Before the
 evaluation lease is released the Host copies the traces to
 `heval/evaluation_runs/<attempt>/sessions/<instance>/<session>/`, in instance order, until the

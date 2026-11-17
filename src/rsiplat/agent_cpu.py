@@ -729,13 +729,55 @@ class _Stage:
 
 
 #: Bound on the in-lease export a controller stop runs beside the session.
+#: It covers ending the session's execution as well as the export itself.
 STOP_EXPORT_TIMEOUT_S = 180
 STOP_EXPORT_RECORD = "stop_export.json"
+#: Of that bound, the slice spent waiting for a cancelled detached execution to
+#: read terminal, and the gap between the observations that wait for it.
+STOP_CANCEL_TIMEOUT_S = 60.0
+STOP_CANCEL_POLL_S = 2.0
+
+
+def _end_detached_execution(compute: Any, lease: Any, request_id: str, *, deadline: float,
+                            record: dict) -> None:
+    """End the session's tracked execution so the lease can accept the export.
+
+    The gateway refuses a second execution on a lease whose tracked execution
+    has not been observed terminal ("lease has an active tracked execution;
+    observe it instead"), and a detached session is exactly that. So the stop
+    export was refused in aisle-pka-smoke-20261117d 0.42 s after it started --
+    ``error_type: LeaseRejected``, nothing retained -- while the lease was
+    still held and perfectly usable. The session is about to lose that lease
+    anyway, so end its execution first and then export. DSH writes its trace
+    as the session runs, so what is on disk when the execution ends is what
+    the export keeps; waiting for the session instead keeps nothing.
+
+    Bounded by ``deadline`` and :data:`STOP_CANCEL_TIMEOUT_S`, and never
+    raises: a cancel that does not settle leaves its state in ``record`` and
+    the export below reports its own refusal.
+    """
+    record["detached_request_id"] = request_id
+    try:
+        observed = compute.cancel_execution(lease, request_id)
+    except Exception as error:
+        record["detached_cancel_error"] = type(error).__name__
+        return
+    record["detached_state"] = getattr(observed, "state", None)
+    settle_by = min(deadline, time.monotonic() + STOP_CANCEL_TIMEOUT_S)
+    while not getattr(observed, "terminal", False) and time.monotonic() < settle_by:
+        time.sleep(max(0.0, min(STOP_CANCEL_POLL_S, settle_by - time.monotonic())))
+        try:
+            observed = compute.observe_execution(lease, request_id)
+        except Exception as error:
+            record["detached_observe_error"] = type(error).__name__
+            break
+        record["detached_state"] = getattr(observed, "state", None)
 
 
 def retain_native_trace_on_stop(compute: Any, lease: Any, *, harness: str, workdir: str,
                                 session_id: str | None, python: str, env: Mapping[str, str] | None,
-                                evidence_dir: Path | None, spec: Any, resolver: Any = None) -> dict | None:
+                                evidence_dir: Path | None, spec: Any, resolver: Any = None,
+                                detached_request_id: str | None = None) -> dict | None:
     """Export and retain a running session's native trace when the controller is stopped.
 
     Without this a stopped run kept nothing: the session's own export runs when
@@ -743,6 +785,12 @@ def retain_native_trace_on_stop(compute: Any, lease: Any, *, harness: str, workd
     (aisle-pka-smoke-20261117c: one 17-minute first turn, so no snapshot either).
     One bounded ``runner.main --export-native-trace`` beside the session, then
     the retention a finished session gets. Never raises: the stop goes on.
+
+    A detached session holds the lease's one tracked execution, which the
+    gateway will not let the export run beside, so ``detached_request_id``
+    names it and :func:`_end_detached_execution` ends it first -- inside the
+    same :data:`STOP_EXPORT_TIMEOUT_S`, which the export then spends the rest
+    of.
     """
     if evidence_dir is None or spec is None or getattr(spec, "native_trace", "disabled") == "disabled" or not session_id:
         return None
@@ -750,10 +798,14 @@ def retain_native_trace_on_stop(compute: Any, lease: Any, *, harness: str, workd
     from rsiplat.trace_retention import retain_worker_native_trace
     record: dict = {"schema_version": "rsiplat.stop_export.v1", "session_id": session_id, "started_at": time.time()}
     destination = Path(evidence_dir) / "native_trace"
+    deadline = time.monotonic() + STOP_EXPORT_TIMEOUT_S
+    if detached_request_id:
+        _end_detached_execution(compute, lease, detached_request_id, deadline=deadline, record=record)
     try:
         argv = [python, "-m", "rsiplat.runner.main", "--harness", harness, "--workdir", workdir,
                 "--session-id", session_id, "--export-native-trace"]
-        exported = compute.exec(lease, argv, timeout_s=STOP_EXPORT_TIMEOUT_S, env=dict(env or {}) or None)
+        exported = compute.exec(lease, argv, timeout_s=max(1, int(deadline - time.monotonic())),
+                                env=dict(env or {}) or None)
         record["export_exit"] = exported.exit_code
         record["export_timed_out"] = bool(exported.timed_out)
         retained = retain_worker_native_trace(compute, lease, workdir=workdir, destination=destination,
@@ -966,6 +1018,7 @@ def _run_agent_cpu_worker(
                 engine=harness, session_id=session_id, spec=native_evidence,
                 secrets=_credential_values(merged), resolver=artifacts_resolve)
             stage.name = "session"
+            detached: dict = {}
             try:
                 # The progress deadline goes on this one execution and on no
                 # other: the staging copies above and anything the Host runs on
@@ -985,10 +1038,13 @@ def _run_agent_cpu_worker(
                 from rsiplat.detached_session import detached_supported, run_detached_session
                 if detached_supported(compute):
                     # Started detached and polled: a cut connection costs one
-                    # observation, not the session's report.
+                    # observation, not the session's report. ``detached`` carries
+                    # the request id out, so a stop can end that execution before
+                    # it exports the trace (the lease takes only one).
                     result = run_detached_session(
                         compute, lid, session_argv, timeout_s=session_s, env=merged or None,
-                        inactivity_timeout_s=quiet, session_id=session_id, evidence_dir=evid)
+                        inactivity_timeout_s=quiet, session_id=session_id, evidence_dir=evid,
+                        active=detached)
                 else:
                     result = compute.exec(lid, session_argv, timeout_s=session_s, env=merged or None,
                                           inactivity_timeout_s=quiet)
@@ -1001,7 +1057,8 @@ def _run_agent_cpu_worker(
                         streaming.stop()
                     retain_native_trace_on_stop(
                         compute, lid, harness=harness, workdir=work, session_id=session_id, python=python,
-                        env=merged, evidence_dir=evid, spec=native_evidence, resolver=artifacts_resolve)
+                        env=merged, evidence_dir=evid, spec=native_evidence, resolver=artifacts_resolve,
+                        detached_request_id=detached.get("request_id"))
                 raise
             finally:
                 if streaming is not None:

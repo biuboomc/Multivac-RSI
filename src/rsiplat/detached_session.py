@@ -83,8 +83,16 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
                          poll_s: float | None = None,
                          unreachable_grace_s: float = DEFAULT_UNREACHABLE_GRACE_S,
                          sleep: Callable[[float], None] = time.sleep,
-                         clock: Callable[[], float] = time.monotonic) -> ExecResult:
-    """Start ``argv`` detached on ``lease`` and return its result as ``exec`` would."""
+                         clock: Callable[[], float] = time.monotonic,
+                         active: dict | None = None) -> ExecResult:
+    """Start ``argv`` detached on ``lease`` and return its result as ``exec`` would.
+
+    ``active``, when given, carries ``request_id`` out to the caller while the
+    execution is running and loses it once the execution is terminal. A
+    controller stop interrupts this function with the execution still running,
+    and the lease takes only one: ``agent_cpu`` reads the id from here to end
+    it before it exports the session's trace.
+    """
     poll = _poll_seconds() if poll_s is None else float(poll_s)
     request_id = session_request_id(session_id)
     request_env = dict(env or {})
@@ -123,6 +131,9 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
             if record["begin_attempts"] >= 6 or clock() >= give_up_at:
                 raise
             sleep(_backoff(record["begin_attempts"], poll))
+    if active is not None:
+        # From here the lease has a tracked execution; a stop has to end it.
+        active["request_id"] = request_id
     save()
 
     failures = 0
@@ -148,6 +159,8 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
                     compute.cancel_execution(lease, request_id)
                 except Exception:
                     pass
+                if active is not None:
+                    active.pop("request_id", None)
                 save()
                 reason = "the unit stayed unreachable past the session's wall"
                 return ExecResult(255, _lost(reason, record) + "\n", reason, clock() - started, False)
@@ -160,9 +173,13 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
         failures = 0
         record["state"] = seen.state
         if seen.state == "completed":
+            if active is not None:
+                active.pop("request_id", None)
             save()
             return seen.result
         if seen.state in ("failed", "cancelled"):
+            if active is not None:
+                active.pop("request_id", None)
             save()
             reason = ("the runner ended without an exit status" if seen.state == "failed"
                       else "the session's execution was cancelled")

@@ -2,9 +2,11 @@
 
 A harness evaluation runs one DSH session per instance in a Host-owned lease
 (``dsh_harness_worker``). Each session leaves its native trace in the lease at
-``qNNNN/harness/dsh/profile/sessions/<session>/session.v3.jsonl.zstd``, and
-until 11-16 that trace went away with the lease: an evaluation said which plans
-came back and nothing about how a session reached them, or what it cost.
+``qNNNN/harness/dsh/profile/sessions/<cwd>/<session>/session.v3.jsonl.zstd`` --
+DSH names a directory for the session's cwd above the session's own, so the
+trace is two levels under ``sessions/``, not one -- and until 11-16 that trace
+went away with the lease: an evaluation said which plans came back and nothing
+about how a session reached them, or what it cost.
 
 Two halves, one on each side of the lease:
 
@@ -35,7 +37,10 @@ import shutil
 
 #: Bytes of traces one evaluation keeps on the Host, summed over its sessions.
 DEFAULT_SESSION_TRACE_MAX_BYTES = 256 * 1024 * 1024
-#: Where a session's native traces are, relative to its workdir.
+#: Where a session's native traces are, relative to its workdir. DSH writes
+#: each one under a directory named for the session's cwd, so a trace sits at
+#: ``<TRACE_DIR>/<cwd>/<session>/<TRACE_NAME>``; the engine's own
+#: ``trace_sources`` walks this recursively and so must anything reading it.
 TRACE_DIR = "harness/dsh/profile/sessions"
 TRACE_NAME = "session.v3.jsonl.zstd"
 #: Decoded bytes read from one trace to sum its usage.
@@ -95,10 +100,39 @@ def decode_trace(path: Path, max_bytes: int = DECODE_MAX_BYTES) -> list:
     return [json.loads(line) for line in data.splitlines() if line.strip()]
 
 
+def _trace_files(root: Path) -> list:
+    """Every native trace under ``root``, at whatever depth DSH wrote it.
+
+    ``root.glob("*/" + TRACE_NAME)`` matched one level and so matched nothing a
+    real lease contains: DSH writes ``sessions/<cwd>/<session>/<TRACE_NAME>``
+    (``sessions/--workspace--/<session id>/...`` in every run that kept a
+    native trace). The glob was one level short, the fixture that covered it
+    was built the same way, and every evaluation reported ``trace_files: []``.
+    Walk it as ``engines.DshHarness.trace_sources`` does, and refuse any path
+    reached through a symlink: the lease writes here, the Host reads it.
+    """
+    root = Path(root)
+    if root.is_symlink():
+        return []
+    found = []
+    for path in root.rglob(TRACE_NAME):
+        if not path.is_file() or path.is_symlink():
+            continue
+        relative, cursor, linked = path.relative_to(root), root, False
+        for part in relative.parts[:-1]:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                linked = True
+                break
+        if not linked:
+            found.append(path)
+    return sorted(found)
+
+
 def session_trace_summary(workdir: Path) -> dict:
     """In the lease: a session's trace files (absolute path, bytes) and its token totals."""
     root = Path(workdir) / TRACE_DIR
-    files = sorted(path for path in root.glob("*/" + TRACE_NAME) if path.is_file() and not path.is_symlink())
+    files = _trace_files(root)
     summary = {"trace_files": [{"path": str(path), "session": path.parent.name, "bytes": path.stat().st_size}
                                for path in files]}
     if not files:

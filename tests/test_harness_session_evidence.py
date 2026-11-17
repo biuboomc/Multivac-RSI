@@ -1,8 +1,9 @@
 """Evaluated DSH sessions keep their native traces and token totals on the Host.
 
 Before 11-16 a harness evaluation's session traces lived only in its lease at
-``qNNNN/harness/dsh/profile/sessions/*/session.v3.jsonl.zstd`` and were gone
-when the lease was released, and nothing said how many tokens a session used.
+``qNNNN/harness/dsh/profile/sessions/<cwd>/<session>/session.v3.jsonl.zstd``
+and were gone when the lease was released, and nothing said how many tokens a
+session used.
 Now the worker lists each session's traces and sums their usage, the Host
 copies them to ``<evaluation run>/sessions/<instance>/`` under a size cap before
 the release, and the evaluation receipt records per-session token totals --
@@ -41,10 +42,22 @@ def trace_bytes(records=RECORDS) -> bytes:
     return zstandard.ZstdCompressor().compress(text)
 
 
+#: DSH names a directory for the session's cwd between ``sessions`` and the
+#: session id: real runs record ``sessions/--workspace--/<session id>/...``
+#: (the native_trace manifest of every run that kept one). A fixture that left
+#: it out passed while nothing was ever found in a lease.
+DSH_CWD_DIR = "--workspace--"
+
+
+def trace_path(root: Path, session: str = "s1") -> Path:
+    """Where DSH really writes one session's native trace under a workdir."""
+    return root / TRACE_DIR / DSH_CWD_DIR / session / TRACE_NAME
+
+
 def session_workdir(root: Path, sessions=("s1",)) -> Path:
     for name in sessions:
-        path = root / TRACE_DIR / name / TRACE_NAME
-        path.parent.mkdir(parents=True)
+        path = trace_path(root, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(trace_bytes())
     return root
 
@@ -62,9 +75,30 @@ def test_the_worker_lists_a_sessions_traces_and_sums_their_tokens(tmp_path):
     assert summary["tokens"] == {key: 2 * value for key, value in TOTALS.items()}
 
 
+def test_the_summary_finds_the_trace_where_dsh_really_writes_it(tmp_path):
+    """The layout, pinned on its own.
+
+    ``session_trace_summary`` globbed one level under ``sessions/``, so it
+    never matched ``sessions/<cwd>/<session>/session.v3.jsonl.zstd`` and every
+    row came back ``trace_files: []``, ``tokens: null`` with an empty
+    ``retention.json`` -- aisle-pka-smoke-20261117d\'s reference evaluation
+    (two completed sessions, two 3600 s timeouts) and
+    aisle-color001-gen5-20261117a gen0 (eight sessions, all ok).
+    """
+    workdir = tmp_path / "q0000"
+    path = trace_path(workdir)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(trace_bytes())
+    summary = session_trace_summary(workdir)
+    assert [item["path"] for item in summary["trace_files"]] == [str(path)]
+    # The session is the directory DSH named for it, not the cwd above it.
+    assert summary["trace_files"][0]["session"] == "s1"
+    assert summary["tokens"] == TOTALS
+
+
 def test_a_session_without_a_trace_has_no_tokens_and_a_bad_trace_does_not_fail(tmp_path):
     assert session_trace_summary(tmp_path / "empty") == {"trace_files": [], "tokens": None}
-    path = tmp_path / "bad" / TRACE_DIR / "s" / TRACE_NAME
+    path = trace_path(tmp_path / "bad", "s")
     path.parent.mkdir(parents=True)
     path.write_bytes(b"not zstd")
     summary = session_trace_summary(tmp_path / "bad")
@@ -182,7 +216,7 @@ def test_the_worker_row_carries_the_traces_and_tokens(tmp_path, monkeypatch, cap
     assert dsh_harness_worker.main(["--session", str(config), "0"]) == 0
     row = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert row["tokens"] == TOTALS
-    assert row["trace_files"][0]["path"] == str(tmp_path / "sessions/q0000" / TRACE_DIR / "s1" / TRACE_NAME)
+    assert row["trace_files"][0]["path"] == str(trace_path(tmp_path / "sessions/q0000"))
 
 
 
@@ -210,7 +244,7 @@ def test_a_session_that_timed_out_or_died_still_lists_its_traces(tmp_path, monke
     assert dsh_harness_worker._run(config) == 0
     row = json.loads((tmp_path / "out/rows.jsonl").read_text().splitlines()[0])
     assert row["status"] == ("timeout" if outcome == "timeout" else "error")
-    assert row["trace_files"][0]["path"] == str(tmp_path / "sessions/q0000" / TRACE_DIR / "s1" / TRACE_NAME)
+    assert row["trace_files"][0]["path"] == str(trace_path(tmp_path / "sessions/q0000"))
     assert row["tokens"] == TOTALS
 
 # ------------------------------------------------------------- the GPQA path
@@ -327,7 +361,10 @@ def test_the_plan_harness_receipt_records_session_tokens(tmp_path, monkeypatch):
     from test_plan_harness_evaluation import bound, harness, plugin
 
     def sessions(self, candidate, split, ids, run_dir, driver, environment, credential):
-        return [{"id": name, "status": "ok", "final": "```json\n[3]\n```", "tokens": TOTALS} for name in ids]
+        # The worker's own summary of a real-layout workdir, as the lease
+        # returns it; the adapter then writes these rows to sessions.jsonl.
+        return [{"id": name, "status": "ok", "final": "```json\n[3]\n```",
+                 **session_trace_summary(session_workdir(tmp_path / "lease" / name))} for name in ids]
 
     @contextmanager
     def driver(self):
@@ -348,6 +385,15 @@ def test_the_plan_harness_receipt_records_session_tokens(tmp_path, monkeypatch):
         metadata = runner.receipt(handle).metadata
         assert metadata["session_tokens"]["sessions"] == {"b": TOTALS, "c": TOTALS}
         assert metadata["session_tokens"]["total"]["input_tokens"] == 2 * TOTALS["input_tokens"]
+        # aisle-color001-gen5-20261117a gen0: every row said trace_files []
+        # and tokens null although all eight sessions ended ok.
+        rows = [json.loads(line) for line
+                in (tmp_path / "eval/v/sessions.jsonl").read_text().splitlines() if line]
+        assert [row["id"] for row in rows] == ["b", "c"]
+        for row in rows:
+            assert row["tokens"] == TOTALS
+            assert [item["session"] for item in row["trace_files"]] == ["s1"]
+            assert row["trace_files"][0]["bytes"] == len(trace_bytes())
         assert evaluation.scorer.session_trace_max_bytes == 1024
     finally:
         runner.close()
