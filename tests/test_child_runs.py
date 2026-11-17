@@ -4,6 +4,7 @@ import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -134,19 +135,34 @@ def parent(tmp_path):
 
 @pytest.fixture
 def recorded_parent(monkeypatch):
-    """A parent pid the control server can both validate and observe.
+    """A parent pid the control server can validate and observe, and which is never this process.
 
     ``ChildControlServer._watch_parent`` compares ``os.getppid()`` to the pid the
     child recorded, and ``child_control`` refuses a recorded pid below 2 -- a
-    child reparented to init has no parent left to lose. A pytest started
-    detached is itself reparented to init, so ``os.getppid()`` is 1 there and no
-    value is both valid and observable. These tests exercise the control
-    server's requests, not orphan detection, so they pin the pid they watch
-    instead of reading the process tree.
+    child reparented to init has no parent left to lose. These tests exercise
+    the control server's requests, not orphan detection, so they pin the pid
+    they watch instead of reading the process tree.
+
+    Two of them (``test_the_token_travels_on_the_wire_and_only_the_owner_process_claims``,
+    ``test_only_the_owner_process_reclaims_over_the_wire``) additionally need the
+    pid to be *somebody else*, so that a claim made from this process is not the
+    owner's. The old fallback to ``os.getpid()`` made it this process, and those
+    two then saw their claim accepted and failed -- which happens whenever
+    pytest is started detached (``nohup ... & disown``), because a detached
+    pytest is reparented to init and ``os.getppid()`` is 1. So hold a child of
+    our own when the real parent cannot serve: its pid is real, observable and
+    not ours, whichever way the suite was launched.
     """
-    pid = os.getppid() if os.getppid() >= 2 else os.getpid()
+    held = None
+    pid = os.getppid()
+    if pid < 2 or pid == os.getpid():
+        held = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(900)"])
+        pid = held.pid
     monkeypatch.setattr(os, "getppid", lambda: pid)
-    return pid
+    yield pid
+    if held is not None:
+        held.terminate()
+        held.wait(timeout=10)
 
 
 def _service(parent, tmp_path, **kw):
