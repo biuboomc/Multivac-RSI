@@ -72,7 +72,9 @@
             "log_samples": false
           },
           "env": {
-            "HF_HOME": "{site:rsi_root}/source/assets/hf_lm_eval",
+            "HF_HUB_CACHE": "/tmp/rsi_hf_hub",
+            "HF_DATASETS_CACHE": "{asset:hf_datasets}",
+            "HF_HOME": "/tmp/rsi_hf_home",
             "HF_DATASETS_OFFLINE": "1",
             "HF_HUB_OFFLINE": "1",
             "TOKENIZERS_PARALLELISM": "false"
@@ -87,7 +89,13 @@
           "timeout_s": 7200,
           "ready_timeout_s": 7200,
           "score_only": true,
-          "baseline_reference": "base"
+          "baseline_reference": "base",
+          "assets": {
+            "hf_datasets": {
+              "source": "{site:rsi_root}/source/assets/hf_lm_eval/datasets_3_1_0",
+              "sha256": "be657241f22781cccc17859f3697717f5e94e7172e53f0180c876cb2a8863a38"
+            }
+          }
         }
       },
       "sources": {
