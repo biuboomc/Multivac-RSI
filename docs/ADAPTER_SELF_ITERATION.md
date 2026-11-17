@@ -274,6 +274,14 @@ one the configuration authorized. The same fields are on the
 `self_iteration_promotion` and `self_iteration_driver_attached` journal events,
 and `control/self_iteration/chain.json` records the chain.
 
+With `self_iteration.on_not_promoted: continue_from_incumbent` (after_final
+promotion only) a generation whose adapter is not promoted does not end the
+chain: the next generation is driven by the incumbent -- the last promoted
+adapter, or the chain's starting adapter before any promotion -- and, under
+`lineage: continue`, trains again from it. The rejected adapter is never served
+or trained from, and nothing is copied: the incumbent's promoted artifact is
+reused where it already is.
+
 ## Storage
 
 A promoted generation artifact under `self_iteration/generation/` is protected

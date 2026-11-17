@@ -141,7 +141,8 @@ RunConfig.check和显式check_plugins。没有检查私有资产内容或访问�
 包内预算与停止条件，`agent.package_brief: false` 以配置的协议替代包内说明。
 `self_iteration.generations` 是一次运行内的代数上限：控制器在 `<run_dir>/generations/gen<k>`
 依次运行各代，后一代从前一代的晋升产物开始（权重：托管 Driver 部署晋升的 checkpoint；
-harness：`outer_rsi_agent` 成为 Agent 的 profile，`target_agent` 交给评测器），某代未晋升即停止，无需再次启动。
+harness：`outer_rsi_agent` 成为 Agent 的 profile，`target_agent` 交给评测器），某代未晋升即停止，无需再次启动；
+`self_iteration.on_not_promoted: continue_from_incumbent`（需 `after_final`）则改为从现任（最后晋升的代）重新开始下一代，直到代数用完。
 `--parent-run <run_id>[/generations/gen<k>]` 只用于从一次已结束运行的某一代接着跑。
 细节见 `docs/HARNESS_SELF_IMPROVEMENT.md` §9。
 

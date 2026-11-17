@@ -144,7 +144,8 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
               "harness": "../self_iteration/gpqa_harness_gen0"},
   "parent": null,
   "promotion": {"mode": "after_final", "reference": "generation_harness", "metric": "accuracy", "min_delta": 0.0},
-  "generations": 3
+  "generations": 3,
+  "on_not_promoted": "stop"
 }
 ```
 
@@ -168,8 +169,17 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
   checkpoint（上一代的部署租约随上一代结束释放），或沿用晋升的 harness。只有
   `outer_rsi_agent` harness 会写入新 Agent 的 profile；`target_agent` harness 交给任务评测器。
   `outer_rsi_agent` harness 写入新 Agent 的 profile；`target_agent` harness 由任务评测器消费。
-  某代未晋升或达到上限即停止，`<run_dir>/control/self_iteration/chain.json` 记录各代结果与
+  默认某代未晋升或达到上限即停止，`<run_dir>/control/self_iteration/chain.json` 记录各代结果与
   停止原因。需要晋升策略（`never` 不能多代）；多代运行不支持 `--resume`。
+* `on_not_promoted`：某代未晋升时链怎么走。`stop`（默认）就此停止（`stop: not_promoted`）；
+  `continue_from_incumbent` 继续，下一代从现任（incumbent：最后一个晋升的代，尚无晋升时为链的
+  起点代）重新开始，绝不从被拒的候选开始，直到 `generations` 用完（`stop: max_generations`）。
+  只能配 `after_final` 晋升且 `generations` > 1（`always` 或单代时拒绝）。此时
+  `generations/gen<k>` 是预算里的槽位，代序号（`lineage.json` 的 `generation.index` 与
+  `depth`）只在晋升时前进：重试与被替代的那一槽有相同的序号和父代，晋升参照仍是现任
+  （final 的 `validation` 目标），report targets 仍不参与决定。`chain.json` 每槽记录
+  `parent`、`generation_index`、`promoted`、`gain`，被拒且链继续的槽记录
+  `continued_from_incumbent`；顶层 `incumbent` 是当前最好的已晋升代。晋升产物原地复用，不复制。
 * `parent`：上一代 run 目录。其 `control/self_iteration/promotion.json` 决定本代：
   已晋升则用晋升产物（代数 +1），否则沿用上一代（`origin: inherited`）。
   晋升产物按记录的摘要复核，被改动即拒绝启动。多代运行内部自动设置；要从一次已结束运行

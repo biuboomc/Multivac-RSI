@@ -11,6 +11,37 @@ candidate beats the generation on the fixed final evaluation, it is promoted to
 to the next generation with it: `self_iteration.generations` bounds how many
 generations one launch runs, in `<run_dir>/generations/gen<k>`.
 
+By default the chain stops at the first generation that promotes nothing.
+`self_iteration.on_not_promoted: "continue_from_incumbent"` keeps it going
+from the best so far instead: the next generation starts again from the
+incumbent (the last generation that promoted, or the chain's starting
+generation before any did), never from the rejected candidate, until
+`generations` is used up. It needs `after_final` promotion and `generations`
+> 1, and works for either subject. For the AISLE color_001 harness run, say:
+
+```json
+"self_iteration": {
+  "subject": "harness",
+  "initial": {"model": {"path": "{site:base_model_qwen3_8_27b}", "sha256": "..."},
+              "harness": "../self_iteration/aisle_harness_gen0"},
+  "promotion": {"mode": "after_final", "reference": "generation_harness",
+                "metric": "mean_best_delta_e_2000", "direction": "minimize", "min_delta": 1.0},
+  "generations": 5,
+  "on_not_promoted": "continue_from_incumbent"
+}
+```
+
+The run directory `gen<k>` is then a slot in the budget, while the generation
+index (`lineage.json` `generation.index`, and `depth`) moves only on a
+promotion: a retry has the same index and parent as the slot it replaces. Since
+the reference on the final protocol is the generation being driven, a retry is
+again measured against the incumbent, on `validation`; the `test` report target
+still decides nothing. `control/self_iteration/chain.json` records per slot its
+`parent`, `generation_index`, `promoted` and `gain`, and
+`continued_from_incumbent` on a rejected slot the chain went on from; its
+`incumbent` is the best so far, and `stop` is `max_generations` (or
+`generation_failed` / `controller_signal`).
+
 `examples/run_configs/self_weights_gpqa.json` iterates the Driver weights
 instead: the managed vLLM Driver serves the generation model, the Agent trains
 it, and a promoted checkpoint is what the next generation's Driver serves.
