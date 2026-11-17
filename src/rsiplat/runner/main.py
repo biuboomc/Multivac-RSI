@@ -670,6 +670,8 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
             except Exception as error:
                 checkpoint = {'ok':False,'engine':caps.name,'session_id':args.session_id,
                     'error_type':type(error).__name__,'reason':'native checkpoint export failed'}
+                if _os_error_text(error):
+                    checkpoint['error'] = _os_error_text(error)
                 if sources is not None and not any(source.kind == 'native_jsonl' for source in sources):
                     checkpoint['native_session'] = False
             path=workdir/CHECKPOINT_RECEIPT;path.parent.mkdir(parents=True,exist_ok=True)
@@ -688,6 +690,10 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                 if isinstance(error, TraceEvidenceError):
                     # Its messages are fixed text naming the failed check, never values.
                     receipt["error"] = str(error)
+                elif _os_error_text(error):
+                    # aisle-pka-smoke-20261117b failed here with a bare
+                    # PermissionError; the errno says which access failed.
+                    receipt["error"] = _os_error_text(error)
                 if sources == ():
                     receipt["native_session"] = False
             path = workdir / RECEIPT_REL
@@ -705,6 +711,15 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
             print(json.dumps({'ok':False,'stop':'checkpoint_capture_error','harness':caps.name,
                              'error_kind':'evidence','error':'required native checkpoint was not exported'}))
             if not pending_exception:return 2
+
+
+def _os_error_text(error):
+    """An OS error's errno name and text, without its paths; None for anything else."""
+    import errno as errno_names
+    if not isinstance(error, OSError) or not isinstance(error.errno, int):
+        return None
+    name = errno_names.errorcode.get(error.errno, "errno %d" % error.errno)
+    return "%s: %s while exporting the native session" % (name, error.strerror or "")
 
 
 if __name__ == "__main__":

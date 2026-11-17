@@ -65,7 +65,10 @@ def test_shell_with_read_inserts_the_checksummed_policy_instead_of_removing_tool
     import rsiplat.runner.engines as engines
     monkeypatch.setattr(engines, '_dsh_runtime_version', lambda: '0.1.5rc1')
     path = _dsh_file_tools_patch(tmp_path, 'shell_with_read')
-    (row,) = json.loads(path.read_text())[0]['insert']
+    store, policy = json.loads(path.read_text())
+    (row,) = policy['insert']
+    # The attachment store gets its own home below the profile (see the next test).
+    assert store == {'id': 'attachment-local', 'config': {'dshHome': str(tmp_path / 'rsiplat-attachments')}}
     assert row['id'] == 'rsiplat-file-tool-policy' and Path(row['name']) == MODULE.resolve()
     assert row['config'] == {'mode': 'shell_with_read', 'runtime_version': '0.1.5rc1',
                              'module_sha256': hashlib.sha256(MODULE.read_bytes()).hexdigest()}
@@ -74,6 +77,20 @@ def test_shell_with_read_inserts_the_checksummed_policy_instead_of_removing_tool
     path.write_text('[]')
     with pytest.raises(ValueError, match='changed'):
         _dsh_file_tools_patch(tmp_path, 'shell_with_read')
+
+
+def test_shell_with_read_keeps_the_store_from_locking_the_host_created_profile(tmp_path):
+    """aisle-pka-smoke-20261117b: the store home was the profile, which the host
+    creates; DSH set it to 0700 on the first read_image, and the capability-less
+    root Agent lost its own session file (EACCES) and its trace export."""
+    path = _dsh_file_tools_patch(tmp_path / 'profile', 'shell_with_read')
+    (store,) = [row for row in json.loads(path.read_text()) if row.get('id') == 'attachment-local']
+    home = Path(store['config']['dshHome'])
+    assert home.parent == tmp_path / 'profile' and home.is_absolute()
+    assert not home.exists()   # created by the session's own process, never by the host
+    for other in ('shell', 'native'):
+        patch = _dsh_file_tools_patch(tmp_path / other, other)
+        assert patch is None or 'attachment-local' not in patch.read_text()
 
 
 def test_which_configuration_removes_the_dsh_image_tool():
@@ -182,6 +199,26 @@ def test_node_policy_denies_read_image_loudly_and_changes_nothing_on_an_unverifi
     assert seen['read'] is None
 
 
+@pytest.mark.skipif(__import__('os').getuid() == 0, reason='needs a store home owned by another uid')
+def test_node_policy_refuses_read_image_when_another_uid_owns_the_store_home(tmp_path):
+    """DSH would chmod that home 0700 and lock this process out of it."""
+    import os
+    # A root at /attachments/v1 has the root-owned '/' as its home.
+    seen = _policy('/attachments/v1', _config())
+    refusal = seen['read_image']
+    assert refusal and 'the store home / belongs to uid 0, not to this process (uid %d)' % os.getuid() in refusal
+    assert 'mode 0700' in refusal and seen['warnings'] and not os.path.exists('/attachments')
+    assert seen['read'] is None and seen['write'] == seen['denial']
+
+
+def test_node_policy_accepts_a_store_home_it_owns_or_creates(tmp_path):
+    for root in (tmp_path / 'owned/attachments/v1', tmp_path / 'absent/home/attachments/v1'):
+        if 'owned' in str(root):
+            (tmp_path / 'owned').mkdir()
+        assert _policy(root, _config())['read_image'] is None
+        assert (root / 'objects/ab').is_symlink()
+
+
 def test_node_attachment_shards_publish_within_one_directory(tmp_path):
     """The property Landlock ABI 1 needs: staging file and object path share one parent directory."""
     import os
@@ -217,3 +254,10 @@ def test_the_session_worker_will_not_start_an_image_session_without_the_image_to
     with pytest.raises(SystemExit, match='spectra/B0.png.*RSI_DSH_FILE_TOOLS=shell removes'):
         dsh_harness_worker._session(config, 0)
     assert not (tmp_path / 'sessions/q0000/spectra/B0.png').exists()
+
+
+def test_a_failed_native_export_records_the_os_error_without_its_path():
+    from rsiplat.runner.main import _os_error_text
+    error = PermissionError(13, 'Permission denied', '/workspace/secret/session.v3.jsonl.zstd')
+    assert _os_error_text(error) == 'EACCES: Permission denied while exporting the native session'
+    assert _os_error_text(ValueError('x')) is None and _os_error_text(OSError('no errno')) is None

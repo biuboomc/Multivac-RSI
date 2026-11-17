@@ -151,6 +151,10 @@ def _dsh_runtime_version() -> str | None:
         return None
 
 
+#: The attachment store's own home below the profile in ``shell_with_read``.
+DSH_ATTACHMENT_HOME = 'rsiplat-attachments'
+
+
 def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
     """Select a supported tool composition without changing OS permissions.
 
@@ -171,6 +175,13 @@ def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
       the store layout of the verified DSH runtime only: on another runtime
       version or layout the store is left alone and ``read_image`` is denied
       with a message naming ``scripts/probe_dsh_read_image_boundary.py``.
+      The store also gets its own home, ``<profile>/rsiplat-attachments``.
+      DSH sets its store home to mode 0700 when it first stores an image, and
+      by default that home is the profile itself. On a lease the host creates
+      the profile, so its owner is not the boundary's capability-less root,
+      and 0700 shut the Agent out of its own sessions
+      (``aisle-pka-smoke-20261117b``: EACCES on the next session append, and
+      the native trace could not be exported).
     """
     if mode == 'native':
         return None
@@ -178,7 +189,9 @@ def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
         rows = [{'id': 'tool-fs', 'disabled': True}]
     elif mode == 'shell_with_read':
         module = Path(__file__).with_name('dsh_file_tools.mjs').resolve(strict=True)
-        rows = [{'insert': [{'id': 'rsiplat-file-tool-policy', 'name': str(module),
+        home = os.path.join(os.path.abspath(profile), DSH_ATTACHMENT_HOME)
+        rows = [{'id': 'attachment-local', 'config': {'dshHome': home}},
+                {'insert': [{'id': 'rsiplat-file-tool-policy', 'name': str(module),
                              'config': {'mode': mode,
                                         'module_sha256': hashlib.sha256(module.read_bytes()).hexdigest(),
                                         'runtime_version': _dsh_runtime_version()}}]}]

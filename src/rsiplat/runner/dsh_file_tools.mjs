@@ -10,12 +10,19 @@
 // one directory and needs no cross-directory right. Nothing else changes: no
 // permission, no path outside the store, no tool's own behaviour.
 //
+// DSH sets the store's home (<root>/../..) to mode 0700 when it first stores an
+// image. If another uid owns that folder, that locks this process out of it:
+// on a lease the profile is host-created and the boundary's root has no
+// capabilities, so when the home was the profile the Agent lost its own
+// sessions. engines.py gives the store its own home; read_image is refused if
+// the home is not this process's.
+//
 // That depends on the store layout of the DSH runtime it was verified on. If
 // the runtime or the layout is not that one, nothing is changed in the store
 // and read_image is denied with a message saying why: it never half-works.
-import {lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, symlinkSync} from 'node:fs';
+import {lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, statSync, symlinkSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {isAbsolute, join} from 'node:path';
+import {dirname, isAbsolute, join} from 'node:path';
 
 export const name = 'rsiplat-file-tool-policy';
 export const inject = ['tools', 'agents', 'attachments'];
@@ -53,6 +60,16 @@ export function layoutProblem(store, runtimeVersion) {
   return undefined;
 }
 
+/** Why DSH must not chmod the store home (<root>/../..), or undefined when this process owns it or will create it. */
+export function storeHomeProblem(root, uid = process.getuid?.()) {
+  const home = dirname(dirname(root));
+  let info;
+  try { info = statSync(home); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
+  if (uid === undefined || info.uid === uid) return undefined;
+  return 'the store home ' + home + ' belongs to uid ' + info.uid + ', not to this process (uid ' + uid
+    + '), and DSH would set it to mode 0700, locking this process out of everything below it';
+}
+
 /** Make every objects/<aa> shard of a store that passed layoutProblem resolve to its staging directory. */
 export function sameDirectoryAttachments(root) {
   mkdirSync(join(root, 'tmp'), {recursive: true, mode: 0o700});
@@ -78,6 +95,11 @@ export function apply(ctx, config) {
       || createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex') !== config.module_sha256)
     throw new Error('Invalid rsiplat file tool policy module/configuration');
   let problem = layoutProblem(ctx.attachments, config.runtime_version);
+  if (problem === undefined) {
+    try { problem = storeHomeProblem(ctx.attachments.root); } catch (error) {
+      problem = 'the store home could not be checked: ' + String(error?.message ?? error).slice(0, 160);
+    }
+  }
   if (problem === undefined) {
     try { sameDirectoryAttachments(ctx.attachments.root); } catch (error) {
       problem = 'preparing the store failed: ' + String(error?.message ?? error).slice(0, 160);
