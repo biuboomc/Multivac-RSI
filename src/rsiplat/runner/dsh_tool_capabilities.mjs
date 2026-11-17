@@ -11,6 +11,9 @@ function hasEscalation(args) {
 export function apply(ctx, config) {
   if (config.mode !== 'disabled' || createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex') !== config.module_sha256)
     throw new Error('Invalid standing tool policy module/configuration');
+  const withheld = config.withheld ?? [];
+  if (!Array.isArray(withheld) || withheld.some(name => typeof name !== 'string'))
+    throw new Error('Invalid standing tool policy module/configuration');
   const names = new Set();
   const scoped = new WeakSet();
   // A guard can only deny. It never grants an operation another guard refused.
@@ -21,6 +24,10 @@ export function apply(ctx, config) {
     scoped.add(agent);
     for (const schema of ctx.tools.schemas(agent)) {
       if (!schema.parameters?.properties || !('sandbox_permissions' in schema.parameters.properties)) continue;
+      // Withheld by another policy (shell_with_read: write, edit). A scoped
+      // registration stays visible through tools.restrict, so re-registering
+      // one would put it back in front of the model.
+      if (withheld.includes(schema.name)) continue;
       const original = ctx.tools.get(schema.name, agent);
       if (!original || typeof original.execute !== 'function') throw new Error('Native tool definition unavailable');
       names.add(schema.name);

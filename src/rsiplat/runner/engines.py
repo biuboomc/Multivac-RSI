@@ -153,6 +153,13 @@ def _dsh_runtime_version() -> str | None:
 
 #: The attachment store's own home below the profile in ``shell_with_read``.
 DSH_ATTACHMENT_HOME = 'rsiplat-attachments'
+#: What ``shell_with_read`` removes from every agent (dsh_file_tools.mjs ``WRITERS``).
+DSH_WITHHELD_WRITERS = ('write', 'edit')
+
+
+def dsh_withheld_tools(file_tool_mode: str) -> tuple[str, ...]:
+    """Tools the file tool mode removes, which no other policy may re-register."""
+    return DSH_WITHHELD_WRITERS if file_tool_mode == 'shell_with_read' else ()
 
 
 def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
@@ -603,7 +610,8 @@ class DshHarness(CliHarnessGlue):
         try:
             from rsiplat.runner.dsh_tool_capabilities import standing_tool_patch
             standing_tools = standing_tool_patch(self._surface.paths.profile,
-                engine_env.get('RSI_DSH_ESCALATION_FIELDS', 'native'))
+                engine_env.get('RSI_DSH_ESCALATION_FIELDS', 'native'),
+                withheld=dsh_withheld_tools(engine_env.get('RSI_DSH_FILE_TOOLS', 'native')))
             if standing_tools is not None:
                 kwargs['patches'] = (*kwargs.get('patches', ()), str(standing_tools))
         except (OSError, ValueError):

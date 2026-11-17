@@ -116,6 +116,12 @@ export function apply(ctx, config) {
     scoped.add(agent);
     const present = WRITERS.filter(tool => ctx.tools.get(tool, agent) !== undefined);
     if (present.length) agent.ctx.tools.restrict({deny: present});
+    // A restriction masks only inherited tools: a writer registered in the
+    // agent's own scope stays in front of the model. Say so; the guard still denies it.
+    const visible = WRITERS.filter(tool => (ctx.tools.schemas?.(agent) ?? []).some(schema => schema.name === tool));
+    if (visible.length) ctx.logger?.warn?.('rsiplat file tool policy: ' + visible.join(', ')
+      + ' registered in an agent scope stay visible to the model despite RSI_DSH_FILE_TOOLS=shell_with_read; '
+      + 'the policy that registered them must withhold them (see dsh_tool_capabilities.mjs)');
   };
   ctx.on('agent/created', ({agent}) => restrict(agent));
   for (const agent of ctx.agents?.list?.() ?? []) restrict(agent);

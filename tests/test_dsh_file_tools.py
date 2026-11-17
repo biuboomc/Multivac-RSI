@@ -261,3 +261,114 @@ def test_a_failed_native_export_records_the_os_error_without_its_path():
     error = PermissionError(13, 'Permission denied', '/workspace/secret/session.v3.jsonl.zstd')
     assert _os_error_text(error) == 'EACCES: Permission denied while exporting the native session'
     assert _os_error_text(ValueError('x')) is None and _os_error_text(OSError('no errno')) is None
+
+
+# -- shell_with_read beside the standing tool policy (RSI_DSH_ESCALATION_FIELDS=disabled) ---------
+#
+# aisle-pka-smoke-20261117c: the Agent's requests listed 23 tools, write and edit
+# among them. The standing policy re-registers each tool with escalation fields
+# (bash, write, edit) in the agent's own scope, and DSH keeps a scoped
+# registration visible through any tools.restrict mask ("masks intersect, scoped
+# registrations stay visible"). The fake runtime below has exactly those semantics.
+
+STANDING = Path(__file__).parents[1] / 'src/rsiplat/runner/dsh_tool_capabilities.mjs'
+
+TWO_POLICIES = """
+import * as files from FILES;
+import * as standing from STANDING;
+import {join} from 'node:path';
+const escalating = new Set(['bash', 'write', 'edit']);
+const globals = new Map();
+for (const name of ['bash', 'edit', 'glob', 'read', 'read_image', 'write']) {
+  const properties = {file_path: {type: 'string'}};
+  if (escalating.has(name)) Object.assign(properties, {sandbox_permissions: {type: 'string'}, justification: {type: 'string'}});
+  globals.set(name, {name, description: name, parameters: {type: 'object', properties}, execute: async () => name});
+}
+const inherited = (agent, name) => agent.masks.every(mask =>
+  mask.deny ? !mask.deny.includes(name) : mask.allow ? mask.allow.includes(name) : true);
+const visible = agent => {
+  const out = new Map();
+  for (const [name, tool] of globals) if (!agent || inherited(agent, name)) out.set(name, tool);
+  if (agent) for (const [name, tool] of agent.scoped) out.set(name, tool);   // scoped stays visible
+  return out;
+};
+const hooks = [], guards = [], warnings = [];
+const store = {root: ROOT, imageHostPath: ref => {
+  const sha = /^sha256:([a-f0-9]{64})$/.exec(ref.attachmentId)[1]; return join(ROOT, 'objects', sha.slice(0, 2), sha);}};
+const ctx = {attachments: store, logger: {warn: m => warnings.push(m)}, agents: {list: () => []},
+  on: (event, handler) => event === 'agent/created' && hooks.push(handler),
+  tools: {guard: g => guards.push(g), get: (name, agent) => visible(agent).get(name),
+          schemas: agent => [...visible(agent).values()].map(({execute, ...schema}) => schema)}};
+const policies = {files: [files, FILES_CONFIG], standing: [standing, STANDING_CONFIG]};
+for (const which of ORDER) policies[which][0].apply(ctx, policies[which][1]);
+const agent = {scoped: new Map(), masks: []};
+agent.ctx = {tools: {restrict: mask => { agent.masks.push(mask); return () => {}; },
+                     register: tool => { agent.scoped.set(tool.name, tool); return () => {}; }}};
+for (const handler of hooks) handler({agent});
+const offered = [...visible(agent).keys()].sort();
+const denied = name => guards.map(g => g({name, arguments: {}})).find(v => v !== undefined) ?? null;
+console.log(JSON.stringify({offered, warnings, write: denied('write'), edit: denied('edit'),
+  bash_projected: agent.scoped.get('bash')?.description.includes('Deployment interface') ?? false}));
+"""
+
+
+def _two_policies(tmp_path, order, withheld):
+    import hashlib
+    from rsiplat.runner.dsh_tool_capabilities import standing_tool_patch
+    standing = json.loads(standing_tool_patch(tmp_path / 'profile', 'disabled', withheld=withheld).read_text())
+    script = (TWO_POLICIES.replace('FILES_CONFIG', json.dumps(_config()))
+              .replace('STANDING_CONFIG', json.dumps(standing[0]['insert'][0]['config']))
+              .replace('FILES', json.dumps(MODULE.resolve().as_uri()))
+              .replace('STANDING', json.dumps(STANDING.resolve().as_uri()))
+              .replace('ORDER', json.dumps(order))
+              .replace('ROOT', json.dumps(str(tmp_path / 'home/attachments/v1'))))
+    return _run_node(script, {})
+
+
+@pytest.mark.parametrize('order', [['files', 'standing'], ['standing', 'files']])
+def test_node_write_and_edit_are_never_offered_beside_the_standing_policy(tmp_path, order):
+    from rsiplat.runner.engines import dsh_withheld_tools
+    seen = _two_policies(tmp_path, order, dsh_withheld_tools('shell_with_read'))
+    assert seen['offered'] == ['bash', 'glob', 'read', 'read_image']
+    assert seen['write'] and seen['edit'] and 'bash tool' in seen['write']
+    assert seen['bash_projected'] and not seen['warnings']
+
+
+def test_node_without_withholding_the_standing_policy_puts_writers_back_and_says_so(tmp_path):
+    """The 20261117c failure, reproduced: the standing policy's handler first."""
+    seen = _two_policies(tmp_path, ['standing', 'files'], ())
+    assert seen['offered'] == ['bash', 'edit', 'glob', 'read', 'read_image', 'write']
+    assert seen['write'] and seen['edit']                       # the guard still denies them
+    assert any('edit, write' in w or 'write, edit' in w for w in seen['warnings'])
+
+
+def test_the_agents_patch_set_withholds_writers_from_the_standing_policy(tmp_path, monkeypatch):
+    """The Agent's real profile setup: shell_with_read plus RSI_DSH_ESCALATION_FIELDS=disabled."""
+    import sys
+    from types import SimpleNamespace, ModuleType
+    from rsiplat.runner.engines import DshHarness
+    observed = {}
+
+    class SDK:
+        def __init__(self, **options): observed.update(options)
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def run(self, prompt, session_id=None):
+            return SimpleNamespace(final_response='done', finish_reason='stop', events=[])
+    module = ModuleType('deepseek_harness')
+    module.DeepSeekHarness = SDK
+    monkeypatch.setitem(sys.modules, 'deepseek_harness', module)
+    for mode, withheld in (('shell_with_read', ['edit', 'write']), ('shell', None), ('native', None)):
+        observed.clear()
+        monkeypatch.setenv('RSI_DSH_FILE_TOOLS', mode)
+        monkeypatch.setenv('RSI_DSH_ESCALATION_FIELDS', 'disabled')
+        harness = DshHarness()
+        harness.start(workdir=tmp_path / mode, config={})
+        try:
+            assert harness.run_turn('task', session_id='test').status == 'ok'
+            rows = [row for path in observed['patches'] for entry in json.loads(Path(path).read_text())
+                    for row in entry.get('insert', ())]
+            (standing,) = [row for row in rows if row['id'] == 'rsiplat-standing-tool-policy']
+            assert standing['config'].get('withheld') == withheld, mode
+        finally:
+            harness.stop()
