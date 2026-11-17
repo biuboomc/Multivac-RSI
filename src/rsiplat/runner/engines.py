@@ -142,6 +142,15 @@ def _dsh_web_tools_patch(profile: Path, mode: str) -> Path | None:
 DSH_FILE_TOOL_MODES = ("native", "shell", "shell_with_read")
 
 
+def _dsh_runtime_version() -> str | None:
+    """The installed DSH runtime's version: the image store layout belongs to it."""
+    from importlib import metadata
+    try:
+        return metadata.version("deepseek-harness-runtime-bin")
+    except metadata.PackageNotFoundError:
+        return None
+
+
 def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
     """Select a supported tool composition without changing OS permissions.
 
@@ -158,7 +167,10 @@ def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
       removed for every agent (and denied if called), so writes go through the
       shell; ``read`` and ``read_image`` stay. The attachment store's object
       shards are made symlinks to its staging directory, so publishing an
-      image is a same-directory link (``dsh_file_tools.mjs``).
+      image is a same-directory link (``dsh_file_tools.mjs``). That holds for
+      the store layout of the verified DSH runtime only: on another runtime
+      version or layout the store is left alone and ``read_image`` is denied
+      with a message naming ``scripts/probe_dsh_read_image_boundary.py``.
     """
     if mode == 'native':
         return None
@@ -168,7 +180,8 @@ def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
         module = Path(__file__).with_name('dsh_file_tools.mjs').resolve(strict=True)
         rows = [{'insert': [{'id': 'rsiplat-file-tool-policy', 'name': str(module),
                              'config': {'mode': mode,
-                                        'module_sha256': hashlib.sha256(module.read_bytes()).hexdigest()}}]}]
+                                        'module_sha256': hashlib.sha256(module.read_bytes()).hexdigest(),
+                                        'runtime_version': _dsh_runtime_version()}}]}]
     else:
         raise ValueError('DSH file tools must select one of ' + ', '.join(DSH_FILE_TOOL_MODES))
     data = (json.dumps(rows, sort_keys=True) + '\n').encode()

@@ -169,7 +169,8 @@ def main():
                "no_new_privs": next((l.split()[1] for l in status.splitlines() if l.startswith("NoNewPrivs")), None),
                "links": link_checks(out / "links")}
     import deepseek_harness, rsiplat
-    receipt["sdk"] = getattr(deepseek_harness, "__version__", "?"); receipt["rsiplat_from"] = str(Path(rsiplat.__file__).parent)
+    from rsiplat.runner.engines import _dsh_runtime_version
+    receipt["dsh_runtime"] = _dsh_runtime_version(); receipt["rsiplat_from"] = str(Path(rsiplat.__file__).parent)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     receipt["modes"] = []

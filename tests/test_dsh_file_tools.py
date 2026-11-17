@@ -60,12 +60,14 @@ def test_web_tools_can_be_removed_for_a_driver_only_session(tmp_path, monkeypatc
 MODULE = Path(__file__).parents[1] / 'src/rsiplat/runner/dsh_file_tools.mjs'
 
 
-def test_shell_with_read_inserts_the_checksummed_policy_instead_of_removing_tool_fs(tmp_path):
+def test_shell_with_read_inserts_the_checksummed_policy_instead_of_removing_tool_fs(tmp_path, monkeypatch):
     import hashlib
+    import rsiplat.runner.engines as engines
+    monkeypatch.setattr(engines, '_dsh_runtime_version', lambda: '0.1.5rc1')
     path = _dsh_file_tools_patch(tmp_path, 'shell_with_read')
     (row,) = json.loads(path.read_text())[0]['insert']
     assert row['id'] == 'rsiplat-file-tool-policy' and Path(row['name']) == MODULE.resolve()
-    assert row['config'] == {'mode': 'shell_with_read',
+    assert row['config'] == {'mode': 'shell_with_read', 'runtime_version': '0.1.5rc1',
                              'module_sha256': hashlib.sha256(MODULE.read_bytes()).hexdigest()}
     assert {'id': 'tool-fs', 'disabled': True} not in json.loads(path.read_text())
     assert _dsh_file_tools_patch(tmp_path, 'shell_with_read') == path
@@ -105,55 +107,89 @@ def _run_node(script, config):
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-def _config():
+def _config(runtime='0.1.5rc1'):
     import hashlib
-    return {'mode': 'shell_with_read', 'module_sha256': hashlib.sha256(MODULE.read_bytes()).hexdigest()}
+    return {'mode': 'shell_with_read', 'runtime_version': runtime,
+            'module_sha256': hashlib.sha256(MODULE.read_bytes()).hexdigest()}
 
 
-def test_node_policy_hides_and_denies_writes_and_keeps_reads(tmp_path):
-    script = '''
+#: A fake DSH 0.1.5rc1 store in the node scripts: objects at <root>/objects/<aa>/<sha256>.
+POLICY = """
 import {apply, DENIAL} from MODULE;
-const guards=[], hooks={}, restricted=[];
+import {join} from 'node:path';
+const guards=[], hooks={}, restricted=[], warnings=[];
 const known=new Set(['read','read_image','write','edit','bash']);
-const ctx={attachments:{root:ROOT},tools:{guard:g=>guards.push(g),get:(n,a)=>known.has(n)?{name:n}:undefined},
-  on:(n,f)=>hooks[n]=f, agents:{list:()=>[]}};
+const store={root:ROOT, imageHostPath:ref=>{const sha=/^sha256:([a-f0-9]{64})$/.exec(ref.attachmentId)[1];
+  return LAYOUT;}};
+const ctx={attachments:store,tools:{guard:g=>guards.push(g),get:(n,a)=>known.has(n)?{name:n}:undefined},
+  on:(n,f)=>hooks[n]=f, agents:{list:()=>[]}, logger:{warn:m=>warnings.push(m)}};
 apply(ctx,CONFIG);
 const agent={ctx:{tools:{restrict:f=>restricted.push(f)}}};
 hooks['agent/created']({agent}); hooks['agent/created']({agent});
-const verdict=name=>guards[0]({name,arguments:{}});
+const verdict=name=>guards[0]({name,arguments:{}})??null;
 let tampered=false; try{apply(ctx,{...CONFIG,module_sha256:'0'})}catch{tampered=true}
 let otherMode=false; try{apply(ctx,{...CONFIG,mode:'shell'})}catch{otherMode=true}
-let noRoot=false; try{apply({...ctx,attachments:{}},CONFIG)}catch(e){noRoot=/no local root/.test(e.message)}
-console.log(JSON.stringify({restricted, write:verdict('write'), edit:verdict('edit'), read:verdict('read')??null,
-  read_image:verdict('read_image')??null, bash:verdict('bash')??null, denial:DENIAL, tampered, otherMode, noRoot}));
-'''.replace('ROOT', json.dumps(str(tmp_path / 'attachments/v1')))
-    seen = _run_node(script, _config())
+console.log(JSON.stringify({restricted, write:verdict('write'), edit:verdict('edit'), read:verdict('read'),
+  read_image:verdict('read_image'), bash:verdict('bash'), denial:DENIAL, tampered, otherMode, warnings}));
+"""
+VERIFIED_LAYOUT = "join(ROOT_JS,'objects',sha.slice(0,2),sha)"
+
+
+def _policy(root, config, layout=VERIFIED_LAYOUT):
+    script = POLICY.replace('LAYOUT', layout.replace('ROOT_JS', json.dumps(str(root)))).replace(
+        'ROOT', json.dumps(str(root)))
+    return _run_node(script, config)
+
+
+def test_node_policy_hides_and_denies_writes_and_keeps_reads(tmp_path):
+    import os
+    root = tmp_path / 'attachments/v1'
+    seen = _policy(root, _config())
     assert seen['restricted'] == [{'deny': ['write', 'edit']}]
     assert seen['write'] == seen['edit'] == seen['denial'] and 'bash tool' in seen['denial']
     assert seen['read'] is None and seen['read_image'] is None and seen['bash'] is None
-    assert seen['tampered'] and seen['otherMode'] and seen['noRoot']
+    assert seen['tampered'] and seen['otherMode'] and not seen['warnings']
+    shards = list((root / 'objects').iterdir())
+    assert len(shards) == 256 and all(os.readlink(s) == '../tmp' for s in shards)
+
+
+@pytest.mark.parametrize('case, runtime, prepare, layout, reason', [
+    ('another runtime', '0.2.0', None, VERIFIED_LAYOUT, 'DSH runtime "0.2.0" is not the verified 0.1.5rc1'),
+    ('runtime unknown', None, None, VERIFIED_LAYOUT, 'DSH runtime null is not the verified'),
+    ('another path shape', '0.1.5rc1', None, "join(ROOT_JS,'images',sha)", 'stored images are not at'),
+    ('a shard holding objects', '0.1.5rc1', 'folder', VERIFIED_LAYOUT, 'objects/7f already exists as a folder holding objects'),
+    ('a shard linked elsewhere', '0.1.5rc1', 'link', VERIFIED_LAYOUT, 'objects/7f already exists as another link'),
+])
+def test_node_policy_denies_read_image_loudly_and_changes_nothing_on_an_unverified_store(
+        tmp_path, case, runtime, prepare, layout, reason):
+    root = tmp_path / 'attachments/v1'
+    if prepare:
+        (root / 'objects').mkdir(parents=True)
+        if prepare == 'folder':
+            (root / 'objects/7f').mkdir()
+            (root / 'objects/7f/old').write_text('kept')
+        else:
+            (root / 'objects/7f').symlink_to('/elsewhere')
+    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*'))
+    seen = _policy(root, _config(runtime), layout)
+    refusal = seen['read_image']
+    assert refusal and reason in refusal and 'scripts/probe_dsh_read_image_boundary.py' in refusal, case
+    assert 'Nothing in the store was changed' in refusal and seen['warnings']
+    # No half-working store: nothing was created or replaced.
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*')) == before
+    # The write side does not depend on the store.
+    assert seen['write'] == seen['denial'] and seen['restricted'] == [{'deny': ['write', 'edit']}]
+    assert seen['read'] is None
 
 
 def test_node_attachment_shards_publish_within_one_directory(tmp_path):
     """The property Landlock ABI 1 needs: staging file and object path share one parent directory."""
     import os
     root = tmp_path / 'attachments/v1'
-    (root / 'objects/7f').mkdir(parents=True)
-    (root / 'objects/7f/old').write_text('kept')  # a shard that already holds an object stays as it is
-    (root / 'objects/00').mkdir()                 # an empty one becomes a link
-    script = '''
-import {sameDirectoryAttachments} from MODULE;
-const first=sameDirectoryAttachments(ROOT), second=sameDirectoryAttachments(ROOT);
-console.log(JSON.stringify({first, second}));
-'''.replace('ROOT', json.dumps(str(root)))
-    seen = _run_node(script, {})
-    assert seen['first'] == seen['second'] == [str(root / 'objects/7f')]
-    shards = sorted(p.name for p in (root / 'objects').iterdir())
-    assert len(shards) == 256
-    for name in shards:
-        if name == '7f':
-            continue
-        shard = root / 'objects' / name
+    (root / 'objects/00').mkdir(parents=True)   # an empty shard (a native session's leftover) becomes a link
+    seen = _policy(root, _config())
+    assert seen['read_image'] is None
+    for shard in (root / 'objects').iterdir():
         assert shard.is_symlink() and os.readlink(shard) == '../tmp'
         assert os.path.realpath(shard) == os.path.realpath(root / 'tmp')
     # What DSH's store does: stage in tmp, hard-link to objects/<aa>/<sha256>.
@@ -162,6 +198,8 @@ console.log(JSON.stringify({first, second}));
     os.link(staged, root / 'objects/ab/abcdef')
     assert (root / 'objects/ab/abcdef').read_bytes() == b'image'
     assert os.path.dirname(os.path.realpath(root / 'objects/ab/abcdef')) == os.path.realpath(staged.parent)
+    # Applying again (a second session on the same profile) keeps it as it is.
+    assert _policy(root, _config())['read_image'] is None
 
 
 def test_the_session_worker_will_not_start_an_image_session_without_the_image_tool(tmp_path, monkeypatch):

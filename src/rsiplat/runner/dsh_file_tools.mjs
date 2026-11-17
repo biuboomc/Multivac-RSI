@@ -9,6 +9,10 @@
 // Each objects/<aa> shard is made a symlink to ../tmp, so that link stays in
 // one directory and needs no cross-directory right. Nothing else changes: no
 // permission, no path outside the store, no tool's own behaviour.
+//
+// That depends on the store layout of the DSH runtime it was verified on. If
+// the runtime or the layout is not that one, nothing is changed in the store
+// and read_image is denied with a message saying why: it never half-works.
 import {lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, symlinkSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {isAbsolute, join} from 'node:path';
@@ -16,39 +20,74 @@ import {isAbsolute, join} from 'node:path';
 export const name = 'rsiplat-file-tool-policy';
 export const inject = ['tools', 'agents', 'attachments'];
 export const WRITERS = ['write', 'edit'];
+export const VERIFIED_RUNTIME = '0.1.5rc1';
+export const PROBE = 'scripts/probe_dsh_read_image_boundary.py';
 export const DENIAL = 'write and edit are unavailable in this deployment (RSI_DSH_FILE_TOOLS=shell_with_read): '
   + 'create and change files with the bash tool; read and read_image remain available';
 const STAGING = '../tmp';
+const SHARDS = Array.from({length: 256}, (_, index) => index.toString(16).padStart(2, '0'));
 
-/** Make every objects/<aa> shard of the attachment store `root` resolve to its staging directory.
- *  Returns the shards left as they were: real directories that already hold objects. */
-export function sameDirectoryAttachments(root) {
-  if (typeof root !== 'string' || !isAbsolute(root))
-    throw new Error('rsiplat file tool policy: the attachment store exposes no local root, so read_image cannot be kept');
-  mkdirSync(join(root, 'tmp'), {recursive: true, mode: 0o700});
-  const objects = join(root, 'objects');
-  mkdirSync(objects, {recursive: true, mode: 0o700});
-  const kept = [];
-  for (let index = 0; index < 256; index += 1) {
-    const shard = join(objects, index.toString(16).padStart(2, '0'));
-    let info;
-    try { info = lstatSync(shard); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (info === undefined) { symlinkSync(STAGING, shard); continue; }
-    if (info.isSymbolicLink() && readlinkSync(shard) === STAGING) continue;
-    if (info.isDirectory() && readdirSync(shard).length === 0) { rmdirSync(shard); symlinkSync(STAGING, shard); continue; }
-    kept.push(shard);
+/** Why the store is not the layout this policy was verified on, or undefined when it is. Changes nothing. */
+export function layoutProblem(store, runtimeVersion) {
+  if (runtimeVersion !== VERIFIED_RUNTIME)
+    return 'DSH runtime ' + JSON.stringify(runtimeVersion ?? null) + ' is not the verified ' + VERIFIED_RUNTIME;
+  const root = store?.root;
+  if (typeof root !== 'string' || !isAbsolute(root)) return 'the attachment store exposes no local root';
+  if (typeof store.imageHostPath !== 'function') return 'the attachment store has no imageHostPath';
+  const sha = 'ab' + '0'.repeat(62);
+  let path;
+  try { path = store.imageHostPath({attachmentId: 'sha256:' + sha}); } catch (error) {
+    return 'the attachment store refused a sha256 reference: ' + String(error?.message ?? error).slice(0, 120);
   }
-  return kept;
+  if (path !== join(root, 'objects', 'ab', sha))
+    return 'stored images are not at <root>/objects/<aa>/<sha256> (got ' + String(path).slice(0, 160) + ')';
+  for (const shard of SHARDS) {
+    const path = join(root, 'objects', shard);
+    let info;
+    try { info = lstatSync(path); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    if (info.isSymbolicLink() && readlinkSync(path) === STAGING) continue;
+    if (info.isDirectory() && !info.isSymbolicLink() && readdirSync(path).length === 0) continue;
+    return 'objects/' + shard + ' already exists as ' + (info.isSymbolicLink() ? 'another link'
+      : info.isDirectory() ? 'a folder holding objects' : 'a file');
+  }
+  return undefined;
+}
+
+/** Make every objects/<aa> shard of a store that passed layoutProblem resolve to its staging directory. */
+export function sameDirectoryAttachments(root) {
+  mkdirSync(join(root, 'tmp'), {recursive: true, mode: 0o700});
+  mkdirSync(join(root, 'objects'), {recursive: true, mode: 0o700});
+  for (const shard of SHARDS) {
+    const path = join(root, 'objects', shard);
+    let info;
+    try { info = lstatSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (info?.isSymbolicLink()) continue;
+    if (info !== undefined) rmdirSync(path);  // empty: layoutProblem refused any other kind
+    symlinkSync(STAGING, path);
+  }
+}
+
+export function readImageRefusal(problem) {
+  return 'read_image is unavailable: RSI_DSH_FILE_TOOLS=shell_with_read keeps it only on the DSH image store '
+    + 'layout it was verified on, and here ' + problem + '. Nothing in the store was changed. Re-verify this '
+    + 'DSH with ' + PROBE + ' and update rsiplat/runner/dsh_file_tools.mjs, or run a mode without images.';
 }
 
 export function apply(ctx, config) {
   if (config.mode !== 'shell_with_read'
       || createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex') !== config.module_sha256)
     throw new Error('Invalid rsiplat file tool policy module/configuration');
-  const kept = sameDirectoryAttachments(ctx.attachments?.root);
-  if (kept.length) ctx.logger?.warn?.('rsiplat file tool policy: ' + kept.length + ' attachment shards already hold objects and stay directories');
+  let problem = layoutProblem(ctx.attachments, config.runtime_version);
+  if (problem === undefined) {
+    try { sameDirectoryAttachments(ctx.attachments.root); } catch (error) {
+      problem = 'preparing the store failed: ' + String(error?.message ?? error).slice(0, 160);
+    }
+  }
+  const refusal = problem === undefined ? undefined : readImageRefusal(problem);
+  if (refusal) ctx.logger?.warn?.('rsiplat file tool policy: ' + refusal);
   // A guard can only deny; it never grants what another guard refused.
-  ctx.tools.guard(exec => WRITERS.includes(exec.name) ? DENIAL : undefined);
+  ctx.tools.guard(exec => WRITERS.includes(exec.name) ? DENIAL
+    : exec.name === 'read_image' && refusal ? refusal : undefined);
   const scoped = new WeakSet();
   const restrict = agent => {
     if (scoped.has(agent)) return;
