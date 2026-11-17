@@ -16,7 +16,11 @@ and after the session the platform's native trace export. It records after
 every turn the profile's owner and mode and whether the session file can
 still be opened.
 
-    python3 probe_dsh_read_image_lease.py OUT_DIR --agent-like MOUNT_ROOT
+    python3 probe_dsh_read_image_lease.py OUT_DIR --agent-like MOUNT_ROOT [ESCALATION_FIELDS]
+
+``ESCALATION_FIELDS`` is ``RSI_DSH_ESCALATION_FIELDS`` (default ``disabled``,
+as for the configured Agent, which loads the standing tool policy beside the
+file tool policy); each turn records the tools its first request offered.
 """
 import base64
 import ctypes
@@ -214,7 +218,7 @@ def openable(directory):
         return {"ok": False, "error": errno.errorcode.get(error.errno, str(error.errno))}
 
 
-def run_agent_like(base, mount_root, port, turns=3):
+def run_agent_like(base, mount_root, port, turns=3, escalation_fields="disabled"):
     from rsiplat.runner.engines import DshHarness
     from rsiplat.runner.trace_evidence import AgentEvidenceSpec, export_native_trace
     workdir = base / "work"
@@ -222,6 +226,7 @@ def run_agent_like(base, mount_root, port, turns=3):
     for turn in range(turns):
         (workdir / ("spectra/B%d.png" % turn)).write_bytes(png(64 + 16 * turn, 48))
     os.environ.update({"RSI_DSH_FILE_TOOLS": "shell_with_read", "RSI_MAX_TOKENS": "1024",
+                       "RSI_DSH_ESCALATION_FIELDS": escalation_fields,
                        "DSH_PERMISSION_MODE": "danger-full-access", "RSI_DSH_WEB_TOOLS": "disabled",
                        "RSI_TURN_TIMEOUT_S": "300", "RSI_AGENT_TIMEOUT_S": "120"})
     Stub.requests, Stub.agent_like = [], True
@@ -229,7 +234,7 @@ def run_agent_like(base, mount_root, port, turns=3):
               "api_protocol": "chat_completions", "output_limit_parameter": "max_tokens", "image_input": True,
               "timeout_s": 120}
     profile = Path(mount_root) / "harness/dsh/profile"
-    out = {"uid": os.getuid(), "mount_root": owner_and_mode(mount_root), "profile_before": owner_and_mode(profile),
+    out = {"uid": os.getuid(), "escalation_fields": escalation_fields, "mount_root": owner_and_mode(mount_root), "profile_before": owner_and_mode(profile),
            "turns": []}
     session = "probe-agent-like"
     harness = DshHarness()
@@ -243,7 +248,8 @@ def run_agent_like(base, mount_root, port, turns=3):
             requests = Stub.requests[seen:]
             out["turns"].append({
                 "turn": turn, "status": result.status, "error": (result.error or "")[:400],
-                "requests": len(requests), "image_parts": sum(len(r["image_parts"]) for r in requests),
+                "requests": len(requests), "tools": requests[0]["tools"] if requests else None,
+                "image_parts": sum(len(r["image_parts"]) for r in requests),
                 "tool_results": [t[:160] for r in requests[-1:] for t in r["tool_results"][-2:]],
                 "profile": owner_and_mode(profile), "store_home": owner_and_mode(profile / "rsiplat-attachments"),
                 "sessions_openable": openable(profile / "sessions")})
@@ -279,7 +285,8 @@ def main():
     receipt["modes"] = []
     if agent_like:
         try:
-            receipt["agent_like"] = run_agent_like(out / "agent-like", modes[1], server.server_address[1])
+            receipt["agent_like"] = run_agent_like(out / "agent-like", modes[1], server.server_address[1],
+                                                   escalation_fields=(modes[2:] or ["disabled"])[0])
         except Exception as error:
             receipt["agent_like"] = {"exception": "%s: %s" % (type(error).__name__, str(error)[:600])}
         modes = []

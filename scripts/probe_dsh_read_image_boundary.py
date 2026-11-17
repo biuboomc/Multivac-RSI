@@ -37,6 +37,8 @@ parser.add_argument("directory", type=Path)
 parser.add_argument("--site", type=Path, default=Path.home() / ".config/rsiplat/site.json")
 parser.add_argument("--lease-timeout-s", type=int, default=3000)
 parser.add_argument("--agent-like", action="store_true")
+parser.add_argument("--escalation-fields", default="disabled", choices=("disabled", "native"),
+                    help="RSI_DSH_ESCALATION_FIELDS of the Agent-like session (the configured Agent: disabled)")
 parser.add_argument("--before", help="git ref whose src/rsiplat runs the Agent-like session first")
 args = parser.parse_args()
 out = args.directory.resolve()
@@ -110,7 +112,7 @@ try:
                 level.mkdir()
                 os.chmod(level, 0o777)
             probe("probe_" + label, ["/workspace/dsh-agent-like-" + label, "--agent-like",
-                                     agent_side + "/agent-like-" + label], pythonpath, 900)
+                                     agent_side + "/agent-like-" + label, args.escalation_fields], pythonpath, 900)
     else:
         probe("probe", ["/workspace/dsh-image-probe"], "/job/p/src", 1500)
     receipt["jobs"] = [{"job": job.job_name, "node": job.node} for job in jobs]
@@ -136,7 +138,9 @@ finally:
     if args.agent_like:
         after = (receipt.get("probe_after") or {}).get("agent_like") or {}
         receipt["ok"] = (bool(after.get("turns")) and all(t.get("status") == "ok" and t.get("image_parts")
-                                                          and t["sessions_openable"].get("ok") for t in after["turns"])
+                                                          and t["sessions_openable"].get("ok")
+                                                          and not {"write", "edit"} & set(t.get("tools") or ())
+                                                          for t in after["turns"])
                          and bool((after.get("trace_export") or {}).get("ok")))
     (out / "probe_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps({k: receipt.get(k) for k in ("ok", "lease", "jobs", "after_release", "error")}))
