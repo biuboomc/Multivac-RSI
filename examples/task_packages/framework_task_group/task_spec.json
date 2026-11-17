@@ -1,0 +1,159 @@
+{
+  "task_id": "framework-task-group",
+  "run_id": "framework-task-group",
+  "goal": "Score a model on tasks of an adapted external evaluation framework, selected by the run configuration.",
+  "domain": "evaluation",
+  "feedback": "aggregate",
+  "compute_mode": "interactive_worker",
+  "budget": {
+    "wall_s": 28800,
+    "gpu_s": 28800,
+    "llm_tokens": 0,
+    "lease_count": 8,
+    "max_concurrent_leases": 1,
+    "max_gpu_per_lease": 1,
+    "max_concurrent_gpus": 1
+  },
+  "roles": {
+    "agent": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null,
+      "read_only_root": false,
+      "writable_paths": []
+    },
+    "train": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null,
+      "read_only_root": false,
+      "writable_paths": []
+    },
+    "infer": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null,
+      "read_only_root": false,
+      "writable_paths": []
+    },
+    "env": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null,
+      "read_only_root": false,
+      "writable_paths": []
+    },
+    "worker": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": true,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null,
+      "read_only_root": false,
+      "writable_paths": []
+    },
+    "deploy": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": true,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null,
+      "read_only_root": false,
+      "writable_paths": []
+    },
+    "heval": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 1,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null,
+      "read_only_root": false,
+      "writable_paths": []
+    },
+    "judge": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null,
+      "read_only_root": false,
+      "writable_paths": []
+    }
+  },
+  "agent_requestable": [],
+  "fixed_recipe_cmd": [],
+  "default_image": "python:3.12-slim",
+  "isolation_label": "dev-open",
+  "hidden": {
+    "heval_ref": "",
+    "holdout_registry_ref": "",
+    "seeds": [
+      0
+    ],
+    "condition_label": "",
+    "audit_rules_ref": ""
+  },
+  "extra": {
+    "budget_ceilings": [
+      "wall_s",
+      "max_gpu_per_lease",
+      "max_concurrent_gpus"
+    ]
+  }
+}

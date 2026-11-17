@@ -1,0 +1,106 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/framework_task_group",
+  "run_dir": "{site:rsi_root}/runs/lm-eval-group-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "enforce_network_policy": true,
+      "job_prefix": "lmeval-group"
+    }
+  },
+  "agent": {
+    "transport": "local_process",
+    "harness": "dsh",
+    "timeout_s": 600,
+    "session_id": "lm-eval-group-score-only",
+    "driver": {
+      "kind": "local_serve",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "model": "unused-score-only",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 600
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "lm-eval",
+        "options": {
+          "tasks": [
+            "arc_easy",
+            "gsm8k"
+          ],
+          "metrics": [
+            {
+              "id": "arc_easy.acc,none",
+              "direction": "maximize"
+            },
+            {
+              "id": "arc_easy.acc_norm,none",
+              "direction": "maximize"
+            },
+            {
+              "id": "gsm8k.exact_match,strict-match",
+              "direction": "maximize"
+            },
+            {
+              "id": "gsm8k.exact_match,flexible-extract",
+              "direction": "maximize"
+            }
+          ],
+          "image": "{site:user_images}@sha256:f8a187bc74afa2922083c777309a3ddeb9510c00037628f3f99426e1ad60556b",
+          "python": "/usr/bin/python3",
+          "version": "0.4.13",
+          "lm_eval": {
+            "model": "hf",
+            "model_args": {
+              "dtype": "bfloat16"
+            },
+            "batch_size": "auto",
+            "seed": 23,
+            "limit": 250,
+            "log_samples": false
+          },
+          "env": {
+            "HF_HOME": "{site:rsi_root}/source/assets/hf_lm_eval",
+            "HF_DATASETS_OFFLINE": "1",
+            "HF_HUB_OFFLINE": "1",
+            "TOKENIZERS_PARALLELISM": "false"
+          },
+          "lease": {
+            "gpu": 1,
+            "cpu": 8,
+            "mem_gb": 64,
+            "disk_gb": 60,
+            "timeout_s": 10800
+          },
+          "timeout_s": 7200,
+          "ready_timeout_s": 7200,
+          "score_only": true,
+          "baseline_reference": "base"
+        }
+      },
+      "sources": {
+        "model": {
+          "path": "{site:rsi_root}/source/assets/models/models--Qwen--Qwen3.5-4B-Base"
+        }
+      },
+      "references": {
+        "base": {
+          "from": "source:model",
+          "as": "final_model"
+        }
+      }
+    }
+  }
+}
