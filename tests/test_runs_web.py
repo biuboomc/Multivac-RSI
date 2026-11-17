@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -84,15 +85,80 @@ def fetch(url: str, payload=None, *, header: bool = True):
 
 
 def test_the_listing_describes_a_run_the_way_the_terminal_console_does(service, tmp_path):
+    # The score columns come from a summary a worker reads off the drawing
+    # path, so a listing served before it lands carries no best at all -- a
+    # state of its own, pinned by the test below. Without this wait, whether
+    # this asserts on the summary or on its absence is a millisecond-wide
+    # race, and it loses about one run in four whatever else the suite ran.
+    service.catalog.summaries.wait()
     status, payload = fetch(service.url + "api/runs")
     assert status == 200
     assert [run["name"] for run in payload["runs"]] == ["web-demo"]
     run = payload["runs"][0]
     assert run["task"] == "rsibench_gpqa"
     assert run["driver"] == "codex / gpt-6.1"
-    assert run["best"] == 0.42
+    assert run["summarised"] is True and run["best"] == 0.42
     assert payload["roots"]["runs"] == str(tmp_path / "runs")
     assert payload["sizes"]["on"] is False
+
+
+def test_a_listing_served_before_the_summary_lands_says_so(tmp_path, monkeypatch):
+    """The score columns are filled by :class:`AttemptSummaries`, which reads a
+    run's whole journals -- about 45 s for this site's 226 runs -- so the
+    listing route may not wait for it, and the first listing after a console
+    starts is served with nothing from it. (The detail route does read one
+    synchronously: it is drawing that run's curve anyway.)
+
+    What the listing may not do is report that absence as the answer. ``best``
+    was ``null`` both for a run the worker had not reached and for a run that
+    has no best, and the page drew both as an empty cell, so a console's first
+    page read as a site where nothing had ever scored -- for up to the 4 s
+    until the page refreshed itself, and for the whole first pass on a site
+    with runs enough to matter. ``summarised`` separates them, and the page
+    now prints an ellipsis in every column the summary fills.
+    """
+    from rsiplat import run_facts
+
+    a_run(tmp_path / "runs")
+    (tmp_path / "store").mkdir()
+    landed = threading.Event()
+    read_it = run_facts.attempt_summary
+
+    def held(run):
+        assert landed.wait(30), "the summary worker was never released"
+        return read_it(run)
+
+    monkeypatch.setattr(run_facts, "attempt_summary", held)
+    running = serve(tmp_path / "runs", tmp_path / "store", cache=tmp_path / "sizes.json")
+    try:
+        status, payload = fetch(running.url + "api/runs")
+        row = payload["runs"][0]
+        assert status == 200 and row["name"] == "web-demo"
+        # Named, dated and sized as ever: only the summary is missing.
+        assert row["task"] == "rsibench_gpqa" and row["driver"] == "codex / gpt-6.1"
+        assert row["summarised"] is False
+        for key in ("attempts", "best", "first", "delta", "direction", "metric"):
+            assert row[key] is None, key
+        # The same run, once the worker has read it, names the best.
+        landed.set()
+        running.catalog.summaries.wait()
+        _status, payload = fetch(running.url + "api/runs")
+        row = payload["runs"][0]
+        assert row["summarised"] is True
+        assert row["attempts"] == 1 and row["best"] == 0.42 and row["direction"] == "maximize"
+    finally:
+        landed.set()
+        running.catalog.summaries.wait()
+        running.stop()
+    # Not read yet is an ellipsis in all three columns the summary fills; an
+    # empty cell is "read, and there is no number here" -- a task that
+    # declares no direction, so no best is named.
+    assert "const READING = " in PAGE
+    for column in ('{ key: "attempts", label: "scored"',
+                   '{ key: "best", label: "best"',
+                   '{ key: "delta", label: "Δ"'):
+        assert column in PAGE, column
+        assert "!r.summarised ? READING" in PAGE[PAGE.index(column):][:340], column
 
 
 def test_a_listing_carries_no_credential_from_the_run_it_describes(service, tmp_path):

@@ -1344,6 +1344,12 @@ button.link[aria-pressed="true"] { color: var(--ink); text-decoration: underline
 "use strict";
 const BASE = location.pathname.replace(/\/?$/, "/");
 const SERIES = 8;
+// The three score columns are filled from a summary a worker reads off the
+// drawing path (run_facts.AttemptSummaries), so a listing can be served before
+// that worker has reached a run. READING is that state; an empty cell is "the
+// summary was read and holds no number". A reader who cannot tell the two
+// apart reads a console's first page as a site where nothing ever scored.
+const READING = '<span class="dim" title="this run\'s score summary has not been read yet">\u2026</span>';
 const COLUMNS = [
   { key: "pick", label: "", pick: true,
     cell: r => `<input type="checkbox" data-pick="${esc(r.name)}"${state.picked.has(r.name) ? " checked" : ""}>` },
@@ -1357,11 +1363,13 @@ const COLUMNS = [
   { key: "hours", label: "h", num: true, low: true,
     cell: r => r.hours == null ? "-" : r.hours.toFixed(1) },
   { key: "attempts", label: "scored", num: true,
-    cell: r => r.attempts != null ? (r.attempts || "") : (r.summarised ? "" : "\u2026") },
-  { key: "best", label: "best", num: true, cell: r => r.best == null ? ""
+    cell: r => !r.summarised ? READING : (r.attempts || "") },
+  { key: "best", label: "best", num: true, cell: r => !r.summarised ? READING
+      : r.best == null ? ""
       : `<span title="${esc((r.metric || "score") + ", " + (r.direction || ""))}">${fmt(r.best)}`
         + `${r.direction === "minimize" ? " \u2193" : r.direction === "maximize" ? " \u2191" : ""}</span>` },
-  { key: "delta", label: "Δ", num: true, cell: r => r.delta == null ? ""
+  { key: "delta", label: "Δ", num: true, cell: r => !r.summarised ? READING
+      : r.delta == null ? ""
       : `<span class="${r.delta > 0 ? "up" : r.delta < 0 ? "down" : "dim"}">${signed(r.delta)}</span>` },
   { key: "total_bytes", label: "size", num: true, sizes: true, cell: r => r.total_human },
   { key: "reclaim_bytes", label: "free", num: true, sizes: true, cell: r => r.reclaim_human },
