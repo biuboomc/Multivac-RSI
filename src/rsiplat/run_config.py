@@ -929,8 +929,18 @@ def _run_generations(config: RunConfig, *, adapter_registry=None):
     """Run self-iteration generations in sequence inside one run directory.
 
     Each generation is a complete configured run in ``generations/gen<k>``;
-    the next one is loaded from the same config with the previous generation
-    as its parent, so it starts from what that generation promoted.
+    the next one is loaded from the same config with the incumbent as its
+    parent -- the last generation that promoted, or the chain's own starting
+    generation before any did -- so it starts from the best promoted so far.
+
+    Two counters are kept apart. The slot ``gen<k>`` is a position in the
+    ``generations`` budget and names the run directory; it advances every
+    step. The generation index (``state.generation.index``, lineage depth in
+    promotions) advances only when a generation promotes. Under the default
+    ``on_not_promoted: stop`` the two move together, since the chain ends at
+    the first generation that promotes nothing; under
+    ``continue_from_incumbent`` a rejected slot leaves the index and the
+    parent where they were and the next slot starts again from the incumbent.
     """
     from rsiplat import self_iteration
     if config.source_path is None:
@@ -939,20 +949,30 @@ def _run_generations(config: RunConfig, *, adapter_registry=None):
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     section = config.self_iteration["section"]
     limit = section["generations"]
+    on_not_promoted = section.get("on_not_promoted", "stop")
+    origin, parent = section["parent"], section["parent"]
+    index = first = config.self_iteration["state"]["generation"]["index"]
     chain = {"schema_version": self_iteration.CHAIN_SCHEMA, "run_id": config.run_dir.name,
-             "subject": section["subject"], "max_generations": limit, "generations": [], "stop": None}
-    parent = section["parent"]
-    index = config.self_iteration["state"]["generation"]["index"]
+             "subject": section["subject"], "max_generations": limit, "on_not_promoted": on_not_promoted,
+             "generations": [], "incumbent": {"run_dir": parent, "generation_index": index}, "stop": None}
     for step in range(limit):
-        run_dir = config.run_dir / self_iteration.GENERATIONS_DIR / ("gen" + str(index))
-        entry = {"generation_id": "gen" + str(index), "run_dir": str(run_dir), "parent": parent}
+        slot = "gen" + str(first + step)
+        run_dir = config.run_dir / self_iteration.GENERATIONS_DIR / slot
+        entry = {"generation_id": slot, "run_dir": str(run_dir), "parent": parent, "generation_index": index}
         chain["generations"].append(entry)
         self_iteration.record_chain(config.run_dir, chain)
         try:
             generation = RunConfig.load(config.source_path, generation=(run_dir, parent),
                                         overlay=thaw_json(config.source_overlay) if config.source_overlay else None)
-            if generation.self_iteration["state"]["generation"]["index"] != index:
+            state = generation.self_iteration["state"]
+            if state["generation"]["index"] != index:
                 raise ValueError("generation chain lost its predecessor's promotion")
+            started_from = state["parent"] or {}
+            if parent != origin and not (started_from.get("promoted") is True and isinstance(
+                    started_from.get("run_dir"), str) and Path(started_from["run_dir"]).resolve() == Path(parent).resolve()):
+                # Inside the chain a parent is always a generation that
+                # promoted: a rejected candidate never drives a generation.
+                raise ValueError("generation chain would start from a generation that did not promote")
             report = _run_from_config(generation, adapter_registry=adapter_registry)
         except BaseException as error:
             entry["error_type"] = type(error).__name__
@@ -963,14 +983,19 @@ def _run_generations(config: RunConfig, *, adapter_registry=None):
         entry.update({"ok": report.get("ok") is True, "stop": report.get("stop"),
                       "promoted": promotion.get("promoted") is True, "reason": promotion.get("reason"),
                       "gain": promotion.get("gain")})
-        if not entry["promoted"]:
+        if entry["promoted"]:
+            parent, index = str(run_dir), index + 1
+            chain["incumbent"] = {"run_dir": parent, "generation_index": index}
+        if not entry["promoted"] and on_not_promoted == "stop":
             chain["stop"] = "not_promoted"
         elif step + 1 == limit:
             chain["stop"] = "max_generations"
+        elif not entry["promoted"]:
+            # The next slot is driven by the incumbent, not by this candidate.
+            entry["continued_from_incumbent"] = dict(chain["incumbent"])
         self_iteration.record_chain(config.run_dir, chain)
         if chain["stop"] is not None:
             break
-        parent, index = str(run_dir), index + 1
     return {"ok": all(entry["ok"] for entry in chain["generations"]), "stop": chain["stop"],
             "self_iteration_chain": chain, "generation_report": report}
 

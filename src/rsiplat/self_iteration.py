@@ -32,9 +32,16 @@ generations in sequence inside the run directory, ``generations/gen<k>``, each
 a complete Agent session with its own final protocol. Generation k+1 starts
 from generation k's promotion: the promoted checkpoint is what the managed
 Driver serves, or the promoted harness is installed or evaluated according to
-its scope. The chain stops
-after N generations or at the first generation that promotes nothing;
-``control/self_iteration/chain.json`` in the run directory records it.
+its scope. ``on_not_promoted`` says what a generation that promotes nothing
+does to the chain: ``stop`` (the default) ends it there;
+``continue_from_incumbent`` goes on, and the next generation starts again
+from the incumbent -- the last generation that promoted, or the chain's
+starting generation before any did -- never from the rejected candidate,
+until the N generations are used. So the run directory ``gen<k>`` is a slot
+in the budget, while the generation index (and the lineage depth) moves only
+on a promotion. ``control/self_iteration/chain.json`` in the run directory
+records each slot's parent, promotion and gain, the incumbent, and why the
+chain stopped.
 
 Promotion ``mode`` is ``never``, ``after_final`` (the selected candidate must
 beat ``reference`` on ``metric`` by more than ``min_delta``) or ``always`` (any
@@ -89,6 +96,8 @@ CHAIN_SCHEMA = "rsiplat.self_iteration.chain.v1"
 GENERATIONS_DIR = "generations"
 SUBJECTS = {"driver_weights": "model", "harness": "harness"}
 PROMOTION_MODES = ("never", "after_final", "always")
+#: What a generation chain does after a generation that promotes nothing.
+ON_NOT_PROMOTED = ("stop", "continue_from_incumbent")
 DIRECTIONS = ("maximize", "minimize")
 #: What a ``driver_weights`` generation's weights are.
 WEIGHT_FORMS = ("full", "adapter")
@@ -318,7 +327,8 @@ def _constraints(raw) -> list:
 def parse_section(raw, config_dir: Path) -> dict:
     """Validate the run-config section; resolve paths against the config file."""
     section = _object(raw, "self_iteration")
-    _fields(section, ("subject", "initial", "parent", "promotion", "generations", "weights"), "self_iteration")
+    _fields(section, ("subject", "initial", "parent", "promotion", "generations", "on_not_promoted", "weights"),
+            "self_iteration")
     if section.get("subject") not in SUBJECTS:
         raise ValueError("self_iteration.subject must be driver_weights or harness")
     weights = _object(section.get("weights", {}), "self_iteration.weights")
@@ -399,9 +409,19 @@ def parse_section(raw, config_dir: Path) -> dict:
         raise ValueError("self_iteration.generations must be a positive integer")
     if generations > 1 and promotion["mode"] == "never":
         raise ValueError("self_iteration.generations > 1 requires a promotion mode")
+    on_not_promoted = section.get("on_not_promoted", "stop")
+    if on_not_promoted not in ON_NOT_PROMOTED:
+        raise ValueError("self_iteration.on_not_promoted must be stop or continue_from_incumbent")
+    if on_not_promoted == "continue_from_incumbent":
+        if generations == 1:
+            raise ValueError("self_iteration.on_not_promoted continue_from_incumbent needs generations > 1")
+        if promotion["mode"] != "after_final":
+            # always promotes every finalized candidate: the incumbent would be
+            # whatever came last, and a retry would only follow a failure.
+            raise ValueError("self_iteration.on_not_promoted continue_from_incumbent needs after_final promotion")
     return {"subject": section["subject"], "initial": initial, "weights": weights,
             "parent": resolve(parent) if parent is not None else None, "promotion": promotion,
-            "generations": generations}
+            "generations": generations, "on_not_promoted": on_not_promoted}
 
 
 def _parse_base(value, resolve) -> dict:

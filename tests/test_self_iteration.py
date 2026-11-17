@@ -363,13 +363,15 @@ def test_run_config_names_the_external_driver_once(tmp_path):
     assert config.agent["driver"]["model"] == EXTERNAL["model"]
 
 
-def _chain_config(tmp_path, generations, mode="always"):
+def _chain_config(tmp_path, generations, mode="always", on_not_promoted=None):
     tmp_path.mkdir(parents=True, exist_ok=True)
     path, raw = setup_config(tmp_path)
     _harness(tmp_path / "harness0")
     raw["self_iteration"] = {"subject": "harness", "initial": {"driver": dict(EXTERNAL), "harness": "harness0"},
                              "promotion": {"mode": mode, "reference": "generation", "metric": "accuracy"}
                              if mode == "after_final" else {"mode": mode}, "generations": generations}
+    if on_not_promoted is not None:
+        raw["self_iteration"]["on_not_promoted"] = on_not_promoted
     path.write_text(json.dumps(raw))
     return RunConfig.load(path)
 
@@ -422,6 +424,8 @@ def test_the_chain_stops_at_the_first_generation_without_promotion(tmp_path, mon
     assert [index for index, _, _ in seen] == [0, 1, 2]
     chain = report["self_iteration_chain"]
     assert chain["stop"] == "not_promoted" and chain["generations"][-1]["reason"] == "no finalized selected candidate"
+    assert chain["on_not_promoted"] == "stop" and "continued_from_incumbent" not in chain["generations"][-1]
+    assert [entry["generation_index"] for entry in chain["generations"]] == [0, 1, 2]
     with pytest.raises(ValueError, match="not empty"):
         run_config.run_from_config(config)
 
@@ -436,7 +440,8 @@ def test_a_failed_generation_is_recorded_and_stops_the_chain(tmp_path, monkeypat
     chain = json.loads((config.run_dir / "control/self_iteration/chain.json").read_text())
     assert chain["stop"] == "generation_failed"
     assert chain["generations"][-1] == {"generation_id": "gen1", "run_dir": str(config.run_dir / "generations/gen1"),
-                                        "parent": str(config.run_dir / "generations/gen0"), "error_type": "RuntimeError"}
+                                        "parent": str(config.run_dir / "generations/gen0"), "generation_index": 1,
+                                        "error_type": "RuntimeError"}
 
 
 def test_a_chain_needs_promotion_and_is_not_resumed(tmp_path):
@@ -448,3 +453,123 @@ def test_a_chain_needs_promotion_and_is_not_resumed(tmp_path):
             _chain_config(tmp_path / f"b{value}", value)
     with pytest.raises(ValueError, match="not resumed"):
         run_config.run_from_config(_chain_config(tmp_path / "c", 2), resume=object())
+
+
+def _scored_generation(tmp_path, promotes):
+    """A configured after_final generation whose candidate beats its generation or not, per slot."""
+    from rsiplat.config_snapshot import thaw_json
+    seen = []
+
+    def run(config, *, adapter_registry=None, resume=None):
+        assert resume is None and not config.run_dir.exists()
+        section, state = thaw_json(config.self_iteration["section"]), thaw_json(config.self_iteration["state"])
+        host = _host(config.run_dir)
+        self_iteration.begin(host, section, state)
+        slot = len(seen)
+        seen.append({"run_dir": str(config.run_dir), "index": state["generation"]["index"],
+                     "harness": state["generation"]["harness"]["path"], "parent": section["parent"]})
+        candidate = _harness(tmp_path / f"candidate-slot{slot}", f"Slot {slot} instructions.")
+        metrics = {"selected": {"accuracy": 0.6 if promotes[slot] else 0.4}, "generation": {"accuracy": 0.5}}
+        record = self_iteration.promote(host, section, state, {"ok": True, "selected_attempt_id": "a",
+                                                               "metrics": metrics}, candidate)
+        return {"ok": True, "self_iteration": {key: record.get(key) for key in
+                                               ("generation_id", "promoted", "reason", "gain")}}
+    return run, seen
+
+
+def _lineage(run_dir):
+    return json.loads((run_dir / "control/self_iteration/lineage.json").read_text())
+
+
+def test_a_chain_continues_from_the_incumbent_after_a_rejected_generation(tmp_path, monkeypatch):
+    from rsiplat import run_config
+    config = _chain_config(tmp_path, 4, mode="after_final", on_not_promoted="continue_from_incumbent")
+    run, seen = _scored_generation(tmp_path, [True, False, True, False])
+    monkeypatch.setattr(run_config, "_run_from_config", run)
+    report = run_config.run_from_config(config)
+    root = config.run_dir / "generations"
+    gen = lambda k: str(root / f"gen{k}")  # noqa: E731
+    promoted = lambda k: gen(k) + "/self_iteration/generation/harness"  # noqa: E731
+    # Slots advance every step; the generation index only on a promotion.
+    assert [s["run_dir"] for s in seen] == [gen(0), gen(1), gen(2), gen(3)]
+    assert [s["index"] for s in seen] == [0, 1, 1, 2]
+    assert [s["parent"] for s in seen] == [None, gen(0), gen(0), gen(2)]
+    assert [s["harness"] for s in seen] == [str(tmp_path / "harness0"), promoted(0), promoted(0), promoted(2)]
+    chain = json.loads((config.run_dir / "control/self_iteration/chain.json").read_text())
+    assert chain == report["self_iteration_chain"] and report["ok"] is True
+    assert chain["stop"] == report["stop"] == "max_generations" and chain["max_generations"] == 4
+    assert chain["on_not_promoted"] == "continue_from_incumbent"
+    entries = chain["generations"]
+    assert [e["generation_id"] for e in entries] == ["gen0", "gen1", "gen2", "gen3"]
+    assert [e["promoted"] for e in entries] == [True, False, True, False]
+    assert [e["parent"] for e in entries] == [None, gen(0), gen(0), gen(2)]
+    assert [e["generation_index"] for e in entries] == [0, 1, 1, 2]
+    assert [e["gain"] for e in entries] == pytest.approx([0.1, -0.1, 0.1, -0.1])
+    assert entries[1]["continued_from_incumbent"] == {"run_dir": gen(0), "generation_index": 1}
+    # The last slot's rejection ends the budget; there is nothing to continue.
+    assert all("continued_from_incumbent" not in entries[k] for k in (0, 2, 3))
+    assert chain["incumbent"] == {"run_dir": gen(2), "generation_index": 2}
+    rejected = {gen(1), gen(3)}
+    assert not rejected & {e["parent"] for e in entries}
+    assert not (root / "gen1/self_iteration/generation").exists()
+    # lineage.json of the retry points at the incumbent and is driven by its artifact.
+    retry = _lineage(root / "gen2")
+    assert retry["parent"] == {"run_dir": gen(0), "run_id": "gen0", "generation_index": 0, "promoted": True}
+    assert retry["depth"] == 1 and retry["generation"]["index"] == 1 and retry["generation"]["origin"] == "promoted"
+    gen0_promotion = json.loads((root / "gen0/control/self_iteration/promotion.json").read_text())
+    assert retry["generation"]["harness"]["sha256"] == gen0_promotion["artifact"]["sha256"]
+    assert _lineage(root / "gen1")["generation"] == retry["generation"]
+    last = _lineage(root / "gen3")
+    assert last["parent"]["run_dir"] == gen(2) and last["parent"]["promoted"] is True and last["depth"] == 2
+    assert (root / "gen2/self_iteration/generation/harness/AGENTS.md").read_text() == "Slot 2 instructions."
+
+
+def test_a_rejected_first_generation_retries_from_the_chain_start(tmp_path, monkeypatch):
+    from rsiplat import run_config
+    config = _chain_config(tmp_path, 3, mode="after_final", on_not_promoted="continue_from_incumbent")
+    run, seen = _scored_generation(tmp_path, [False, True, False])
+    monkeypatch.setattr(run_config, "_run_from_config", run)
+    chain = run_config.run_from_config(config)["self_iteration_chain"]
+    root = config.run_dir / "generations"
+    assert [s["parent"] for s in seen] == [None, None, str(root / "gen1")]
+    assert [s["index"] for s in seen] == [0, 0, 1]
+    assert seen[1]["harness"] == str(tmp_path / "harness0")
+    assert chain["generations"][0]["continued_from_incumbent"] == {"run_dir": None, "generation_index": 0}
+    assert chain["incumbent"] == {"run_dir": str(root / "gen1"), "generation_index": 1}
+    assert chain["stop"] == "max_generations"
+
+
+def test_a_chain_refuses_a_parent_that_did_not_promote(tmp_path, monkeypatch):
+    from rsiplat import run_config
+    config = _chain_config(tmp_path, 3, mode="after_final", on_not_promoted="continue_from_incumbent")
+    run, _ = _scored_generation(tmp_path, [True, True, True])
+    monkeypatch.setattr(run_config, "_run_from_config", run)
+    real = self_iteration.resolve_generation
+
+    def demoted(section):
+        state = real(section)
+        if state["parent"] is not None:
+            state["parent"]["promoted"] = False
+        return state
+    monkeypatch.setattr(self_iteration, "resolve_generation", demoted)
+    with pytest.raises(ValueError, match="did not promote"):
+        run_config.run_from_config(config)
+    chain = json.loads((config.run_dir / "control/self_iteration/chain.json").read_text())
+    assert chain["stop"] == "generation_failed" and chain["generations"][-1]["generation_id"] == "gen1"
+
+
+@pytest.mark.parametrize("generations, mode, value, message", [
+    (1, "after_final", "continue_from_incumbent", "needs generations > 1"),
+    (3, "always", "continue_from_incumbent", "needs after_final promotion"),
+    (3, "after_final", "retry", "must be stop or continue_from_incumbent"),
+    (3, "after_final", True, "must be stop or continue_from_incumbent"),
+])
+def test_continue_from_incumbent_is_refused_where_it_means_nothing(tmp_path, generations, mode, value, message):
+    with pytest.raises(ValueError, match=message):
+        _chain_config(tmp_path, generations, mode=mode, on_not_promoted=value)
+
+
+def test_on_not_promoted_defaults_to_stop(tmp_path):
+    assert _chain_config(tmp_path / "a", 3).self_iteration["section"]["on_not_promoted"] == "stop"
+    one = _chain_config(tmp_path / "b", 1, mode="after_final", on_not_promoted="stop")
+    assert one.self_iteration["section"]["on_not_promoted"] == "stop"
