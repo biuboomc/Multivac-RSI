@@ -94,7 +94,8 @@
             "HF_HOME": "/tmp/rsi_hf_home",
             "HF_DATASETS_OFFLINE": "1",
             "HF_HUB_OFFLINE": "1",
-            "TOKENIZERS_PARALLELISM": "false"
+            "TOKENIZERS_PARALLELISM": "false",
+            "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
           },
           "lease": {
             "gpu": 1,
