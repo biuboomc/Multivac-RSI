@@ -166,6 +166,7 @@ every run. It resolves the plan and checks each role against the engine and mode
 | Side | Declares | Where |
 |---|---|---|
 | engine | `observation_modalities`: `text`, plus `image` when the engine class names an `image_file_tool` | engine class; listed by `python -m rsiplat.harness_engine` under `observation` |
+| engine as configured | `image_tool_removed_by(env)`: the option in the role's own environment that removes the image tool, or nothing | engine class; read with the Agent's `agent.env`, and with an evaluated session's environment as its plugin declares it |
 | engine | `driver_request_features`: what its requests carry (`system_message`, `tool_role`) | `CliHarnessGlue` for the five built-ins |
 | model | `image_input` | `agent.driver.image_input` (driver presets, see [image input](IMAGE_INPUT.md)) |
 | model on this gateway | `rejects`: `<protocol>.<feature>`, with protocol one of `chat_completions`, `messages` or `responses`, and feature one of `system_message`, `tool_role` or `image_input` | `driver_models` in the **site profile**, which `launch_example` copies into the run's `observation.driver_models`, or in the run itself (the run's own glob wins) |
@@ -176,8 +177,13 @@ The launch is refused in two cases:
   engine and model do not both accept.
 - **A request feature is rejected.** The engine sends a request feature that a `driver_models`
   declaration says the model rejects on the driver's protocol.
+- **The role's configuration removed the image tool.** An image channel, required or optional, reaches
+  an engine whose own options removed its image tool -- DSH with `RSI_DSH_FILE_TOOLS=shell`. That is a
+  contradiction inside the run, not a gap the package said it can do without. The check's report then
+  shows `accepts: ["text"]` and `image_tool_removed_by`; it never reports image delivery the configured
+  engine cannot perform.
 
-An optional channel the pair cannot receive is reported, not refused.
+Any other optional channel the pair cannot receive is reported, not refused.
 
 The refusal is the one controller message that is printed rather than withheld. It is built only from
 names and fixed text, and it appears as `refusal` in the check's JSON (and so in `check_tail`):
@@ -209,13 +215,27 @@ chat_completions, and model claude-opus-5-5-official rejects chat_completions.sy
 
 claude-code on Messages is unaffected.
 
+A DSH whose file tools were removed is refused the same way, naming the option:
+
+```
+observation preflight: role outer_agent cannot receive channel dev_spectra (image): engine dsh as configured
+has no image tool: RSI_DSH_FILE_TOOLS=shell removes DSH's file tools, read_image among them;
+RSI_DSH_FILE_TOOLS=shell_with_read keeps read and read_image and leaves writes to the shell. ...
+```
+
+Under the lease boundary (Landlock ABI 1) use `RSI_DSH_FILE_TOOLS=shell_with_read` for any DSH role that
+must see images; see [image input: DSH under the lease boundary](IMAGE_INPUT.md#dsh-under-the-lease-boundary).
+The DSH evaluated-session worker refuses to start a session whose files include images when its own
+environment removes the tool, in case a run reached it without the preflight.
+
 The `inner_model` role is bound by whoever calls the model under test.
 
 - A benchmark adapter plugin (`step_request`) has no hook to declare that binding, so its channels are
   recorded as `{"checked": false}` rather than checked.
 - An evaluation plugin that runs evaluated sessions itself declares them: its class carries
-  `evaluated_session(options, agent_spec) -> (engine, driver)`, read without constructing the plugin
-  (`RunConfig.evaluated_session_binding`). The preflight then checks every `session_inline` channel in the
+  `evaluated_session(options, agent_spec) -> (engine, driver[, transport[, environment]])`, read without
+  constructing the plugin (`RunConfig.evaluated_session_binding`). The environment is what configures the
+  sessions' engine (`checked-plan-harness`: `session.environment`). The preflight then checks every `session_inline` channel in the
   plan against that engine and driver **as required**, whatever the package marks: an optional channel is
   one a run may drop, not one a session may silently fail to see.
 - A required `session_inline` channel with no declared session is refused. An optional one is recorded

@@ -276,7 +276,7 @@ my-cluster = "my_package.compute:backend_factory"
 
 | harness id | 配置片段 | 说明 |
 |---|---|---|
-| `dsh` | 默认 | DeepSeek Harness SDK；Landlock ABI 1 的内核上设 `RSI_DSH_FILE_TOOLS=shell` |
+| `dsh` | 默认 | DeepSeek Harness SDK；Landlock ABI 1 的内核上设 `RSI_DSH_FILE_TOOLS=shell`，需要看图像时设 `shell_with_read` |
 | `claude-code` | `agent_claude_code` | `{site:agent_runner_image}` 自带 Claude Code（`:full` 里就有），片段不必再钉第二个摘要；若要跑在**任务自己的** solver 镜像上，那个 base 得先过 `docker/agent-runner/Dockerfile.claude-code`。镜像装得上 ≠ 允许用，仍须 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 点名 |
 | `codex` | `agent_codex` | Responses 协议；托管 web search 默认关闭 |
 | `opencode` / `pi` | — | 开源 harness。**适配了、注册了、探针能起，零次运行、零个示例配置**，见 [AC001 发布说明](RELEASE_NOTES.md)第 3 条 |
@@ -447,7 +447,8 @@ server-proxy 或 Web 框架的引用，`pyproject.toml` 里也没有。所以下
 | 现象 | 原因与处理 |
 |---|---|
 | 控制器访问模型网关或 worker 返回 502 | 请求走了控制器上的 HTTP 代理；把这些地址写进站点 `no_proxy` |
-| DSH 文件工具在 worker 里报权限错误 | 内核只有 Landlock ABI 1；运行配置设 `RSI_DSH_FILE_TOOLS=shell` |
+| DSH 文件工具在 worker 里报权限错误 | 内核只有 Landlock ABI 1；运行配置设 `RSI_DSH_FILE_TOOLS=shell`（需要 `read_image` 时设 `shell_with_read`） |
+| DSH `read_image` 报 "Unable to persist attachment" | 同上：附件存储跨目录硬链接被 ABI 1 拒绝；设 `RSI_DSH_FILE_TOOLS=shell_with_read` |
 | 离线 worker 里的库需要本地 TCP | 后端声明 `offline_loopback`，并在后端选项里显式开启 |
 | `unbound placeholders` 或 `needs the site profile's values.X` | 站点配置缺少某个字段或 `values` 名字 |
 | 启动被拒：`runs volume has … free bytes` | 可用空间低于站点下限；先查 `python -m rsiplat.storage status` |

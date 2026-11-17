@@ -77,7 +77,7 @@ should not declare `image_input`.
 | codex | `view_image` | `view_image` no longer in `[features]` disabled list | Responses | `input_image` inside `function_call_output.output` |
 | opencode | `read` | provider model `modalities.input: ["text","image"]` | chat completions | `image_url` part in a following `user` message |
 | pi | `read` | `models.json` model `input: ["text","image"]`, and `images.autoResize: false` in Pi's `settings.json` (below) | chat completions | `image_url` part in a following `user` message |
-| dsh | `read_image` | the compatible provider patch declares the model `input: ["text","image"]`; a driver that declares image input always takes that patch | chat completions | `image_url` part in a following `user` message |
+| dsh | `read_image` | the compatible provider patch declares the model `input: ["text","image"]`; a driver that declares image input always takes that patch. Removed by `RSI_DSH_FILE_TOOLS=shell`; under the lease boundary only `shell_with_read` delivers it (below) | chat completions | `image_url` part in a following `user` message |
 
 Every engine was run end to end on 2026-11-15: Host budgeted proxy with this
 bound (`image_tokens_per_image` 5120), a stage whose one declared channel held
@@ -106,6 +106,43 @@ Two engine-specific fixes came out of it:
 - **dsh** has `read_image` (DSH SDK 0.1.5rc1); it refuses with "model does not
   declare image input" unless the provider's model says so, which only the
   compatible provider patch can.
+
+### DSH under the lease boundary
+
+The rjob lease boundary (`rsiplat.compute.process_boundary`) runs on Landlock ABI 1, which refuses every
+link or rename into another directory (EXDEV). DSH 0.1.5rc1 publishes by exactly that: `write`/`edit`
+from a sibling temp directory, and `read_image` by staging the image in `DSH_HOME/attachments/v1/tmp/`
+and hard-linking it to `attachments/v1/objects/<aa>/<sha256>`. `RSI_DSH_FILE_TOOLS` selects the composition:
+
+| `RSI_DSH_FILE_TOOLS` | Tools the model gets | Under ABI 1 | Off the boundary |
+|---|---|---|---|
+| `native` (default) | read, read_image, write, edit | `read_image`: "Unable to persist attachment"; `write`: EXDEV. **No image reaches the model** | everything works |
+| `shell` | none of the four (`tool-fs` disabled) | works; no image tool, so the preflight refuses any image channel for that role | same |
+| `shell_with_read` | read, read_image; write/edit removed from every agent's list and denied if called | `read_image` works: an `image_url` part reaches the model; files are written with bash | same |
+
+`shell_with_read` keeps `tool-fs`, and a small platform plugin (`runner/dsh_file_tools.mjs`, loaded as a
+checksummed runtime patch) restricts `write`/`edit` per agent with DSH's own `tools.restrict`, adds a
+deny guard for them, and turns each `objects/<aa>` shard of the attachment store into a symlink to
+`../tmp`, so the store's hard link stays within one directory. It changes no permission and no tool's
+behaviour. It depends on the store layout of the DSH runtime it was verified on (0.1.5rc1). Before
+touching the store it checks the installed `deepseek-harness-runtime-bin` version, that the store puts
+an image at `<root>/objects/<aa>/<sha256>`, and that no `objects/<aa>` already exists as a folder
+holding objects or as another link (an empty folder, which a failed native publish leaves, is replaced).
+If any check fails it changes nothing and denies `read_image` with a message saying which check failed
+and naming `scripts/probe_dsh_read_image_boundary.py`; writes stay restricted either way. A DSH upgrade
+must re-run that probe and update `VERIFIED_RUNTIME` in the module.
+
+Measured 2026-11-17 in one rjob CPU lease (kernel 5.15, Landlock ABI 1, no-new-privs), the
+agent-runner image's DSH, a scripted loopback stub as the model:
+
+| Mode | Tools in the request | `read_image` result | Image part in the next request | `write` |
+|---|---|---|---|---|
+| native | 23, incl. read/read_image/write/edit | "Unable to persist attachment" | no | EXDEV |
+| shell | 19, none of the four | unknown tool | no | unknown tool |
+| shell_with_read | 21, read and read_image, no write/edit | image envelope | `data:image/png;base64,...` in a `user` message | denied: use bash |
+
+The same lease showed the kernel fact directly: a hard link in the same directory succeeded, one into
+another directory failed with EXDEV, and one through a symlinked directory succeeded.
 
 ### Which models a chat-completions engine can use on the site gateway
 

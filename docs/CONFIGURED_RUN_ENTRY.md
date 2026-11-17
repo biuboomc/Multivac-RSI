@@ -67,7 +67,7 @@ my-cluster = "my_package.compute:backend_factory"
 
 密钥只通过 `driver.api_key_env` 引用运行进程环境，不写进 `agent.env` 或配置快照。Host 在 `control/run_config.json` 保存启动选择，RunIntent 继续承载任务权威配置；此快照不等同于硬权限控制。
 
-DSH 的文件工具组合可通过 `agent.env.RSI_DSH_FILE_TOOLS` 配置：默认 `native` 使用 SDK 原生文件工具；`shell` 通过 SDK loader 关闭 `tool-fs`，由 Agent 自行使用 shell 读写文件。这个选择适用于不支持跨目录链接/重命名发布的环境，例如 Landlock ABI 1。它不改变运行时文件权限、任务目标、候选验证、评测协议或续跑要求。原生 search 工具与平台 Gate 仍可用；不要将这个配置视为修复所有原生文件工具。未知值或运行中被修改的配置补丁会拒绝执行。工具组合适配针对已核验的 `deepseek-harness-sdk==0.1.5rc1`，实际部署还应验证模型收到的工具列表及保护边界内的文件操作。
+DSH 的文件工具组合可通过 `agent.env.RSI_DSH_FILE_TOOLS` 配置：默认 `native` 使用 SDK 原生文件工具；`shell` 通过 SDK loader 关闭 `tool-fs`，由 Agent 自行使用 shell 读写文件；`shell_with_read` 保留 `read` 与 `read_image`，对每个 agent 移除并拒绝 `write`/`edit`（写文件走 shell）。`shell`/`shell_with_read` 适用于不支持跨目录链接/重命名发布的环境，例如 Landlock ABI 1。在 ABI 1 下只有 `shell_with_read` 能把图像送到模型（`native` 的 `read_image` 也因跨目录硬链接失败）；`shell` 没有图像工具，带图像观测通道的运行会在预检时被拒绝。见 [image input](IMAGE_INPUT.md#dsh-under-the-lease-boundary)。它不改变运行时文件权限、任务目标、候选验证、评测协议或续跑要求。原生 search 工具与平台 Gate 仍可用；不要将这个配置视为修复所有原生文件工具。未知值或运行中被修改的配置补丁会拒绝执行。工具组合适配针对已核验的 `deepseek-harness-sdk==0.1.5rc1`，实际部署还应验证模型收到的工具列表及保护边界内的文件操作。
 
 `agent.env.RSI_DSH_GATE_TOOLS=evaluation` 可选启用 DSH 原生 `rsi_eval_*` 工具，覆盖任务视图、提交、状态、等待、反馈和最终选择；默认 `none` 保留 CLI 路径。这些工具转发已有 `eval.*` 请求，不代选研究方案或直接执行评分。必须配合 worker 的 `unix_relay`；适配器只读取本地 Unix 地址，上游身份由 relay 绑定，调用者不能覆盖 `op` 或 `gate_token`。模型收到的参数仍由 Gate、Broker 和所选后端按任务权威配置验证。观察超时或取消本地连接不等于取消已经接受的评测；使用明确的评测取消操作并读取后端状态。原生插件及配置摘要随冻结平台快照保存。
 

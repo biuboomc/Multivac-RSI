@@ -59,3 +59,30 @@ aggregate feedback and final selection checks. Full local-driver acceptance and
 all broad platform gates remain incomplete; Godel question6 remains shelved.
 AAR/AI4AI initial inspection still showed live controllers without new final
 summaries. No new scores are claimed.
+
+## 2026-11-17: shell removes read_image; shell_with_read keeps it
+
+The AISLE pKa smoke ran the Agent and its evaluated sessions with `shell`. That disables all of
+`tool-fs`, `read_image` included, yet the capability check recorded `accepts: [text, image]` from the
+engine's class constant; no image reached the model and every reference session timed out.
+
+- The check now reads the role's own environment (`image_tool_removed_by` on the engine class,
+  `agent.env` for the Agent, `session.environment` for checked-plan-harness sessions). An image channel
+  to a DSH with `shell` is refused at `--check-only` and at launch, naming the option.
+- `native` does not deliver images under ABI 1 either: `read_image` hard-links the stored image from
+  `attachments/v1/tmp` into `attachments/v1/objects/<aa>`, a cross-directory link ("Unable to persist
+  attachment").
+- New `shell_with_read`: `tool-fs` stays; `write`/`edit` are restricted per agent and denied by a guard;
+  the attachment store's object shards are symlinks to its staging directory, so the link stays in one
+  directory. `read` and `read_image` work under the boundary.
+
+One rjob CPU probe (kernel 5.15, Landlock ABI 1; the lease was released and the job stopped)
+measured the three modes against a loopback stub:
+native 23 tools, read_image failed, write EXDEV; shell 19 tools, no image tool; shell_with_read 21
+tools (read, read_image; no write/edit), and the request after `read_image` carried a
+`data:image/png;base64` part. Details: [image input](../IMAGE_INPUT.md#dsh-under-the-lease-boundary).
+On a DSH runtime other than 0.1.5rc1, or a store of another shape, `shell_with_read` leaves the store
+alone and `read_image` returns an error naming `scripts/probe_dsh_read_image_boundary.py`.
+
+Of the 77 committed run configurations that set `shell`, only `aisle_pka_estimation_self_harness.json`
+also declared an image channel through DSH; it now uses `shell_with_read` for the Agent and the sessions.
