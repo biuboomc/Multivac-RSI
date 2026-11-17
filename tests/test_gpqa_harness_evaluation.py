@@ -6,8 +6,9 @@ import pytest
 
 from rsiplat.compute.lease import LeaseState, Role
 from rsiplat.eval_contract import load_eval_profile
-from rsiplat.score_backends import dsh_harness_worker, rsibench_gpqa_harness
-from rsiplat.score_backends.rsibench_gpqa_harness import GpqaHarnessScorer
+from rsiplat_evals_harness_support import dsh_harness_worker
+from rsiplat_evals_rsibench import rsibench_gpqa_harness
+from rsiplat_evals_rsibench.rsibench_gpqa_harness import GpqaHarnessScorer
 
 SKILL = "---\nname: careful\ndescription: Careful answers.\n---\nCheck units.\n"
 PROTOCOL = {"python": "python3", "concurrency": 2, "session_timeout_s": 60, "request_timeout_s": 60,
@@ -114,7 +115,7 @@ def metered(monkeypatch):
 def staged(monkeypatch):
     import rsiplat.agent_cpu as agent_cpu
     import rsiplat.compute.readiness as readiness
-    monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda compute, lease, root: {"PYTHONPATH": "/opt/rt/src"})
+    monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda compute, lease, root, packages=(): {"PYTHONPATH": "/opt/rt/src"})
     monkeypatch.setattr(readiness, "wait_compute_ready", lambda compute, lease, deadline: None)
 
 
@@ -141,7 +142,7 @@ def test_scorer_sends_questions_only_and_scores_on_host(tmp_path, staged, metere
     assert compute.specs[0].role is Role.ENV and compute.specs[0].gpu == 0
     assert "NO_PROXY=localhost,127.0.0.1,10.9.9.8" in compute.argv
     assert not any("10.1.2.3" in part for part in compute.argv)
-    assert compute.argv[-2:] == ["rsiplat.score_backends.dsh_harness_worker", "/job/config.json"]
+    assert compute.argv[-2:] == ["rsiplat_evals_harness_support.dsh_harness_worker", "/job/config.json"]
     assert compute.released == ["L1"]
     evidence = next((host.run_dir / "heval").glob("gpqa-harness-*"))
     rows = [json.loads(line) for line in (evidence / "sessions.jsonl").read_text().splitlines()]
@@ -382,7 +383,7 @@ def test_session_runs_one_dsh_turn_with_the_candidate_profile(tmp_path, monkeypa
 
 
 def test_plugin_declares_harness_candidates_and_generation_baseline(tmp_path):
-    from rsiplat.task_evaluations.gpqa_harness import GpqaHarnessEvaluation
+    from rsiplat_evals_rsibench.gpqa_harness import GpqaHarnessEvaluation
     (tmp_path / "src/rsiplat").mkdir(parents=True)
     plugin = GpqaHarnessEvaluation(worker_image="img@sha256:" + "1" * 64, runtime_source_root=str(tmp_path),
                                    reference_id="generation_harness")

@@ -22,7 +22,7 @@ import textwrap
 
 import pytest
 
-from rsiplat.evaluators.lmms_eval import (DISTRIBUTION, LmmsEvalAdapter, LmmsEvalRuntimeError,
+from rsiplat_evals_frameworks.lmms_eval import (DISTRIBUTION, LmmsEvalAdapter, LmmsEvalRuntimeError,
                                           render_pair_option, task_source_digest)
 
 #: A pin the dependency probe can actually satisfy in this test run.

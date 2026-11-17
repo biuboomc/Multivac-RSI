@@ -8,7 +8,7 @@ import pytest
 from rsiplat.eval_broker import EvalBroker
 from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
 from rsiplat.run_intent import from_mapping
-from rsiplat.score_backends.rsibench_gpqa_evaluation import register_gpqa_evaluation
+from rsiplat_evals_rsibench.rsibench_gpqa_evaluation import register_gpqa_evaluation
 from rsiplat.task_package import load_task_package
 
 PACKAGE = Path(__file__).parents[1] / "examples/task_packages/rsibench_gpqa_diamond"

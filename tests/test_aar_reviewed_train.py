@@ -8,7 +8,7 @@ from rsiplat.artifacts import ArtifactStore
 from rsiplat.compute.backend import NetworkMode
 from rsiplat.compute.lease import Role,ExecResult,LeaseReceipt,LeaseState,Usage
 from rsiplat.spec import ComputeMode
-from rsiplat.score_backends import aar_reviewed_train as module
+from rsiplat_evals_aar import aar_reviewed_train as module
 from host_operation_compute_fixture import ObservedHostComputeFixture
 
 

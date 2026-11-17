@@ -549,22 +549,31 @@ def _pull_worker_live_env(
     return None
 
 
-def stage_platform_runtime(compute: Any, lease: Any, source_root: Path) -> dict[str, str]:
+def stage_platform_runtime(compute: Any, lease: Any, source_root: Path, packages=()) -> dict[str, str]:
     """Stage a checksummed platform source snapshot outside the Agent workspace.
 
     The runner image supplies dependencies; this selects the reviewed platform
     implementation without silently running the image's older installed wheel.
+
+    ``packages`` are further top-level packages the worker imports -- a
+    plugin's own, named by the plugin -- staged beside ``rsiplat`` under the
+    same ``src/`` from wherever they were imported on the Host, and covered by
+    the same archive digest (:mod:`rsiplat.plugin_trees`).
     """
+    from rsiplat.plugin_trees import package_dir, runtime_packages
     root = Path(source_root).resolve()
     source = root / "src" / "rsiplat"
     if not source.is_dir():
         raise ValueError("runtime source_root must contain src/rsiplat")
+    sources = [(source, "src/rsiplat")]
+    sources += [(package_dir(name), "src/" + name) for name in runtime_packages(list(packages))]
     with tempfile.TemporaryDirectory(prefix="rsi-runtime-") as temporary:
         archive = Path(temporary) / "runtime.tar.gz"
         with tarfile.open(archive, "w:gz") as packed:
-            for path in sorted(source.rglob("*")):
-                if path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts and path.suffix in {".py", ".json", ".md", ".mjs"}:
-                    packed.add(path, arcname=path.relative_to(root).as_posix(), recursive=False)
+            for base, prefix in sources:
+                for path in sorted(base.rglob("*")):
+                    if path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts and path.suffix in {".py", ".json", ".md", ".mjs"}:
+                        packed.add(path, arcname=prefix + "/" + path.relative_to(base).as_posix(), recursive=False)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         destination = "/opt/rsiplat-runtime-" + digest[:16]
         remote_archive = "/tmp/rsiplat-runtime-" + digest[:16] + ".tar.gz"

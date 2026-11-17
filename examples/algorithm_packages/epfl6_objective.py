@@ -11,7 +11,7 @@ What this file is now
 ---------------------
 
 It is the acceptance harness's *Host*. It opens the epfl_lut6_synthesis task
-package's own registered evaluation (``rsiplat.task_evaluations.solver_checker``
+package's own registered evaluation (``rsiplat_evals_solvers.solver_checker``
 -- the same plugin, protocol, fingerprint and receipt shape a configured
 platform run uses), stands up a :class:`~rsiplat.host.Host` for it, and opens
 one :class:`~rsiplat.eval_broker.EvalBroker` per *evaluation collection*. Every
@@ -172,7 +172,7 @@ class SplitResult:
 
 def _metrics_for(protocol, split):
     """The metric list a target for *split* must declare, in the adapter's order."""
-    from rsiplat.score_backends.solver_checker import extra_metrics
+    from rsiplat_evals_solvers.solver_checker_backend import extra_metrics
     metric = protocol["metric"]
     return [{"id": metric["id"], "direction": "minimize", "public": True},
             {"id": FEASIBLE_RATE, "direction": "maximize", "public": True},
@@ -236,7 +236,7 @@ class Epfl6Bench:
         from rsiplat.host import Host
         from rsiplat.spec import dev_open_role_table
         from rsiplat.task_evaluation import TaskContext
-        from rsiplat.task_evaluations.solver_checker import SolverCheckerEvaluation
+        from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation
 
         setup = dict(self.options.get("evaluation") or {})
         compute = dict(setup.get("evaluator_compute") or {"backend": "local", "options": {}})

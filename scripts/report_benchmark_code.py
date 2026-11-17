@@ -1,12 +1,20 @@
-"""How much of the platform is one benchmark's code?
+"""How much of the evaluation plugin code is one benchmark's code?
 
-`score_backends/` holds 36 unrelated benchmarks, and the plan is to move what
-belongs to a single benchmark into that benchmark's task package. Reading the
-import graph alone is not enough: a worker-side module is named as a *string*
-by the evaluation that ships it, not imported, so a second pass follows those
-names. And "reached by one evaluation" is not the same as movable — an
-evaluation that fifteen configurations select is a platform capability, so this
-joins the attribution with what the shipped configurations actually choose.
+No evaluation is the platform's: every one is a plugin in its own distribution,
+and this repository carries those distributions as source under
+``plugins/<dist>/``. Some of that code serves one benchmark and could go further,
+into that benchmark's task package; some is shared by several evaluations or
+several benchmarks and belongs in a plugin distribution they all depend on.
+Reading the import graph alone is not enough to tell them apart: a worker-side
+module is named as a *string* by the evaluation that ships it, not imported, so
+a second pass follows those names. And "reached by one evaluation" is not the
+same as movable -- an evaluation that fifteen configurations select serves many
+benchmarks -- so this joins the attribution with what the shipped
+configurations actually choose.
+
+Evaluations and evaluation adapters are found the way the platform finds them,
+through the entry points of installed distributions; the files counted are
+every module of every plugin distribution this tree carries.
 
     PYTHONPATH=src python3 scripts/report_benchmark_code.py
 """
@@ -18,12 +26,18 @@ import collections
 import importlib.util
 from pathlib import Path
 
+import rsiplat  # noqa: F401 -- puts this tree's plugin distributions on sys.path
 from rsiplat.plugin_reference import installed
+from rsiplat.plugin_trees import import_roots
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src"
-BACKENDS = SOURCE / "rsiplat/score_backends"
+#: Where modules are imported from: the core's ``src`` and each plugin distribution's roots.
+SOURCES = (SOURCE, *import_roots(ROOT))
+PLUGIN_SOURCES = SOURCES[1:]
 GROUP = "rsiplat.task_evaluations"
+#: Evaluation adapters a plugin registers for an evaluation group to drive.
+ADAPTER_GROUP = "rsiplat.evaluation_adapters"
 
 
 def _selection_report():
@@ -35,13 +49,29 @@ def _selection_report():
 
 
 def module_name(path: Path) -> str:
-    parts = list(path.relative_to(SOURCE).with_suffix("").parts)
+    for source in SOURCES:
+        if path.is_relative_to(source):
+            parts = list(path.relative_to(source).with_suffix("").parts)
+            break
+    else:
+        raise ValueError("not under a source root: %s" % path)
     if parts[-1] == "__init__":
         parts.pop()
     return ".".join(parts)
 
 
-def imports(path: Path) -> set[str]:
+def plugin_files() -> list[Path]:
+    """Every module of every plugin distribution this tree carries, ``__init__.py`` aside."""
+    return sorted(path for source in PLUGIN_SOURCES for path in source.rglob("*.py")
+                  if not path.name.startswith("__") and "__pycache__" not in path.parts)
+
+
+def _packages() -> set[str]:
+    return {"rsiplat"} | {entry.name for source in PLUGIN_SOURCES for entry in source.iterdir()
+                          if (entry / "__init__.py").is_file()}
+
+
+def imports(path: Path, packages: set[str]) -> set[str]:
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except (OSError, SyntaxError):
@@ -50,7 +80,7 @@ def imports(path: Path) -> set[str]:
     found: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            found.update(alias.name for alias in node.names if alias.name.startswith("rsiplat"))
+            found.update(alias.name for alias in node.names if alias.name.partition(".")[0] in packages)
         elif isinstance(node, ast.ImportFrom):
             if node.level:
                 base = package
@@ -59,15 +89,17 @@ def imports(path: Path) -> set[str]:
                 target = base + ("." + node.module if node.module else "")
             else:
                 target = node.module or ""
-            if target.startswith("rsiplat"):
+            if target.partition(".")[0] in packages:
                 found.add(target)
                 found.update(target + "." + alias.name for alias in node.names)
     return found
 
 
 def graph() -> tuple[dict[str, set[str]], dict[str, Path]]:
-    files = {module_name(path): path for path in sorted(SOURCE.rglob("*.py"))}
-    return ({name: {t for t in imports(path) if t in files} for name, path in files.items()},
+    packages = _packages()
+    files = {module_name(path): path for source in SOURCES for path in sorted(source.rglob("*.py"))
+             if "__pycache__" not in path.parts}
+    return ({name: {t for t in imports(path, packages) if t in files} for name, path in files.items()},
             files)
 
 
@@ -83,15 +115,34 @@ def reachable(start: str, edges: dict[str, set[str]]) -> set[str]:
 
 
 def attribute() -> dict[str, set[str]]:
-    """score_backends module -> the evaluations that reach it, by import or by name."""
+    """plugin module -> the evaluations that reach it, by import or by name."""
     edges, files = graph()
-    reach = {entry.name: reachable(entry.value.partition(":")[0], edges)
-             for entry in installed(GROUP)}
-    backends = {module_name(path): path for path in sorted(BACKENDS.glob("*.py"))
-                if not path.name.startswith("__")}
+    # An evaluation and the adapter of the same name (``lm-eval`` and
+    # ``lm_eval``) are one plugin, as the selection report spells them.
+    # A module several plugins register from (one distribution's table of
+    # adapter registrations) is a registry, not a holder of any one of them: it
+    # names every adapter module, so it may not claim them all for each. Such a
+    # registration names the module it registers as ``module``; what that
+    # module reaches is what the adapter reaches.
+    reach: dict[str, set[str]] = {}
+    registered: dict[str, set[str]] = collections.defaultdict(set)
+    for group in (GROUP, ADAPTER_GROUP):
+        for entry in installed(group):
+            name = entry.name.replace("_", "-")
+            module = entry.value.partition(":")[0].strip()
+            registered[module].add(name)
+            found = reachable(module, edges)
+            target = getattr(entry.load(), "module", None) if group == ADAPTER_GROUP else None
+            if isinstance(target, str):
+                # The registry itself, then only what its adapter's module reaches.
+                package = module.rpartition(".")[0]
+                found = {module} | reachable(target if "." in target else package + "." + target, edges)
+            reach[name] = reach.get(name, set()) | found
+    registries = {module for module, names in registered.items() if len(names) > 1}
+    modules = {module_name(path): path for path in plugin_files()}
     owners: dict[str, set[str]] = collections.defaultdict(set)
-    for evaluation, modules in reach.items():
-        for name in modules & set(backends):
+    for evaluation, reached in reach.items():
+        for name in reached & set(modules):
             owners[name].add(evaluation)
 
     # A worker-side module is shipped by name rather than imported, so follow
@@ -102,19 +153,18 @@ def attribute() -> dict[str, set[str]]:
     changed = True
     while changed:
         changed = False
-        for name in backends:
-            stem = name.rpartition(".")[2]
-            needles = (stem + ".py", "score_backends." + stem, '"' + stem + '"',
-                       "'" + stem + "'")
+        for name in modules:
+            package, _dot, stem = name.rpartition(".")
+            needles = (stem + ".py", name, '"' + stem + '"', "'" + stem + "'")
             for evaluation in list(reach):
                 if evaluation in owners[name]:
                     continue
-                # Only the benchmark's own modules may claim one. Platform
+                # Only plugin modules may claim one, and no registry. Platform
                 # modules every evaluation reaches mention these names too:
                 # eval_config.py quotes "solver_checker", which once handed
                 # that module to all eight evaluations at once.
                 holders = {holder for holder in (reach[evaluation] | owners[name]) - {name}
-                           if ".score_backends." in holder or ".task_evaluations." in holder}
+                           if holder in modules and holder not in registries}
                 if any(needle in texts.get(holder, "")
                        for holder in holders for needle in needles):
                     owners[name].add(evaluation)
@@ -135,23 +185,22 @@ def main(argv: list[str] | None = None) -> int:
     owners = attribute()
     selection = _selection_report()
     chosen = selection.selections()
-    backends = {module_name(path): path for path in sorted(BACKENDS.glob("*.py"))
-                if not path.name.startswith("__")}
+    backends = {module_name(path): path for path in plugin_files()}
 
     movable: dict[str, list[tuple[str, int]]] = collections.defaultdict(list)
-    platform: list[tuple[str, int, str]] = []
+    shared: list[tuple[str, int, str]] = []
     orphan: list[tuple[str, int]] = []
     for name, path in sorted(backends.items()):
         count, who = lines(path), owners.get(name, set())
         if not who:
             orphan.append((name, count))
         elif len(who) > 1:
-            platform.append((name, count, "%d evaluations" % len(who)))
+            shared.append((name, count, "%d evaluations" % len(who)))
         else:
             evaluation = next(iter(who))
             packages, configurations = selection.owners(evaluation, chosen)
             if max(len(packages), len(configurations)) > 1:
-                platform.append((name, count, "%s, selected by %d packages and %d configurations"
+                shared.append((name, count, "%s, selected by %d packages and %d configurations"
                                  % (evaluation, len(packages), len(configurations))))
             else:
                 movable[evaluation].append((name, count))
@@ -163,15 +212,15 @@ def main(argv: list[str] | None = None) -> int:
         if options.detail:
             for name, count in movable[evaluation]:
                 print("      %-50s %4d" % (name.rpartition(".")[2], count))
-    print("  -> %d files, %d lines, each movable into one task package once that"
-          " benchmark's own run can prove it"
+    print("  -> %d files, %d lines, each movable further into one task package once"
+          " that benchmark's own run can prove it"
           % (sum(len(rows) for rows in movable.values()),
              sum(count for rows in movable.values() for _n, count in rows)))
 
-    print("\nplatform -- shared, so it stays:")
-    for name, count, why in platform:
+    print("\nshared -- several evaluations or benchmarks reach it, so it stays in a plugin distribution:")
+    for name, count, why in shared:
         print("  %-40s %4d lines  (%s)" % (name.rpartition(".")[2], count, why))
-    print("  -> %d files, %d lines" % (len(platform), sum(c for _n, c, _w in platform)))
+    print("  -> %d files, %d lines" % (len(shared), sum(c for _n, c, _w in shared)))
 
     bound: list[tuple[str, int, str]] = []
     unnamed: list[tuple[str, int]] = []
@@ -195,19 +244,19 @@ def main(argv: list[str] | None = None) -> int:
             print("  %-40s %4d lines  %s" % (stem, count, where))
         print("  -> %d files, %d lines" % (len(bound), sum(c for _s, c, _w in bound)))
     if unnamed:
-        print("\nnothing reaches it and nothing in src/ or examples/ names it:")
+        print("\nnothing reaches it and nothing in src/, plugins/ or examples/ names it:")
         for stem, count in unnamed:
             print("  %-40s %4d lines" % (stem, count))
         print("  -> %d files, %d lines" % (len(unnamed), sum(c for _s, c in unnamed)))
 
     # The buckets once accounted for 34 of 35 files and said nothing, so they
     # reconcile against the directory now.
-    counted = (sum(len(rows) for rows in movable.values()) + len(platform)
+    counted = (sum(len(rows) for rows in movable.values()) + len(shared)
                + len(bound) + len(unnamed))
     counted_lines = (sum(count for rows in movable.values() for _n, count in rows)
-                     + sum(c for _n, c, _w in platform)
+                     + sum(c for _n, c, _w in shared)
                      + sum(c for _s, c, _w in bound) + sum(c for _s, c in unnamed))
-    present = sorted(p for p in BACKENDS.glob("*.py") if not p.name.startswith("__"))
+    present = plugin_files()
     print("\n%d of %d files and %d of %d lines accounted for (excluding __init__.py)"
           % (counted, len(present), counted_lines, sum(lines(p) for p in present)))
     if counted != len(present) or counted_lines != sum(lines(p) for p in present):

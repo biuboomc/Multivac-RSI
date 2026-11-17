@@ -85,10 +85,13 @@ def check_entry_role(entry, plugin):
 
 
 def registered_roles() -> dict[str, str]:
-    """Every name this distribution registers in the group, and its role.
+    """Every name any installed distribution registers in the group, and its role.
 
-    Reading the group is the audit: an entry with no role, or a role the
-    vocabulary does not know, fails here rather than in a run.
+    The platform itself registers one (``layer``); every evaluation is a
+    plugin's, so this reads the group across every installed distribution
+    rather than the core's own metadata. Reading the group is the audit: an
+    entry with no role, or a role the vocabulary does not know, fails here
+    rather than in a run.
     """
     from rsiplat.plugin_reference import installed
     found: dict[str, str] = {}
@@ -99,6 +102,54 @@ def registered_roles() -> dict[str, str]:
                              "registered evaluation says what kind of thing it is")
         found[entry.name] = role
     return found
+
+
+def package_digest(package: str) -> str:
+    """sha256 over one top-level package's files, the way a worker runtime pins it."""
+    import hashlib
+    from rsiplat.plugin_trees import package_files
+    digest = hashlib.sha256()
+    for index, (relative, path) in enumerate(package_files(package)):
+        if index:
+            digest.update(b"\0")
+        digest.update(relative.encode() + b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def evaluation_provenance(name: str, *, package_root=None) -> dict:
+    """Where the selected evaluation's code came from, for the run's journal.
+
+    An installed plugin names its distribution, version and top-level package
+    and pins that package's bytes; a reference the task package carries pins
+    the file or directory it names. A snapshot's own plugins are already
+    pinned by its commit, so this is what makes a plugin installed outside the
+    snapshot -- a third party's -- just as checkable after the run. It never
+    raises: a name that does not resolve here is recorded as unresolved.
+    """
+    from rsiplat.monitor import payload_digest
+    from rsiplat.plugin_reference import ConfiguredEntry, resolve
+    group, _, _member = str(name).partition(MEMBER_SEPARATOR)
+    selected = str(name) if "=" in str(name) else group.strip()
+    record: dict = {"plugin": str(name)}
+    try:
+        entry, = resolve(ENTRY_POINT_GROUP, (selected,), package_root=package_root)
+    except (ValueError, OSError) as error:
+        return {**record, "resolved": False, "reason": str(error)[:500]}
+    record.update(resolved=True, entry_point=str(entry.value))
+    if isinstance(entry, ConfiguredEntry) and entry.path is not None:
+        record["source_sha256"] = payload_digest(kind="code", answers={}, path=entry.path)
+        return record
+    module = str(entry.value).partition(":")[0].strip()
+    package = module.partition(".")[0]
+    dist = getattr(entry, "dist", None)
+    if dist is not None:
+        record.update(distribution=dist.metadata["Name"], version=dist.version)
+    try:
+        record.update(package=package, package_sha256=package_digest(package))
+    except ValueError as error:
+        record.update(package=package, package_sha256=None, reason=str(error)[:500])
+    return record
 
 
 @dataclass

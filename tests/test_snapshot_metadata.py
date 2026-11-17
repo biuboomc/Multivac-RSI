@@ -240,3 +240,28 @@ def test_a_richer_pkg_info_is_a_difference_but_not_a_shortfall(tmp_path):
     entry_points.write_bytes(entry_points.read_bytes() + b"\n[extra]\nx = y\n")
     assert snapshot_metadata.shortfalls(tree) == [
         (entry_points.relative_to(tree).as_posix(), "differs")]
+
+
+def test_each_plugin_distribution_a_tree_carries_gets_its_own_metadata(tmp_path):
+    """A snapshot has no installs, so every ``plugins/<dist>/pyproject.toml`` is
+    a distribution whose metadata is generated beside the core's -- without
+    naming any of them -- and a directory without a pyproject is not one."""
+    tree = tmp_path / "tree"
+    (tree / "src" / "rsiplat").mkdir(parents=True)
+    (tree / "pyproject.toml").write_text(
+        "[project]\nname = \"rsiplat\"\nversion = \"0.1.0\"\n", encoding="utf-8")
+    plugin = tree / "plugins" / "someone-evals"
+    (plugin / "lib" / "someone_evals").mkdir(parents=True)
+    (plugin / "pyproject.toml").write_text(
+        "[project]\nname = \"someone-evals\"\nversion = \"2.0\"\n\n"
+        "[project.entry-points.\"rsiplat.task_evaluations\"]\n"
+        "someone = \"someone_evals.x:Y [scorer]\"\n\n"
+        "[tool.setuptools.packages.find]\nwhere = [\"lib\"]\n", encoding="utf-8")
+    (tree / "plugins" / "not-a-distribution").mkdir()
+    files = snapshot_metadata.generated_files(tree)
+    assert "src/rsiplat.egg-info/PKG-INFO" in files
+    entry_points = files["plugins/someone-evals/lib/someone_evals.egg-info/entry_points.txt"].decode("utf-8")
+    assert "[rsiplat.task_evaluations]" in entry_points and "someone = someone_evals.x:Y [scorer]" in entry_points
+    assert not any("not-a-distribution" in path for path in files)
+    assert snapshot_metadata.write(tree)
+    assert snapshot_metadata.shortfalls(tree) == []

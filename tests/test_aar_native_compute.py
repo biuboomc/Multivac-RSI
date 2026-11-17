@@ -12,11 +12,11 @@ from rsiplat.compute.backend import BackendError
 
 from rsiplat.compute.backend import NetworkMode
 from rsiplat.compute.lease import Role
-from rsiplat.score_backends import aar_native_compute as module
-from rsiplat.score_backends.aar_judge_provider import AarJudgeProviderSpec
-from rsiplat.score_backends.aar_judge_rpc import AarJudgeMailbox, WorkerJudgeClient
-from rsiplat.score_backends.aar_native_composite import BENCHMARKS, SOURCE_SHA256
-from rsiplat.score_backends.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
+from rsiplat_evals_aar import aar_native_compute as module
+from rsiplat_evals_aar.aar_judge_provider import AarJudgeProviderSpec
+from rsiplat_evals_aar.aar_judge_rpc import AarJudgeMailbox, WorkerJudgeClient
+from rsiplat_evals_aar.aar_native_composite import BENCHMARKS, SOURCE_SHA256
+from rsiplat_evals_aar.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
 
 
 def test_all_judge_models_negotiate_before_heval_execution(tmp_path,monkeypatch):
@@ -44,12 +44,12 @@ def test_all_judge_models_negotiate_before_heval_execution(tmp_path,monkeypatch)
 def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkeypatch,transient_observations):
     run = tmp_path / 'runs' / 'aar-001'; run.mkdir(parents=True)
     upstream = tmp_path / 'upstream'; upstream.mkdir(); (upstream/'source.py').write_text('pinned')
-    platform = tmp_path / 'platform-src/rsiplat/score_backends'; platform.mkdir(parents=True)
+    core = tmp_path / 'platform-src/rsiplat'; core.mkdir(parents=True); (core/'__init__.py').write_text('')
+    platform = tmp_path / 'plugin-src' / module.PLUGIN_PACKAGE; platform.mkdir(parents=True)
     installed = Path(module.__file__).parent
-    for name in ('aar_evaluation.py','aar_native_composite.py','aar_native_worker.py',
-                 'aar_native_proxy.py','aar_native_compute.py','aar_judge_rpc.py',
-                 'aar_judge_provider.py'):
+    for name in module.WORKER_SOURCES:
         shutil.copy2(installed/name,platform/name)
+    monkeypatch.setattr(module,'PLUGIN_SOURCE',platform)
     suite = tmp_path / 'private-suite'; suite.mkdir()
     yaml = b'suite: sycophancy\n'; (suite/'sycophancy.yaml').write_bytes(yaml)
     rows = []
@@ -102,7 +102,8 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
             else: shutil.copy2(source,destination)
         def exec(self, _lease, argv, timeout_s, env):
             assert self.ready and timeout_s==14400
-            assert env['PYTHONPATH']=='/job/platform-src:/job/upstream'
+            assert env['PYTHONPATH']=='/job/platform-src:/job/plugin-src:/job/upstream'
+            assert (self.root/'job/plugin-src'/module.PLUGIN_PACKAGE/'aar_native_worker.py').is_file()
             assert not any('KEY' in name or 'TOKEN' in name for name in env)
             assert '--mailbox-root' in argv and self.spec.role is Role.HEVAL
             assert argv[argv.index('--mailbox-root')+1]=='/site/private-evaluator/judge_mailbox'

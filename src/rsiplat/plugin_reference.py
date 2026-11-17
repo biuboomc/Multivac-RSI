@@ -3,9 +3,10 @@
 A run selects its backend, adapters, task setup, driver service and task
 evaluation by name, and until now a name meant one thing: an entry point of an
 installed distribution. So support for a library could only arrive as another
-module inside the platform's own package. That is how ``score_backends/``
+module inside the platform's package. That is how the old ``score_backends/``
 reached thirty-six files for benchmarks that have nothing to do with each
-other, and why adding a library meant releasing the platform again.
+other, and why adding a library meant releasing the platform again. (Those
+evaluations are now plugin distributions of their own under ``plugins/``.)
 
 A selection may now also say where its code is::
 

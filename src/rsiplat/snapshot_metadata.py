@@ -266,11 +266,15 @@ def entry_points_text(tables: dict[tuple[str, ...], dict]) -> str:
     return "\n".join(sections)
 
 
-def _package_roots(tables: dict[tuple[str, ...], dict]) -> list[str]:
+def package_roots(tables: dict[tuple[str, ...], dict]) -> list[str]:
+    """The declared package roots of one ``pyproject.toml``, ``["src"]`` by default."""
     where = tables.get(("tool", "setuptools", "packages", "find"), {}).get("where")
     if isinstance(where, list) and all(isinstance(item, str) for item in where) and where:
         return list(where)
     return ["src"]
+
+
+_package_roots = package_roots
 
 
 def top_level_text(tree: Path, roots: list[str]) -> str:
@@ -305,11 +309,47 @@ def egg_info_dir(tables: dict[tuple[str, ...], dict]) -> str | None:
 def generated_files(tree) -> dict[str, bytes]:
     """Relative path -> bytes, for every metadata file ``tree`` generates.
 
+    That is the tree's own distribution and every plugin distribution it
+    carries as source under ``plugins/<dist>/`` (:mod:`rsiplat.plugin_trees`),
+    each generated from its own ``pyproject.toml`` and nothing else, so a
+    snapshot's plugins resolve the way its core does and ``verify_snapshot``
+    recomputes both the same way. No plugin is named here: every directory
+    there with a ``pyproject.toml`` is one distribution.
+
     Empty when the tree has no ``pyproject.toml``, or none that declares a
     distribution name and version: there is then nothing to generate from, and
     an egg-info in such a tree is an addition rather than a generated file.
     """
     tree = Path(tree)
+    files = _distribution_files(tree)
+    if not files:
+        return {}
+    for plugin in plugin_trees(tree):
+        prefix = plugin.relative_to(tree).as_posix() + "/"
+        files.update({prefix + path: content for path, content in _distribution_files(plugin).items()})
+    return files
+
+
+#: The directory of a source tree that holds plugin distributions as source.
+PLUGINS_DIR = "plugins"
+
+
+def plugin_trees(tree) -> list[Path]:
+    """Every plugin distribution ``tree`` carries as source, sorted by directory.
+
+    The same listing as :func:`rsiplat.plugin_trees.plugin_trees`; this module
+    keeps importing nothing else from the platform, because a launcher runs it
+    against snapshots of other commits.
+    """
+    folder = Path(tree) / PLUGINS_DIR
+    if not folder.is_dir():
+        return []
+    return sorted(entry for entry in folder.iterdir()
+                  if entry.is_dir() and (entry / "pyproject.toml").is_file())
+
+
+def _distribution_files(tree: Path) -> dict[str, bytes]:
+    """The generated files of the one distribution whose ``pyproject.toml`` is at ``tree``."""
     pyproject = tree / "pyproject.toml"
     if not pyproject.is_file():
         return {}

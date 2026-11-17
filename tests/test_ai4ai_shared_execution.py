@@ -5,7 +5,7 @@ import pytest
 from rsiplat.compute.backend import BackendObservationError
 from rsiplat.compute import readiness
 from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner,create_formal_host,replay_lease_specs
+from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner,create_formal_host,replay_lease_specs
 from rsiplat.compute.lease import Role
 from rsiplat.task_package import load_task_package
 from test_ai4ai_configured_setup import setup

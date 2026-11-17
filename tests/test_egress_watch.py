@@ -80,7 +80,7 @@ def test_driver_only_sessions_are_wrapped_routed_and_recorded(tmp_path, monkeypa
     import rsiplat.agent_cpu as agent_cpu
     import rsiplat.compute.readiness as readiness
     from rsiplat.compute.backend import BackendError
-    from rsiplat.score_backends.plan_harness import PlanHarnessScorer
+    from rsiplat_evals_solvers.plan_harness_backend import PlanHarnessScorer
     monkeypatch.setattr(readiness, "wait_compute_ready", lambda *a, **k: None)
     monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda *a, **k: {"PYTHONPATH": "/rt"})
     (tmp_path / "splits/test/a").mkdir(parents=True)
@@ -129,7 +129,7 @@ def test_driver_only_sessions_are_wrapped_routed_and_recorded(tmp_path, monkeypa
     assert "NO_PROXY=localhost,127.0.0.1,::1,100.12.11.10" in argv
     wrapped = argv[argv.index("rsiplat.egress_watch") - 2:]
     assert wrapped[:6] == ["python3", "-m", "rsiplat.egress_watch", "--allow", "100.12.11.10:41211", "--out"]
-    assert wrapped[-2:] == ["rsiplat.score_backends.dsh_harness_worker", "/job/config.json"]
+    assert wrapped[-2:] == ["rsiplat_evals_harness_support.dsh_harness_worker", "/job/config.json"]
     assert json.loads((run_dir / "egress.json").read_text()) == egress
     assert journal[-1][0] == "evaluated_session_egress" and journal[-1][1]["non_driver_endpoints"] == 1
     scorer.session["egress_violation"] = "fail"

@@ -3,7 +3,7 @@
 Two paths used to write the official receipt trees without coming through
 :class:`~rsiplat.eval_broker.EvalBroker`: ``task_setups/configured.py``'s
 ``finalize`` (every configured task's ``final_evaluation/``) and
-``task_evaluations/ai4ai.py``'s Formal phase (``formal_evaluation/``). Each
+``rsiplat_evals_ai4ai/ai4ai.py``'s Formal phase (``formal_evaluation/``). Each
 called the evaluation backend directly, so the numbers a run published had no
 attempt id, no Monitor submission check, no digest audit and no place in any
 count -- and the ``candidate_sha256`` ``finalize`` wrote into the receipt was
@@ -28,6 +28,7 @@ from rsiplat.evaluation_backend import API_VERSION, EvaluationCapabilities, Thre
 from rsiplat.monitor import Monitor, TrajectoryJournal, payload_digest
 
 SRC = Path(__file__).parents[1] / "src/rsiplat"
+ROOT = Path(__file__).parents[1]
 KIND = "code"
 NAME = "final-protocol-double"
 
@@ -52,7 +53,7 @@ def _attribute_calls(node: ast.AST) -> dict[str, list[ast.Call]]:
 
 
 FINAL_PATHS = ((SRC / "task_setups/configured.py", "finalize"),
-               (SRC / "task_evaluations/ai4ai.py", "final"))
+               (ROOT / "plugins/rsiplat-evals-ai4ai/src/rsiplat_evals_ai4ai/ai4ai.py", "final"))
 
 
 @pytest.mark.parametrize("path, function", FINAL_PATHS, ids=lambda value: getattr(value, "stem", value))
@@ -70,21 +71,25 @@ def test_a_final_protocol_measures_through_a_broker_submission(path, function):
 def test_the_broker_is_the_only_module_that_hands_an_evaluator_a_receipt_directory():
     """A direct ``evaluate(..., run_dir=...)`` is how a receipt tree gets written.
 
-    ``evaluators/group.py`` is the one legitimate other caller: it composes
+    ``evaluation_group.py`` is the one legitimate other caller: it composes
     component evaluations *inside* the run directory a broker submission
     already gave it, so it never chooses an official root of its own. Anything
     else appearing here is a second writer of the official trees, which is the
     defect this release item closed -- it is meant to fail until someone can
     say why a new one is not one.
     """
+    from rsiplat.plugin_trees import import_roots
     writers = set()
-    for path in sorted(SRC.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "evaluate"
-                    and any(word.arg == "run_dir" for word in node.keywords)):
-                writers.add(path.relative_to(SRC).as_posix())
-    assert writers == {"eval_broker.py", "evaluators/group.py"}, writers
+    # The evaluation plugin distributions are read too: moving code out of the
+    # core does not stop it from writing an official tree.
+    for root in (SRC, *import_roots(ROOT)):
+        for path in sorted(root.rglob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "evaluate"
+                        and any(word.arg == "run_dir" for word in node.keywords)):
+                    writers.add(path.relative_to(root).as_posix())
+    assert writers == {"eval_broker.py", "evaluation_group.py"}, writers
 
 
 def test_an_unbilled_level_has_no_official_receipt_root_to_write_to():

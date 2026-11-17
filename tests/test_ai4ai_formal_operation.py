@@ -6,7 +6,7 @@ from conftest import make_task
 from rsiplat.host import Host
 from rsiplat.compute.lease import Role,LeaseSpec,ExecResult
 from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
 from rsiplat.operation_evidence import OperationEvidence
 from dataclasses import asdict
 from conformance.test_tracked_execution_conformance import TrackingBackend

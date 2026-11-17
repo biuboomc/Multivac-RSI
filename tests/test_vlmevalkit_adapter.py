@@ -18,7 +18,7 @@ import textwrap
 
 import pytest
 
-from rsiplat.evaluators.vlmevalkit import (DATA_VARIABLE, DISTRIBUTION, JUDGE_FELL_BACK,
+from rsiplat_evals_frameworks.vlmevalkit import (DATA_VARIABLE, DISTRIBUTION, JUDGE_FELL_BACK,
                                            KEY_VARIABLE, RULE_BASED, VlmevalkitAdapter,
                                            VlmevalkitConfigurationError, VlmevalkitRuntimeError,
                                            protocol_fingerprint)

@@ -16,8 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.score_backends import harness_session_evidence as evidence
-from rsiplat.score_backends.harness_session_evidence import (DEFAULT_SESSION_TRACE_MAX_BYTES, TRACE_DIR, TRACE_NAME,
+from rsiplat_evals_harness_support import harness_session_evidence as evidence
+from rsiplat_evals_harness_support.harness_session_evidence import (DEFAULT_SESSION_TRACE_MAX_BYTES, TRACE_DIR, TRACE_NAME,
                                                              retain_session_traces, session_trace_summary,
                                                              token_receipt, token_totals)
 
@@ -157,7 +157,7 @@ def test_the_cap_is_bytes_and_defaults_to_256_mib():
 
 def test_the_worker_row_carries_the_traces_and_tokens(tmp_path, monkeypatch, capsys):
     import rsiplat.runner.engines as engines
-    from rsiplat.score_backends import dsh_harness_worker
+    from rsiplat_evals_harness_support import dsh_harness_worker
 
     class FakeDsh:
         def start(self, *, workdir, config):
@@ -192,9 +192,9 @@ def test_the_gpqa_harness_keeps_traces_before_release_and_records_tokens(tmp_pat
     import rsiplat.agent_cpu as agent_cpu
     import rsiplat.compute.readiness as readiness
     import contextlib
-    from rsiplat.score_backends.rsibench_gpqa_evaluation import GpqaEvaluationAdapter
-    from rsiplat.score_backends.rsibench_gpqa_harness import GpqaHarnessScorer
-    monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda compute, lease, root: {"PYTHONPATH": "/rt"})
+    from rsiplat_evals_rsibench.rsibench_gpqa_evaluation import GpqaEvaluationAdapter
+    from rsiplat_evals_rsibench.rsibench_gpqa_harness import GpqaHarnessScorer
+    monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda compute, lease, root, packages=(): {"PYTHONPATH": "/rt"})
     monkeypatch.setattr(readiness, "wait_compute_ready", lambda compute, lease, deadline: None)
 
     profile = _profile()
@@ -249,8 +249,8 @@ def test_the_plan_harness_keeps_traces_before_release(tmp_path, monkeypatch):
     from test_gpqa_harness_evaluation import FakeCompute
     import rsiplat.agent_cpu as agent_cpu
     import rsiplat.compute.readiness as readiness
-    from rsiplat.score_backends.plan_harness import PlanHarnessScorer
-    monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda compute, lease, root: {"PYTHONPATH": "/rt"})
+    from rsiplat_evals_solvers.plan_harness_backend import PlanHarnessScorer
+    monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda compute, lease, root, packages=(): {"PYTHONPATH": "/rt"})
     monkeypatch.setattr(readiness, "wait_compute_ready", lambda compute, lease, deadline: None)
     lease_root = tmp_path / "lease"
     ids = ["b", "c"]
@@ -295,7 +295,7 @@ def test_the_plan_harness_keeps_traces_before_release(tmp_path, monkeypatch):
 def test_the_plan_harness_receipt_records_session_tokens(tmp_path, monkeypatch):
     from contextlib import contextmanager
     from rsiplat.evaluation_runtime import evaluation_backend_from_config
-    from rsiplat.score_backends import plan_harness as backend_module
+    from rsiplat_evals_solvers import plan_harness_backend as backend_module
     from test_plan_harness_evaluation import bound, harness, plugin
 
     def sessions(self, candidate, split, ids, run_dir, driver, environment, credential):

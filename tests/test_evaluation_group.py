@@ -72,7 +72,7 @@ def test_component_wait_timeout_observes_original_job_without_resubmission(tmp_p
     from fakes import IdleEvaluationBackend
     from rsiplat.adapters import AdapterRegistry, EvaluationReceipt
     from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationHandle, EvaluationStatus
-    from rsiplat.evaluators.group import GroupEvaluationAdapter
+    from rsiplat.evaluation_group import GroupEvaluationAdapter
     from rsiplat.monitor import payload_digest
     import time
     raw = config(tmp_path)
@@ -253,7 +253,7 @@ def test_component_receives_host_context_and_missing_context_refuses_start(tmp_p
 
 def test_user_composition_factory_is_selected_by_configuration(tmp_path):
     from rsiplat.evaluation_backend import EvaluationCapabilities,ThreadedEvaluationBackend
-    from rsiplat.evaluators.group import GroupEvaluationAdapter
+    from rsiplat.evaluation_group import GroupEvaluationAdapter
     raw=config(tmp_path)
     raw['composition']={'adapter':'user-composition','evaluator_runtime':{'fingerprint':'user-composition-protocol-v1','policy':'user-reviewed'}}
     cfg=from_mapping(raw);pkg=package(tmp_path,raw)

@@ -25,12 +25,12 @@ REFERENCES = ROOT / "docs/PLUGIN_REFERENCES.md"
 #: bucket fails loudly here instead of silently matching nothing.
 ROWS = {
     "one benchmark's code": (
-        "| 只属于一个 benchmark，可以搬进它的任务包 | %d | **%d** |",
-        "| 只属于一个 benchmark，可以搬 | %d | **%d** |",
+        "| 只属于一个 benchmark，可以再搬进它的任务包 | %d | **%d** |",
+        "| 只属于一个 benchmark，可以再搬进它的任务包 | %d | **%d** |",
     ),
-    "platform -- shared, so it stays:": (
-        "| 多个 benchmark 共用，留在平台 | %d | %d |",
-        "| 多个 benchmark 共用，留在平台 | %d | %d |",
+    "shared -- several evaluations or benchmarks reach it": (
+        "| 多个评测或 benchmark 共用，留在插件发行包里 | %d | %d |",
+        "| 多个评测或 benchmark 共用，留在插件发行包里 | %d | %d |",
     ),
 }
 

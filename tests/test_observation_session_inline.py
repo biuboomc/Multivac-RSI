@@ -182,7 +182,7 @@ def test_a_bound_that_declares_no_modalities_admits_text_only(monkeypatch):
 
 def test_the_plan_harness_declares_the_transport_its_sessions_use():
     from types import SimpleNamespace
-    from rsiplat.task_evaluations.plan_harness import PlanHarnessEvaluation
+    from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation
     agent = SimpleNamespace(driver=driver(True), driver_transport=REVIEWED)
     engine, model, transport = PlanHarnessEvaluation.evaluated_session({"image_input": True}, agent)
     assert (engine, model.image_input, transport) == ("dsh", True, REVIEWED)

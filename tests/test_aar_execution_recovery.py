@@ -8,7 +8,7 @@ from rsiplat.operation_record import OperationRecord
 from rsiplat.services import TrainResult
 from rsiplat.candidate import Candidate,CandidateKind
 from rsiplat.compute.lease import ExecResult
-from rsiplat.score_backends import aar_reviewed_train as module
+from rsiplat_evals_aar import aar_reviewed_train as module
 from test_aar_reviewed_train import spec_for,task_for,journal_for,receipt_for
 
 

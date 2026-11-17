@@ -110,9 +110,9 @@ def test_checked_plan_harness_targets_pass_with_the_harness_modality():
 def test_checked_plan_harness_keeping_the_package_modality_is_refused_before_any_lease(monkeypatch):
     # aisle-color001-smoke-20261116e: the prepared target kept the package's
     # modality "program" and binding refused it after the Driver and Agent leases.
-    from rsiplat.task_evaluations.plan_harness import PlanHarnessEvaluation
-    from rsiplat.task_evaluations.solver_checker import SolverCheckerEvaluation
-    from rsiplat.score_backends.plan_harness import CANDIDATE_KIND, NAME
+    from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation
+    from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation
+    from rsiplat_evals_solvers.plan_harness_backend import CANDIDATE_KIND, NAME
     package_modality = json.loads((ROOT / "examples/task_packages").joinpath(
         _load(PLAN_HARNESS).package.name, "evaluation.json").read_text(encoding="utf-8"))["targets"][0]["modality"]
     assert package_modality == "program"

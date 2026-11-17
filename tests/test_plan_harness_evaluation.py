@@ -17,10 +17,10 @@ from rsiplat.agent_driver import AgentDriverSpec
 from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
 from rsiplat.heldout_guard import RECORD, HeldOutGuard, HeldOutLeak
 from rsiplat.observation import load_declaration, resolve_plan
-from rsiplat.score_backends import plan_harness as backend_module
-from rsiplat.score_backends.plan_harness import count_metrics, extract_plan, instance_prompt
+from rsiplat_evals_solvers import plan_harness_backend as backend_module
+from rsiplat_evals_solvers.plan_harness_backend import count_metrics, extract_plan, instance_prompt
 from rsiplat.task_evaluation import TaskContext
-from rsiplat.task_evaluations.plan_harness import PlanHarnessEvaluation, values_at
+from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation, values_at
 from test_observation_session_inline import png
 from test_solver_checker_evaluation import CHECKER, IMAGE, INSTANCES, OPTIMAL, task
 

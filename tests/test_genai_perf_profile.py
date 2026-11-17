@@ -34,7 +34,7 @@ import pytest
 from rsiplat.evaluation_runtime import (EvaluationRuntimeError,
                                         default_evaluation_registry,
                                         evaluation_adapter_from_config)
-from rsiplat.evaluators.genai_perf import (CONTENT_ONLY, GenaiPerfConfigurationError,
+from rsiplat_evals_frameworks.genai_perf import (CONTENT_ONLY, GenaiPerfConfigurationError,
                                            GenaiPerfProfileAdapter, REPORTED, STREAMING_ONLY,
                                            allowed_metrics, protocol_fingerprint,
                                            read_deployment)

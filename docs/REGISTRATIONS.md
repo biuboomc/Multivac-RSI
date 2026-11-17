@@ -143,7 +143,7 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 
 两个数字不一样，这件事本身要写清楚，否则读 `pyproject.toml` 的人会以为那就是全部。
 
-**代码按组名读取的 entry point 组：10 个。** 怎么数的：在 `src/` 里找出每一个被
+**代码按组名读取的 entry point 组：11 个。** 怎么数的：在 `src/` 里找出每一个被
 当成 entry point 组名用的 `"rsiplat.*"` 字面量，逐处回看它的用法。
 
 | 组名 | 代码里读它的地方 | `pyproject.toml` 声明的条数 |
@@ -151,7 +151,8 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 | `rsiplat.backends` | `run_config.py` | 0 |
 | `rsiplat.adapters` | `adapters.py`、`run_config.py`、`evaluation_execution.py` | 0 |
 | `rsiplat.task_setups` | `run_config.py` | 2 |
-| `rsiplat.task_evaluations` | `task_evaluation.py` 的 `ENTRY_POINT_GROUP` | 9 |
+| `rsiplat.task_evaluations` | `task_evaluation.py` 的 `ENTRY_POINT_GROUP` | 1（`layer`；评测都在 `plugins/` 下各自的发行包里） |
+| `rsiplat.evaluation_adapters` | `evaluation_runtime.py` 的 `ADAPTER_GROUP` | 0（14 条在 `rsiplat-evals-frameworks`） |
 | `rsiplat.driver_services` | `run_config.py` | 2 |
 | `rsiplat.driver_bounds` | `driver_transport.py` | 2 |
 | `rsiplat.monitor_reviews` | `monitor.py` 的 `MONITOR_REVIEW_GROUP` | 1 |
@@ -164,8 +165,14 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 `driver_services`。装出来的 `src/rsiplat.egg-info/entry_points.txt` 里就是这 6 个
 段名（外加 `console_scripts`）。
 
-差的 4 个——`rsiplat.backends`、`rsiplat.adapters`、`rsiplat.harness_engines`、
-`rsiplat.layer_activations`——是**纯扩展点**：代码读它们，平台在里面什么都不发。
+差的 5 个——`rsiplat.backends`、`rsiplat.adapters`、`rsiplat.evaluation_adapters`、
+`rsiplat.harness_engines`、`rsiplat.layer_activations`——是**纯扩展点**：代码读它们，平台在里面什么都不发。
+
+**评测插件不是平台的。** `rsiplat.task_evaluations` 里平台只发 `layer`（选择角色，不打分）；
+GPQA、AIME、Harbor、AAR、ai4ai、求解器和框架适配器都是 `plugins/<dist>/` 下各自带
+`pyproject.toml` 的发行包，平台和找第三方插件一样只经 entry point 找到它们。源码树里
+`plugins/` 是一个位置（像 `site-packages`），不是一张表；快照里它们的元数据由
+`rsiplat.snapshot_metadata` 一并生成。细节见[评测插件组](EVALUATION_PLUGIN_GROUPS.md) §7。
 
 **上面那一列的 0 是"平台没往里发东西"，不是"没人读这个组"。** 这一点要说死，因为
 它今天刚把人误导过一次：有人照着 `pyproject.toml` 的 0 得出 `rsiplat.adapters`
@@ -248,7 +255,9 @@ ValueError: plugin selection requires exactly one rsiplat.task_setups:configured
 
 * **控制器那条腿没了。** 快照现在带着生成的元数据，控制器能解析 entry point 了。
 * **worker 那条腿还在，而且生成元数据永远治不了它。** 受保护的运行时包的成员必须
-  全部落在 `src/rsiplat/` 之内，这个范围按设计装不下 `src/rsiplat.egg-info/`。
+  全部落在 `src/<包>/` 之内（`rsiplat` 或插件自己的包），这个范围按设计装不下 `*.egg-info/`。
+  所以 worker 上的评测适配器不靠 entry point：控制器解析出 `module:attr` 交给 worker，
+  代码随运行时一起按摘要传过去。
 
 所以：凡是 **worker 必须自己解析**的组，元数据无论怎么生成都到不了，只能是代码表——
 `harness_engine.BUILTIN_ENGINES` 就是这么来的，它那段注释里的理由一个字都不用改。

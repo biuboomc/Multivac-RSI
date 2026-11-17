@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rsiplat-evals-rsibench"
+version = "0.1.0"
+description = "RSIBench GPQA evaluation plugins for rsiplat: weights and agent-harness candidates."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["rsiplat", "rsiplat-evals-harness-support"]
+
+[project.entry-points."rsiplat.task_evaluations"]
+rsibench-gpqa-weights = "rsiplat_evals_rsibench.gpqa:GpqaWeightsEvaluation [scorer]"
+rsibench-gpqa-harness = "rsiplat_evals_rsibench.gpqa_harness:GpqaHarnessEvaluation [scorer]"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import gzip
 import hashlib
 import io
+import re
 from pathlib import Path, PurePosixPath
 import tarfile
 from typing import Mapping
@@ -51,7 +52,9 @@ def build_protected_runtime(files: Mapping[str, bytes]) -> ProtectedRuntimeBundl
         with tarfile.open(fileobj=zipped, mode='w|') as archive:
             for name, payload in sorted(files.items()):
                 path = PurePosixPath(name)
-                if (not isinstance(name, str) or not name.startswith('src/rsiplat/')
+                # Scoped to one top-level package under src/: rsiplat's own, or
+                # the plugin package whose worker program this is.
+                if (not isinstance(name, str) or not re.fullmatch(r'src/[A-Za-z_][A-Za-z0-9_]*/.+', name)
                         or path.is_absolute() or '..' in path.parts or path.as_posix() != name
                         or any(value in name for value in ('\\', '\x00', '\n', '\r'))):
                     raise ValueError('protected runtime file path must be scoped and canonical')

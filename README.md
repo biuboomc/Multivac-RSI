@@ -568,7 +568,8 @@ src/rsiplat/
 ├── runner/                                          the Agent worker process, harness engines, native traces
 ├── harness_engine.py                                the only place harness engines are declared (BUILTIN_ENGINES)
 ├── driver_services/                                 managed model services: contract.py is the library-neutral contract
-├── task_setups/, task_evaluations/, score_backends/ generic task preparation, registered evaluation plugins and scoring implementations
+├── task_setups/, task_evaluations/layer.py         generic task preparation; the layer selection role (the core registers no scorer)
+├── plugin_trees.py, evaluation_runtime.py           where plugin distributions are found; the evaluation adapter registry
 ├── loop_structure.py, loop_runner.py, loop_host.py  the improvement loop's six positions, their execution and wiring
 ├── loop_operations/                                 registered algorithm objects (only the layer algorithm), plus two deliberately unregistered adapted algorithms
 ├── layer_link.py, child_runs.py, self_iteration.py  a layer stack's cross-process link, and self-iteration
@@ -585,6 +586,7 @@ examples/
 ├── algorithm_packages/ examples of external improvement algorithms wired onto loop positions
 ├── sites/example.json site configuration template (the real site configuration goes in ~/.config/rsiplat/, not committed)
 └── plugins/           examples of a user's own compute and evaluation plugins
+plugins/               evaluation plugin distributions (GPQA, AIME, Harbor, AAR, ai4ai, solvers, framework adapters), each with its own pyproject.toml
 docker/agent-runner/   the Agent worker image and offline wheels
 scripts/               launch_example.py, site_leak_check.py, attempt_curves.py and others
 tests/                 unit tests, protocol conformance tests and end-to-end double tests
@@ -606,10 +608,11 @@ records are written to
 
 ### Evaluation
 
-Every evaluation is a plugin; none is part of the platform. `task_evaluations/` holds the evaluation plugins registered
-in `rsiplat.task_evaluations` (each carrying its own role) -- GPQA, AIME, Harbor, AAR, solver-checker and the rest only
-happen to ship in this distribution for now -- and `score_backends/` holds their scoring implementations inside a private
-lease; the generic evaluation backends are `command`, `lm_eval_harness` and `inspect_ai`. An external evaluation framework
+Every evaluation is a plugin; none is part of the platform. GPQA, AIME, Harbor, AAR, solver-checker, the framework
+adapters (`lm_eval_harness`, `inspect_ai`, ...) and the rest are separate distributions under `plugins/`, registered in
+`rsiplat.task_evaluations` (each carrying its own role) and `rsiplat.evaluation_adapters`, and found only through those
+entry points -- the same way a third party's plugin is. The core registers `layer` (a selection role) and the transport
+adapters `command` and `evaluation_group`, nothing that scores. An external evaluation framework
 adapted once is a *group* of evaluation plugins: `evaluation.plugin = "lm-eval"` with `options.tasks`, or `"lm-eval:<task>"`,
 selects any task lm-evaluation-harness knows, and `score_only` makes it a pure evaluation run with no Agent. See
 [evaluation adapters](docs/EVALUATION_ADAPTERS.md) and [evaluation plugin groups](docs/EVALUATION_PLUGIN_GROUPS.md).

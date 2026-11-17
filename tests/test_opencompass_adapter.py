@@ -22,7 +22,7 @@ import textwrap
 
 import pytest
 
-from rsiplat.evaluators.opencompass import (CONFIG_TEMPLATE, CONFIG_TEMPLATE_SHA256,
+from rsiplat_evals_frameworks.opencompass import (CONFIG_TEMPLATE, CONFIG_TEMPLATE_SHA256,
                                             DATASET_SUFFIXES, DISTRIBUTION, KEY_FROM_ENV,
                                             KEY_VARIABLE, OpencompassAdapter,
                                             OpencompassConfigurationError,

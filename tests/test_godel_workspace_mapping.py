@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from rsiplat.compute.backend import BackendError
 from rsiplat.compute.lease import LeaseState
-from rsiplat.score_backends.godel_lease import GodelLeaseRunner
+from rsiplat_evals_solvers.godel_lease import GodelLeaseRunner
 
 
 def fixture(tmp_path,monkeypatch,*,alias=False,failed_output=None):
@@ -39,12 +39,12 @@ def fixture(tmp_path,monkeypatch,*,alias=False,failed_output=None):
         artifacts=SimpleNamespace(resolve=lambda artifact:artifact),
         trajectory_journal=lambda:SimpleNamespace(append=lambda *args,**kwargs:None))
     bundle=SimpleNamespace(sha256='bundle-fixture',stage=lambda *args,**kwargs:'/protected/runtime')
-    monkeypatch.setattr('rsiplat.score_backends.godel_lease.build_protected_runtime',lambda programs:bundle)
+    monkeypatch.setattr('rsiplat_evals_solvers.godel_lease.build_protected_runtime',lambda programs:bundle)
     class Rpc:
         def __init__(self,*args,**kwargs):pass
         def serve(self,*args,**kwargs):pass
         def close(self):pass
-    monkeypatch.setattr('rsiplat.score_backends.godel_lease.FileToolRpcHost',Rpc)
+    monkeypatch.setattr('rsiplat_evals_solvers.godel_lease.FileToolRpcHost',Rpc)
     runner=GodelLeaseRunner(host,None,gpqa_data=tmp_path/'unused-gpqa',drop_data=tmp_path/'unused-drop',
         protocol={'execution':{'image':'fixture','timeout_s':120,'cpu':2,'mem_gb':8,'python':'python3'},
             'model':{'max_calls_per_row':1,'timeout_s':120}},model_call=lambda prompt:pytest.fail('no model call'),
@@ -86,8 +86,8 @@ def test_failed_worker_retains_real_partial_predictions_before_release(tmp_path,
 
 def test_provider_blocked_row_scores_wrong_and_other_rows_score_normally(tmp_path,monkeypatch):
     import json
-    from rsiplat.godel_eval import validate_solver_source
-    from rsiplat.score_backends.godel_lease import ProviderBlocked
+    from rsiplat_evals_solvers.godel_eval import validate_solver_source
+    from rsiplat_evals_solvers.godel_lease import ProviderBlocked
     source=tmp_path/'solver.py';source.write_text('def solve(task, model_call): return model_call(task)\n')
     shared=tmp_path/'private-solver';shared.mkdir()
     handlers={}
@@ -113,13 +113,13 @@ def test_provider_blocked_row_scores_wrong_and_other_rows_score_normally(tmp_pat
         budget=SimpleNamespace(remaining=lambda:SimpleNamespace(wall_s=100,llm_tokens=None),
                                charge_tokens=lambda amount,ref,**facts:charges.append(ref)),
         trajectory_journal=lambda:SimpleNamespace(append=lambda *args,**kwargs:None))
-    monkeypatch.setattr('rsiplat.score_backends.godel_lease.build_protected_runtime',
+    monkeypatch.setattr('rsiplat_evals_solvers.godel_lease.build_protected_runtime',
         lambda programs:SimpleNamespace(sha256='bundle-fixture',stage=lambda *args,**kwargs:'/protected/runtime'))
     class Rpc:
         def __init__(self,queue,private,table,**kwargs):handlers.update(table)
         def serve(self,*args,**kwargs):pass
         def close(self):pass
-    monkeypatch.setattr('rsiplat.score_backends.godel_lease.FileToolRpcHost',Rpc)
+    monkeypatch.setattr('rsiplat_evals_solvers.godel_lease.FileToolRpcHost',Rpc)
     def model_call(prompt):
         if 'blocked' in prompt:
             raise ProviderBlocked('provider blocked solver prompt',kind='provider',retryable=False)
@@ -138,7 +138,7 @@ def test_provider_blocked_row_scores_wrong_and_other_rows_score_normally(tmp_pat
 
 
 def test_solver_rpc_timeout_outlasts_every_host_retry(tmp_path,monkeypatch):
-    from rsiplat.score_backends.godel_lease import DEFAULT_RPC_MARGIN_S as RPC_MARGIN_S,provider_call_bound_s
+    from rsiplat_evals_solvers.godel_lease import DEFAULT_RPC_MARGIN_S as RPC_MARGIN_S,provider_call_bound_s
     runner,source,calls=fixture(tmp_path,monkeypatch)
     runner.protocol['model']['transport_retries']=3
     with pytest.raises(RuntimeError,match='validating execution argv'):
@@ -150,7 +150,7 @@ def test_solver_rpc_timeout_outlasts_every_host_retry(tmp_path,monkeypatch):
 
 
 def test_solver_rpc_timeout_follows_configured_backoff_and_margin(tmp_path,monkeypatch):
-    from rsiplat.score_backends.godel_lease import provider_call_bound_s
+    from rsiplat_evals_solvers.godel_lease import provider_call_bound_s
     runner,source,calls=fixture(tmp_path,monkeypatch)
     runner.protocol['model'].update(transport_retries=3,transport_backoff_cap_s=3,rpc_margin_s=30)
     with pytest.raises(RuntimeError,match='validating execution argv'):
@@ -163,7 +163,7 @@ def test_solver_rpc_timeout_follows_configured_backoff_and_margin(tmp_path,monke
 
 def _budget_fixture(tmp_path,monkeypatch,*,model,host_tokens):
     import json
-    from rsiplat.godel_eval import validate_solver_source
+    from rsiplat_evals_solvers.godel_eval import validate_solver_source
     source=tmp_path/'solver.py';source.write_text('def solve(task, model_call): return model_call(task)\n')
     shared=tmp_path/'private-solver';shared.mkdir()
     handlers={}
@@ -192,13 +192,13 @@ def _budget_fixture(tmp_path,monkeypatch,*,model,host_tokens):
         budget=SimpleNamespace(remaining=lambda:SimpleNamespace(wall_s=100,llm_tokens=host_tokens),
                                charge_tokens=lambda amount,ref,**facts:charged.append(amount)),
         trajectory_journal=lambda:SimpleNamespace(append=lambda *args,**kwargs:None))
-    monkeypatch.setattr('rsiplat.score_backends.godel_lease.build_protected_runtime',
+    monkeypatch.setattr('rsiplat_evals_solvers.godel_lease.build_protected_runtime',
         lambda programs:SimpleNamespace(sha256='bundle-fixture',stage=lambda *args,**kwargs:'/protected/runtime'))
     class Rpc:
         def __init__(self,queue,private,table,**kwargs):handlers.update(table)
         def serve(self,*args,**kwargs):pass
         def close(self):pass
-    monkeypatch.setattr('rsiplat.score_backends.godel_lease.FileToolRpcHost',Rpc)
+    monkeypatch.setattr('rsiplat_evals_solvers.godel_lease.FileToolRpcHost',Rpc)
     runner=GodelLeaseRunner(host,None,gpqa_data=tmp_path/'unused-gpqa',drop_data=tmp_path/'unused-drop',
         protocol={'execution':{'image':'fixture','timeout_s':120,'cpu':2,'mem_gb':8,'python':'python3'},
             'model':{'max_calls_per_row':1,'timeout_s':120,'max_tokens':64,**model}},

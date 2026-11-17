@@ -7,8 +7,8 @@ import pytest
 
 from rsiplat.compute.backends.local import LocalProcessBackend
 from rsiplat.host import Host
-from rsiplat.score_backends.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
-from rsiplat.score_backends.aar_native_composite import BENCHMARKS
+from rsiplat_evals_aar.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
+from rsiplat_evals_aar.aar_native_composite import BENCHMARKS
 from rsiplat.task_package import load_task_package
 from rsiplat.task_setups.configured import ConfiguredTaskSetup
 from site_examples import example

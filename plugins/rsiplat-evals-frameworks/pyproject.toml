@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rsiplat-evals-frameworks"
+version = "0.1.0"
+description = "Evaluation plugins that adapt external evaluation frameworks (lm-eval-harness, inspect_ai, evalscope, lighteval, ...) to rsiplat, plus the lm-eval task group."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["rsiplat"]
+
+[project.entry-points."rsiplat.task_evaluations"]
+lm-eval = "rsiplat_evals_frameworks.lm_eval_group:LmEvalTaskGroup [scorer]"
+
+[project.entry-points."rsiplat.evaluation_adapters"]
+deepeval = "rsiplat_evals_frameworks.registrations:deepeval"
+evalscope = "rsiplat_evals_frameworks.registrations:evalscope"
+genai_perf = "rsiplat_evals_frameworks.registrations:genai_perf"
+guidellm = "rsiplat_evals_frameworks.registrations:guidellm"
+inspect_ai = "rsiplat_evals_frameworks.registrations:inspect_ai"
+lighteval = "rsiplat_evals_frameworks.registrations:lighteval"
+lm_eval_harness = "rsiplat_evals_frameworks.registrations:lm_eval_harness"
+lmms_eval = "rsiplat_evals_frameworks.registrations:lmms_eval"
+opencompass = "rsiplat_evals_frameworks.registrations:opencompass"
+promptfoo = "rsiplat_evals_frameworks.registrations:promptfoo"
+ragas = "rsiplat_evals_frameworks.registrations:ragas"
+swebench = "rsiplat_evals_frameworks.registrations:swebench"
+tau_bench = "rsiplat_evals_frameworks.registrations:tau_bench"
+vlmevalkit = "rsiplat_evals_frameworks.registrations:vlmevalkit"
+
+[tool.setuptools.packages.find]
+where = ["src"]

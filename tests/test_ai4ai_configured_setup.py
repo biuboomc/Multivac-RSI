@@ -10,7 +10,7 @@ import pytest
 
 from rsiplat.task_package import load_task_package
 from rsiplat.task_setups.configured import ConfiguredTaskSetup
-from rsiplat.score_backends.ai4ai_dpo_lease import _SOURCE_FILES
+from rsiplat_evals_ai4ai.ai4ai_dpo_lease import _SOURCE_FILES
 from test_ai4ai_dpo_evaluation import PACKAGE, patch, receipt
 from rjob_site import rjob_site
 from site_examples import example
@@ -189,7 +189,7 @@ def test_worker_binding_uses_distinct_workroots_and_starts_no_replay(tmp_path, m
             calls.append("verify_only")
         def __call__(self, *args):
             raise AssertionError("binding must not start research or baseline scoring")
-    monkeypatch.setattr("rsiplat.score_backends.ai4ai_dpo_lease.Ai4aiDpoLeaseRunner", Runner)
+    monkeypatch.setattr("rsiplat_evals_ai4ai.ai4ai_dpo_lease.Ai4aiDpoLeaseRunner", Runner)
     host = Host.from_task_package(package, agent_backend, tmp_path / "run", defer_evaluation=True)
     agent_mount = host.run_dir / 'agent-owned'
     agent_mount.mkdir()
@@ -258,7 +258,7 @@ def test_invalid_replay_resources_fail_before_worker_or_staging(tmp_path, resour
 
 
 def test_explicit_resources_override_attempt_estimate_without_changing_stop(tmp_path):
-    from rsiplat.score_backends.ai4ai_dpo_lease import replay_budget_spec
+    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import replay_budget_spec
     resources = {"wall_s": 250000, "gpu_s": 225000, "lease_count": 24}
     task = setup(tmp_path, replay_budget=resources)
     original = load_task_package(PACKAGE)
@@ -330,7 +330,7 @@ def test_fixed_formal_uses_only_the_frozen_agent_selection(tmp_path, monkeypatch
     def verify(root, selected_sha, baseline, chosen, **kwargs):
         verified.append((selected_sha, baseline["score"], chosen["score"]))
         return {"baseline": {"ok": True}, "candidate": {"ok": True}}
-    monkeypatch.setattr("rsiplat.score_backends.ai4ai_dpo_provenance.audit_final_replays", verify)
+    monkeypatch.setattr("rsiplat_evals_ai4ai.ai4ai_dpo_provenance.audit_final_replays", verify)
     run = tmp_path / "run"
     (run / "control/task").mkdir(parents=True)
     host = SimpleNamespace(run_dir=run, resumed=False,

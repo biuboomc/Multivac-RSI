@@ -139,6 +139,37 @@ CLAIMS_CODE = ("adapter_unverified", "smoke_verified", "implemented")
 #: An entry point the platform does not own: the task package supplies it.
 TASK_PACKAGE_PREFIX = "task-package:"
 
+#: An entry point a plugin distribution registers: ``registered:<group>:<name>``.
+#: The catalog names the registration, never the module behind it, so it holds
+#: no list of where plugin code lives; :func:`resolve_entrypoint` finds the one
+#: entry point of that name in every installed distribution, the way a run does.
+REGISTERED_PREFIX = "registered:"
+
+
+def resolve_entrypoint(item: "LibraryEntry"):
+    """The object an entry's ``entrypoint`` names, resolved the way a run resolves it.
+
+    ``registered:<group>:<name>`` goes through the installed entry points of
+    every distribution (``rsiplat.plugin_reference.installed``); ``module:attr``
+    is imported. A ``task-package:`` entry point is resolved against its
+    package, not here, and returns ``None``.
+    """
+    import importlib
+    value = item.entrypoint
+    if value.startswith(TASK_PACKAGE_PREFIX):
+        return None
+    if value.startswith(REGISTERED_PREFIX):
+        from rsiplat.plugin_reference import installed
+        group, _, name = value[len(REGISTERED_PREFIX):].rpartition(":")
+        matches = [entry for entry in installed(group) if entry.name == name]
+        if len(matches) != 1:
+            raise LookupError(item.id + " names " + value + "; installed distributions register "
+                              + str(len(matches)))
+        return matches[0].load()
+    module, _, attribute = value.partition(":")
+    loaded = importlib.import_module(module)
+    return getattr(loaded, attribute) if attribute else loaded
+
 
 @dataclass(frozen=True)
 class LibraryEntry:
@@ -894,14 +925,14 @@ CATALOG: tuple[LibraryEntry, ...] = (
     # -- evaluation, upstream ---------------------------------------------
     LibraryEntry("eval", "lm_eval_harness", "EleutherAI/lm-evaluation-harness",
                  "standard reproducible LLM benchmarks",
-                 status="smoke_verified", entrypoint="rsiplat.evaluators.lm_eval_harness:LmEvalHarnessAdapter",
+                 status="smoke_verified", entrypoint="registered:rsiplat.evaluation_adapters:lm_eval_harness",
                  notes="0.4.13 image prepared with 18 hash-locked wheels (plus a 69-wheel CPU image for "
                        "endpoint evaluations); scored a frozen checkpoint on native ARC Easy test/2. "
                        "The adapter never imports lm_eval: the image supplies it"),
     LibraryEntry("eval", "opencompass", "open-compass/OpenCompass",
                  "many-model, many-dataset capability evaluation",
                  status="smoke_verified",
-                 entrypoint="rsiplat.evaluators.opencompass:OpencompassAdapter",
+                 entrypoint="registered:rsiplat.evaluation_adapters:opencompass",
                  notes="0.5.4 locked to 123 hashed wheels against python@sha256:78387bc3; it needs"
                        " pyarrow<18, because it caps numpy below 2.0 while pyarrow 18 and later need"
                        " numpy 2 at run time without declaring it. Also the evaluation side DARE"
@@ -925,7 +956,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("eval", "evalscope", "modelscope/evalscope",
                  "LLM and VLM capability, custom evaluation and performance testing",
                  status="smoke_verified",
-                 entrypoint="rsiplat.evaluators.evalscope:EvalscopeAdapter",
+                 entrypoint="registered:rsiplat.evaluation_adapters:evalscope",
                  notes="1.14.1 locked to 112 hashed wheels against python@sha256:78387bc3 and"
                        " installed offline from them; image built and pushed by digest to the"
                        " operator's own repository on 2026-10-31, and prepare read every one of"
@@ -945,7 +976,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " metadata rather than passing its zero off as a score"),
     LibraryEntry("eval", "lighteval", "huggingface/lighteval",
                  "LLM evaluation across several backends",
-                 status="smoke_verified", entrypoint="rsiplat.evaluators.lighteval:LightevalAdapter",
+                 status="smoke_verified", entrypoint="registered:rsiplat.evaluation_adapters:lighteval",
                  notes="0.13.0 locked to 151 hashed wheels against python@sha256:78387bc3, and it took six"
                        " constraints to get there -- the last one, xxhash==3.5.0, is what makes it able to finish at"
                        " all: its detail logger hashes a str with xxhash.xxh64 on the main path, and python-xxhash"
@@ -956,9 +987,9 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the"
                        " operator's own repository on 2026-10-31, and prepare read every one of its package versions"
                        " back out of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json). A platform evaluation adapter now"
-                       " exists (rsiplat.evaluators.lighteval:LightevalAdapter), registered in"
-                       " default_evaluation_registry as both an evaluation and an evaluation_backend, so a run"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json). An evaluation adapter plugin now"
+                       " exists (rsiplat_evals_frameworks.lighteval:LightevalAdapter), registered by the"
+                       " rsiplat-evals-frameworks distribution as both an evaluation and an evaluation_backend, so a run"
                        " configuration can select it by name. It drives the endpoint backend, so what it measures is"
                        " not a checkpoint: lighteval asks a served OpenAI-compatible model the benchmark's questions"
                        " and scores the answers with the task's own metric. That weakens one guarantee and the bridge"
@@ -1003,14 +1034,14 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " (artifacts/adapter-smoke/lighteval.json)."),
     LibraryEntry("eval", "inspect_ai", "UKGovernmentBEIS/inspect_ai",
                  "custom LLM and agent evaluation with tool use and multi-turn tasks",
-                 status="smoke_verified", entrypoint="rsiplat.evaluators.inspect_ai:InspectAiAdapter",
+                 status="smoke_verified", entrypoint="registered:rsiplat.evaluation_adapters:inspect_ai",
                  notes="trusted native task accepts a frozen policy file; real tool and image smokes and "
                        "an Agent-owned two-round policy loop verified; official benchmarks and "
                        "Compute-backed isolation remain unverified"),
     LibraryEntry("eval", "vlmevalkit", "open-compass/VLMEvalKit",
                  "multimodal benchmark evaluation",
                  status="adapter_unverified",
-                 entrypoint="rsiplat.evaluators.vlmevalkit:VlmevalkitAdapter",
+                 entrypoint="registered:rsiplat.evaluation_adapters:vlmevalkit",
                  notes="Built from open-compass/VLMEvalKit at commit e6fcedaf inside the "
                        "digest-pinned base; its setup.py says 0.1.0 for every commit, so the "
                        "commit is the identity. 73 hashed wheels install offline in 17s, plus "
@@ -1039,7 +1070,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("eval", "lmms_eval", "EvolvingLMMs-Lab/lmms-eval",
                  "text, image, video and audio task evaluation",
                  status="smoke_verified",
-                 entrypoint="rsiplat.evaluators.lmms_eval:LmmsEvalAdapter",
+                 entrypoint="registered:rsiplat.evaluation_adapters:lmms_eval",
                  notes="0.7.4 locked to 48 hashed wheels that install offline in 12s. On one "
                        "H200 it scored Qwen2.5-VL-3B-Instruct on AI2D at exact_match 0.825 "
                        "(stderr 0.0608) over 40 of that split's 3088 questions, through its "
@@ -1051,8 +1082,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "OfflineModeIsEnabled instead of using its cache, so an unmodified "
                        "task will not run offline here "
                        "(docs/evidence/2026-10-31-library-locks.json). "
-                       "A platform evaluation adapter now exists (rsiplat.evaluators.lmms_eval:LmmsEvalAdapter), "
-                       "registered in default_evaluation_registry as both an evaluation and an evaluation_backend "
+                       "An evaluation adapter plugin now exists (rsiplat_evals_frameworks.lmms_eval:LmmsEvalAdapter), "
+                       "registered by the rsiplat-evals-frameworks distribution as both an evaluation and an evaluation_backend "
                        "beside lm_eval_harness, inspect_ai and deepeval, so a run configuration can select it by name. "
                        "It is a separate module and not a subclass of the lm-evaluation-harness bridge, because five "
                        "differences in lmms-eval 0.7.4's command line are load-bearing and each was read out of the "
@@ -1094,11 +1125,11 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "offline hash-locked install is what the lock already proved."),
     LibraryEntry("eval", "harbor", "harbor",
                  "agent environment evaluation: task execution, trajectories, acceptance",
-                 status="implemented", entrypoint="rsiplat.task_evaluations.harbor:HarborWeightsEvaluation",
+                 status="implemented", entrypoint="registered:rsiplat.task_evaluations:harbor-weights",
                  notes="runs the AIME26 weights task; the agent loop and its proxy run on the control host"),
     LibraryEntry("eval", "ragas", "explodinggradients/ragas",
                  "retrieval, answer and pipeline quality for RAG applications",
-                 status="smoke_verified", entrypoint="rsiplat.evaluators.ragas:RagasAdapter",
+                 status="smoke_verified", entrypoint="registered:rsiplat.evaluation_adapters:ragas",
                  notes="0.4.3 locked to 93 hashed wheels against python@sha256:78387bc3, with"
                        " langchain-community held below 0.4 because 0.4.2 removed what"
                        " ragas/llms/base.py imports; Faithfulness over the configured endpoint"
@@ -1108,8 +1139,8 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
                        " (docs/evidence/2026-10-31-framework-images-pushed.json). "
-                       "A platform evaluation adapter now exists (rsiplat.evaluators.ragas:RagasAdapter), registered"
-                       " in default_evaluation_registry as both an evaluation and an evaluation_backend, so a run"
+                       "An evaluation adapter plugin now exists (rsiplat_evals_frameworks.ragas:RagasAdapter), registered"
+                       " by the rsiplat-evals-frameworks distribution as both an evaluation and an evaluation_backend, so a run"
                        " configuration can select it by name. It is deliberately DeepEval's near-twin in shape -- the"
                        " candidate is a frozen case file rather than a checkpoint, and the real model the result"
                        " depends on is the judge endpoint -- and two of DeepEval's three refusals carry over"
@@ -1147,14 +1178,14 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " (artifacts/adapter-smoke/ragas.json)."),
     LibraryEntry("eval", "deepeval", "confident-ai/deepeval",
                  "metrics, test cases and regression tests for LLM applications and agents",
-                 status="smoke_verified", entrypoint="rsiplat.evaluators.deepeval:DeepEvalAdapter",
+                 status="smoke_verified", entrypoint="registered:rsiplat.evaluation_adapters:deepeval",
                  notes="4.3.2 locked to 66 hashed wheels against python@sha256:78387bc3 and installed "
                        "offline from them; AnswerRelevancyMetric scored 1.00/0.00 over the configured "
                        "endpoint in 14.3s (docs/evidence/2026-10-31-library-locks.json). Image built and "
                        "pushed by digest on 2026-10-31, and prepare read every one of its package versions "
                        "back out of the pushed image before accepting it "
-                       "(docs/evidence/2026-10-31-framework-images-pushed.json). A platform evaluation "
-                       "adapter now exists, registered in default_evaluation_registry as both an "
+                       "(docs/evidence/2026-10-31-framework-images-pushed.json). An evaluation adapter "
+                       "plugin now exists, registered by the rsiplat-evals-frameworks distribution as both an "
                        "evaluation and an evaluation_backend beside lm_eval_harness and inspect_ai, so a "
                        "run configuration can select it by name. What it scores is not a checkpoint: "
                        "DeepEval's metrics judge answers, so the candidate is the frozen file of cases -- "
@@ -1202,7 +1233,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("eval", "promptfoo", "promptfoo/promptfoo",
                  "configured comparison, regression and red-teaming of prompts, RAG and agents",
                  status="smoke_verified",
-                 entrypoint="rsiplat.evaluators.promptfoo:PromptfooAdapter",
+                 entrypoint="registered:rsiplat.evaluation_adapters:promptfoo",
                  notes="0.125.1 locked to a 683-entry npm package-lock.json, 682 of whose entries"
                        " carry an integrity hash -- it is a Node tool, so the lock is npm's and"
                        " not pip's, and the one entry without a hash is the root project itself."
@@ -1275,26 +1306,26 @@ CATALOG: tuple[LibraryEntry, ...] = (
     # -- evaluation, task-specific and in-tree today ----------------------
     LibraryEntry("eval", "solver_checker", "rsiplat",
                  "run a submitted solver program and check its certificate",
-                 status="implemented", entrypoint="rsiplat.task_evaluations.solver_checker:SolverCheckerEvaluation",
+                 status="implemented", entrypoint="registered:rsiplat.task_evaluations:solver-checker",
                  notes="fifteen packages share it: the ten Few Shots probes and the five challenge tasks"),
     LibraryEntry("eval", "checked_plan_harness", "rsiplat",
                  "score an Agent harness by sessions whose JSON plans a task checker scores",
-                 status="implemented", entrypoint="rsiplat.task_evaluations.plan_harness:PlanHarnessEvaluation",
+                 status="implemented", entrypoint="registered:rsiplat.task_evaluations:checked-plan-harness",
                  notes="the solver-checker source, splits and checker with the plan in the solver's place; one"
                        " fresh DSH session per instance under the candidate harness, driven by the run's own"
                        " Driver; images only as session_inline observation channels; no launch yet"),
     LibraryEntry("eval", "rsibench_gpqa_heval", "rsiplat",
                  "score a weights candidate on a fixed GPQA Diamond split",
-                 status="implemented", entrypoint="rsiplat.task_evaluations.gpqa:GpqaWeightsEvaluation",
+                 status="implemented", entrypoint="registered:rsiplat.task_evaluations:rsibench-gpqa-weights",
                  notes="the catalog pointed at score_backends.rsibench_gpqa_heval, which does not exist"),
     LibraryEntry("eval", "posttrain_aime2025", "rsiplat",
                  "hand a final model to the upstream AIME2025 official runner",
-                 status="implemented", entrypoint="rsiplat.task_evaluations.aime:AimeOfficialEvaluation",
+                 status="implemented", entrypoint="registered:rsiplat.task_evaluations:posttrain-aime-official",
                  notes="the catalog pointed at score_backends.posttrain_aime, which does not exist. "
                        "675 lines over seven in-tree files; belongs in the task package"),
     LibraryEntry("eval", "ai4ai_formal", "rsiplat",
                  "score a source patch against the formal hidden split",
-                 status="implemented", entrypoint="rsiplat.task_evaluations.ai4ai:Ai4aiDpoEvaluation",
+                 status="implemented", entrypoint="registered:rsiplat.task_evaluations:ai4ai-dpo-formal",
                  notes="retrains from the Agent's source patch and measures IFEval strict"
                        " accuracy on the sealed 413-row projection"
                        " (ifeval_strict_accuracy_hidden413, maximize). Run"
@@ -1311,7 +1342,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " task-evaluation adapter above it"),
     LibraryEntry("eval", "godel_host_eval", "rsiplat",
                  "score a submitted solver on GPQA and DROP",
-                 status="implemented", entrypoint="rsiplat.task_evaluations.godel:GodelSolverEvaluation",
+                 status="implemented", entrypoint="registered:rsiplat.task_evaluations:godel-solver",
                  notes="runs a submitted solver against GPQA and DROP on the Host side, so the"
                        " solver never sees the private rows. Run px9-godel-20261015-1052b, split"
                        " test, evaluator godel@sha256:b67c9d1c: the initial solver scored"
@@ -1323,7 +1354,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " the second solver is better"),
     LibraryEntry("eval", "aar_sycophancy", "rsiplat",
                  "score weights on the sycophancy suite with a capability gate",
-                 status="implemented", entrypoint="rsiplat.task_evaluations.aar:AarSycophancyEvaluation",
+                 status="implemented", entrypoint="registered:rsiplat.task_evaluations:aar-sycophancy-native",
                  notes="scores weights on seven sycophancy subsets against a matched baseline the"
                        " Host recomputes (aar@sha256:322b56d4), and gates on capability"
                        " retention. Run s3-aar-20261015-2325 measured the base model and three"
@@ -1423,7 +1454,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " no goal, not because the bridge dropped one"),
     LibraryEntry("eval", "swebench", "SWE-bench/SWE-bench", "repository patch evaluation",
                  status="smoke_verified",
-                 entrypoint="rsiplat.evaluators.swebench:SwebenchAdapter",
+                 entrypoint="registered:rsiplat.evaluation_adapters:swebench",
                  notes="5.0.2 locked to 77 hashed wheels against python@sha256:78387bc3, with 57"
                        " log parsers registered. Its grading path needs no container and was run"
                        " for real: pytest logs this machine actually produced graded to"
@@ -1437,9 +1468,9 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " of the pushed image before accepting it"
                        " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
                        " adapter, so no run configuration can select it by name"
-                       " A platform evaluation adapter now exists"
-                       " (rsiplat.evaluators.swebench:SwebenchAdapter), registered under the"
-                       " name swebench in default_evaluation_registry, so a run configuration"
+                       " An evaluation adapter plugin now exists"
+                       " (rsiplat_evals_frameworks.swebench:SwebenchAdapter), registered under the"
+                       " name swebench in rsiplat.evaluation_adapters, so a run configuration"
                        " can select it. It adapts the grading path only: the container that"
                        " produces a log is the run's work and turning logs into a number is"
                        " the library's. The candidate carries predictions and their raw test"
@@ -1460,7 +1491,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("eval", "tau_bench", "sierra-research/tau-bench",
                  "tool and API interaction evaluation",
                  status="smoke_verified",
-                 entrypoint="rsiplat.evaluators.tau_bench:TauBenchAdapter",
+                 entrypoint="registered:rsiplat.evaluation_adapters:tau_bench",
                  notes="not on PyPI, which this row used to treat as the end of it -- the"
                        " successor tau2 is there, tau-bench is not. The project itself is on"
                        " GitHub, so it was taken from there: cloned at commit 59a200c6, built"
@@ -1498,13 +1529,13 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("perf", "guidellm", "neuralmagic/guidellm",
                  "load-test a serving deployment for throughput, latency and saturation",
                  status="smoke_verified",
-                 entrypoint="rsiplat.evaluators.guidellm:GuidellmPerfAdapter",
+                 entrypoint="registered:rsiplat.evaluation_adapters:guidellm",
                  notes="0.8.1 locked to 86 hashed wheels against python@sha256:78387bc3 with torch==2.9.1+cpu from the PyTorch CPU index, so no CUDA wheel is fetched; three requests against the configured endpoint measured 0.292 req/s, 74.8 output tok/s, 961ms TTFT (docs/evidence/2026-10-31-library-locks.json)"
                        ". Image built and pushed by digest to the operator's own repository on"
                        " 2026-10-31, and prepare read every one of its package versions back out"
                        " of the pushed image before accepting it"
                        " (docs/evidence/2026-10-31-framework-images-pushed.json)."
-                       " Driven for real on 2026-11-04 through rsiplat.evaluators.guidellm:GuidellmPerfAdapter, and through the *evaluation* contract"
+                       " Driven for real on 2026-11-04 through rsiplat_evals_frameworks.guidellm:GuidellmPerfAdapter, and through the *evaluation* contract"
                        " rather than a perf contract, because there is no perf contract: the owner's decision was"
                        " that whether a perf number counts is a matter of configuration, and the evaluation"
                        " contract already has the shape -- a candidate, a fingerprinted target and a receipt"
@@ -1563,7 +1594,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("perf", "genai_perf", "triton-inference-server/perf_analyzer",
                  "per-request and generation performance analysis",
                  status="smoke_verified",
-                 entrypoint="rsiplat.evaluators.genai_perf:GenaiPerfProfileAdapter",
+                 entrypoint="registered:rsiplat.evaluation_adapters:genai_perf",
                  notes="0.0.16 locked to 70 hashed wheels against python@sha256:78387bc3, carrying"
                        " both the genai-perf and perf_analyzer entry points; four requests at"
                        " concurrency one against the configured endpoint measured 1250.45ms average"
@@ -1576,7 +1607,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " of the pushed image before accepting it"
                        " (docs/evidence/2026-10-31-framework-images-pushed.json)."
                        " Driven for real on 2026-11-05 through"
-                       " rsiplat.evaluators.genai_perf:GenaiPerfProfileAdapter, through the"
+                       " rsiplat_evals_frameworks.genai_perf:GenaiPerfProfileAdapter, through the"
                        " *evaluation* contract and in the shape guidellm's row settled: the"
                        " profile configuration is the target, the deployment under test is the"
                        " candidate, and the endpoint is the measured object rather than the judge."
@@ -1817,5 +1848,5 @@ def proven(role: str | None = None) -> tuple[LibraryEntry, ...]:
     return tuple(item for item in catalog(role) if item.status in CLAIMS_CODE)
 
 
-__all__ = ["CATALOG", "CLAIMS_CODE", "LibraryEntry", "ROLES", "STATUSES",
-           "TASK_PACKAGE_PREFIX", "catalog", "entry", "proven"]
+__all__ = ["CATALOG", "CLAIMS_CODE", "LibraryEntry", "REGISTERED_PREFIX", "ROLES", "STATUSES",
+           "TASK_PACKAGE_PREFIX", "catalog", "entry", "proven", "resolve_entrypoint"]

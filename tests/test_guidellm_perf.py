@@ -26,7 +26,7 @@ import pytest
 from rsiplat.evaluation_runtime import (EvaluationRuntimeError,
                                         default_evaluation_registry,
                                         evaluation_adapter_from_config)
-from rsiplat.evaluators.guidellm import (GuidellmConfigurationError, REPORTED,
+from rsiplat_evals_frameworks.guidellm import (GuidellmConfigurationError, REPORTED,
                                          GuidellmPerfAdapter, protocol_fingerprint,
                                          read_deployment)
 

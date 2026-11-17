@@ -23,7 +23,7 @@ import textwrap
 
 import pytest
 
-from rsiplat.evaluators.ragas import (METRICS, REPORTED, RagasAdapter, RagasConfigurationError,
+from rsiplat_evals_frameworks.ragas import (METRICS, REPORTED, RagasAdapter, RagasConfigurationError,
                                       candidate_digest, protocol_fingerprint, read_cases)
 from rsiplat.evaluation_runtime import EvaluationRuntimeError, default_evaluation_registry
 

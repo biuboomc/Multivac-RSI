@@ -43,7 +43,7 @@ defers to it rather than keeping a second number. The per-metric ``public``
 flag exists on ``eval_config.MetricGoal``; :meth:`Openness.visible_metrics`
 filters with it instead of replacing it. Multiple profiles exist --
 ``task_package.py``'s ``eval_profiles`` has always been a tuple with ``primary``
-just ``[0]``, and ``task_evaluations/ai4ai.py`` already uses ``eval_profiles[1]``
+just ``[0]``, and the ai4ai plugin already uses ``eval_profiles[1]``
 in production as the sealed one. All this feature adds there is a field saying
 what each profile is for.
 
@@ -107,7 +107,7 @@ def profile_purpose(profile: Any, index: int | None = None) -> ProfilePurpose:
     A profile that says nothing falls back to what its position means in the
     one package that relies on it: ``[0]`` is the gate, and any profile after
     it is sealed -- which is what ``eval_profiles[1]`` is already used as in
-    production (``task_evaluations/ai4ai.py``, whose profiles are
+    production (the ai4ai plugin, whose profiles are
     ``eval/proxy.json`` then ``eval/formal.json``). Nothing becomes a training
     profile by accident; a package has to say so.
 

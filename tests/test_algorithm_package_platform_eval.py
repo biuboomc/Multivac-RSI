@@ -92,7 +92,7 @@ def sealed_level() -> InvocationLevel:
 
 
 def source(tmp_path: Path) -> Path:
-    from rsiplat.task_evaluations.solver_checker import write_checksums
+    from rsiplat_evals_solvers.solver_checker import write_checksums
     root = tmp_path / "source"
     for name, body in INSTANCES.items():
         (root / "instances" / name).mkdir(parents=True)

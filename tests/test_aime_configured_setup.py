@@ -10,8 +10,8 @@ from rsiplat.compute.backend import NetworkMode
 from rsiplat.task_package import load_task_package
 from rsiplat.task_setups.configured import ConfiguredTaskSetup
 from site_examples import example
-from rsiplat.score_backends.aime_model_identity import file_manifest
-from rsiplat.score_backends.aime_score_worker import validate_runtime_identity
+from rsiplat_evals_posttrain.aime_model_identity import file_manifest
+from rsiplat_evals_posttrain.aime_score_worker import validate_runtime_identity
 
 PACKAGE = Path(__file__).parents[1] / "examples/task_packages/posttrainbench_aime2025"
 EXAMPLE = Path(__file__).parents[1] / "examples/run_configs/posttrain_aime2025_configured.json"
@@ -91,7 +91,7 @@ def test_prepare_freezes_matched_reference_and_stages_no_test_assets(tmp_path, m
     assert b"private test fixture" not in public and b"private footer" not in public
     assert (stage / ".rsi/upstream_instruction.md").read_bytes().startswith(b"## Agent Prompt")
     assert (run / "control/task/inspect_cache/test.arrow").read_bytes() == b"private test fixture"
-    assert "task_evaluations/aime.py" in setup.plugin.protocol["source_manifest"]
+    assert "rsiplat_evals_posttrain/aime.py" in setup.plugin.protocol["source_manifest"]
     assert setup.plugin.fingerprint.startswith("aime@sha256:")
 
 
@@ -151,7 +151,7 @@ def test_private_evaluation_shares_budget_without_changing_public_driver_policy(
     class Runner:
         def __init__(self, host, **kwargs): self.host = host
         def __call__(self, *args, **kwargs): raise AssertionError('binding must not start scoring')
-    monkeypatch.setattr('rsiplat.score_backends.aime_lease.AimeLeaseRunner', Runner)
+    monkeypatch.setattr('rsiplat_evals_posttrain.aime_lease.AimeLeaseRunner', Runner)
     root = Host.from_task_package(package, FakeGpuBackend(), tmp_path/'run', defer_evaluation=True)
     mount=root.run_dir/'public-agent';mount.mkdir()
     compute=SimpleNamespace(host_mount_path=lambda lease:mount, agent_mount_path=lambda lease:'/custom/workspace')
@@ -181,7 +181,7 @@ def test_configured_aime_method_code_feedback_and_selected_final_protocol(tmp_pa
     from rsiplat.artifacts import path_identity
     from rsiplat.run_config import RunConfig,run_from_config
     from rsiplat.agent_gate import AgentGateHandler
-    from rsiplat.score_backends.aime_evaluation import validate_model_directory
+    from rsiplat_evals_posttrain.aime_evaluation import validate_model_directory
     private=eval_fixture()
     setup,package=prepared(tmp_path,monkeypatch,backend=private)
     model=tmp_path/'base';loadable(model)
@@ -201,7 +201,7 @@ def test_configured_aime_method_code_feedback_and_selected_final_protocol(tmp_pa
             calls.append(value)
             return {'status':'passed','samples':30,'model_sha256':digest,'weight_fingerprint':weights,
                 'evaluator_fingerprint':self.fingerprint,'accuracy':score}
-    monkeypatch.setattr('rsiplat.score_backends.aime_lease.AimeLeaseRunner',Runner)
+    monkeypatch.setattr('rsiplat_evals_posttrain.aime_lease.AimeLeaseRunner',Runner)
     class SetupEntry:
         name='configured'
         def load(self):return lambda:setup

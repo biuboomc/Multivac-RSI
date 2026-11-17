@@ -7,8 +7,8 @@ benchmark repository; nothing connected only because the pods had no route.
 """
 import pytest
 
-from rsiplat.score_backends import plan_harness as backend_module
-from rsiplat.score_backends.plan_harness import network_instructions
+from rsiplat_evals_solvers import plan_harness_backend as backend_module
+from rsiplat_evals_solvers.plan_harness_backend import network_instructions
 from test_plan_harness_evaluation import IMAGE, ROOT, bound, harness, plugin
 
 

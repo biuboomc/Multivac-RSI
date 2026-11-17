@@ -3,8 +3,8 @@ import json,os,subprocess,sys,threading,time
 from pathlib import Path
 import pytest
 from rsiplat.adapters import AdapterRegistry
-from rsiplat.score_backends.harbor_evaluation import register_harbor_evaluation
-from rsiplat.score_backends.harbor_weights import bypass_proxy_for,read_credentials,stage_runtime
+from rsiplat_evals_harbor.harbor_evaluation import register_harbor_evaluation
+from rsiplat_evals_harbor.harbor_weights import bypass_proxy_for,read_credentials,stage_runtime
 
 PROTOCOL={"dataset":{"path":"/d","sha256":"0"*64},"n_attempts":4}
 
@@ -97,7 +97,7 @@ def test_staged_runtime_imports_without_the_platform_package(tmp_path):
 
 def test_same_directory_triton_cache_is_staged_beside_the_server(tmp_path,monkeypatch):
     from types import SimpleNamespace
-    import rsiplat.score_backends.harbor_weights as hw
+    import rsiplat_evals_harbor.harbor_weights as hw
     calls={}
     class Compute:
         def put(self,lease,src,dst):calls["put"]=(src.name,dst)
@@ -119,7 +119,7 @@ def test_same_directory_triton_cache_is_staged_beside_the_server(tmp_path,monkey
 def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
     """The proxy's own code, codec and parameters travel to the lease unchanged."""
     from types import SimpleNamespace
-    import rsiplat.score_backends.harbor_weights as hw
+    import rsiplat_evals_harbor.harbor_weights as hw
     puts,execs={},[]
     class Compute:
         def put(self,lease,src,dst):puts[dst]=Path(src)
@@ -134,7 +134,7 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
                                   credential_files={},proxy_placement="serving_lease",
                                   proxy_lease={"port":8123})
     healthy=[]
-    import rsiplat.score_backends.harbor_weights as module
+    import rsiplat_evals_harbor.harbor_weights as module
     original=module.wait_serve_healthy
     module.wait_serve_healthy=lambda url,**k:healthy.append(url)
     try:
@@ -155,7 +155,7 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
 
 
 def test_placement_and_its_lease_options_are_validated(tmp_path):
-    import rsiplat.score_backends.harbor_weights as hw
+    import rsiplat_evals_harbor.harbor_weights as hw
     common=dict(protocol={"served_model":"m","proxy":{}},harbor_python=sys.executable,
                 serve={"image":"img@sha256:"+"0"*64},credential_files={})
     for bad in ({"proxy_placement":"anywhere"},{"proxy_lease":{"cpu":2}},{"proxy_lease":{"port":0}},
@@ -168,8 +168,8 @@ def test_placement_and_its_lease_options_are_validated(tmp_path):
 
 def test_placement_stays_out_of_the_evaluation_identity(tmp_path):
     """Where the proxy runs cannot change a candidate's score, so it is not pinned."""
-    from rsiplat.score_backends.harbor_evaluation import evaluator_fingerprint
-    from rsiplat.task_evaluations.harbor import HarborWeightsEvaluation
+    from rsiplat_evals_harbor.harbor_evaluation import evaluator_fingerprint
+    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
     options=dict(dataset={"path":"/d","sha256":"0"*64},agent={"name":"terminus-2","model_name":"openai/candidate"},
                  environment={"type":"brainbox"},proxy={"codec":"/c.py","codec_sha256":"0"*64},
                  serve={"image":"img@sha256:"+"0"*64},harbor_python=sys.executable,n_concurrent=32)
@@ -180,7 +180,7 @@ def test_placement_stays_out_of_the_evaluation_identity(tmp_path):
 
 
 def test_retry_policy_is_explicit_and_never_retries_the_candidates_own_failures():
-    from rsiplat.task_evaluations.harbor import retry_policy
+    from rsiplat_evals_harbor.harbor import retry_policy
     policy=retry_policy({"max_retries":4,"include_exceptions":["SandboxInternalException","EnvironmentStartTimeoutError"]})
     assert policy["include_exceptions"]==["EnvironmentStartTimeoutError","SandboxInternalException"]
     for bad in ({"max_retries":4},{"max_retries":0,"include_exceptions":["X"]},
@@ -220,7 +220,7 @@ def test_configured_parallel_evaluations_run_at_once_and_the_rest_queue(tmp_path
 
 @pytest.mark.parametrize("parallel",[1,2])
 def test_harbor_scorer_admits_the_configured_evaluations_at_once(tmp_path,parallel):
-    import rsiplat.score_backends.harbor_weights as hw
+    import rsiplat_evals_harbor.harbor_weights as hw
     scorer=hw.HarborWeightsScorer(None,tmp_path,protocol={},harbor_python=sys.executable,
                                   serve={"image":"img@sha256:"+"0"*64},credential_files={},max_parallel=parallel)
     blocking=Blocking();scorer._candidate=lambda path,**kwargs:path;scorer._score=blocking
@@ -233,8 +233,8 @@ def test_harbor_scorer_admits_the_configured_evaluations_at_once(tmp_path,parall
 
 
 def test_parallel_evaluations_must_be_a_positive_integer(tmp_path):
-    import rsiplat.score_backends.harbor_weights as hw
-    from rsiplat.task_evaluations.harbor import HarborWeightsEvaluation
+    import rsiplat_evals_harbor.harbor_weights as hw
+    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
     options=dict(dataset={},agent={},environment={},proxy={},serve={},harbor_python=sys.executable)
     assert HarborWeightsEvaluation(**options).max_parallel_evaluations==1
     assert HarborWeightsEvaluation(**options,n_concurrent=32).runtime_threads==64
@@ -253,7 +253,7 @@ def test_parallel_evaluations_must_be_a_positive_integer(tmp_path):
 
 
 def test_the_job_runner_protocol_carries_the_configured_runtime_threads(tmp_path):
-    import rsiplat.score_backends.harbor_weights as hw
+    import rsiplat_evals_harbor.harbor_weights as hw
     protocol={"dataset":{"path":"d"},"agent":{"name":"terminus-2"},"environment":{"kwargs":{"network":"none"}},
               "n_attempts":4,"n_concurrent":32,"proxy":{},"served_model":"m"}
     scorer=hw.HarborWeightsScorer(None,tmp_path,protocol=protocol,harbor_python=sys.executable,
@@ -269,7 +269,7 @@ def test_harbor_weights_fingerprints_the_candidate_with_the_payload_digest(tmp_p
     from rsiplat.artifacts import path_identity
     from rsiplat.monitor import payload_digest
     from rsiplat.run_result import derive_result
-    from rsiplat.task_evaluations.harbor import HarborWeightsEvaluation
+    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
     run=tmp_path/"run"
     checkpoint=run/"heval/frozen_candidates/eval-r3/output";checkpoint.mkdir(parents=True)
     (checkpoint/"config.json").write_text("{}");(checkpoint/"model.safetensors").write_bytes(b"\0w")

@@ -119,7 +119,7 @@ FEEDBACK_MODES: frozenset[str] = frozenset(
 
 #: What one per-task row may report. Each instance gets **its own figure** and
 #: the record that figure is measured against -- the ``measured_value`` /
-#: ``record_value`` pair ``score_backends.solver_checker`` already reports for a
+#: ``record_value`` pair the solver-checker plugin already reports for a
 #: one-instance split, for the reason recorded there: a relative score reads as
 #: a ceiling once it reaches zero, which is where several open-problem runs
 #: stopped. Per-task feedback is that same disclosure at every instance, so the
@@ -274,7 +274,7 @@ class DesignatedCandidate:
         it against the receipt's ``model_fingerprint``. For most plugins it is
         the same digest (``validate_solver_program`` returns ``payload_digest``
         outright, ``validate_source_patch`` the file's sha256);
-        ``task_evaluations/gpqa_harness.py`` uses the ArtifactStore digest,
+        the GPQA harness plugin uses the ArtifactStore digest,
         which is a different function of the same bytes. Defaults to
         ``recorded_sha256``, so a task whose plugin agrees declares one digest.
     """

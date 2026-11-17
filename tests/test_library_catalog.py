@@ -30,10 +30,20 @@ def test_a_status_that_claims_code_names_code_that_resolves(item):
     assert item.entrypoint, item.id + " claims " + item.status + " with no entry point"
     if item.entrypoint.startswith(library_catalog.TASK_PACKAGE_PREFIX):
         return
-    module, _, attribute = item.entrypoint.partition(":")
-    loaded = importlib.import_module(module)
-    if attribute:
-        assert hasattr(loaded, attribute), item.entrypoint + " has no " + attribute
+    assert library_catalog.resolve_entrypoint(item) is not None, item.entrypoint
+
+
+def test_a_catalog_row_names_a_plugin_by_its_registration_not_by_its_module():
+    """Every evaluation is a plugin's, so the catalog -- which is core code --
+    may not say where a plugin's code lives. A row naming a plugin names the
+    registration (`registered:<group>:<name>`), and that resolves through every
+    installed distribution exactly as a run's selection does."""
+    for item in library_catalog.CATALOG:
+        value = item.entrypoint
+        if not value or value.startswith((library_catalog.TASK_PACKAGE_PREFIX,
+                                          library_catalog.REGISTERED_PREFIX)):
+            continue
+        assert value.partition(".")[0] == "rsiplat", (item.id, value)
 
 
 ALGORITHM_PACKAGE = Path(__file__).parents[1] / "examples/algorithm_packages"

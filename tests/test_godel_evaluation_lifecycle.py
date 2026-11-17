@@ -5,7 +5,7 @@ import pytest
 
 from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
 from rsiplat.config_snapshot import thaw_json
-from rsiplat.score_backends.godel_evaluation import register_godel_evaluation
+from rsiplat_evals_solvers.godel_evaluation import register_godel_evaluation
 
 
 def protocol():
@@ -73,7 +73,7 @@ def test_invalid_contract_rejected_before_runner(change):
     {"status": "partial"}, {"repeats": {"gpqa": 5, "drop": 1}},
 ])
 def test_partial_mismatched_and_nonfinite_receipts_cannot_complete(tmp_path, change):
-    from rsiplat.score_backends.godel_evaluation import GodelEvaluationAdapter
+    from rsiplat_evals_solvers.godel_evaluation import GodelEvaluationAdapter
     source = tmp_path / "solver.py"
     source.write_text("def solve(task, model_call): return 'A'\n")
     raw = {"status": "passed", "solver_sha256": __import__("hashlib").sha256(source.read_bytes()).hexdigest(),

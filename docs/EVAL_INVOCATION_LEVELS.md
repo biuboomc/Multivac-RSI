@@ -49,7 +49,7 @@ attempts (`call_budget_refusal`).
 ## Three sets from the profiles that already exist
 
 `task_package.py`'s `eval_profiles` has always been a `tuple[EvalProfile, ...]`
-with `primary` just `[0]`, and `task_evaluations/ai4ai.py` already uses
+with `primary` just `[0]`, and `rsiplat_evals_ai4ai/ai4ai.py` already uses
 `eval_profiles[1]` in production as the sealed one (with
 `evaluator_fingerprint`, a selection-intent file that may not differ from the
 original, `expected_rows=413`, and `audit_final_replays`). The only thing added
@@ -172,14 +172,14 @@ session's Host-private storage. It carries two identities of the same bytes:
   context that nothing compared.
 * `candidate_sha256` — the identity the configured evaluator fingerprints, so
   `validate_evaluation_receipt` can compare it against the receipt's
-  `model_fingerprint`. Usually the same digest; `task_evaluations/gpqa_harness.py`
+  `model_fingerprint`. Usually the same digest; `rsiplat_evals_rsibench/gpqa_harness.py`
   uses the ArtifactStore digest instead, which is a different function of the
   same bytes. Defaults to `recorded_sha256`.
 
 Its receipts go to `<receipt root>/<label>`, which is exactly where every run
 has put them, so `final_evaluation/*/receipt.json` keeps reading old and new run
 directories alike. `configured.finalize` uses it with `final_evaluation`,
-`task_evaluations/ai4ai.py`'s Formal phase with `formal_evaluation`, and the
+`rsiplat_evals_ai4ai/ai4ai.py`'s Formal phase with `formal_evaluation`, and the
 only module that hands an evaluation backend a receipt directory is now
 `eval_broker.py` itself (plus `evaluators/group.py`, which composes components
 inside a directory a submission already gave it). A test holds that list.

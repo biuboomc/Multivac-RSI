@@ -204,7 +204,7 @@ Agent 决定研究改动、执行请求、下一轮和最终候选；Host 执行
 | 可插拔评测 | `evaluation_backend.py`、`evaluation_runtime.py`、`evaluators/`、`eval_broker.py` |
 | 算力/等待/资源回收 | `compute/`、`service_execution.py`、`operation_compute.py` |
 | 预算、Monitor、恢复 | `budget.py`、`execution_accounting.py`、`monitor.py`、`run_resume.py` |
-| 各任务差异 | `task_setups/`、`score_backends/`、`examples/task_packages/`；不能搬进公共循环 |
+| 各任务差异 | `task_setups/`、`plugins/` 下的评测插件发行包、`examples/task_packages/`；不能搬进公共循环 |
 
 先追踪正式入口到 Agent 请求的真实调用链，再修改；不要仅凭历史脚本推断产品路径。
 运行准备仍使用部分仓库外 operator 脚本，是外部用户可复建性的交付缺口。

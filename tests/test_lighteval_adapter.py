@@ -14,7 +14,7 @@ import textwrap
 
 import pytest
 
-from rsiplat.evaluators.lighteval import (DISTRIBUTION, LightevalAdapter, LightevalRuntimeError)
+from rsiplat_evals_frameworks.lighteval import (DISTRIBUTION, LightevalAdapter, LightevalRuntimeError)
 from rsiplat.evaluation_runtime import default_evaluation_registry
 
 PINNED = {"pytest": version("pytest")}

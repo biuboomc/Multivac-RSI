@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from rsiplat.score_backends.aar_judge_rpc import (
+from rsiplat_evals_aar.aar_judge_rpc import (
     AarJudgeMailbox, AarJudgeProtocolError, HostJudgePump, HostJudgeService, WorkerJudgeClient)
 
 
@@ -232,7 +232,7 @@ def test_concurrent_provider_failure_still_fails_the_row(tmp_path):
 
 @pytest.mark.parametrize('concurrency',[0,65,1.5])
 def test_judge_concurrency_is_bounded(tmp_path,concurrency):
-    from rsiplat.score_backends.aar_judge_provider import AarJudgeProviderSpec
+    from rsiplat_evals_aar.aar_judge_provider import AarJudgeProviderSpec
     with pytest.raises(ValueError, match='concurrency'):
         HostJudgeService(AarJudgeMailbox(tmp_path/'private-eval'),model_map={'gpt-4':'j'},
                          judge=lambda *a:True,max_requests=1,concurrency=concurrency)

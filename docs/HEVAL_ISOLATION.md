@@ -123,7 +123,7 @@ Module: `rsiplat.eval_backends` (`ScoreBackend` Protocol +
 `resolve_score_backend` / `register_score_backend`).
 Plugin slots (fixtures / thin shells, **not** Host defaults):
 `harbor`, `lm_eval`, `opencompass`, `ai4ai_formal`, `fake`, `workroot_stub`.
-Implementations live under `rsiplat.score_backends.*`.
+Implementations live in the evaluation plugin distributions under `plugins/` (for example `rsiplat_evals_rsibench`, `rsiplat_evals_posttrain`).
 
 EvalBroker orchestrates / isolates / projects; scoring is external.
 Fake backend rejects agent `profile_path`; gold never enters trajectories.

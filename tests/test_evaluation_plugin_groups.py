@@ -182,7 +182,9 @@ def test_prepare_builds_the_framework_target_from_configuration(tmp_path):
     assert execution["transport"] == "compute" and execution["lease"]["image"] == IMAGE
     assert execution["lease"]["role"] == "heval" and execution["python"] == sys.executable
     from rsiplat.evaluation_execution import runtime_source_identity
-    assert execution["runtime_source_sha256"] == runtime_source_identity()
+    # The group's own package travels with rsiplat and is pinned by the same digest.
+    assert list(execution["runtime_packages"]) == ["rsiplat_evals_frameworks"]
+    assert execution["runtime_source_sha256"] == runtime_source_identity(["rsiplat_evals_frameworks"])
     # Every runtime option is in the protocol fingerprint.
     other = _setup(tmp_path, lm_eval={"model": "hf", "limit": 5, "batch_size": 1, "seed": 23})
     other_target = other.prepare_package(load_task_package(config.package)).host.run_intent.evaluation
@@ -192,7 +194,7 @@ def test_prepare_builds_the_framework_target_from_configuration(tmp_path):
 
 
 def test_task_index_from_the_framework_is_checked_before_any_lease(tmp_path):
-    from rsiplat.task_evaluations.lm_eval_group import list_tasks
+    from rsiplat_evals_frameworks.lm_eval_group import list_tasks
     stub = _stub_library(tmp_path / "lib")
     index = list_tasks(sys.executable, env={"PYTHONPATH": str(stub)})
     assert index["library"] == "lm_eval" and index["tasks"] == ["gen_demo", "mc_demo"]
@@ -287,8 +289,8 @@ def test_the_shipped_example_passes_the_plugin_preflight():
 
 
 def test_no_benchmark_name_is_written_into_the_group_code():
-    source = (ROOT / "src/rsiplat/task_evaluations/lm_eval_group.py").read_text(encoding="utf-8")
-    source += (ROOT / "src/rsiplat/task_evaluations/framework_group.py").read_text(encoding="utf-8")
+    source = (ROOT / "plugins/rsiplat-evals-frameworks/src/rsiplat_evals_frameworks/lm_eval_group.py").read_text(encoding="utf-8")
+    source += (ROOT / "plugins/rsiplat-evals-frameworks/src/rsiplat_evals_frameworks/framework_group.py").read_text(encoding="utf-8")
     example = json.loads(EXAMPLE.read_text(encoding="utf-8"))
     for task in example["task_setup"]["options"]["evaluation"]["options"]["tasks"]:
         assert task not in source

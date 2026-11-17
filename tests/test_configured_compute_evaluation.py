@@ -37,7 +37,9 @@ receipt.write_text(json.dumps({'metrics':{'score':.75}}))
         'timeout_s':10,'command':['python3','{asset:scorer}','{candidate}',
             *(['{results}'] if library else ['{target}','{receipt}'])],
         'execution':{'transport':'compute','lease':{'image':'cpu-protocol-label','timeout_s':30,'gpu':0,'cpu':1,'mem_gb':1},
-            'runtime_source_sha256':runtime_source_identity(),
+            # A plugin adapter ships its own package beside rsiplat, pinned by the same digest.
+            **({'runtime_packages':['rsiplat_evals_frameworks']} if library else {}),
+            'runtime_source_sha256':runtime_source_identity(['rsiplat_evals_frameworks'] if library else []),
             'ready_timeout_s':30,'assets':{'scorer':{'source':str(script),'sha256':_identity(script)}}}}
     return {'adapter':'lm_eval_harness' if library else 'command','candidate_kind':'final_model' if library else 'code',
         'suite':'demo','modality':'llm','split':'test','feedback':'aggregate',

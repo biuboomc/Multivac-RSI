@@ -6,7 +6,7 @@ import sys
 from types import MappingProxyType
 
 import pytest
-from rsiplat.evaluators.inspect_ai import InspectAiAdapter, native_receipt, protocol_fingerprint
+from rsiplat_evals_frameworks.inspect_ai import InspectAiAdapter, native_receipt, protocol_fingerprint
 from rsiplat.monitor import payload_digest
 from rsiplat.evaluation_runtime import default_evaluation_registry
 from rsiplat.evaluation_runtime import evaluation_backend_from_config

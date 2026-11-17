@@ -3,7 +3,7 @@ import json
 from types import SimpleNamespace
 import pytest
 from rsiplat.compute.backend import BackendError
-from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
 from rsiplat.task_package import load_task_package
 from test_ai4ai_dpo_evaluation import PACKAGE,receipt
 

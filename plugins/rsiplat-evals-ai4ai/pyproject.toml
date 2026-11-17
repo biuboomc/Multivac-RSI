@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rsiplat-evals-ai4ai"
+version = "0.1.0"
+description = "AI4AI DPO evaluation plugin for rsiplat: formal replay of a DPO training recipe."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["rsiplat"]
+
+[project.entry-points."rsiplat.task_evaluations"]
+ai4ai-dpo-formal = "rsiplat_evals_ai4ai.ai4ai:Ai4aiDpoEvaluation [scorer]"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
-from rsiplat.score_backends.aar_evaluation import (AarEvaluationAdapter,AarMatchedBaseline,PUBLIC_METRICS,
+from rsiplat_evals_aar.aar_evaluation import (AarEvaluationAdapter,AarMatchedBaseline,PUBLIC_METRICS,
     evaluator_fingerprint,register_aar_evaluation,validate_weights)
-from rsiplat.score_backends.aar_native_composite import BENCHMARKS,SOURCE_SHA256
+from rsiplat_evals_aar.aar_native_composite import BENCHMARKS,SOURCE_SHA256
 
 
 ARCH={'architectures':['FixtureForCausalLM'],'model_type':'fixture'}
@@ -168,7 +168,7 @@ def test_final_reports_a_failed_capability_gate_as_a_result(tmp_path,gate):
     # s3-aar: the loop ran three attempts and the protocol scored the selected
     # candidate, but a failed capability gate was reported as a run failure.
     from types import SimpleNamespace
-    from rsiplat.task_evaluations.aar import AarSycophancyEvaluation
+    from rsiplat_evals_aar.aar import AarSycophancyEvaluation
     selected=model(tmp_path/'selected')
     run_dir=tmp_path/'run'
     receipt=run_dir/'heval/evaluation_runs/att-1/receipt.json'

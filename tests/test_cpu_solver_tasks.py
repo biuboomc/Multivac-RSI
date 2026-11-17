@@ -17,8 +17,8 @@ from rsiplat.compute.lease import Requester
 from rsiplat.config_snapshot import thaw_json
 from rsiplat.host import Host
 from rsiplat.run_config import RunConfig
-from rsiplat.score_backends.solver_checker import instance_score
-from rsiplat.task_evaluations.solver_checker import SolverCheckerEvaluation, finalize_source, reference_values
+from rsiplat_evals_solvers.solver_checker_backend import instance_score
+from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation, finalize_source, reference_values
 from rsiplat.task_package import load_task_package
 from rsiplat.task_setups.configured import ConfiguredTaskSetup
 from site_examples import example, site_patch

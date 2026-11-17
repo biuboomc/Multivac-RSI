@@ -15,8 +15,8 @@ from rsiplat.run_authority import RunAuthority, SCHEMA_VERSION
 from rsiplat.runner.trace_evidence import validate_native_trace
 from rsiplat.runner.trace_evidence import _decode
 from rsiplat.runner.native_checkpoint import validate_native_checkpoint
-from rsiplat.score_backends.ai4ai_dpo import validate_receipt, validate_source_patch
-from rsiplat.score_backends.ai4ai_dpo_provenance import audit_final_replays
+from rsiplat_evals_ai4ai.ai4ai_dpo import validate_receipt, validate_source_patch
+from rsiplat_evals_ai4ai.ai4ai_dpo_provenance import audit_final_replays
 
 
 def read(path):

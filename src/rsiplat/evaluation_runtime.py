@@ -55,178 +55,43 @@ def _create_evaluation(registry, kind, name, target, runtime_context):
     return registry.create(kind,name,**kwargs)
 
 
-def default_evaluation_registry() -> AdapterRegistry:
-    """The framework adapters this distribution ships and user plugins share one factory contract.
+#: The entry-point group an evaluation adapter registers into, by the name an
+#: evaluation target's ``adapter`` field selects. Each entry loads one object
+#: with two factories, ``adapter(target, runtime_context=None)`` and
+#: ``backend(target, runtime_context=None)``: the synchronous evaluation
+#: adapter and its asynchronous evaluation backend. Every framework adapter
+#: (lm-eval, inspect_ai, evalscope, ...) is a plugin that registers here;
+#: none of them is part of the platform, and this package names none of them.
+ADAPTER_GROUP = "rsiplat.evaluation_adapters"
 
-    None of them is part of the platform: each adapts one external evaluation
-    framework, and an evaluation plugin group (``task_evaluations.framework_group``)
-    selects any task that framework knows through it.
+
+def default_evaluation_registry(*, discover: bool = True) -> AdapterRegistry:
+    """The platform's two evaluation mechanisms, plus every installed evaluation adapter plugin.
+
+    The platform registers only what is a mechanism rather than a scorer:
+    ``command`` (run a configured evaluator command and read its receipt) and
+    ``evaluation_group`` (compose several configured targets into one
+    lifecycle). Everything that adapts an evaluation framework is found
+    through :data:`ADAPTER_GROUP` in every installed distribution, the way a
+    third party's adapter is, and is imported only when a target selects it.
+
+    ``discover=False`` skips the entry points: a worker has no distribution
+    metadata and registers the one adapter its request names instead
+    (:func:`register_adapter_reference`).
     """
-    from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter
-    from rsiplat.evaluators.inspect_ai import InspectAiAdapter
-    from rsiplat.evaluators.deepeval import DeepEvalAdapter
-    from rsiplat.evaluators.lmms_eval import LmmsEvalAdapter
-    from rsiplat.evaluators.ragas import RagasAdapter
-    from rsiplat.evaluators.lighteval import LightevalAdapter
-    from rsiplat.evaluators.evalscope import EvalscopeAdapter
-    from rsiplat.evaluators.vlmevalkit import VlmevalkitAdapter
-    from rsiplat.evaluators.opencompass import OpencompassAdapter
-    from rsiplat.evaluators.swebench import SwebenchAdapter
-    from rsiplat.evaluators.promptfoo import PromptfooAdapter
-    from rsiplat.evaluators.tau_bench import TauBenchAdapter
-    from rsiplat.evaluators.guidellm import GuidellmPerfAdapter
-    from rsiplat.evaluators.genai_perf import GenaiPerfProfileAdapter
     from rsiplat.evaluation_execution import configured_scoring_adapter
 
     registry = AdapterRegistry()
     def command_adapter(target,runtime_context=None):
         return configured_scoring_adapter(CommandEvaluationAdapter.from_target,target,runtime_context)
-    def lm_eval_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(LmEvalHarnessAdapter.from_target,target,runtime_context)
-    def inspect_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(InspectAiAdapter.from_target,target,runtime_context)
     registry.register("evaluation", "command", command_adapter)
-    registry.register("evaluation", "lm_eval_harness", lm_eval_adapter)
-    registry.register("evaluation", "inspect_ai", inspect_adapter)
-    def deepeval_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(DeepEvalAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "deepeval", deepeval_adapter)
-    def lmms_eval_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(LmmsEvalAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "lmms_eval", lmms_eval_adapter)
-    def ragas_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(RagasAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "ragas", ragas_adapter)
-    def lighteval_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(LightevalAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "lighteval", lighteval_adapter)
-    def evalscope_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(EvalscopeAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "evalscope", evalscope_adapter)
-    def swebench_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(SwebenchAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "swebench", swebench_adapter)
-    def promptfoo_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(PromptfooAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "promptfoo", promptfoo_adapter)
-    def vlmevalkit_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(VlmevalkitAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "vlmevalkit", vlmevalkit_adapter)
-    def opencompass_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(OpencompassAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "opencompass", opencompass_adapter)
-    def tau_bench_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(TauBenchAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "tau_bench", tau_bench_adapter)
-    def guidellm_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(GuidellmPerfAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "guidellm", guidellm_adapter)
-    def genai_perf_adapter(target,runtime_context=None):
-        return configured_scoring_adapter(GenaiPerfProfileAdapter.from_target,target,runtime_context)
-    registry.register("evaluation", "genai_perf", genai_perf_adapter)
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     def command_backend(target,runtime_context=None):
         command_adapter(target,runtime_context)
         return ThreadedEvaluationBackend(lambda configured:command_adapter(configured,runtime_context),
             EvaluationCapabilities(name="command",modalities=frozenset({"*"}),candidate_kinds=frozenset({"*"})))
     registry.register("evaluation_backend", "command", command_backend)
-    def lm_eval_backend(target,runtime_context=None):
-        lm_eval_adapter(target,runtime_context)
-        from rsiplat.evaluators.lm_eval_harness import capabilities as lm_eval_capabilities
-        return ThreadedEvaluationBackend(lambda configured:lm_eval_adapter(configured,runtime_context),
-            lm_eval_capabilities())
-    registry.register("evaluation_backend", "lm_eval_harness", lm_eval_backend)
-    def inspect_backend(target,runtime_context=None):
-        # Validate trusted task/protocol configuration before creating an
-        # executor or accepting an asynchronous evaluation handle.
-        inspect_adapter(target,runtime_context)
-        return ThreadedEvaluationBackend(lambda configured:inspect_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="inspect_ai", modalities=frozenset({"llm", "vlm", "agent"}),
-                candidate_kinds=frozenset({"code"})))
-    registry.register("evaluation_backend", "inspect_ai", inspect_backend)
-    def deepeval_backend(target,runtime_context=None):
-        deepeval_adapter(target,runtime_context)
-        return ThreadedEvaluationBackend(lambda configured:deepeval_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="deepeval", modalities=frozenset({"llm", "agent"}),
-                candidate_kinds=frozenset({"code"})))
-    registry.register("evaluation_backend", "deepeval", deepeval_backend)
-    def lmms_eval_backend(target,runtime_context=None):
-        # Validate the configuration before an executor exists, the way the
-        # other three do: a refusal has to arrive before a lease is taken.
-        lmms_eval_adapter(target,runtime_context)
-        return ThreadedEvaluationBackend(lambda configured:lmms_eval_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="lmms_eval", modalities=frozenset({"vlm", "llm"}),
-                candidate_kinds=frozenset({"weights", "final_model"})))
-    registry.register("evaluation_backend", "lmms_eval", lmms_eval_backend)
-    def ragas_backend(target,runtime_context=None):
-        ragas_adapter(target,runtime_context)
-        return ThreadedEvaluationBackend(lambda configured:ragas_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="ragas", modalities=frozenset({"llm", "agent"}),
-                candidate_kinds=frozenset({"code"})))
-    registry.register("evaluation_backend", "ragas", ragas_backend)
-    def lighteval_backend(target,runtime_context=None):
-        lighteval_adapter(target,runtime_context)
-        return ThreadedEvaluationBackend(lambda configured:lighteval_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="lighteval", modalities=frozenset({"llm"}),
-                candidate_kinds=frozenset({"*"})))
-    registry.register("evaluation_backend", "lighteval", lighteval_backend)
-    def evalscope_backend(target,runtime_context=None):
-        evalscope_adapter(target,runtime_context)
-        return ThreadedEvaluationBackend(lambda configured:evalscope_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="evalscope", modalities=frozenset({"llm", "vlm"}),
-                candidate_kinds=frozenset({"*"})))
-    registry.register("evaluation_backend", "evalscope", evalscope_backend)
-    def swebench_backend(target,runtime_context=None):
-        swebench_adapter(target,runtime_context)
-        # The candidate is a patch set rather than a model on disk, so the
-        # candidate kind is code the way the Inspect bridge's is.
-        return ThreadedEvaluationBackend(lambda configured:swebench_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="swebench", modalities=frozenset({"agent"}),
-                candidate_kinds=frozenset({"code"})))
-    registry.register("evaluation_backend", "swebench", swebench_backend)
-    def promptfoo_backend(target,runtime_context=None):
-        promptfoo_adapter(target,runtime_context)
-        # The candidate is the prompts, which is code the way the Inspect
-        # bridge's candidate is; the model is the task's provider.
-        return ThreadedEvaluationBackend(lambda configured:promptfoo_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="promptfoo", modalities=frozenset({"llm", "agent"}),
-                candidate_kinds=frozenset({"code"})))
-    registry.register("evaluation_backend", "promptfoo", promptfoo_backend)
-    def vlmevalkit_backend(target,runtime_context=None):
-        vlmevalkit_adapter(target,runtime_context)
-        return ThreadedEvaluationBackend(lambda configured:vlmevalkit_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="vlmevalkit", modalities=frozenset({"vlm"}),
-                candidate_kinds=frozenset({"*"})))
-    registry.register("evaluation_backend", "vlmevalkit", vlmevalkit_backend)
-    def opencompass_backend(target,runtime_context=None):
-        opencompass_adapter(target,runtime_context)
-        return ThreadedEvaluationBackend(lambda configured:opencompass_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="opencompass", modalities=frozenset({"llm"}),
-                candidate_kinds=frozenset({"*"})))
-    registry.register("evaluation_backend", "opencompass", opencompass_backend)
-    def tau_bench_backend(target,runtime_context=None):
-        tau_bench_adapter(target,runtime_context)
-        return ThreadedEvaluationBackend(lambda configured:tau_bench_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="tau_bench", modalities=frozenset({"agent"}),
-                candidate_kinds=frozenset({"*"})))
-    registry.register("evaluation_backend", "tau_bench", tau_bench_backend)
-    def guidellm_backend(target,runtime_context=None):
-        guidellm_adapter(target,runtime_context)
-        # The candidate is the deployment under test, not a model on disk, so
-        # the candidate kind is code the same way the Inspect bridge's is.
-        return ThreadedEvaluationBackend(lambda configured:guidellm_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="guidellm", modalities=frozenset({"llm"}),
-                candidate_kinds=frozenset({"code"})))
-    registry.register("evaluation_backend", "guidellm", guidellm_backend)
-    def genai_perf_backend(target,runtime_context=None):
-        genai_perf_adapter(target,runtime_context)
-        # The candidate is the deployment under test, not a model on disk, so
-        # the candidate kind is code, the same way guidellm's is.
-        return ThreadedEvaluationBackend(lambda configured:genai_perf_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="genai_perf", modalities=frozenset({"llm"}),
-                candidate_kinds=frozenset({"code"})))
-    registry.register("evaluation_backend", "genai_perf", genai_perf_backend)
-    from rsiplat.evaluators.group import GroupEvaluationAdapter
+    from rsiplat.evaluation_group import GroupEvaluationAdapter
     def group_adapter(target,runtime_context=None):
         return GroupEvaluationAdapter(target,registry,runtime_context)
     def group_backend(target,runtime_context=None):
@@ -237,7 +102,66 @@ def default_evaluation_registry() -> AdapterRegistry:
                                    candidate_kinds=frozenset({'*'})))
     registry.register('evaluation','evaluation_group',group_adapter)
     registry.register('evaluation_backend','evaluation_group',group_backend)
+    if discover:
+        from rsiplat.plugin_reference import installed
+        for entry in sorted(installed(ADAPTER_GROUP), key=lambda item: item.name):
+            _register_entry(registry, entry.name, entry.load, str(entry.value))
     return registry
+
+
+def _register_entry(registry, name, load, reference):
+    """Register one adapter plugin under both kinds, importing it only when a target selects it."""
+    def lazy(kind):
+        def factory(target, runtime_context=None):
+            registration = load()
+            make = getattr(registration, kind, None)
+            if not callable(make):
+                raise EvaluationRuntimeError(ADAPTER_GROUP + ":" + name + " has no " + kind + " factory")
+            return make(target, runtime_context)
+        return factory
+    metadata = {"entry_point": reference, "group": ADAPTER_GROUP}
+    registry.register("evaluation", name, lazy("adapter"), metadata=metadata)
+    registry.register("evaluation_backend", name, lazy("backend"), metadata=metadata)
+
+
+def adapter_reference(name: str) -> str | None:
+    """``module:attr`` of the installed plugin registering adapter ``name``; ``None`` for a core transport adapter.
+
+    At most one installed distribution may register a name. What a worker
+    imports for a target is this reference, never a name it would have to
+    look up in metadata it does not have. A name no distribution registers
+    (one a caller registered in its own registry, or one an explicitly
+    selected ``rsiplat.adapters`` plugin supplies) has no reference either.
+    """
+    if name in {"command", "evaluation_group"}:
+        return None
+    from rsiplat.plugin_reference import installed
+    matches = [entry for entry in installed(ADAPTER_GROUP) if entry.name == name]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise EvaluationRuntimeError("evaluation adapter " + repr(name) + " requires exactly one "
+                                     + ADAPTER_GROUP + " entry point; found " + str(len(matches)))
+    return str(matches[0].value).partition(" ")[0].strip()
+
+
+def adapter_package(name: str) -> str:
+    """The top-level package whose code a worker needs to run adapter ``name``."""
+    reference = adapter_reference(name)
+    return "rsiplat" if reference is None else reference.partition(":")[0].partition(".")[0]
+
+
+def register_adapter_reference(registry, name: str, reference: str) -> None:
+    """Register adapter ``name`` from an explicit ``module:attr`` (a worker's request carries it)."""
+    module, separator, attribute = str(reference).partition(":")
+    if not module or not separator or not attribute:
+        raise EvaluationRuntimeError("evaluation adapter reference must be module:attr: " + repr(reference))
+
+    def load():
+        import functools
+        import importlib
+        return functools.reduce(getattr, attribute.split("."), importlib.import_module(module))
+    _register_entry(registry, name, load, reference)
 
 
 def evaluation_adapter_from_config(target: Mapping[str, object], *, registry: AdapterRegistry | None = None,
@@ -402,4 +326,5 @@ class CommandEvaluationAdapter:
         return {"adapter": receipt.adapter, "metrics": selected}
 
 
-__all__ = ["CommandEvaluationAdapter", "EvaluationRuntimeError", "default_evaluation_registry", "evaluation_adapter_from_config"]
+__all__ = ["ADAPTER_GROUP", "CommandEvaluationAdapter", "EvaluationRuntimeError", "adapter_package", "adapter_reference",
+           "default_evaluation_registry", "evaluation_adapter_from_config", "register_adapter_reference"]

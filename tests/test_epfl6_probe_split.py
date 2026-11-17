@@ -69,7 +69,7 @@ def roles(options):
     override any of them, so neither is written out here: a run that renamed a
     split would still be checked against its own names.
     """
-    from rsiplat.task_evaluations.solver_checker import SolverCheckerEvaluation
+    from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation
 
     declared = dict(options.get("evaluation", {}).get("options", {}))
     signature = inspect.signature(SolverCheckerEvaluation.__init__).parameters

@@ -37,6 +37,13 @@ RELEASE_NAME = "AC001"
 # in the whole host-side package, and a caller that only wants to print the
 # product's name should not depend on that having succeeded.
 
+# A source tree may carry plugin distributions as source (``plugins/<dist>/``),
+# and a snapshot's plugins have to be the snapshot's commit's plugins. This only
+# extends ``sys.path``; no plugin is imported or named (rsiplat.plugin_trees).
+from rsiplat.plugin_trees import activate as _activate_plugin_trees  # noqa: E402
+
+_activate_plugin_trees()
+
 from rsiplat.agent import AgentContext  # noqa: E402
 from rsiplat.agent_driver import (
     AgentDriver,
@@ -88,7 +95,6 @@ from rsiplat.adapters import (
     ModelServingAdapterBridge,
 )
 from rsiplat.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
-from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter, LmEvalRuntimeError
 from rsiplat.ownership import OwnershipVerdict, audit_agent_owned_run
 from rsiplat.source_candidate import SourceCandidateAdapter, SourceCandidatePolicy, SourceCandidateReceipt
 from rsiplat.candidate import ArtifactRef, Candidate
@@ -195,8 +201,6 @@ __all__ = [
     "ModelServingAdapterBridge",
     "CommandEvaluationAdapter",
     "EvaluationRuntimeError",
-    "LmEvalHarnessAdapter",
-    "LmEvalRuntimeError",
     "OwnershipVerdict",
     "audit_agent_owned_run",
     "SourceCandidateAdapter",

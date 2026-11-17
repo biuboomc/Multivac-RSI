@@ -16,7 +16,7 @@ import pytest
 from rsiplat.eval_broker import EvalBroker
 from rsiplat.eval_contract import load_eval_profile
 from rsiplat.heval import _contains_gold_leak
-from rsiplat.score_backends.rsibench_gpqa_projection import (
+from rsiplat_evals_rsibench.rsibench_gpqa_projection import (
     RSIBENCH_AGENT_VISIBLE_RESULT_FIELDS,
     RSIBENCH_FORBIDDEN_SUBSTRINGS,
     is_rsibench_gpqa_profile,

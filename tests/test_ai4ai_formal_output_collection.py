@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError
-from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+from rsiplat_evals_ai4ai.ai4ai_dpo import DpoProtocolError
+from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
 from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.artifacts import ArtifactStore
 from rsiplat.compute.lease import LeaseSpec,Role,ExecResult,LeaseReceipt,LeaseState,Usage

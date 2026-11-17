@@ -10,7 +10,7 @@ from rsiplat.training import TrainingPlan
 from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.service_receipts import ReceiptCapture
 from rsiplat.operation_record import OperationRecord
-from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
 from conformance.test_tracked_execution_conformance import TrackingBackend
 from test_ai4ai_dpo_evaluation import PACKAGE,receipt
 from rsiplat.task_package import load_task_package
@@ -83,10 +83,10 @@ def test_outer_handle_recovers_through_real_runner_and_original_cpu_settlement(r
     from pathlib import Path
     from rsiplat.evaluation_backend import _digest
     from rsiplat.evaluation_runtime import default_evaluation_registry,evaluation_backend_from_config
-    from rsiplat.score_backends.ai4ai_dpo_evaluation import register_dpo_evaluation
-    from rsiplat.score_backends import ai4ai_dpo_lease as module
+    from rsiplat_evals_ai4ai.ai4ai_dpo_evaluation import register_dpo_evaluation
+    from rsiplat_evals_ai4ai import ai4ai_dpo_lease as module
     from test_ai4ai_dpo_evaluation import patch,configured,IMAGE,PROTOCOL
-    from rsiplat.score_backends.ai4ai_dpo import validate_source_patch
+    from rsiplat_evals_ai4ai.ai4ai_dpo import validate_source_patch
     runner,compute_backend,evidence,profile,checkpoint,summary,proxy=recovery
     monkeypatch.setattr(module.uuid,'uuid4',lambda:SimpleNamespace(hex='1234567890'+'a'*22))
     runner.forbidden_agent_root=runner.host.workspace

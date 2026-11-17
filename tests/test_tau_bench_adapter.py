@@ -25,7 +25,7 @@ import textwrap
 
 import pytest
 
-from rsiplat.evaluators.tau_bench import (BASE_VARIABLES, DISTRIBUTION, DRIVER_SHA256,
+from rsiplat_evals_frameworks.tau_bench import (BASE_VARIABLES, DISTRIBUTION, DRIVER_SHA256,
                                            DRIVER_TEMPLATE, ENVIRONMENTS, KEY_VARIABLE,
                                            STRATEGIES, TauBenchAdapter,
                                            TauBenchConfigurationError, TauBenchRuntimeError,

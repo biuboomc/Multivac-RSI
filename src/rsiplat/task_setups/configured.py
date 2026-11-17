@@ -645,6 +645,7 @@ class ConfiguredTaskSetup:
         because the setup is built from its own options and the package root is
         the run's. The run calls this before any plugin hook.
         """
+        self._package_root = root
         if self._plugin is None:
             self._plugin = load_task_evaluation(
                 self.evaluation_config["plugin"], self.evaluation_config.get("options", {}),
@@ -897,6 +898,13 @@ class ConfiguredTaskSetup:
         self.context.private_dir = host.run_dir / "control/task"
         self.context.private_dir.mkdir(parents=True)
         self.context.resume = False
+        # Which distribution the evaluation came from, and the digest of its
+        # package: no evaluation is the platform's, so the run records whose it ran.
+        from rsiplat.task_evaluation import evaluation_provenance
+        journal = getattr(host, "trajectory_journal", None)
+        if journal is not None:
+            journal().append("evaluation_plugin_provenance", **evaluation_provenance(
+                self.evaluation_config["plugin"], package_root=getattr(self, "_package_root", None)))
         freeze = getattr(self.plugin, "freeze", None)
         facts = dict(freeze(self.context) or {}) if freeze is not None else {}
         stage = host.run_dir / "agent_stage"

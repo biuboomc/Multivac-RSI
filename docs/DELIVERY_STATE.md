@@ -6,7 +6,7 @@
 
 ## 一、各契约里适配的库的数量
 
-2026-11-10 新增：`swebench` 的评分路径有了适配器（`rsiplat.evaluators.swebench:SwebenchAdapter`，在默认评测注册表里以 `swebench` 之名登记），所以运行配置现在可以按名字选它。它只适配**评分**：产生日志要容器，那是运行的工作；把日志变成数字是这个库的工作。标准答案（FAIL_TO_PASS / PASS_TO_PASS）只从数据集或指定的本地副本来，**绝不从候选来**——否则候选在给自己判分。
+2026-11-10 新增：`swebench` 的评分路径有了适配器（`rsiplat_evals_frameworks.swebench:SwebenchAdapter`，在默认评测注册表里以 `swebench` 之名登记），所以运行配置现在可以按名字选它。它只适配**评分**：产生日志要容器，那是运行的工作；把日志变成数字是这个库的工作。标准答案（FAIL_TO_PASS / PASS_TO_PASS）只从数据集或指定的本地副本来，**绝不从候选来**——否则候选在给自己判分。
 
 "适配"指**有平台适配器代码、运行配置可以按名字选它**——也就是状态落在
 `adapter_unverified` / `smoke_verified` / `implemented` 三者之一
@@ -75,7 +75,7 @@ deepeval 4.3.2 镜像、Python 3.12.14，23.7 秒 exit 0，job
 不是 GPU（见[库支持矩阵](LIBRARY_SUPPORT.md)）。
 
 `lmms_eval` 是 2026-11-04 写的第五个，当天就跑成了，是 `smoke_verified`：
-代码在 `rsiplat.evaluators.lmms_eval:LmmsEvalAdapter`，运行配置能按名字选它，
+代码在 `rsiplat_evals_frameworks.lmms_eval:LmmsEvalAdapter`，运行配置能按名字选它，
 35 个测试用一个放在 worker `PYTHONPATH` 上的 stub 覆盖了它的契约。
 它**不是**文本 harness 那个桥的子类，因为 lmms-eval 0.7.4 的命令行有五处不一样是要命的，
 每一处都是从 wheel 里读出来的而不是继承来的：`--model_args`／`--gen_kwargs` 是逗号分隔的
@@ -267,25 +267,29 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
 逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。
 
-## 三、平台里还有多少是单个 benchmark 的代码
+## 三、评测插件代码里有多少只属于一个 benchmark
 
+没有一个评测是平台的：GPQA、AIME、Harbor、AAR、ai4ai、求解器和框架适配器都在 `plugins/`
+下各自的发行包里，平台只经 entry point 找到它们（[评测插件组](EVALUATION_PLUGIN_GROUPS.md) §7）。
 `scripts/report_benchmark_code.py` 顺 import 图再顺字符串（worker 侧模块是按名字投递的），
-把 `score_backends/` 的每个文件归给能到它的评测，再和"出厂配置到底选了什么"join：
+把这些发行包的每个文件归给能到它的评测，再和"出厂配置到底选了什么"join：
 
 | | 文件 | 行 |
 | --- | --- | --- |
-| 只属于一个 benchmark，可以搬进它的任务包 | 20 | **3368** |
-| 多个 benchmark 共用，留在平台 | 15 | 4175 |
+| 只属于一个 benchmark，可以再搬进它的任务包 | 40 | **9987** |
+| 多个评测或 benchmark 共用，留在插件发行包里 | 24 | 6780 |
 | 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
-| 什么都到不了，`src/` 和 `examples/` 里也没东西提到 | 2 | 373 |
-| 合计（不含 1 行的 `__init__.py`） | **38** | **7923** |
+| 什么都到不了，`src/`、`plugins/` 和 `examples/` 里也没东西提到 | 2 | 375 |
+| 合计（不含 1 行的 `__init__.py`） | **67** | **17149** |
 
-共用的 13 个文件分成六组：`solver_checker`（580 行，被 16 个任务包和 26 份配置按名字选）、
-`ai4ai_dpo*` 六个文件（1423 行，2 份配置）、`harbor_*` 两个（397 行，1 个任务包和 2 份配置）、
-`rsibench_gpqa_*` 两个（386 行，两个评测都能到）、
-`plan_harness`（396 行，`checked-plan-harness`，4 份 AISLE 配置）、`dsh_harness_worker`（121 行，
-`rsibench-gpqa-harness` 和 `checked-plan-harness` 两个评测都用）——它们不是写死的任务配置，而是多个任务
-按名字选的平台能力。
+"可以再搬"的 40 个文件 9987 行里，13 个是各只被一个评测目标选的框架适配器，留在
+`rsiplat-evals-frameworks` 更合适；其余是四个 GPU benchmark 的代码，搬之前都要那个 benchmark
+自己的一次运行来证明。共用的 24 个文件分成几组：`solver_checker*`（两个评测都能到）、
+`ai4ai*` 七个文件（2 份配置）、`harbor*` 五个（两个评测）、`rsibench_gpqa_*` 与 `gpqa`、
+`plan_harness*`（`checked-plan-harness`，4 份 AISLE 配置）、`dsh_harness_worker` 和
+`harness_session_evidence`（`rsiplat-evals-harness-support`，`rsibench-gpqa-harness` 和
+`checked-plan-harness` 两个评测都用），以及框架发行包的 `registrations` 和 `lm_eval_harness`、
+`lmms_eval`——它们不是写死的任务配置，而是多个任务按名字选的插件能力。
 脚本自己对账：桶里的文件数和行数必须等于目录里的，因为它一度只覆盖了 35 个文件里的 34 个而没有任何提示。
 量的方法和它错过的几次见[插件引用](PLUGIN_REFERENCES.md)。
 

@@ -10,7 +10,7 @@ import threading
 import pytest
 
 from rsiplat.tool_rpc import FileToolRpcHost
-from rsiplat.score_backends.godel_lease import provider_model_call
+from rsiplat_evals_solvers.godel_lease import provider_model_call
 from rsiplat.evaluation_backend import EvaluationExecutionError
 
 
@@ -32,10 +32,11 @@ def test_solver_actor_receives_prompts_only_and_uses_rpc(tmp_path):
     thread = threading.Thread(target=rpc.serve, args=(stop,), daemon=True)
     thread.start()
     try:
-        program = Path(__file__).parents[1] / "src/rsiplat/score_backends/godel_solver_worker.py"
+        program = Path(__file__).parents[1] / "plugins/rsiplat-evals-solvers/src/rsiplat_evals_solvers/godel_solver_worker.py"
         output = tmp_path / "predictions.jsonl"
         run = subprocess.run([sys.executable, "-I", str(program), "--solver", str(solver),
-            "--inputs", str(inputs), "--queue", str(tmp_path / "queue"), "--output", str(output)],
+            "--inputs", str(inputs), "--queue", str(tmp_path / "queue"), "--output", str(output),
+            "--runtime-src", str(Path(__file__).parents[1] / "src")],
             capture_output=True, text=True, timeout=15)
         assert run.returncode == 0, run.stderr
         row = json.loads(output.read_text())
@@ -106,10 +107,11 @@ def test_concurrent_solver_rows_overlap_and_keep_prediction_order(tmp_path):
     thread = threading.Thread(target=rpc.serve, args=(stop,), daemon=True)
     thread.start()
     try:
-        program = Path(__file__).parents[1] / "src/rsiplat/score_backends/godel_solver_worker.py"
+        program = Path(__file__).parents[1] / "plugins/rsiplat-evals-solvers/src/rsiplat_evals_solvers/godel_solver_worker.py"
         output = tmp_path / "predictions.jsonl"
         run = subprocess.run([sys.executable, "-I", str(program), "--solver", str(solver), "--inputs", str(inputs),
-            "--queue", str(tmp_path / "queue"), "--output", str(output), "--concurrency", "3"],
+            "--queue", str(tmp_path / "queue"), "--output", str(output), "--concurrency", "3",
+            "--runtime-src", str(Path(__file__).parents[1] / "src")],
             capture_output=True, text=True, timeout=60)
         assert run.returncode == 0, run.stderr
         rows = [json.loads(line) for line in output.read_text().splitlines()]
@@ -139,10 +141,11 @@ def test_a_failed_concurrent_row_fails_the_worker(tmp_path):
     thread = threading.Thread(target=rpc.serve, args=(stop,), daemon=True)
     thread.start()
     try:
-        program = Path(__file__).parents[1] / "src/rsiplat/score_backends/godel_solver_worker.py"
+        program = Path(__file__).parents[1] / "plugins/rsiplat-evals-solvers/src/rsiplat_evals_solvers/godel_solver_worker.py"
         output = tmp_path / "predictions.jsonl"
         run = subprocess.run([sys.executable, "-I", str(program), "--solver", str(solver), "--inputs", str(inputs),
-            "--queue", str(tmp_path / "queue"), "--output", str(output), "--concurrency", "2"],
+            "--queue", str(tmp_path / "queue"), "--output", str(output), "--concurrency", "2",
+            "--runtime-src", str(Path(__file__).parents[1] / "src")],
             capture_output=True, text=True, timeout=60)
         assert run.returncode != 0
         assert [json.loads(line)["index"] for line in output.read_text().splitlines()] == [0, 1][:len(output.read_text().splitlines())]

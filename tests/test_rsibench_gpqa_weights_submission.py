@@ -13,9 +13,9 @@ import pytest
 from rsiplat.eval_broker import EvalBroker, EvalBrokerError
 from rsiplat.compute.lease import MachineEntry
 from rsiplat.iteration_stop import IterationStop
-from rsiplat.score_backends.rsibench_gpqa_weights import GpqaWeightsScorer
-from rsiplat.score_backends import rsibench_gpqa_weights as scorer_module
-from rsiplat.score_backends.rsibench_gpqa_projection import diagnostics_from_host_meta
+from rsiplat_evals_rsibench.rsibench_gpqa_weights import GpqaWeightsScorer
+from rsiplat_evals_rsibench import rsibench_gpqa_weights as scorer_module
+from rsiplat_evals_rsibench.rsibench_gpqa_projection import diagnostics_from_host_meta
 from rsiplat.task_package import load_task_package
 
 

@@ -9,8 +9,8 @@ import tarfile
 import pytest
 
 from rsiplat.artifacts import ArtifactStore
-from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
-from rsiplat.score_backends.ai4ai_dpo_provenance import audit_final_replays, audit_replay, verify_formal_artifacts
+from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+from rsiplat_evals_ai4ai.ai4ai_dpo_provenance import audit_final_replays, audit_replay, verify_formal_artifacts
 from test_ai4ai_dpo_audit import receipt
 
 

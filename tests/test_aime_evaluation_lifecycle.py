@@ -7,8 +7,8 @@ import pytest
 from rsiplat.config_snapshot import thaw_json
 from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
 from rsiplat.monitor import payload_digest
-from rsiplat.posttrain_official_runner import _weight_fingerprint
-from rsiplat.score_backends.aime_evaluation import register_aime_evaluation
+from rsiplat_evals_posttrain.posttrain_official_runner import _weight_fingerprint
+from rsiplat_evals_posttrain.aime_evaluation import register_aime_evaluation
 
 
 def model(tmp_path):
@@ -65,7 +65,7 @@ def test_aime_reports_declared_accuracy_and_restores_completed_receipt(tmp_path)
     {"accuracy": True}, {"model_sha256": "wrong"}, {"weight_fingerprint": "wrong"},
     {"evaluator_fingerprint": "wrong"}])
 def test_partial_or_mismatched_aime_receipts_rejected(tmp_path, change):
-    from rsiplat.score_backends.aime_evaluation import AimeEvaluationAdapter
+    from rsiplat_evals_posttrain.aime_evaluation import AimeEvaluationAdapter
     path = model(tmp_path)
     raw = raw_result(path, "fixed")
     raw.update(change)
@@ -87,7 +87,7 @@ def test_target_mismatch_rejected_before_evaluator(change):
 
 
 def test_adapter_only_checkpoint_rejected_before_runner(tmp_path):
-    from rsiplat.score_backends.aime_evaluation import AimeEvaluationAdapter
+    from rsiplat_evals_posttrain.aime_evaluation import AimeEvaluationAdapter
     path = model(tmp_path)
     (path / "model.safetensors").rename(path / "adapter_model.safetensors")
     calls = []

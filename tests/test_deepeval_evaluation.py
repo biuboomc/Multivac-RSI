@@ -16,7 +16,7 @@ import textwrap
 import pytest
 
 from rsiplat.evaluation_runtime import EvaluationRuntimeError, default_evaluation_registry
-from rsiplat.evaluators.deepeval import (DeepEvalConfigurationError, METRICS, REPORTED,
+from rsiplat_evals_frameworks.deepeval import (DeepEvalConfigurationError, METRICS, REPORTED,
                                          DeepEvalAdapter, candidate_digest,
                                          protocol_fingerprint, read_cases)
 

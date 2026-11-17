@@ -12,7 +12,7 @@ against networktools), then run, for example:
 Each ``instances/<set>/<id>-{net,tm,scenario}.json`` triple becomes
 ``instances/<id>/{net,tm,scenario}.json``; the set selects the split (default
 setA=dev, setB=validation, setX=test). Reference objectives come afterwards from
-``python -m rsiplat.task_evaluations.solver_checker references`` with the
+``python -m rsiplat_evals_solvers.solver_checker references`` with the
 baseline (plain IGP routing); ``finalize`` then pins the source.
 """
 import argparse

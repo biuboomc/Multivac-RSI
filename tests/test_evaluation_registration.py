@@ -1,8 +1,10 @@
 """What the evaluation registration group holds, and what each entry says it is.
 
 This group is the evaluation domain's one registration point. Every entry is an
-evaluation plugin, not part of the platform -- they only ship inside the
-rsiplat distribution for now (docs/EVALUATION_PLUGIN_GROUPS.md) -- and an entry
+evaluation plugin, not part of the platform: the core distribution registers
+only the `layer` selection, and every scorer comes from a plugin distribution
+(docs/EVALUATION_PLUGIN_GROUPS.md section 7). Everything here reads the group
+across every installed distribution, not the core's metadata alone. An entry
 that scores nothing has to say so rather than be found out by a reader who opens
 the module. Both halves are measured here: every registered entry declares a role,
 and the role agrees with the plugin the entry loads.
@@ -45,7 +47,17 @@ def test_every_registered_evaluation_declares_one_known_role():
     roles = registered_roles()
     assert roles, "the group resolves to nothing; src/rsiplat.egg-info may be missing or stale"
     assert set(roles.values()) <= set(ROLES), sorted(set(roles.values()) - set(ROLES))
-    assert len(roles) == len(plugin_reference.installed(ENTRY_POINT_GROUP))
+    entries = plugin_reference.installed(ENTRY_POINT_GROUP)
+    assert len(roles) == len(entries)
+    providers = {getattr(entry.dist, "name", None) for entry in entries}
+    assert len(providers) > 1, "only one distribution registers evaluations: %s" % providers
+
+
+def test_the_core_distribution_registers_no_scorer():
+    """Every scorer is a plugin distribution's; the core keeps the selection only."""
+    core = {entry.name for entry in plugin_reference.installed(ENTRY_POINT_GROUP)
+            if getattr(entry.dist, "name", None) == "rsiplat"}
+    assert core == SELECTION_ENTRIES, sorted(core)
 
 
 def test_the_entries_that_score_nothing_are_exactly_the_ones_we_say_they_are():

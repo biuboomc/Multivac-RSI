@@ -10,9 +10,9 @@ from types import SimpleNamespace
 import pytest
 
 from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError, validate_source_patch
+from rsiplat_evals_ai4ai.ai4ai_dpo import DpoProtocolError, validate_source_patch
 from rsiplat.task_package import load_task_package
-from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
+from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
 import site_examples
 
 
@@ -114,7 +114,7 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
     from host_operation_compute_fixture import ObservedHostComputeFixture
     from rsiplat.compute.lease import Role
     from rsiplat.artifacts import ArtifactStore
-    from rsiplat.score_backends.ai4ai_dpo_runtime import build_dpo_runtime
+    from rsiplat_evals_ai4ai.ai4ai_dpo_runtime import build_dpo_runtime
     store=ArtifactStore(tmp_path/'artifacts')
     agent=tmp_path/'agent';agent.mkdir()
     class Compute:
@@ -193,7 +193,7 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
     final = tmp_path / "private" / "ifeval_input_data.jsonl"
     final.parent.mkdir()
     final.write_text("hidden\n")
-    from rsiplat.score_backends import ai4ai_dpo_lease
+    from rsiplat_evals_ai4ai import ai4ai_dpo_lease
     import hashlib
     pins = {"formal": hashlib.sha256(final.read_bytes()).hexdigest(),
             "ultrafeedback_train": hashlib.sha256(train_shard.read_bytes()).hexdigest(),
@@ -225,7 +225,7 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
 
 def test_formal_selects_best_of_latest_three_loadable_checkpoints(tmp_path: Path, monkeypatch):
     import sys
-    from rsiplat.score_backends import ai4ai_dpo_score_checkpoints as worker
+    from rsiplat_evals_ai4ai import ai4ai_dpo_score_checkpoints as worker
     root = tmp_path / "checkpoints"
     root.mkdir()
     for step in (1, 2, 10, 20):
@@ -259,7 +259,7 @@ def test_formal_selects_best_of_latest_three_loadable_checkpoints(tmp_path: Path
 @pytest.mark.parametrize("example", ["ai4ai_dpo_configured.json"])
 def test_package_roles_admit_the_fixed_replay_leases(example):
     """Formal scoring needs its GPU lease; the package policy must not reject it."""
-    from rsiplat.score_backends.ai4ai_dpo_lease import replay_lease_specs, replay_task_spec
+    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import replay_lease_specs, replay_task_spec
 
     def find(value):
         if isinstance(value, dict):

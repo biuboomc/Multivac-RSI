@@ -15,8 +15,8 @@ def isolated_scoring_record(runner,compute):
         'formal':getattr(runner,'final_file',Path('/fixture/formal'))})
     runner.host.trajectory_journal=lambda:SimpleNamespace(append=lambda *a,**kw:None)
 
-from rsiplat.score_backends.ai4ai_dpo_runtime import build_dpo_runtime, resolve_layout
-from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
+from rsiplat_evals_ai4ai.ai4ai_dpo_runtime import build_dpo_runtime, resolve_layout
+from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
 from rsiplat.candidate import ArtifactRef
 from rjob_site import rjob_site
 from rsiplat.service_execution import ServiceExecutionPolicy

@@ -19,7 +19,7 @@ import textwrap
 
 import pytest
 
-from rsiplat.evaluators.evalscope import (DISTRIBUTION, EVAL_TYPE, KEY_VARIABLE, REPORT_SCHEMA,
+from rsiplat_evals_frameworks.evalscope import (DISTRIBUTION, EVAL_TYPE, KEY_VARIABLE, REPORT_SCHEMA,
                                           EvalscopeAdapter, EvalscopeRuntimeError,
                                           _metric_errors, _metric_label, _report_metrics)
 from rsiplat.evaluation_runtime import default_evaluation_registry

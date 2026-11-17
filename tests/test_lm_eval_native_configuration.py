@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter, LmEvalRuntimeError
+from rsiplat_evals_frameworks.lm_eval_harness import LmEvalHarnessAdapter, LmEvalRuntimeError
 from rsiplat.monitor import payload_digest
 
 

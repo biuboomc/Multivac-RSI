@@ -201,9 +201,9 @@ def test_invalid_configuration_is_rejected_before_plugin_load(tmp_path, plugin, 
 
 def test_registered_plugins_satisfy_the_protocol():
     from rsiplat.task_evaluation import validate_task_evaluation
-    from rsiplat.task_evaluations.aime import AimeOfficialEvaluation
-    from rsiplat.task_evaluations.godel import GodelSolverEvaluation
-    from rsiplat.task_evaluations.gpqa import GpqaWeightsEvaluation
+    from rsiplat_evals_posttrain.aime import AimeOfficialEvaluation
+    from rsiplat_evals_solvers.godel import GodelSolverEvaluation
+    from rsiplat_evals_rsibench.gpqa import GpqaWeightsEvaluation
     validate_task_evaluation(GpqaWeightsEvaluation())
     validate_task_evaluation(GodelSolverEvaluation(evaluator_compute={}, image="i", policy_model={}, datasets={},
                                                   reference_id="initial"))
@@ -212,7 +212,7 @@ def test_registered_plugins_satisfy_the_protocol():
 
 
 def test_gpqa_candidate_source_selects_which_checkpoints_are_scoreable():
-    from rsiplat.task_evaluations.gpqa import GpqaWeightsEvaluation
+    from rsiplat_evals_rsibench.gpqa import GpqaWeightsEvaluation
     assert GpqaWeightsEvaluation().require_training_service is True
     assert GpqaWeightsEvaluation(candidate_source="agent").require_training_service is False
     with pytest.raises(ValueError, match="candidate_source"):
@@ -279,7 +279,11 @@ def test_configured_examples_select_one_setup_and_a_registered_plugin(name):
     assert config.task_setup == "configured"
     options = thaw_json(config.task_setup_options)
     setup = ConfiguredTaskSetup(**options)
-    assert type(setup.plugin).__module__.startswith("rsiplat.task_evaluations.")
+    # Loaded through the entry point of the plugin distribution that registers it.
+    from rsiplat.task_evaluation import resolve_task_evaluation
+    entry, _options = resolve_task_evaluation(options["evaluation"]["plugin"], {})
+    assert type(setup.plugin).__module__ == entry.value.partition(":")[0].strip()
+    assert not type(setup.plugin).__module__.startswith("rsiplat.")
     for ref in options.get("agent", {}).get("brief", ()):
         assert (config.package / ref.split(":", 1)[1]).is_file()
 
@@ -340,7 +344,7 @@ def test_restore_is_refused_for_plugins_without_resume_support(tmp_path, plugin)
 
 
 def test_godel_retry_and_concurrency_are_optional_validated_protocol_fields():
-    from rsiplat.task_evaluations.godel import GodelSolverEvaluation
+    from rsiplat_evals_solvers.godel import GodelSolverEvaluation
     policy = {"base_url": "http://provider/v1", "model": "m", "api_key_env": "KEY", "temperature": 0.0,
               "max_tokens": 8, "timeout_s": 60, "max_calls_per_row": 1, "max_total_tokens": 100,
               "output_limit_parameter": "max_tokens"}
@@ -359,7 +363,7 @@ def test_godel_retry_and_concurrency_are_optional_validated_protocol_fields():
 
 
 def test_godel_budget_scope_is_an_optional_validated_protocol_field():
-    from rsiplat.task_evaluations.godel import GodelSolverEvaluation
+    from rsiplat_evals_solvers.godel import GodelSolverEvaluation
     policy = {"base_url": "http://provider/v1", "model": "m", "api_key_env": "KEY", "temperature": 0.0,
               "max_tokens": 8, "timeout_s": 60, "max_calls_per_row": 1, "max_total_tokens": 100,
               "output_limit_parameter": "max_tokens"}

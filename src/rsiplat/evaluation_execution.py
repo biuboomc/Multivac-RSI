@@ -32,16 +32,23 @@ def _identity(path):
     return payload_digest(kind='code',answers={},path=path)
 
 
-def runtime_source_identity():
-    """Identity of the package transferred to workers, excluding bytecode caches."""
-    root=Path(__file__).parent
+def runtime_source_identity(packages=()):
+    """Identity of the runtime transferred to workers, excluding bytecode caches.
+
+    The runtime is ``rsiplat`` plus the top-level ``packages`` a plugin names
+    (:func:`rsiplat.plugin_trees.runtime_packages`), each at ``<package>/`` --
+    the layout the worker receives it in, so this is the digest
+    ``payload_digest`` computes over that directory. A plugin's own code
+    reaches the worker this way, pinned beside the platform's, and never
+    because a distribution happens to be installed in the worker's image.
+    """
+    from rsiplat.plugin_trees import package_files, runtime_packages
+    files=[]
+    for package in ('rsiplat',*runtime_packages(list(packages))):
+        files.extend((PurePosixPath(package)/relative,path) for relative,path in package_files(package))
     digest=hashlib.sha256()
     first=True
-    for path in sorted(root.rglob('*')):
-        relative=path.relative_to(root)
-        if '__pycache__' in relative.parts or path.suffix=='.pyc':continue
-        if path.is_symlink():raise ValueError('runtime package must not contain links')
-        if not path.is_file():continue
+    for relative,path in sorted(files):
         if not first:digest.update(b'\0')
         first=False
         digest.update(relative.as_posix().encode());digest.update(b'\0')
@@ -52,7 +59,8 @@ def runtime_source_identity():
 
 def execution_config(value):
     if not isinstance(value,Mapping):raise ValueError('evaluation execution must be an object')
-    if set(value)-{'transport','lease','python','ready_timeout_s','assets','plugins','runtime_source_sha256'}:
+    if set(value)-{'transport','lease','python','ready_timeout_s','assets','plugins','runtime_packages',
+                   'runtime_source_sha256'}:
         raise ValueError('unknown evaluation execution fields')
     if value.get('transport')!='compute':raise ValueError('execution.transport must be compute')
     lease=value.get('lease')
@@ -88,17 +96,20 @@ def execution_config(value):
                    for name in plugins)
             or len(set(plugins))!=len(plugins)):
         raise ValueError('execution plugins must be distinct evaluation/name entry points')
+    from rsiplat.plugin_trees import runtime_packages
+    packages=list(runtime_packages(list(value.get('runtime_packages',[]))))
     digest=value.get('runtime_source_sha256')
     if not isinstance(digest,str) or not re.fullmatch(r'[a-f0-9]{64}',digest):
         raise ValueError('execution runtime_source_sha256 must be a sha256 identity')
-    return freeze_json({**value,'lease':lease,'python':python,'ready_timeout_s':ready,'assets':assets,'plugins':plugins})
+    return freeze_json({**value,'lease':lease,'python':python,'ready_timeout_s':ready,'assets':assets,'plugins':plugins,
+                        'runtime_packages':packages})
 
 
 _BOOTSTRAP = '''import hashlib,json,os,pathlib,sys
 request=pathlib.Path(sys.argv[1]).resolve()
 root=request.parent
 body=json.loads(request.read_text(encoding='utf-8'))
-runtime=root/'runtime'/'rsiplat'
+runtime=root/'runtime'
 h=hashlib.sha256();first=True
 for item in sorted(runtime.rglob('*')):
     if item.is_symlink():raise RuntimeError('runtime source contains a link')
@@ -138,13 +149,19 @@ def run_worker_evaluation(body,root):
     paths={'{candidate}':str(root/'candidate')}
     for name in body['assets']:paths['{asset:'+name+'}']=str(root/'assets'/name)
     target=_expand_bindings(target,paths)
-    inputs={root/'candidate':body['candidate_sha256'],root/'runtime'/'rsiplat':body['runtime_source_sha256']}
+    inputs={root/'candidate':body['candidate_sha256'],root/'runtime':body['runtime_source_sha256']}
     inputs.update({root/'assets'/name:asset['sha256'] for name,asset in body['assets'].items()})
     def verify():
         if any(_identity(path)!=expected for path,expected in inputs.items()):
             raise ValueError('evaluation execution input identity changed')
     verify()
-    registry=default_evaluation_registry()
+    # A worker has no distribution metadata: the adapter its request names is
+    # registered from the reference the controller resolved, and its code is
+    # in the digest-pinned runtime beside rsiplat.
+    from rsiplat.evaluation_runtime import register_adapter_reference
+    registry=default_evaluation_registry(discover=False)
+    if body.get('adapter_reference'):
+        register_adapter_reference(registry,target['adapter'],body['adapter_reference'])
     if body['plugins']:
         from importlib import metadata
         installed=list(metadata.entry_points().select(group='rsiplat.adapters'))
@@ -172,7 +189,14 @@ class ComputeEvaluationAdapter:
         self.adapter,self.name=adapter,adapter.name
         self.target=freeze_json(target)
         self.execution=execution_config(execution)
-        if runtime_source_identity()!=self.execution['runtime_source_sha256']:
+        from rsiplat.evaluation_runtime import adapter_package, adapter_reference
+        name=str(target.get('adapter') or '')
+        self.adapter_reference=adapter_reference(name)
+        package=adapter_package(name)
+        if package!='rsiplat' and package not in self.execution['runtime_packages']:
+            raise ValueError('evaluation adapter '+name+' lives in package '+package
+                             +', which execution.runtime_packages does not carry to the worker')
+        if runtime_source_identity(self.execution['runtime_packages'])!=self.execution['runtime_source_sha256']:
             raise ValueError('evaluation execution runtime source differs from configured identity')
         if getattr(adapter,'timeout_s',7200)>self.execution['lease']['timeout_s']:
             raise ValueError('evaluation execution lease timeout cannot be shorter than scorer timeout')
@@ -203,8 +227,10 @@ class ComputeEvaluationAdapter:
         for value in assets.values():
             if _identity(value['source'])!=value['sha256']:
                 raise EvaluationExecutionError('fixed execution asset identity differs',kind='evaluator')
-        runtime=stage/'runtime'/'rsiplat'
-        shutil.copytree(Path(__file__).parent,runtime,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+        from rsiplat.plugin_trees import package_dir
+        runtime=stage/'runtime'
+        for package in ('rsiplat',*self.execution['runtime_packages']):
+            shutil.copytree(package_dir(package),runtime/package,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
         runtime_digest=_identity(runtime)
         expected=self.execution['runtime_source_sha256']
         if expected!=runtime_digest:
@@ -213,7 +239,8 @@ class ComputeEvaluationAdapter:
         worker_target['evaluator_runtime'].pop('execution',None)
         worker_target.setdefault('execution_context',{})['candidate_sha256']=digest
         body={'target':worker_target,'candidate_sha256':digest,'runtime_source_sha256':runtime_digest,
-              'assets':assets,'plugins':thaw_json(self.execution['plugins'])}
+              'assets':assets,'plugins':thaw_json(self.execution['plugins']),
+              'adapter_reference':self.adapter_reference}
         manifest=stage/'request.json';manifest.write_text(json.dumps(body,ensure_ascii=False,allow_nan=False),encoding='utf-8')
         handle=None
         receipt=None

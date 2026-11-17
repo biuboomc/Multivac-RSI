@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.posttrain_official_runner import OfficialAimeRunner, OfficialAimeRunnerError
+from rsiplat_evals_posttrain.posttrain_official_runner import OfficialAimeRunner, OfficialAimeRunnerError
 
 
 def test_runner_requires_official_evaluator_and_weights(tmp_path: Path) -> None:

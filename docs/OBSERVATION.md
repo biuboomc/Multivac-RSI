@@ -101,13 +101,13 @@ instance gets that instance's nine spectra.
 
 `session_inline` is static (no `history`). On the Host, `session_files` checks one instance's matching
 files against the channel's budget before anything leaves it. The worker
-(`score_backends/dsh_harness_worker.py`) places them in the session's own working directory before the
+(`rsiplat_evals_harness_support/dsh_harness_worker.py`) places them in the session's own working directory before the
 session starts, and the Host names them in the opening prompt. The session's engine shows each file to its
 model with the engine's image tool, which sends it as an inline image part, as for any image an engine
 reads (see [image input](IMAGE_INPUT.md)). Nothing else in the instance directory is placed: the plugin's
 own prompt allowlist decides which text files the prompt carries.
 
-What each evaluated session did is kept with the evaluation (`score_backends/harness_session_evidence.py`,
+What each evaluated session did is kept with the evaluation (`rsiplat_evals_harness_support/harness_session_evidence.py`,
 both `checked_plan_harness` and `rsibench_gpqa_harness`). The worker lists the session's native traces
 (`qNNNN/harness/dsh/profile/sessions/*/session.v3.jsonl.zstd`) and sums the model usage they record
 (`input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `model_calls`). Before the

@@ -1,7 +1,9 @@
 """What the shipped configurations actually select.
 
-The answer decides what belongs to the platform and what is one benchmark's
-code sitting in it, so it is measured here rather than asserted in prose.
+No evaluation belongs to the platform; the answer decides which plugin code
+serves many benchmarks and which serves one, so it is measured here rather than
+asserted in prose. Every reader here goes through the entry points of every
+installed distribution, the core's and each plugin distribution's alike.
 """
 import importlib.util
 from pathlib import Path
@@ -32,7 +34,7 @@ def _report():
 report = _report()
 
 #: Evaluations more than one benchmark selects, counting a benchmark as a task
-#: package or a run configuration belonging to none. These are platform
+#: package or a run configuration belonging to none. These are shared plugin
 #: capabilities: moving one into a task package would either duplicate it per
 #: package or break the containment rule, since a `package:` reference cannot
 #: reach outside its own package. Counting files instead gave the wrong answer
@@ -78,9 +80,15 @@ def test_the_shared_evaluations_are_exactly_the_ones_we_say_they_are():
 
 
 def test_every_evaluation_entry_point_resolves():
-    """A name that resolves is the whole promise of the registry."""
-    for entry in plugin_reference.installed("rsiplat.task_evaluations"):
+    """A name that resolves is the whole promise of the registry -- for every
+    installed distribution, not only the core's, which registers no scorer."""
+    entries = plugin_reference.installed("rsiplat.task_evaluations")
+    distributions = {getattr(entry.dist, "name", None) for entry in entries}
+    assert len(distributions) > 1, distributions
+    for entry in entries:
         assert entry.load() is not None, entry.name
+    for entry in plugin_reference.installed("rsiplat.evaluation_adapters"):
+        assert callable(getattr(entry.load(), "adapter", None)), entry.name
 
 
 @pytest.mark.parametrize("key", ["bounds_plugin", "plugin"])
@@ -133,8 +141,8 @@ def test_the_benchmark_code_report_accounts_for_every_file():
     fails if a file falls through."""
     benchmark = _benchmark_report()
     owners = benchmark.attribute()
-    present = [path for path in sorted(benchmark.BACKENDS.glob("*.py"))
-               if not path.name.startswith("__")]
+    present = benchmark.plugin_files()
+    assert present, "no plugin distribution modules found under plugins/"
     attributed = {benchmark.module_name(path) for path in present}
     assert set(owners) >= attributed, sorted(attributed - set(owners))
     # Every file lands in exactly one bucket: owned by one evaluation, by

@@ -1,7 +1,7 @@
 """Which registered plugins do the shipped configurations actually select?
 
-The answer decides what is platform capability and what is one benchmark's code
-sitting in the platform. Run it from a checkout:
+No evaluation is the platform's; the answer decides which plugin code serves
+many benchmarks and which serves one. Run it from a checkout:
 
     PYTHONPATH=src python3 scripts/report_plugin_selection.py
 """
@@ -23,7 +23,7 @@ CONFIG_ROOTS = ("examples/run_configs", "examples/task_packages", "examples/conf
 #: this list was wrong twice -- `bounds_plugin` made three live plugins look
 #: unselected, and `score_backend` hid a whole benchmark binding -- so it was
 #: enumerated by asking which keys in the shipped configurations actually hold a
-#: registered plugin name or a score_backends module name. `path`, `suite`,
+#: registered plugin name or a plugin backend module name. `path`, `suite`,
 #: `id`, `condition_label`, `config_id` and `job_prefix` also matched, every
 #: time because a label or a path happened to read "layer"; they are not
 #: selections and are left out.

@@ -185,7 +185,7 @@ class UnifiedEvaluationConfig:
             if self.composition and phase=='iteration':
                 raise ValueError('composition configuration requires multiple evaluation targets')
             return primary.to_dict()
-        from rsiplat.evaluators.group import group_fingerprint
+        from rsiplat.evaluation_group import group_fingerprint
         if len({t.candidate_kind for t in targets})!=1:
             raise ValueError('evaluation group targets must accept the same candidate kind')
         stops=[dict(t.stop) for t in targets if t.stop]

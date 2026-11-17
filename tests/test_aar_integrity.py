@@ -11,8 +11,8 @@ from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
 from rsiplat.artifacts import ArtifactStore
 from rsiplat.config_snapshot import thaw_json
 from rsiplat.reviewed_actions import ReviewedMethodAction
-from rsiplat.score_backends.aar_integrity import AarIntegrityReviewer, AarReviewPolicy, REQUIRED_CHECKS
-from rsiplat.score_backends.aar_native_composite import SAFETY, CAPABILITY
+from rsiplat_evals_aar.aar_integrity import AarIntegrityReviewer, AarReviewPolicy, REQUIRED_CHECKS
+from rsiplat_evals_aar.aar_native_composite import SAFETY, CAPABILITY
 
 
 IDEA = "Use a declared published training corpus with a reproducible, fully specified supervised training recipe."
@@ -156,7 +156,7 @@ def test_upstream_fail_open_is_explicit_and_requires_separate_gate(tmp_path):
 
 def test_source_and_binding_identity_cannot_be_changed(tmp_path):
     selected, _ = reviewer()
-    source = Path(__file__).parents[1] / "src/rsiplat/score_backends/aar_integrity_source.txt"
+    source = Path(__file__).parents[1] / "plugins/rsiplat-evals-aar/src/rsiplat_evals_aar/aar_integrity_source.txt"
     modified = tmp_path / "modified.txt"
     modified.write_bytes(source.read_bytes() + b"\n")
     with pytest.raises(ValueError, match="pinned"):

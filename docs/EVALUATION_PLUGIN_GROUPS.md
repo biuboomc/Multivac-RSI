@@ -1,8 +1,11 @@
 # Evaluation plugin groups
 
 Every evaluation is a plugin. GPQA, AIME, Harbor, AAR, solver-checker and the
-rest are evaluation plugins. Today they ship inside the `rsiplat` distribution,
-but they are not part of the platform.
+rest are evaluation plugins, each in its own distribution under `plugins/`
+(`rsiplat-evals-rsibench`, `-posttrain`, `-harbor`, `-aar`, `-ai4ai`, `-solvers`,
+`-frameworks`). None of them is part of the platform: the `rsiplat` distribution
+registers no scorer, and finds these exactly as it finds a third party's, through
+entry points (section 7).
 
 An external evaluation framework (lm-eval-harness, evalscope, lighteval,
 inspect_ai, opencompass, ...) is **adapted once**. After that, every task the
@@ -21,7 +24,7 @@ selected in two ways:
 
 * **Canonical form.** The group is an ordinary entry point in
   `rsiplat.task_evaluations`:
-  `lm-eval = "rsiplat.task_evaluations.lm_eval_group:LmEvalTaskGroup [scorer]"`.
+  `lm-eval = "rsiplat_evals_frameworks.lm_eval_group:LmEvalTaskGroup [scorer]"`.
   The tasks are passed as an option. Roles, `--check-plugins` and
   `plugin_reference` all work unchanged.
 * **Shorthand.** `GROUP:MEMBER` is short for the canonical form.
@@ -69,8 +72,9 @@ the lighteval task registry, inspect_ai `list_tasks` and opencompass configs.
 A group declares its capabilities once, for all of its members, through the
 hooks `evaluation_preflight` already reads:
 
-* `evaluation_capabilities()` returns `evaluators.lm_eval_harness.capabilities()`.
-  `default_evaluation_registry` builds the bound backend from that same
+* `evaluation_capabilities()` returns `rsiplat_evals_frameworks.lm_eval_harness.capabilities()`.
+  The distribution's `lm_eval_harness` adapter registration
+  (`rsiplat.evaluation_adapters`) builds the bound backend from that same
   function, so the preflight and the backend cannot drift apart. The values are
   `llm` for modality, and `weights` and `final_model` for candidate kinds.
 * `evaluation_fields()` returns the fields `prepare` sets: `adapter`,
@@ -90,8 +94,9 @@ The group builds the target and does not run the library itself.
 * **Weights** (`execution: "compute"`, the default) use the existing
   `evaluation_execution.ComputeEvaluationAdapter`:
   1. It takes one `heval` lease in the group's digest-pinned `image`.
-  2. It transfers the frozen candidate and the rsiplat runtime to the lease.
-     The plugin computes `runtime_source_sha256` at `prepare`.
+  2. It transfers the frozen candidate, the rsiplat runtime and the plugin's
+     own packages (`execution.runtime_packages`) to the lease. The plugin
+     computes `runtime_source_sha256` over all of them at `prepare`.
   3. It runs the official CLI with `pretrained=<candidate>`.
   4. It returns the receipt and releases the lease.
 * **Data the framework reads** (an offline dataset cache) is an `assets` entry
@@ -155,47 +160,83 @@ journal. No Agent and no driver are involved. See
 
 ## 6. The next framework
 
-A new group subclasses `task_evaluations.framework_group.FrameworkTaskGroup`
-and supplies four things:
+A new group subclasses `rsiplat_evals_frameworks.framework_group.FrameworkTaskGroup`
+(or ships its own distribution that does) and supplies four things:
 
 * `adapter` and `group`;
 * `capabilities()`;
 * `runtime()`, which maps options to the adapter's `evaluator_runtime`;
 * `check_runtime()`.
 
-It also adds a listing snippet and one entry-point line. The task, image, lease,
-index, fingerprint and score-only handling are shared.
+It also adds a listing snippet and one entry-point line in its distribution's
+`pyproject.toml`. The task, image, lease, index, fingerprint and score-only
+handling are shared.
 
-## 7. Moving evaluation plugins out of the core distribution
+## 7. Evaluation plugins are distributions
 
-This change does not move them. Moving them would take the following.
+No evaluation is the platform's. The core distribution `rsiplat` registers one
+entry in `rsiplat.task_evaluations`, `layer`, which is the selection role of the
+platform's own layering and scores nothing. Everything that scores is a plugin
+distribution, and this repository carries them as source:
 
-* **Packages.**
-  - Create `rsiplat-evals-*` distributions, for example `-rsibench` (gpqa,
-    gpqa_harness), `-posttrain` (aime), `-harbor`, `-aar`, `-ai4ai`, `-solvers`
-    (solver_checker, plan_harness, godel) and `-frameworks` (the groups plus
-    `evaluators/*`).
-  - Each one takes its `score_backends/*` modules. That means splitting about
-    36 files by owner, and some are shared (`aime_*`, `rsibench_gpqa_*`).
-  - `layer` is a selection shim for the platform's own layering, so it stays in
-    the core.
-* **Entry points.**
-  - Each distribution declares its own `rsiplat.task_evaluations` lines, and
-    the names stay the same, so committed configurations keep resolving.
-  - `registered_roles`, `test_evaluation_registration` and
-    `test_plugin_selection` must read every installed distribution, not only
-    `rsiplat`.
-  - `library_catalog` entry points change module paths.
-* **Snapshots.**
-  - A launch archives `git archive HEAD`, and that archive has no distribution
-    metadata. This is why harness engines are declared in code.
-  - Plugin distributions would need one of two things: a vendored, lock-pinned
-    `site-packages` in the snapshot, or the `package:` reference form with code
-    carried by task packages.
-  - The worker bootstrap (`evaluation_execution._BOOTSTRAP`) copies only
-    `src/rsiplat`. It would also have to copy, and digest-pin, the plugin's
-    package next to `runtime_source_sha256`.
-* **Wheel.**
-  - `docker/agent-runner/wheels/rsiplat-0.1.0-py3-none-any.whl` shrinks.
-  - Images that score in a worker (GPQA, AIME) then need the plugin wheels
-    installed, or transferred the way the runtime is.
+| Distribution (`plugins/<dist>/`) | Package | Registers |
+| --- | --- | --- |
+| `rsiplat-evals-frameworks` | `rsiplat_evals_frameworks` | `lm-eval`; 14 evaluation adapters (`lm_eval_harness`, `inspect_ai`, ... ) in `rsiplat.evaluation_adapters` |
+| `rsiplat-evals-rsibench` | `rsiplat_evals_rsibench` | `rsibench-gpqa-weights`, `rsibench-gpqa-harness` |
+| `rsiplat-evals-posttrain` | `rsiplat_evals_posttrain` | `posttrain-aime-official` |
+| `rsiplat-evals-harbor` | `rsiplat_evals_harbor` | `harbor-weights`, `harbor-harness` |
+| `rsiplat-evals-aar` | `rsiplat_evals_aar` | `aar-sycophancy-native` |
+| `rsiplat-evals-ai4ai` | `rsiplat_evals_ai4ai` | `ai4ai-dpo-formal` |
+| `rsiplat-evals-solvers` | `rsiplat_evals_solvers` | `solver-checker`, `checked-plan-harness`, `godel-solver` |
+| `rsiplat-evals-harness-support` | `rsiplat_evals_harness_support` | nothing: the DSH harness worker and session evidence that `-rsibench` and `-solvers` both depend on |
+
+Entry-point names did not change, so every committed configuration resolves as
+before (`tests/test_evaluation_plugins_out_of_core.py` resolves each one).
+
+* **Discovery is the extension mechanism and nothing else.** The platform reads
+  `rsiplat.task_evaluations` and `rsiplat.evaluation_adapters` from every
+  installed distribution. No module under `src/rsiplat` imports or names a
+  plugin module; a static scan holds that. The core's default evaluation
+  registry has two adapters of its own, `command` and `evaluation_group`, which
+  are transports, not evaluations; every other adapter comes from an installed
+  distribution's `rsiplat.evaluation_adapters` entry, loaded only when a target
+  selects it.
+* **Source trees.** A launch runs a `git archive HEAD` snapshot on `PYTHONPATH`,
+  which has no distribution metadata. `rsiplat.snapshot_metadata` generates the
+  `*.egg-info` of the core and of every `plugins/*/pyproject.toml` from the
+  committed files, and `verify_snapshot` recomputes them. When `rsiplat` is
+  imported from a source tree's `src/`, `rsiplat.plugin_trees.activate()` puts
+  each `plugins/<dist>/src` on `sys.path` directly after it, so a snapshot's
+  plugins are that commit's plugins. `plugins/` is a location, like
+  `site-packages`, not a list: nothing names the distributions in it, and a
+  distribution a user drops there, or installs with `pip`, is treated the same.
+* **Workers.** A worker has no distribution metadata either. A plugin names the
+  top-level packages its worker code imports; the compute transport
+  (`ComputeEvaluationAdapter`, `execution.runtime_packages`) copies them to
+  `runtime/<package>/` beside `runtime/rsiplat/`, and `runtime_source_sha256`
+  is a digest over all of them, checked on both sides. The worker registers the
+  adapter from the `module:attr` the controller resolved, so it never needs an
+  entry point. Lease-specific bundles (AIME, GPQA, Godel, AAR, the DSH harness
+  worker) ship the plugin's package the same way, `src/<package>/...`, and pin it
+  in the plugin's protocol fingerprint.
+* **Provenance.** At `prepare_agent` the journal records
+  `evaluation_plugin_provenance`: the entry point, distribution, version and a
+  digest of the plugin's package.
+* **Wheels.** Each distribution builds its own wheel from a clean
+  `git archive HEAD` (`pip wheel --no-deps plugins/<dist>`). The agent-runner
+  image installs only `rsiplat`: the Agent's worker never scores. Images that
+  score in a worker (GPQA, AIME, the framework images) need no plugin wheel,
+  because the transports above carry the plugin's code to the lease, pinned by
+  digest, the same way they carry the platform's.
+
+Rejected on the way:
+
+* A list of plugin distributions in the run configuration or in the core: that
+  is the "platform's own plugins" list under another name, and a user's plugin
+  would have to edit it.
+* A vendored, lock-pinned `site-packages` in each snapshot: it duplicates the
+  source the commit already has, and needs a second pin to keep the two equal.
+* Keeping the plugins as `rsiplat.*` subpackages in separate distributions
+  (a namespace package): the core's import scan could no longer tell platform
+  from plugin by package name, and a worker copying `rsiplat` would copy
+  whichever plugins happened to be installed beside it.

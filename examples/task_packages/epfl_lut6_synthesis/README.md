@@ -3,7 +3,7 @@
 Status: package, run config and checker wrapper tested with synthetic instances
 (`tests/test_cpu_solver_tasks.py`); official data not prepared, task image not built, no run launched.
 
-Evaluation plugin: `solver-checker` (`rsiplat.task_evaluations.solver_checker`). The candidate is the
+Evaluation plugin: `solver-checker` (`rsiplat_evals_solvers.solver_checker`). The candidate is the
 directory `solver/` with entrypoint `run.sh`; the Host runs a frozen copy in fresh offline `heval`
 leases, one instance at a time (a run past the time limit is a timeout; processes left when
 `run.sh` exits are killed), then a separate lease runs the fixed checker. Only aggregate metrics reach the
@@ -22,10 +22,10 @@ Official files: [lsils/benchmarks](https://github.com/lsils/benchmarks) (MIT, he
 SRC=$RSI_ROOT/source/sources/epfl_lut6_synthesis
 python3 prepare_source.py --benchmarks benchmarks/ --out $SRC
 # references from the baseline (run inside the task image; only for trusted solvers):
-python -m rsiplat.task_evaluations.solver_checker references \
+python -m rsiplat_evals_solvers.solver_checker references \
   --config examples/run_configs/epfl_lut6_synthesis_configured.json --source $SRC \
   --solver examples/task_packages/epfl_lut6_synthesis/baseline --work /tmp/epfl6-refs --jobs 8 > refs.json
-python -m rsiplat.task_evaluations.solver_checker finalize $SRC --references refs.json
+python -m rsiplat_evals_solvers.solver_checker finalize $SRC --references refs.json
 ```
 
 `finalize` writes `references.json` and `SHA256SUMS` and prints the digest; put it into

@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 from rsiplat.adapters import AdapterRegistry
 from rsiplat.monitor import payload_digest
-from rsiplat.score_backends import harbor_harness as hh
-from rsiplat.score_backends.harbor_evaluation import register_harbor_evaluation
+from rsiplat_evals_harbor import harbor_harness_backend as hh
+from rsiplat_evals_harbor.harbor_evaluation import register_harbor_evaluation
 
 ROOT=Path(__file__).resolve().parents[1]
 GEN0=ROOT/"examples/self_iteration/aime26_harness_gen0"
@@ -114,7 +114,7 @@ def scorer(tmp_path,**options):
 
 
 def test_one_evaluation_runs_the_harness_job_and_its_sampling_reaches_the_proxy(tmp_path):
-    import rsiplat.score_backends.harbor_weights as hw
+    import rsiplat_evals_harbor.harbor_weights as hw
     subject=harness(tmp_path/"c",sampling={"temperature":0.7},tools={"max_turns":120,"parser":"xml"})
     s=scorer(tmp_path,proxy_placement="serving_lease")
     evidence=tmp_path/"ev";evidence.mkdir()
@@ -175,7 +175,7 @@ def options(tmp_path,**extra):
 
 
 def test_the_plugin_validates_its_model_and_policy(tmp_path):
-    from rsiplat.task_evaluations.harbor_harness import HarborHarnessEvaluation
+    from rsiplat_evals_harbor.harbor_harness import HarborHarnessEvaluation
     good=dict(model={"path":str(tmp_path),"sha256":"1"*64},harness={"sampling_bounds":{"temperature":[0.0,1.5]}},
               reference_id="generation_harness")
     plugin=HarborHarnessEvaluation(**options(tmp_path),**good)

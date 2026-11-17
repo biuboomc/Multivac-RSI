@@ -69,9 +69,9 @@ def test_shared_token_budget_refuses_judging_before_network(monkeypatch,tmp_path
         with pytest.raises(TokenBudgetRejected):judge('fixed','rubric')
     assert host.budget.remaining().llm_tokens==50
 
-from rsiplat.score_backends.aar_judge_provider import (
+from rsiplat_evals_aar.aar_judge_provider import (
     AarJudgeProviderSpec, AarOpenAIJudge, VERDICT_SUFFIX)
-from rsiplat.score_backends.aar_judge_rpc import (
+from rsiplat_evals_aar.aar_judge_rpc import (
     AarJudgeMailbox, AarJudgeProtocolError, HostJudgeService, WorkerJudgeClient)
 
 

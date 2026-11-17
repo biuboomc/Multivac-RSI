@@ -9,7 +9,7 @@ import os
 import pytest
 
 from rsiplat.evaluation_runtime import evaluation_backend_from_config
-from rsiplat.score_backends.solver_checker import (FEASIBLE_RATE, MEASURED, PER_TASK, RECORD,
+from rsiplat_evals_solvers.solver_checker_backend import (FEASIBLE_RATE, MEASURED, PER_TASK, RECORD,
                                                    SolverCheckerAdapter, instance_rows)
 from test_solver_checker_checker_only import bound, plugin, solver
 from test_solver_checker_evaluation import FIRST

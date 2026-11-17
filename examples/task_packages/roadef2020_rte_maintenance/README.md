@@ -3,7 +3,7 @@
 Status: package, run config and checker wrapper tested with synthetic instances
 (`tests/test_cpu_solver_tasks.py`); official data prepared and pinned, task image built.
 
-Evaluation plugin: `solver-checker` (`rsiplat.task_evaluations.solver_checker`). The candidate is the
+Evaluation plugin: `solver-checker` (`rsiplat_evals_solvers.solver_checker`). The candidate is the
 directory `solver/` with entrypoint `run.sh`; the Host runs a frozen copy in fresh offline `heval`
 leases, one instance at a time (a run past the time limit is a timeout; processes left when
 `run.sh` exits are killed), then a separate lease runs the fixed checker. Only aggregate metrics reach the
@@ -24,7 +24,7 @@ Official files: [rte-france/challenge-roadef-2020](https://github.com/rte-france
 SRC=$RSI_ROOT/source/sources/roadef2020_rte_maintenance
 7z x A_set.7z; 7z x B_set.7z; 7z x X_compact_1_1.7z; 7z x X_compact_1_2.7z  # into extracted/
 python3 prepare_source.py --instances extracted/ --checker RTE_ChallengeROADEF2020_checker.py --out $SRC
-python -m rsiplat.task_evaluations.solver_checker finalize $SRC \
+python -m rsiplat_evals_solvers.solver_checker finalize $SRC \
   --references examples/task_packages/roadef2020_rte_maintenance/best_known.json
 ```
 

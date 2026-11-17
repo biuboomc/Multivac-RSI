@@ -11,7 +11,7 @@ Only instances with an ``=opt=`` or ``=best=`` value are used; that value is the
 reference. Instances are grouped by family (leading letters of the name; every
 ``neos`` instance is its own family) and whole families go to one split, so a
 problem class seen in development is not scored again. Afterwards
-``python -m rsiplat.task_evaluations.solver_checker finalize <out>`` pins the source.
+``python -m rsiplat_evals_solvers.solver_checker finalize <out>`` pins the source.
 """
 import argparse
 import hashlib

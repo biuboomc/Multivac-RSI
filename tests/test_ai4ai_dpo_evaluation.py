@@ -11,8 +11,8 @@ from rsiplat.eval_broker import EvalBroker
 from rsiplat.evaluation_backend import EvaluationCapabilityError
 from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
 from rsiplat.run_intent import from_mapping
-from rsiplat.score_backends.ai4ai_dpo import DpoProtocolError
-from rsiplat.score_backends.ai4ai_dpo_evaluation import NAME, evaluator_fingerprint, register_dpo_evaluation
+from rsiplat_evals_ai4ai.ai4ai_dpo import DpoProtocolError
+from rsiplat_evals_ai4ai.ai4ai_dpo_evaluation import NAME, evaluator_fingerprint, register_dpo_evaluation
 from rsiplat.task_package import load_task_package
 
 PACKAGE = Path(__file__).resolve().parents[1] / "examples/task_packages/ai4ai_dpo_preference_alignment"
@@ -70,7 +70,7 @@ def test_compute_failure_is_infrastructure_without_automatic_replay(tmp_path):
 
 def test_outer_evaluation_binds_frozen_patch_and_replay_token_before_runner(tmp_path):
     from rsiplat.artifacts import ArtifactStore
-    from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
     profile=load_task_package(PACKAGE).primary_profile
     runner=object.__new__(Ai4aiDpoLeaseRunner)
     runner.host=SimpleNamespace(artifacts=ArtifactStore(tmp_path/'artifacts'),authority=SimpleNamespace(fingerprint='a'*64))
@@ -107,7 +107,7 @@ def test_selected_proxy_backend_recovers_original_handle_without_scoring_again(t
     fingerprint=register_dpo_evaluation(registry,runner=runner,profile=profile,image=IMAGE,protocol=protocol)
     _,target=configured(profile,lambda *a:None)
     candidate=patch(tmp_path/'candidate.patch')
-    from rsiplat.score_backends.ai4ai_dpo import validate_source_patch
+    from rsiplat_evals_ai4ai.ai4ai_dpo import validate_source_patch
     digest=validate_source_patch(candidate)
     target['evaluator_runtime']['fingerprint']=fingerprint;target['execution_context']={'candidate_sha256':digest}
     first=evaluation_backend_from_config(target,registry=registry)
@@ -128,8 +128,8 @@ def test_selected_proxy_backend_recovers_original_handle_without_scoring_again(t
 
 def test_real_runner_restore_validates_binding_before_original_training_collection(tmp_path):
     from rsiplat.artifacts import ArtifactStore
-    from rsiplat.score_backends.ai4ai_dpo import validate_source_patch
-    from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+    from rsiplat_evals_ai4ai.ai4ai_dpo import validate_source_patch
+    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
     runner=object.__new__(Ai4aiDpoLeaseRunner);root=tmp_path/'host';root.mkdir()
     runner.host=SimpleNamespace(run_dir=root,artifacts=ArtifactStore(root/'artifacts'),resumed=False,
         authority=SimpleNamespace(fingerprint='a'*64))
@@ -166,7 +166,7 @@ def test_settled_formal_configuration_requires_original_score_collector():
 @pytest.mark.parametrize('label', ['setup', 'score setup'])
 def test_fixed_setup_failure_projects_infrastructure_without_rescoring(tmp_path, label):
     from rsiplat.compute.lease import ExecResult
-    from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
     lease_runner = object.__new__(Ai4aiDpoLeaseRunner)
     lease_runner.host = SimpleNamespace(run_dir=tmp_path / 'private-replay')
     calls = []
@@ -193,7 +193,7 @@ def test_fixed_setup_failure_projects_infrastructure_without_rescoring(tmp_path,
 
 def test_training_failure_is_not_blanket_infrastructure(tmp_path):
     from rsiplat.compute.lease import ExecResult
-    from rsiplat.score_backends.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
     runner = object.__new__(Ai4aiDpoLeaseRunner)
     runner.host = SimpleNamespace(run_dir=tmp_path)
     with pytest.raises(DpoProtocolError, match='train phase failed'):

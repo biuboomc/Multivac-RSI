@@ -10,7 +10,7 @@ then run, for example:
 
 Every ``<set>_<nn>.json`` below --instances becomes ``instances/<set>_<nn>/instance.json``;
 the set letter selects the split (default A=dev, B=validation, X=test). Reference
-objectives are added afterwards with ``python -m rsiplat.task_evaluations.solver_checker
+objectives are added afterwards with ``python -m rsiplat_evals_solvers.solver_checker
 references`` (baseline) or a best-known file, then ``finalize`` pins the source.
 """
 import argparse
