@@ -54,12 +54,19 @@ layer = "rsiplat.loop_operations.layer:layer"
 workspace-evaluation = "rsiplat.task_setups.workspace_evaluation:WorkspaceEvaluationTaskSetup"
 configured = "rsiplat.task_setups.configured:ConfiguredTaskSetup"
 
-# The evaluations a configured task scores with, by the name
-# `task_setup.options.evaluation.plugin` selects. Evaluation is not one of the
-# release's user-facing registrations -- those are the device, the library and
-# the algorithm -- so this group holds the platform's own scorers and nothing
-# may hide in it: every entry below was audited for whether it scores, and
-# each one declares what it is.
+# The evaluation plugins a configured task scores with, by the name
+# `task_setup.options.evaluation.plugin` selects. None of them is part of the
+# platform: every evaluation -- GPQA, AIME, Harbor, AAR, solver-checker, the
+# rest -- is a plugin, and these entries only happen to ship inside the
+# rsiplat distribution for now (docs/EVALUATION_PLUGIN_GROUPS.md says what
+# moving them out would take). Nothing may hide in the group: every entry
+# below was audited for whether it scores, and each one declares what it is.
+#
+# An entry may also be a *group*: one external evaluation framework adapted
+# once, every task the framework knows selectable as a member --
+# `lm-eval` with `options.tasks`, or the shorthand `lm-eval:<task>`
+# (rsiplat.task_evaluation.resolve_task_evaluation). A group names no task
+# itself; the run configuration does, and the framework accepts or refuses it.
 #
 # A role is an entry-point extra, `name = "module:Attr [role]"`. The brackets
 # are part of the entry-point grammar, so `importlib.metadata` parses them
@@ -73,7 +80,7 @@ configured = "rsiplat.task_setups.configured:ConfiguredTaskSetup"
 #
 #   [scorer]     it scores a candidate. It registers this benchmark's
 #                evaluation adapter and score backend, and a round's
-#                measurement is what it returns. Eight of the nine.
+#                measurement is what it returns. Every entry but one.
 #   [selection]  it scores nothing. One entry carries it, `layer`, and it is
 #                kept deliberately: every layered configuration has always
 #                written `evaluation.plugin = "layer"`, so that name must keep
@@ -102,6 +109,7 @@ harbor-weights = "rsiplat.task_evaluations.harbor:HarborWeightsEvaluation [score
 harbor-harness = "rsiplat.task_evaluations.harbor_harness:HarborHarnessEvaluation [scorer]"
 solver-checker = "rsiplat.task_evaluations.solver_checker:SolverCheckerEvaluation [scorer]"
 checked-plan-harness = "rsiplat.task_evaluations.plan_harness:PlanHarnessEvaluation [scorer]"
+lm-eval = "rsiplat.task_evaluations.lm_eval_group:LmEvalTaskGroup [scorer]"
 
 [project.entry-points."rsiplat.monitor_reviews"]
 declared-change-substance = "rsiplat.monitor_judges:declared_change_substance"
