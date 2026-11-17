@@ -6,6 +6,7 @@ Workers receive a frozen candidate/configuration, never the Host runtime context
 from dataclasses import asdict, replace
 import hashlib
 import json
+import os
 import math
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
@@ -142,6 +143,34 @@ def _expand_bindings(value,paths):
     return value
 
 
+#: Triton's cache manager for a scorer under the lease boundary. Landlock ABI 1
+#: refuses a rename across directories, which is how Triton's own manager
+#: publishes a compiled kernel; the kernels then fall back to CPU and a scorer
+#: such as lm-eval crashes. This one publishes within the destination's own
+#: directory and changes nothing else (rsiplat/runtime_adapters/triton_atomic.py).
+TRITON_CACHE_MANAGER='rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager'
+
+
+def scorer_environment(root,environ):
+    """The variables every scorer process the evaluation lease starts inherits.
+
+    A configuration should not have to know the lease's internal paths or the
+    Triton workaround, so the lease runner supplies them: the job's runtime
+    (rsiplat and the plugin's packages) importable, the same-directory cache
+    manager, and a per-lease Triton cache directory. A name the environment
+    already sets is left alone, and the evaluation's own env is applied by
+    the adapter on top of this, so the configuration still overrides each one.
+    """
+    root=Path(root)
+    runtime=str(root/'runtime')
+    out={}
+    if not environ.get('TRITON_CACHE_MANAGER'):out['TRITON_CACHE_MANAGER']=TRITON_CACHE_MANAGER
+    if not environ.get('TRITON_CACHE_DIR'):out['TRITON_CACHE_DIR']=str(root/'cache'/'triton')
+    paths=[entry for entry in str(environ.get('PYTHONPATH','')).split(os.pathsep) if entry]
+    if runtime not in paths:out['PYTHONPATH']=os.pathsep.join([runtime,*paths])
+    return out
+
+
 def run_worker_evaluation(body,root):
     """Called only inside the leased environment; has no scheduler/Host object."""
     from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_adapter_from_config
@@ -155,6 +184,9 @@ def run_worker_evaluation(body,root):
         if any(_identity(path)!=expected for path,expected in inputs.items()):
             raise ValueError('evaluation execution input identity changed')
     verify()
+    supplied=scorer_environment(root,os.environ)
+    if 'TRITON_CACHE_DIR' in supplied:Path(supplied['TRITON_CACHE_DIR']).mkdir(parents=True,exist_ok=True)
+    os.environ.update(supplied)
     # A worker has no distribution metadata: the adapter its request names is
     # registered from the reference the controller resolved, and its code is
     # in the digest-pinned runtime beside rsiplat.

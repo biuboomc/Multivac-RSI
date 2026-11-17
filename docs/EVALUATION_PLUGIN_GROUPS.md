@@ -97,7 +97,13 @@ The group builds the target and does not run the library itself.
   2. It transfers the frozen candidate, the rsiplat runtime and the plugin's
      own packages (`execution.runtime_packages`) to the lease. The plugin
      computes `runtime_source_sha256` over all of them at `prepare`.
-  3. It runs the official CLI with `pretrained=<candidate>`.
+  3. It runs the official CLI with `pretrained=<candidate>`. Every scorer
+     process the lease starts inherits the job's runtime on `PYTHONPATH`,
+     Triton's same-directory cache manager and a per-lease `TRITON_CACHE_DIR`
+     (`evaluation_execution.scorer_environment`): under the lease boundary
+     (Landlock ABI 1) Triton's own cache cannot rename across directories, and
+     the kernels would fall back to CPU. The configuration's `env` still
+     overrides each of them; it no longer has to set them.
   4. It returns the receipt and releases the lease.
 * **Data the framework reads** (an offline dataset cache) is an `assets` entry
   `{source, sha256}`. A heval lease mounts only its own run directory, so the

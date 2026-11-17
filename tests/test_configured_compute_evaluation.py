@@ -239,3 +239,52 @@ def test_explicit_readiness_deadline_releases_without_scoring(tmp_path,monkeypat
         assert len(host.gateway._live)==1
         assert all(live.rec.state.terminal for live in host.gateway._live.values())
     finally:host.close()
+
+
+ENV_PROBE='''import importlib.util,json,os,pathlib,sys
+candidate,target,receipt=map(pathlib.Path,sys.argv[1:])
+job=candidate.parent
+seen={name:os.environ.get(name) for name in ('TRITON_CACHE_MANAGER','TRITON_CACHE_DIR','PYTHONPATH')}
+assert seen['TRITON_CACHE_MANAGER']=='rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager',seen
+cache=pathlib.Path(seen['TRITON_CACHE_DIR'])
+assert cache.is_dir() and cache.resolve().is_relative_to(job.resolve()),seen
+assert str(job/'runtime') in seen['PYTHONPATH'].split(os.pathsep),seen
+# The manager Triton will import by that name resolves from the job's runtime copy.
+spec=importlib.util.find_spec('rsiplat.runtime_adapters.triton_atomic')
+assert spec is not None and pathlib.Path(spec.origin).resolve().is_relative_to((job/'runtime').resolve()),spec
+receipt.write_text(json.dumps({'metrics':{'score':.75}}))
+'''
+
+
+def test_a_scorer_the_lease_starts_gets_the_runtime_and_the_triton_workaround_without_configuring_them(tmp_path):
+    """The lm-eval example once had to set TRITON_CACHE_MANAGER, TRITON_CACHE_DIR
+    and PYTHONPATH=/job/evaluation/runtime itself, or the lease boundary broke
+    Triton's cache and the kernels fell back to CPU. The lease runner provides
+    them now; this scorer process configures none of them and checks it got all
+    three, with the cache inside its own lease job and the manager importable
+    from the transferred runtime."""
+    target=configured(tmp_path)
+    (tmp_path/'scorer.py').write_text(ENV_PROBE,encoding='utf-8')
+    scorer=target['evaluator_runtime']['execution']['assets']['scorer']
+    scorer['sha256']=_identity(tmp_path/'scorer.py')
+    assert 'env' not in target['evaluator_runtime']
+    host=open_host(tmp_path,target)
+    try:
+        candidate=host.workspace/'candidate';candidate.write_text('candidate')
+        broker=host.evaluation_session()
+        ack=broker.submit_attempt({'kind':'code','path':'candidate','async':True})
+        observed=broker.wait_attempt({'attempt_id':ack['attempt_id'],'timeout_s':30})
+        assert observed['status']=='completed',observed
+        assert broker.last_result()['metrics']=={'score':.75}
+    finally:host.close()
+
+
+def test_the_evaluation_configuration_still_overrides_each_supplied_variable(tmp_path):
+    from rsiplat.evaluation_execution import TRITON_CACHE_MANAGER, scorer_environment
+    supplied=scorer_environment(tmp_path,{})
+    assert supplied=={'TRITON_CACHE_MANAGER':TRITON_CACHE_MANAGER,
+                      'TRITON_CACHE_DIR':str(tmp_path/'cache'/'triton'),
+                      'PYTHONPATH':str(tmp_path/'runtime')}
+    mine={'TRITON_CACHE_MANAGER':'x:Y','TRITON_CACHE_DIR':'/elsewhere','PYTHONPATH':'/a'}
+    assert scorer_environment(tmp_path,mine)=={'PYTHONPATH':str(tmp_path/'runtime')+':/a'}
+    assert scorer_environment(tmp_path,{**mine,'PYTHONPATH':str(tmp_path/'runtime')})=={}
