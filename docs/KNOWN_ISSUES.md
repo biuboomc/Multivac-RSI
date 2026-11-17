@@ -301,7 +301,10 @@ hook（`server_argv`、`endpoint_serves`、`bound_probe_source`）的参数集�
 `pyproject.toml` 的 `rsiplat.task_evaluations` 有九条：八条 `[scorer]` 都真的注册了
 各自 benchmark 的评测适配器与评分后端，一条 `[selection]`（`layer`）确实什么都不
 打分，也确实在类上声明了 `selection_free = True`。这九条是逐条读过的；没有任何测试
-在每次运行时重新证明"一个 `[scorer]` 真的注册了东西"。
+在每次运行时重新证明"一个 `[scorer]` 真的注册了东西"。（11-17 起多了第十条
+`lm-eval`，它是一个评测插件组：`bind()` 有意不注册任何东西，因为它的目标点名的
+`lm_eval_harness` 适配器已经在 `default_evaluation_registry` 里，打分走的就是那一个；
+`tests/test_evaluation_plugin_groups.py` 用一个真的打出分的 score-only 运行证明它确实打分。）
 
 **现在应该怎么做。** 往这个组里加一条 `[scorer]` 的时候，自己确认它的 `bind()`
 真的注册了评测适配器和评分后端。角色检查不会替你确认这件事，它只会在一个插件

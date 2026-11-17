@@ -1,10 +1,10 @@
 """What the evaluation registration group holds, and what each entry says it is.
 
-This group is the evaluation domain's one registration point. Evaluation is not
-one of the release's three user-facing registrations -- device, library,
-algorithm -- so what sits here is the platform's own scoring, and an entry that
-scores nothing has to say so rather than be found out by a reader who opens the
-module. Both halves are measured here: every registered entry declares a role,
+This group is the evaluation domain's one registration point. Every entry is an
+evaluation plugin, not part of the platform -- they only ship inside the
+rsiplat distribution for now (docs/EVALUATION_PLUGIN_GROUPS.md) -- and an entry
+that scores nothing has to say so rather than be found out by a reader who opens
+the module. Both halves are measured here: every registered entry declares a role,
 and the role agrees with the plugin the entry loads.
 """
 from importlib.metadata import EntryPoint

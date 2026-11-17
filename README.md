@@ -606,9 +606,13 @@ records are written to
 
 ### Evaluation
 
-`task_evaluations/` holds the evaluation plugins registered in `rsiplat.task_evaluations` (each carrying its own role),
-and `score_backends/` holds their scoring implementations inside a private lease; the generic evaluation backends are
-`command`, `lm_eval_harness` and `inspect_ai`. See [evaluation adapters](docs/EVALUATION_ADAPTERS.md).
+Every evaluation is a plugin; none is part of the platform. `task_evaluations/` holds the evaluation plugins registered
+in `rsiplat.task_evaluations` (each carrying its own role) -- GPQA, AIME, Harbor, AAR, solver-checker and the rest only
+happen to ship in this distribution for now -- and `score_backends/` holds their scoring implementations inside a private
+lease; the generic evaluation backends are `command`, `lm_eval_harness` and `inspect_ai`. An external evaluation framework
+adapted once is a *group* of evaluation plugins: `evaluation.plugin = "lm-eval"` with `options.tasks`, or `"lm-eval:<task>"`,
+selects any task lm-evaluation-harness knows, and `score_only` makes it a pure evaluation run with no Agent. See
+[evaluation adapters](docs/EVALUATION_ADAPTERS.md) and [evaluation plugin groups](docs/EVALUATION_PLUGIN_GROUPS.md).
 
 ### The Agent runtime
 
