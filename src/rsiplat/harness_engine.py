@@ -156,6 +156,19 @@ class HarnessEngine:
             driver_request_features=tuple(declared("driver_request_features", ())),
         )
 
+    def configured_modalities(self, env=None) -> tuple[tuple[str, ...], str]:
+        """``(modalities, why image is missing)`` for this engine as ``env`` configures it.
+
+        ``observation_modalities`` is what the engine can do; an option in the
+        role's environment may remove its image tool (the class answers through
+        ``image_tool_removed_by(env)``). The reason is "" when nothing was removed.
+        """
+        removed_by = getattr(self.engine_class, "image_tool_removed_by", None)
+        reason = removed_by(dict(env or {})) if callable(removed_by) and "image" in self.observation_modalities else None
+        if not reason:
+            return tuple(self.observation_modalities), ""
+        return tuple(m for m in self.observation_modalities if m != "image"), str(reason)
+
     @property
     def credentials(self) -> tuple[str, ...]:
         """Environment names this engine reads its driver credential from."""

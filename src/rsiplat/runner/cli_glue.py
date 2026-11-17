@@ -164,6 +164,17 @@ class CliHarnessGlue:
                     return value
         return self.driver_defaults.get(name, "")
 
+    @classmethod
+    def image_tool_removed_by(cls, env: Mapping[str, str]) -> str | None:
+        """Why this engine, configured by ``env``, has no ``image_file_tool``; ``None`` when it keeps it.
+
+        The class attribute says what the engine *can* do; a configuration
+        option may remove the tool (DSH's ``RSI_DSH_FILE_TOOLS=shell``). The
+        observation preflight reads this with the role's own environment, so
+        it never reports image delivery the configured engine cannot perform.
+        """
+        return None
+
     def image_input_enabled(self) -> bool:
         """Whether the configured driver declares image input and this engine can use it.
 

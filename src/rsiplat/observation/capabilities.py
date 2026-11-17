@@ -8,6 +8,10 @@ is declared where it is known, never guessed from a name:
 * an engine declares ``observation_modalities`` (by default ``text``, plus
   ``image`` when it has an ``image_file_tool``) and the request features it
   sends (``driver_request_features``: a system message, tool-role messages);
+  the role's own environment may remove the image tool (``RSI_DSH_FILE_TOOLS=shell``
+  for DSH; ``image_tool_removed_by`` on the engine class), so a binding is
+  built from the engine *as configured* -- the Agent's ``agent.env``, an
+  evaluated session's environment as its plugin declares it;
 * a driver declares ``image_input`` (``agent.driver.image_input``);
 * the request bound its metered transport selects (``driver_transport.bounds_plugin``)
   declares which input modalities it admits for that driver
@@ -21,7 +25,10 @@ is declared where it is known, never guessed from a name:
 
 :func:`preflight` refuses a launch when a role's required channel needs a
 modality its engine/model pair does not accept, or when the engine would send
-the model a request feature a declaration says the model rejects.
+the model a request feature a declaration says the model rejects. A channel
+of a modality the role's own configuration removed from its engine is refused
+whether or not it is required: that is a contradiction in the run, not a gap
+the package said it can do without.
 """
 from __future__ import annotations
 
@@ -71,11 +78,14 @@ class EngineCapability:
     name: str
     modalities: tuple
     request_features: tuple
+    #: Why the configured engine has no image tool it would otherwise have ("" when it has).
+    image_removed_by: str = ""
 
     @classmethod
-    def of(cls, engine) -> "EngineCapability":
-        """From a :class:`rsiplat.harness_engine.HarnessEngine` declaration."""
-        return cls(engine.name, tuple(engine.observation_modalities), tuple(engine.driver_request_features))
+    def of(cls, engine, env=None) -> "EngineCapability":
+        """From a :class:`rsiplat.harness_engine.HarnessEngine` declaration, as ``env`` configures it."""
+        modalities, removed = engine.configured_modalities(env)
+        return cls(engine.name, modalities, tuple(engine.driver_request_features), removed)
 
 
 @dataclass(frozen=True)
@@ -134,22 +144,24 @@ def outer_agent_binding(spec, driver_models) -> RoleBinding:
     engine = engines.get(str(spec.harness).strip().lower())
     if engine is None:
         raise ObservationError("unknown harness " + safe_name(spec.harness))
-    return RoleBinding(OUTER_AGENT, EngineCapability.of(engine),
+    return RoleBinding(OUTER_AGENT, EngineCapability.of(engine, getattr(spec, "env", None)),
                        ModelCapability.of(spec.driver, driver_models, getattr(spec, "driver_transport", None)))
 
 
-def evaluated_session_binding(engine_name, driver, driver_models, transport=None) -> RoleBinding:
+def evaluated_session_binding(engine_name, driver, driver_models, transport=None, environment=None) -> RoleBinding:
     """The engine and model of an evaluated session: the ``inner_model`` of a harness evaluation.
 
     An evaluation plugin whose sessions are run by the platform (delivery
-    ``session_inline``) names them: the engine its worker runs and the driver
-    its sessions call. Declared by the plugin, never guessed from a name.
+    ``session_inline``) names them: the engine its worker runs, the driver
+    its sessions call, and the environment the engine is configured by.
+    Declared by the plugin, never guessed from a name.
     """
     from rsiplat.harness_engine import harness_engines
     engine = harness_engines().get(str(engine_name).strip().lower())
     if engine is None:
         raise ObservationError("unknown evaluated-session engine " + safe_name(engine_name))
-    return RoleBinding(INNER_MODEL, EngineCapability.of(engine), ModelCapability.of(driver, driver_models, transport))
+    return RoleBinding(INNER_MODEL, EngineCapability.of(engine, environment),
+                       ModelCapability.of(driver, driver_models, transport))
 
 
 def _why_not(binding, modality) -> str:
@@ -157,7 +169,8 @@ def _why_not(binding, modality) -> str:
     engine, model = binding.engine, binding.model
     text = "engine %s accepts %s" % (safe_name(engine.name), ", ".join(engine.modalities))
     if modality not in engine.modalities:
-        text += " (it has no tool that shows the model %s)" % modality
+        text += (" (as configured: %s)" % engine.image_removed_by if modality == "image" and engine.image_removed_by
+                 else " (it has no tool that shows the model %s)" % modality)
     text += "; model %s over %s accepts %s" % (safe_name(model.model), model.protocol, ", ".join(model.modalities))
     if modality not in model.modalities:
         if modality == "image" and not model.image_declared:
@@ -195,6 +208,13 @@ def check_binding(binding: RoleBinding, channels) -> dict:
     for channel in channels:
         if channel["modality"] in binding.accepts:
             continue
+        if channel["modality"] == "image" and engine.image_removed_by:
+            raise CapabilityRefusal(
+                "observation preflight: role %s cannot receive channel %s (image): engine %s as configured has "
+                "no image tool: %s. Select a configuration that keeps the image tool, or leave the channel out."
+                % (binding.role, channel["id"], safe_name(engine.name), engine.image_removed_by),
+                role=binding.role, engine=engine.name, model=model.model, channel=channel["id"],
+                modality=channel["modality"])
         if channel["required"]:
             raise CapabilityRefusal(
                 "observation preflight: role %s cannot receive required channel %s (%s): %s. "
@@ -205,9 +225,12 @@ def check_binding(binding: RoleBinding, channels) -> dict:
                 role=binding.role, engine=engine.name, model=model.model, channel=channel["id"],
                 modality=channel["modality"])
         unreceivable.append(channel["id"])
-    return {"checked": True, "engine": engine.name, "model": model.model, "protocol": model.protocol,
-            "accepts": list(binding.accepts), "unreceivable_optional": unreceivable,
-            "rejects": list(model.rejects)}
+    report = {"checked": True, "engine": engine.name, "model": model.model, "protocol": model.protocol,
+              "accepts": list(binding.accepts), "unreceivable_optional": unreceivable,
+              "rejects": list(model.rejects)}
+    if engine.image_removed_by:
+        report["image_tool_removed_by"] = engine.image_removed_by
+    return report
 
 
 def preflight(plan, bindings: Mapping) -> dict:

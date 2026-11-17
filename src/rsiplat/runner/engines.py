@@ -138,18 +138,40 @@ def _dsh_web_tools_patch(profile: Path, mode: str) -> Path | None:
     return path
 
 
+#: ``RSI_DSH_FILE_TOOLS``: which of DSH's native file tools a session keeps.
+DSH_FILE_TOOL_MODES = ("native", "shell", "shell_with_read")
+
+
 def _dsh_file_tools_patch(profile: Path, mode: str) -> Path | None:
     """Select a supported tool composition without changing OS permissions.
 
-    DSH's native file publication requires cross-directory links/renames.
-    A shell composition omits those tools on environments such as ABI1
-    Landlock; the Agent retains its shell and platform Gate interfaces.
+    DSH publishes files by cross-directory links and renames: ``write``/``edit``
+    from a private sibling temp directory, and ``read_image`` by hard-linking
+    the stored image from ``attachments/v1/tmp`` into ``attachments/v1/objects/<aa>``.
+    Landlock ABI 1 refuses every cross-directory link or rename (EXDEV), so
+    under the lease boundary those tools fail.
+
+    * ``native`` -- DSH's own composition (all four tools);
+    * ``shell`` -- ``tool-fs`` removed: no read, read_image, write or edit;
+      the session works through its shell. It cannot show its model an image;
+    * ``shell_with_read`` -- ``tool-fs`` kept with ``write`` and ``edit``
+      removed for every agent (and denied if called), so writes go through the
+      shell; ``read`` and ``read_image`` stay. The attachment store's object
+      shards are made symlinks to its staging directory, so publishing an
+      image is a same-directory link (``dsh_file_tools.mjs``).
     """
     if mode == 'native':
         return None
-    if mode != 'shell':
-        raise ValueError('DSH file tools must select native or shell')
-    data = (json.dumps([{'id': 'tool-fs', 'disabled': True}], sort_keys=True) + '\n').encode()
+    if mode == 'shell':
+        rows = [{'id': 'tool-fs', 'disabled': True}]
+    elif mode == 'shell_with_read':
+        module = Path(__file__).with_name('dsh_file_tools.mjs').resolve(strict=True)
+        rows = [{'insert': [{'id': 'rsiplat-file-tool-policy', 'name': str(module),
+                             'config': {'mode': mode,
+                                        'module_sha256': hashlib.sha256(module.read_bytes()).hexdigest()}}]}]
+    else:
+        raise ValueError('DSH file tools must select one of ' + ', '.join(DSH_FILE_TOOL_MODES))
+    data = (json.dumps(rows, sort_keys=True) + '\n').encode()
     directory = Path(profile)/'runtime_patches'
     directory.mkdir(parents=True, exist_ok=True)
     path = directory/('file-tools-'+hashlib.sha256(data).hexdigest()[:16]+'.json')
@@ -303,6 +325,19 @@ class DshHarness(CliHarnessGlue):
     #: declares as taking one, which only the compatible provider patch can say,
     #: so a driver that declares image input always takes that path.
     image_file_tool = "read_image"
+    #: ``RSI_DSH_FILE_TOOLS`` values (see ``_dsh_file_tools_patch``).
+    file_tool_modes = DSH_FILE_TOOL_MODES
+
+    @classmethod
+    def image_tool_removed_by(cls, env):
+        mode = str((env or {}).get("RSI_DSH_FILE_TOOLS") or "native")
+        if mode == "shell":
+            return ("RSI_DSH_FILE_TOOLS=shell removes DSH's file tools, read_image among them; "
+                    "RSI_DSH_FILE_TOOLS=shell_with_read keeps read and read_image and leaves writes to the shell")
+        if mode not in DSH_FILE_TOOL_MODES:
+            return "RSI_DSH_FILE_TOOLS=%s is not one of %s" % (mode[:40], ", ".join(DSH_FILE_TOOL_MODES))
+        return None
+
     # The SDK takes the prompt in-process, so no command line carries it.
     prompt_delivery = "sdk"
     driver_proxy_routed = True

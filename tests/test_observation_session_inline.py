@@ -184,5 +184,50 @@ def test_the_plan_harness_declares_the_transport_its_sessions_use():
     from types import SimpleNamespace
     from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation
     agent = SimpleNamespace(driver=driver(True), driver_transport=REVIEWED)
-    engine, model, transport = PlanHarnessEvaluation.evaluated_session({"image_input": True}, agent)
+    engine, model, transport, environment = PlanHarnessEvaluation.evaluated_session({"image_input": True}, agent)
     assert (engine, model.image_input, transport) == ("dsh", True, REVIEWED)
+
+
+# -- the engine as configured: an option that removes the image tool -----------------
+
+@pytest.mark.parametrize("required", [True, False])
+def test_dsh_whose_file_tools_are_shell_is_refused_an_image_channel_naming_the_option(required):
+    plan = resolve_plan(load_declaration(declaration(required=required)))
+    binding = evaluated_session_binding("dsh", driver(True), {}, None, {"RSI_DSH_FILE_TOOLS": "shell"})
+    assert binding.engine.modalities == ("text",)
+    with pytest.raises(CapabilityRefusal, match="engine dsh as configured has no image tool: RSI_DSH_FILE_TOOLS=shell"):
+        preflight(plan, {INNER_MODEL: binding})
+
+
+def test_dsh_with_shell_with_read_keeps_the_image_tool():
+    plan = resolve_plan(load_declaration(declaration()))
+    for environment in ({"RSI_DSH_FILE_TOOLS": "shell_with_read"}, {"RSI_DSH_FILE_TOOLS": "native"}, {}, None):
+        report = preflight(plan, {INNER_MODEL: evaluated_session_binding("dsh", driver(True), {}, None, environment)})
+        assert report[INNER_MODEL]["accepts"] == ["text", "image"]
+        assert "image_tool_removed_by" not in report[INNER_MODEL]
+
+
+def test_the_outer_agent_binding_reads_agent_env():
+    from types import SimpleNamespace
+    from rsiplat.observation import outer_agent_binding
+    plan = resolve_plan(load_declaration({
+        "schema_version": "rsiplat.observations.v1",
+        "channels": [{"id": "agent_frames", "role": "outer_agent", "modality": "image",
+                      "delivery": "workspace_file", "paths": ["frames/*.png"], "media_types": ["image/png"],
+                      "max_images": 4, "max_bytes_per_image": 65536, "required": False}]}))
+    def spec(env):
+        return SimpleNamespace(harness="dsh", driver=driver(True), driver_transport=None, env=env)
+    with pytest.raises(CapabilityRefusal, match="role outer_agent cannot receive channel agent_frames .*RSI_DSH_FILE_TOOLS=shell"):
+        preflight(plan, {OUTER_AGENT: outer_agent_binding(spec({"RSI_DSH_FILE_TOOLS": "shell"}), {})})
+    report = preflight(plan, {OUTER_AGENT: outer_agent_binding(spec({"RSI_DSH_FILE_TOOLS": "shell_with_read"}), {})})
+    assert report[OUTER_AGENT]["accepts"] == ["text", "image"]
+
+
+def test_the_plan_harness_declares_its_session_environment():
+    from types import SimpleNamespace
+    from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation
+    agent = SimpleNamespace(driver=driver(True), driver_transport=REVIEWED)
+    options = {"image_input": True, "session": {"environment": {"RSI_DSH_FILE_TOOLS": "shell"}}}
+    *_, environment = PlanHarnessEvaluation.evaluated_session(options, agent)
+    assert environment == {"RSI_DSH_FILE_TOOLS": "shell"}
+    assert PlanHarnessEvaluation.evaluated_session({"image_input": True}, agent)[3] == {}

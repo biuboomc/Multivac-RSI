@@ -197,23 +197,26 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
 
     @classmethod
     def evaluated_session(cls, options, agent_spec):
-        """``(engine, driver)`` of the sessions this plugin runs, for ``rsiplat.observation``.
+        """``(engine, driver, transport, environment)`` of the sessions this plugin runs, for ``rsiplat.observation``.
 
         The worker runs DSH. With the managed service the sessions call the
         model the run's own Driver serves, so the run's ``agent.driver`` is that
-        model; ``image_input`` must then say the same thing about it.
+        model; ``image_input`` must then say the same thing about it. The
+        environment is ``session.environment``: it configures the sessions' DSH
+        (``RSI_DSH_FILE_TOOLS=shell`` removes its image tool).
         """
         from dataclasses import replace
         from rsiplat.agent_driver import AgentDriverSpec
         image_input = options.get("image_input", False)
+        environment = dict((options.get("session") or {}).get("environment") or {})
         if options.get("driver") is not None:
             return ("dsh", replace(AgentDriverSpec(**options["driver"]), image_input=bool(image_input)),
-                    options.get("driver_transport"))
+                    options.get("driver_transport"), environment)
         if bool(image_input) != bool(agent_spec.driver.image_input):
             raise ValueError("checked-plan-harness image_input must equal agent.driver.image_input: the sessions "
                              "call the model the run's managed Driver serves")
         # They reach it through the run's own metered transport, so its bound decides what they may send.
-        return "dsh", agent_spec.driver, getattr(agent_spec, "driver_transport", None)
+        return "dsh", agent_spec.driver, getattr(agent_spec, "driver_transport", None), environment
 
     # -- lifecycle ------------------------------------------------------------------------
 

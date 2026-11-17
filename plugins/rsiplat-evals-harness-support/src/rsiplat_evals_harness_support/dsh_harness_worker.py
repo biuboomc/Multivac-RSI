@@ -54,6 +54,13 @@ def _session(config_path: Path, index: int) -> int:
         target = profile / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(Path(config["harness"]) / relative, target)
+    images = [f["to"] for f in item.get("files") or () if Path(f["to"]).suffix.lower() in IMAGE_SUFFIXES]
+    removed = DshHarness.image_tool_removed_by(os.environ) if images else None
+    if removed:
+        # The launch preflight refuses this configuration; a session must not
+        # start without the tool that would show its model these files.
+        raise SystemExit("session files include images (%s) and this DSH has no image tool: %s"
+                         % (", ".join(images[:3]), removed))
     for item_file in item.get("files") or ():
         relative = Path(item_file["to"])
         if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] in {
@@ -82,6 +89,9 @@ def _session(config_path: Path, index: int) -> int:
                       **session_trace_summary(workdir)}))
     return 0
 
+
+#: Suffixes of the files an image observation channel delivers (``rsiplat.observation.sources``).
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
 #: Seconds the warm-up may take; the runtime's own initialize bound is 30 s.
 WARM_TIMEOUT_S = 300.0

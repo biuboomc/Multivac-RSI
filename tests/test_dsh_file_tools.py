@@ -1,5 +1,6 @@
 import json
 import pytest
+from pathlib import Path
 from rsiplat.runner.engines import _dsh_file_tools_patch
 
 
@@ -52,3 +53,129 @@ def test_web_tools_can_be_removed_for_a_driver_only_session(tmp_path, monkeypatc
     assert json.loads(path.read_text()) == [{'id': 'tool-web', 'disabled': True}]
     with pytest.raises(ValueError):
         _dsh_web_tools_patch(tmp_path, 'off')
+
+
+# -- shell_with_read: read and read_image kept, writes through the shell ----------------
+
+MODULE = Path(__file__).parents[1] / 'src/rsiplat/runner/dsh_file_tools.mjs'
+
+
+def test_shell_with_read_inserts_the_checksummed_policy_instead_of_removing_tool_fs(tmp_path):
+    import hashlib
+    path = _dsh_file_tools_patch(tmp_path, 'shell_with_read')
+    (row,) = json.loads(path.read_text())[0]['insert']
+    assert row['id'] == 'rsiplat-file-tool-policy' and Path(row['name']) == MODULE.resolve()
+    assert row['config'] == {'mode': 'shell_with_read',
+                             'module_sha256': hashlib.sha256(MODULE.read_bytes()).hexdigest()}
+    assert {'id': 'tool-fs', 'disabled': True} not in json.loads(path.read_text())
+    assert _dsh_file_tools_patch(tmp_path, 'shell_with_read') == path
+    path.write_text('[]')
+    with pytest.raises(ValueError, match='changed'):
+        _dsh_file_tools_patch(tmp_path, 'shell_with_read')
+
+
+def test_which_configuration_removes_the_dsh_image_tool():
+    from rsiplat.runner.engines import DshHarness
+    assert DshHarness.image_tool_removed_by({}) is None
+    assert DshHarness.image_tool_removed_by({'RSI_DSH_FILE_TOOLS': 'native'}) is None
+    assert DshHarness.image_tool_removed_by({'RSI_DSH_FILE_TOOLS': 'shell_with_read'}) is None
+    assert 'RSI_DSH_FILE_TOOLS=shell removes' in DshHarness.image_tool_removed_by({'RSI_DSH_FILE_TOOLS': 'shell'})
+    assert 'is not one of' in DshHarness.image_tool_removed_by({'RSI_DSH_FILE_TOOLS': 'other'})
+    from rsiplat.harness_engine import harness_engines
+    engines = harness_engines()
+    assert engines['dsh'].configured_modalities({'RSI_DSH_FILE_TOOLS': 'shell'})[0] == ('text',)
+    assert engines['dsh'].configured_modalities({'RSI_DSH_FILE_TOOLS': 'shell_with_read'}) == (('text', 'image'), '')
+    # Another engine ignores DSH's option.
+    assert engines['pi'].configured_modalities({'RSI_DSH_FILE_TOOLS': 'shell'}) == (('text', 'image'), '')
+
+
+def _node():
+    import shutil
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node runtime unavailable')
+    return node
+
+
+def _run_node(script, config):
+    import subprocess
+    script = script.replace('MODULE', json.dumps(MODULE.resolve().as_uri())).replace('CONFIG', json.dumps(config))
+    result = subprocess.run([_node(), '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def _config():
+    import hashlib
+    return {'mode': 'shell_with_read', 'module_sha256': hashlib.sha256(MODULE.read_bytes()).hexdigest()}
+
+
+def test_node_policy_hides_and_denies_writes_and_keeps_reads(tmp_path):
+    script = '''
+import {apply, DENIAL} from MODULE;
+const guards=[], hooks={}, restricted=[];
+const known=new Set(['read','read_image','write','edit','bash']);
+const ctx={attachments:{root:ROOT},tools:{guard:g=>guards.push(g),get:(n,a)=>known.has(n)?{name:n}:undefined},
+  on:(n,f)=>hooks[n]=f, agents:{list:()=>[]}};
+apply(ctx,CONFIG);
+const agent={ctx:{tools:{restrict:f=>restricted.push(f)}}};
+hooks['agent/created']({agent}); hooks['agent/created']({agent});
+const verdict=name=>guards[0]({name,arguments:{}});
+let tampered=false; try{apply(ctx,{...CONFIG,module_sha256:'0'})}catch{tampered=true}
+let otherMode=false; try{apply(ctx,{...CONFIG,mode:'shell'})}catch{otherMode=true}
+let noRoot=false; try{apply({...ctx,attachments:{}},CONFIG)}catch(e){noRoot=/no local root/.test(e.message)}
+console.log(JSON.stringify({restricted, write:verdict('write'), edit:verdict('edit'), read:verdict('read')??null,
+  read_image:verdict('read_image')??null, bash:verdict('bash')??null, denial:DENIAL, tampered, otherMode, noRoot}));
+'''.replace('ROOT', json.dumps(str(tmp_path / 'attachments/v1')))
+    seen = _run_node(script, _config())
+    assert seen['restricted'] == [{'deny': ['write', 'edit']}]
+    assert seen['write'] == seen['edit'] == seen['denial'] and 'bash tool' in seen['denial']
+    assert seen['read'] is None and seen['read_image'] is None and seen['bash'] is None
+    assert seen['tampered'] and seen['otherMode'] and seen['noRoot']
+
+
+def test_node_attachment_shards_publish_within_one_directory(tmp_path):
+    """The property Landlock ABI 1 needs: staging file and object path share one parent directory."""
+    import os
+    root = tmp_path / 'attachments/v1'
+    (root / 'objects/7f').mkdir(parents=True)
+    (root / 'objects/7f/old').write_text('kept')  # a shard that already holds an object stays as it is
+    (root / 'objects/00').mkdir()                 # an empty one becomes a link
+    script = '''
+import {sameDirectoryAttachments} from MODULE;
+const first=sameDirectoryAttachments(ROOT), second=sameDirectoryAttachments(ROOT);
+console.log(JSON.stringify({first, second}));
+'''.replace('ROOT', json.dumps(str(root)))
+    seen = _run_node(script, {})
+    assert seen['first'] == seen['second'] == [str(root / 'objects/7f')]
+    shards = sorted(p.name for p in (root / 'objects').iterdir())
+    assert len(shards) == 256
+    for name in shards:
+        if name == '7f':
+            continue
+        shard = root / 'objects' / name
+        assert shard.is_symlink() and os.readlink(shard) == '../tmp'
+        assert os.path.realpath(shard) == os.path.realpath(root / 'tmp')
+    # What DSH's store does: stage in tmp, hard-link to objects/<aa>/<sha256>.
+    staged = root / 'tmp/0123-staged'
+    staged.write_bytes(b'image')
+    os.link(staged, root / 'objects/ab/abcdef')
+    assert (root / 'objects/ab/abcdef').read_bytes() == b'image'
+    assert os.path.dirname(os.path.realpath(root / 'objects/ab/abcdef')) == os.path.realpath(staged.parent)
+
+
+def test_the_session_worker_will_not_start_an_image_session_without_the_image_tool(tmp_path, monkeypatch):
+    from rsiplat_evals_harness_support import dsh_harness_worker
+    harness = tmp_path / 'harness'
+    (harness / 'skills').mkdir(parents=True)
+    (harness / 'AGENTS.md').write_text('x')
+    (tmp_path / 'B0.png').write_bytes(b'\x89PNG\r\n\x1a\n')
+    (tmp_path / 'questions.json').write_text(json.dumps([{'id': 'q1', 'prompt': '?', 'files': [
+        {'from': str(tmp_path / 'B0.png'), 'to': 'spectra/B0.png'}]}]))
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({'harness': str(harness), 'questions': str(tmp_path / 'questions.json'),
+                                  'workroot': str(tmp_path / 'sessions'), 'driver': {'kind': 'local_serve'}}))
+    monkeypatch.setenv('RSI_DSH_FILE_TOOLS', 'shell')
+    with pytest.raises(SystemExit, match='spectra/B0.png.*RSI_DSH_FILE_TOOLS=shell removes'):
+        dsh_harness_worker._session(config, 0)
+    assert not (tmp_path / 'sessions/q0000/spectra/B0.png').exists()
