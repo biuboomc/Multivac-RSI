@@ -39,6 +39,9 @@ for flag in ("--model", "--model_args", "--tasks", "--output_path", "--limit", "
 args, _ = parser.parse_known_args()
 model = json.loads(args.model_args)
 score = float((pathlib.Path(model["pretrained"]) / "weights.txt").read_text())
+import os
+if os.environ.get("STUB_ASSET_DIR"):  # data the lease received as an execution asset
+    score += float((pathlib.Path(os.environ["STUB_ASSET_DIR"]) / "bonus.txt").read_text())
 known = json.loads((pathlib.Path(__file__).parent / "known.json").read_text())
 tasks = args.tasks.split(",")
 if set(tasks) - set(known):
@@ -289,3 +292,36 @@ def test_no_benchmark_name_is_written_into_the_group_code():
     example = json.loads(EXAMPLE.read_text(encoding="utf-8"))
     for task in example["task_setup"]["options"]["evaluation"]["options"]["tasks"]:
         assert task not in source
+
+
+# Assets: framework data that travels into the lease --------------------------
+
+def _asset(tmp_path, bonus="0.25"):
+    from rsiplat.evaluation_execution import _identity
+    cache = tmp_path / "offline-cache"
+    cache.mkdir(exist_ok=True)
+    (cache / "bonus.txt").write_text(bonus)
+    return {"cache": {"source": str(cache), "sha256": _identity(cache)}}
+
+
+def test_an_asset_reaches_the_lease_and_its_binding_is_expanded_there(tmp_path):
+    config, package = _package(tmp_path, score="0.5")
+    setup = _setup(tmp_path, score_only=True, baseline_reference="base", assets=_asset(tmp_path),
+                   env={"PYTHONPATH": str(_stub_library(tmp_path)), "STUB_ASSET_DIR": "{asset:cache}"})
+    _host, _report, final = _score_only(tmp_path, setup, package, config)
+    assert final["metrics"] == {"base": {"mc_demo.acc,none": 0.75,
+                                         "gen_demo.exact_match,strict-match": 0.75}}
+
+
+def test_an_asset_whose_bytes_moved_is_refused_before_any_lease(tmp_path):
+    config, package = _package(tmp_path)
+    assets = _asset(tmp_path)
+    (tmp_path / "offline-cache/bonus.txt").write_text("0.9")
+    setup = _setup(tmp_path, score_only=True, baseline_reference="base", assets=assets)
+    with pytest.raises(ValueError, match="asset cache"):
+        setup.prepare_package(package)
+
+
+def test_assets_need_the_compute_transport(tmp_path):
+    with pytest.raises(ValueError, match="assets"):
+        load_task_evaluation("lm-eval", _options(tmp_path, execution="local", assets=_asset(tmp_path)))

@@ -47,7 +47,8 @@ class FrameworkTaskGroup:
     modality = "llm"
 
     def _configure(self, *, tasks, image, metrics, python, env, lease, ready_timeout_s, execution,
-                   task_index, score_only, candidate_kind, timeout_s, split, native, baseline_reference):
+                   task_index, score_only, candidate_kind, timeout_s, split, native, baseline_reference,
+                   assets=None):
         label = self.group + " evaluation"
         if isinstance(tasks, str):
             tasks = [tasks]
@@ -89,6 +90,15 @@ class FrameworkTaskGroup:
         if type(ready_timeout_s) is not int or ready_timeout_s <= 0:
             raise ValueError(label + " ready_timeout_s must be a positive integer")
         self.ready_timeout_s = ready_timeout_s
+        # Data the framework reads in the lease (an offline dataset cache, say):
+        # a leased unit mounts only its own run directory, so it travels with
+        # the candidate, digest-pinned, and ``{asset:NAME}`` in env names it.
+        assets = dict(assets or {})
+        if assets and execution != "compute":
+            raise ValueError(label + " assets travel into a lease; they need execution compute")
+        if any(not isinstance(spec, Mapping) or set(spec) != {"source", "sha256"} for spec in assets.values()):
+            raise ValueError(label + " assets map names to {source, sha256}")
+        self.assets = {str(name): dict(spec) for name, spec in assets.items()}
         if task_index is not None and (not isinstance(task_index, Mapping) or set(task_index) != {"path", "sha256"}
                                        or not re.fullmatch(r"[a-f0-9]{64}", str(task_index["sha256"]))):
             raise ValueError(label + " task_index is {path, sha256} of the framework's own task listing")
@@ -156,13 +166,18 @@ class FrameworkTaskGroup:
     def prepare(self, context):
         from rsiplat.evaluation_execution import execution_config, runtime_source_identity
         index = self._check_index()
+        from rsiplat.evaluation_execution import _identity
+        for name, spec in self.assets.items():
+            if _identity(spec["source"]) != spec["sha256"]:
+                raise ValueError(self.group + " asset " + name + " differs from its configured sha256")
         evaluation = context.package.host.run_intent.to_dict()["evaluation"]
         metrics = self.metrics if self.metrics is not None else [dict(m) for m in evaluation.get("metrics", ())]
         if not metrics:
             raise ValueError(self.group + " evaluation needs metrics: options.metrics or the package's")
         protocol = {"group": self.group, "adapter": self.adapter, "image": self.image, "python": self.python,
                     "tasks": list(self.tasks), "native": self.native, "env": self.env,
-                    "timeout_s": self.timeout_s, "split": self.split, "task_index_sha256": index}
+                    "timeout_s": self.timeout_s, "split": self.split, "task_index_sha256": index,
+                    "assets": {name: spec["sha256"] for name, spec in sorted(self.assets.items())}}
         digest = hashlib.sha256(json.dumps(protocol, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         runtime = self.runtime(fingerprint=self.group + "-protocol@sha256:" + digest)
         self.check_runtime(runtime)
@@ -170,7 +185,7 @@ class FrameworkTaskGroup:
             from rsiplat.config_snapshot import thaw_json
             runtime["execution"] = thaw_json(execution_config({
                 "transport": "compute", "python": self.python, "ready_timeout_s": self.ready_timeout_s,
-                "lease": {"role": "heval", "image": self.image, **self.lease},
+                "lease": {"role": "heval", "image": self.image, **self.lease}, "assets": self.assets,
                 "runtime_source_sha256": runtime_source_identity()}))
         fields = {**self.evaluation_fields(), "suite": ",".join(self.tasks), "metrics": metrics,
                   "evaluator_runtime": runtime}

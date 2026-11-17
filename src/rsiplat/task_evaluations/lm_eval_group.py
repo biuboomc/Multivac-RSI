@@ -63,7 +63,7 @@ class LmEvalTaskGroup(FrameworkTaskGroup):
     def __init__(self, *, tasks=None, image=None, metrics=None, python="/usr/bin/python3", lm_eval=None,
                  version=None, env=None, lease=None, ready_timeout_s=3600, execution="compute",
                  task_index=None, score_only=False, baseline_reference=None, candidate_kind="final_model",
-                 timeout_s=7200, split=None):
+                 timeout_s=7200, split=None, assets=None):
         native = dict(lm_eval or {})
         clash = sorted(set(native) & _GROUP_FIELDS)
         if clash:
@@ -74,7 +74,8 @@ class LmEvalTaskGroup(FrameworkTaskGroup):
         self._configure(tasks=tasks, image=image, metrics=metrics, python=python, env=env or {}, lease=lease,
                         ready_timeout_s=ready_timeout_s, execution=execution, task_index=task_index,
                         score_only=score_only, candidate_kind=candidate_kind, timeout_s=timeout_s,
-                        split=split, native=native, baseline_reference=baseline_reference)
+                        split=split, native=native, baseline_reference=baseline_reference,
+                        assets=assets)
 
     def capabilities(self):
         from rsiplat.evaluators.lm_eval_harness import capabilities
