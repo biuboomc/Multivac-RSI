@@ -140,3 +140,28 @@ def test_runtime_install_accepts_running_host_lease_after_parent_ssh_grant():
     with pytest.raises(LeaseRejected, match='Host-owned'):
         PolicyGateway.install_platform_runtime(gateway, 'lease', 'archive', 'digest', 'destination', Requester.HOST)
     assert len(calls) == 1
+
+
+
+def test_install_accepts_a_plugin_package_beside_rsiplat(tmp_path, monkeypatch):
+    """A plugin's worker package is staged beside rsiplat under src/ (plugin_trees)."""
+    bundle = build_protected_runtime({'src/rsiplat/runtime/grader.py': b'fixed grader',
+                                      'src/rsiplat_evals_harness_support/dsh_harness_worker.py': b'worker'})
+    digest, _uploaded, target, archive, destination = locations(tmp_path, monkeypatch, bundle.payload)
+    runtime_install.install(archive, digest, destination, ['/job'], ['/.auth'])
+    assert (target / 'src/rsiplat_evals_harness_support/dsh_harness_worker.py').read_bytes() == b'worker'
+
+
+@pytest.mark.parametrize('name', ['src/top_level.py', 'src/not-a-package/x.py', 'lib/rsiplat/x.py', 'src/.hidden/x.py'])
+def test_install_refuses_members_outside_a_package_under_src(tmp_path, monkeypatch, name):
+    archive_bytes = io.BytesIO()
+    with tarfile.open(fileobj=archive_bytes, mode='w:gz') as packed:
+        for member, data in (('src/rsiplat/runtime/grader.py', b'fixed grader'), (name, b'x')):
+            info = tarfile.TarInfo(member)
+            info.size = len(data)
+            packed.addfile(info, io.BytesIO(data))
+    payload = archive_bytes.getvalue()
+    digest, _uploaded, target, archive, destination = locations(tmp_path, monkeypatch, payload)
+    with pytest.raises(ValueError, match='unsafe protected runtime member'):
+        runtime_install.install(archive, digest, destination, ['/job'], ['/.auth'])
+    assert not target.exists()

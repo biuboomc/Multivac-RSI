@@ -592,7 +592,9 @@ def stage_platform_runtime(compute: Any, lease: Any, source_root: Path, packages
         if result is None:
             result = compute.exec(lease, ["python3", "-c", code], timeout_s=120)
         if result.exit_code != 0:
-            raise RuntimeError("worker could not verify and extract the configured platform runtime")
+            reason = ((getattr(result, "stderr", "") or "").strip().splitlines() or [""])[-1][:300]
+            raise RuntimeError("worker could not verify and extract the configured platform runtime"
+                               + (": " + reason if reason else ""))
     return {"PYTHONPATH": destination + "/src", "RSI_PLATFORM_SOURCE_SHA256": digest}
 
 

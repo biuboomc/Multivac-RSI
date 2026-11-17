@@ -9,6 +9,18 @@ import sys
 import tarfile
 
 
+def _package_member(name):
+    """A file inside ``src/<package>/``: the platform's own package or a plugin's.
+
+    The Host stages ``rsiplat`` plus the top-level packages a plugin's worker
+    imports (``rsiplat.plugin_trees``), all under ``src/`` and all covered by
+    the one digest checked above. Anything else -- a file directly in ``src/``,
+    a directory that is not a Python package name -- is not a runtime member.
+    """
+    parts = name.parts
+    return len(parts) >= 3 and parts[0] == 'src' and parts[1].isidentifier() and parts[1].isascii()
+
+
 def install(archive, digest, destination, writable_roots, private_roots):
     source = Path(archive)
     target = Path(destination)
@@ -41,7 +53,7 @@ def install(archive, digest, destination, writable_roots, private_roots):
         total = 0
         for item in members:
             name = PurePosixPath(item.name)
-            if (not item.isfile() or not item.name.startswith('src/rsiplat/') or name.is_absolute()
+            if (not item.isfile() or not _package_member(name) or name.is_absolute()
                     or '..' in name.parts or name.as_posix() != item.name
                     or any(char in item.name for char in ('\\', '\x00', '\n', '\r'))):
                 raise ValueError('unsafe protected runtime member')
