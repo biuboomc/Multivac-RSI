@@ -212,6 +212,10 @@ my-task = "my_package.setup:setup_factory"
 
 Harness adapter 声明当前会话的 JSONL/zstd JSONL 来源及标签。DSH 使用其 SDK 事件文件及对应原生 session 文件；exporter 不扫描整个 profile。Worker 在 Harness 结束后导出，按已知进程凭据和凭据字段脱敏，记录来源/保留字节摘要、行数、engine/session。Host 在同一 Compute lease 释放前取回并验证，再保存到 `agent_process/native_trace`（目录 0700、文件 0600）；Monitor 记录摘要与 session 的关联。上限覆盖解压源与保留数据，不能通过截断获得“完整”标记。
 
+**控制端停止（SIGTERM）。** 会话自身的导出在会话结束时才运行，而停止会先释放 lease：`aisle-pka-smoke-20261117c` 在 Agent 第一个 DSH 轮次进行 17 分钟时被停止，`agent_process/` 里既无记录也无轨迹。现在停止时，控制端在释放 lease 前，在会话旁边运行一次有界的 `rsiplat.runner.main --export-native-trace`（只读取会话的追加写文件，不启动 Harness、Gate 或模型，至多 180 秒），再执行与正常结束相同的留存，结果写入 `agent_process/native_trace/stop_export.json`；`agent_process/` 写入 `report.json`（`stop: controller_stop`，`host_authored: true`）、`stdout.log`（一行同样的主机记录：runner 自身的报告和输出随 lease 一起释放，取不回）和 `agent_session_end` 轨迹行。第二次信号仍立即终止。检查点（`native_checkpoint`）在停止时不另行导出，只采用运行中已拉取的快照。
+
+已知缺口：运行中的轨迹快照只在轮次结束时写入（`after_turn`，至多每 `stream_interval_s` 一次），所以一个很长的单一轮次在结束前没有快照；若停止时的导出也失败（例如 lease 已不可达），这样的会话仍会没有轨迹。按时间间隔写快照尚未实现。
+
 required 导出或验证失败使运行报告失败，同时保留原始 Agent 报告；不会因日志缺失重开研究。optional 保存失败回执，disabled 不采集。原生文件的脱敏归档仍为 Host 私有证据，不是可直接交给 Agent/父层的安全重放投影。此功能不证明 Agent 无法篡改自身原生日志，跨层字段 ACL 仍需后续实现。
 
 ## 当前限制与验证

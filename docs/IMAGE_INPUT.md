@@ -144,6 +144,16 @@ agent-runner image's DSH, a scripted loopback stub as the model:
 The same lease showed the kernel fact directly: a hard link in the same directory succeeded, one into
 another directory failed with EXDEV, and one through a symlinked directory succeeded.
 
+**Beside the standing tool policy.** The configured Agent also runs `RSI_DSH_ESCALATION_FIELDS=disabled`,
+whose policy (`runner/dsh_tool_capabilities.mjs`) re-registers each tool with escalation fields (`bash`,
+`write`, `edit`) in the agent's own scope. DSH keeps a scoped registration visible through any
+`tools.restrict` mask, so in `aisle-pka-smoke-20261117c` the Agent was offered 23 tools, `write` and `edit`
+among them, and only the guard refused its one `write`. The standing patch now carries the tools the file
+mode withholds (`withheld: ["edit", "write"]` for `shell_with_read`) and never re-registers them, which
+holds in either plugin order; the file policy warns if a writer is still visible after it restricts.
+Measured outside a lease with DSH 0.1.5rc1 and the Agent-like probe (`--escalation-fields disabled`):
+23 tools before, 21 after, `read_image` and `bash` working in every turn.
+
 **The store's home.** DSH sets its attachment store's home to mode 0700 the first time it stores an
 image, and by default that home is `DSH_HOME`, the harness profile. On a lease the host creates the
 profile, so it belongs to the host uid, while the boundary runs the Agent as root with no capabilities.
