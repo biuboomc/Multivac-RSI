@@ -7,7 +7,8 @@ configurations that drive them.
 
 Upstream is [MasterAI-EAM/ai-scientists-last-exam](https://github.com/MasterAI-EAM/ai-scientists-last-exam)
 (Apache-2.0) at `ff377f3b92966383d262c957740f797bec5a6add`, the commit every
-package pins. Every number below was read from that tree, not from a summary:
+package pins. Every number below was read from a local clone checked out at that
+revision, not from a summary:
 `tasks/chemistry/<task>/environment/Dockerfile` for what the evaluated agent
 can import, `task.toml` `[agent] timeout_sec` for its deadline, and
 `instruction.md` for its action limit.
@@ -109,6 +110,58 @@ record its digest as the site value, and — only if the image is ever also used
 for `agent.worker.image` — add its digest to `SOLVER_BUILDS` in
 `tests/test_portable_agent_runner_image.py`, which records which harness
 binaries a build is known to hold.
+
+## Which upstream revision a package was built from
+
+A second hole, of a different class: `aisle_color_001_openloop` declared
+`upstream.task_version = "3.0.0"` and **no `upstream.commit`**, while the other
+three AISLE packages all pinned
+`ff377f3b92966383d262c957740f797bec5a6add`. A version string is a far weaker
+pin than a revision -- upstream can move a task without moving its version, and
+nothing here would notice -- and color_001 is the package the headline
+self-improvement result rests on.
+
+The package was faithful, only unpinned: read at that revision,
+`tasks/chemistry/color_001/task.toml` does say `version = "3.0.0"` and
+`[agent] timeout_sec = 900.0`. The commit is now pinned there too, taken from
+the revision itself rather than copied from a sibling package, and it is the
+one color_001's own `development_records/01_UPSTREAM_RESEARCH.md` and
+`06_SOURCE_PREPARED.md` already named. Two tests hold it: every AISLE package
+pins the commit and the repository, and the commit a spec pins is the only
+40-hex revision its own records name -- a spec that contradicts its records is
+worse than one that is silent. The AISLE packages are found by glob and checked
+against the pinned-figures table, so a fifth cannot arrive without a commit,
+an upstream task path, a deadline and an action limit.
+
+### The same class of hole elsewhere
+
+Every other task package was checked for a declared upstream whose revision is
+unpinned, abbreviated, or at odds with the package's own records. Two results:
+
+* **`ai4ai_dpo_preference_alignment` pinned an abbreviation.** Its spec said
+  `AI4AI-Bench/tasks/dpo_preference_alignment@5ced1e2` while its own README and
+  `development_records/MANUAL_AUDIT.md` carried the full
+  `5ced1e2eb1882baf52e6d928f9257006aa71968c`, so a reader of the spec got the
+  weaker form. Widened to the full revision, verified as an extension of the
+  abbreviation and against the package's own records -- not a new claim about
+  upstream. `test_a_declared_upstream_revision_is_written_in_full` in
+  `tests/test_task_package_format.py` now holds it for every task package,
+  skipping `@sha256:` image digests, which are not revisions.
+* **`anthropic_aar_sycophancy` declares an upstream with no identifier at all.**
+  `extra.selected_upstream_task` is the bare string `"AAR sycophancy"`: no
+  repository, no revision, and nothing elsewhere in the package supplies either
+  (its only hex is the runner image digest). Reported, not fixed: the right pin
+  is not derivable from the package, and inventing a revision would be worse
+  than naming the gap.
+
+The remaining packages are clean. `godel_gpqa_drop` pins
+`upstream_commit` in full; `posttrainbench_aime2025` pins both
+`official_upstream` and `inspect_evals_upstream` as `repo@<40-hex>`. The CPU
+solver, Few Shots, OSWorld, RoboCasa and WildClaw packages declare no upstream
+revision in their spec because their source is pinned by content instead --
+`sources.data.files.SHA256SUMS` in the run configuration, checked file by file
+at prepare time (`docs/CPU_SOLVER_TASKS.md`). That is a stronger pin than a
+revision, not a missing one.
 
 ## What still deviates, and why
 

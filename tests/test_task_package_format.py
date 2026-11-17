@@ -11,6 +11,7 @@ The shape itself is written down in docs/TASK_PACKAGE_FORMAT.md.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -199,3 +200,21 @@ def test_the_shape_is_written_down_where_a_reader_will_look():
         assert name in text, f"the format doc does not mention {name}"
     for value in ("task", "control", "draft"):
         assert f"`{value}`" in text
+
+
+@pytest.mark.parametrize("package", tasks(), ids=lambda p: p.name)
+def test_a_declared_upstream_revision_is_written_in_full(package: Path):
+    """``name@rev`` pins the whole revision, never an abbreviation.
+
+    ai4ai_dpo_preference_alignment declared
+    ``AI4AI-Bench/tasks/dpo_preference_alignment@5ced1e2`` while its own README
+    and development_records carried the full
+    ``5ced1e2eb1882baf52e6d928f9257006aa71968c``: the weaker form was the one a
+    reader of the spec got. An abbreviation is also not a pin -- it can become
+    ambiguous as a repository grows. Image digests are written ``@sha256:...``
+    and are not revisions, so they are skipped.
+    """
+    text = (package / "task_spec.json").read_text(encoding="utf-8")
+    short = [match for match in re.findall(r"@(?!sha256:)([0-9a-f]{6,63})\b", text)
+             if len(match) != 40]
+    assert not short, f"{package.name} pins abbreviated revisions {short}"

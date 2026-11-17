@@ -76,6 +76,12 @@ RUNS = {
     "aisle_pka_estimation_static": ("aisle_pka_estimation_static_configured", "aisle_pka_estimation_self_harness"),
 }
 NAMES = sorted(UPSTREAM)
+#: The one upstream revision all four packages were built from. Each package's
+#: own development_records already named it; only color_001's task_spec did not.
+UPSTREAM_COMMIT = "ff377f3b92966383d262c957740f797bec5a6add"
+UPSTREAM_REPOSITORY = "https://github.com/MasterAI-EAM/ai-scientists-last-exam"
+#: Found rather than listed, so a fifth AISLE package cannot arrive unpinned.
+AISLE_PACKAGES = sorted(p for p in PACKAGES.glob("aisle_*") if p.is_dir())
 WITH_A_STACK = [name for name in NAMES if UPSTREAM[name]["packages"]]
 STDLIB_ONLY = [name for name in NAMES if not UPSTREAM[name]["packages"]]
 
@@ -199,3 +205,41 @@ def test_the_declared_budget_is_the_one_the_harness_run_configures(name):
     declared = task_spec(name)["extra"]["session_budget"]["session_timeout_s"]
     session = run_config(RUNS[name][1])["task_setup"]["options"]["evaluation"]["options"]["session"]
     assert session["session_timeout_s"] == declared
+
+
+# -- which upstream revision a package was built from -------------------------
+
+
+def test_the_pinned_figures_cover_every_aisle_package():
+    """The table above is the contract; a new package has to join it.
+
+    Discovered by glob, so adding a fifth AISLE package fails here until its
+    upstream task path, packages, deadline and action limit are written down.
+    """
+    assert len(AISLE_PACKAGES) >= 4
+    assert {path.name for path in AISLE_PACKAGES} == set(UPSTREAM)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_aisle_package_pins_its_upstream_commit(name):
+    """``aisle_color_001_openloop`` pinned ``task_version: "3.0.0"`` and no commit.
+
+    A version string is a far weaker pin than a revision: upstream can move a
+    task without moving its version, and nothing here would notice. color_001
+    is also the package the headline self-improvement result rests on. Read at
+    ``ff377f3b``, ``tasks/chemistry/color_001/task.toml`` does say
+    ``version = "3.0.0"``, so the package was faithful -- only unpinned.
+    """
+    upstream = task_spec(name)["extra"]["upstream"]
+    assert upstream["repository"] == UPSTREAM_REPOSITORY
+    assert upstream["commit"] == UPSTREAM_COMMIT
+    assert upstream["task_path"] == UPSTREAM[name]["task_path"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_the_pinned_commit_is_the_one_the_packages_own_records_name(name):
+    """A spec that contradicts its own records is worse than one that is silent."""
+    records = sorted((PACKAGES / name / "development_records").glob("*.md"))
+    found = {match for path in records
+             for match in re.findall(r"\b[0-9a-f]{40}\b", path.read_text(encoding="utf-8"))}
+    assert found == {UPSTREAM_COMMIT}, f"{name}: records name {sorted(found)}"

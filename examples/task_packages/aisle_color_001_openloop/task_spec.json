@@ -164,6 +164,7 @@
       "repository": "https://github.com/MasterAI-EAM/ai-scientists-last-exam",
       "task_path": "tasks/chemistry/color_001",
       "task_version": "3.0.0",
+      "commit": "ff377f3b92966383d262c957740f797bec5a6add",
       "license": "Apache-2.0",
       "simulator_asset_sha256": "a52a7bb3c6af4f1807a285ef891ff7aff8021f1dd4df56af35fe9fc16ce24819"
     },

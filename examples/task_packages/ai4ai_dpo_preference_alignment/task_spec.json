@@ -172,7 +172,7 @@
     "formal_rows": 413,
     "proxy_rows": 128,
     "submission_kind": "code",
-    "upstream_task": "AI4AI-Bench/tasks/dpo_preference_alignment@5ced1e2",
+    "upstream_task": "AI4AI-Bench/tasks/dpo_preference_alignment@5ced1e2eb1882baf52e6d928f9257006aa71968c",
     "formal_max_checkpoints": 3,
     "baseline": "matched-MiniCPM5-required",
     "retrain_budget_s": 43200,

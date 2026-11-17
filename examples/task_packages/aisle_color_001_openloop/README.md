@@ -103,7 +103,9 @@ seeds. `development_records/04_BEST_OF_12_VARIANCE.md` gives the procedure and t
 
 ## Provenance and licence
 
-Upstream is Apache-2.0. The simulator asset is
+Upstream is Apache-2.0, pinned at commit `ff377f3b92966383d262c957740f797bec5a6add` --
+`task_spec.json` recorded only `task_version` 3.0.0 until 2026-11-17, which is a weaker pin
+than a revision; that version is upstream's own, read at that revision. The simulator asset is
 `sha256:a52a7bb3c6af4f1807a285ef891ff7aff8021f1dd4df56af35fe9fc16ce24819`, which is the digest
 upstream's own `input.json` declares and the digest of the file committed in the upstream repository --
 it ships in the repository and is not downloaded at run time. `checker/score.py`'s CIEDE2000 is adapted
