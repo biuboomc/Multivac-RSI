@@ -7,6 +7,10 @@ threshold. Every experiment is one recipe: non-negative integer microlitres of
 `Red`, `Green`, `Blue` and `water`, summing to exactly 200, plus an optional
 `reasoning` string of at most 4000 characters, and no other field.
 
+Beyond the standard library, this environment has numpy, scipy and
+scikit-learn installed. There is no network and no package can be installed,
+so those three and the standard library are all there is.
+
 The plan is open loop: all experiments are fixed before any is run, and you see
 no measurement. The lab runs them in order on a fixed simulator. A measured
 sample whose CIEDE2000 distance from the danger centre (the target itself) lies

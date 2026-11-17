@@ -95,7 +95,7 @@
               "job_prefix": "aisle-pka-eval"
             }
           },
-          "image": "{site:agent_runner_image}",
+          "image": "{site:aisle_pka_image}",
           "source": "data",
           "suite": "AISLE pka-estimation static",
           "splits": "splits.json",
@@ -204,7 +204,7 @@
       },
       "overrides": {
         "lease_images": {
-          "worker": "{site:agent_runner_image}"
+          "worker": "{site:aisle_pka_image}"
         },
         "budget": {
           "max_cpu_per_lease": 4

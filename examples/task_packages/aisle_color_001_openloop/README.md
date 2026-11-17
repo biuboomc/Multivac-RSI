@@ -25,6 +25,18 @@ The open loop is a real deviation, not a simplification: it removes the sequenti
 that AISLE is about. `development_records/03_PLATFORM_FIT.md` records why the shipped evaluation
 plugins force it and what a platform change would have to provide to restore the closed loop.
 
+## Session environment and time budget
+
+`task_spec.json` declares both under `extra`. Upstream's agent image installs no
+pip packages for this task and its reference is standard library only, so the session stays
+on `{site:agent_runner_image}` and nothing is built. A session's deadline is 3600 s against
+upstream's 900 s, unchanged here. The runner still lacks the apt tools upstream bakes in
+(`git`, `curl`, `tmux`, `ripgrep`, `procps`, nodejs/npm), which is open for all four
+packages.
+
+`docs/AISLE_UPSTREAM_FIDELITY.md` is the honest list: what is faithful, what deviates,
+and why.
+
 ## Files
 
 | Path | What it is |

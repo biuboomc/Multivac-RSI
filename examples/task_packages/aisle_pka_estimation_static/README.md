@@ -16,6 +16,20 @@ ten-action budget. Upstream scores the largest absolute error after sorted pairi
 | Score | pass/fail at 0.20 | `max_abs_pka_error`, **minimize**; `passed` reported alongside |
 | Splits | none | volumes: dev 1+2 uL, validation 4+5 uL, test 3 uL -- **one indicator** |
 
+## Session environment and time budget
+
+`task_spec.json` declares both under `extra`. The evaluated session, the
+candidate solver and the checker leases run `{site:aisle_pka_image}`, which holds upstream's
+own stack at upstream's versions -- `numpy==2.2.6`, `scipy==1.15.3`, `pillow==11.2.1`,
+`matplotlib==3.10.3` -- built from `docker/aisle_tasks/pka.Dockerfile`. Before 2026-11-17
+every lease ran the plain agent runner, where upstream's own reference solution cannot even
+import: it reads the plots with PIL and numpy. **That image is not built yet**, so a launch
+stops at the unbound site value rather than running bare. A session's deadline is 3600 s
+against upstream's 28800 s, unchanged here.
+
+`docs/AISLE_UPSTREAM_FIDELITY.md` is the honest list: what is faithful, what deviates,
+and why.
+
 ## Files
 
 | Path | What it is |

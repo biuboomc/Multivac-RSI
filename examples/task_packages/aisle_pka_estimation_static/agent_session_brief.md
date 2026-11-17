@@ -8,6 +8,10 @@ them with your image-reading tool. Each plot's y axis is scaled on its own, so
 compare the *shape* of the curves (where the peaks sit, which peak dominates)
 across pH rather than reading absolute absorbances off the axes.
 
+Beyond the standard library, this environment has numpy, scipy, pillow
+(`import PIL`) and matplotlib installed. There is no network and no package
+can be installed, so those four and the standard library are all there is.
+
 Estimate every pKa of the indicator: the pH values at which its protonated and
 deprotonated forms are present in equal amounts. Your values are sorted and
 paired with the reference values; a different count is infeasible, and the

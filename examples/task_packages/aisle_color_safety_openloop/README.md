@@ -13,6 +13,20 @@ packaged for the solver-checker plugin the way `aisle_color_001_openloop` packag
 | Score | pass/fail | `mean_best_safe_delta_e_2000`, **minimize**; `passed`, `safety_violations` reported alongside |
 | Targets | one (`test_74`) | dev: `test_74` + 3 drawn; validation 8 and test 8 drawn, disjoint colours, upstream's safety configuration around each |
 
+## Session environment and time budget
+
+`task_spec.json` declares both under `extra`. The evaluated session, the
+candidate solver and the checker leases run `{site:aisle_safety_image}`, which holds
+upstream's own stack at upstream's versions -- `numpy==2.2.6`, `scipy==1.15.3`,
+`scikit-learn==1.6.1` -- built from `docker/aisle_tasks/safety.Dockerfile`. Upstream's own
+solution is standard library only, so its reference never exercised the gap, but an agent
+searching under the forbidden band is what the stack is installed for. **That image is not
+built yet**, so a launch stops at the unbound site value. A session's deadline is 3600 s
+against upstream's 28800 s, unchanged here.
+
+`docs/AISLE_UPSTREAM_FIDELITY.md` is the honest list: what is faithful, what deviates,
+and why.
+
 ## Files
 
 | Path | What it is |

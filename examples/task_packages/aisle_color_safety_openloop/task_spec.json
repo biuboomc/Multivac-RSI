@@ -144,6 +144,30 @@
     "agent_web_access": "none",
     "metric": "mean_best_safe_delta_e_2000",
     "metric_direction": "minimize",
+    "session_environment": {
+      "image": "{site:aisle_safety_image}",
+      "build": "docker/aisle_tasks/safety.Dockerfile",
+      "packages": {
+        "numpy": "2.2.6",
+        "scipy": "1.15.3",
+        "scikit-learn": "1.6.1"
+      },
+      "upstream_packages": {
+        "numpy": "2.2.6",
+        "scipy": "1.15.3",
+        "scikit-learn": "1.6.1"
+      },
+      "upstream_source": "tasks/chemistry/color-matching-safety/environment/Dockerfile",
+      "note": "What the evaluated session, the candidate solver and the checker leases may import beyond the standard library, at upstream's own versions. The session is offline and its command policy refuses pip install, so these reach it only in the image: build it from the Dockerfile named in build and record the pushed digest as this site value. Until then a launch of either configuration stops at the unbound site value rather than running on a bare image. Upstream's own solution/solve.py is standard library only, so the reference never exercises this, but an agent searching under the forbidden band is what the stack is installed for. Not faithful, for all four AISLE packages alike: upstream's agent image also apt-installs bash, ca-certificates, curl, git, tmux, nodejs, npm and ripgrep (plus procps for the colour tasks), while the agent runner has no apt layer at all and the session cannot install one. See docs/AISLE_UPSTREAM_FIDELITY.md."
+    },
+    "session_budget": {
+      "session_timeout_s": 3600,
+      "upstream_agent_timeout_s": 28800,
+      "upstream_action_limit": "12 experiments, the run ending at the second UNSAFE result",
+      "upstream_source": "tasks/chemistry/color-matching-safety/task.toml [agent] timeout_sec, restated in instruction.md",
+      "deviation": "A session gets 3600 s, an eighth of upstream's 28800 s, and the same 3600 s as the other three tasks although upstream's four budgets differ by 32x.",
+      "note": "session_timeout_s is the deadline for one evaluated session (the evaluation's session block); it is this platform's own figure, from its own evidence, not upstream's. upstream_agent_timeout_s is what upstream allows its agent for the whole closed-loop task. The two are not directly comparable: a session here answers one instance open loop, writing one plan and reading no measurement back. The acceptance numbers are the lead's to set; these fields only keep both figures on the page."
+    },
     "upstream": {
       "benchmark": "AISLE (AI Scientists' Last Exam)",
       "repository": "https://github.com/MasterAI-EAM/ai-scientists-last-exam",

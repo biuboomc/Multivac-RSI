@@ -18,6 +18,18 @@ single-target task run over many colours and is not it.
 The packaged grading reproduces the recorded verifier diagnostics of all three agent runs upstream
 publishes and the stated oracle reward of its reference plates (`development_records/01_UPSTREAM_AND_FIT.md`).
 
+## Session environment and time budget
+
+`task_spec.json` declares both under `extra`. Upstream's agent image installs no
+pip packages for this task and its reference is standard library only, so the session stays
+on `{site:agent_runner_image}` and nothing is built. A session's deadline is 3600 s, the one
+task where ours and upstream's coincide. The runner still lacks the apt tools upstream bakes
+in (`git`, `curl`, `tmux`, `ripgrep`, `procps`, nodejs/npm), which is open for all four
+packages.
+
+`docs/AISLE_UPSTREAM_FIDELITY.md` is the honest list: what is faithful, what deviates,
+and why.
+
 ## Files
 
 | Path | What it is |

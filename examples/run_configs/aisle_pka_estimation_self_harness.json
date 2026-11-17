@@ -129,7 +129,7 @@
               "job_prefix": "aisle-pka-self-eval"
             }
           },
-          "image": "{site:agent_runner_image}",
+          "image": "{site:aisle_pka_image}",
           "source": "data",
           "suite": "AISLE pka-estimation static; harness sessions on the run's own Driver",
           "splits": "splits.json",
@@ -167,7 +167,7 @@
             "output": "answer.json"
           },
           "session": {
-            "worker_image": "{site:agent_runner_image}",
+            "worker_image": "{site:aisle_pka_image}",
             "runtime_source_root": "{config_dir}/../..",
             "concurrency": 2,
             "session_timeout_s": 3600,
@@ -305,8 +305,8 @@
           "max_attempts": 3
         },
         "lease_images": {
-          "env": "{site:agent_runner_image}",
-          "worker": "{site:agent_runner_image}"
+          "env": "{site:aisle_pka_image}",
+          "worker": "{site:aisle_pka_image}"
         }
       }
     }

@@ -144,6 +144,21 @@
     "agent_web_access": "none",
     "metric": "mean_best_delta_e_2000",
     "metric_direction": "minimize",
+    "session_environment": {
+      "image": "{site:agent_runner_image}",
+      "packages": {},
+      "upstream_packages": {},
+      "upstream_source": "tasks/chemistry/color_4targets/environment/Dockerfile",
+      "note": "What the evaluated session, the candidate solver and the checker leases may import beyond the standard library: nothing. Upstream's agent image installs no pip packages (its apt layer adds nodejs, npm, ripgrep and procps for the harnesses) and upstream's reference is standard library only, so the plain agent runner needs nothing added for them. The environment/requirements.txt beside upstream's Dockerfile belongs to simulator.Dockerfile, the colour simulator the agent only reaches over HTTP; this packaging keeps that simulator with the checker, so its pins are not session packages. Not faithful, for all four AISLE packages alike: upstream's agent image also apt-installs bash, ca-certificates, curl, git, tmux, nodejs, npm and ripgrep (plus procps for the colour tasks), while the agent runner has no apt layer at all and the session cannot install one. See docs/AISLE_UPSTREAM_FIDELITY.md."
+    },
+    "session_budget": {
+      "session_timeout_s": 3600,
+      "upstream_agent_timeout_s": 3600,
+      "upstream_action_limit": "20 plates, four wells each, a plate with any invalid recipe rejected whole",
+      "upstream_source": "tasks/chemistry/color_4targets/task.toml [agent] timeout_sec, restated in instruction.md",
+      "deviation": "None on time: a session's 3600 s happens to equal upstream's agent budget for this one task. The same 3600 s serves the other three, whose upstream budgets are 900 s, 28800 s and 28800 s.",
+      "note": "session_timeout_s is the deadline for one evaluated session (the evaluation's session block); it is this platform's own figure, from its own evidence, not upstream's. upstream_agent_timeout_s is what upstream allows its agent for the whole closed-loop task. The two are not directly comparable: a session here answers one instance open loop, writing one plan and reading no measurement back. The acceptance numbers are the lead's to set; these fields only keep both figures on the page."
+    },
     "upstream": {
       "benchmark": "AISLE (AI Scientists' Last Exam)",
       "repository": "https://github.com/MasterAI-EAM/ai-scientists-last-exam",

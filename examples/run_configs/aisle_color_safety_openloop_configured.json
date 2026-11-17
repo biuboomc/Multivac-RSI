@@ -95,7 +95,7 @@
               "job_prefix": "aisle-safety-eval"
             }
           },
-          "image": "{site:agent_runner_image}",
+          "image": "{site:aisle_safety_image}",
           "source": "data",
           "suite": "AISLE color-matching-safety, open loop, disjoint targets per split",
           "splits": "splits.json",
@@ -194,7 +194,7 @@
       },
       "overrides": {
         "lease_images": {
-          "worker": "{site:agent_runner_image}"
+          "worker": "{site:aisle_safety_image}"
         },
         "budget": {
           "max_cpu_per_lease": 4

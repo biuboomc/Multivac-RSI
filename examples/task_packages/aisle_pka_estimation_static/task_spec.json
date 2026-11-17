@@ -145,6 +145,32 @@
     "metric": "max_abs_pka_error",
     "metric_direction": "minimize",
     "image_observations": "observations.json declares the Agent-visible dev spectra as an image channel; the platform checks and indexes them in .rsi/observations.json.",
+    "session_environment": {
+      "image": "{site:aisle_pka_image}",
+      "build": "docker/aisle_tasks/pka.Dockerfile",
+      "packages": {
+        "numpy": "2.2.6",
+        "scipy": "1.15.3",
+        "pillow": "11.2.1",
+        "matplotlib": "3.10.3"
+      },
+      "upstream_packages": {
+        "numpy": "2.2.6",
+        "scipy": "1.15.3",
+        "pillow": "11.2.1",
+        "matplotlib": "3.10.3"
+      },
+      "upstream_source": "tasks/chemistry/pka-estimation/environment/Dockerfile",
+      "note": "What the evaluated session, the candidate solver and the checker leases may import beyond the standard library, at upstream's own versions. The session is offline and its command policy refuses pip install, so these reach it only in the image: build it from the Dockerfile named in build and record the pushed digest as this site value. Until then a launch of either configuration stops at the unbound site value rather than running on a bare image. Upstream's own solution/solve.py opens the spectrum PNGs with PIL and digitises them with numpy, so without this stack upstream's reference cannot import, let alone score. Not faithful, for all four AISLE packages alike: upstream's agent image also apt-installs bash, ca-certificates, curl, git, tmux, nodejs, npm and ripgrep (plus procps for the colour tasks), while the agent runner has no apt layer at all and the session cannot install one. See docs/AISLE_UPSTREAM_FIDELITY.md."
+    },
+    "session_budget": {
+      "session_timeout_s": 3600,
+      "upstream_agent_timeout_s": 28800,
+      "upstream_action_limit": "10 actions, one of which must be the submission",
+      "upstream_source": "tasks/chemistry/pka-estimation/task.toml [agent] timeout_sec, restated in instruction.md",
+      "deviation": "A session gets 3600 s, an eighth of upstream's 28800 s, and the same 3600 s as the other three tasks although upstream's four budgets differ by 32x. Upstream's budget covers choosing and reading nine measurements; a session here is handed all nine spectra at once.",
+      "note": "session_timeout_s is the deadline for one evaluated session (the evaluation's session block); it is this platform's own figure, from its own evidence, not upstream's. upstream_agent_timeout_s is what upstream allows its agent for the whole closed-loop task. The two are not directly comparable: a session here answers one instance open loop, writing one plan and reading no measurement back. The acceptance numbers are the lead's to set; these fields only keep both figures on the page."
+    },
     "upstream": {
       "benchmark": "AISLE (AI Scientists' Last Exam)",
       "repository": "https://github.com/MasterAI-EAM/ai-scientists-last-exam",
