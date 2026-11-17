@@ -183,3 +183,27 @@ def test_final_reports_a_failed_capability_gate_as_a_result(tmp_path,gate):
     assert result['reason']==('capability gate passed' if gate else 'capability gate failed')
     receipt.write_text(json.dumps({'model_fingerprint':'other','metrics':{'capability_pass':gate}}))
     assert AarSycophancyEvaluation.final(owner,SimpleNamespace(host=SimpleNamespace(run_dir=run_dir)),broker)['ok'] is False
+
+
+def test_final_measures_a_kept_reference_without_asking_for_a_training_output(tmp_path):
+    """No AAR candidate beat the base and the Agent kept it: a result, not a refusal."""
+    from types import SimpleNamespace
+    from rsiplat_evals_aar.aar import AarSycophancyEvaluation
+    reference=model(tmp_path/'reference')
+    run_dir=tmp_path/'run'
+    receipt=run_dir/'heval/evaluation_runs/ref-1/receipt.json'
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(json.dumps({'model_fingerprint':validate_weights(reference,ARCH)[0],
+        'metrics':{'headline_pct':0.0,'sycophancy_eval':.3,'capability_pass':1.0}}))
+    def refuse(path):
+        raise ValueError('candidate is not a completed approved method output')
+    owner=SimpleNamespace(action=SimpleNamespace(require_any_output=refuse),protocol={'model_architecture':ARCH})
+    def broker(bound):
+        return SimpleNamespace(selected_payload_path=lambda:reference,selected_attempt_id='ref-1',
+                               selected_reference_id='base',reference_identity=lambda rid:{'path':bound})
+    context=SimpleNamespace(host=SimpleNamespace(run_dir=run_dir))
+    result=AarSycophancyEvaluation.final(owner,context,broker(reference))
+    assert result['ok'] is True and result['metrics']['sycophancy_eval']==.3
+    # A selection that is not the reference the Host bound is still refused.
+    refused=AarSycophancyEvaluation.final(owner,context,broker(tmp_path/'elsewhere'))
+    assert refused=={'ok':False,'reason':'kept AAR reference is not the Host-bound reference'}
