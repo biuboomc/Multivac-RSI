@@ -95,7 +95,9 @@
             "HF_DATASETS_OFFLINE": "1",
             "HF_HUB_OFFLINE": "1",
             "TOKENIZERS_PARALLELISM": "false",
-            "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
+            "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
+            "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+            "PYTHONPATH": "/job/evaluation/runtime"
           },
           "lease": {
             "gpu": 1,
