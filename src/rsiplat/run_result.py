@@ -28,8 +28,11 @@ function the monitor used to record it (``rsiplat.monitor.payload_digest``), so
 
 Candidate kinds: ``harness`` (code/prompt/solver the task evaluates), ``weights``
 (the evaluation trained or loaded weights from it, as the finalization's
-artifact provenance records), ``strategy`` (an upper layer's modified
-lower-layer algorithm). A layer stack delivers its L0 candidate as
+artifact provenance records), ``reference`` (no candidate beat the run's
+reference and the Agent kept it: no improvement), ``strategy`` (an upper
+layer's modified lower-layer algorithm), ``unknown`` (the run recorded a kind
+this reader does not know, or none: never guessed). Every attempt kind maps
+explicitly (``KIND_OF``). A layer stack delivers its L0 candidate as
 ``candidate`` and the top layer's selected change as ``strategy``.
 """
 
@@ -63,6 +66,17 @@ TRAJECTORY_EVENTS = ("designated_candidate", "task_fixed_final_protocol", "reque
 HANDOVER_FIELDS = ("trigger", "agent_stop", "session_stop", "select", "gate_score", "gate_metric",
                    "gate_split", "scored_attempts", "completed_attempts")
 GROUNDS_CHARS = 1200
+#: Every attempt kind a run records, by the result kind it delivers. A kind
+#: missing here is reported ``unknown``, never defaulted.
+KIND_OF = {
+    "reference": "reference",
+    "weights": "weights", "final_model": "weights",
+    "harness": "harness", "agent_harness": "harness", "layer_harness": "harness",
+    "solver_program": "harness", "source_patch": "harness", "source_solver": "harness",
+    "code": "harness", "prompt": "harness", "answers": "harness", "checked_plans": "harness",
+}
+#: The gate session's own state: its bound references (``EvalBroker._persist_state``).
+BROKER_STATE = Path("heval") / "broker_state.json"
 
 
 def _load(path: Path):
@@ -285,12 +299,17 @@ def _held_out(run: Path, finalization: dict, paths: _Paths) -> dict | None:
 
 
 def _kind(run: Path, finalization: dict, selection_kind=None) -> str:
-    """weights when the finalization recorded weights built from the candidate, else harness.
+    """The result kind of the selected candidate, mapped explicitly from its attempt kind.
 
-    A weights selection is weights even when the finalization carries no provenance:
-    a run that selected merged weights from a harness-trained candidate was otherwise
-    reported as harness.
+    A kept reference is ``reference`` whatever the evaluation trains: it was
+    not trained (v02gpu-c2-aime26-20261117a reported it as ``harness``). Weights
+    evidence makes any other selection ``weights``: a run that selected merged
+    weights from a harness-trained candidate was otherwise reported as harness.
+    Otherwise the attempt kind maps through ``KIND_OF``; a kind it does not
+    name, or no recorded kind at all, is ``unknown``.
     """
+    if selection_kind == "reference":
+        return "reference"
     if selection_kind == "weights":
         return "weights"
     provenance = finalization.get("artifact_provenance")
@@ -303,7 +322,51 @@ def _kind(run: Path, finalization: dict, selection_kind=None) -> str:
         manifest = row.get("manifest") if isinstance(row.get("manifest"), dict) else {}
         if row.get("author") == "agent" and manifest.get("kind"):
             kinds[row.get("object_id")] = manifest["kind"]
-    return "weights" if "weights" in kinds.values() else "harness"
+    if "weights" in kinds.values():
+        return "weights"
+    return KIND_OF.get(selection_kind, "unknown") if isinstance(selection_kind, str) else "unknown"
+
+
+def _relocated(run: Path, path: Path):
+    """A Host-frozen path the gate session recorded, found under this run directory.
+
+    The record holds the absolute path at the time; a run directory that was
+    moved or copied still has the bytes under its own ``heval/frozen_candidates``.
+    """
+    parts = path.parts
+    if "frozen_candidates" in parts:
+        local = run / "heval" / Path(*parts[parts.index("frozen_candidates"):])
+        if local.exists():
+            return local
+    return path if str(path) not in ("", ".") else None
+
+
+def _attempt_kind(state: dict, attempt: str):
+    """The kind the gate session recorded for ``attempt``, when the selection file has none."""
+    for row in state.get("history") or ():
+        if isinstance(row, dict) and row.get("attempt_id") == attempt and isinstance(row.get("kind"), str):
+            return row["kind"]
+    return None
+
+
+def _kept_reference(state: dict, attempt: str, selection: dict, finalization: dict):
+    """``(reference_id, record)`` when the selected attempt is a reference the Host bound.
+
+    Read from the gate session's own state: the reference whose scored attempt
+    is the selected one. The selection file and the finalization only name it;
+    a name that is not the bound reference of that attempt is no reference.
+    """
+    references = state.get("references") if isinstance(state.get("references"), dict) else {}
+    found = [(rid, item) for rid, item in references.items()
+             if isinstance(item, dict) and item.get("attempt_id") == attempt]
+    if len(found) != 1:
+        return None, None
+    rid, item = found[0]
+    named = {value for value in (selection.get("reference_id"), finalization.get("selected_reference_id"))
+             if value is not None}
+    if named - {rid}:
+        return None, None
+    return rid, item
 
 
 def _candidate(run: Path, monitor: dict, events: dict, paths: _Paths) -> dict | None:
@@ -325,10 +388,28 @@ def _candidate(run: Path, monitor: dict, events: dict, paths: _Paths) -> dict | 
         for root_name in HELD_OUT_ROOTS:
             receipt = _load(run / root_name / "selected" / "receipt.json") or {}
             recorded = recorded or _hex(receipt.get("model_fingerprint"))
-    frozen = run / "heval" / "frozen_candidates" / attempt
-    options = sorted(frozen.iterdir()) if frozen.is_dir() else []
+    state = _load(run / BROKER_STATE)
+    state = state if isinstance(state, dict) else {}
+    selection_kind = selection.get("kind") if selection.get("kind") is not None else _attempt_kind(state, attempt)
+    reference_id, bound = (_kept_reference(state, attempt, selection, finalization)
+                           if selection_kind == "reference" or finalization.get("selected_reference_id")
+                           else (None, None))
+    if bound is not None:
+        # The bytes are the reference's, frozen where the Host bound it.
+        paths.read.append(paths.rel(run / BROKER_STATE))
+        selection_kind = "reference"
+        recorded = _hex(bound.get("candidate_sha256")) or recorded
+        where = _relocated(run, Path(str(bound.get("path") or "")))
+        candidates = [where] if where is not None and where.exists() else []
+        options = candidates
+    else:
+        if selection_kind == "reference":
+            selection_kind = None  # named a reference the Host did not bind for this attempt
+        frozen = run / "heval" / "frozen_candidates" / attempt
+        options = sorted(frozen.iterdir()) if frozen.is_dir() else []
+        candidates = options + ([frozen] if frozen.is_dir() else [])
     chosen, digest = None, None
-    for option in options + ([frozen] if frozen.is_dir() else []):
+    for option in candidates:
         value = payload_digest(kind="", answers=None, path=option)
         if recorded is None or value == recorded:
             chosen, digest = option, value
@@ -339,10 +420,11 @@ def _candidate(run: Path, monitor: dict, events: dict, paths: _Paths) -> dict | 
     provenance = (finalization.get("artifact_provenance") or {}).get("candidate") \
         if isinstance(finalization.get("artifact_provenance"), dict) else None
     weights = provenance.get("weight_hashes") if isinstance(provenance, dict) else None
-    return {"attempt_id": attempt, "kind": _kind(run, finalization, selection.get("kind")),
+    return {"attempt_id": attempt, "kind": _kind(run, finalization, selection_kind),
             # The run keeps the recipe; these name the weights its evaluation built from it.
             **({"weight_hashes": weights} if isinstance(weights, dict) and weights else {}),
-            "selection_kind": selection.get("kind"),
+            "selection_kind": selection_kind,
+            **({"reference_id": reference_id} if reference_id is not None else {}),
             "path": paths.rel(chosen), "is_dir": bool(chosen and chosen.is_dir()),
             "digest": f"sha256:{digest}" if digest else None,
             "recorded_digest": f"sha256:{recorded}" if recorded else None,
@@ -433,6 +515,35 @@ def _strategy(run: Path, story: dict | None, paths: _Paths) -> dict | None:
     return {"kind": "strategy", "version": selected, "path": None, "digest": None}
 
 
+def _kept_outcome(candidate: dict, held_out: dict | None) -> dict:
+    """What a run that kept its reference delivered: no improvement, and the measured gain.
+
+    The gain is the selected label against the kept reference's own label on
+    the held-out set: 0.0 when the two labels are one measurement (the final
+    protocol evaluates the same bytes once), otherwise the measured difference
+    of every metric both report.
+    """
+    reference_id = candidate.get("reference_id")
+    out = {"reference_id": reference_id, "improvement_promoted": False, "gain": None, "gain_basis": None}
+    selected = (held_out or {}).get("selected")
+    if not isinstance(selected, dict):
+        return out
+    baseline = next((item for item in (held_out or {}).get("baselines") or ()
+                     if item.get("label") == reference_id), None)
+    if baseline is None:
+        return out
+    if baseline.get("same_candidate_as") == "selected" or selected.get("same_candidate_as") == reference_id:
+        out.update(gain={name: 0.0 for name, value in (selected.get("metrics") or {}).items()
+                         if _number(value) is not None},
+                   gain_basis="same measurement")
+        return out
+    mine, theirs = selected.get("metrics") or {}, baseline.get("metrics") or {}
+    out.update(gain={name: mine[name] - theirs[name] for name in sorted(set(mine) & set(theirs))
+                     if _number(mine[name]) is not None and _number(theirs[name]) is not None},
+               gain_basis="measured")
+    return out
+
+
 # ---- the result -------------------------------------------------------------
 def derive_result(run: Path) -> dict:
     """The result of a run directory, read from its records. Never writes."""
@@ -455,6 +566,7 @@ def derive_result(run: Path) -> dict:
         acceptance["layers"] = stories
     strategy = _strategy(run, stories[0], paths) if stories and stories[0]["run"] == "." else None
     kind = candidate["kind"] if candidate else ("strategy" if strategy else None)
+    kept = _kept_outcome(candidate, held_out) if candidate and candidate["kind"] == "reference" else None
     observation = _load(bottom / "control" / OBSERVATION_FILE)
     if isinstance(observation, dict):
         paths.read.append(paths.rel(bottom / "control" / OBSERVATION_FILE))
@@ -467,6 +579,8 @@ def derive_result(run: Path) -> dict:
         "verdict": {**verdict, "level": "L0" if layered else "run"},
         "run_verdict": top_verdict,
         "candidate_kind": kind,
+        # Plainly: the selection is the reference, so no improvement was promoted.
+        "reference_selected": kept,
         "candidate": candidate,
         "held_out": held_out,
         "acceptance": acceptance,

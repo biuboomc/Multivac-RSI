@@ -408,3 +408,21 @@ def test_an_adapter_generation_requires_the_managed_driver(tmp_path):
     with pytest.raises(ValueError, match='managed Driver service'):
         self_iteration.check_driver(state, managed=False, driver=driver)
     self_iteration.check_driver(state, managed=True, driver=driver)
+
+
+def test_a_kept_reference_promotes_nothing_and_stores_no_base(tmp_path):
+    """An adapter chain whose Agent kept the pristine base: not a refusal, not a promotion.
+
+    Before, ``always`` promotion handed the reference (the base model) to
+    ``validate_adapter``, which refused it as full weights and failed the run.
+    """
+    section = section_for(tmp_path)
+    state = self_iteration.resolve_generation(section)
+    host = host_for(tmp_path / 'runs/parent')
+    self_iteration.begin(host, section, state)
+    record = self_iteration.promote(
+        host, section, state, {'ok': True, 'selected_attempt_id': 'ref-1', 'selected_reference_id': 'pristine_model'},
+        tmp_path / 'base/snapshots/1d4bf0f2', provenance={})
+    assert record['promoted'] is False and record['selected_reference_id'] == 'pristine_model'
+    assert 'no improvement' in record['reason']
+    assert not (host.run_dir / 'self_iteration/generation').exists(), 'the base is never stored'

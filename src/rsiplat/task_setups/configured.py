@@ -1463,24 +1463,27 @@ class ConfiguredTaskSetup:
                         **({"trigger": "session_time"} if session_time else
                            {"trigger": INFRASTRUCTURE_STOP} if infrastructure else {}),
                         **self.scored_so_far()}
+        # No candidate beat the reference and the Agent kept it: a result, but
+        # no improvement. The final protocol measures the reference.
+        kept_id = getattr(self.broker, "selected_reference_id", None)
+        kept = ({"selected_reference_id": kept_id, "selected_kind": "reference", "improvement": False}
+                if kept_id is not None else {})
         hook = getattr(self.plugin, "final", None)
         if hook is not None:
-            outcome = dict(hook(self.context, self.broker))
+            outcome = {**dict(hook(self.context, self.broker)), **kept}
             return outcome if fallback is None else {
                 **outcome, "selected_by": "host_fallback", "fallback": fallback}
         selected = self.broker.selected_payload_path()
-        result = {"ok": True, "selected_attempt_id": self.broker.selected_attempt_id}
+        result = {"ok": True, "selected_attempt_id": self.broker.selected_attempt_id, **kept}
         if fallback is not None:
             # The session still reports its own ok False; this says the number
             # below belongs to a candidate the Host designated, not one the
             # Agent chose, so no reader can take it for a finished run.
             result["selected_by"] = "host_fallback"
             result["fallback"] = fallback
-        if self.broker.selected_reference_id is not None:
-            result["selected_reference_id"] = self.broker.selected_reference_id
         if self.final_config is None:
             return result
-        from rsiplat.eval_broker import DesignatedCandidate, EvalBroker, EvalBrokerError
+        from rsiplat.eval_broker import EvalBroker, EvalBrokerError
         from rsiplat.monitor import Monitor
         host.trajectory_journal().append("task_fixed_final_protocol", candidate_sha256=self._digest(selected),
             attempt_id=self.broker.selected_attempt_id, initiator="configured_protocol", research_owner="agent")
@@ -1501,24 +1504,8 @@ class ConfiguredTaskSetup:
         metrics, same_candidate_as = {}, {}
         try:
             for label in self.final_config.get("candidates", ["selected"]):
-                identity = (self.broker.selected_identity() if label == "selected"
-                            else self.broker.reference_identity(label))
-                source = Path(identity["path"]).resolve()
-                # The plugin's own candidate screen still runs, and its digest is
-                # what the evaluator fingerprints; a plugin whose digest is the
-                # platform's (most of them) declares one identity, not two.
-                designated = DesignatedCandidate(
-                    label=label, attempt_id=str(identity["attempt_id"] or label),
-                    kind=str(identity["kind"] or target.get("candidate_kind") or ""),
-                    source_path=source, recorded_sha256=str(identity["recorded_sha256"]),
-                    candidate_sha256=self._digest(source),
-                    purpose="selected" if label == "selected" else "reference",
-                    reference_id=None if label == "selected" else label,
-                    # A handed-off artifact (a trained checkpoint) keeps the
-                    # provenance its trusted handoff recorded; the evaluator
-                    # re-authorizes it as it did at the gate.
-                    provenance=identity.get("provenance") or {})
                 try:
+                    designated = self._designate(label, target)
                     answer = final.submit_attempt(
                         {"kind": designated.kind, "resume": bool(host.resumed)},
                         designated=designated)
@@ -1549,6 +1536,56 @@ class ConfiguredTaskSetup:
                 **({"report_metrics": reported} if reported else {}),
                 **thaw_json(self.final_config.get("report", {}))}
 
+    def _designate(self, label, target):
+        """The designated candidate a final or report session measures under ``label``.
+
+        ``selected`` is the Agent's selection. When that selection is a kept
+        reference -- no candidate beat it -- it is measured as that reference,
+        exactly as the reference label itself is: ``purpose`` reference, its
+        ``reference_id``, no artifact provenance. Which reference it is comes
+        from the gate session's own record (``EvalBroker.selected_reference_id``:
+        the attempt the Host scored for a reference it bound), and the path and
+        digest are the ones ``bind_reference`` recorded, never anything the
+        Agent sent. An evaluator that re-authorizes trained artifacts measures
+        a reference only at its Host-bound path, so this opens no way around a
+        trained artifact's provenance check: a trained selection still arrives
+        with its handoff provenance and is re-authorized as before.
+
+        v02gpu-c2-aime26-20261117a kept ``pristine_model`` and its final failed
+        in 0.02 s: the selection was designated as a trained candidate with no
+        provenance, and ``authorize_artifact`` refused it.
+        """
+        from rsiplat.eval_broker import DesignatedCandidate, EvalBrokerError
+        if label == "selected":
+            identity = self.broker.selected_identity()
+            reference_id = self.broker.selected_reference_id
+            if reference_id is not None:
+                # The broker's bound record, not the selection's own claim.
+                recorded = self.broker.reference_identity(reference_id)
+                if (Path(identity["path"]).resolve() != Path(recorded["path"]).resolve()
+                        or identity["recorded_sha256"] != recorded["recorded_sha256"]):
+                    raise EvalBrokerError(
+                        "the kept reference %r is not the one the Host bound" % reference_id, "policy")
+                identity = {**recorded, "attempt_id": identity["attempt_id"]}
+        else:
+            identity = self.broker.reference_identity(label)
+            reference_id = label
+        source = Path(identity["path"]).resolve()
+        # The plugin's own candidate screen still runs, and its digest is
+        # what the evaluator fingerprints; a plugin whose digest is the
+        # platform's (most of them) declares one identity, not two.
+        return DesignatedCandidate(
+            label=label, attempt_id=str(identity["attempt_id"] or label),
+            kind=str(identity["kind"] or target.get("candidate_kind") or ""),
+            source_path=source, recorded_sha256=str(identity["recorded_sha256"]),
+            candidate_sha256=self._digest(source),
+            purpose="selected" if reference_id is None else "reference",
+            reference_id=reference_id,
+            # A handed-off artifact (a trained checkpoint) keeps the
+            # provenance its trusted handoff recorded; the evaluator
+            # re-authorizes it as it did at the gate. A reference has none.
+            provenance={} if reference_id is not None else identity.get("provenance") or {})
+
     def _report_targets(self, host, package):
         """Score the final candidates on each ``final.report_targets`` set, for the record only.
 
@@ -1557,7 +1594,7 @@ class ConfiguredTaskSetup:
         ``report_targets/<name>/final_evaluation``. A failed set is recorded as such;
         it never turns a completed final protocol into a failed one.
         """
-        from rsiplat.eval_broker import DesignatedCandidate, EvalBroker, EvalBrokerError
+        from rsiplat.eval_broker import EvalBroker, EvalBrokerError
         from rsiplat.evaluation_runtime import evaluation_backend_from_config
         from rsiplat.monitor import Monitor
         out = {}
@@ -1572,18 +1609,8 @@ class ConfiguredTaskSetup:
             measured = {}
             try:
                 for label in self.final_config.get("candidates", ["selected"]):
-                    identity = (self.broker.selected_identity() if label == "selected"
-                                else self.broker.reference_identity(label))
-                    source = Path(identity["path"]).resolve()
-                    designated = DesignatedCandidate(
-                        label=label, attempt_id=str(identity["attempt_id"] or label),
-                        kind=str(identity["kind"] or target.get("candidate_kind") or ""),
-                        source_path=source, recorded_sha256=str(identity["recorded_sha256"]),
-                        candidate_sha256=self._digest(source),
-                        purpose="selected" if label == "selected" else "reference",
-                        reference_id=None if label == "selected" else label,
-                        provenance=identity.get("provenance") or {})
                     try:
+                        designated = self._designate(label, target)
                         answer = session.submit_attempt({"kind": designated.kind, "resume": bool(host.resumed)},
                                                         designated=designated)
                     except EvalBrokerError as error:

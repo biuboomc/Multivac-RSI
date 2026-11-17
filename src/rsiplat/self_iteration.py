@@ -845,7 +845,15 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
                                                   "reference_value": reference_value, "held": held})
                     if not held:
                         broken.append(constraint["metric"])
-        if broken:
+        kept = finalization.get("selected_reference_id")
+        if kept is not None:
+            # The Agent kept a reference: no candidate improved on it, so there
+            # is nothing new to promote under any mode. ``always`` would
+            # otherwise store the reference (for an adapter chain, the base
+            # model, which validate_adapter refuses) as a new generation.
+            record["selected_reference_id"] = kept
+            record["reason"] = "the selection is the reference %s: no improvement to promote" % kept
+        elif broken:
             record["reason"] = "selected candidate breaks the declared constraint on " + ", ".join(broken)
         elif policy["mode"] == "always" or exceeded:
             part = SUBJECTS[section["subject"]]

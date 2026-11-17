@@ -578,3 +578,25 @@ def test_on_not_promoted_defaults_to_stop(tmp_path):
     assert _chain_config(tmp_path / "a", 3).self_iteration["section"]["on_not_promoted"] == "stop"
     one = _chain_config(tmp_path / "b", 1, mode="after_final", on_not_promoted="stop")
     assert one.self_iteration["section"]["on_not_promoted"] == "stop"
+
+
+@pytest.mark.parametrize("mode", ["after_final", "always"])
+def test_a_kept_reference_is_never_promoted(tmp_path, mode):
+    """The Agent kept the generation's own harness: no improvement, under any mode."""
+    section = _section(tmp_path, mode=mode)
+    state = self_iteration.resolve_generation(section)
+    host = _host(tmp_path / "runs/r0")
+    self_iteration.begin(host, section, state)
+    metrics = {"selected": {"accuracy": 0.5}, "generation": {"accuracy": 0.5}}
+    record = self_iteration.promote(host, section, state, {
+        "ok": True, "metrics": metrics, "selected_attempt_id": "ref-1",
+        "selected_reference_id": "generation"}, tmp_path / "harness0")
+    assert record["promoted"] is False and record["selected_reference_id"] == "generation"
+    assert record["reason"] == "the selection is the reference generation: no improvement to promote"
+    assert record["gain"] == 0.0 and "artifact" not in record
+    assert not (host.run_dir / "self_iteration/generation").exists()
+    event, fields = host.journal.events[-1]
+    assert event == "self_iteration_promotion" and fields["promoted"] is False
+    # The next generation continues from the generation that was kept.
+    child = self_iteration.resolve_generation(_section(tmp_path, parent=str(host.run_dir), mode=mode))
+    assert child["generation"]["harness"]["path"] == str(tmp_path / "harness0")
