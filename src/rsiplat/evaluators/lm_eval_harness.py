@@ -404,4 +404,16 @@ class LmEvalHarnessAdapter:
         return {"metrics": metrics}
 
 
-__all__ = ["LmEvalHarnessAdapter", "LmEvalRuntimeError"]
+def capabilities():
+    """What the lm-eval backend accepts, declared once.
+
+    ``default_evaluation_registry`` builds the bound backend's capabilities
+    with this, and the ``lm-eval`` evaluation plugin group declares the same
+    object to the preflight, so the two cannot drift apart.
+    """
+    from rsiplat.evaluation_backend import EvaluationCapabilities
+    return EvaluationCapabilities(name="lm_eval_harness", modalities=frozenset({"llm"}),
+                                  candidate_kinds=frozenset({"weights", "final_model"}))
+
+
+__all__ = ["LmEvalHarnessAdapter", "LmEvalRuntimeError", "capabilities"]

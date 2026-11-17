@@ -437,6 +437,22 @@ def _copy(source, destination):
         shutil.copy2(source, destination)
 
 
+def _evaluation_runtime_context(host):
+    """The Host-only context an evaluation that leases its own compute is given.
+
+    The same one ``Host.from_task_package`` gives the workspace-evaluation
+    setup: the Host's ungated compute client, its artifact store and journal.
+    Built here too, because this setup opens its sessions itself -- and until
+    it did, a target asking for the ``compute`` transport could not run under
+    it at all, while the probe session was handed the plugin's ``TaskContext``.
+    """
+    from rsiplat.adapters import ArtifactStoreAdapter, ComputeClientAdapter
+    from rsiplat.evaluation_runtime import EvaluationRuntimeContext
+    return EvaluationRuntimeContext(compute=ComputeClientAdapter(host.host_compute()),
+                                    artifacts=ArtifactStoreAdapter(host.artifacts),
+                                    journal=host.trajectory_journal(), run_dir=host.run_dir)
+
+
 def plugin_inventory(plugin, context, inventory: dict) -> dict:
     """The plugin's last word on the Agent's inventory (``inventory(context, inventory)``), if it has one."""
     hook = getattr(plugin, "inventory", None)
@@ -603,6 +619,10 @@ class ConfiguredTaskSetup:
         self.observation_plan = None
         self.reference_paths = {}
         self.capability_check = None
+        #: The Host-only ``EvaluationRuntimeContext`` every session this setup
+        #: opens is given, so an adapter whose target asks for the ``compute``
+        #: transport (``evaluator_runtime.execution``) can take its lease.
+        self.runtime_context = None
         self.training = None
         self._resolver = None
 
@@ -1094,18 +1114,26 @@ class ConfiguredTaskSetup:
         name = str(self.probe_config["set"]).strip()
         target = probe_target(package.host.run_intent.evaluation, self.probe_config)
         adapter, backend = evaluator_for_target(target, registry=self.registry,
-                                                runtime_context=self.context)
+                                                runtime_context=getattr(self, "runtime_context", None))
         return {name: EvalBroker.open(
             None, workroot=mount, run_dir=host.run_dir / ("probe_set/" + name),
             journal=host.trajectory_journal(),
             evaluation_adapter=adapter, evaluation_backend=backend,
             evaluation_target=target)}
 
+    def _session_backend(self, build, target):
+        """A final or report session's backend, with the Host runtime context once one is bound."""
+        context = getattr(self, "runtime_context", None)
+        if context is None:
+            return build(target, registry=self.registry)
+        return build(target, registry=self.registry, runtime_context=context)
+
     def _bind_evaluation(self, host, package, mount, *, resume):
         from rsiplat.artifacts import share_private_copy
         from rsiplat.eval_broker import EvalBroker
         from rsiplat.evaluation_runtime import default_evaluation_registry
         self.registry = default_evaluation_registry()
+        self.runtime_context = _evaluation_runtime_context(host)
         self.plugin.bind(self.context, self.registry, mount)
         ledger = None
         if self.object_roots or package.host.improvement_objects:
@@ -1115,6 +1143,7 @@ class ConfiguredTaskSetup:
         self.broker = EvalBroker.open_from_package(package, workroot=mount, run_dir=host.run_dir / "heval",
                                                    level_sessions=self.probe_session,
                                                    adapter_registry=self.registry, journal=host.trajectory_journal(),
+                                                   runtime_context=self.runtime_context,
                                                    resume=resume, object_ledger=ledger,
                                                    levels=self.invocation_levels,
                                                    monitor_sources=tuple(
@@ -1362,6 +1391,12 @@ class ConfiguredTaskSetup:
             # An upper layer of a stack selects no candidate; it reports the stack.
             result = dict(self.plugin.final(self.context, self.broker))
             return {**result, "ok": bool(report.get("ok")) and result.get("ok") is True}
+        if getattr(self.plugin, "agentless", False) is True and callable(getattr(self.plugin, "final", None)):
+            # No Agent ran, so there is no selection to wait for or fall back
+            # from: the plugin's own main path (``run_host``) decided what was
+            # measured, and its ``final`` reports it -- a score-only run.
+            result = dict(self.plugin.final(self.context, self.broker))
+            return {**result, "ok": bool(report.get("ok")) and result.get("ok") is True}
         fallback = None
         # A budget that ended the session after the Agent had selected leaves
         # that selection standing: it is measured like any other.
@@ -1452,7 +1487,7 @@ class ConfiguredTaskSetup:
         # gate session recorded for them, with the same Monitor rules in force.
         final = EvalBroker.open_final(
             target, receipt_root=host.run_dir / "final_evaluation",
-            evaluation_backend=evaluation_backend_from_config(target, registry=self.registry),
+            evaluation_backend=self._session_backend(evaluation_backend_from_config, target),
             monitor=Monitor(journal=host.trajectory_journal(), rules=self.broker.monitor.rules))
         self._stamp_observation(final)
         metrics, same_candidate_as = {}, {}
@@ -1523,7 +1558,7 @@ class ConfiguredTaskSetup:
             target = final_target(package.host.run_intent.evaluation, self.final_config, overlay)
             session = EvalBroker.open_final(
                 target, receipt_root=host.run_dir / "report_targets" / name / "final_evaluation",
-                evaluation_backend=evaluation_backend_from_config(target, registry=self.registry),
+                evaluation_backend=self._session_backend(evaluation_backend_from_config, target),
                 monitor=Monitor(journal=host.trajectory_journal(), rules=self.broker.monitor.rules))
             self._stamp_observation(session)
             measured = {}

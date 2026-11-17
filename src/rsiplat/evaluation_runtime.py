@@ -56,7 +56,12 @@ def _create_evaluation(registry, kind, name, target, runtime_context):
 
 
 def default_evaluation_registry() -> AdapterRegistry:
-    """Built-in evaluators and user plugins use the same factory contract."""
+    """The framework adapters this distribution ships and user plugins share one factory contract.
+
+    None of them is part of the platform: each adapts one external evaluation
+    framework, and an evaluation plugin group (``task_evaluations.framework_group``)
+    selects any task that framework knows through it.
+    """
     from rsiplat.evaluators.lm_eval_harness import LmEvalHarnessAdapter
     from rsiplat.evaluators.inspect_ai import InspectAiAdapter
     from rsiplat.evaluators.deepeval import DeepEvalAdapter
@@ -127,9 +132,9 @@ def default_evaluation_registry() -> AdapterRegistry:
     registry.register("evaluation_backend", "command", command_backend)
     def lm_eval_backend(target,runtime_context=None):
         lm_eval_adapter(target,runtime_context)
+        from rsiplat.evaluators.lm_eval_harness import capabilities as lm_eval_capabilities
         return ThreadedEvaluationBackend(lambda configured:lm_eval_adapter(configured,runtime_context),
-            EvaluationCapabilities(name="lm_eval_harness", modalities=frozenset({"llm"}),
-                candidate_kinds=frozenset({"weights", "final_model"})))
+            lm_eval_capabilities())
     registry.register("evaluation_backend", "lm_eval_harness", lm_eval_backend)
     def inspect_backend(target,runtime_context=None):
         # Validate trusted task/protocol configuration before creating an

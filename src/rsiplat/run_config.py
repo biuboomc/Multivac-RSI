@@ -677,14 +677,16 @@ class RunConfig:
         name = evaluation.get("plugin") if isinstance(evaluation, Mapping) else None
         if not isinstance(name, str) or not name:
             return None
+        from rsiplat.task_evaluation import resolve_task_evaluation
         try:
-            entries = _selected_entries("rsiplat.task_evaluations", (name,), self.package)
+            entry, options = resolve_task_evaluation(name, evaluation.get("options") or {},
+                                                     package_root=self.package)
         except (ValueError, LookupError):
             return None
-        declared = getattr(entries[0].load(), "evaluated_session", None) if entries else None
+        declared = getattr(entry.load(), "evaluated_session", None)
         if not callable(declared):
             return None
-        engine, driver, *transport = declared(dict(evaluation.get("options") or {}), spec)
+        engine, driver, *transport = declared(options, spec)
         return evaluated_session_binding(engine, driver, driver_models, *transport[:1])
 
     def loop_structure(self):
@@ -1059,19 +1061,19 @@ def _check_task_evaluation_options(options, package_root=None):
     evaluation = options.get("evaluation") if isinstance(options, Mapping) else None
     if not isinstance(evaluation, Mapping) or not isinstance(evaluation.get("plugin"), str):
         return
-    from rsiplat.plugin_reference import needs_package_root, resolve
-    from rsiplat.task_evaluation import ENTRY_POINT_GROUP
+    from rsiplat.plugin_reference import needs_package_root
+    from rsiplat.task_evaluation import resolve_task_evaluation
     if needs_package_root(evaluation["plugin"]) and package_root is None:
         return
     try:
-        entry, = resolve(ENTRY_POINT_GROUP, (evaluation["plugin"],), package_root=package_root,
-                         missing="task evaluation plugin is not registered")
+        entry, selected = resolve_task_evaluation(evaluation["plugin"], evaluation.get("options") or {},
+                                                  package_root=package_root)
         factory = entry.load()
         signature = inspect.signature(factory)
     except (TypeError, ValueError):
         return
     try:
-        signature.bind_partial(**dict(evaluation.get("options") or {}))
+        signature.bind_partial(**selected)
     except TypeError as error:
         raise ValueError("task_setup.options.evaluation.options do not fit the %r task evaluation: %s"
                          % (evaluation["plugin"], error)) from None

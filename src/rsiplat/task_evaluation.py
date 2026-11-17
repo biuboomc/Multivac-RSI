@@ -134,16 +134,56 @@ class TaskEvaluation(Protocol):
     # plugins that set supports_resume = True are restored.
 
 
+#: Separates a plugin group from one of its members: ``GROUP:MEMBER``.
+MEMBER_SEPARATOR = ":"
+
+
+def resolve_task_evaluation(name: str, options: Mapping[str, object] | None, *, package_root=None):
+    """``(entry, options)`` for one selected evaluation; every caller resolves through here.
+
+    ``name`` is an installed plugin or a configured reference (see
+    :mod:`rsiplat.plugin_reference`), or ``GROUP:MEMBER``: shorthand for the
+    group ``GROUP`` with ``MEMBER`` (comma-separated for several) put into the
+    option its factory names as ``member_option``. A group is what one adapted
+    evaluation framework provides -- each task the framework knows is a member,
+    so the member is the configuration's string and the framework's to accept
+    (docs/EVALUATION_PLUGIN_GROUPS.md). A name holding ``=`` is a configured
+    reference and never shorthand.
+    """
+    from rsiplat.plugin_reference import resolve
+    options = dict(options or {})
+    text = str(name)
+    group, separator, member = text.partition(MEMBER_SEPARATOR)
+    if not separator or "=" in text:
+        entry, = resolve(ENTRY_POINT_GROUP, (text,), package_root=package_root,
+                         missing="task evaluation plugin is not registered")
+        return entry, options
+    group, members = group.strip(), [part.strip() for part in member.split(",")]
+    if not group or not all(members):
+        raise ValueError(ENTRY_POINT_GROUP + ":" + text + " names no member after "
+                         + repr(MEMBER_SEPARATOR))
+    entry, = resolve(ENTRY_POINT_GROUP, (group,), package_root=package_root,
+                     missing="task evaluation plugin is not registered")
+    option = getattr(entry.load(), "member_option", None)
+    if not isinstance(option, str) or not option:
+        raise ValueError(ENTRY_POINT_GROUP + ":" + group + " is not a group of evaluation plugins, "
+                         "so " + repr(text) + " cannot select a member of it")
+    if option in options:
+        raise ValueError(repr(text) + " names its member and the options set " + repr(option)
+                         + " as well; give it once, not both")
+    options[option] = members
+    return entry, options
+
+
 def load_task_evaluation(name: str, options: Mapping[str, object], *, package_root=None):
     """``name`` is an installed plugin, or where its code is -- see
-    :mod:`rsiplat.plugin_reference`. A benchmark's protocol belongs with its
+    :mod:`rsiplat.plugin_reference` -- or a member of a plugin group
+    (:func:`resolve_task_evaluation`). A benchmark's protocol belongs with its
     task package at least as much as it belongs in this distribution.
 
     An installed name also declares its :data:`ROLES` role, and the role has to
     agree with the plugin it loads -- see :func:`check_entry_role`."""
-    from rsiplat.plugin_reference import resolve
-    entry, = resolve(ENTRY_POINT_GROUP, (name,), package_root=package_root,
-                     missing="task evaluation plugin is not registered")
+    entry, options = resolve_task_evaluation(name, options, package_root=package_root)
     factory = entry.load()
     if not callable(factory):
         raise TypeError("task evaluation plugin must be a factory")
