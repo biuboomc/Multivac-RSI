@@ -48,6 +48,27 @@ class EvalBrokerError(LeaseRejected):
     """Policy failure on the agent eval ops."""
 
 
+class EvaluationProjectionError(EvalBrokerError):
+    """A receipt the contract accepted and this session could not project.
+
+    The line it draws is operational, and it is drawn where retrying stops
+    helping. ``validate_evaluation_receipt`` refusing says the *evaluator*
+    produced something the receipt contract rejects, and a fresh evaluation may
+    well produce a good one -- so that stays a ``failed`` attempt the Agent may
+    request again. Raised from here, the receipt was already accepted: its
+    metrics are measured, its fingerprint matches the frozen candidate, and what
+    broke is this session's own projection of them into Agent feedback. A second
+    evaluation of the same candidate recomputes the same receipt and this same
+    raise, so the attempt is reported ``rejected`` and never offered for retry.
+
+    Recorded because a run paid for the confusion: ``aisle-pka-smoke-20261117e``
+    refused a reference whose receipt was on disk, told the Agent the reference
+    *failed* and to request it again, and spent an hour and fifty minutes of
+    deliberation plus a second evaluation on a fresh lease before anyone looked
+    at the receipt.
+    """
+
+
 class EvaluationInfrastructureError(EvalBrokerError):
     """A Host-requested evaluation failed on evaluator infrastructure, not on the candidate.
 
@@ -75,6 +96,19 @@ def _infrastructure_failure(failure, **context) -> dict[str, Any] | None:
 def _retry_reference_hint(reference_id: str, status: str) -> str:
     return (f"the {reference_id} reference evaluation {status}; request it again with retry_failed "
             f"(rsiplat eval submit-reference {reference_id} --retry-failed)")
+
+
+def _rejected_reference_hint(reference_id: str) -> str:
+    """What to say about a reference that ran, measured, and was not accepted.
+
+    Deliberately not :func:`_retry_reference_hint`: the evaluation itself
+    completed, so requesting it again evaluates the same frozen candidate to the
+    same receipt and the same refusal, at the price of another evaluator lease.
+    """
+    return (f"the {reference_id} reference evaluation completed and the Host could not accept its "
+            f"result; the finalization error is retained by Host (finalization_error.json beside "
+            f"the receipt, and the run journal). Requesting the reference again cannot change it -- "
+            f"this needs a run owner, not another evaluation")
 
 
 def _new_attempt_id() -> str:
@@ -143,7 +177,8 @@ _PER_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _PER_TASK_NOTE_MAX = 128
 
 
-def per_task_rows(raw: Any, *, source: str = "evaluator") -> dict[str, dict[str, Any]]:
+def per_task_rows(raw: Any, *, source: str = "evaluator",
+                  measured_values_disclosed: bool = True) -> dict[str, dict[str, Any]]:
     """Validate per-instance rows before they can become Agent feedback.
 
     The shape is checked here rather than in each evaluator because the rule it
@@ -153,6 +188,16 @@ def per_task_rows(raw: Any, *, source: str = "evaluator") -> dict[str, dict[str,
     name, so the defect that was closed by making ``measured_value`` /
     ``record_value`` reportable cannot come back through this channel wearing a
     per-instance disguise.
+
+    ``measured_values_disclosed`` is the one thing this rule cannot read off a
+    row. ``measured_value`` is the per-instance form of the target's **scored**
+    metric, so a target that marks that metric non-public withholds it per
+    instance too: there the row's own figure is feasibility, and demanding a
+    measured value would demand the very number the target declared private.
+    The caller passes what the target declares
+    (:meth:`EvalBroker._measured_values_disclosed`), and the demand is made
+    exactly when the figure is disclosable -- in both directions, so a withheld
+    metric cannot reappear per instance either.
     """
     if not isinstance(raw, Mapping) or not raw:
         raise EvalBrokerError(
@@ -196,7 +241,13 @@ def per_task_rows(raw: Any, *, source: str = "evaluator") -> dict[str, dict[str,
                 raise EvalBrokerError(
                     "per-task feasible for %r must be boolean" % name, "policy")
             row["feasible"] = bool(value["feasible"])
-        if row.get("feasible") and "measured_value" not in row:
+        if not measured_values_disclosed:
+            if "measured_value" in row:
+                raise EvalBrokerError(
+                    "the evaluation target declares its scored metric non-public, so a per-task "
+                    "row may not carry measured_value; %s projected one for %r -- report "
+                    "feasibility and the checker's reason instead" % (source, name), "policy")
+        elif row.get("feasible") and "measured_value" not in row:
             raise EvalBrokerError(
                 "per-task row for %r says the instance was solved and reports no measured "
                 "value; its own figure is the point of the row" % name, "policy")
@@ -1283,6 +1334,11 @@ class EvalBroker:
                     response = {**status, "accepted": True, "reference_id": rid}
                     if status["status"] in {"failed", "cancelled"}:
                         response["next_step"] = _retry_reference_hint(rid, status["status"])
+                    elif status["status"] == "rejected":
+                        # ``retry_failed`` lands here on purpose: a rejected
+                        # reference is not retried, so no second evaluator lease
+                        # is spent recomputing a receipt that will be refused again.
+                        response["next_step"] = _rejected_reference_hint(rid)
                     return response
             # Reference scoring consumes wall time/compute, but no trained attempt.
             elapsed = max(0.0, time.time() - self._started_at_wall) if self._resume else time.monotonic() - self._started_at
@@ -2074,6 +2130,8 @@ class EvalBroker:
             rid = str(baseline["reference_id"])
             reference = self._reference_attempts.get(rid)
             status = None if reference is None else self.attempt_status({"attempt_id": reference})["status"]
+            if status == "rejected":
+                raise EvalBrokerError(_rejected_reference_hint(rid), "runtime")
             if status in {"failed", "cancelled"}:
                 raise EvalBrokerError(_retry_reference_hint(rid, status) + "; it must complete before candidates are evaluated",
                                       "policy")
@@ -2454,11 +2512,21 @@ class EvalBroker:
                         else:
                             self._complete_record(entry["record"], self._adapter_metrics(receipt, candidate_sha256=expected_digest))
                             self._note_reference_identity(entry["record"], receipt)
+                    except EvaluationProjectionError as exc:
+                        entry["error"] = str(exc)
+                        entry["rejected"] = True
+                        self._record_finalization_error(aid, entry, exc, rejected=True)
                     except EvalBrokerError as exc:
                         entry["error"] = str(exc)
+                        self._record_finalization_error(aid, entry, exc, rejected=False)
+                    except Exception as exc:  # noqa: BLE001 - never a silently unfinalized evaluation
+                        entry["error"] = "%s: %s" % (type(exc).__name__, exc)
+                        entry["rejected"] = True
+                        self._record_finalization_error(aid, entry, exc, rejected=True)
                 entry["finalized"] = True
                 self._persist_state()
-            public_state = "failed" if entry["error"] else state.state
+            public_state = ("rejected" if entry.get("rejected")
+                            else "failed" if entry["error"] else state.state)
             failure = None
             if public_state == "failed":
                 from rsiplat.evaluation_backend import EvaluationFailure
@@ -2472,11 +2540,68 @@ class EvalBroker:
             timing={'elapsed_s':elapsed,'observation_scope':'evaluation_backend'}
             if type(configured_timeout) in (int,float) and math.isfinite(configured_timeout) and configured_timeout>0:
                 timing['configured_timeout_s']=configured_timeout
-            return {"attempt_id": aid, "status": public_state, "terminal":public_state in {'completed','failed','cancelled'},
+            return {"attempt_id": aid, "status": public_state,
+                    "terminal":public_state in {'completed','failed','cancelled','rejected'},
                     **timing, "evaluation_handle": entry["handle"].agent_projection(),
                     **({"reference_id": entry["reference_id"], "metrics": dict(entry.get("metrics", {}))} if entry.get("reference_id") and public_state == "completed" else {}),
                     **({"error": "evaluation failed; evaluator diagnostics retained by Host",
-                        "failure": failure.agent_projection()} if failure is not None else {})}
+                        "failure": failure.agent_projection()} if failure is not None else {}),
+                    # Not a failure and not a completion: the evaluation ran and
+                    # the Host could not accept what it produced. Said in full,
+                    # because the Agent's next move differs -- there is nothing
+                    # for it to retry, and the text it would need is not its to
+                    # read (it can name held-out instances).
+                    **({"error": "the evaluation completed and the Host could not accept its result; "
+                                 "the finalization error is retained by Host. Retrying the evaluation "
+                                 "cannot change it",
+                        "retryable": False,
+                        "finalization_error": {"type": entry.get("error_type") or "EvalBrokerError"}}
+                       if public_state == "rejected" else {})}
+
+    def _record_finalization_error(self, attempt_id: str, entry: dict[str, Any],
+                                   exc: BaseException, *, rejected: bool) -> None:
+        """Put a finalization failure where an operator will find it afterwards.
+
+        ``entry["error"]`` lives in this process and nowhere else, and one run
+        paid for that. In ``aisle-pka-smoke-20261117e`` a reference evaluation
+        whose receipt was measured, signed and on disk was refused at
+        finalization; the controller's stdout was not captured, so the exception
+        existed in no file, and the operator was left with "the reference
+        evaluation failed" and no way to learn what about it failed. The error is
+        therefore written beside the receipt it could not accept and announced on
+        the journal with its exception type, so a blocked run stays diagnosable
+        after the process that blocked it is gone.
+        """
+        entry["error_type"] = type(exc).__name__
+        detail = {
+            "schema_version": "rsiplat.evaluation_finalization_error.v1",
+            "attempt_id": attempt_id,
+            "reference_id": entry.get("reference_id"),
+            "purpose": "reference" if entry.get("reference_id") else "candidate",
+            "evaluation_id": entry["handle"].id,
+            "backend_state": "completed",
+            "accepted": False,
+            "public_status": "rejected" if rejected else "failed",
+            "retryable": not rejected,
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+            "recorded_at": time.time(),
+        }
+        written: str | None = None
+        try:
+            run_dir = entry["handle"].run_dir
+            run_dir.mkdir(parents=True, exist_ok=True)
+            path = run_dir / "finalization_error.json"
+            path.write_text(json.dumps(detail, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            written = str(path)
+        except OSError:
+            written = None
+        self.monitor.note_gate(
+            "evaluation_finalization_failed", ok=False, attempt_id=attempt_id,
+            reference_id=entry.get("reference_id"), purpose=detail["purpose"],
+            evaluation_id=detail["evaluation_id"], public_status=detail["public_status"],
+            retryable=detail["retryable"], error_type=detail["error_type"],
+            error=str(exc), recorded_at=written)
 
     def wait_attempt(self, req: Mapping[str, Any]) -> dict[str, Any]:
         aid = str(req.get("attempt_id") or "")
@@ -2895,6 +3020,23 @@ class EvalBroker:
             receipt = validate_evaluation_receipt(receipt, target, candidate_sha256=candidate_sha256)
         except EvaluationExecutionError as error:
             raise EvalBrokerError(str(error), "runtime") from error
+        try:
+            return self._project_receipt(receipt)
+        except EvaluationProjectionError:
+            raise
+        except EvalBrokerError as error:
+            raise EvaluationProjectionError(str(error), error.code) from error
+        except Exception as error:  # noqa: BLE001 - a projection defect is reported, never silent
+            raise EvaluationProjectionError("%s: %s" % (type(error).__name__, error), "runtime") from error
+
+    def _project_receipt(self, receipt: Any) -> dict[str, dict[str, float]]:
+        """Project an accepted receipt into what the Agent is shown.
+
+        Split from :meth:`_adapter_metrics` so that one boundary is one
+        exception: everything raised in here failed *after* the receipt was
+        accepted, which is what :class:`EvaluationProjectionError` means.
+        """
+        target = self.evaluation_target
         goals = target.get("metrics")
         if isinstance(goals, (list, tuple)):
             declared = [goal for goal in goals if isinstance(goal, Mapping) and goal.get("id")]
@@ -2948,7 +3090,32 @@ class EvalBroker:
             raise EvalBrokerError(
                 "the evaluation target declares per-task feedback and this evaluator "
                 "projected no per-instance rows", "policy")
-        return per_task_rows(raw, source="the %s evaluator" % receipt.adapter)
+        return per_task_rows(raw, source="the %s evaluator" % receipt.adapter,
+                             measured_values_disclosed=self._measured_values_disclosed())
+
+    def _measured_values_disclosed(self) -> bool:
+        """Whether a per-instance row may carry the candidate's own figure.
+
+        ``measured_value`` is the per-instance form of the scored metric, which
+        ``baseline.metric`` names and the ``metrics`` declaration marks public or
+        not. A validity-only target (``feedback_detail: "validity"`` on the
+        solver/harness checkers, which is what sets ``public: false`` on the
+        score) therefore gets rows of feasibility, the checker's reason and the
+        time, exactly as its task package documents -- and never the error it
+        withholds.
+        """
+        target = self.evaluation_target
+        declared = [goal for goal in (target.get("metrics") or ())
+                    if isinstance(goal, Mapping) and goal.get("id")]
+        if not declared:
+            return True
+        baseline = target.get("baseline")
+        scored = (str(baseline["metric"]) if isinstance(baseline, Mapping) and baseline.get("metric")
+                  else str(declared[0]["id"]))
+        for goal in declared:
+            if str(goal["id"]) == scored:
+                return bool(goal.get("public", True))
+        return True
 
     def _score_all(
         self,
@@ -3016,5 +3183,6 @@ class EvalBroker:
             }
 
 
-__all__ = ["DesignatedCandidate", "EvalBroker", "EvalBrokerError", "FEEDBACK_MODES",
+__all__ = ["DesignatedCandidate", "EvalBroker", "EvalBrokerError",
+           "EvaluationProjectionError", "FEEDBACK_MODES",
            "PER_TASK_ROW_FIELDS", "per_task_rows"]

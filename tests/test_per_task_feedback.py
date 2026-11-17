@@ -214,6 +214,43 @@ def test_a_solved_instance_must_report_its_own_figure():
         per_task_rows({"alpha": {"feasible": True, "record_value": 2.0}})
 
 
+def test_a_withheld_score_asks_the_row_for_feasibility_and_not_for_the_figure():
+    """The demand follows the disclosure. A target that marks its scored metric
+    non-public (``feedback_detail: "validity"``) is withholding exactly the
+    number a per-instance ``measured_value`` carries, so requiring one would
+    require the Agent be shown it. ``aisle-pka-smoke-20261117e`` is the run that
+    found this: every feasible row of a completed reference was refused for
+    omitting the figure its own target declares private."""
+    rows = per_task_rows({"alpha": {"feasible": True, "seconds": 1.5, "note": "checked"}},
+                         measured_values_disclosed=False)
+    assert rows == {"alpha": {"feasible": True, "seconds": 1.5, "note": "checked"}}
+
+
+def test_a_withheld_score_may_not_reappear_as_a_per_instance_figure():
+    """And the other direction, so the relaxation is not a disclosure hole."""
+    with pytest.raises(EvalBrokerError, match="may not carry measured_value"):
+        per_task_rows({"alpha": {"feasible": True, "measured_value": 3.8}},
+                      measured_values_disclosed=False)
+
+
+@pytest.mark.parametrize("metrics,baseline,expected", [
+    (METRICS, {"metric": "mean_ratio"}, True),
+    ([{**METRICS[0], "public": False}, METRICS[1]], {"metric": "mean_ratio"}, False),
+    # No baseline names the score: the first declared metric is the scored one.
+    ([{**METRICS[0], "public": False}, METRICS[1]], None, False),
+    # A baseline naming the public rate, not the score, discloses figures.
+    ([{**METRICS[0], "public": False}, METRICS[1]], {"metric": "feasible_rate"}, True),
+    ([], None, True),
+])
+def test_the_broker_reads_disclosure_off_the_target_it_was_given(metrics, baseline, expected):
+    """One declaration, read in one place: ``baseline.metric`` names the scored
+    metric and ``metrics`` says whether it is public."""
+    broker = EvalBroker.__new__(EvalBroker)
+    broker.evaluation_target = {"metrics": metrics,
+                                **({} if baseline is None else {"baseline": baseline})}
+    assert broker._measured_values_disclosed() is expected
+
+
 @pytest.mark.parametrize("raw", [
     {}, [], None, {"alpha": 1.0}, {"../escape": {"measured_value": 1.0}},
     {"alpha": {"measured_value": float("inf")}}, {"alpha": {"feasible": "yes"}},
