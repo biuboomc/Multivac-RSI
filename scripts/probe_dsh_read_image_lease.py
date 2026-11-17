@@ -7,6 +7,16 @@ then for ``write``, then finishes. It records each request's tool list and
 whether a request carried an image part. No model, no credential, no network.
 
     python3 probe_dsh_read_image_lease.py OUT_DIR [MODE ...]
+
+``--agent-like MOUNT_ROOT`` runs instead what the Agent of a real run does in
+``shell_with_read``: one session over several turns, each turn ``read_image``
+on a PNG and then ``bash``, its harness surface (and DSH profile) below
+``MOUNT_ROOT`` -- a folder the host created, as it creates the real Agent's --
+and after the session the platform's native trace export. It records after
+every turn the profile's owner and mode and whether the session file can
+still be opened.
+
+    python3 probe_dsh_read_image_lease.py OUT_DIR --agent-like MOUNT_ROOT
 """
 import base64
 import ctypes
@@ -16,6 +26,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import struct
 import sys
 import threading
@@ -58,8 +69,29 @@ def link_checks(root):
     return out
 
 
+TURN = "PROBE TURN "
+
+
+def agent_like_call(messages):
+    """Per turn: read_image on spectra/B<turn>.png, then bash, then a final answer."""
+    start = max((i for i, m in enumerate(messages) if m.get("role") == "user"
+                 and TURN in json.dumps(m.get("content"))), default=None)
+    if start is None:
+        return None
+    turn = int(re.search(TURN + r"(\d+)", json.dumps(messages[start].get("content"))).group(1))
+    done = sum(1 for m in messages[start:] if m.get("role") == "tool")
+    if done == 0:
+        return {"name": "read_image", "arguments": json.dumps({"file_path": "spectra/B%d.png" % turn})}
+    if done == 1:
+        return {"name": "bash", "arguments": json.dumps(
+            {"command": "ls spectra | wc -l; echo turn %d >> notes.txt; tail -n 1 notes.txt" % turn,
+             "description": "note the image"})}
+    return None
+
+
 class Stub(http.server.BaseHTTPRequestHandler):
     requests = []
+    agent_like = False
 
     def log_message(self, *args):
         pass
@@ -84,7 +116,9 @@ class Stub(http.server.BaseHTTPRequestHandler):
         tools = sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or [])
         Stub.requests.append({"tools": tools, "roles": [m.get("role") for m in messages],
                               "image_parts": images, "tool_results": tool_results})
-        if len(tool_results) == 0:
+        if Stub.agent_like:
+            call = agent_like_call(messages)
+        elif len(tool_results) == 0:
             call = {"name": "read_image", "arguments": json.dumps({"file_path": "spectra/B0.png"})}
         elif len(tool_results) == 1:
             call = {"name": "write", "arguments": json.dumps({"file_path": "probe-write.txt", "content": "x\n"})}
@@ -160,13 +194,82 @@ def run_mode(base, mode, port):
             "removed_by": DshHarness.image_tool_removed_by({"RSI_DSH_FILE_TOOLS": mode})}
 
 
+def owner_and_mode(path):
+    try:
+        info = os.stat(path)
+    except OSError as error:
+        return {"error": errno.errorcode.get(error.errno, str(error.errno))}
+    return {"uid": info.st_uid, "mode": oct(info.st_mode & 0o7777)}
+
+
+def openable(directory):
+    """Can this process still open every file below the DSH sessions folder?"""
+    try:
+        files = [p for p in Path(directory).rglob("*") if p.is_file()]
+        for path in files:
+            with path.open("rb"):
+                pass
+        return {"files": len(files), "ok": True}
+    except OSError as error:
+        return {"ok": False, "error": errno.errorcode.get(error.errno, str(error.errno))}
+
+
+def run_agent_like(base, mount_root, port, turns=3):
+    from rsiplat.runner.engines import DshHarness
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, export_native_trace
+    workdir = base / "work"
+    (workdir / "spectra").mkdir(parents=True)
+    for turn in range(turns):
+        (workdir / ("spectra/B%d.png" % turn)).write_bytes(png(64 + 16 * turn, 48))
+    os.environ.update({"RSI_DSH_FILE_TOOLS": "shell_with_read", "RSI_MAX_TOKENS": "1024",
+                       "DSH_PERMISSION_MODE": "danger-full-access", "RSI_DSH_WEB_TOOLS": "disabled",
+                       "RSI_TURN_TIMEOUT_S": "300", "RSI_AGENT_TIMEOUT_S": "120"})
+    Stub.requests, Stub.agent_like = [], True
+    driver = {"kind": "local_serve", "base_url": "http://127.0.0.1:%d/v1" % port, "model": "probe-vision",
+              "api_protocol": "chat_completions", "output_limit_parameter": "max_tokens", "image_input": True,
+              "timeout_s": 120}
+    profile = Path(mount_root) / "harness/dsh/profile"
+    out = {"uid": os.getuid(), "mount_root": owner_and_mode(mount_root), "profile_before": owner_and_mode(profile),
+           "turns": []}
+    session = "probe-agent-like"
+    harness = DshHarness()
+    harness.start(workdir=workdir, config={"agent_driver": driver, "mount_root": str(mount_root)})
+    try:
+        out["profile"] = str(harness._surface.paths.profile)
+        for turn in range(turns):
+            seen = len(Stub.requests)
+            result = harness.run_turn("%s%d: look at spectra/B%d.png, then note it with bash." % (TURN, turn, turn),
+                                      session_id=session)
+            requests = Stub.requests[seen:]
+            out["turns"].append({
+                "turn": turn, "status": result.status, "error": (result.error or "")[:400],
+                "requests": len(requests), "image_parts": sum(len(r["image_parts"]) for r in requests),
+                "tool_results": [t[:160] for r in requests[-1:] for t in r["tool_results"][-2:]],
+                "profile": owner_and_mode(profile), "store_home": owner_and_mode(profile / "rsiplat-attachments"),
+                "sessions_openable": openable(profile / "sessions")})
+    finally:
+        harness.stop()
+    try:
+        receipt = export_native_trace(harness, session_id=session, destination=base / "native_trace.tar.gz",
+                                      spec=AgentEvidenceSpec(native_trace="optional"))
+        out["trace_export"] = {k: v for k, v in receipt.items() if isinstance(v, (bool, int, str)) and len(str(v)) < 200}
+    except Exception as error:
+        out["trace_export"] = {"ok": False, "error": "%s: %s" % (type(error).__name__, str(error)[:300])}
+    out["notes"] = (workdir / "notes.txt").read_text().split("\n") if (workdir / "notes.txt").exists() else None
+    out["profile_after"] = owner_and_mode(profile)
+    return out
+
+
 def main():
     out = Path(sys.argv[1]); modes = sys.argv[2:] or ["native", "shell", "shell_with_read"]
+    agent_like = modes[0] == "--agent-like"
     out.mkdir(parents=True, exist_ok=False)
     os.environ["TMPDIR"] = str(out / "tmp"); (out / "tmp").mkdir()
     status = Path("/proc/self/status").read_text()
     receipt = {"kernel": platform.release(), "landlock_abi": landlock_abi(),
                "no_new_privs": next((l.split()[1] for l in status.splitlines() if l.startswith("NoNewPrivs")), None),
+               "cap_eff": next((l.split()[1] for l in status.splitlines() if l.startswith("CapEff")), None),
+               "uid": os.getuid(),
                "links": link_checks(out / "links")}
     import deepseek_harness, rsiplat
     from rsiplat.runner.engines import _dsh_runtime_version
@@ -174,6 +277,12 @@ def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     receipt["modes"] = []
+    if agent_like:
+        try:
+            receipt["agent_like"] = run_agent_like(out / "agent-like", modes[1], server.server_address[1])
+        except Exception as error:
+            receipt["agent_like"] = {"exception": "%s: %s" % (type(error).__name__, str(error)[:600])}
+        modes = []
     for mode in modes:
         try:
             receipt["modes"].append(run_mode(out / "modes", mode, server.server_address[1]))

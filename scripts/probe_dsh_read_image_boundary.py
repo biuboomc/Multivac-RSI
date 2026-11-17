@@ -7,10 +7,19 @@ through the backend's confined exec, the lease released and its state checked.
 Site values are read from the site profile and never printed.
 
     python3 scripts/probe_dsh_read_image_boundary.py OUT_DIR [--site PATH]
+
+``--agent-like`` runs the lease probe's Agent-like session instead (several
+turns of read_image and bash in ``shell_with_read``, then the native trace
+export) with its harness surface in a folder the host creates in the lease's
+shared mount, as it does for a real Agent. ``--before REF`` runs the same
+session first on ``src/rsiplat`` at that git ref, so one lease shows the
+failure and its absence.
 """
 import argparse
 import io
 import json
+import os
+import subprocess
 from pathlib import Path
 import tarfile
 import time
@@ -27,6 +36,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("directory", type=Path)
 parser.add_argument("--site", type=Path, default=Path.home() / ".config/rsiplat/site.json")
 parser.add_argument("--lease-timeout-s", type=int, default=3000)
+parser.add_argument("--agent-like", action="store_true")
+parser.add_argument("--before", help="git ref whose src/rsiplat runs the Agent-like session first")
 args = parser.parse_args()
 out = args.directory.resolve()
 out.mkdir(parents=True, exist_ok=False)
@@ -54,6 +65,17 @@ bundle = out / "probe.tgz"
 with tarfile.open(bundle, "w:gz") as tar:
     tar.add(ROOT / "src/rsiplat", "src/rsiplat", filter=lambda m: None if "__pycache__" in m.name else m)
     tar.add(ROOT / "scripts/probe_dsh_read_image_lease.py", "probe_dsh_read_image_lease.py")
+    if args.before:
+        archive = subprocess.run(["git", "-C", str(ROOT), "archive", args.before, "src/rsiplat"],
+                                 check=True, capture_output=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(archive)) as before:
+            for member in before.getmembers():
+                member.name = "before/" + member.name
+                tar.addfile(member, before.extractfile(member) if member.isfile() else None)
+        receipt["before"] = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", args.before],
+                                           check=True, capture_output=True, text=True).stdout.strip()
+receipt["after"] = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
+                                  check=True, capture_output=True, text=True).stdout.strip()
 lease = None
 try:
     lease = compute.request_ready(LeaseSpec(role=Role.WORKER, image=image, timeout_s=args.lease_timeout_s,
@@ -65,16 +87,32 @@ try:
     compute.put(lease, str(bundle), "/job/probe.tgz")
     unpack = compute.exec(lease, ["bash", "-c", "mkdir -p /job/p && tar -xzf /job/probe.tgz -C /job/p"], 120)
     receipt["unpack_exit"] = unpack.exit_code
-    run = compute.exec(lease, ["python3", "/job/p/probe_dsh_read_image_lease.py", "/workspace/dsh-image-probe"], 1500,
-                       {"PYTHONPATH": "/job/p/src"})
-    receipt["probe_exit"] = run.exit_code
     marker = "PROBE_RECEIPT "
-    lines = [line for line in run.stdout.splitlines() if line.startswith(marker)]
-    if lines:
-        receipt["probe"] = json.loads(lines[-1][len(marker):])
+
+    def probe(key, argv, pythonpath, timeout_s):
+        run = compute.exec(lease, ["python3", "/job/p/probe_dsh_read_image_lease.py", *argv], timeout_s,
+                           {"PYTHONPATH": pythonpath})
+        receipt[key + "_exit"] = run.exit_code
+        lines = [line for line in run.stdout.splitlines() if line.startswith(marker)]
+        if lines:
+            receipt[key] = json.loads(lines[-1][len(marker):])
+        else:
+            receipt[key + "_stdout_tail"] = run.stdout[-3000:]
+            receipt[key + "_stderr_tail"] = run.stderr[-3000:]
+
+    if args.agent_like:
+        # The host creates the Agent's harness surface, so the profile's owner is
+        # the host uid, not the lease's root -- as for aisle-pka-smoke-20261117b.
+        shared, agent_side = compute.host_mount_path(lease), compute.agent_mount_path(lease)
+        for label, pythonpath in ((("before", "/job/p/before/src"),) if args.before else ()) + (("after", "/job/p/src"),):
+            folder = shared / ("agent-like-" + label)
+            for level in (folder, folder / "harness", folder / "harness/dsh", folder / "harness/dsh/profile"):
+                level.mkdir()
+                os.chmod(level, 0o777)
+            probe("probe_" + label, ["/workspace/dsh-agent-like-" + label, "--agent-like",
+                                     agent_side + "/agent-like-" + label], pythonpath, 900)
     else:
-        receipt["probe_stdout_tail"] = run.stdout[-3000:]
-        receipt["probe_stderr_tail"] = run.stderr[-3000:]
+        probe("probe", ["/workspace/dsh-image-probe"], "/job/p/src", 1500)
     receipt["jobs"] = [{"job": job.job_name, "node": job.node} for job in jobs]
 except Exception as error:
     receipt["error"] = "%s: %s" % (type(error).__name__, error)
@@ -95,5 +133,10 @@ finally:
     receipt["after_release"] = states
     modes = {m.get("mode"): m for m in (receipt.get("probe") or {}).get("modes", [])}
     receipt["ok"] = bool(modes) and bool(modes.get("shell_with_read", {}).get("image_reached_model"))
+    if args.agent_like:
+        after = (receipt.get("probe_after") or {}).get("agent_like") or {}
+        receipt["ok"] = (bool(after.get("turns")) and all(t.get("status") == "ok" and t.get("image_parts")
+                                                          and t["sessions_openable"].get("ok") for t in after["turns"])
+                         and bool((after.get("trace_export") or {}).get("ok")))
     (out / "probe_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps({k: receipt.get(k) for k in ("ok", "lease", "jobs", "after_release", "error")}))
