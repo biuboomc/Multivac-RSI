@@ -273,6 +273,16 @@ class CliHarnessGlue:
                         return str(sub)
         return None
 
+    def attach_for_export(self, *, workdir: Path, config: Mapping[str, object]) -> None:
+        """Bind to a workdir whose session runs in another process, so ``trace_sources`` can list it.
+
+        Starts nothing and writes nothing: no binary, no environment, no
+        surface files (``runner.main --export-native-trace``).
+        """
+        self._workdir = Path(workdir)
+        mr = config.get("mount_root") if config else None
+        self._surface = HarnessSurface(self._workdir, self.engine_id, mount_root=mr)  # type: ignore[arg-type]
+
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         require_open_source(self.capabilities(), accepted=accepted_proprietary_harnesses(os.environ))
         scrub_cluster_pip_proxy()

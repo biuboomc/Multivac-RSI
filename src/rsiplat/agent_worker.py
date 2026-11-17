@@ -89,6 +89,13 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
                        stop_reason=session_failure_stop(error), failure_stage=failure_stage(error),
                        error_type=type(error).__name__)
         raise
+    except BaseException:
+        from rsiplat.controller_stop import stop_requested
+        if stop_requested():
+            # An operator stop unwinds through here: still leave the Agent's
+            # record (aisle-pka-smoke-20261117c left none at all).
+            finish_stopped_session(journal, evidence, spec)
+        raise
     # Tokens and driver credentials are never retained in exec output.
     sensitive = [token]
     if spec.driver.api_key_env:
@@ -102,6 +109,12 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
     (evidence / "stderr.log").write_text(stderr, encoding="utf-8")
     report = session_report(stdout, result.exit_code, session_id=spec.session_id, timed_out=result.timed_out)
     # agent_cpu retrieved the evidence before releasing the lease; its receipts are here.
+    native, snapshot, checkpoint = retained_evidence(evidence, spec)
+    return finish_session(journal, evidence, spec, report, trace=native, snapshot=snapshot, checkpoint=checkpoint)
+
+
+def retained_evidence(evidence: Path, spec: AgentProcessSpec):
+    """The trace receipt, an accepted snapshot when the trace was not retained, and the checkpoint receipt."""
     native = snapshot = checkpoint = None
     if spec.evidence.native_trace != "disabled":
         retained = evidence / "native_trace/retention_receipt.json"
@@ -112,4 +125,30 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
     if spec.evidence.native_checkpoint != 'disabled':
         path = evidence / 'native_checkpoint/retention_receipt.json'
         checkpoint = json.loads(path.read_text()) if path.is_file() else None
-    return finish_session(journal, evidence, spec, report, trace=native, snapshot=snapshot, checkpoint=checkpoint)
+    return native, snapshot, checkpoint
+
+
+#: The stop a session ends with when the controller was stopped while it ran.
+CONTROLLER_STOP = "controller_stop"
+
+
+def finish_stopped_session(journal, evidence: Path, spec: AgentProcessSpec):
+    """Write the record of a session the controller was stopped under; never raises.
+
+    The runner is still going in the lease, so its own report and output are
+    not here: ``stdout.log`` holds one host-authored line saying so, and the
+    trace is what ``agent_cpu.retain_native_trace_on_stop`` kept.
+    """
+    try:
+        report = {"ok": False, "stop": CONTROLLER_STOP, "session_id": spec.session_id, "harness": spec.harness,
+                  "host_authored": True,
+                  "reason": "the controller was stopped while the session ran; the runner's own report and "
+                            "output stayed in the released lease"}
+        evidence.mkdir(parents=True, exist_ok=True)
+        (evidence / "stdout.log").write_text(json.dumps(report) + "\n", encoding="utf-8")
+        (evidence / "stderr.log").write_text("", encoding="utf-8")
+        native, snapshot, checkpoint = retained_evidence(evidence, spec)
+        return finish_session(journal, evidence, spec, report, trace=native, snapshot=snapshot,
+                              checkpoint=checkpoint)
+    except Exception:
+        return None

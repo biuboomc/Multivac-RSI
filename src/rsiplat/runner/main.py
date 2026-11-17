@@ -370,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--list", action="store_true", help="list known open-source harness ids")
     p.add_argument("--init-surfaces", action="store_true",
                    help="create a harness/<engine>/ tree for every registered engine and exit")
+    p.add_argument("--export-native-trace", action="store_true",
+                   help="export the running session's native trace beside it and exit (controller stop)")
     args = p.parse_args(argv)
 
     if args.list:
@@ -377,6 +379,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     workdir = Path(args.workdir)
+    if args.export_native_trace:
+        return _export_native_trace_only(args, workdir)
     if args.init_surfaces:
         from rsiplat.harness_engine import harness_engine_names
 
@@ -680,28 +684,8 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
             checkpoint_failed = (not checkpoint['ok'] and evidence.native_checkpoint == 'required'
                                  and checkpoint.get('native_session') is not False)
         if evidence.native_trace != "disabled":
-            from rsiplat.runner.trace_evidence import ARCHIVE_REL, RECEIPT_REL, TraceEvidenceError, export_native_trace
-            try:
-                receipt = export_native_trace(harness, session_id=args.session_id, destination=workdir / ARCHIVE_REL,
-                                              spec=evidence, secrets=sensitive)
-            except Exception as error:
-                receipt = {"ok": False, "engine": caps.name, "session_id": args.session_id,
-                           "error_type": type(error).__name__, "reason": "native session export failed"}
-                if isinstance(error, TraceEvidenceError):
-                    # Its messages are fixed text naming the failed check, never values.
-                    receipt["error"] = str(error)
-                elif _os_error_text(error):
-                    # aisle-pka-smoke-20261117b failed here with a bare
-                    # PermissionError; the errno says which access failed.
-                    receipt["error"] = _os_error_text(error)
-                if sources == ():
-                    receipt["native_session"] = False
-            path = workdir / RECEIPT_REL
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("w", encoding="utf-8") as stream:
-                os.chmod(path, 0o600)
-                json.dump(receipt, stream)
-                stream.write("\n")
+            receipt = _write_native_trace(harness, caps, session_id=args.session_id, workdir=workdir,
+                                          evidence=evidence, sensitive=sensitive, sources=sources)
             if not receipt["ok"] and evidence.native_trace == "required" and receipt.get("native_session") is not False:
                 print(json.dumps({"ok": False, "stop": "evidence_capture_error", "harness": caps.name,
                                   "error_kind": "evidence", "error": "required native trace was not exported"}))
@@ -711,6 +695,62 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
             print(json.dumps({'ok':False,'stop':'checkpoint_capture_error','harness':caps.name,
                              'error_kind':'evidence','error':'required native checkpoint was not exported'}))
             if not pending_exception:return 2
+
+
+def _write_native_trace(harness, caps, *, session_id, workdir, evidence, sensitive, sources) -> dict:
+    """Export the session's native trace and write its receipt; never raises for an export failure."""
+    from rsiplat.runner.trace_evidence import ARCHIVE_REL, RECEIPT_REL, TraceEvidenceError, export_native_trace
+    try:
+        receipt = export_native_trace(harness, session_id=session_id, destination=Path(workdir) / ARCHIVE_REL,
+                                      spec=evidence, secrets=sensitive)
+    except Exception as error:
+        receipt = {"ok": False, "engine": caps.name, "session_id": session_id,
+                   "error_type": type(error).__name__, "reason": "native session export failed"}
+        if isinstance(error, TraceEvidenceError):
+            # Its messages are fixed text naming the failed check, never values.
+            receipt["error"] = str(error)
+        elif _os_error_text(error):
+            # aisle-pka-smoke-20261117b failed here with a bare
+            # PermissionError; the errno says which access failed.
+            receipt["error"] = _os_error_text(error)
+        if sources == ():
+            receipt["native_session"] = False
+    path = Path(workdir) / RECEIPT_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as stream:
+        os.chmod(path, 0o600)
+        json.dump(receipt, stream)
+        stream.write("\n")
+    return receipt
+
+
+def _export_native_trace_only(args, workdir) -> int:
+    """Export a session's native trace while that session's runner is still running.
+
+    The controller runs this beside the session when an operator stops the run
+    (``agent_cpu``): the session's own end-of-session export would only run
+    after the lease is gone. It reads the session's append-only files and
+    starts nothing -- no harness, no Gate, no model. It writes the same
+    archive and receipt the session end does, so the same retention reads them.
+    """
+    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV, credential_values
+    try:
+        evidence = AgentEvidenceSpec.from_mapping(json.loads(os.environ.get(CONFIG_ENV, '{"native_trace":"disabled"}')))
+        harness = load_harness(args.harness)
+        caps = harness.capabilities()
+        if evidence.native_trace == "disabled" or not getattr(caps, "native_trace_export", False):
+            print(json.dumps({"ok": False, "export": "native_trace", "stop": "not_applicable"}))
+            return 1
+        harness.attach_for_export(workdir=workdir, config=_start_config(args))
+    except Exception as error:
+        print(json.dumps({"ok": False, "export": "native_trace", "stop": "export_configuration_error",
+                          "error_type": type(error).__name__}))
+        return 2
+    receipt = _write_native_trace(harness, caps, session_id=args.session_id, workdir=workdir, evidence=evidence,
+                                  sensitive=credential_values(os.environ),
+                                  sources=_native_sources(harness, args.session_id))
+    print(json.dumps({"ok": bool(receipt.get("ok")), "export": "native_trace", "harness": caps.name}))
+    return 0 if receipt.get("ok") else 1
 
 
 def _os_error_text(error):

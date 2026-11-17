@@ -728,6 +728,50 @@ class _Stage:
     name = "configuration"
 
 
+#: Bound on the in-lease export a controller stop runs beside the session.
+STOP_EXPORT_TIMEOUT_S = 180
+STOP_EXPORT_RECORD = "stop_export.json"
+
+
+def retain_native_trace_on_stop(compute: Any, lease: Any, *, harness: str, workdir: str,
+                                session_id: str | None, python: str, env: Mapping[str, str] | None,
+                                evidence_dir: Path | None, spec: Any, resolver: Any = None) -> dict | None:
+    """Export and retain a running session's native trace when the controller is stopped.
+
+    Without this a stopped run kept nothing: the session's own export runs when
+    the session ends, and the stop releases the lease first
+    (aisle-pka-smoke-20261117c: one 17-minute first turn, so no snapshot either).
+    One bounded ``runner.main --export-native-trace`` beside the session, then
+    the retention a finished session gets. Never raises: the stop goes on.
+    """
+    if evidence_dir is None or spec is None or getattr(spec, "native_trace", "disabled") == "disabled" or not session_id:
+        return None
+    from rsiplat.runner.trace_evidence import credential_values
+    from rsiplat.trace_retention import retain_worker_native_trace
+    record: dict = {"schema_version": "rsiplat.stop_export.v1", "session_id": session_id, "started_at": time.time()}
+    destination = Path(evidence_dir) / "native_trace"
+    try:
+        argv = [python, "-m", "rsiplat.runner.main", "--harness", harness, "--workdir", workdir,
+                "--session-id", session_id, "--export-native-trace"]
+        exported = compute.exec(lease, argv, timeout_s=STOP_EXPORT_TIMEOUT_S, env=dict(env or {}) or None)
+        record["export_exit"] = exported.exit_code
+        record["export_timed_out"] = bool(exported.timed_out)
+        retained = retain_worker_native_trace(compute, lease, workdir=workdir, destination=destination,
+                                              engine=harness, session_id=session_id, spec=spec,
+                                              secrets=credential_values(dict(env or {})), resolver=resolver)
+        record["retained"] = bool((retained or {}).get("retained"))
+    except Exception as error:
+        record["retained"] = False
+        record["error_type"] = type(error).__name__
+    record["ended_at"] = time.time()
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        (destination / STOP_EXPORT_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return record
+
+
 def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
     """Run one worker session; an exception leaving it names its stage.
 
@@ -948,6 +992,17 @@ def _run_agent_cpu_worker(
                 else:
                     result = compute.exec(lid, session_argv, timeout_s=session_s, env=merged or None,
                                           inactivity_timeout_s=quiet)
+            except BaseException as interrupted:
+                from rsiplat.controller_stop import stop_requested
+                if not isinstance(interrupted, Exception) and stop_requested():
+                    # An operator stop: the session is still running and the
+                    # lease is about to go. Keep what its trace says so far.
+                    if streaming is not None:
+                        streaming.stop()
+                    retain_native_trace_on_stop(
+                        compute, lid, harness=harness, workdir=work, session_id=session_id, python=python,
+                        env=merged, evidence_dir=evid, spec=native_evidence, resolver=artifacts_resolve)
+                raise
             finally:
                 if streaming is not None:
                     streaming.stop()
