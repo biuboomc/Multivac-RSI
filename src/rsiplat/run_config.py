@@ -920,7 +920,13 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     with object_store_scope(config.artifact_object_store):
         if config.self_iteration and config.self_iteration["section"].get("generations", 1) > 1:
             if resume is not None:
-                raise ValueError("a generation chain is not resumed; continue it from its last generation")
+                if config.self_iteration["section"].get("on_not_promoted") == "continue_from_incumbent":
+                    where = ("its incumbent, the generation chain.json names as incumbent.run_dir "
+                             "(the last one that promoted)")
+                else:
+                    where = "its last generation, the highest generations/gen<k>"
+                raise ValueError("a generation chain is not resumed; continue it from " + where +
+                                 ", as a new run with --parent-run <run_id>/generations/gen<k>")
             return _run_generations(config, adapter_registry=adapter_registry)
         return _run_from_config(config, adapter_registry=adapter_registry, resume=resume)
 

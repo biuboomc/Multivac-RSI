@@ -451,8 +451,11 @@ def test_a_chain_needs_promotion_and_is_not_resumed(tmp_path):
     for value in (0, True, 1.5):
         with pytest.raises(ValueError, match="positive integer"):
             _chain_config(tmp_path / f"b{value}", value)
-    with pytest.raises(ValueError, match="not resumed"):
+    with pytest.raises(ValueError, match="not resumed; continue it from its last generation"):
         run_config.run_from_config(_chain_config(tmp_path / "c", 2), resume=object())
+    with pytest.raises(ValueError, match="not resumed; continue it from its incumbent"):
+        run_config.run_from_config(_chain_config(tmp_path / "d", 2, mode="after_final",
+                                                 on_not_promoted="continue_from_incumbent"), resume=object())
 
 
 def _scored_generation(tmp_path, promotes):
@@ -522,6 +525,8 @@ def test_a_chain_continues_from_the_incumbent_after_a_rejected_generation(tmp_pa
     last = _lineage(root / "gen3")
     assert last["parent"]["run_dir"] == gen(2) and last["parent"]["promoted"] is True and last["depth"] == 2
     assert (root / "gen2/self_iteration/generation/harness/AGENTS.md").read_text() == "Slot 2 instructions."
+    from rsiplat.run_result import bottom_run
+    assert bottom_run(config.run_dir)[0] == root / "gen2"
 
 
 def test_a_rejected_first_generation_retries_from_the_chain_start(tmp_path, monkeypatch):

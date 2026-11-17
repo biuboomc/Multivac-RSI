@@ -141,10 +141,32 @@ def _layer_child(run: Path) -> Path | None:
 
 
 def _last_generation(run: Path) -> Path | None:
-    """A self-iteration chain's last generation, when the run is one."""
+    """A self-iteration chain's result generation, when the run is one.
+
+    It is the chain's incumbent from ``chain.json``: the last generation that
+    promoted, so a rejected slot after it -- which ``on_not_promoted:
+    continue_from_incumbent`` leaves at the end of a chain -- is not the
+    result. A chain whose incumbent is not one of its own generations (none
+    promoted yet, or it is still the external parent it started from) has no
+    generation result. A chain recorded before ``incumbent`` existed keeps its
+    highest ``gen<k>``.
+    """
     root = run / "generations"
     if (run / "control" / "monitor_result.json").is_file() or not root.is_dir():
         return None
+    chain = _load(run / "control" / "self_iteration" / "chain.json")
+    if isinstance(chain, dict) and "incumbent" in chain:
+        incumbent = chain["incumbent"] if isinstance(chain["incumbent"], dict) else {}
+        where = incumbent.get("run_dir")
+        if not isinstance(where, str):
+            return None
+        # By name, so a run directory that was moved still finds its generation.
+        name = Path(where).name
+        found = root / name
+        inside = Path(where).parent.name == "generations" and Path(where).parent.parent.name == run.name
+        if not (inside or Path(where).resolve() == found.resolve()) or not name.startswith("gen") or not found.is_dir():
+            return None
+        return found
     found = [(int(p.name[3:]), p) for p in root.iterdir()
              if p.name.startswith("gen") and p.name[3:].isdigit() and p.is_dir()]
     return max(found)[1] if found else None
