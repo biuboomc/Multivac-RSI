@@ -144,6 +144,26 @@ agent-runner image's DSH, a scripted loopback stub as the model:
 The same lease showed the kernel fact directly: a hard link in the same directory succeeded, one into
 another directory failed with EXDEV, and one through a symlinked directory succeeded.
 
+**The store's home.** DSH sets its attachment store's home to mode 0700 the first time it stores an
+image, and by default that home is `DSH_HOME`, the harness profile. On a lease the host creates the
+profile, so it belongs to the host uid, while the boundary runs the Agent as root with no capabilities.
+The first real run (`aisle-pka-smoke-20261117b`) lost its session that way: the first `read_image` made
+the profile 0700, the next session append failed with EACCES, and the native trace could not be
+exported. `shell_with_read` therefore points `attachment-local` at `<profile>/rsiplat-attachments`, which
+the session's own process creates, and the policy module refuses `read_image` (changing nothing) if
+another uid owns the store's home. `native` mode still keeps the store in the profile, so a `native`
+session under the boundary that receives an image loses its profile the same way.
+
+Measured 2026-11-17 in one rjob CPU lease (kernel 5.15, Landlock ABI 1, no-new-privs, no effective
+capabilities, uid 0), on a profile the host created (host uid, 0777): one `shell_with_read` session of
+three turns, each `read_image` on a PNG and then `bash`, then the platform's native trace export
+(`probe_dsh_read_image_boundary.py --agent-like --before <ref>`):
+
+| Store home | Turn 1 | Turns 2-3 | Profile after | Native trace export |
+|---|---|---|---|---|
+| the profile (before) | EACCES opening `session.v3.jsonl.zstd` | fail (profile unreadable) | 0700 | PermissionError |
+| `<profile>/rsiplat-attachments` | ok, image part sent | ok; 5 and 8 image parts (history) | 0777, unchanged | ok, 2 files |
+
 ### Which models a chat-completions engine can use on the site gateway
 
 On `{site:llm_gateway}` the `-official` and `-awsb` Claude channels refuse any
