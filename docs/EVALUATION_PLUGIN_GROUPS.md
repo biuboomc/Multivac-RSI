@@ -94,6 +94,14 @@ The group builds the target and does not run the library itself.
      The plugin computes `runtime_source_sha256` at `prepare`.
   3. It runs the official CLI with `pretrained=<candidate>`.
   4. It returns the receipt and releases the lease.
+* **Data the framework reads** (an offline dataset cache) is an `assets` entry
+  `{source, sha256}`. A heval lease mounts only its own run directory, so the
+  asset is copied into the lease beside the candidate. `{asset:NAME}` in `env`
+  names that copy. The digest is checked at `prepare`, before any lease, and
+  again after scoring, and it is part of the protocol fingerprint.
+  Build the cache with the same data-library version the image runs:
+  offline, `datasets` 3.1.0 reads only its own prepared cache
+  (`HF_DATASETS_CACHE`), not a hub snapshot.
 * `execution: "local"` runs the adapter in the controller's process. It is
   meant for tests and for a host that has the library installed.
 * **Endpoint scoring is not built.** It would use lm-eval's
