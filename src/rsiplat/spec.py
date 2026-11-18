@@ -80,7 +80,9 @@ class BudgetSpec:
       that hold/reserve GPUs (default **4**, Dean 2026-09-19). Prefer few GPUs
       in normal operation; Host may hold multiple ``Role.DEPLOY`` leases for
       handover (overlap of 2 is the common case) up to this ceiling. Never
-      exceed 4. Per-lease still ``max_gpu_per_lease=1``. Agent cannot request
+      above ``PLATFORM_MAX_CONCURRENT_GPUS`` (8): a budget that asks for more
+      is refused where it is read, so a task package declaring it fails the
+      check-only launch. Per-lease still ``max_gpu_per_lease=1``. Agent cannot request
       deploy; limits stay in PolicyGateway only — not Kernel /
       RecursiveSubject / harness main loop. When a run deliberately sets
       ``max_concurrent_gpus=1``, the same-RSI deploy→deploy overlap exception
@@ -116,6 +118,11 @@ class BudgetSpec:
     max_cpu_per_lease: float | None = None
 
     def __post_init__(self) -> None:
+        if int(self.max_concurrent_gpus) > PLATFORM_MAX_CONCURRENT_GPUS:
+            raise ValueError(
+                f"max_concurrent_gpus={self.max_concurrent_gpus} exceeds the platform ceiling of "
+                f"{PLATFORM_MAX_CONCURRENT_GPUS} GPUs at once for one run"
+            )
         cap = self.max_concurrent_eval_gpus
         if cap is None:
             return
@@ -131,9 +138,13 @@ class BudgetSpec:
             )
 
 
-#: Absolute concurrent-GPU ceiling for one run, whatever the budget asks for.
-#: ``max_concurrent_gpus`` and ``max_concurrent_eval_gpus`` sum to at most this.
-PLATFORM_MAX_CONCURRENT_GPUS = 4
+#: Absolute concurrent-GPU ceiling for one run, whatever the budget asks for:
+#: ``max_concurrent_gpus`` is at most this, and with ``max_concurrent_eval_gpus``
+#: the two sum to at most this; the gateway's one-scoring-GPU allowance never
+#: passes it either. 8 is the user's rule of 2026-11-19, "at most eight single
+#: GPUs per run" -- a platform limit on one run, not a site value. This is the
+#: one place the number lives.
+PLATFORM_MAX_CONCURRENT_GPUS = 8
 
 
 #: Budget fields whose ``None`` means *no cap at all*, which is the loosest

@@ -62,7 +62,7 @@ def test_past_the_lease_ceiling_it_warns_and_zero_gpu_leases_count():
 
 
 def test_one_scoring_gpu_may_sit_one_past_the_ceiling_but_n_may_not():
-    """The gateway lets one 1-GPU heval lease past ``max_concurrent_gpus`` (never past 4)."""
+    """The gateway lets one 1-GPU heval lease past ``max_concurrent_gpus`` (never past PLATFORM_MAX_CONCURRENT_GPUS)."""
     budget = _budget(max_concurrent_gpus=2)
     one = readiness.worst_case_demand(budget, held=DRIVER, groups=[TRAIN], evaluation=HEVAL)
     assert one["gpus"] == 3 and "warnings" not in one

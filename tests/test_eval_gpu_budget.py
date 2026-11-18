@@ -85,10 +85,11 @@ def test_the_evaluation_allowance_is_a_ceiling_not_a_bypass(tmp_path):
 
 
 def test_separating_the_allowances_cannot_raise_the_total():
+    from rsiplat.spec import PLATFORM_MAX_CONCURRENT_GPUS as ceiling
     with pytest.raises(ValueError) as ei:
-        BudgetSpec(wall_s=600, max_concurrent_gpus=4, max_concurrent_eval_gpus=1)
-    assert "exceeds the platform ceiling of 4" in str(ei.value)
-    BudgetSpec(wall_s=600, max_concurrent_gpus=3, max_concurrent_eval_gpus=1)
+        BudgetSpec(wall_s=600, max_concurrent_gpus=ceiling, max_concurrent_eval_gpus=1)
+    assert "exceeds the platform ceiling of %d" % ceiling in str(ei.value)
+    BudgetSpec(wall_s=600, max_concurrent_gpus=ceiling - 1, max_concurrent_eval_gpus=1)
 
 
 def test_an_unset_allowance_changes_nothing():

@@ -49,6 +49,8 @@ import inspect
 import re
 from collections.abc import Iterable, Mapping
 
+from rsiplat.spec import PLATFORM_MAX_CONCURRENT_GPUS
+
 #: An environment variable name as a plugin may declare it.
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 #: The lease roles a plugin may declare, as the gateway knows them
@@ -341,7 +343,8 @@ def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation:
     ``max_concurrent_gpus`` (``rsiplat.compute.gateway._enforce_resource_limits``).
     Its two allowances are honoured here as well -- a deploy handing over to a
     deploy may hold two GPUs, and while evaluation shares the work allowance
-    one 1-GPU ``heval`` lease may sit one GPU past the ceiling (never past 4) --
+    one 1-GPU ``heval`` lease may sit one GPU past the ceiling (never past
+    ``PLATFORM_MAX_CONCURRENT_GPUS``) --
     and so is ``max_concurrent_eval_gpus``, which gives evaluation an
     allowance of its own that training cannot crowd out. The first of those
     allowances is keyed by the run's ``rsi_id``, which only a self-iteration
@@ -399,7 +402,7 @@ def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation:
             continue
         ceiling, allowance = concurrent, ""
         if lease["role"] == "heval" and gpu == 1:
-            ceiling = min(4, concurrent + 1)
+            ceiling = min(PLATFORM_MAX_CONCURRENT_GPUS, concurrent + 1)
             allowance = (", even with the one GPU the gateway lets a single 1-GPU evaluation lease"
                          " sit past the ceiling")
         elif lease["role"] == "deploy" and gpu == 1 and _handover_allowance(held, rsi_identity=rsi_identity):
@@ -514,7 +517,7 @@ def worst_case_demand(budget, *, held: Iterable = (), groups: Iterable[Mapping] 
     asked. A ``heval`` lease counts against ``max_concurrent_eval_gpus`` when
     the run sets one; otherwise a single 1-GPU ``heval`` lease may sit one GPU
     past ``max_concurrent_gpus`` (``Gateway._is_heval_score_overlap``), never
-    past 4.
+    past ``PLATFORM_MAX_CONCURRENT_GPUS``.
 
     ``agent_gpu_roles`` are the GPU roles the Agent may request itself. Nothing
     in the configuration bounds how many of those it holds but the ceilings,
@@ -545,7 +548,7 @@ def worst_case_demand(budget, *, held: Iterable = (), groups: Iterable[Mapping] 
     leases = sum(part["leases"] for part in parts)
     ceiling = concurrent
     if not separate and [part["gpu"] for part in scoring if part["gpu"] > 0] == [1]:
-        ceiling = min(4, concurrent + 1)
+        ceiling = min(PLATFORM_MAX_CONCURRENT_GPUS, concurrent + 1)
 
     def listed(items, key):
         return " + ".join("%s (%d)" % (part["part"], part[key]) for part in items if part[key] > 0) or "nothing"

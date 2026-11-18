@@ -62,7 +62,7 @@ from rsiplat.compute.lease import (
 from rsiplat.compute.session import CommandDenied, Session
 from rsiplat.compute.device_runtime import ComputeDeviceRuntime, RuntimeBackend
 from rsiplat.generation import GenerationRegistry
-from rsiplat.spec import RolePolicySpec, TaskSpec
+from rsiplat.spec import PLATFORM_MAX_CONCURRENT_GPUS, RolePolicySpec, TaskSpec
 from rsiplat.compute.execution import ExecutionRequest,TrackedExecutions
 from rsiplat.compute.retention import checkpoint_lease,retained_record,resolved_fingerprint,ResourceAttachment
 
@@ -690,9 +690,10 @@ class PolicyGateway:
             if self._is_deploy_handover_overlap(spec):
                 ceiling = max(conc, 2)
             elif eval_cap is None and self._is_heval_score_overlap(spec):
-                # One host HEVAL GPU past the run ceiling, never past 4. Only
+                # One host HEVAL GPU past the run ceiling, never past the
+                # platform's (``PLATFORM_MAX_CONCURRENT_GPUS``). Only
                 # needed while evaluation shares the work allowance.
-                ceiling = min(4, conc + 1)
+                ceiling = min(PLATFORM_MAX_CONCURRENT_GPUS, conc + 1)
         if held + asked > ceiling:
             self._reject(
                 rec,
