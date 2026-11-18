@@ -215,7 +215,8 @@
               "XDG_CACHE_HOME": "/tmp/rsiplat-cache",
               "VLLM_CACHE_ROOT": "/tmp/rsiplat-cache/vllm"
             },
-            "triton_cache_manager": "same_directory"
+            "triton_cache_manager": "same_directory",
+            "input_modalities": ["text"]
           },
           "harbor_python": "{site:rsi_root}/source/venvs/harbor-4c66aa6/bin/python",
           "credential_files": {

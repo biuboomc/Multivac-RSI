@@ -397,3 +397,11 @@ def test_an_underscore_in_an_unrelated_flag_or_a_value_is_not_a_modality_flag():
                                                      "language_model_only"]}
     assert input_modality_args(serve)==["--language-model-only"]
 
+
+@pytest.mark.parametrize("name",["rsibench_aime26_configured.json","rsibench_aime26_harness_configured.json"])
+def test_the_aime26_evaluations_serve_text_only(name):
+    from rsiplat_evals_harbor.harbor_weights import input_modality_args
+    root=Path(__file__).resolve().parents[1]
+    config=json.loads((root/"examples"/"run_configs"/name).read_text())
+    serve=config["task_setup"]["options"]["evaluation"]["options"]["serve"]
+    assert serve["input_modalities"]==["text"] and input_modality_args(serve)==["--language-model-only"]
