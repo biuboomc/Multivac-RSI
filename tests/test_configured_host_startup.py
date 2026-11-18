@@ -75,6 +75,13 @@ def test_agent_owned_stop_is_declared_once_in_evaluation_configuration(tmp_path)
     host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"), tmp_path / "run")
     try:
         assert host._eval_broker.iteration_stop.max_attempts == 5
-        assert host.agent_context().task.extra["run_intent"]["stop"]["max_attempts"] == 5
+        # One policy, and the Agent's copy of it is named for what it is. This
+        # package declares it once, on the evaluation target; ``task_package``
+        # derives ``extra.iteration_stop`` and ``run_intent`` from that very
+        # value (``primary.stop``), which is why a run override that updated
+        # three of the copies and not the fourth produced an authority holding
+        # {1,1} and {5,15} side by side under one word.
+        projected = host.agent_context().task.extra["run_intent"]
+        assert projected["iteration_stop"]["max_attempts"] == 5 and "stop" not in projected
     finally:
         host.close()

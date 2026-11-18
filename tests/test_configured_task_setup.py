@@ -397,6 +397,76 @@ def test_overrides_replace_package_budget_and_stop_for_this_run(tmp_path, plugin
     for goals in (prepared.task_spec.extra.get("evaluation_goals"), prepared.agent.evaluation_goals):
         for target in (goals or {}).get("targets", ()):
             assert target.get("stop", stop) == stop
+    # Nor on the evaluation target inside the frozen run intent, which is the
+    # fourth copy of this one policy and the only one an override used to miss.
+    # aisle-color4targets-smoke-20261118a froze run_intent.stop {1,1} beside
+    # run_intent.evaluation.stop {5,15}; the second was read as a 5-15 round
+    # window the Agent had been given, and the run was launched on that reading.
+    assert dict(prepared.host.run_intent.evaluation["stop"]) == stop
+    # And the run says what it did to the package's declared budget.
+    record = prepared.task_spec.extra["agent_iteration_budget"]
+    assert record["effective"] == stop and record["configured_as"] == "overrides.stop"
+
+
+def test_the_unambiguous_override_spelling_sets_the_same_budget(tmp_path, plugin):
+    """``overrides.iteration_stop`` is the name of the thing being set.
+
+    ``overrides.stop`` keeps working, because 84 example run configs and every
+    launch config in the development records use it, and the composed run now
+    records which spelling reached it.
+    """
+    stop = {"mode": "attempts", "min_attempts": 2, "max_attempts": 3}
+    config, package = _package(tmp_path)
+    prepared = ConfiguredTaskSetup(**{**_options(tmp_path),
+                                      "overrides": {"iteration_stop": stop}}).prepare_package(package)
+    assert prepared.task_spec.extra["iteration_stop"] == stop
+    assert dict(prepared.host.run_intent.stop) == stop
+    assert dict(prepared.host.run_intent.evaluation["stop"]) == stop
+    assert prepared.task_spec.extra["agent_iteration_budget"]["configured_as"] == "overrides.iteration_stop"
+    # Both spellings, differing, is refused rather than resolved.
+    with pytest.raises(ValueError, match="given twice and differently"):
+        ConfiguredTaskSetup(**{**_options(tmp_path),
+                               "overrides": {"stop": stop,
+                                             "iteration_stop": {"mode": "attempts", "min_attempts": 1,
+                                                                "max_attempts": 1}}})
+
+
+def test_a_run_that_narrows_the_packages_budget_says_so_in_the_journal(tmp_path, plugin):
+    """The row an operator reading the trajectory from the top sees first.
+
+    The launch config of aisle-color4targets-smoke-20261118a cut a declared
+    5-15 attempts to 1-1. Nothing in the journal, the run summary, the console
+    or the operator notes said the package had asked for more, so the run was
+    believed to have 5-15 rounds while it had exactly one; it did one round and
+    went to the final protocol, exactly as configured.
+    """
+    config, package = _package(tmp_path)
+    declared = dict(package.task_spec.extra["iteration_stop"])
+    narrow = {"mode": "attempts", "min_attempts": 1, "max_attempts": 1}
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {"stop": narrow}})
+    prepared = setup.prepare_package(package)
+    host = Host.from_task_package(prepared, LocalProcessBackend(tmp_path / "units"), config.run_dir,
+                                  defer_evaluation=True)
+    try:
+        setup.prepare_agent(host, prepared)
+        rows = [row for row in host.trajectory_journal().load()
+                if row["event"] == "agent_iteration_budget"]
+        assert len(rows) == 1, "exactly one budget row, at launch"
+        row = rows[0]
+        assert row["narrowed"] is True and row["differs_from_package"] is True and row["ok"] is False
+        assert row["effective"]["max_attempts"] == 1
+        # The package declares ``agent_decides``: no cap, the Agent iterates
+        # until it is done. One attempt over that is the sharpest narrowing
+        # there is, and no declared number had to get smaller for it to be one.
+        assert declared == {"mode": "agent_decides"}
+        assert row["package_declared"]["mode"] == "agent_decides"
+        assert row["configured_as"] == "overrides.stop"
+        assert "1-1 attempts" in row["reason"] and "agent_decides" in row["reason"]
+        assert "attempts" in row["means"]
+        # And rendered, so the .md beside the jsonl carries it too.
+        assert "agent_iteration_budget" in host.trajectory_journal().render()
+    finally:
+        host.close()
 
 
 def test_the_evaluator_environment_is_settable_per_run(tmp_path, plugin):

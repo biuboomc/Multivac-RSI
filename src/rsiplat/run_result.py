@@ -95,6 +95,9 @@ EPISODE_REPORTS = ("control/resumes/*/agent_process/report.json",
                    "control/resumes/*/retry-*/agent_process/report.json")
 #: A run has a handful of Agent sessions; this only bounds a pathological tree.
 MAX_SESSIONS = 32
+#: The frozen task spec, which carries the Agent's iteration budget beside what
+#: the task package declared (``rsiplat.iteration_stop.budget_record``).
+TASK_SPEC = Path("task_spec.json")
 
 
 def _load(path: Path):
@@ -569,6 +572,27 @@ def _kept_outcome(candidate: dict, held_out: dict | None) -> dict:
     return out
 
 
+def _iteration_budget(run: Path, paths: _Paths) -> dict | None:
+    """How much research this run gave the Agent, and what its package asked for.
+
+    A run configuration may narrow a task package's declared iteration budget,
+    and reading the result is where someone asks why a run that was meant to
+    iterate did one round. Before this the answer was only in
+    ``authority.json``, under a key that shared its name with the evaluation
+    target's copy of the same policy.
+    """
+    spec = paths.load(run / TASK_SPEC)
+    if not isinstance(spec, dict):
+        return None
+    extra = spec.get("extra")
+    record = extra.get("agent_iteration_budget") if isinstance(extra, dict) else None
+    if isinstance(record, dict) and record.get("effective"):
+        return record
+    # A run frozen before the record existed still has the budget itself.
+    budget = extra.get("iteration_stop") if isinstance(extra, dict) else None
+    return {"effective": dict(budget), "configured_as": "unrecorded"} if isinstance(budget, dict) and budget else None
+
+
 def _agent_session_reports(run: Path) -> list[Path]:
     """Every Agent session record under ``run``, the run's own session first."""
     found = [run / SESSION_REPORT]
@@ -668,6 +692,7 @@ def derive_result(run: Path) -> dict:
     kind = candidate["kind"] if candidate else ("strategy" if strategy else None)
     kept = _kept_outcome(candidate, held_out) if candidate and candidate["kind"] == "reference" else None
     evidence = _evidence([*stack, bottom], paths)
+    budget = _iteration_budget(bottom, paths)
     observation = _load(bottom / "control" / OBSERVATION_FILE)
     if isinstance(observation, dict):
         paths.read.append(paths.rel(bottom / "control" / OBSERVATION_FILE))
@@ -694,6 +719,11 @@ def derive_result(run: Path) -> dict:
         # ``native_trace: disabled`` keeps exactly the shape it had, so an
         # absent field is not read as absent evidence.
         result["evidence"] = evidence
+    if budget is not None:
+        # How many attempts the Agent was allowed, which layer set that, and
+        # what the task package declared. A run that did one round when its
+        # package asked for five says so here.
+        result["agent_iteration_budget"] = budget
     if isinstance(observation, dict):
         # Only a run whose package declares observations has one; the result
         # of every other run keeps exactly the shape it had.

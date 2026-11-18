@@ -10,7 +10,7 @@ import sys
 import tarfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from rsiplat.iteration_stop import IterationStop
+from rsiplat.iteration_stop import IterationStop, budget_mapping
 from rsiplat.run_authority import RunAuthority, SCHEMA_VERSION
 from rsiplat.runner.trace_evidence import validate_native_trace
 from rsiplat.runner.trace_evidence import _decode
@@ -183,7 +183,10 @@ def audit(run: Path, *, episode: Path | None = None):
         configured = RunAuthority(document["configuration"])
         context["intent"] = configured.to_dict()["run_intent"]
         context["config"] = read(run / "control/run_config.json")
-        context["stop"] = IterationStop.from_mapping(context["intent"]["stop"])
+        # Either spelling: this audit reads authorities frozen before the
+        # Agent's iteration budget got a name of its own.
+        context["stop"] = IterationStop.from_mapping(
+            budget_mapping(context["intent"], label="audited run intent iteration budget"))
         return (document["schema_version"] == SCHEMA_VERSION and document["sha256"] == configured.fingerprint
                 and context["intent"]["ownership"] == "agent_owned")
     check("frozen_authority", authority)

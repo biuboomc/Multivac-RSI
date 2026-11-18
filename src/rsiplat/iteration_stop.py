@@ -1,4 +1,27 @@
-"""Task-configured stopping policy for a worker-resident evaluation loop."""
+"""The Agent's own iteration budget: how much research one run may do.
+
+One run carries this policy in several records, and until this module named it
+they were all spelled ``stop``:
+
+* ``task_spec.extra.iteration_stop`` -- what the task package declares, and
+  what :class:`rsiplat.eval_broker.EvalBroker` is actually held to;
+* ``run_intent.iteration_stop`` -- the effective budget in the frozen run
+  authority, written ``stop`` by a configuration that uses the older spelling;
+* ``run_intent.evaluation.stop`` and ``evaluation_goals.targets[].stop`` -- the
+  evaluation target's copy of the same policy, which is why
+  :func:`rsiplat.eval_config.UnifiedEvaluationConfig.execution_target` calls it
+  "one common iteration stop configuration" and refuses a group of targets that
+  disagree.
+
+Every example task package writes the target copy and ``extra.iteration_stop``
+with identical values, so these are one policy recorded four times rather than
+four policies. ``BUDGET_MEANS`` is the sentence a record carries so a reader of
+``authority.json`` does not have to know that.
+
+What this is *not* is the evaluation's own acceptance policy -- how many
+evaluations a target will accept, or on what split it scores. Nothing in the
+platform spells that ``stop``.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +30,111 @@ import math
 from typing import Any, Mapping
 
 STOP_MODES = frozenset({"attempts", "wall_time", "score", "agent_decides"})
+#: The unambiguous name of this policy, and the older spelling still accepted
+#: wherever a configuration or a frozen record may use it.
+BUDGET_KEY = "iteration_stop"
+BUDGET_KEY_LEGACY = "stop"
+#: What a record of the budget says it is, for a reader who has only the file.
+BUDGET_MEANS = ("the Agent's own iteration budget: how many candidate attempts it may "
+                "complete and must complete before it may select a final candidate")
+#: The fields that make two budgets the same budget. ``to_dict`` adds keys that
+#: are None for a mode that does not use them, so a comparison reads these.
+BUDGET_FIELDS = ("mode", "min_attempts", "max_attempts", "wall_s", "threshold")
+
+
+def budget_mapping(raw: Mapping[str, Any] | None, *, label: str = "iteration budget") -> dict[str, Any]:
+    """One budget out of a record that may use either spelling.
+
+    ``iteration_stop`` wins over ``stop``; both present and *different* is a
+    configuration that cannot be read two ways, so it is refused rather than
+    resolved. Both present and equal is what every record this platform writes
+    looks like once it has been through :meth:`RunIntent.to_dict`.
+    """
+    if not isinstance(raw, Mapping):
+        return {}
+    preferred, legacy = raw.get(BUDGET_KEY), raw.get(BUDGET_KEY_LEGACY)
+    if isinstance(preferred, Mapping) and isinstance(legacy, Mapping) and not same_budget(preferred, legacy):
+        raise ValueError(
+            f"{label} is given twice and differently: {BUDGET_KEY}={dict(preferred)!r} and the older "
+            f"spelling {BUDGET_KEY_LEGACY}={dict(legacy)!r}; set one. Both name {BUDGET_MEANS}")
+    chosen = preferred if isinstance(preferred, Mapping) else legacy
+    return dict(chosen) if isinstance(chosen, Mapping) else {}
+
+
+def budget_record(effective: Mapping[str, Any] | None,
+                  declared: Mapping[str, Any] | None,
+                  *, configured_as: str) -> dict[str, Any]:
+    """What this run gives the Agent, what its task package asked for, and who won.
+
+    A run configuration may narrow a package's declared budget and has every
+    right to -- a smoke run of one attempt is a legitimate thing to ask for.
+    What it may not do is leave no trace: the launch config of
+    aisle-color4targets-smoke-20261118a cut a declared 5-15 attempts to 1-1,
+    and the only record of that anywhere was the composed ``authority.json``,
+    where the narrowed value sat beside an un-narrowed copy of the same policy.
+    Nothing in the journal, the run summary or the console said that the
+    package asked for more.
+
+    ``narrowed`` is the case worth seeing: fewer attempts than the package
+    declared means less research than its author thought the task needs.
+    """
+    out: dict[str, Any] = {"effective": dict(effective or {}),
+                           "configured_as": configured_as,
+                           "means": BUDGET_MEANS}
+    if declared:
+        out["package_declared"] = dict(declared)
+        out["differs_from_package"] = not same_budget(effective, declared)
+        out["narrowed"] = _narrower(effective, declared)
+        if out["differs_from_package"]:
+            out["note"] = _difference_note(effective, declared, narrowed=out["narrowed"])
+    return out
+
+
+def _bound(raw: Mapping[str, Any] | None, name: str) -> int | float | None:
+    value = (raw or {}).get(name)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _narrower(effective: Mapping[str, Any] | None, declared: Mapping[str, Any] | None) -> bool:
+    """Whether the effective budget allows strictly less research than the declared one.
+
+    An absent cap in the declaration is no cap, so a run that introduces one
+    has narrowed: a package declaring ``agent_decides`` lets the Agent iterate
+    until it is done, and ``{attempts, 1, 1}`` over it is the sharpest
+    narrowing there is even though no declared number got smaller. An absent
+    ``min_attempts`` is the module default of one, because that is what every
+    reader of it uses.
+    """
+    for name in ("max_attempts", "wall_s"):
+        mine, theirs = _bound(effective, name), _bound(declared, name)
+        if mine is not None and (theirs is None or mine < theirs):
+            return True
+    mine = _bound(effective, "min_attempts")
+    theirs = _bound(declared, "min_attempts")
+    return mine is not None and mine < (1 if theirs is None else theirs)
+
+
+def _difference_note(effective, declared, *, narrowed: bool) -> str:
+    def window(raw):
+        low, high = _bound(raw, "min_attempts"), _bound(raw, "max_attempts")
+        seconds = _bound(raw, "wall_s")
+        mode = str((raw or {}).get("mode") or "unset")
+        if low is None and high is None:
+            return f"{mode} within {seconds:g} s" if seconds is not None else mode
+        window = f"{1 if low is None else low}-{'uncapped' if high is None else high} attempts"
+        return window if seconds is None else f"{window} within {seconds:g} s"
+    verb = "narrows" if narrowed else "changes"
+    return (f"this run {verb} the Agent's iteration budget to {window(effective)}; "
+            f"its task package declares {window(declared)}. The run configuration won.")
+
+
+def same_budget(left: Mapping[str, Any] | None, right: Mapping[str, Any] | None) -> bool:
+    """Whether two records describe the same budget, ignoring unset fields."""
+    def normal(raw):
+        if not isinstance(raw, Mapping):
+            return None
+        return tuple(raw.get(name) for name in BUDGET_FIELDS)
+    return normal(left) == normal(right)
 
 
 @dataclass(frozen=True)

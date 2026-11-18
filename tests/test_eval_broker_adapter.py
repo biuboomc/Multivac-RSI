@@ -137,12 +137,17 @@ def _external_package(target):
     raw = package.host.run_intent.to_dict()
     raw["candidate_kind"] = str(target.get("candidate_kind") or "code")
     raw["evaluation"] = target
-    # This fixture declares its own stop policy rather than inheriting the
-    # demo package's two-attempt research goal.
-    raw["stop"] = dict(target.get("stop") or {"mode": "agent_decides"})
+    # This fixture declares its own iteration budget rather than inheriting the
+    # demo package's two-attempt research goal. Written under the canonical
+    # key, because ``to_dict`` wrote it there: setting the older ``stop``
+    # spelling over a frozen record that already names the budget leaves two
+    # different budgets in one mapping, which ``from_mapping`` now refuses.
+    raw["iteration_stop"] = dict(target.get("stop") or {"mode": "agent_decides"})
+    raw.pop("stop", None)
     # A configured external evaluator must not initialise a legacy native scorer.
     profile = replace(package.primary_profile, raw={"score_backend": "unavailable-native"})
-    task = replace(package.task_spec, extra={**package.task_spec.extra, "iteration_stop": raw["stop"]})
+    task = replace(package.task_spec, extra={**package.task_spec.extra,
+                                             "iteration_stop": raw["iteration_stop"]})
     return replace(package, host=replace(package.host, task_spec=task, run_intent=from_mapping(raw), eval_profiles=(profile,)))
 
 

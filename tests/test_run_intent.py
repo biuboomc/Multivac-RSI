@@ -55,7 +55,7 @@ def test_run_intent_projects_initial_goal_without_host_runtime_or_secrets():
     assert "monitor_rules" not in blob
     assert "do-not-project" not in blob
     assert "private/image" not in blob
-    assert projected["stop"]["max_attempts"] == 3
+    assert projected["iteration_stop"]["max_attempts"] == 3
 
 
 def test_run_intent_rejects_missing_required_sections():
@@ -80,7 +80,7 @@ def test_task_package_synthesizes_and_projects_run_intent():
     projected = package.agent.run_intent
     assert projected["candidate_kind"] == "weights"
     assert projected["evaluation"]["adapter"] == "rsibench_gpqa_heval"
-    assert projected["stop"]["max_attempts"] == 5
+    assert projected["iteration_stop"]["max_attempts"] == 5
     assert "run_intent" in package.task_spec.extra
 
 
@@ -136,9 +136,9 @@ def test_run_intent_exports_do_not_mutate_authority():
     exported = intent.to_dict()
     exported["evaluation"]["metrics"][0]["direction"] = "minimize"
     projection = intent.agent_projection()
-    projection["stop"]["max_attempts"] = 999
+    projection["iteration_stop"]["max_attempts"] = 999
     assert json.loads(json.dumps(intent.to_dict()))["evaluation"]["metrics"][0]["direction"] == "maximize"
-    assert intent.agent_projection()["stop"]["max_attempts"] == 3
+    assert intent.agent_projection()["iteration_stop"]["max_attempts"] == 3
 
 
 @pytest.mark.parametrize("unsafe", [float("nan"), float("inf"), object(), {1: "ambiguous-key"}])

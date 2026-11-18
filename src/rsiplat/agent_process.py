@@ -209,7 +209,14 @@ def bind_agent_runtime_authority(host, environment):
         raise ValueError("configured Agent runtime requires agent_owned authority")
     runtime = json.loads(environment["RSI_AGENT_RUNTIME_CONFIG"])
     runtime["loop_ownership"] = intent["ownership"]
-    runtime["iteration_stop"] = dict(intent["stop"])
+    from rsiplat.iteration_stop import budget_mapping
+    # Either spelling: a run frozen before the budget got its own name has
+    # ``stop`` here, and this is the one place the session's budget is bound.
+    budget = budget_mapping(intent, label="frozen run authority iteration budget")
+    if not budget:
+        raise ValueError("configured Agent authority requires an iteration budget "
+                         "(run_intent.iteration_stop)")
+    runtime["iteration_stop"] = dict(budget)
     runtime['submission_fields']=list(intent.get('monitor',{}).get('required_submission_fields',[]))
     budget=getattr(host,'budget',None)
     if budget is None:
@@ -222,8 +229,9 @@ def bind_agent_runtime_authority(host, environment):
     if reserve>0:
         reserve=min(reserve,(float(budget.deadline_at_wall)-float(budget.started_at_wall))/2.0)
     runtime['run_deadline_at']=budget.deadline_at_wall-reserve
-    runtime['iteration_deadline_at']=(budget.started_at_wall+float(intent['stop']['wall_s'])
-        if intent['stop']['mode'] in ('wall_time','score') and intent['stop'].get('wall_s') else None)
+    runtime['iteration_deadline_at']=(budget.started_at_wall+float(runtime['iteration_stop']['wall_s'])
+        if runtime['iteration_stop'].get('mode') in ('wall_time','score')
+        and runtime['iteration_stop'].get('wall_s') else None)
     environment["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps(runtime)
 
 

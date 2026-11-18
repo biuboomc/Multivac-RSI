@@ -149,7 +149,10 @@ def _with_stop(package, stop):
     from dataclasses import replace
     from rsiplat.run_intent import from_mapping
     raw = package.host.run_intent.to_dict()
-    raw["stop"] = stop
+    # Under the canonical key, because ``to_dict`` wrote it there; the older
+    # ``stop`` spelling set beside it is two budgets in one record, refused.
+    raw["iteration_stop"] = stop
+    raw.pop("stop", None)
     return replace(package, host=replace(package.host, run_intent=from_mapping(raw)))
 
 
@@ -275,7 +278,12 @@ def test_authoritative_package_config_selects_stop_without_python_overrides(tmp_
     copied = tmp_path / "package"
     shutil.copytree(PACKAGE, copied)
     raw_intent = load_task_package(PACKAGE).host.run_intent.to_dict()
-    raw_intent["stop"] = stop
+    # ``to_dict`` writes the Agent's iteration budget as ``iteration_stop``, so
+    # setting the older ``stop`` spelling beside it would leave two different
+    # budgets in one manifest -- which ``from_mapping`` refuses rather than
+    # resolving. The evaluation target carries the same policy and gets it too.
+    raw_intent["iteration_stop"] = stop
+    raw_intent.pop("stop", None)
     raw_intent["evaluation"]["stop"] = stop
     manifest_path = copied / "manifest.json"
     manifest = json.loads(manifest_path.read_text())

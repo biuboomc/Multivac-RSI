@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from rsiplat.config_snapshot import freeze_json, thaw_json
-from rsiplat.iteration_stop import STOP_MODES, IterationStop
+from rsiplat.iteration_stop import (BUDGET_KEY, BUDGET_KEY_LEGACY, BUDGET_MEANS, STOP_MODES,
+                                    IterationStop, budget_mapping, same_budget)
 
 
 SCHEMA_VERSION = "rsiplat.run_intent.v1"
@@ -30,6 +31,20 @@ _HOST_MARKERS = (
 
 class RunIntentError(ValueError):
     """Invalid or unsafe run-intent configuration."""
+
+
+def _iteration_stop(raw: Mapping[str, Any]) -> dict[str, object]:
+    """The Agent's iteration budget out of a run intent, under either spelling.
+
+    ``iteration_stop`` is what this record is written as now; ``stop`` is the
+    spelling every authority written before it uses, and the one a run
+    configuration's ``overrides.stop`` still reaches. Reading both is what lets
+    a run frozen under the old name resume under the new one.
+    """
+    try:
+        return _mapping(budget_mapping(raw, label="run intent iteration budget"), label=BUDGET_KEY)
+    except ValueError as exc:
+        raise RunIntentError(str(exc)) from exc
 
 
 def _mapping(value: object, *, label: str) -> dict[str, object]:
@@ -173,7 +188,7 @@ class RunIntent:
             evaluation=evaluation,
             loop=_mapping(raw.get("loop"), label="loop"),
             adapters=_mapping(raw.get("adapters"), label="adapters"),
-            stop=_mapping(raw.get("stop"), label="stop"),
+            stop=_iteration_stop(raw),
             recursive=_mapping(raw.get("recursive"), label="recursive"),
             monitor=_mapping(raw.get("monitor"), label="monitor"),
             visibility=_mapping(raw.get("visibility"), label="visibility"),
@@ -190,7 +205,12 @@ class RunIntent:
             "evaluation": thaw_json(self.evaluation),
             "loop": thaw_json(self.loop),
             "adapters": thaw_json(self.adapters),
-            "stop": thaw_json(self.stop),
+            # The Agent's own iteration budget, under the name that says so.
+            # ``stop`` -- the spelling that shared a word with the evaluation
+            # target's copy of this same policy -- is no longer written here;
+            # ``from_mapping`` still reads it, so an authority frozen before
+            # this change still loads.
+            BUDGET_KEY: thaw_json(self.stop),
             "recursive": thaw_json(self.recursive),
             "monitor": thaw_json(self.monitor),
             "visibility": thaw_json(self.visibility),
@@ -221,7 +241,7 @@ class RunIntent:
                 ]
             },
             "adapters": adapters,
-            "stop": thaw_json(self.stop),
+            BUDGET_KEY: thaw_json(self.stop),
         }
         if recursive:
             out["recursive"] = recursive

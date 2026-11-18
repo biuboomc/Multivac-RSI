@@ -92,7 +92,7 @@ def test_host_binds_full_intent_and_resume_cannot_replace_evaluator(tmp_path):
         assert frozen["evaluation"]["evaluator_runtime"]["dataset_path"] == "/private/items"
         projected = first.agent_context().task.extra["run_intent"]
         assert "evaluator_runtime" not in projected["evaluation"]
-        assert projected["stop"]["max_attempts"] == 5
+        assert projected["iteration_stop"]["max_attempts"] == 5
     finally:
         first.close()
     modified = intent.to_dict()

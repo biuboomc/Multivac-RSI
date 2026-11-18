@@ -13,7 +13,23 @@ startup node (``rsiplat.run_nodes``): a run started from it replays the setup
 and adopts the node's completed reference instead of evaluating it again.
 
 ``overrides`` replaces, for this run, package budget fields, the iteration
-stop policy and the access policy. A package budget field is a **hard
+stop policy and the access policy.
+
+``iteration_stop`` is this run's Agent iteration budget -- how many candidate
+attempts the Agent may complete, and must complete before it may select
+(:mod:`rsiplat.iteration_stop`). ``stop`` is its older spelling and still
+works, because every shipped run config uses it; the two may not both be
+given with different values, and the composed authority records which spelling
+reached it (``task_spec.extra.agent_iteration_budget.configured_as``). The
+spelling mattered: a task package declares this same policy twice, in
+``extra.iteration_stop`` and on its evaluation target, and the frozen
+``run_intent`` carried both under one word. A launch config that narrowed
+aisle_color_4targets_openloop's declared 5-15 attempts to 1-1 updated three of
+the four copies, and the fourth -- ``run_intent.evaluation.stop``, still 5-15
+-- was read as a second, larger policy the Agent was being given. The run was
+launched believing the Agent had 5 to 15 rounds when it had exactly one.
+Narrowing is allowed; it is now recorded, in that record and in an
+``agent_iteration_budget`` journal row written before the run spends anything. A package budget field is a **hard
 ceiling**: this run may tighten it and never raise it, because ``replace``
 semantics otherwise let a run configuration hand itself more wall time, more
 GPU seconds or more leases than the package allowed -- a ceiling lifted by the
@@ -333,10 +349,37 @@ def _session_wall_clock(report):
     return None
 
 
+def _one_iteration_budget(overrides):
+    """Normalise this run's Agent iteration budget onto one key, and say which was used.
+
+    ``overrides.iteration_stop`` is the name of the thing being set -- the
+    Agent's own iteration budget. ``overrides.stop`` is the spelling every
+    shipped run configuration uses and the one that shares a word with the
+    evaluation target's copy of the same policy, so it keeps working and is
+    recorded as what it was: a launch config that narrowed a package's declared
+    budget 5x to 15x left no trace of having done so but the composed
+    ``authority.json`` (aisle-color4targets-smoke-20261118a).
+
+    Both keys, differing, is refused: a configuration that asks for two budgets
+    has no reading the platform may pick for it.
+    """
+    from rsiplat.iteration_stop import BUDGET_KEY, BUDGET_KEY_LEGACY, budget_mapping
+    if BUDGET_KEY not in overrides and BUDGET_KEY_LEGACY not in overrides:
+        return overrides
+    budget = budget_mapping(overrides, label="overrides iteration budget")
+    spelling = BUDGET_KEY if BUDGET_KEY in overrides else "overrides." + BUDGET_KEY_LEGACY
+    out = {key: value for key, value in overrides.items() if key != BUDGET_KEY}
+    # One internal key from here on, so every propagation site reads one place.
+    out[BUDGET_KEY_LEGACY] = budget
+    out["_iteration_budget_configured_as"] = ("overrides." + BUDGET_KEY
+                                              if spelling == BUDGET_KEY else spelling)
+    return out
+
+
 def _keys(raw, allowed, label):
     if not isinstance(raw, dict):
         raise ValueError(label + " must be an object")
-    unknown = set(raw) - set(allowed)
+    unknown = {key for key in set(raw) - set(allowed) if not key.startswith("_iteration_budget")}
     if unknown:
         raise ValueError(label + " has unknown fields: " + ", ".join(sorted(unknown)))
     return raw
@@ -479,8 +522,9 @@ class ConfiguredTaskSetup:
             raise ValueError("baseline_before_agent must be a boolean")
         self.baseline_before_agent = baseline_before_agent
         self.overrides = _keys(dict(overrides or {}),
-                               ("budget", "stop", *_ACCESS, *_LIMITS, *_FINALIZATION),
+                               ("budget", "stop", "iteration_stop", *_ACCESS, *_LIMITS, *_FINALIZATION),
                                "overrides")
+        self.overrides = _one_iteration_budget(self.overrides)
         _check_access(self.overrides)
         _check_limits(self.overrides)
         _check_finalization(self.overrides)
@@ -738,7 +782,19 @@ class ConfiguredTaskSetup:
         raw = package.host.run_intent.to_dict()
         raw["evaluation"].update(fields)
         if "stop" in self.overrides:
-            raw["stop"] = thaw_json(self.overrides["stop"])
+            from rsiplat.iteration_stop import BUDGET_KEY
+            budget = thaw_json(self.overrides["stop"])
+            raw.pop(BUDGET_KEY, None)
+            raw["stop"] = budget
+            if isinstance(raw["evaluation"].get("stop"), Mapping) or "stop" in raw["evaluation"]:
+                # The evaluation target's copy of the *same* policy. Leaving it
+                # at the package value is what made one budget look like two:
+                # aisle-color4targets-smoke-20261118a froze
+                # ``run_intent.stop`` {1,1} beside ``run_intent.evaluation.stop``
+                # {5,15}, and the second was read as a 5-15 round window the
+                # Agent was being given. Every shipped package writes these two
+                # with identical values; an override now keeps them that way.
+                raw["evaluation"]["stop"] = dict(budget)
         if "candidate_kind" in fields and "candidate_kind" in raw:
             raw["candidate_kind"] = fields["candidate_kind"]
         intent = from_mapping(raw)
@@ -789,8 +845,21 @@ class ConfiguredTaskSetup:
                 # (wall_s 259200 over a 172800 package) was refused otherwise.
                 _tighten_only_budget(spec.budget, asked, declared_budget_ceilings(spec))
             spec = replace(spec, budget=replace(spec.budget, **asked))
+        declared = thaw_json(spec.extra.get("iteration_stop")) or thaw_json(
+            (spec.extra.get("run_intent") or {}).get("stop")) or thaw_json(
+            package.host.run_intent.stop)
         if "stop" in self.overrides:
             spec = replace(spec, extra={**spec.extra, "iteration_stop": thaw_json(self.overrides["stop"])})
+        # What the Agent actually gets, what its package asked for, and which
+        # layer won -- frozen into the authority beside the budget itself, so
+        # the narrowing cannot be invisible the way it was.
+        from rsiplat.iteration_stop import budget_record
+        self.iteration_budget = budget_record(
+            thaw_json(spec.extra.get("iteration_stop")) or thaw_json(package.host.run_intent.stop),
+            declared,
+            configured_as=(self.overrides.get("_iteration_budget_configured_as", "overrides.stop")
+                           if "stop" in self.overrides else "task package"))
+        spec = replace(spec, extra={**spec.extra, "agent_iteration_budget": self.iteration_budget})
         for key in _LIMITS:
             if key in self.overrides:
                 spec = replace(spec, extra={**spec.extra, key: thaw_json(self.overrides[key])})
@@ -905,6 +974,22 @@ class ConfiguredTaskSetup:
         if journal is not None:
             journal().append("evaluation_plugin_provenance", **evaluation_provenance(
                 self.evaluation_config["plugin"], package_root=getattr(self, "_package_root", None)))
+            # The Agent's iteration budget, said out loud at launch. Narrowing a
+            # package's declared budget is allowed and now recorded: this row is
+            # where an operator reading the trajectory from the top learns that
+            # this run gives one attempt where the package asked for five to
+            # fifteen, before the run has spent anything.
+            budget = getattr(self, "iteration_budget", None) or {}
+            if budget:
+                journal().append("agent_iteration_budget",
+                    ok=not budget.get("narrowed"),
+                    configured_as=budget.get("configured_as"),
+                    effective=budget.get("effective"),
+                    package_declared=budget.get("package_declared"),
+                    differs_from_package=budget.get("differs_from_package"),
+                    narrowed=budget.get("narrowed"),
+                    reason=budget.get("note"),
+                    means=budget.get("means"))
         freeze = getattr(self.plugin, "freeze", None)
         facts = dict(freeze(self.context) or {}) if freeze is not None else {}
         stage = host.run_dir / "agent_stage"
