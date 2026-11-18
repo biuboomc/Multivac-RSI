@@ -32,6 +32,13 @@ from test_solver_checker_evaluation import IMAGE
 
 ADAPTER_CONFIG = {"peft_type": "LORA", "r": 8, "lora_alpha": 16, "target_modules": ["q_proj", "v_proj"],
                   "base_model_name_or_path": "base"}
+BASE_SHA = "8bcbfaff14b2b5c1603243474ed25a782ea35f655b3698476f988193b5146d9f"
+#: What the shipped configuration declares for the candidate's own endpoint: a
+#: bound that meters request bytes plus a declared output cap. A Driver's
+#: reviewed-deployment bound cannot admit it (the test below builds both).
+CANDIDATE_TRANSPORT = {"kind": "budgeted_proxy", "bounds_plugin": "declared-api-limits",
+                       "options": {"max_output_tokens": 32768}, "listen_host": "0.0.0.0",
+                       "advertise_host": "10.9.9.9", "port": 0}
 
 
 def base_model(root):
@@ -61,16 +68,20 @@ def plugin(tmp_path, **changes):
         counts={"solved": {"field": "feasible", "equals": True, "direction": "maximize"}},
         held_out={"numbers": ["values"]},
         harness=str(harness(tmp_path / "generation_harness", "Pick the largest values first.")),
-        adapter_base=str(base_model(tmp_path / "base")),
-        candidate_service={"image": IMAGE, "cpu": 2, "mem_gb": 8})
+        adapter_base=str(base_model(tmp_path / "base")), adapter_base_sha256=BASE_SHA,
+        candidate_service={"image": IMAGE, "cpu": 2, "mem_gb": 8},
+        candidate_transport=dict(CANDIDATE_TRANSPORT))
     options.update(changes)
     return PlanWeightsEvaluation(**options)
 
 
-def bound(tmp_path, evaluation):
+def bound(tmp_path, evaluation, *, authorize=None):
+    """Prepare, freeze and bind the plugin; ``authorize`` stands in for the training service."""
     context = TaskContext(package=package(tmp_path), sources={"toy": source(tmp_path)})
     fields = evaluation.prepare(context)
-    context.host = SimpleNamespace(run_dir=tmp_path / "run")
+    action = None if authorize is None else SimpleNamespace(
+        authorize_artifact=lambda provenance, path, require_gpu=False: authorize(provenance, path))
+    context.host = SimpleNamespace(run_dir=tmp_path / "run", training_action=lambda: action)
     context.private_dir = tmp_path / "run/control/task"
     context.private_dir.mkdir(parents=True)
     facts = evaluation.freeze(context)
@@ -84,10 +95,24 @@ def served(replies, record):
     @contextmanager
     def serve(self):
         record.append(dict(self.candidate_facts))
-        self.served = {"form": self.candidate_facts["form"], "served_name": "plan-candidate"}
+        self.served = {"form": self.candidate_facts["form"], "served_name": "plan-candidate",
+                       "base_directory": str(self.base_directory()),
+                       "base_is_host_frozen": self.pristine_reference is not None,
+                       "base_sha256": self.adapter_base_sha256}
         yield {"base_url": "http://candidate.invalid/v1", "model": "plan-candidate"}
     sessions, _driver, seen = canned(replies)
     return serve, sessions, seen
+
+
+def authorized(record):
+    """A stand-in for ``training_action.authorize_artifact``: it records what it was asked."""
+    def authorize(provenance, path):
+        record.append((provenance, Path(path).name))
+        if not isinstance(provenance, dict):
+            from rsiplat.task_actions import TaskActionError
+            raise TaskActionError("training artifact provenance is missing")
+        return {"job_id": provenance.get("job_id")}
+    return authorize
 
 
 @contextmanager
@@ -224,7 +249,7 @@ def test_the_served_command_line_is_the_adapter_over_the_base_never_a_merge(tmp_
 @pytest.mark.skipif(os.name != "posix", reason="the packed plan program is a POSIX shell script")
 def test_the_sessions_run_under_the_fixed_harness_driven_by_the_candidate(tmp_path, monkeypatch):
     evaluation = plugin(tmp_path)
-    target, _facts, registry = bound(tmp_path, evaluation)
+    target, _facts, registry = bound(tmp_path, evaluation, authorize=authorized([]))
     record = []
     serve, sessions, seen = served({"b": "Largest first.\n```json\n[3]\n```", "c": "```json\n[0, 1, 2, 3]\n```"},
                                    record)
@@ -235,7 +260,9 @@ def test_the_sessions_run_under_the_fixed_harness_driven_by_the_candidate(tmp_pa
     runner = evaluation_backend_from_config({**target, "split": "validation"}, registry=registry)
     try:
         digest = evaluation.candidate_digest(candidate)
-        configured = {**target, "split": "validation", "execution_context": {"candidate_sha256": digest}}
+        configured = {**target, "split": "validation",
+                      "execution_context": {"candidate_sha256": digest,
+                                            "artifact_source": {"source": "training", "job_id": "round-1"}}}
         handle = runner.evaluate(candidate, configured, run_dir=tmp_path / "eval/v")
         assert runner.wait(handle, timeout_s=120).state == "completed"
         receipt = runner.receipt(handle)
@@ -246,6 +273,10 @@ def test_the_sessions_run_under_the_fixed_harness_driven_by_the_candidate(tmp_pa
         assert record == [{"form": "adapter", "path": candidate.resolve(), "rank": 8}]
         facts = json.loads((tmp_path / "eval/v/candidate_weights.json").read_text())
         assert facts["candidate_form"] == "adapter" and facts["candidate_rank"] == 8
+        # Which base these weights were served over, and what the configuration
+        # declared that base to be.
+        assert facts["served"]["base_sha256"] == BASE_SHA
+        assert facts["served"]["base_directory"] == str((tmp_path / "base").resolve())
         assert (tmp_path / "eval/v/plan_weights.json").is_file()
     finally:
         runner.close()
@@ -279,20 +310,15 @@ def test_the_pristine_base_is_scored_through_the_same_evaluator(tmp_path, monkey
 
 # -- the candidate's tokens are metered like the Agent's own ------------------------------
 
-def test_the_sessions_reach_the_candidate_through_the_runs_metered_proxy(tmp_path, monkeypatch):
+def test_the_sessions_reach_the_candidate_through_its_own_metered_proxy(tmp_path, monkeypatch):
     import rsiplat.driver_proxy as driver_proxy
     import rsiplat.driver_transport as driver_transport
     scorer = weights_module.PlanWeightsScorer.__new__(weights_module.PlanWeightsScorer)
-    spec = AgentDriverSpec(kind="local_serve", base_url="http://10.1.2.3:8000/v1", model="qwen3-8-27b-driver",
-                           timeout_s=600)
     journal = SimpleNamespace(append=lambda kind, **fields: None)
-    scorer.host = SimpleNamespace(run_dir=tmp_path, trajectory_journal=lambda: journal,
-                                  _managed_driver_spec=SimpleNamespace(driver=spec, driver_transport={
-                                      "kind": "budgeted_proxy", "bounds_plugin": "vllm-reviewed-context",
-                                      "options": {"context": 4096}, "listen_host": "0.0.0.0",
-                                      "advertise_host": "10.9.9.9", "port": 0,
-                                      "service_binding": "configured-driver", "service_identity": "process"}))
-    scorer.session = {"image_input": False, "service": "configured-driver"}
+    scorer.host = SimpleNamespace(run_dir=tmp_path, trajectory_journal=lambda: journal)
+    scorer.session = {"image_input": False, "request_timeout_s": 600}
+    scorer.service = {"served_name": "plan-candidate"}
+    scorer.candidate_transport = dict(CANDIDATE_TRANSPORT)
     scorer.candidate_facts = {"form": "adapter", "path": tmp_path / "cand", "rank": 8}
     scorer.served = {}
     seen = {}
@@ -325,20 +351,154 @@ def test_the_sessions_reach_the_candidate_through_the_runs_metered_proxy(tmp_pat
         assert "127.0.0.1" not in driver["base_url"]
         assert environment == {driver_transport.SCOPE_ENV: "scope-1"} and credential == "proxy-key"
     assert seen["driver"].base_url == "http://127.0.0.1:45001/v1" and seen["driver"].model == "plan-candidate"
-    # The run's bound meters it; the Driver's own service binding does not come along.
-    assert seen["transport"]["bounds_plugin"] == "vllm-reviewed-context"
-    assert "service_binding" not in seen["transport"] and "service_identity" not in seen["transport"]
+    # The candidate's own transport and bound, never the Driver's service binding.
+    assert seen["transport"]["bounds_plugin"] == "declared-api-limits"
+    assert "service_binding" not in seen["transport"]
     assert seen["purpose"] == "weights_evaluation" and seen["closed"] is True
 
 
-def test_served_weights_are_refused_without_the_runs_metered_transport(tmp_path, monkeypatch):
+# -- the bound that meters a candidate is built before any card -----------------------------
+
+def test_a_drivers_reviewed_deployment_bound_cannot_meter_a_served_candidate():
+    """The 11-19 review's first finding, with the real bound plugins and nothing stubbed.
+
+    A Driver transport's bound reads deployment evidence for *that* Driver's
+    endpoint and model and wants ``kind: local_serve``, so borrowing it for a
+    candidate this evaluation serves itself is refused -- and before this was
+    checked, it was refused only after a GPU lease, a 52 GiB base transfer and
+    a vLLM start, on every attempt and on the pristine arm with them.
+    """
     from rsiplat.compute.backend import BackendError
-    scorer = weights_module.PlanWeightsScorer.__new__(weights_module.PlanWeightsScorer)
-    scorer.host = SimpleNamespace(run_dir=tmp_path)
-    scorer.session = {"image_input": False}
-    scorer._endpoint_now = {"base_url": "http://127.0.0.1:1/v1", "model": "plan-candidate"}
-    with pytest.raises(BackendError, match="unmetered"):
-        scorer._driver_spec()
+    spec = weights_module.candidate_driver_spec(served_name="plan-candidate", base_url="http://127.0.0.1:1/v1",
+                                                image_input=False, timeout_s=600)
+    reviewed = {**CANDIDATE_TRANSPORT, "bounds_plugin": "vllm-reviewed-context",
+                "options": {"receipt": "/nonexistent/receipt.json", "receipt_sha256": "0" * 64}}
+    with pytest.raises(BackendError, match="cannot meter a candidate this evaluation serves itself"):
+        weights_module.check_candidate_bound(reviewed, spec)
+    bound = weights_module.check_candidate_bound(dict(CANDIDATE_TRANSPORT), spec)
+    assert bound["bounds_plugin"] == "declared-api-limits"
+    assert bound["capabilities"]["enforced_total_tokens"] is True
+    assert "chat_completions" in bound["capabilities"]["protocols"]
+
+
+def test_the_candidates_bound_really_meters_its_requests():
+    """Not just built: the bound counts one session's request against the budget."""
+    from rsiplat.driver_transport import selected_bound_entry
+    spec = weights_module.candidate_driver_spec(served_name="plan-candidate", base_url="http://127.0.0.1:1/v1",
+                                                image_input=False, timeout_s=600)
+    bound = selected_bound_entry("declared-api-limits").load()(driver=spec, max_output_tokens=32768)
+    payload = json.dumps({"model": "plan-candidate", "max_tokens": 2048,
+                          "messages": [{"role": "user", "content": "plan twelve recipes"}]})
+    assert bound.bound_request("/chat/completions", payload) > 2048
+    with pytest.raises(ValueError):
+        # Another model on the same endpoint is not what was declared.
+        bound.bound_request("/chat/completions", json.dumps(
+            {"model": "something-else", "max_tokens": 16, "messages": [{"role": "user", "content": "x"}]}))
+
+
+def test_prepare_refuses_a_candidate_transport_whose_bound_cannot_admit_the_candidate(tmp_path):
+    """So ``--check-only`` says it, rather than the first attempt after its card."""
+    from rsiplat.compute.backend import BackendError
+    evaluation = plugin(tmp_path, candidate_transport={
+        **CANDIDATE_TRANSPORT, "bounds_plugin": "vllm-reviewed-context",
+        "options": {"receipt": "/nonexistent/receipt.json", "receipt_sha256": "0" * 64}})
+    with pytest.raises(BackendError, match="cannot meter a candidate"):
+        evaluation.prepare(TaskContext(package=package(tmp_path), sources={"toy": source(tmp_path)}))
+
+
+@pytest.mark.parametrize("transport", [
+    {**CANDIDATE_TRANSPORT, "service_binding": "configured-driver"},
+    {key: value for key, value in CANDIDATE_TRANSPORT.items() if key != "advertise_host"},
+])
+def test_a_transport_that_cannot_meter_at_all_is_refused_at_construction(tmp_path, transport):
+    with pytest.raises(ValueError, match="candidate_transport"):
+        plugin(tmp_path, candidate_transport=transport)
+
+
+# -- only the run's own training service may produce a candidate ----------------------------
+
+def test_an_adapter_without_training_provenance_is_refused(tmp_path, monkeypatch):
+    """A hand-written adapter would otherwise score, and promote, like a trained one."""
+    from rsiplat.evaluation_backend import EvaluationExecutionError
+    asked = []
+    evaluation = plugin(tmp_path)
+    target, _facts, registry = bound(tmp_path, evaluation, authorize=authorized(asked))
+    serve, sessions, _seen = served({"b": "```json\n[3]\n```", "c": "```json\n[3]\n```"}, [])
+    monkeypatch.setattr(weights_module.PlanWeightsScorer, "_serve_candidate", serve)
+    monkeypatch.setattr(harness_module.PlanHarnessScorer, "_sessions", sessions)
+    monkeypatch.setattr(harness_module.PlanHarnessScorer, "_session_driver", _no_proxy)
+    candidate = adapter(tmp_path / "handwritten")
+    runner = evaluation_backend_from_config({**target, "split": "validation"}, registry=registry)
+    try:
+        configured = {**target, "split": "validation",
+                      "execution_context": {"candidate_sha256": evaluation.candidate_digest(candidate)}}
+        handle = runner.evaluate(candidate, configured, run_dir=tmp_path / "eval/hand")
+        status = runner.wait(handle, timeout_s=120)
+        assert status.state == "failed"
+        assert "completed owned training job" in str(status.error)
+        assert asked == [(None, "handwritten")]
+        # Nothing was scored: no receipt, and the sessions never ran.
+        assert not (tmp_path / "eval/hand/receipt.json").exists()
+    finally:
+        runner.close()
+        evaluation.close(None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the packed plan program is a POSIX shell script")
+def test_a_trained_adapter_is_scored_with_its_jobs_provenance(tmp_path, monkeypatch):
+    asked = []
+    evaluation = plugin(tmp_path)
+    target, _facts, registry = bound(tmp_path, evaluation, authorize=authorized(asked))
+    serve, sessions, _seen = served({"b": "```json\n[3]\n```", "c": "```json\n[3]\n```"}, [])
+    monkeypatch.setattr(weights_module.PlanWeightsScorer, "_serve_candidate", serve)
+    monkeypatch.setattr(harness_module.PlanHarnessScorer, "_sessions", sessions)
+    monkeypatch.setattr(harness_module.PlanHarnessScorer, "_session_driver", _no_proxy)
+    candidate = adapter(tmp_path / "trained")
+    provenance = {"source": "training", "job_id": "round-1", "candidate_id": "c1",
+                  "training_plan_sha256": "a" * 64}
+    runner = evaluation_backend_from_config({**target, "split": "validation"}, registry=registry)
+    try:
+        configured = {**target, "split": "validation",
+                      "execution_context": {"candidate_sha256": evaluation.candidate_digest(candidate),
+                                            "artifact_source": provenance}}
+        handle = runner.evaluate(candidate, configured, run_dir=tmp_path / "eval/trained")
+        assert runner.wait(handle, timeout_s=120).state == "completed"
+        assert asked == [(provenance, "trained")]
+    finally:
+        runner.close()
+        evaluation.close(None)
+
+
+def test_the_pristine_arm_needs_no_training_provenance(tmp_path):
+    """It is the Host-frozen reference, not a product of the training service."""
+    evaluation = plugin(tmp_path)
+    bound(tmp_path, evaluation, authorize=None)
+    try:
+        instance = weights_module.PlanWeightsAdapter(evaluation.scorer, evaluation.protocol,
+                                                     evaluation.fingerprint)
+        # No authorizer is reachable (training_action() is None), and the base
+        # arm must not consult one.
+        instance._validate_candidate(tmp_path / "base", {"execution_context": {"purpose": "reference"}})
+        with pytest.raises(ValueError, match="training service is not bound"):
+            instance._validate_candidate(adapter(tmp_path / "cand2"), {"execution_context": {}})
+    finally:
+        evaluation.close(None)
+
+
+# -- the base every candidate is served over ------------------------------------------------
+
+def test_the_base_is_served_from_the_host_frozen_copy_when_the_run_has_one(tmp_path):
+    evaluation = plugin(tmp_path)
+    bound(tmp_path, evaluation)
+    try:
+        scorer = evaluation.scorer
+        assert scorer.base_directory() == (tmp_path / "base").resolve()
+        frozen = base_model(tmp_path / "run/frozen_candidates/reference-pristine_model/base")
+        evaluation.reference_bound("pristine_model", frozen)
+        assert scorer.base_directory() == frozen.resolve()
+        assert scorer.adapter_base_sha256 == BASE_SHA
+    finally:
+        evaluation.close(None)
 
 
 # -- configuration refusals ---------------------------------------------------------------

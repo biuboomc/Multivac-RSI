@@ -20,18 +20,38 @@ What is new is where the sessions' model comes from:
 * the Host reaches that server through an SSH forward to the replica, and the
   evaluated sessions reach *the forward* through the same Host-side metered
   proxy the harness plugin puts in front of the run's Driver, so a candidate's
-  tokens are charged to the run budget exactly like the Agent's own;
+  tokens are charged to the run budget exactly like the Agent's own. The
+  transport is the candidate's **own** (``candidate_transport``), never the run
+  Driver's: a Driver transport's request bound is tied to that Driver's
+  reviewed deployment evidence -- the receipt names its base_url and model and
+  requires ``kind: local_serve``
+  (:mod:`rsiplat.driver_services.reviewed_bounds`) -- so borrowing it for an
+  endpoint this evaluation has just brought up is refused by the bound itself,
+  *after* the GPU lease was taken, and the pristine arm fails with it. A
+  candidate endpoint has no reviewed deployment evidence and this plugin will
+  not fabricate any, so the configuration declares a bound that meters what can
+  actually be seen: request bytes plus a declared output cap
+  (``declared-api-limits``). The bound is built before any lease is requested,
+  and again at ``prepare``, so a transport whose bound cannot admit the
+  candidate is refused by ``--check-only`` rather than by the first evaluation;
+* a candidate must come from the run's own training service: the adapter's
+  provenance is checked against a completed owned job with a released GPU
+  receipt (``training_action.authorize_artifact``), exactly as Harbor and the
+  GPQA profile check theirs. An adapter the Agent wrote by hand in its
+  workspace is refused, so the reviewed recipe, its ``mutable_fields`` and the
+  held-out data scan cannot be stepped around by submitting a path;
 * the comparison arm is the pristine base: a candidate that is the configured
-  base model directory is served with no adapter at all. "The same harness,
-  the weights as they were before this generation trained them" is then one
+  base model directory, or the Host-frozen reference copy of it, is served with
+  no adapter at all and needs no training provenance. "The same harness, the
+  weights as they were before this generation trained them" is then one
   evaluation of this same plugin, not a second configuration.
 
 Nothing here names a task.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import contextmanager
-from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -125,6 +145,57 @@ def host_forward(entry, identity_file, remote_port):
                 process.wait(timeout=5)
 
 
+def candidate_driver_spec(*, served_name, base_url, image_input, timeout_s):
+    """The Driver spec of a candidate's own server: this evaluation's endpoint, name and deadline."""
+    from rsiplat.agent_driver import AgentDriverSpec
+    return AgentDriverSpec(kind="openai_compatible", base_url=base_url, model=str(served_name),
+                           api_key_env="", timeout_s=float(timeout_s), api_protocol="chat_completions",
+                           output_limit_parameter="max_tokens", image_input=bool(image_input))
+
+
+def check_candidate_bound(transport, spec):
+    """Build the candidate transport's request bound against ``spec``, then throw it away.
+
+    A bound that cannot admit a candidate's spec is a configuration error, and
+    the expensive way to find that out is the way the 11-19 review found it:
+    after a GPU lease, a 52 GiB base transfer and a vLLM start, on every
+    attempt and on the pristine arm with them. So the real bound is built from
+    the real plugin against the real spec -- at ``prepare``, which is what
+    ``--check-only`` runs, and again before any lease is requested.
+
+    Returns what it proved: the plugin's name and the capabilities it reported.
+    """
+    from rsiplat.driver_transport import selected_bound_entry, validate_transport
+    config = validate_transport(transport)
+    if not config or not config.get("advertise_host"):
+        raise BackendError("the candidate transport needs budgeted_proxy, a bounds plugin and an "
+                           "advertise_host; evaluated sessions are never sent to a model unmetered")
+    if config.get("service_binding"):
+        raise BackendError("the candidate transport may not bind a Driver service: the candidate's endpoint "
+                           "is a lease of this evaluation's own, and that guard would refuse every request")
+    try:
+        bound = selected_bound_entry(config["bounds_plugin"]).load()(
+            driver=spec, **dict(config.get("options") or {}))
+        capabilities = bound.capabilities()
+    except Exception as error:  # noqa: BLE001 -- any refusal here is a refusal of the configuration
+        raise BackendError(
+            "the candidate transport's bound %r cannot meter a candidate this evaluation serves itself (%s): "
+            "a Driver's reviewed-deployment bound is tied to that Driver's own endpoint and model, so a "
+            "candidate endpoint needs a bound that meters what it can see"
+            % (config["bounds_plugin"], error)) from error
+    try:
+        if not isinstance(capabilities, Mapping) or capabilities.get("enforced_total_tokens") is not True:
+            raise BackendError("the candidate transport's bound does not enforce total tokens, so the "
+                               "candidate's sessions would run unmetered")
+        if "chat_completions" not in (capabilities.get("protocols") or ()):
+            raise BackendError("the candidate transport's bound does not cover chat completions")
+    finally:
+        close = getattr(bound, "close", None)
+        if close is not None:
+            close()
+    return {"bounds_plugin": config["bounds_plugin"], "capabilities": thaw_json(capabilities)}
+
+
 class PlanWeightsScorer(PlanHarnessScorer):
     """Candidate weights -> served on their own lease -> the fixed harness's sessions -> the checker."""
 
@@ -132,7 +203,8 @@ class PlanWeightsScorer(PlanHarnessScorer):
     SUMMARY = "plan_weights.json"
 
     def __init__(self, host, runner, protocol, *, splits_root, brief, session_channels, sources,
-                 runtime_source_root, harness_root, adapter_base, candidate_service, mount_root=None,
+                 runtime_source_root, harness_root, adapter_base, candidate_service, candidate_transport,
+                 candidate_authorizer=None, adapter_base_sha256=None, mount_root=None,
                  forbidden_agent_root=None, session_trace_max_bytes=None):
         super().__init__(host, runner, protocol, splits_root=splits_root, brief=brief,
                          session_channels=session_channels, sources=sources,
@@ -144,7 +216,16 @@ class PlanWeightsScorer(PlanHarnessScorer):
         # workspace copy the Agent is given.
         self.harness_root = Path(harness_root).resolve()
         self.adapter_base = Path(adapter_base).resolve()
+        #: The base's declared identity (``{self_base_sha256}``), recorded with
+        #: every evaluation. The platform does not re-hash 52 GiB at run start,
+        #: so this is what the measurement claims its base was, beside the
+        #: Host-frozen copy it is actually served from.
+        self.adapter_base_sha256 = adapter_base_sha256 or ""
         self.service = dict(candidate_service)
+        self.candidate_transport = dict(candidate_transport)
+        if candidate_authorizer is not None and not callable(candidate_authorizer):
+            raise ValueError("candidate_authorizer must be callable")
+        self.candidate_authorizer = candidate_authorizer
         #: The run's Agent workspace. A path inside it is already in the lease's
         #: own mount, so it is served from there instead of being copied in.
         self.mount_root = Path(mount_root).resolve() if mount_root else None
@@ -179,6 +260,17 @@ class PlanWeightsScorer(PlanHarnessScorer):
         return {"form": "base", "path": candidate, "rank": None}
 
     # -- the candidate's own server ----------------------------------------------------
+
+    def base_directory(self):
+        """The bytes every candidate's base is served from.
+
+        The Host-frozen reference copy when the run declared one (``bind_reference``
+        froze it into Host storage and the broker holds its digest), otherwise
+        the configured path. Serving the frozen copy means the base of an
+        adapter candidate and the pristine arm are the same Host-owned bytes,
+        rather than a live path read twice.
+        """
+        return self.pristine_reference or self.adapter_base
 
     def _lease_path(self, compute, lease, path, target):
         """Where the lease sees ``path``: its own mount when it is inside it, else a copy."""
@@ -223,7 +315,7 @@ class PlanWeightsScorer(PlanHarnessScorer):
                                          wait_timeout_s=float(service["queue_timeout_s"]))
         started = time.monotonic()
         try:
-            base = self._lease_path(compute, lease, self.adapter_base, PurePosixPath("/job/base_model"))
+            base = self._lease_path(compute, lease, self.base_directory(), PurePosixPath("/job/base_model"))
             adapter = None
             if facts["form"] == "adapter":
                 adapter = self._lease_path(compute, lease, facts["path"], PurePosixPath("/job/candidate_adapter"))
@@ -240,7 +332,12 @@ class PlanWeightsScorer(PlanHarnessScorer):
                                    is_alive=(lambda: alive(lease, port=port)) if callable(alive) else None)
                 self.served = {"form": facts["form"], "served_name": served, "lease_id": str(lease),
                                "adapter_rank": facts["rank"], "ready_s": round(time.monotonic() - started, 3),
-                               "base_in_lease": str(base), "adapter_in_lease": None if adapter is None else str(adapter)}
+                               "base_in_lease": str(base), "adapter_in_lease": None if adapter is None else str(adapter),
+                               # Which bytes the base was served from, and the
+                               # identity the configuration declared for it.
+                               "base_directory": str(self.base_directory()),
+                               "base_is_host_frozen": self.pristine_reference is not None,
+                               "base_sha256": self.adapter_base_sha256}
                 yield {"base_url": url + "/v1", "model": served}
         except BaseException:
             # Collected while the worker still exists; it never replaces the
@@ -265,34 +362,45 @@ class PlanWeightsScorer(PlanHarnessScorer):
 
     # -- the sessions' model is that server --------------------------------------------
 
-    def _driver_spec(self):
-        """The candidate's server, metered by the run's own request bound.
+    def candidate_spec(self, base_url, model=None):
+        """This scorer's candidate spec: the configured served name and session deadline."""
+        return candidate_driver_spec(served_name=model or self.service["served_name"], base_url=base_url,
+                                     image_input=self.session["image_input"],
+                                     timeout_s=self.session.get("request_timeout_s") or 1800)
 
-        The bound comes from the run's managed Driver transport: the candidate
-        serves the same base model at the same context, so the same bound
-        applies and every session's tokens land in the run's budget. The
-        service *binding* does not come along -- that guards the Driver's own
-        lease, and this endpoint is a lease of this evaluation's, so a guard on
-        the Driver's deployment would refuse every candidate request.
+    def validate_bound(self):
+        """:func:`check_candidate_bound` against a loopback URL of the forward's shape."""
+        return check_candidate_bound(self.candidate_transport, self.candidate_spec("http://127.0.0.1:1/v1"))
+
+    def authorize(self, provenance, candidate):
+        """Refuse a candidate the run's own training service did not produce.
+
+        ``training_action.authorize_artifact`` matches the provenance the
+        broker carried in ``execution_context.artifact_source`` against a
+        completed owned job whose training lease held a GPU and was released --
+        what Harbor and the GPQA profile do with theirs. Without it an adapter
+        the Agent wrote by hand in its workspace scores, and promotes, like a
+        trained one, around the reviewed recipe, its ``mutable_fields`` and the
+        held-out data scan.
         """
-        managed = getattr(self.host, "_managed_driver_spec", None)
-        transport = dict(getattr(managed, "driver_transport", None) or {})
-        if managed is None or not transport.get("advertise_host"):
-            raise BackendError("scoring served weights needs the run's metered Driver transport with an "
-                               "advertise_host; evaluated sessions are never sent to a model unmetered")
-        for key in ("service_binding", "service_identity"):
-            transport.pop(key, None)
-        transport["port"] = 0
+        if self.candidate_authorizer is None:
+            raise PlanWeightsError("this evaluation scores weights the run's own training service produced, "
+                                   "and no candidate authorizer is bound")
+        return self.candidate_authorizer(provenance, candidate)
+
+    def _driver_spec(self):
+        """The candidate's own server, metered by the candidate transport's bound."""
         endpoint = self._endpoint_now
         if endpoint is None:
             raise BackendError("the candidate's own server is not up: nothing may drive these sessions")
-        spec = replace(managed.driver, kind="openai_compatible", base_url=endpoint["base_url"],
-                       model=endpoint["model"], api_key_env="", image_input=bool(self.session["image_input"]))
-        return spec, transport
+        return self.candidate_spec(endpoint["base_url"], endpoint["model"]), dict(self.candidate_transport)
 
     @contextmanager
     def _session_driver(self):
         """The harness plugin's metered proxy, in front of the candidate's own server."""
+        # Before the lease, not after it: a bound that refuses this candidate
+        # must not cost a card (and must not cost one on every attempt).
+        self.validate_bound()
         with self._serve_candidate() as endpoint:
             self._endpoint_now = endpoint
             try:
@@ -326,9 +434,28 @@ class PlanWeightsAdapter(PlanHarnessAdapter):
     DIFFERS = "the candidate weights differ from the frozen candidate"
     CHANGED = "the candidate weights changed during evaluation"
 
-    def _validate_candidate(self, candidate):
-        """An adapter, or the pristine base: the scorer decides which, and refuses the rest."""
-        self.scorer._candidate(candidate)
+    def _validate_candidate(self, candidate, target):
+        """An adapter the run's training service produced, or the pristine base.
+
+        The shape decides which arm this is; an adapter must then come with the
+        provenance of a completed owned training job (the broker puts it in
+        ``execution_context.artifact_source``). The pristine arm needs none:
+        the scorer accepts only the configured base or the Host-frozen
+        reference copy of it as a full model directory.
+        """
+        facts = self.scorer._candidate(candidate)
+        if facts["form"] == "adapter":
+            context = target.get("execution_context") or {}
+            try:
+                self.scorer.authorize(context.get("artifact_source"), candidate)
+            except ValueError:
+                raise
+            except RuntimeError as error:
+                # TaskActionError is a RuntimeError; an unauthorized candidate
+                # is a statement about the candidate, so it is reported as one.
+                raise PlanWeightsError(
+                    "these weights are not a completed owned training job of this run's training service: "
+                    + str(error)) from error
 
     def _candidate_digest(self, candidate):
         return weights_digest(candidate)
@@ -358,5 +485,5 @@ def register_plan_weights_evaluation(registry, *, scorer, protocol):
 
 
 __all__ = ["CANDIDATE_KIND", "MODALITY", "NAME", "PlanWeightsAdapter", "PlanWeightsError", "PlanWeightsScorer",
-           "host_forward", "plan_weights_capabilities", "plan_weights_fingerprint",
-           "register_plan_weights_evaluation", "weights_digest"]
+           "candidate_driver_spec", "check_candidate_bound", "host_forward", "plan_weights_capabilities",
+           "plan_weights_fingerprint", "register_plan_weights_evaluation", "weights_digest"]

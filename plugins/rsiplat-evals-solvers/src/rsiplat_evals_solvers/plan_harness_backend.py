@@ -569,8 +569,13 @@ class PlanHarnessAdapter:
         run_dir.mkdir(parents=True, exist_ok=True)
         return run_dir
 
-    def _validate_candidate(self, candidate):
-        """What a candidate of this adapter's kind must be; a sibling overrides it."""
+    def _validate_candidate(self, candidate, target):
+        """What a candidate of this adapter's kind must be; a sibling overrides it.
+
+        A harness is judged by its own contents alone. ``target`` is here for
+        the sibling whose candidate is weights: that one must also read the
+        target's ``execution_context`` to see where the candidate came from.
+        """
         from rsiplat.self_iteration import validate_harness
         validate_harness(candidate)
 
@@ -581,7 +586,7 @@ class PlanHarnessAdapter:
     def score(self, candidate, target, *, run_dir):
         self.prepare(target, run_dir=run_dir)
         try:
-            self._validate_candidate(candidate)
+            self._validate_candidate(candidate, target)
         except ValueError as error:
             raise EvaluationExecutionError(str(error), kind="candidate") from error
         digest = self._candidate_digest(candidate)
