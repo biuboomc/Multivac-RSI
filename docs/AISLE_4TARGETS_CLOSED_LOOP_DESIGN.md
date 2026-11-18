@@ -1,6 +1,6 @@
 # AISLE color_4targets 闭环版：作为 M6「外部 harness 拆解」的验收用例（设计稿）
 
-日期：2026-11-19。状态：**只出设计，未写插件代码**；已跑 P0 探针（0 卡，结果见 §4.5）。分支 `v02/aisle-closed-loop`，基于主干 `49f26d6c`。**修订 2**：回应协调会话的两轮审查（一审九条、二审八条），逐条对照见 §10；D1–D7 已由用户经协调会话定下（§8）。**修订 3**：补 P0 探针结果（§4.5）以及由此带来的改动，逐条见 §10。
+日期：2026-11-19。状态：**只出设计，未写插件代码**；已跑 P0 探针（0 卡，结果见 §4.5）。分支 `v02/aisle-closed-loop`，基于主干 `49f26d6c`。**修订 2**：回应协调会话的两轮审查（一审九条、二审八条），逐条对照见 §10；D1–D7 已由用户经协调会话定下（§8）。**修订 3**：补 P0 探针结果（§4.5）以及由此带来的改动，逐条见 §10。**修订 4**：协调会话决定 D4 ② 本轮不做，标为推后（§6、§8）；开始写代码。
 
 ## 0. 这是什么
 
@@ -118,7 +118,7 @@
 | 主指标 | 配置 | **已定（D1）**：`upstream_reward`（最大化）为主；`mean_best_delta_e_2000` 与 `targets_solved` 作为公开的声明计数并列 | 现有机制足够；`min_delta` 由 R0 里会话臂的重复测量来定（§5 V3(f)′） |
 | Agent 的反馈 | 配置（+ 平台现有通道） | **已定（D3 ①）**：逐任务反馈，不给逐板账本。各个量怎么到 Agent 手里，见 §4.4 | 逐布局的 ΔE **带不了**，承诺已经改写 |
 | 参考解与 BO 基线 | 包 + 插件 | oracle 重放和上游 `bo.py` 都只用标准库（`bo.py:21-28`），直接在**会话容器里**当作「会话」运行，读同一个 `COLOR_SIM_URL`（`bo.py:30`）。它们是闭环版的匹配参考求解器，也是 V4-M 不经模型的闭环门槛 | 新；由插件的 `references` 子命令起容器对 |
-| 会话执行器 | 插件 | 会话容器里跑会话 worker，配置里**只放本会话这一题**。worker 从现在只能跑 DSH 泛化成按配置选引擎：`dsh_harness_worker.py:72` 写死了 `DshHarness`；而 `ClaudeCodeHarness` 已经注册（`src/rsiplat/runner/engines.py:1759`，`engine_id = "claude-code"`），runner 镜像的 `full` target 也已经带了 `/opt/harness/bin/claude` 和 `node`（`docker/agent-runner/Dockerfile` 的 `FROM base AS full` 段） | 泛化是小改；它也是 D4 ② 前沿锚点的主要工作（§6） |
+| 会话执行器 | 插件 | 会话容器里跑会话 worker，配置里**只放本会话这一题**。本轮只跑 DSH，沿用现有 worker。按配置选引擎这一泛化随 D4 ② 推后（§6）。泛化时要改的地方：`dsh_harness_worker.py:72` 写死了 `DshHarness`；而 `ClaudeCodeHarness` 已经注册（`src/rsiplat/runner/engines.py:1759`，`engine_id = "claude-code"`），runner 镜像的 `full` target 也已经带了 `/opt/harness/bin/claude` 和 `node`（`docker/agent-runner/Dockerfile` 的 `FROM base AS full` 段） | 本轮不改；它是 D4 ② 的主要工作，已推后 |
 | harness（AGENTS.md、skills） | 配置 | `self_iteration.initial.harness` 沿用开环用的 `aisle_harness_gen0`，保证开环和闭环的 gen0 相同；在会话容器里只读挂载 | 现有 |
 | Agent 的尝试次数 | 配置 | `stop: {mode: attempts, min_attempts: 30, max_attempts: 30}`；包的 `extra.iteration_stop` 声明 30 | 现有 |
 | 外部入口 | 平台 | `python -m rsiplat.inbound submit|status|fetch|result` | **已在主干**：`v02/e-inbound` 的 86 个提交按补丁等价全部进了主干（`git cherry` 全是 `-`），主干的 `inbound.py` 还比分支多一处后续修改 |
@@ -194,7 +194,7 @@
    - 能否加 `--add-host`（预期被 docker 拒绝）。
 3. 隔离与边界：泄露路径表第 1、3、4、5、8 条，以及第 11 条（用上游原样的 `server.py` 量出洪水下的表现，作为加固前的基线）和第 12 条（`--read-only` 加带大小的 `--tmpfs` 能否挡住写满磁盘）。
 4. 环境变量传递：在 `network: none` 的容器里，DSH 能否经 shared-file relay 完成一次只有一句话的对话，并在 DSH 的 shell 工具子进程里实际执行 `python /app/color_tool.py health`，确认 `COLOR_SIM_URL` 传到了工具子进程。这一步只花 token，模型用 `RSI_DRIVER_KEY` 能访问的托管模型。
-5. 同样一句话的对话，用 Claude Code 引擎经 relay 再跑一次，看 relay 只转发一个 operation 的限制（`driver_file_bridge.py:156-157`）对 Claude Code 够不够用。这一项决定 D4 ② 本轮做不做。
+5. 同样一句话的对话，用 Claude Code 引擎经 relay 再跑一次，看 relay 只转发一个 operation 的限制（`driver_file_bridge.py:156-157`）对 Claude Code 够不够用。P0 已经回答：不够用，要改（§4.5 第 5 项）；D4 ② 已推后。
 6. 封存：`docker stop agent` 之后 `sim` 是否仍在服务；`verify` 容器加入 `sim` 的网络命名空间后，封存模式的 `score.py` 能否跑通。
 7. 空闲 5 分钟时，`egress_watch` 在这一对容器的网络命名空间里记到的端点数必须是 0（D6）。
 8. 记录 `sim` 的内存和进程数峰值，用来定第 1 步的资源边界。
@@ -336,7 +336,7 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 | **V3 (f)′ 晋升门槛的噪声**（二审意见 6） | `min_delta` 不再用 BO 种子的散布来定。改为：R0 里 gen0 harness 在 validation 上**重复 3 次**，取这 3 次上游 reward 均值的散布；按清单〇.10，`min_delta` ≈ 2 × 这个噪声 | 读 R0 的收据 | 在 R0 里 |
 | **V4-M 不经模型的闭环门槛（硬）** | 就是 V3(c)，但必须走**完整的平台路径**：插件、容器对、`COLOR_SIM_URL`、封存判分、独立重放、取回。BO 每一块板都依赖上一块的读数，所以逐位复现上游数字与用板数，就证明「读回 → 决策 → 再测」的回路在平台上真实闭合 | 要求逐位相等 | 不需要 GPU |
 | **V4-Q 参考 harness 闭环（硬）** | gen0 harness × Qwen3.8-27B，经闭环通道跑三组会话：<br>• 上游布局（dev，**只用于验收**，不进反馈、不进晋升）正常跑 3 次；<br>• **诱饵对照组**跑 3 次（见下文）；<br>• practice 跑一遍。<br>通过要**同时满足**两条：<br>**(i) 必要条件**：dev 正常组 ×3 与 practice ×6 这 9 个会话里，至少 k = 3 个会话各有至少 2 块被接受的板，并且存在某个 n，第 n+1 块板的工具调用出现在第 n 块读数作为工具结果交给模型之后（按轨迹顺序，用账本 `recorded_at` 交叉核对）。<br>**(ii) 读数驱动决策**：诱饵对照组的最终配方，按**真实**预测器算出的 Lab 偏差，要向 −δ 方向移动。<br>判定：按目标配对，比较正常组与诱饵组；把「诱饵组减正常组」的差投影到 δ̂ 上，均值 ≤ −|δ|/2，且单侧符号检验 p < 0.05。<br>(i) 或 (ii) 不过，拆解就不通过。若 V4-M 过而 V4-Q 不过，说明通道没问题、问题在 harness 或模型，照此报告。<br>分数和上游的表（前沿 0.89–0.98、BO 带先验 0.958、无先验 0.144）并排列出，不要求相等 | 插件自带的检查器读轨迹和封存账本 | GPU，见 §6 R0 |
-| V4-F 前沿模型锚点（D4 ②，视 P0 结果） | 用 claude-code 引擎加一个前沿模型（经 `RSI_DRIVER_KEY`；模型由协调会话或用户定），在上游布局上正常跑 3 次。直接对照上游 claude-code + fable-5 那一行（0.9675–0.9725，用板 4–6）。这一项不是拆解的硬门槛，是可比性的锚点 | 读收据 | 只花 token |
+| ~~V4-F 前沿模型锚点~~（D4 ②，**已推后**，本轮不做） | 用 claude-code 引擎加一个前沿模型（经 `RSI_DRIVER_KEY`；模型由协调会话或用户定），在上游布局上正常跑 3 次。直接对照上游 claude-code + fable-5 那一行（0.9675–0.9725，用板 4–6）。这一项不是拆解的硬门槛，是可比性的锚点 | 读收据 | 只花 token |
 | **V5 开环与闭环并列，不合并结论** | 在**同一批** validation/test 布局上分四列：开环 gen0、开环选定、闭环 gen0、闭环选定；每列三个口径：平均最佳 ΔE、上游 reward、solved/24。开环数字直接引用已有运行，不重跑。报告模板写死一句：「两种协议，不同运行；闭环相对开环的差不是 harness 的增益」 | 报告模板加检查 | 不额外跑 |
 | V6 自改运行（另判） | 30 次尝试；`result.json` 齐全且 `ok:true`；晋升由 validation 决定（`min_delta` 来自 V3(f)′），test 只测一次；`native_trace: required`；会话轨迹全部保留；每次评测都有 egress 记录、测量收据、责任归属与重试次数 | | GPU，§6 R1 |
 
@@ -359,10 +359,9 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 | P-H：`compute.container.run` 增加 `entrypoint`、`add_hosts`、`read_only_rootfs`、`tmpfs`（带大小和挂载选项）、`ulimits`、`cap_drop`、`no_new_privileges`、`user`（§4.5） | 平台 | 1.5 |
 | P3 `result.json` 的 `measurement` 块 | 平台 | 0.5 |
 | 插件 `checked-ledger-harness`，包括：<br>• 单元池与容器组生命周期；<br>• relay；<br>• `verify` / `replay` 容器；<br>• 责任规则与重试；<br>• 结果类别；<br>• V4-Q 的必要条件与诱饵检验；<br>• `references` 子命令 | 插件 | 4 |
-| 会话 worker 按配置选引擎（D4 ② 的主要工作） | 插件 | 0.5–1 |
 | 包 `aisle_color_4targets_closedloop`，包括：<br>• `prepare_source.py` 与 `equivalence.json`；<br>• `service/server.py`（含传输层加固和诱饵开关）；<br>• 上游客户端、brief、上游判官逐字节；<br>• 监视规则、开发记录 | 包 | 2.5 |
-| V2/V3 测试与运行配置（自改配置、inbound 提交配置、诱饵配置、前沿锚点配置） | 配置/测试 | 1.5 |
-| **合计** | | **约 10.5–11.5 人日**（不含 D4 ②） |
+| V2/V3 测试与运行配置（自改配置、inbound 提交配置、诱饵配置） | 配置/测试 | 1.5 |
+| **合计** | | **约 10.3 人日**（不含 D4 ②） |
 
 **D4 ② 重估**（二审意见 7；按 P0 结果再次修正）：
 - **不需要新镜像**：P0 已证实 runner 镜像是 `full` target，`ClaudeCodeHarness` 也已注册。
@@ -375,7 +374,15 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 | 前沿锚点配置（显式指定模型） | 配置 | 0.25 人日 |
 | **合计** | | **1–1.75 人日** |
 
-- **结论**：区间跨过了 1.5 人日的线，所以**交协调会话重新决定**本轮做不做，不默认纳入。
+- **决定（协调会话，2026-11-19）：推后，本轮不做。**
+- **推后的理由**：
+  - 本轮验收的是「外部 harness 拆解能闭环跑通」，不依赖前沿锚点；
+  - 估计已跨过 1.5 人日的线；
+  - relay 和 Host 侧桥忽略查询串的平台修正，只有 Claude Code 需要，随 D4 ② 一起推后。本轮的 DSH 只请求 `/chat/completions`，P0 已证实路径完全相等。
+- **重启条件**，满足任一条就重新提：
+  - 本轮的 V4-M 和 V4-Q 都通过，需要一个可与上游 claude-code + fable-5 那一行对照的锚点；
+  - 有别的任务需要 Claude Code 经 shared-file relay 走 `network: none`。那时查询串修正本身就是平台项，D4 ② 只剩约 0.75–1.25 人日；
+  - 用户或协调会话要求前沿模型的对照数。
 
 **卡时**：
 - **卡数**：每个运行 1 张卡，用来服务 Qwen。
@@ -386,7 +393,6 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 |---|---|---|---|---|
 | R0 gen0 闭环测量（V4-Q、V3(f)′） | dev 正常 3 + dev 诱饵 3 + practice 6 + validation 6 × 3 + test 6 = 36 | 6 轮 → **3–6 卡时** | 9 轮 → 4.5–9 | 18–36 |
 | R1 正式自改运行，1 代 × 30 次尝试 | 基线 6 + 30 × 6 + 最终两条臂 × 12 = 210 | **20–41 卡时** | 37–74 | 108–216 |
-| V4-F 前沿锚点 | dev × 3 | 0 卡时，只花 token | | |
 | CPU 单元时（0 卡） | | R0 约 18–36；R1 约 120–250 | | |
 
 误差 ±2× 以内，主要看 Qwen 在闭环里用几块板、跑几轮。
@@ -410,7 +416,7 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 | D1 | `upstream_reward` 为主指标；平均最佳 ΔE 与 `targets_solved` 作为计数并列；`min_delta` 由会话臂的重复测量来定 | §3、§5 V3(f)′ |
 | D2 | 方案 N；P0 已批准：0 卡、4 CPU、约 20 分钟、独立作业前缀、排除节点 2167，跑完释放并用 `rjob get` 核实；前提是二审第 1、4 条已写进设计并覆盖进 P0 | §4.1 |
 | D3 | ①，逐任务反馈，不给逐板账本；通道已说清楚 | §4.4 |
-| D4 | 本轮选 ①。② 按 P0 结果再次重估为 1–1.75 人日，多出来的是 relay 的查询串修正。区间跨过 1.5 人日的线，**待协调会话重新决定** | §4.5、§6 |
+| D4 | 本轮选 ①。② **推后**（协调会话，P0 之后定）：理由和重启条件见 §6；relay 的查询串修正一起推后 | §4.5、§6 |
 | D5 | 1 代 × 30 次尝试 × 1 卡 × c = 6 单元 | §6 |
 | D6 | `fail`，P0 的空闲采样必须为 0 | §4.2 |
 | D7 | 允许在 dev 上跑会话，只用于 V4；k = 3；闭环步的定义改为「必要条件 + 诱饵对照」 | §5 |
@@ -418,9 +424,13 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 ## 9. 下一步
 
 1. P0 已完成，结果见 §4.5。
-2. 等协调会话看过 P0 结果、重新决定 D4 之后再写插件代码。
-3. P0 通过后，按 包（含 `equivalence.json`）→ P-H → 插件 → V2/V3/V4-M（全在 CPU 上）→ P3 的顺序写代码。
-4. V3 和 V4-M 全过之后再提交 R0。R0 和 R1 都涉及 GPU，由用户另开会话并选模型。
+2. 协调会话已看过 P0 结果，D4 ② 推后，开始写代码。
+3. 顺序：P-H（平台）→ 包（含 `equivalence.json`）→ 插件 → V2/V3/V4-M（全在 CPU 上）→ P3。P-H 提到最前，因为它独立、可单独审，插件要用到它。每做完一个可审的块，就把 head 报给协调会话。
+4. 两条硬约束在代码里保留：
+   - 会话活着时服务出故障，记会话 0 分（§4.3 的责任规则，洪水就是这种情况）；
+   - 可信侧对 `sim` 的操作放在会话容器停掉之后。
+5. relay 端到端在第一次真实会话里验证，结果写进运行记录。
+6. V3 和 V4-M 全过之后再提交 R0。R0 和 R1 都涉及 GPU，由用户另开会话并选模型。
 
 ## 10. 修订记录：审查意见逐条对照
 
@@ -461,4 +471,10 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 | DSH 默认的 `workspace-write` 沙箱在嵌套容器里不可用 | 沿用现有 AISLE 配置里的 `DSH_PERMISSION_MODE=danger-full-access`，由容器作边界 | §4.5 |
 | Claude Code 请求 `/v1/messages?beta=true`，relay 要求路径完全相等 | D4 ② 重估为 1–1.75 人日，待重新决定 | §4.5、§6 |
 | 洪水下服务不崩、能恢复，但会耗尽 `pids_limit` | 责任规则保留；P-H 加 `ulimits`；可信侧的 `exec` 放在会话容器停掉之后 | §4.5 |
+
+### 修订 4（D4 ② 推后）
+
+| 发现 | 修改 | 位置 |
+|---|---|---|
+| 协调会话决定 D4 ② 本轮不做 | 标为推后，写清理由和重启条件；worker 泛化、查询串修正、V4-F 一并移出本轮 | §5、§6、§8 |
 
