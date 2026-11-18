@@ -239,7 +239,6 @@
               "HF_HOME": "/tmp/rsiplat-hf-cache",
               "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
               "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
-              "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
               "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
               "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
             }

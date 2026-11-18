@@ -57,7 +57,9 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
                  adapter_base_sha256=None, candidate_source="training_service", **options):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         from rsiplat.driver_transport import validate_transport
-        from rsiplat_evals_solvers.plan_weights_backend import candidate_driver_spec, check_candidate_bound
+        from rsiplat_evals_solvers.plan_weights_backend import (SERVED_ENVIRONMENT_OWNED,
+                                                        candidate_driver_spec,
+                                                        check_candidate_bound)
         super().__init__(**options)
         if candidate_source not in CANDIDATE_SOURCES:
             raise ValueError("candidate_source must be one of " + ", ".join(CANDIDATE_SOURCES)
@@ -81,12 +83,15 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
         if any(not isinstance(key, str) or not isinstance(value, str)
                for key, value in dict(service["environment"]).items()):
             raise ValueError("candidate_service.environment must be strings")
-        if "PYTHONPATH" in dict(service["environment"]):
-            # The serving lease is given the reviewed platform snapshot's
-            # PYTHONPATH, which is what makes a configured cache manager of
-            # this platform importable there at all.
-            raise ValueError("candidate_service.environment may not set PYTHONPATH: the serving lease is "
-                             "given the platform runtime's own import path")
+        for owned in SERVED_ENVIRONMENT_OWNED:
+            if owned in dict(service["environment"]):
+                # Naming the rsiplat-qualified cache manager here is what made
+                # vLLM exit during startup in the OSWorld lane's measurement: a
+                # serving image has no rsiplat. The plugin ships the module as
+                # a file and names it itself.
+                raise ValueError("candidate_service.environment may not set " + owned + ": it is the "
+                                 "plugin's to set, because the module it names travels into the lease "
+                                 "as a file")
         service["image"] = assert_image_digest_pinned(str(service["image"]))
         service["server_args"] = [str(item) for item in service["server_args"]]
         self.candidate_service = service

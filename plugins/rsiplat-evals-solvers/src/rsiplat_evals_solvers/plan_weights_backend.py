@@ -73,6 +73,35 @@ NAME = "checked_plan_weights"
 CANDIDATE_KIND = "weights"
 #: What the candidate is measured through: Driver sessions, not a program.
 MODALITY = "llm"
+
+#: Triton's cache manager, shipped into the serving lease as a file under the
+#: module name the inferencers and ``rsiplat.trainers.trl`` use. A Landlock ABI
+#: 1 worker refuses a rename between two directories inside one writable root,
+#: which is how Triton publishes a compiled kernel, so a compile inside the
+#: server dies at ``OSError: [Errno 18] Invalid cross-device link``.
+#:
+#: It cannot be named as ``rsiplat.runtime_adapters.triton_atomic`` here, the
+#: way a Driver service's configuration names it: that spelling needs this
+#: platform importable in the lease, and a serving image is a plain vLLM image
+#: without it. The OSWorld lane measured what happens on 2026-11-19 -- vLLM
+#: exits 1 about 15 s in with ``ModuleNotFoundError: No module named
+#: 'rsiplat'``, which reads as "Model architectures [...] failed to be
+#: inspected" because the architecture inspection runs in a subprocess.
+TRITON_COMPAT_DIR = "/job"
+TRITON_COMPAT_TARGET = "/job/triton_same_directory.py"
+TRITON_CACHE_MANAGER = "triton_same_directory:SameDirectoryFileCacheManager"
+#: The keys the serving command sets itself, so a configuration that sets them
+#: would silently replace the mechanism above.
+SERVED_ENVIRONMENT_OWNED = ("PYTHONPATH", "TRITON_CACHE_MANAGER")
+
+
+def triton_compat_source():
+    """The platform's own compat module, as a file path on the Host."""
+    import rsiplat
+    path = Path(rsiplat.__file__).resolve().parent / "runtime_compat" / "triton_cache.py"
+    if not path.is_file():
+        raise BackendError("the platform's Triton compat module is missing: " + str(path))
+    return path
 #: The files whose bytes this evaluator's fingerprint covers. The harness
 #: plugin's are in here too: its scorer runs every session of this one.
 _SOURCES = ("rsiplat_evals_solvers/plan_weights_backend.py", "rsiplat_evals_solvers/plan_weights.py",
@@ -280,12 +309,11 @@ class PlanWeightsScorer(PlanHarnessScorer):
         compute.put(lease, path, str(target))
         return target
 
-    def _serve_argv(self, base, adapter, rank, *, served, runtime=None):
+    def _serve_argv(self, base, adapter, rank, *, served):
         """The server command line for one candidate: base alone, or base plus the adapter.
 
-        ``runtime`` is what :func:`rsiplat.agent_cpu.stage_platform_runtime`
-        returned for this lease; its ``PYTHONPATH`` goes last so a configured
-        environment cannot shadow the import path its own cache manager needs.
+        The environment prefix ends with the two keys this command owns, so the
+        file put into the lease is the cache manager Triton actually loads.
         """
         from rsiplat.serve import build_vllm_serve_argv
         service = self.service
@@ -300,10 +328,10 @@ class PlanWeightsScorer(PlanHarnessScorer):
             argv = build_vllm_serve_argv(base, port=int(service["port"]), adapter=adapter, adapter_name=served,
                                          max_lora_rank=lora_rank(rank),
                                          extra=(*extra, "--served-model-name", served + "-base"))
-        environment = {**dict(service.get("environment") or {}), **dict(runtime or {})}
-        if environment:
-            argv = ["env", *["%s=%s" % (key, value) for key, value in sorted(environment.items())], *argv]
-        return argv
+        from rsiplat.driver_services.contract import environment_argv
+        environment = {**dict(service.get("environment") or {}),
+                       "PYTHONPATH": TRITON_COMPAT_DIR, "TRITON_CACHE_MANAGER": TRITON_CACHE_MANAGER}
+        return [*environment_argv(dict(sorted(environment.items()))), *argv]
 
     @contextmanager
     def _serve_candidate(self):
@@ -324,16 +352,10 @@ class PlanWeightsScorer(PlanHarnessScorer):
             adapter = None
             if facts["form"] == "adapter":
                 adapter = self._lease_path(compute, lease, facts["path"], PurePosixPath("/job/candidate_adapter"))
-            # A deploy lease has the image's vLLM and no platform runtime, so a
-            # configured TRITON_CACHE_MANAGER (or anything else) that names a
-            # module of this platform cannot be imported there and the server
-            # dies at startup -- the pristine arm with it. The managed Driver
-            # stages the same reviewed snapshot for the same reason
-            # (:mod:`rsiplat.driver_services.contract`), so the candidate's
-            # server gets the same PYTHONPATH rather than a failure.
-            from rsiplat.agent_cpu import stage_platform_runtime
-            runtime = stage_platform_runtime(compute, lease, self.runtime_source_root)
-            argv = self._serve_argv(base, adapter, facts["rank"], served=served, runtime=runtime)
+            # One file, before the server starts: the module the serving
+            # command names for TRITON_CACHE_MANAGER (see the constants above).
+            compute.put(lease, triton_compat_source(), TRITON_COMPAT_TARGET)
+            argv = self._serve_argv(base, adapter, facts["rank"], served=served)
             self.host.launch_vllm_serve(lease, weight_dir=base, port=port, argv=argv)
             identity = getattr(self.host.backend, "_identity_file", None)
             if identity is None:
@@ -352,8 +374,9 @@ class PlanWeightsScorer(PlanHarnessScorer):
                                "base_directory": str(self.base_directory()),
                                "base_is_host_frozen": self.pristine_reference is not None,
                                "base_sha256": self.adapter_base_sha256,
-                               # Which platform snapshot the server imports from.
-                               "platform_runtime_sha256": runtime.get("RSI_PLATFORM_SOURCE_SHA256")}
+                               # Which cache manager the server loaded, and from where.
+                               "triton_cache_manager": TRITON_CACHE_MANAGER,
+                               "triton_compat_in_lease": TRITON_COMPAT_TARGET}
                 yield {"base_url": url + "/v1", "model": served}
         except BaseException:
             # Collected while the worker still exists; it never replaces the

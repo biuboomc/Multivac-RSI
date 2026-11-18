@@ -359,39 +359,37 @@ def test_the_sessions_reach_the_candidate_through_its_own_metered_proxy(tmp_path
 
 # -- the candidate's own server ------------------------------------------------------------
 
-def test_the_candidates_server_is_given_the_platform_runtime_its_environment_names(tmp_path, monkeypatch):
-    """The 11-19 review's first finding: a deploy lease has the image, not this platform.
+def test_the_candidates_server_loads_a_cache_manager_that_is_in_its_lease(tmp_path, monkeypatch):
+    """The 11-19 reviews' first finding, with the OSWorld lane's measurement behind it.
 
-    The configured environment names a Triton cache manager that lives in
-    ``rsiplat.runtime_adapters``, so without the reviewed snapshot on
-    ``PYTHONPATH`` the server cannot import it and dies at startup -- and the
-    pristine arm dies with it, so nothing could ever be scored.
+    A serving image is a plain vLLM image: naming
+    ``rsiplat.runtime_adapters.triton_atomic`` (what a Driver service's
+    configuration names, because the Driver's lease is given this platform)
+    made vLLM exit 1 about 15 s in with ``ModuleNotFoundError: No module named
+    'rsiplat'``. So the compat module travels into the lease as a file and the
+    serving command names it, exactly as ``rsiplat.trainers.trl`` does for a
+    training unit. ``--check-only`` cannot see any of this, which is why it is
+    a test.
     """
-    import rsiplat.agent_cpu as agent_cpu
     import rsiplat.serve as serve_module
     from rsiplat_evals_solvers import plan_weights_backend as weights_module
 
-    manager = "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager"
-    evaluation = plugin(tmp_path, candidate_service={
-        "image": IMAGE, "cpu": 2, "mem_gb": 8, "environment": {"TRITON_CACHE_MANAGER": manager}})
+    evaluation = plugin(tmp_path, candidate_service={"image": IMAGE, "cpu": 2, "mem_gb": 8,
+                                                    "environment": {"HF_HUB_OFFLINE": "1"}})
     bound(tmp_path, evaluation)
-    scorer, staged, launched = evaluation.scorer, [], {}
-
-    def stage(compute, lease, root, *rest, **kwargs):
-        staged.append((str(lease), Path(root)))
-        return {"PYTHONPATH": "/opt/rsiplat-runtime-abcdef012345/src",
-                "RSI_PLATFORM_SOURCE_SHA256": "f" * 64}
+    scorer, put, launched = evaluation.scorer, [], {}
 
     @contextmanager
     def forward(entry, identity, port):
         yield "http://candidate.invalid:%d" % int(port)
 
-    monkeypatch.setattr(agent_cpu, "stage_platform_runtime", stage)
     monkeypatch.setattr(serve_module, "wait_serve_healthy", lambda *args, **kwargs: None)
     monkeypatch.setattr(weights_module, "host_forward", forward)
     monkeypatch.setattr(type(scorer), "_lease_path",
                         lambda self, compute, lease, path, target: target)
-    compute = SimpleNamespace(machine_entry=lambda lease: {"host": "node"}, release=lambda lease: None)
+    compute = SimpleNamespace(machine_entry=lambda lease: {"host": "node"},
+                              release=lambda lease: None,
+                              put=lambda lease, source, target: put.append((Path(source), str(target))))
     scorer.host.host_compute = lambda: compute
     scorer.host.request_deploy = lambda label, **kwargs: "lease-candidate-1"
     scorer.host.launch_vllm_serve = lambda lease, *, weight_dir, port, argv: (
@@ -405,23 +403,25 @@ def test_the_candidates_server_is_given_the_platform_runtime_its_environment_nam
     finally:
         evaluation.close(None)
 
-    # The runtime was staged on the candidate's own lease, from the same source
-    # root the harness sessions' workers are staged from.
-    assert staged == [("lease-candidate-1", scorer.runtime_source_root)]
+    # The platform's own compat module, as a file, before the server starts.
+    assert put == [(weights_module.triton_compat_source(), "/job/triton_same_directory.py")]
+    assert put[0][0].name == "triton_cache.py" and put[0][0].is_file()
     argv = launched["argv"]
     assert argv[0] == "env"
     prefix = dict(item.split("=", 1) for item in argv[1:] if "=" in item and not item.startswith("--"))
-    assert prefix["TRITON_CACHE_MANAGER"] == manager
-    assert prefix["PYTHONPATH"] == "/opt/rsiplat-runtime-abcdef012345/src"
-    assert prefix["RSI_PLATFORM_SOURCE_SHA256"] == "f" * 64
-    # Which snapshot the server imported from is part of what was served.
-    assert scorer.served["platform_runtime_sha256"] == "f" * 64
+    assert prefix["PYTHONPATH"] == "/job"
+    assert prefix["TRITON_CACHE_MANAGER"] == "triton_same_directory:SameDirectoryFileCacheManager"
+    # The configured environment is still there, under the keys it does own.
+    assert prefix["HF_HUB_OFFLINE"] == "1"
+    assert scorer.served["triton_cache_manager"] == prefix["TRITON_CACHE_MANAGER"]
+    assert scorer.served["triton_compat_in_lease"] == "/job/triton_same_directory.py"
 
 
-def test_a_candidate_service_may_not_shadow_the_runtimes_import_path(tmp_path):
-    with pytest.raises(ValueError, match="may not set PYTHONPATH"):
+@pytest.mark.parametrize("key", ["PYTHONPATH", "TRITON_CACHE_MANAGER"])
+def test_a_candidate_service_may_not_set_what_the_serving_command_owns(tmp_path, key):
+    with pytest.raises(ValueError, match="may not set " + key):
         plugin(tmp_path, candidate_service={"image": IMAGE, "cpu": 2, "mem_gb": 8,
-                                            "environment": {"PYTHONPATH": "/somewhere/else"}})
+                                            "environment": {key: "/somewhere/else"}})
 
 
 # -- the bound that meters a candidate is built before any card -----------------------------
