@@ -60,6 +60,24 @@ RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认
   的租约是它自己的选择，不计；没有 Agent 的运行（评测插件 `agentless`，比如 score_only 的 framework
   group）不起会话，也就没有这两个常驻租约。拒绝信息逐项写出各占几个，结果在 `launch_readiness.leases`。
 
+上面两项拒绝的都是"跑不完"：常驻租约旁边每次再加一样东西。网关却是把所有在用的租约加在一起
+算的，所以检查还把最坏情况全部加总（`launch_readiness.worst_case`），超过上限时**告警、不拒绝**
+（`launch_readiness.warnings`）——几样东西会不会真的重叠，取决于 Agent 怎么排，到时网关拒的是
+越线的那一个租约，Agent 自己的请求按可重试拒绝。加总的各项：
+
+* 整段会话常驻的租约（Agent 的 worker 租约、托管 Driver）；
+* `training.max_parallel` 个训练租约，每个按配置里最大的训练库算卡数；
+* `inference.max_parallel` 个推理租约，每个按配置里最大的推理库算卡数；
+* N × 一个评测声明的租约（`max_parallel_evaluations`）。
+
+GPU 与 `max_concurrent_gpus` 比；设了 `max_concurrent_eval_gpus` 时 heval 单独与它比，否则单个
+1 卡 heval 可以越过上限一卡（网关的同一个例外）。租约数与 `max_concurrent_leases` 比。
+托管 Driver 只算一份：自迭代的每一代是一次独立的运行，上一代的 Driver 在下一代启动前就关掉了，
+主路径上没有任何地方会再申请第二个 deploy 租约，所以网关的 deploy 交接例外不给其他租约腾地方。
+**没有上限的那一维**是 Agent 自己申请的持卡租约（任务包 `agent_requestable` 里 `max_gpu` > 0 的
+角色）：配置里除了这两个上限没有别的东西限制它们，所以不加总；运行自己的租约也要卡时，
+单独告警说它们会互相挤占。没有 Agent 的运行只加总评测。
+
 所有这类拒绝一次报全，在检查输出里是 `refusal`。其他失败时，平台或插件代码自己写的报错
 文本放在 `error`（附 `error_raised_in`），按控制器持有的**真实密钥值**脱敏
 （启动器标记的凭据变量、插件声明的变量、以及名字像 KEY/TOKEN/SECRET/PASSWORD 的变量），
