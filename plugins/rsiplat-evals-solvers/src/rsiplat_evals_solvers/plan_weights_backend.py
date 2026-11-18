@@ -103,12 +103,17 @@ def triton_compat_source():
         raise BackendError("the platform's Triton compat module is missing: " + str(path))
     return path
 #: The files whose bytes this evaluator's fingerprint covers. The harness
-#: plugin's are in here too: its scorer runs every session of this one.
+#: plugin's are in here too: its scorer runs every session of this one. So is
+#: ``runtime_compat/triton_cache.py``, which is not imported here but travels
+#: into every candidate's serving lease as the cache manager the server loads
+#: -- the GPQA profile covers it for the same reason
+#: (``rsibench_gpqa_evaluation.cache_compat_source_sha256``).
 _SOURCES = ("rsiplat_evals_solvers/plan_weights_backend.py", "rsiplat_evals_solvers/plan_weights.py",
             "rsiplat_evals_solvers/plan_harness_backend.py", "rsiplat_evals_solvers/plan_harness.py",
             "rsiplat_evals_harness_support/dsh_harness_worker.py",
             "rsiplat_evals_solvers/solver_checker_backend.py",
-            "rsiplat/self_iteration.py", "rsiplat/serve.py", "rsiplat/runner/engines.py")
+            "rsiplat/self_iteration.py", "rsiplat/serve.py", "rsiplat/runner/engines.py",
+            "rsiplat/runtime_compat/triton_cache.py")
 
 
 class PlanWeightsError(PlanHarnessError):

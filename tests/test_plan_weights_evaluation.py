@@ -417,6 +417,30 @@ def test_the_candidates_server_loads_a_cache_manager_that_is_in_its_lease(tmp_pa
     assert scorer.served["triton_compat_in_lease"] == "/job/triton_same_directory.py"
 
 
+def test_the_fingerprint_covers_the_compat_module_every_lease_receives(tmp_path, monkeypatch):
+    """It is in no import graph, and it is in every candidate's lease.
+
+    So a change to the cache manager the servers load is a change to what
+    measured a candidate, and the fingerprint has to move with it -- the GPQA
+    profile covers the same file for the same reason.
+    """
+    from rsiplat import plugin_trees
+    from rsiplat_evals_solvers.plan_weights_backend import (_SOURCES, plan_weights_fingerprint,
+                                                            triton_compat_source)
+
+    name = "rsiplat/runtime_compat/triton_cache.py"
+    assert name in _SOURCES
+    assert triton_compat_source().name == "triton_cache.py"
+    protocol = {"suite": "toy plans"}
+    before = plan_weights_fingerprint(protocol)
+    real = plugin_trees.package_file
+    edited = tmp_path / "triton_cache.py"
+    edited.write_bytes(real(name).read_bytes() + b"\n# one more line\n")
+    monkeypatch.setattr(plugin_trees, "package_file",
+                        lambda asked: edited if asked == name else real(asked))
+    assert plan_weights_fingerprint(protocol) != before
+
+
 @pytest.mark.parametrize("key", ["PYTHONPATH", "TRITON_CACHE_MANAGER"])
 def test_a_candidate_service_may_not_set_what_the_serving_command_owns(tmp_path, key):
     with pytest.raises(ValueError, match="may not set " + key):
