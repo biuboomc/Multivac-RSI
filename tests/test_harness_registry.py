@@ -620,14 +620,20 @@ def agent_harness_names():
     The whole document, not just its top-level ``agent``: a layered run
     selects a harness for a layer's own agent too, and a fragment overlays
     one at whatever depth the key sits at.  A value naming a directory is a
-    configured harness *profile* rather than an engine, so it is not one.
+    configured harness *profile* rather than an engine, so it is not one, and
+    neither is a placeholder the run substitutes before anything selects an
+    engine: ``checked-plan-weights`` fixes its generation's harness with
+    ``harness: "{self_harness}"``, which ``self_iteration`` replaces with that
+    generation's harness directory (one without a ``/`` in it, so the rule
+    above does not catch it).
     """
     selected = {}
 
     def walk(node):
         if isinstance(node, dict):
             name = node.get("harness")
-            if isinstance(name, str) and "/" not in name:
+            if (isinstance(name, str) and "/" not in name
+                    and not (name.startswith("{") and name.endswith("}"))):
                 selected.setdefault(name, []).append(relative)
             for value in node.values():
                 walk(value)
