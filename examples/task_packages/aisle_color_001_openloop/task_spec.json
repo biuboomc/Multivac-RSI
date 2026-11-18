@@ -7,12 +7,12 @@
   "compute_mode": "interactive_worker",
   "budget": {
     "wall_s": 259200,
-    "gpu_s": 259200,
+    "gpu_s": 1036800,
     "llm_tokens": null,
     "lease_count": 200,
     "max_concurrent_leases": 6,
     "max_gpu_per_lease": 1,
-    "max_concurrent_gpus": 1
+    "max_concurrent_gpus": 8
   },
   "roles": {
     "agent": {
@@ -139,6 +139,14 @@
       "min_attempts": 5,
       "max_attempts": 15
     },
+    "budget_ceilings": [
+      "wall_s",
+      "gpu_s",
+      "lease_count",
+      "max_concurrent_leases",
+      "max_gpu_per_lease",
+      "max_concurrent_gpus"
+    ],
     "solver_surface": "solver/",
     "candidate_kind": "solver_program",
     "agent_web_access": "none",
