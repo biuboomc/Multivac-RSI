@@ -378,6 +378,11 @@ class HarborWeightsScorer:
             if result.returncode != 0 or not (evidence / "scores.json").is_file():
                 raise RuntimeError("Harbor job failed; see Host job.log")
             scores = json.loads((evidence / "scores.json").read_text())
+            # Each trial's exception and reward, for the receipt's outcome classes only.
+            from rsiplat_evals_harbor.harbor_evaluation import trial_results
+            trials = trial_results(evidence / "jobs" / generation)
+            if trials is not None:
+                scores["trial_results"] = trials
             if self.proxy_placement == "serving_lease":
                 # Now, not at release: the prompt counts below are read from these records.
                 self._collect_lease_proxy(compute, lease, evidence)

@@ -21,7 +21,7 @@ import uuid
 
 from rsiplat.eval_contract import EvalProfile
 from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
-from rsiplat_evals_rsibench.rsibench_gpqa_evaluation import GpqaEvaluationAdapter
+from rsiplat_evals_rsibench.rsibench_gpqa_evaluation import SESSION_STATUS, GpqaEvaluationAdapter
 from rsiplat_evals_rsibench.rsibench_gpqa_weights import extract_letter
 
 ADAPTER = "rsibench_gpqa_harness"
@@ -202,6 +202,9 @@ class GpqaHarnessScorer:
             # Read back by the adapter into the evaluation receipt.
             Path(run_dir).mkdir(parents=True, exist_ok=True)
             (Path(run_dir) / SESSION_TOKENS).write_text(json.dumps(tokens, indent=2) + "\n", encoding="utf-8")
+            # Each question's session status, for the receipt's outcome classes only.
+            (Path(run_dir) / SESSION_STATUS).write_text(json.dumps(
+                {row["id"]: str(row.get("status") or "") for row in rows}, indent=2) + "\n", encoding="utf-8")
         (evidence / "candidate.json").write_text(json.dumps({"harness": str(candidate),
             "purpose": "reference" if baseline else "candidate", "n_items": len(rows),
             "sessions_ok": sessions_ok, "driver_model": model,

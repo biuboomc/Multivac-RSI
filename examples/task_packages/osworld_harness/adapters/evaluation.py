@@ -53,6 +53,43 @@ def task_record_count(run_dir: str | Path) -> int:
         return 0
 
 
+def task_outcome(result: TaskResult) -> str:
+    """One task's outcome class (``rsiplat.outcome_classes``), from the runner's own facts.
+
+    ``scored`` is the loop's ``scored``: OSWorld's checker measured the VM's
+    final state -- including after a model request failed mid-task, which the
+    loop still scores. An unscored task ran out of its time (``timed_out``: the
+    loop's deadline or the Host's exec bound) or failed otherwise (VM attach,
+    task setup, a container command, an unreadable loop result). OSWorld has no
+    separate "no answer": a task is checked on whatever state the Agent left.
+    """
+    from rsiplat import outcome_classes
+
+    if result.scored:
+        return outcome_classes.SCORED
+    return outcome_classes.TIMEOUT if result.timed_out else outcome_classes.ERROR
+
+
+def task_outcomes(results: Sequence[TaskResult]) -> dict[str, object]:
+    """The receipt's outcome record: a class per task and ``overall_score`` over the scored ones.
+
+    A receipt names no task, so a task is keyed by its position in the round
+    (``task-001`` is the first task the round ran, in the task profile's fixed
+    order); its own ``task-<domain>-<task id>/result.json`` beside the receipt
+    says which task that was. Beside the metrics, never in them:
+    ``overall_score`` still averages an unscored task in as its 0.0, exactly
+    as before.
+    """
+    from rsiplat import outcome_classes
+
+    if len({(result.category, result.task_id) for result in results}) != len(results):
+        raise ValueError("OSWorld tasks must be unique within one evaluation")
+    keys = [f"task-{index:03d}" for index in range(1, len(results) + 1)]
+    return outcome_classes.summarize(
+        {key: task_outcome(result) for key, result in zip(keys, results)},
+        {key: result.score for key, result in zip(keys, results)}, metric="overall_score")
+
+
 def _safe_source_pin(value: Mapping[str, object] | None) -> dict[str, object]:
     return {key: value[key] for key in ("git_commit", "files") if value is not None and key in value}
 
@@ -300,7 +337,8 @@ class OsWorldHarnessAdapter:
             {"tasks": len(results), "scored_tasks": sum(item.scored for item in results),
              "agent_errors": sum(item.error is not None for item in results),
              "task_records": task_record_count(run_dir),
-             "purpose": "reference" if reference else "candidate", "split": self.split},
+             "purpose": "reference" if reference else "candidate", "split": self.split,
+             "outcomes": task_outcomes(results)},
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)
         Path(run_dir, "receipt.json").write_text(json.dumps(asdict(receipt), ensure_ascii=False, indent=2) + "\n",
@@ -481,5 +519,5 @@ __all__ = [
     "ADAPTER", "CANDIDATE_KIND", "OsWorldHarnessAdapter", "OsWorldHarnessEvaluation", "OsWorldHarnessScorer",
     "REQUIRED_DEVICES", "bind_container_host", "container_device_config", "container_lease",
     "create_container_backend", "evaluator_fingerprint", "pin_runner_images", "register_osworld_evaluation",
-    "runner_settings_and_driver", "task_record_count",
+    "runner_settings_and_driver", "task_outcome", "task_outcomes", "task_record_count",
 ]

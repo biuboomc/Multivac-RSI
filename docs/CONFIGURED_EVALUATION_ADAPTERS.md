@@ -173,9 +173,40 @@ scores, metric=...)` 的记录放进回执的 `metadata["outcomes"]`。类别只
 （`scored_mean`）。类别由插件判断，平台不猜。它**只是旁注**：回执 metrics、
 主指标、gate、promotion、relative gap 照旧计算且不读它，Agent 的反馈投影也不
 带它。`control/result.json` 的每个回执与 `rsiplat runs`/网页控制台的回执行显示
-它；没有记录的评测显示 `unclassified`，记录不自洽显示 `malformed`。首批使用者：
-`solver_checker` 与 `checked_plan_harness`（四个 AISLE 任务包等所有用这两个插件
-的任务）、WildClaw 两个适配器。
+它；没有记录的评测显示 `unclassified`，记录不自洽显示 `malformed`。多运行对比
+（终端 `C`、网页 compare）在曲线下列出每个运行的计数：留出回执合计、全部回执合
+计，各说明有几个回执没有记录；计数不做跨回执平均。
+
+现在报类别的评测：
+
+| 评测 | 每项是 | 怎么分 |
+|---|---|---|
+| `solver_checker`、`checked_plan_harness`（AISLE 等） | 实例 / 会话 | 会话超时 `timeout`、失败 `error`、无计划块 `no_submission`；有计划时按检查器 |
+| WildClaw 内外两个适配器 | 任务 | 运行器 `scored`；否则 `agent_timed_out` 为 `timeout`，其余 `error` |
+| OSWorld 内外两个适配器 | 任务（回执里按序号 `task-001`，不写任务名；任务名在旁边逐任务记录里） | 循环 `scored`（含模型请求中途失败但检查器已测的）；否则 `timed_out` 为 `timeout`，其余 `error` |
+| Harbor（AIME26 等，权重与 harness 两种） | trial（读 Harbor 每个 trial 的 `result.json`） | 无异常且有 reward 为 `scored`；`AgentTimeoutError` 为 `timeout`（照旧按 0 分算进 accuracy）；其余异常为 `error`。trial 记录对不上 `n_total` 时不写记录 |
+| RSIBench GPQA（权重与 harness） | 题 | harness 会话超时 `timeout`、失败 `error`；有 A–D 字母为 `scored`；没有 `FINAL:` 字母为 `no_submission` |
+
+AAR 仍是 `unclassified`：上游 native composite 只交回每个基准的均值、置信区间和
+有效样本数，被它的有效率 / 去混淆规则排除的样本不说原因，逐样本类别会是猜测。
+要分类得让上游 runner 交出逐样本结果（它是评测指纹的固定源文件之一）。
+
+### 回执旁的其他事实
+
+都只是新字段，分数、gate、晋升和 Agent 反馈都不读：
+
+- `checked_plan_harness` 回执的 `session_seconds`：每个被评测会话自己的墙钟秒数
+  （worker 行的 `elapsed_s`，超时的也算）。`per_task.seconds` 不变——它量的是检
+  查器跑打包后计划程序的时间，那个程序只把计划吐回来，所以总是 0.0；`per_task`
+  会进 Agent 的逐项反馈，因此没有改它。
+- `control/result.json` 的 `held_out.split_reuse`：留出回执的分片是否也是练习过
+  的分片（练习分片 = 最终评测前所有回执的分片，加 run intent 配置的评测分片）。
+  `same_as_practice` 为 `true` 时（AIME26 的 `full_30_2026`）留出分数其实是练习分
+  数；`held_out` 键名不变以保持兼容。两个控制台在 measured 视图顶部打这句话。
+- 轨迹 journal（`monitor_trajectory.jsonl`）每行字段仍截到 240 字；Agent 每轮理由
+  （`declared`、`rationale`）更长时，全文（去掉密钥标记，单条至多 16000 字、整个
+  文件至多 4 MiB，同一理由只存一次）写在旁边的 `monitor_trajectory_texts.jsonl`，
+  该行的 `full_text` 字段给出文件名、sha256 和字数；超出上限时写明没保存。
 
 ### Agent 请求参考模型评测
 

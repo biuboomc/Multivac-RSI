@@ -19,11 +19,77 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Mapping
 
+from rsiplat import outcome_classes
 from rsiplat.adapters import EvaluationReceipt
 from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationExecutionError, ThreadedEvaluationBackend
 
 NAME = "harbor_weights"
 METRICS = frozenset({"accuracy", "accuracy_gain", "errored_trial_rate"})
+#: The Harbor exception that says the candidate ran out of its own time. Harbor
+#: still runs the verifier afterwards, so such a trial carries a reward (0 on
+#: AIME) and counts in ``accuracy`` as a wrong answer, as before.
+TIMEOUT_EXCEPTIONS = frozenset({"AgentTimeoutError"})
+
+
+def trial_results(job_dir):
+    """Each trial's exception type and reward, from the ``result.json`` Harbor writes per trial.
+
+    ``{trial name: {"exception_type": str | None, "reward": float | None}}``,
+    or ``None`` when the job directory cannot be read. Harbor removes a retried
+    attempt's directory, so what is left is one entry per counted trial.
+    """
+    rows = {}
+    try:
+        paths = sorted(Path(job_dir).glob("*/result.json"))
+        for path in paths:
+            value = json.loads(path.read_text(encoding="utf-8"))
+            name = value.get("trial_name") if isinstance(value, Mapping) else None
+            if not isinstance(name, str) or not name or name in rows:
+                return None
+            failure = value.get("exception_info")
+            kind = failure.get("exception_type") if isinstance(failure, Mapping) else None
+            verdict = value.get("verifier_result")
+            rewards = verdict.get("rewards") if isinstance(verdict, Mapping) else None
+            reward = None
+            if isinstance(rewards, Mapping):
+                reward = rewards.get("reward", next(iter(rewards.values())) if len(rewards) == 1 else None)
+            if isinstance(reward, bool) or not isinstance(reward, (int, float)):
+                reward = None
+            rows[name] = {"exception_type": str(kind) if kind is not None else None,
+                          "reward": float(reward) if reward is not None else None}
+    except (OSError, ValueError, AttributeError):
+        return None
+    return rows
+
+
+def trial_outcome(row):
+    """One trial's outcome class (``rsiplat.outcome_classes``).
+
+    ``scored``: the trial raised nothing and the verifier wrote a reward (an
+    AIME answer that is missing or wrong is scored 0 by the task's own
+    verifier). ``timeout``: the agent ran out of its time
+    (:data:`TIMEOUT_EXCEPTIONS`). ``error``: anything else that raised -- a
+    sandbox, a verifier or a reward file fault, an API usage limit -- or a
+    trial that raised nothing yet has no reward.
+    """
+    kind = row.get("exception_type")
+    if kind is None:
+        return outcome_classes.SCORED if row.get("reward") is not None else outcome_classes.ERROR
+    return outcome_classes.TIMEOUT if kind in TIMEOUT_EXCEPTIONS else outcome_classes.ERROR
+
+
+def trial_outcomes(scores):
+    """The receipt's outcome record, or ``None`` when Harbor's trial records do not account for every trial.
+
+    Beside the metrics, never in them: ``accuracy`` stays Harbor's own mean,
+    with a timed-out trial counted as the wrong answer it was scored.
+    """
+    rows = scores.get("trial_results")
+    if not isinstance(rows, Mapping) or not rows or len(rows) != int(scores.get("n_total") or 0):
+        return None
+    classes = {name: trial_outcome(row) for name, row in rows.items()}
+    return outcome_classes.summarize(classes, {name: row["reward"] for name, row in rows.items()
+                                               if row.get("reward") is not None}, metric="accuracy")
 
 
 def evaluator_fingerprint(protocol: Mapping[str, object], *, extra_sources=()) -> str:
@@ -88,6 +154,7 @@ class HarborEvaluationAdapter:
                                            kind="infrastructure")
         metrics = {"accuracy": float(scores["harbor_score"]),
                    "errored_trial_rate": int(scores["n_errored_trials"]) / total}
+        outcomes = trial_outcomes(scores)
         if reference:
             metrics["accuracy_gain"] = 0.0
         elif baseline_score is not None:
@@ -104,7 +171,10 @@ class HarborEvaluationAdapter:
                                      # its system message (``harbor_weights.proxy_prompts``).
                                      **({"proxy_prompts": dict(scores["proxy_prompts"])}
                                         if isinstance(scores.get("proxy_prompts"), Mapping) else {}),
-                                     **({"reference_id": context["reference_id"]} if reference else {})})
+                                     **({"reference_id": context["reference_id"]} if reference else {}),
+                                     # Each trial's class (``trial_outcomes``); absent when Harbor's
+                                     # trial records do not cover every trial, so it reads unclassified.
+                                     **({outcome_classes.METADATA_KEY: outcomes} if outcomes else {})})
         (run_dir / "receipt.json").write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
         if reference and self.baseline_receipt_path is not None and self._is_gain_baseline(context):
             Path(self.baseline_receipt_path).parent.mkdir(parents=True, exist_ok=True)

@@ -20,6 +20,7 @@ from .evaluation import (
     evaluator_fingerprint as inner_fingerprint,
     pin_runner_images,
     runner_settings_and_driver,
+    task_outcomes,
     task_record_count,
 )
 from .runner import (
@@ -316,6 +317,7 @@ class OsWorldOuterHarnessAdapter:
                     "agent_errors": sum(item.error is not None for item in outcome.results),
                     "task_records": task_record_count(Path(run_dir) / "target_evaluation"),
                     "purpose": "reference" if reference else "candidate", "split": self.split,
+                    "outcomes": task_outcomes(outcome.results),
                     "builder": {"status": outcome.builder_manifest.get("status"),
                                 "turn_status": outcome.builder_manifest.get("turn_status"),
                                 "generated_file_count": len(generated.get("files", ())) if isinstance(generated, Mapping) else 0,

@@ -175,6 +175,26 @@ def session_outcome(row, checked):
     return outcome_classes.REJECTED
 
 
+def session_seconds(rows, ids):
+    """Each evaluated session's own wall-clock seconds, from its worker row's ``elapsed_s``.
+
+    ``per_task`` rows carry ``seconds`` too, but those time the checker's run of
+    the packed plan program, which only prints a plan back -- so they read 0.0
+    on every harness evaluation. This is the session itself: from its start in
+    the worker to its row, a timed-out one included. A receipt fact only: no
+    metric, gate or Agent feedback reads it (``project_feedback`` passes
+    ``per_task`` and the metrics alone).
+    """
+    wanted = set(ids)
+    out = {}
+    for row in rows:
+        name, value = row.get("id"), row.get("elapsed_s")
+        if (name in wanted and isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(value) and value >= 0):
+            out[str(name)] = round(float(value), 3)
+    return out
+
+
 def session_outcomes(rows, detail, ids, metric):
     """The outcome record of a split's sessions over the checker's per-instance scores."""
     sessions = {row.get("id"): row for row in rows}
@@ -335,6 +355,7 @@ class PlanHarnessScorer:
         return {"status": "passed", "split": split, "instances": ids, "metrics": metrics,
                 "per_task": raw.get("per_task"), "output_artifact_sha256": raw["output_artifact_sha256"],
                 "sessions_ok": summary["sessions_ok"], "plans_extracted": len(plans), "session_tokens": tokens,
+                "session_seconds": session_seconds(rows, ids),
                 # Beside the metrics: which sessions were measured, which timed
                 # out or wrote no plan, and the mean over the measured alone.
                 outcome_classes.METADATA_KEY: session_outcomes(rows, detail, ids, self.protocol["metric"]["id"])}
@@ -509,6 +530,10 @@ class PlanHarnessAdapter:
             # Per-session token totals read from the retained traces (Host-side
             # receipt only; project_feedback shows the Agent metrics alone).
             metadata["session_tokens"] = thaw_json(raw["session_tokens"])
+        if isinstance(raw.get("session_seconds"), Mapping):
+            # Each session's own wall-clock time (``session_seconds``); Host-side receipt only.
+            metadata["session_seconds"] = {str(name): float(value)
+                                           for name, value in sorted(raw["session_seconds"].items())}
         if target.get("feedback") == PER_TASK:
             rows = raw.get("per_task")
             if not isinstance(rows, Mapping) or sorted(rows) != sorted(raw["instances"]):
@@ -562,4 +587,4 @@ def register_plan_harness_evaluation(registry, *, scorer, protocol):
 
 __all__ = ["CANDIDATE_KIND", "MODALITY", "NAME", "harness_digest", "PLAN_PROGRAM", "PlanHarnessAdapter", "PlanHarnessScorer", "count_metrics",
            "extract_plan", "instance_prompt", "plan_harness_capabilities", "plan_harness_fingerprint", "register_plan_harness_evaluation",
-           "session_outcome", "session_outcomes"]
+           "session_outcome", "session_outcomes", "session_seconds"]
