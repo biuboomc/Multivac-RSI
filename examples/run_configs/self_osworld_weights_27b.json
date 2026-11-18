@@ -318,9 +318,9 @@
           "wall_s": 259200,
           "gpu_s": 432000,
           "lease_count": 200,
-          "max_concurrent_leases": 6,
+          "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
-          "max_concurrent_gpus": 3
+          "max_concurrent_gpus": 4
         },
         "stop": {
           "mode": "attempts",
@@ -384,10 +384,7 @@
     },
     "mutable_fields": [
       "/learning_rate",
-      "/num_train_epochs",
-      "/lora_r",
-      "/lora_alpha",
-      "/max_length"
+      "/lora_alpha"
     ],
     "data_roots": [
       "data"

@@ -134,9 +134,12 @@ class OsWorldWeightsScorer:
     def __init__(self, host, *, source_root: str | Path, task_sets: TaskSets,
                  settings: RunnerSettings, serve: ServeSettings, driver: Mapping[str, object],
                  driver_transport: Mapping[str, object], harness_path: str | Path,
-                 base_model: str | Path, forbidden_agent_root: str | Path | None = None,
+                 base_model: str | Path, candidate_authorizer=None,
+                 forbidden_agent_root: str | Path | None = None,
                  runner_factory=OsWorldUnitRunner, container_host=None,
                  container_unit: Mapping[str, object] | None = None):
+        if candidate_authorizer is not None and not callable(candidate_authorizer):
+            raise ValueError("candidate_authorizer must be callable")
         self.host = host
         self.container_host = container_host
         self.container_unit = dict(container_unit or {})
@@ -148,6 +151,7 @@ class OsWorldWeightsScorer:
         self.driver_transport = dict(driver_transport)
         self.harness_path = Path(harness_path).resolve()
         self.base_model = Path(base_model).resolve()
+        self.candidate_authorizer = candidate_authorizer
         self.forbidden_agent_root = Path(forbidden_agent_root).resolve() if forbidden_agent_root is not None else None
         self.runner_factory = runner_factory
         self.baseline_reference: Path | None = None
@@ -167,15 +171,26 @@ class OsWorldWeightsScorer:
         validate_osworld_harness(self.harness_path)
 
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path,
-                 split: str) -> list[TaskResult]:
-        """Every task of one split, on one candidate's weights, under this run's fixed harness."""
+                 split: str, provenance=None) -> list[TaskResult]:
+        """Every task of one split, on one candidate's weights, under this run's fixed harness.
+
+        A candidate is weights, and the only thing in this run that may produce
+        weights is its own training service, so ``provenance`` is checked
+        against a completed owned GPU job before a card is leased for it. The
+        reference is the Host-bound base checkpoint and has no provenance.
+        """
         candidate = Path(candidate).resolve()
         self.candidate_digest(candidate)
         if baseline:
             if self.baseline_reference is None or candidate != self.baseline_reference.resolve():
                 raise ValueError("baseline must be the Host-bound OSWorld base-model reference")
-        elif self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
-            raise ValueError("score the Host-frozen candidate, never the live Agent tree")
+        else:
+            if self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
+                raise ValueError("score the Host-frozen candidate, never the live Agent tree")
+            if self.candidate_authorizer is None:
+                raise ValueError("an OSWorld weights candidate requires the run's training provenance; "
+                                 "this evaluator was bound without an authorizer")
+            self.candidate_authorizer(provenance, candidate)
         self._assert_inputs_unchanged(split)
         if self.container_host is None:
             raise RuntimeError("OSWorld weights scorer has no container device bound")
@@ -243,7 +258,8 @@ class OsWorldWeightsAdapter:
             raise ValueError("OSWorld evaluation execution context must be an object")
         reference = context.get("purpose") == "reference"
         candidate_path = Path(candidate)
-        results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir, split=split)
+        results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir, split=split,
+                              provenance=context.get("artifact_source"))
         metrics = aggregate_task_results(results)
         gain_basis = "gate_split_reference"
         if split != self.gate_split:
@@ -376,6 +392,16 @@ class OsWorldWeightsEvaluation:
     def evaluation_fields():
         return evaluation_fields()
 
+    def required_gpu_leases(self):
+        """One deploy lease per round: the candidate's own server, held while it is scored."""
+        return [{"gpu": self.serve.gpu, "role": "deploy",
+                 "label": "the candidate's weights served for one round"}]
+
+    @staticmethod
+    def required_candidate_producer():
+        """Weights, and the only thing here that may produce them is the run's training service."""
+        return "training_service"
+
     def prepare(self, context):
         # Refused here, before any source, proxy or lease exists.
         self.container_backend = create_container_backend(self.resolver, self.container_compute)
@@ -448,11 +474,21 @@ class OsWorldWeightsEvaluation:
     def bind(self, context, registry, workspace):
         if self.source_root is None or not self.fingerprint:
             raise RuntimeError("OSWorld weights evaluator was not prepared")
+        host = context.host
+
+        def authorize(provenance, path):
+            """The run's own training service must own this candidate, on a released GPU job."""
+            action = host.training_action()
+            if action is None:
+                raise ValueError("the OSWorld weights evaluation needs the run's training service")
+            return action.authorize_artifact(provenance, path, require_gpu=True)
+
         self.container_host = bind_container_host(context, self.container_backend, self.container_unit)
         self.scorer = OsWorldWeightsScorer(
             context.host, source_root=self.source_root, task_sets=self.task_sets, settings=self.settings,
             serve=self.serve, driver=self.driver, driver_transport=self.driver_transport,
-            harness_path=self.harness_path, base_model=self.base_model, forbidden_agent_root=workspace,
+            harness_path=self.harness_path, base_model=self.base_model, candidate_authorizer=authorize,
+            forbidden_agent_root=workspace,
             container_host=self.container_host, container_unit=self.container_unit)
         register_osworld_weights_evaluation(
             registry, scorer=self.scorer, fingerprint=self.fingerprint,

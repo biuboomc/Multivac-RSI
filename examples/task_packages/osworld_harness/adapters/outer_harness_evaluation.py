@@ -444,6 +444,16 @@ class OsWorldOuterHarnessEvaluation:
     def configure_compute(self, resolver):
         self.resolver = resolver
 
+    @staticmethod
+    def required_gpu_leases():
+        """None of its own: the target is an endpoint this evaluator does not serve."""
+        return []
+
+    @staticmethod
+    def required_candidate_producer():
+        """An outer harness tree, written by the Agent in its own workspace."""
+        return "agent"
+
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
 

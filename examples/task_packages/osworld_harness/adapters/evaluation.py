@@ -497,6 +497,16 @@ class OsWorldHarnessEvaluation:
     def evaluation_fields():
         return evaluation_fields()
 
+    def required_gpu_leases(self):
+        """A served target holds one deploy lease per round; an external one holds none."""
+        return [] if self.serve is None else [
+            {"gpu": self.serve.gpu, "role": "deploy", "label": "the target model served for one round"}]
+
+    @staticmethod
+    def required_candidate_producer():
+        """A harness tree, written by the Agent in its own workspace."""
+        return "agent"
+
     def prepare(self, context):
         # Refused here, before any source, proxy or lease exists.
         self.container_backend = create_container_backend(self.resolver, self.container_compute)

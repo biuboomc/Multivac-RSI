@@ -10,9 +10,9 @@
     "gpu_s": 259200,
     "llm_tokens": null,
     "lease_count": 24,
-    "max_concurrent_leases": 6,
+    "max_concurrent_leases": 8,
     "max_gpu_per_lease": 1,
-    "max_concurrent_gpus": 3
+    "max_concurrent_gpus": 4
   },
   "roles": {
     "agent": {"network": "open", "max_gpu": 0},
