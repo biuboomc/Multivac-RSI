@@ -575,6 +575,14 @@ def controller_env(site: dict, snap: Path, run_id: str) -> dict:
     env["TMPDIR"] = str(tmp)
     for name, path in site.get("credential_files", {}).items():
         env[name] = Path(path).expanduser().read_text(encoding="utf-8").strip()
+    # Names only: which of these variables are credentials, so the controller
+    # can redact their values from any error text it reports
+    # (rsiplat.failure_text). A name the operator exported themselves is kept.
+    from rsiplat.failure_text import CREDENTIAL_NAMES_ENV
+    marked = {name for name in str(env.get(CREDENTIAL_NAMES_ENV) or "").split(",") if name.strip()}
+    marked.update(site.get("credential_files", {}))
+    if marked:
+        env[CREDENTIAL_NAMES_ENV] = ",".join(sorted(marked))
     return env
 
 

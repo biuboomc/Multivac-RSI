@@ -692,22 +692,26 @@ def test_check_resolves_the_loops_operations_with_the_other_selections(tmp_path,
     assert OPERATION_GROUP == 'rsiplat.loop_operations'
 
 
-def test_a_configuration_failure_reports_where_it_failed_without_the_message(tmp_path, monkeypatch, capsys):
+def test_a_configuration_failure_reports_where_and_why_with_real_secrets_redacted(tmp_path, monkeypatch, capsys):
     """The swallowed exception left an operator a sentence that named nothing.
 
-    ``main`` withholds the exception message on purpose -- it can carry a
-    provider credential or a configuration value -- but a configuration check
-    fails before a run directory exists, so ``control/runtime_failure.json``
-    and its ``failure_frames`` are never written either, and the launcher's
-    ``controller.log`` held a type and one generic sentence. Four launches went
-    into one such failure and it was misdiagnosed three times. The frames carry
-    a module, a function and a line and nothing else, which is why they are
-    safe to print and why they are the diagnosis.
+    A configuration check fails before a run directory exists, so
+    ``control/runtime_failure.json`` and its ``failure_frames`` are never
+    written, and the launcher's ``controller.log`` held a type and one generic
+    sentence. Four launches went into one such failure and it was misdiagnosed
+    three times; AIME26 run b's log never said which credential was missing.
+
+    The frames carry a module, a function and a line. The concrete text is now
+    reported too (``error``), because platform code wrote it -- here
+    ``plugin_reference.resolve`` naming the selection nobody registered, which
+    is the diagnosis -- and every real secret value the controller holds is
+    removed from it first (``rsiplat.failure_text``). The selected name stands
+    in for a credential the configuration echoed: its value is also the value
+    of a ``*_TOKEN`` variable, so it is redacted, by value.
     """
     path, raw = setup_config(tmp_path)
-    # The selected name stands in for a configuration value here: it is what
-    # the withheld exception message would have reproduced verbatim.
     secret = 'credential-value-that-must-never-be-exported'
+    monkeypatch.setenv('SOME_SERVICE_TOKEN', secret)
     raw['task_setup'] = {'plugin': secret, 'options': {}}
     path.write_text(json.dumps(raw))
     # No distribution metadata at all: exactly what a git-archive snapshot
@@ -722,6 +726,9 @@ def test_a_configuration_failure_reports_where_it_failed_without_the_message(tmp
                       # null so a reader never has to tell "no status" from
                       # "this report predates the field".
                       'http_status': None,
+                      'error': 'plugin selection requires exactly one rsiplat.task_setups:[REDACTED]; found 0 '
+                               '(nothing installed in rsiplat.task_setups has that name)',
+                      'error_raised_in': 'rsiplat.plugin_reference',
                       'message': 'configuration or run startup failed; inspect the selected '
                                  'configuration and retained run evidence'}
     assert all(set(frame) == {'module', 'function', 'line'} for frame in report['failure_frames'])
@@ -729,7 +736,7 @@ def test_a_configuration_failure_reports_where_it_failed_without_the_message(tmp
     assert 'rsiplat.run_config' in modules and modules[-1] == 'rsiplat.plugin_reference'
     assert [frame['function'] for frame in report['failure_frames']][-2:] == ['_selected_entries', 'resolve']
     assert all(isinstance(frame['line'], int) for frame in report['failure_frames'])
-    assert secret not in printed and 'task_setups' not in printed
+    assert secret not in printed
 
 
 def test_frames_in_the_module_run_as_main_are_named_rather_than_dropped():

@@ -94,9 +94,14 @@ def resolve(group, selections, *, package_root=None, missing=""):
                 discovered = installed(group)
             matches = [entry for entry in discovered if entry.name == name]
             if len(matches) != 1:
+                # The group is named too: "not registered" alone left an operator
+                # to work out which kind of plugin the configuration had asked for.
+                found = ("nothing installed in " + group + " has that name" if not matches
+                         else f"{len(matches)} installed {group} entries have that name")
                 if missing:
-                    raise ValueError(missing + ": " + name)
-                raise ValueError(f"plugin selection requires exactly one {group}:{name}; found {len(matches)}")
+                    raise ValueError(missing + ": " + name + " (" + found + ")")
+                raise ValueError(f"plugin selection requires exactly one {group}:{name}; found {len(matches)}"
+                                 + (" (" + found + ")" if not matches else ""))
             resolved.append(matches[0])
         else:
             resolved.append(_configured(group, name, value, package_root))

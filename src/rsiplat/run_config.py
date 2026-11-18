@@ -1265,6 +1265,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     failure_frames = []
     failure_status = None
     failure_detail = {}
+    failure_message = {}
     failure_stage = None
     infrastructure = None
     placement_timeout = None
@@ -1537,6 +1538,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         failure_frames=_failure_frames(error)
         failure_status=_failure_status(error)
         failure_detail=_failure_detail(error)
+        failure_message=_failure_message(error)
         # A code-set stage name (agent_cpu.SESSION_FAILURE_STOPS), never a value.
         from rsiplat.agent_cpu import failure_stage as _session_failure_stage
         failure_stage=_session_failure_stage(error)
@@ -1557,7 +1559,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             # whose configured loop raised -- v02cpu-d3-rsihub-tasr26-20261115a,
             # PartEditRefused 43 s in -- ended with stop null and no session.
             report = _abort_ending(host, setup, report, error_type=failure_type,
-                                   failure_stage=failure_stage)
+                                   failure_stage=failure_stage, error_text=failure_message)
         if isinstance(error, ControllerStop):
             from rsiplat.compute.gateway import abort_active_leases
             request_stop()
@@ -1616,6 +1618,9 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     'http_status': failure_status,
                     'failure_stage': failure_stage,
                     **failure_detail,
+                    # The concrete text, when platform or plugin code wrote it,
+                    # with every real secret value removed (rsiplat.failure_text).
+                    **failure_message,
                 }
                 if placement_timeout is not None:
                     diagnostic['stop'] = PLACEMENT_TIMEOUT_STOP
@@ -1662,7 +1667,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 outcome={'terminal':True,'phase':'failed_before_worker_ready' if failed and not ready else 'runtime_entered' if ready else 'finished',
                     'controller_pid':os.getpid(),'error_type':failure_type,'worker_ready':ready,
                     'failure_frames':failure_frames,'http_status':failure_status,
-                    'failure_stage':failure_stage,**failure_detail}
+                    'failure_stage':failure_stage,**failure_detail,**failure_message}
                 with (episode/'outcome.json').open('x',encoding='utf-8') as output:
                     json.dump(outcome,output,indent=2);output.write('\n')
 
@@ -1765,7 +1770,7 @@ _SESSION_NOT_STARTED_STAGES = frozenset({"configuration", "provisioning", "task_
 POST_SESSION_ABORT_STOP = "post_session_error"
 
 
-def _abort_ending(host, setup, report, *, error_type, failure_stage):
+def _abort_ending(host, setup, report, *, error_type, failure_stage, error_text=None):
     """The run report for a run that aborted for a reason other than evaluator
     infrastructure or an operator's stop.
 
@@ -1773,8 +1778,10 @@ def _abort_ending(host, setup, report, *, error_type, failure_stage):
     ``runtime_failure.json`` is written -- but it no longer ends with ``stop:
     null``. The stop is the stage's own (``agent_cpu.SESSION_FAILURE_STOPS``:
     ``configured_loop_error``, ``task_setup_error``, ...); ``abort`` carries the
-    stage and the error's type (never its message, which can hold a credential
-    or private data); and the session record says how the Agent session ended,
+    stage and the error's type, and its text when platform or plugin code wrote
+    it, redacted by the controller's real secret values (``error_text``, from
+    :func:`_failure_message`; any other message is withheld because it can
+    hold a credential or private data); and the session record says how the Agent session ended,
     or ``not_started`` when the abort came before it. Nothing is handed over:
     unlike the configured endings, nobody chose to end the research here.
     """
@@ -1787,7 +1794,7 @@ def _abort_ending(host, setup, report, *, error_type, failure_stage):
         stop, stage = POST_SESSION_ABORT_STOP, "after_session"
     else:
         stop, stage = "unclassified_error", None
-    abort = {"failure_stage": stage, "error_type": str(error_type or "")}
+    abort = {"failure_stage": stage, "error_type": str(error_type or ""), **dict(error_text or {})}
     if returned:
         # The session ended on its own terms and reported; the abort came after.
         session = {"agent_stop": prior.get("agent_stop") or prior["stop"],
@@ -2003,6 +2010,23 @@ def _failure_detail(error):
     return out
 
 
+def _failure_message(error):
+    """The error's own text, for an operator, or nothing.
+
+    Kept only when platform or plugin code raised it (or it is a refusal built
+    from names), and redacted by every real secret value the controller holds
+    -- see :mod:`rsiplat.failure_text`. Everything :func:`_failure_detail`
+    says about a message nobody vouches for still holds: such a message is
+    not recorded, because a value redaction cannot catch is exactly the one
+    nobody listed. Never raises: reporting must not mask the failure.
+    """
+    try:
+        from rsiplat.failure_text import failure_text
+        return failure_text(error)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _capability_refusal(error):
     """The observation preflight's refusal, which is the one message printed.
 
@@ -2134,9 +2158,12 @@ def main(argv=None):
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report.get("ok") is True else 1
     except (ValueError, KeyError, TypeError, OSError) as error:
-        # The message is still withheld: it can carry a provider credential or
-        # a configuration value. Nothing else about the failure can, so
-        # everything else is now reported. A configuration check fails before a
+        # A message nobody vouches for is still withheld: it can carry a
+        # provider credential or a configuration value. The text platform or
+        # plugin code wrote is reported as ``error``, redacted by every real
+        # secret value the controller holds (_failure_message); without it
+        # AIME26 run b's log never said which credential was missing.
+        # Everything else about the failure is reported too. A configuration check fails before a
         # run directory exists, so control/runtime_failure.json -- which has
         # carried these same frames for runtime failures all along -- is never
         # written, and a type plus a sentence that names neither a check nor a
@@ -2153,7 +2180,8 @@ def main(argv=None):
                           "failure_frames": _failure_frames(error),
                           "http_status": _failure_status(error),
                           **_failure_detail(error),
-                          **_capability_refusal(error),
+                          # A refusal is already the whole text; the same words twice is noise.
+                          **(_capability_refusal(error) or _failure_message(error)),
                           "message": "configuration or run startup failed; inspect the selected configuration and retained run evidence"}))
         return 2
 

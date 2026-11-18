@@ -241,8 +241,11 @@ def _verdict(run: Path, paths: _Paths) -> dict:
         out.update(ok=None, stop=None)
     failure = paths.load(run / "control" / "runtime_failure.json")
     if isinstance(failure, dict) and failure.get("error_type"):
-        # The type only: the message can carry a configuration value.
         out["failure_type"] = str(failure["error_type"])
+        # The text only when the controller kept it: written by platform or
+        # plugin code and already redacted by real secret values (rsiplat.failure_text).
+        if isinstance(failure.get("error"), str):
+            out["failure_error"] = failure["error"]
     child = _load(run.parent / "child.json") if run.name == "run" else None
     if isinstance(child, dict) and child.get("schema_version", "").startswith("rsiplat.child_run"):
         out["child_state"] = child.get("state")
