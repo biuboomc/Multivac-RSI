@@ -2,7 +2,10 @@
 
 The evaluator owns this runtime.  It deliberately retains only structural
 receipts: task IDs, timing, score and fixed error categories.  Screenshots,
-instructions, model completions and typed text never leave the unit.
+instructions, model completions and typed text never leave the unit.  Each
+task's own record (``task-<domain>-<task id>/result.json`` beside the round's
+receipt) is of the same kind: scalars plus references to what upstream left in
+the unit, never its contents.
 
 Where it runs. The control host has no ``/dev/kvm`` and cannot open TCP into a
 unit, so nothing here starts a VM or talks to one. Each scored candidate holds
@@ -60,6 +63,12 @@ _RELAY_LOG_PATH = _WORK_ROOT + "/relay.log"
 #: The VM image boots ``/System.qcow2`` through an overlay it creates itself.
 _VM_DISK = "/System.qcow2"
 _NETWORKS = frozenset({"default", "none"})
+#: One record per task, in the round's own evaluation directory.
+TASK_RECORD_SCHEMA = "rsiplat.osworld.task-record.v1"
+TASK_RECORD_FILE = "result.json"
+#: A record holds scalars and references only; this bounds it even so.
+MAX_TASK_RECORD_ARTIFACTS = 64
+MAX_TASK_RECORD_BYTES = 64 << 10
 
 
 class OsWorldRunnerError(RuntimeError):
@@ -216,6 +225,12 @@ class TaskResult:
     invalid_replies: int = 0
     #: Set only when the loop ended the task on a screenshot the endpoint would refuse.
     screenshot_invalid: Mapping[str, object] | None = None
+    #: How many actions of each kind ran, the loop's own count.
+    action_kinds: Mapping[str, int] = field(default_factory=dict)
+    #: References to what upstream left in this task's unit cache; never its contents.
+    artifacts: Mapping[str, object] | None = None
+    #: The task ran out of its own time, in the unit or at the Host's exec bound.
+    timed_out: bool = False
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -412,6 +427,14 @@ def _secrets(endpoint: DriverEndpoint | None) -> tuple[str, ...]:
 
 
 _SCREENSHOT_CHECKS = frozenset({"empty", "signature", "size"})
+_ACTION_KIND = re.compile(r"[a-z_]{1,24}\Z")
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+MAX_ARTIFACT_PATH = 120
+
+
+def _empty_artifacts() -> dict[str, object]:
+    """No artifact references: what a task that left nothing describable reports."""
+    return {"files": [], "count": 0, "bytes": 0, "truncated": False}
 
 
 def _screenshot_facts(value: object) -> dict[str, object]:
@@ -421,6 +444,60 @@ def _screenshot_facts(value: object) -> dict[str, object]:
             or not isinstance(value["head"], str) or not re.fullmatch(r"[0-9a-f]{0,16}", value["head"])):
         raise OsWorldRunnerError("loop_result_invalid")
     return {"check": value["check"], "bytes": value["bytes"], "head": value["head"]}
+
+
+def _action_kinds(value: object) -> dict[str, int]:
+    """The loop's per-kind action counts, kept only where they are well formed."""
+    if not isinstance(value, dict):
+        return {}
+    return {key: item for key, item in sorted(value.items())
+            if isinstance(key, str) and _ACTION_KIND.fullmatch(key) and type(item) is int and item >= 0}
+
+
+def _artifact_reference(value: object) -> str | None:
+    """A cached file's relative path as the unit named it, or ``None``.
+
+    Spaces and other printable characters are kept -- a pulled file carries the
+    name upstream gave it -- while anything that would not be a plain relative
+    name inside the task cache is dropped.
+    """
+    if not isinstance(value, str) or not 0 < len(value) <= MAX_ARTIFACT_PATH or value.startswith("/"):
+        return None
+    parts = PurePosixPath(value).parts
+    if not parts or ".." in parts or any(not part.isprintable() or "\\" in part for part in parts):
+        return None
+    return value
+
+
+def _artifact_manifest(value: object) -> dict[str, object]:
+    """The loop's artifact references, bounded and sanitized.
+
+    A manifest the loop could not build, or one that arrives malformed, is
+    dropped: it is attribution evidence, never part of the score, so it may not
+    end a task the way :func:`_screenshot_facts` ends an invalid result line.
+    """
+    if not isinstance(value, dict):
+        return _empty_artifacts()
+    files: list[dict[str, object]] = []
+    raw = value.get("files")
+    for item in (raw if isinstance(raw, list) else [])[:MAX_TASK_RECORD_ARTIFACTS]:
+        if not isinstance(item, dict):
+            continue
+        name, size, digest = _artifact_reference(item.get("path")), item.get("bytes"), item.get("sha256")
+        if name is None or type(size) is not int or size < 0:
+            continue
+        entry: dict[str, object] = {"path": name, "bytes": size}
+        if isinstance(digest, str) and _SHA256.fullmatch(digest):
+            entry["sha256"] = digest
+        files.append(entry)
+    count, total = value.get("count"), value.get("bytes")
+    described = len(files)
+    return {
+        "files": files,
+        "count": count if type(count) is int and count >= described else described,
+        "bytes": total if type(total) is int and total >= 0 else sum(int(item["bytes"]) for item in files),
+        "truncated": bool(value.get("truncated")) or (type(count) is int and count > described),
+    }
 
 
 def parse_loop_result(stdout: str) -> dict[str, object]:
@@ -447,8 +524,59 @@ def parse_loop_result(stdout: str) -> dict[str, object]:
     timings = value.get("timings") if isinstance(value.get("timings"), dict) else {}
     return {"score": float(score), "scored": scored, "steps": steps, "invalid_replies": invalid,
             "error": error[:80] if isinstance(error, str) else None, "screenshot_invalid": facts,
+            "action_kinds": _action_kinds(value.get("action_kinds")),
+            "artifacts": _artifact_manifest(value.get("artifacts")),
             "timings": {str(key): float(item) for key, item in timings.items()
                         if isinstance(item, (int, float)) and not isinstance(item, bool)}}
+
+
+def task_record_dirname(task: TaskSpec) -> str:
+    """``task-<domain>-<task id>``, the per-task evidence directory other packages also write."""
+    return "task-" + _record_name(task.category) + "-" + _record_name(task.task_id)
+
+
+def _record_name(value: str) -> str:
+    safe = "".join(char if char.isalnum() or char in "._-" else "_" for char in str(value))
+    return (safe[:96] or "unnamed")
+
+
+def task_record(result: TaskResult, *, timings: Mapping[str, float] | None = None) -> dict[str, object]:
+    """One task's record: which task, what it scored, why, and what it left behind.
+
+    The round's own ``receipt.json`` sits beside these records and states the
+    split and the purpose, so a record repeats neither.
+    """
+    return {
+        "schema_version": TASK_RECORD_SCHEMA, "domain": result.category, "task_id": result.task_id,
+        "score": result.score, "scored": result.scored, "error": result.error, "timed_out": result.timed_out,
+        "steps": result.steps, "action_kinds": dict(result.action_kinds or {}),
+        "invalid_replies": result.invalid_replies, "elapsed_s": result.elapsed_s,
+        "timings": {str(key): float(item) for key, item in dict(timings or {}).items()},
+        "screenshot_invalid": dict(result.screenshot_invalid) if result.screenshot_invalid else None,
+        "artifacts": dict(result.artifacts) if result.artifacts else _empty_artifacts(),
+    }
+
+
+def write_task_record(directory: str | Path, record: Mapping[str, object]) -> bool:
+    """Write one task's record; a record that cannot be written never fails its task.
+
+    The record is bounded: over :data:`MAX_TASK_RECORD_BYTES` its artifact
+    references are dropped (their totals stay) rather than the scalars that say
+    what the task scored.
+    """
+    try:
+        value = dict(record)
+        text = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        if len(text.encode("utf-8")) > MAX_TASK_RECORD_BYTES:
+            artifacts = dict(value.get("artifacts") or _empty_artifacts())
+            value["artifacts"] = {**artifacts, "files": [], "truncated": True}
+            text = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        target = Path(directory)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / TASK_RECORD_FILE).write_text(text, encoding="utf-8")
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 class OsWorldUnitRunner:
@@ -470,6 +598,9 @@ class OsWorldUnitRunner:
         self.containers = containers
         #: Per-task timings of the last :meth:`run_task` calls, receipt-safe numbers only.
         self.timings: list[dict[str, float]] = []
+        #: Records written and records a filesystem refused, for the round's receipt.
+        self.records_written = 0
+        self.records_failed = 0
 
     # ---------------------------------------------------------------- pieces
     def _exec(self, name: str, argv: Sequence[str], *, timeout_s: float, input_text: str | None = None,
@@ -542,11 +673,16 @@ class OsWorldUnitRunner:
 
     def run_task(self, loop: str, task: TaskSpec, *, harness: str, endpoint: DriverEndpoint | None = None,
                  scripted_actions: Sequence[Mapping[str, object]] | None = None,
-                 screenshot_to: str | Path | None = None) -> TaskResult:
+                 screenshot_to: str | Path | None = None,
+                 record_dir: str | Path | None = None) -> TaskResult:
         """One task on a fresh VM container; ``scripted_actions`` replaces the model (smoke tests only).
 
         ``screenshot_to`` copies the task's first screenshot out of the unit --
         an operator's smoke check, never part of a scored evaluation.
+
+        ``record_dir``, when given, receives this task's own record
+        (:func:`task_record`): without it a round keeps only its aggregate, and
+        which task changed between two rounds cannot be told afterwards.
         """
         if (endpoint is None) == (scripted_actions is None):
             raise ValueError("an OSWorld task runs with a model endpoint or a scripted action list")
@@ -559,6 +695,9 @@ class OsWorldUnitRunner:
         timings: dict[str, float] = {}
         steps, score, scored, error, invalid = 0, 0.0, False, None, 0
         shot = None
+        kinds: Mapping[str, int] = {}
+        artifacts: Mapping[str, object] = _empty_artifacts()
+        timed_out = False
         try:
             payload = self._task_bytes(task)
             request = {
@@ -585,11 +724,14 @@ class OsWorldUnitRunner:
                                     timeout_s=settings.vm_ready_timeout_s + settings.task_timeout_s + 600,
                                     secrets=secrets, check=False)
                 if result.timed_out:
+                    timed_out = True
                     raise OsWorldRunnerError("task_timeout")
                 parsed = parse_loop_result(result.stdout)
                 steps, score, scored, error = parsed["steps"], parsed["score"], parsed["scored"], parsed["error"]
                 invalid = parsed["invalid_replies"]
                 shot = parsed["screenshot_invalid"]
+                kinds, artifacts = parsed["action_kinds"], parsed["artifacts"]
+                timed_out = timed_out or error == "task_timeout"
                 timings.update(parsed["timings"])
                 if screenshot_to is not None:
                     self.containers.copy_out(loop, work + "/first.png", Path(screenshot_to), secrets=secrets)
@@ -603,14 +745,24 @@ class OsWorldUnitRunner:
             self._exec(loop, ["rm", "-rf", "--", work], timeout_s=60, check=False)
         timings["task_s"] = round(time.monotonic() - started, 3)
         self.timings.append(timings)
-        return TaskResult(category=task.category, task_id=task.task_id, score=score, scored=scored, steps=steps,
-                          elapsed_s=timings["task_s"], error=error, invalid_replies=invalid,
-                          screenshot_invalid=shot)
+        outcome = TaskResult(category=task.category, task_id=task.task_id, score=score, scored=scored, steps=steps,
+                             elapsed_s=timings["task_s"], error=error, invalid_replies=invalid,
+                             screenshot_invalid=shot, action_kinds=kinds, artifacts=artifacts, timed_out=timed_out)
+        if record_dir is not None:
+            written = write_task_record(record_dir, task_record(outcome, timings=timings))
+            self.records_written += int(written)
+            self.records_failed += int(not written)
+        return outcome
 
-    def evaluate(self, harness_path: str | Path, tasks: Sequence[TaskSpec], endpoint: DriverEndpoint) -> list[TaskResult]:
+    def evaluate(self, harness_path: str | Path, tasks: Sequence[TaskSpec], endpoint: DriverEndpoint, *,
+                 record_dir: str | Path | None = None) -> list[TaskResult]:
+        """Every task of one candidate, each leaving its own record under ``record_dir``."""
         harness = _harness_prompt(Path(harness_path).resolve())
+        root = Path(record_dir) if record_dir is not None else None
         with self.loop(endpoint) as loop:
-            return [self.run_task(loop, task, harness=harness, endpoint=endpoint) for task in tasks]
+            return [self.run_task(loop, task, harness=harness, endpoint=endpoint,
+                                  record_dir=None if root is None else root / task_record_dirname(task))
+                    for task in tasks]
 
 
 def aggregate_task_results(results: Sequence[TaskResult]) -> dict[str, float]:
@@ -625,8 +777,10 @@ def aggregate_task_results(results: Sequence[TaskResult]) -> dict[str, float]:
 
 
 __all__ = [
-    "DriverEndpoint", "ModelRequestFailure", "OsWorldProviderUnavailable", "OsWorldRunnerError", "OsWorldUnitRunner",
-    "RunnerSettings", "TASK_PROFILE_SCHEMA", "TARGET_RUNTIME", "TaskResult", "TaskSpec", "UPSTREAM_COMMIT",
-    "UPSTREAM_REPOSITORY", "aggregate_task_results", "desktop_env_digest", "load_task_profile",
-    "osworld_harness_manifest", "parse_loop_result", "parse_task", "task_input_manifest", "validate_osworld_harness",
+    "DriverEndpoint", "MAX_TASK_RECORD_ARTIFACTS", "MAX_TASK_RECORD_BYTES", "ModelRequestFailure",
+    "OsWorldProviderUnavailable", "OsWorldRunnerError", "OsWorldUnitRunner", "RunnerSettings",
+    "TASK_PROFILE_SCHEMA", "TASK_RECORD_FILE", "TASK_RECORD_SCHEMA", "TARGET_RUNTIME", "TaskResult", "TaskSpec",
+    "UPSTREAM_COMMIT", "UPSTREAM_REPOSITORY", "aggregate_task_results", "desktop_env_digest", "load_task_profile",
+    "osworld_harness_manifest", "parse_loop_result", "parse_task", "task_input_manifest", "task_record",
+    "task_record_dirname", "validate_osworld_harness", "write_task_record",
 ]

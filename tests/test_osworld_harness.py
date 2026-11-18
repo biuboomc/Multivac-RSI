@@ -434,7 +434,8 @@ def test_the_unit_loop_attaches_to_the_sibling_vm_and_reports_structure_only():
     parsed = runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
         {"score": 1, "scored": True, "steps": 2, "error": None, "timings": {"x": 1}, "instruction": "dropped"}))
     assert parsed == {"score": 1.0, "scored": True, "steps": 2, "invalid_replies": 0, "error": None,
-                      "screenshot_invalid": None, "timings": {"x": 1.0}}
+                      "screenshot_invalid": None, "timings": {"x": 1.0}, "action_kinds": {},
+                      "artifacts": {"files": [], "count": 0, "bytes": 0, "truncated": False}}
     assert runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
         {"score": 0, "scored": True, "steps": 1, "invalid_replies": 3, "error": None}))["invalid_replies"] == 3
     with pytest.raises(runner.OsWorldRunnerError, match="loop_result_invalid"):
@@ -754,3 +755,238 @@ def test_guest_commands_go_to_the_vm_servers_execute_endpoint(monkeypatch):
     assert loop.configure_guest_proxy(environment, {"https_proxy": "http://192.0.2.10:3128"}) == 200.0
     (url, body), = sent
     assert url == "http://localhost:5000/execute" and body["shell"] is False and body["command"][:2] == ["bash", "-c"]
+
+
+# ------------------------------------------- one per-task record for every scored task
+def _loop_line(runner, **fields):
+    """The loop's result line as a finished task prints it."""
+    value = {"score": 0.0, "scored": True, "steps": 2, "error": None, "invalid_replies": 0,
+             "timings": {"vm_ready_s": 41.5, "evaluated_s": 120.0},
+             "action_kinds": {"click": 1, "done": 1},
+             "artifacts": {"files": [{"path": "unit-task/result.txt", "bytes": 12, "sha256": "a" * 64}],
+                           "count": 1, "bytes": 12, "truncated": False}}
+    value.update(fields)
+    return runner.RESULT_MARKER + json.dumps(value)
+
+
+def _unit(tmp_path, device):
+    from rsiplat.compute.containers import LeaseContainers
+
+    runner, source, entry, _ = _source_and_profile(tmp_path)
+    settings = runner.RunnerSettings(vm_image=VM_IMAGE, env_image=ENV_IMAGE, path_to_vm="/data/vms/Ubuntu.qcow2")
+    unit = runner.OsWorldUnitRunner(settings, source_root=source, containers=LeaseContainers(device, label="t"))
+    endpoint = runner.DriverEndpoint("http://control.test:1/v1", "scoped-key-value", "m", 60, scope_id="s",
+                                     transport="shared_file", bridge_root="/workspace/mount_space/bridge-1")
+    return runner, unit, runner.parse_task(source, entry), endpoint
+
+
+def test_each_task_of_a_round_leaves_its_own_record(tmp_path):
+    """Which task changed between two rounds is knowable only from these records.
+
+    The gate decides on one task of thirty; a round that keeps just its
+    aggregate cannot say which task that was, nor attribute an agent error.
+    """
+    device = _RecordingDevice(tmp_path, loop_stdout="noise\n" + _loop_line(_runner_module(), score=1.0))
+    runner, unit, task, endpoint = _unit(tmp_path, device)
+    round_dir = tmp_path / "evaluation_runs/att-0000000000"
+    results = unit.evaluate(_target_harness(tmp_path / "harness"), [task], endpoint, record_dir=round_dir)
+    assert (results[0].score, results[0].scored, results[0].timed_out) == (1.0, True, False)
+    assert results[0].action_kinds == {"click": 1, "done": 1}
+    text = (round_dir / "task-chrome-unit-task/result.json").read_text(encoding="utf-8")
+    record = json.loads(text)
+    assert record["schema_version"] == runner.TASK_RECORD_SCHEMA
+    assert (record["domain"], record["task_id"]) == ("chrome", "unit-task")
+    assert (record["score"], record["scored"], record["error"], record["timed_out"]) == (1.0, True, None, False)
+    assert (record["steps"], record["invalid_replies"]) == (2, 0)
+    assert record["action_kinds"] == {"click": 1, "done": 1}
+    assert record["timings"]["vm_ready_s"] == 41.5 and record["elapsed_s"] >= 0.0
+    assert record["artifacts"] == {"files": [{"path": "unit-task/result.txt", "bytes": 12, "sha256": "a" * 64}],
+                                   "count": 1, "bytes": 12, "truncated": False}
+    assert (unit.records_written, unit.records_failed) == (1, 0)
+    # References and scalars only: no instruction, no screenshot, no cached file.
+    assert "Perform the requested visible UI work" not in text
+    assert not device.named("compute.container.copy_out")
+
+
+def test_a_task_that_scored_nothing_is_recorded_with_why(tmp_path):
+    """A silent zero is the case attribution needs most."""
+    device = _RecordingDevice(tmp_path, loop_stdout="no result line")
+    runner, unit, task, endpoint = _unit(tmp_path, device)
+    round_dir = tmp_path / "round"
+    results = unit.evaluate(_target_harness(tmp_path / "harness"), [task], endpoint, record_dir=round_dir)
+    record = json.loads((round_dir / "task-chrome-unit-task/result.json").read_text(encoding="utf-8"))
+    assert results[0].error == "loop_result_missing"
+    assert (record["error"], record["scored"], record["score"]) == ("loop_result_missing", False, 0.0)
+    assert record["artifacts"] == {"files": [], "count": 0, "bytes": 0, "truncated": False}
+    assert record["action_kinds"] == {}
+
+
+def test_a_task_the_host_cut_off_is_recorded_as_timed_out(tmp_path):
+    class _TimingOut(_RecordingDevice):
+        def __call__(self, capability_id, **arguments):
+            if (capability_id == "compute.container.exec"
+                    and arguments["argv"][:2] == ["python3", "/opt/rsi-osworld/unit_loop.py"]):
+                self.calls.append((capability_id, arguments))
+                return {"exit_code": -1, "stdout": "", "stderr": "", "timed_out": True}
+            return super().__call__(capability_id, **arguments)
+
+    device = _TimingOut(tmp_path, loop_stdout="")
+    runner, unit, task, endpoint = _unit(tmp_path, device)
+    round_dir = tmp_path / "round"
+    unit.evaluate(_target_harness(tmp_path / "harness"), [task], endpoint, record_dir=round_dir)
+    record = json.loads((round_dir / "task-chrome-unit-task/result.json").read_text(encoding="utf-8"))
+    assert (record["error"], record["timed_out"], record["scored"]) == ("task_timeout", True, False)
+
+
+def test_a_record_that_cannot_be_written_never_fails_its_task(tmp_path):
+    device = _RecordingDevice(tmp_path, loop_stdout=_loop_line(_runner_module(), score=1.0))
+    runner, unit, task, endpoint = _unit(tmp_path, device)
+    blocked = tmp_path / "blocked"
+    blocked.write_text("a file where a record directory would go\n", encoding="utf-8")
+    results = unit.evaluate(_target_harness(tmp_path / "harness"), [task], endpoint, record_dir=blocked)
+    assert results[0].score == 1.0 and (unit.records_written, unit.records_failed) == (0, 1)
+
+
+def test_a_record_is_bounded_and_keeps_its_scalars(tmp_path):
+    runner = _runner_module()
+    oversized = runner.TaskResult("chrome", "unit-task", 1.0, True, 3, 9.5, None, artifacts={
+        "files": [{"path": "f" * 120, "bytes": 1} for _ in range(4000)],
+        "count": 4000, "bytes": 4000, "truncated": False})
+    directory = tmp_path / "task-chrome-unit-task"
+    assert runner.write_task_record(directory, runner.task_record(oversized)) is True
+    written = directory / runner.TASK_RECORD_FILE
+    assert written.stat().st_size <= runner.MAX_TASK_RECORD_BYTES
+    record = json.loads(written.read_text(encoding="utf-8"))
+    assert record["score"] == 1.0 and record["steps"] == 3
+    assert record["artifacts"]["files"] == [] and record["artifacts"]["truncated"] is True
+    assert record["artifacts"]["count"] == 4000
+
+
+def test_the_scorer_gives_each_round_its_own_record_directory(tmp_path, monkeypatch):
+    """The round directory the Host already passes is where the records belong."""
+    from contextlib import contextmanager, nullcontext
+
+    evaluation = _adapter_module()
+    runner, source, entry, _ = _source_and_profile(tmp_path)
+    task = runner.parse_task(source, entry)
+    harness = _target_harness(tmp_path / "harness")
+    captured = {}
+
+    class _Runner:
+        def __init__(self, settings, *, source_root, containers):
+            captured["containers"] = containers
+
+        def evaluate(self, candidate, tasks, endpoint, *, record_dir=None):
+            captured["record_dir"] = None if record_dir is None else Path(record_dir)
+            return [runner.TaskResult("chrome", "unit-task", 0.25, True, 1, 0.1, None)]
+
+    @contextmanager
+    def _lease(container_host, unit, *, label="osworld"):
+        yield "compute", "lease", "boxes"
+
+    monkeypatch.setattr(evaluation, "container_lease", _lease)
+    monkeypatch.setattr(evaluation.OsWorldHarnessScorer, "_session_driver",
+                        lambda self, compute=None, lease=None: nullcontext("endpoint"))
+    settings = runner.RunnerSettings(vm_image=VM_IMAGE, env_image=ENV_IMAGE, path_to_vm="/data/vms/Ubuntu.qcow2")
+    scorer = evaluation.OsWorldHarnessScorer(object(), source_root=source, tasks=(task,), settings=settings,
+                                             input_manifest=runner.task_input_manifest((task,)), driver=_driver(),
+                                             driver_transport=_transport(), runner_factory=_Runner,
+                                             container_host=object(), container_unit={"image": "unit:1"})
+    scorer.baseline_reference = harness
+    results = scorer(harness, baseline=True, run_dir=tmp_path / "evaluation_runs/ref-1")
+    assert results[0].score == 0.25
+    assert captured["record_dir"] == tmp_path / "evaluation_runs/ref-1"
+
+
+def test_the_receipt_counts_a_rounds_records_without_naming_a_task(tmp_path):
+    evaluation = _adapter_module()
+    runner = _runner_module()
+    baseline = _target_harness(tmp_path / "baseline")
+    task = runner.TaskSpec("chrome", "unit-task", "evaluation_examples/examples/chrome/unit-task.json", "d" * 64)
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "baseline-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            result = runner.TaskResult("chrome", "unit-task", 0.5, True, 1, 0.2, None)
+            runner.write_task_record(Path(run_dir) / runner.task_record_dirname(task), runner.task_record(result))
+            return [result]
+
+    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", split="unit",
+                                                baseline_receipt_path=tmp_path / "baseline-receipt.json")
+    receipt = adapter.score(baseline, {"split": "unit", "execution_context": {"purpose": "reference",
+                            "candidate_sha256": "baseline-digest"}}, run_dir=tmp_path / "reference")
+    assert receipt.metadata["task_records"] == 1 and receipt.metrics["overall_score"] == pytest.approx(0.5)
+    assert "unit-task" not in (tmp_path / "reference/receipt.json").read_text(encoding="utf-8")
+
+
+def test_the_loop_describes_the_task_cache_by_reference_only(tmp_path):
+    """Upstream's per-task cache holds task content, so only paths, sizes and digests are kept."""
+    loop = _loop_module()
+    cache = tmp_path / "cache/unit-task"
+    cache.mkdir(parents=True)
+    (cache / "gold.txt").write_bytes(b"gold answer bytes")
+    (cache / "pulled.bin").write_bytes(b"\x00" * 64)
+    manifest = loop.cache_artifacts(tmp_path / "cache", max_digest_bytes=20)
+    assert (manifest["count"], manifest["bytes"], manifest["truncated"]) == (2, 17 + 64, False)
+    entries = {item["path"]: item for item in manifest["files"]}
+    assert set(entries) == {"unit-task/gold.txt", "unit-task/pulled.bin"}
+    assert entries["unit-task/gold.txt"]["sha256"] == hashlib.sha256(b"gold answer bytes").hexdigest()
+    assert "sha256" not in entries["unit-task/pulled.bin"]  # over the digest bound
+    assert "gold answer" not in json.dumps(manifest)
+    bounded = loop.cache_artifacts(tmp_path / "cache", limit=1)
+    assert len(bounded["files"]) == 1 and bounded["count"] == 2 and bounded["truncated"] is True
+    # A cache that is missing, unreadable or not a path at all is not a failure.
+    assert loop.cache_artifacts(tmp_path / "absent") == {"files": [], "count": 0, "bytes": 0, "truncated": False}
+    assert loop.cache_artifacts(None)["count"] == 0
+
+
+def test_a_finished_task_reports_its_action_kinds_and_its_cache(tmp_path, monkeypatch):
+    cache = tmp_path / "cache/unit-task"
+    cache.mkdir(parents=True)
+    (cache / "out.txt").write_bytes(b"xxxxx")
+    result, executed, _ = _run_loop(tmp_path, monkeypatch, [_MARKUP_WRAPPED, _FENCED_WITH_PROSE, "DONE"])
+    assert executed == ["pyautogui.click(3, 4)", "DONE"]
+    assert result["action_kinds"] == {"click": 1, "done": 1, "invalid": 1}
+    assert result["artifacts"]["files"] == [{"path": "unit-task/out.txt", "bytes": 5,
+                                             "sha256": hashlib.sha256(b"xxxxx").hexdigest()}]
+    runner = _runner_module()
+    parsed = runner.parse_loop_result(_loop_module().RESULT_MARKER + json.dumps(result))
+    assert parsed["action_kinds"] == result["action_kinds"] and parsed["artifacts"] == result["artifacts"]
+
+
+@pytest.mark.parametrize("artifacts", [
+    None, "none", 7, {}, {"files": "not a list"}, {"files": [["path"]]},
+    {"files": [{"path": "/absolute", "bytes": 1}]}, {"files": [{"path": "../escape", "bytes": 1}]},
+    {"files": [{"path": "bad\u0000name", "bytes": 1}]}, {"files": [{"path": "win\\\\path", "bytes": 1}]},
+    {"files": [{"path": "", "bytes": 1}]}, {"files": [{"path": "ok", "bytes": -1}]},
+    {"files": [{"path": "ok", "bytes": True}]}, {"files": [{"path": "ok"}]},
+])
+def test_a_malformed_artifact_manifest_is_dropped_and_the_task_still_scores(artifacts):
+    """Attribution evidence may never cost a score: unlike the result line, it is not fatal."""
+    loop, runner = _loop_module(), _runner_module()
+    parsed = runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
+        {"score": 1, "scored": True, "steps": 1, "error": None, "artifacts": artifacts,
+         "action_kinds": {"click": 1, "Bad Kind": 1, "x": -1, "y": True, "toolongkindnamethatkeepsgoingforever": 1}}))
+    assert parsed["score"] == 1.0 and parsed["scored"] is True
+    assert parsed["artifacts"]["files"] == []
+    assert parsed["action_kinds"] == {"click": 1}
+
+
+def test_a_digest_that_is_not_a_digest_leaves_the_reference_in_place():
+    loop, runner = _loop_module(), _runner_module()
+    parsed = runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
+        {"score": 0, "scored": True, "steps": 0, "error": None,
+         "artifacts": {"files": [{"path": "unit-task/a.txt", "bytes": 4, "sha256": "zz"}],
+                       "count": 9, "bytes": 40, "truncated": False}}))
+    assert parsed["artifacts"]["files"] == [{"path": "unit-task/a.txt", "bytes": 4}]
+    # A pulled file keeps the name upstream gave it, spaces included.
+    kept = runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
+        {"score": 0, "scored": True, "steps": 0, "error": None,
+         "artifacts": {"files": [{"path": "unit-task/My Report.ods", "bytes": 7}]}}))
+    assert kept["artifacts"] == {"files": [{"path": "unit-task/My Report.ods", "bytes": 7}],
+                                 "count": 1, "bytes": 7, "truncated": False}
+    assert parsed["artifacts"]["count"] == 9 and parsed["artifacts"]["truncated"] is True

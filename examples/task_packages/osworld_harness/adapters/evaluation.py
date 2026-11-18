@@ -19,6 +19,7 @@ from .runner import (
     OsWorldUnitRunner,
     RunnerSettings,
     TARGET_RUNTIME,
+    TASK_RECORD_FILE,
     TaskResult,
     TaskSpec,
     aggregate_task_results,
@@ -38,6 +39,18 @@ REQUIRED_DEVICES = ("container", "kvm")
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def task_record_count(run_dir: str | Path) -> int:
+    """How many per-task records this round left, counted where they are written.
+
+    The receipt states it so a round that kept no record of a task is visible
+    without walking the run directory; the count names no task.
+    """
+    try:
+        return sum(1 for path in Path(run_dir).glob("task-*/" + TASK_RECORD_FILE) if path.is_file())
+    except OSError:
+        return 0
 
 
 def _safe_source_pin(value: Mapping[str, object] | None) -> dict[str, object]:
@@ -220,6 +233,7 @@ class OsWorldHarnessScorer:
                                  transport=endpoint.delivery, bridge_root=endpoint.bridge_root)
 
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path) -> list[TaskResult]:
+        """Every task of one candidate, each leaving its record in this round's ``run_dir``."""
         candidate = Path(candidate).resolve()
         self.candidate_digest(candidate)
         if baseline:
@@ -233,7 +247,7 @@ class OsWorldHarnessScorer:
         with container_lease(self.container_host, self.container_unit) as (compute, lease, boxes), \
                 self._session_driver(compute, lease) as endpoint:
             runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
-            return runner.evaluate(candidate, self.tasks, endpoint)
+            return runner.evaluate(candidate, self.tasks, endpoint, record_dir=Path(run_dir))
 
 
 class OsWorldHarnessAdapter:
@@ -285,6 +299,7 @@ class OsWorldHarnessAdapter:
             str(Path(run_dir) / "receipt.json"),
             {"tasks": len(results), "scored_tasks": sum(item.scored for item in results),
              "agent_errors": sum(item.error is not None for item in results),
+             "task_records": task_record_count(run_dir),
              "purpose": "reference" if reference else "candidate", "split": self.split},
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)
@@ -466,5 +481,5 @@ __all__ = [
     "ADAPTER", "CANDIDATE_KIND", "OsWorldHarnessAdapter", "OsWorldHarnessEvaluation", "OsWorldHarnessScorer",
     "REQUIRED_DEVICES", "bind_container_host", "container_device_config", "container_lease",
     "create_container_backend", "evaluator_fingerprint", "pin_runner_images", "register_osworld_evaluation",
-    "runner_settings_and_driver",
+    "runner_settings_and_driver", "task_record_count",
 ]

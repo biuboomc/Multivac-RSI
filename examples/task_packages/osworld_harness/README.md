@@ -46,6 +46,33 @@ Only structural results (score, executed actions, invalid replies, a fixed
 error category, timings) leave the unit. No task instruction, screenshot, model completion, typed content, or
 provider credential is written to evaluator receipts.
 
+## What each round records per task
+
+A round's receipt carries its aggregate; the decision it feeds is worth one
+task of thirty, so each task also leaves its own record beside that receipt:
+
+    <round dir>/task-<domain>-<task id>/result.json
+
+`rsiplat.osworld.task-record.v1`: the domain and task ID, the score and whether
+it counted, the fixed error category, whether the task ran out of time, the
+executed action count and the count per action kind, invalid replies, the
+elapsed time and the loop's timings, any refused-screenshot facts, and a
+bounded manifest of what upstream left in that task's cache inside the unit
+(`<task id>/<file>` with its size and, under 4 MiB, its SHA-256).
+
+Those cached files are the only per-task files OSWorld produces here -- no
+recording server runs (`recording_update="off"`) and no accessibility tree is
+requested -- and they may hold task content, so the record keeps references and
+scalars, never bytes: the cache goes with the unit. Records are evidence, not
+score: an unreadable cache, a malformed manifest or a directory that refuses to
+be written leaves the metric untouched, and the round's receipt states how many
+records it kept (`metadata.task_records`), naming no task.
+
+This record shape is written by the package, as WildClaw writes its own
+`task-<id>/result.json`. Two packages now agree on the convention without
+sharing code; a third is the point at which it should become one shared
+evaluation plugin helper instead of a third copy.
+
 ## What the task owner supplies
 
 - **Site values**: `osworld_provider` (`docker`), `osworld_vm_path` (the

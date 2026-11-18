@@ -19,14 +19,17 @@ does not.
   read files and state from the VM over the same ``localhost`` ports.
 
 The single stdout line ``RSI_OSWORLD_RESULT {...}`` carries only structural
-fields (score, executed-action count, invalid-reply count, a fixed error
-category, timings). Instructions,
-screenshots, model text and typed content stay in this container, apart from
-an explicitly requested first screenshot written to a container path.
+fields (score, executed-action count, action kinds, invalid-reply count, a
+fixed error category, timings, and a bounded manifest of what upstream left in
+this task's cache: relative path, size and digest, never contents).
+Instructions, screenshots, model text and typed content stay in this
+container, apart from an explicitly requested first screenshot written to a
+container path.
 """
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -48,6 +51,11 @@ _DEFAULT_SCREENSHOT_MAX_BYTES = 10 << 20
 #: How many times a screenshot that fails the check is taken again.
 SCREENSHOT_RETAKES = 2
 SCREENSHOT_RETAKE_WAIT_S = 1.0
+#: Bounds on the per-task artifact manifest: entries described, path length and
+#: the size above which a file is listed without a digest.
+MAX_ARTIFACTS = 64
+MAX_ARTIFACT_PATH = 120
+MAX_ARTIFACT_DIGEST_BYTES = 4 << 20
 
 
 class ModelRequestFailure(RuntimeError):
@@ -86,6 +94,57 @@ def screenshot_problem(data: object, *, max_bytes: int) -> str | None:
     if len(data) > max_bytes:
         return "size"
     return None
+
+
+def cache_artifacts(cache_dir: object, *, limit: int = MAX_ARTIFACTS,
+                    max_digest_bytes: int = MAX_ARTIFACT_DIGEST_BYTES) -> dict[str, object]:
+    """What upstream left in this task's cache, as bounded references.
+
+    Upstream writes a task's downloaded setup files and the files its evaluator
+    getters pull back out of the VM under ``cache_dir/<task id>/``. They are the
+    only per-task files OSWorld produces here (``recording_update="off"`` starts
+    no recording server and no a11y tree is requested), and they may hold task
+    content, so only each file's relative path, size and digest are described --
+    never its bytes. The cache lives in the unit and goes with it; the evaluator
+    keeps this manifest, not the files.
+    """
+    root = Path(str(cache_dir)) if isinstance(cache_dir, (str, Path)) else None
+    entries: list[dict[str, object]] = []
+    count = 0
+    total = 0
+    try:
+        paths = sorted(root.rglob("*")) if root is not None else []
+    except OSError:
+        paths = []
+    for path in paths:
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            size = path.stat().st_size
+        except OSError:
+            continue
+        count += 1
+        total += size
+        if len(entries) >= max(0, limit):
+            continue
+        entry: dict[str, object] = {"path": path.relative_to(root).as_posix()[:MAX_ARTIFACT_PATH], "bytes": size}
+        if size <= max_digest_bytes:
+            digest = _file_digest(path)
+            if digest is not None:
+                entry["sha256"] = digest
+        entries.append(entry)
+    return {"files": entries, "count": count, "bytes": total, "truncated": count > len(entries)}
+
+
+def _file_digest(path: Path) -> str | None:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
 
 
 def screenshot_facts(data: object, problem: str) -> dict[str, object]:
@@ -366,7 +425,8 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
         raise LoopError("request_needs_model_or_script")
     timings: dict[str, float] = {}
     result: dict[str, object] = {"score": 0.0, "scored": False, "steps": 0, "invalid_replies": 0, "error": None,
-                                 "timings": timings}
+                                 "timings": timings, "action_kinds": {}, "artifacts": None}
+    actions: list[str] = []
     invalid_limit = request.get("max_invalid_replies")
     limits = request.get("screenshot_limits") or {}
     max_bytes = int(limits.get("max_bytes", _DEFAULT_SCREENSHOT_MAX_BYTES))
@@ -400,7 +460,6 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
         except Exception as error:
             raise LoopError("task_setup_failed") from error
         timings["reset_s"] = round(time.monotonic() - started, 3)
-        actions: list[str] = []
         first = True
         try:
             for index in range(max_steps if scripted is None else len(scripted)):
@@ -459,6 +518,13 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
     except Exception:
         result["error"] = "task_execution_failed"
     finally:
+        # Attribution facts, never a reason to lose a score: a cache that cannot
+        # be described leaves an empty manifest and the result stands.
+        result["action_kinds"] = {kind: actions.count(kind) for kind in sorted(set(actions))}
+        try:
+            result["artifacts"] = cache_artifacts(request.get("cache_dir"))
+        except Exception:
+            result["artifacts"] = {"files": [], "count": 0, "bytes": 0, "truncated": False}
         try:
             environment.close()
         except Exception:
