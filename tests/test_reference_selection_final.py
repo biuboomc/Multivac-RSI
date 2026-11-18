@@ -74,7 +74,7 @@ class Scorer(HarborWeightsScorer):
                          candidate_authorizer=authorizer)
         self.scored = []
 
-    def _score(self, candidate, *, purpose, subject=None):
+    def _score(self, candidate, *, purpose, subject=None, split=None):
         content = (Path(candidate) / "model.safetensors").read_bytes()
         self.scored.append((content, purpose))
         return {"harbor_score": PRISTINE if content == b"pristine" else TRAINED,
