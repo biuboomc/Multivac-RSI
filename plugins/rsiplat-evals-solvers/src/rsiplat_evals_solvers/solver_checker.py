@@ -13,12 +13,23 @@ split: what it measures is the frozen copy, not the writable one staged for the
 Agent. ``agent_split: null`` declares a run with nothing Agent-visible --
 nothing is staged at all -- which is what a run with no Agent (an acceptance
 harness for an external algorithm) needs.
+
+A task package may declare what identifies one of its instances, under
+``task_spec.json`` ``extra.instance_fingerprints`` (:func:`fingerprint_declaration`):
+instance-file fields that hold its id and its target values, with the precision
+they are printed at. The plugin then records, while it freezes the splits, those
+values for every instance of every split, with which splits the Agent saw, which
+scored its feedback and which is final -- the platform's practice-carryover scan
+reads that record to say what a final candidate carries of the instances the
+Agent practised on (``rsiplat.practice_carryover``). The declaration names fields,
+never values; which fields identify an instance is the task's to say.
 """
 from __future__ import annotations
 
 from dataclasses import replace
 import hashlib
 import json
+import math
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -27,6 +38,129 @@ _SOLVER_FIELDS = {"argv", "time_limit_s", "grace_s", "overrun_s", "setup_s", "ou
                   "threads"}
 _CHECKER_FIELDS = {"argv", "timeout_s", "setup_s", "cpu", "mem_gb", "disk_gb", "threads"}
 _METRIC_FIELDS = {"id", "objective", "score", "infeasible_score", "scale_floor"}
+#: The ``task_spec.json`` ``extra`` key under which a task package declares what
+#: identifies one of its instances (:func:`fingerprint_declaration`).
+FINGERPRINT_DECLARATION = "instance_fingerprints"
+_DECLARATION_FIELDS = {"strings", "numbers", "note"}
+
+
+def _dotted(value, label):
+    """``a.b`` or ``a[*].b``: where values that define an instance sit in its JSON."""
+    if not isinstance(value, str) or not value or any(not part for part in value.replace("[*]", "").split(".")):
+        raise ValueError(label + " must be a dotted path such as target.lab or targets[*].lab")
+    return value
+
+
+def values_at(document, path):
+    """Every value at a dotted path; ``[*]`` steps through a list."""
+    current = [document]
+    for part in path.split("."):
+        star = part.endswith("[*]")
+        key = part[:-3] if star else part
+        nxt = []
+        for item in current:
+            if isinstance(item, dict) and key in item:
+                value = item[key]
+                if star:
+                    nxt.extend(value if isinstance(value, list) else [])
+                else:
+                    nxt.append(value)
+        current = nxt
+    return current
+
+
+def _instance_file(value, label):
+    path = PurePosixPath(value) if isinstance(value, str) else None
+    if (not value or path is None or path.is_absolute() or ".." in path.parts or path.as_posix() != value
+            or not value.endswith(".json")):
+        raise ValueError(label + " must be the relative path of a JSON file inside an instance")
+    return value
+
+
+def _is_number(value):
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def fingerprint_declaration(raw):
+    """A task package's ``instance_fingerprints`` declaration, checked.
+
+    ``strings`` lists ``{file, path}``: texts that identify an instance, such
+    as its id. ``numbers`` lists ``{file, path, decimals}``: a number or a list
+    of numbers that defines an instance, such as its target, printed at
+    ``decimals`` places. ``file`` is a JSON file in the instance directory and
+    ``path`` a dotted path into it (``targets[*].lab``). ``note`` is what a
+    reader of the scan should know about them. The instance directory's own
+    name is always recorded as one of its strings.
+    """
+    if not isinstance(raw, dict) or set(raw) - _DECLARATION_FIELDS:
+        raise ValueError("instance_fingerprints is {strings?, numbers?, note?}")
+    out = {"strings": [], "numbers": []}
+    for key, fields in (("strings", {"file", "path"}), ("numbers", {"file", "path", "decimals"})):
+        entries = raw.get(key, [])
+        if not isinstance(entries, list):
+            raise ValueError("instance_fingerprints.%s is a list" % key)
+        for index, entry in enumerate(entries):
+            label = "instance_fingerprints.%s[%d]" % (key, index)
+            if not isinstance(entry, dict) or set(entry) != fields:
+                raise ValueError(label + " is {" + ", ".join(sorted(fields)) + "}")
+            checked = {"file": _instance_file(entry["file"], label + ".file"),
+                       "path": _dotted(entry["path"], label + ".path")}
+            if key == "numbers":
+                decimals = entry["decimals"]
+                if isinstance(decimals, bool) or not isinstance(decimals, int) or not 0 <= decimals <= 12:
+                    raise ValueError(label + ".decimals is the printed precision, 0 to 12")
+                checked["decimals"] = decimals
+            out[key].append(checked)
+    if not out["strings"] and not out["numbers"]:
+        raise ValueError("instance_fingerprints declares no strings and no numbers")
+    note = raw.get("note", "")
+    if not isinstance(note, str):
+        raise ValueError("instance_fingerprints.note is text")
+    if note:
+        out["note"] = note
+    return out
+
+
+def instance_fingerprints(folder, declaration, name):
+    """``(strings, numbers, found)`` of one instance directory under a checked declaration.
+
+    ``found`` holds ``(kind, index)`` of each declared entry this instance had
+    a value for, so that a declaration no instance satisfies -- a mistyped
+    path -- is refused rather than recording nothing.
+    """
+    folder = Path(folder)
+    strings = [{"field": "instance directory name", "value": name}] if 4 <= len(name) <= 256 else []
+    seen = {name.lower()} if strings else set()
+    numbers, found, documents = [], set(), {}
+
+    def document(rel):
+        if rel not in documents:
+            path = folder / rel
+            documents[rel] = (json.loads(path.read_text(encoding="utf-8"))
+                              if path.is_file() and not path.is_symlink() else None)
+        return documents[rel]
+
+    for index, entry in enumerate(declaration["strings"]):
+        body = document(entry["file"])
+        for value in values_at(body, entry["path"]) if body is not None else ():
+            if isinstance(value, str) and 4 <= len(value) <= 256:
+                found.add(("strings", index))
+                if value.lower() not in seen:
+                    seen.add(value.lower())
+                    strings.append({"field": entry["file"] + ":" + entry["path"], "value": value})
+    for index, entry in enumerate(declaration["numbers"]):
+        body = document(entry["file"])
+        for value in values_at(body, entry["path"]) if body is not None else ():
+            if _is_number(value):
+                row = [value]
+            elif isinstance(value, list) and 1 <= len(value) <= 64 and all(_is_number(v) for v in value):
+                row = list(value)
+            else:
+                continue
+            found.add(("numbers", index))
+            numbers.append({"field": entry["file"] + ":" + entry["path"], "values": row,
+                            "decimals": entry["decimals"]})
+    return strings, numbers, found
 
 
 def _file_sha256(path):
@@ -158,6 +292,8 @@ class SolverCheckerEvaluation:
             raise ValueError("feedback_detail is one of " + ", ".join(FEEDBACK_DETAILS))
         self.feedback_detail = feedback_detail
         self.resolver = self.eval_host = None
+        # The task package's, read at prepare (``extra.instance_fingerprints``).
+        self.fingerprint_declaration = None
 
     def configure_compute(self, resolver):
         self.resolver = resolver
@@ -191,6 +327,46 @@ class SolverCheckerEvaluation:
         name = self.split_names["agent"]
         return list(self.splits[name]) if name else []
 
+    def _visible_splits(self):
+        """The splits the Agent sees."""
+        return [self.split_names["agent"]] if self.split_names["agent"] else []
+
+    def _record_instance_fingerprints(self, context):
+        """Record what identifies every frozen instance, as the task package declares it.
+
+        For the platform's practice-carryover scan of the final candidates
+        (``rsiplat.practice_carryover``): every split, with which the Agent
+        saw, which scored its feedback and which is final. Read from the frozen
+        copies, checker-only files included: a target the Agent never read can
+        still be hard-coded from what its feedback taught it.
+        """
+        declaration = self.fingerprint_declaration
+        if declaration is None or getattr(context, "host", None) is None:
+            return None
+        from rsiplat.practice_carryover import record_instance_fingerprints
+        instances, found = [], set()
+        for split, ids in self.splits.items():
+            for name in ids:
+                strings, numbers, hits = instance_fingerprints(self.private / "splits" / split / name,
+                                                               declaration, name)
+                found |= hits
+                if strings or numbers:
+                    instances.append({"id": name, "split": split, "strings": strings, "numbers": numbers})
+        missing = ["%s[%d] %s:%s" % (key, index, entry["file"], entry["path"])
+                   for key in ("strings", "numbers") for index, entry in enumerate(declaration[key])
+                   if (key, index) not in found]
+        if missing:
+            raise ValueError("instance_fingerprints declares fields no instance has a value for: "
+                             + ", ".join(missing))
+        visible = set(self._visible_splits())
+        roles = {split: {"agent_visible": split in visible, "feedback": split == self.split_names["feedback"],
+                         "final": split == self.split_names["final"]} for split in self.splits}
+        task = getattr(getattr(context, "package", None), "task_spec", None)
+        return record_instance_fingerprints(
+            context.host.run_dir, instances, splits=roles, source=self.source, note=declaration.get("note", ""),
+            declared_by="task package %s: task_spec.json extra.%s" % (getattr(task, "task_id", "?"),
+                                                                      FINGERPRINT_DECLARATION))
+
     def evaluation_capabilities(self):
         """The registered backend's capabilities, checked before any lease (``rsiplat.evaluation_preflight``)."""
         from rsiplat_evals_solvers.solver_checker_backend import solver_checker_capabilities
@@ -210,6 +386,10 @@ class SolverCheckerEvaluation:
         from rsiplat.compute.resolver import ComputeBackendResolver
         from rsiplat_evals_solvers.solver_checker_backend import (FEASIBLE_RATE, NAME, extra_metrics,
                                                             evaluator_fingerprint)
+        from rsiplat.config_snapshot import thaw_json
+        extra = getattr(getattr(getattr(context, "package", None), "task_spec", None), "extra", None)
+        declared = extra.get(FINGERPRINT_DECLARATION) if extra is not None else None
+        self.fingerprint_declaration = None if declared is None else fingerprint_declaration(thaw_json(declared))
         self.image = assert_image_digest_pinned(self.image)
         if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", self.image):
             raise ValueError("solver-checker image must name a built image digest (@sha256:<64 hex>)")
@@ -284,6 +464,7 @@ class SolverCheckerEvaluation:
             raise ValueError("checker changed while freezing")
         self.private = root
         (context.private_dir / "solver_checker_protocol.json").write_text(json.dumps(self.protocol, indent=2) + "\n")
+        self._record_instance_fingerprints(context)
         solver = self.solver
         return {"metrics": [self.metric["id"], "feasible_rate"], "primary_metric": self.metric["id"],
                 "baseline_reference": self.reference_id, "candidate_kind": self.candidate_kind,

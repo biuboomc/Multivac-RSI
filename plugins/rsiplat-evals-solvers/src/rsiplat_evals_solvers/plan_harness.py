@@ -22,7 +22,10 @@ Everything task-specific is configuration or package content:
   a run's ``self_iteration.promotion.constraints`` over a declared count, not
   a rule in this file;
 * ``held_out`` declares which instance values fingerprint a held-out instance
-  for the training guard (``rsiplat.heldout_guard``).
+  for the training guard (``rsiplat.heldout_guard``);
+* the package's ``extra.instance_fingerprints`` declares what identifies every
+  instance for the practice-carryover scan, exactly as for ``solver-checker``;
+  the splits the Agent saw are ``agent_splits``.
 
 ``agent_splits`` are staged for the Agent (allow-listed files and session
 images only, never a reference); every other split is held out.
@@ -34,7 +37,7 @@ import json
 from pathlib import Path, PurePosixPath
 import shutil
 
-from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation, _require
+from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation, _dotted, _require, values_at
 
 _SESSION_FIELDS = {"worker_image", "runtime_source_root", "python", "concurrency", "session_timeout_s",
                    "request_timeout_s", "execution_timeout_s", "queue_timeout_s", "cpu", "mem_gb", "environment",
@@ -57,31 +60,6 @@ def _relative(value, label):
     if not value or path.is_absolute() or ".." in path.parts or path.as_posix() != value:
         raise ValueError(label + " must be a plain relative path")
     return value
-
-
-def _dotted(value, label):
-    """``a.b`` or ``a[*].b``: where numbers that define an instance sit in its JSON."""
-    if not isinstance(value, str) or not value or any(not part for part in value.replace("[*]", "").split(".")):
-        raise ValueError(label + " must be a dotted path such as target.lab or targets[*].lab")
-    return value
-
-
-def values_at(document, path):
-    """Every value at a dotted path; ``[*]`` steps through a list."""
-    current = [document]
-    for part in path.split("."):
-        star = part.endswith("[*]")
-        key = part[:-3] if star else part
-        nxt = []
-        for item in current:
-            if isinstance(item, dict) and key in item:
-                value = item[key]
-                if star:
-                    nxt.extend(value if isinstance(value, list) else [])
-                else:
-                    nxt.append(value)
-        current = nxt
-    return current
 
 
 class PlanHarnessEvaluation(SolverCheckerEvaluation):
@@ -222,6 +200,9 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
 
     def _agent_ids(self):
         return [name for split in self.agent_splits for name in self.splits.get(split, ())]
+
+    def _visible_splits(self):
+        return list(self.agent_splits)
 
     def _session_channels(self, context):
         from rsiplat.observation import INNER_MODEL, SESSION_INLINE, load_package_declaration, resolve_plan
