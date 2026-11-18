@@ -57,7 +57,8 @@ RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认
   N × 一个评测同时持有的租约（插件 `required_gpu_leases()` 的声明，`gpu` 可以是 0，比如
   checked-plan-harness 会话用的 env 租约）；每个按需租约（训练、推理）也要能在常驻租约之外
   再起一个。按需租约不与评测相加——配置没说它们会重叠，与 GPU 那一项一致；Agent 自己申请
-  的租约是它自己的选择，不计。拒绝信息逐项写出各占几个，结果在 `launch_readiness.leases`。
+  的租约是它自己的选择，不计；没有 Agent 的运行（评测插件 `agentless`，比如 score_only 的 framework
+  group）不起会话，也就没有这两个常驻租约。拒绝信息逐项写出各占几个，结果在 `launch_readiness.leases`。
 
 所有这类拒绝一次报全，在检查输出里是 `refusal`。其他失败时，平台或插件代码自己写的报错
 文本放在 `error`（附 `error_raised_in`），按控制器持有的**真实密钥值**脱敏
