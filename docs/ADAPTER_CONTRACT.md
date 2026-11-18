@@ -98,7 +98,10 @@ PolicyGateway — not Kernel / RecursiveSubject / the harness main loop.
 run, not a site value, and the one place the number lives.
 `max_concurrent_gpus` above it is refused where the budget is read, so a task
 package declaring more fails the check-only launch; with
-`max_concurrent_eval_gpus` the two sum to at most it; and the gateway's
+`max_concurrent_eval_gpus` the two sum to at most it, the work side counted
+at the `max(max_concurrent_gpus, 2)` the deploy handover allows (so
+`max_concurrent_gpus=1` with `max_concurrent_eval_gpus=7` is refused: the
+handover would make it 2 + 7 = 9); and the gateway's
 one-scoring-GPU-past-the-ceiling allowance (a single 1-GPU `heval` lease)
 never passes it. A run at the default of 4 therefore may take that one
 scoring GPU as the fifth (before, the gateway wrote its own 4 and gave none).

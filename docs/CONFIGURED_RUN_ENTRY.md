@@ -73,10 +73,15 @@ RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认
 * `inference.max_parallel` 个推理租约，每个按配置里最大的推理库算卡数；
 * N × 一个评测声明的租约（`max_parallel_evaluations`）。
 
-GPU 与 `max_concurrent_gpus` 比；设了 `max_concurrent_eval_gpus` 时 heval 单独与它比，否则单个
-1 卡 heval 可以越过上限一卡（网关的同一个例外）。租约数与 `max_concurrent_leases` 比。
-托管 Driver 只算一份：自迭代的每一代是一次独立的运行，上一代的 Driver 在下一代启动前就关掉了，
-主路径上没有任何地方会再申请第二个 deploy 租约，所以网关的 deploy 交接例外不给其他租约腾地方。
+GPU 与 `max_concurrent_gpus` 比；设了 `max_concurrent_eval_gpus` 时 heval 单独与它比。网关
+"单个 1 卡 heval 越过上限一卡"的例外**不算**：网关只在 heval 是最后一个请求时才放行，最坏情况下
+任何一个租约都可能是最后申请的，heval 之后再来的训练租约照样在 `max_concurrent_gpus` 处被拒。
+租约数与 `max_concurrent_leases` 比。托管 Driver 每代只算一份：自迭代的每一代是一次独立的运行，
+上一代的 Driver 在下一代启动前就关掉了。但权重类评测（`harbor_weights`、`rsibench_gpqa_weights`）
+给每个候选再申请一个 deploy 租约，与 Driver 同时在；它按评测声明的租约计入。网关的 deploy 交接
+例外（上限抬到 `max(max_concurrent_gpus, 2)`）和拒绝那一项一样算：只在加总里持卡的恰好是常驻的
+1 卡 deploy 加一个 1 卡 deploy、且运行有 `rsi_id`（自迭代运行）时才抬。没有 Agent 的运行不持有
+托管 Driver，GPU 和租约两项检查都不算它。
 **没有上限的那一维**是 Agent 自己申请的持卡租约（任务包 `agent_requestable` 里 `max_gpu` > 0 的
 角色）：配置里除了这两个上限没有别的东西限制它们，所以不加总；运行自己的租约也要卡时，
 单独告警说它们会互相挤占。没有 Agent 的运行只加总评测。
