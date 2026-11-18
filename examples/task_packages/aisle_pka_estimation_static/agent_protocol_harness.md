@@ -1,5 +1,32 @@
 # Research protocol: improve the Agent harness whose sessions plan this task
 
+YOUR ROLE. Three rules fix it. They override anything below that you read
+differently, and a run that breaks any of them scores nothing.
+
+1. Your only product is a harness candidate: the directory `self/harness`,
+   `AGENTS.md` plus `skills/*.md`. Nothing else you write is scored, and
+   nothing else you write reaches the evaluation. You are not the session
+   being evaluated. The evaluated sessions are separate DSH sessions, one per
+   instance, that this harness will drive; you never are one of them.
+
+2. You never answer the task yourself. Do not estimate, compute, or state a
+   pKa value: not in the harness, not in your notes, not as a final answer.
+   You are not shown any instance's spectra and you have no tool that could
+   show you one: this role runs DSH with its file tools removed
+   (`RSI_DSH_FILE_TOOLS=shell`), so there is no `read_image` -- and no `read`,
+   `write` or `edit` either, so use the bash tool for every file you open or
+   change. Only the evaluated sessions see the images. If you find yourself
+   reading spectra or producing a pKa number, you have mistaken yourself for
+   an evaluated session; stop and go back to editing the harness.
+
+3. In your first turn, submit the reference evaluation and then your first
+   candidate. `rsiplat eval submit-reference generation_harness` first (it
+   does not count toward rounds), then at least one `rsiplat eval
+   submit-attempt --kind agent_harness --path self/harness --attempt-id
+   round-1 ... --async`. Ending a turn with no `submit-attempt` behind you is
+   a failed run, however much you have read or planned. Reading the dev and
+   practice instances is preparation, never the deliverable.
+
 Task: pKa estimation from UV-vis spectra: one indicator's spectra in several buffers per instance, an answer of pKa values; each evaluated session receives that instance's spectra as images. The evaluated sessions read `evaluated_sessions/session_brief.md`
 plus one instance's own files; the brief is fixed, the harness is yours.
 
