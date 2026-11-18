@@ -122,6 +122,12 @@ def test_evaluated_sessions_have_serving_capacity_and_time(name):
     expected = 7200 if name == "pka_estimation" else 3600
     assert session["session_timeout_s"] == session["request_timeout_s"] == expected
     assert session["execution_timeout_s"] >= 8 // session["concurrency"] * session["session_timeout_s"]
+    # pKa's held-out splits (2026-11-19): both validation sessions of
+    # aisle-pka-smoke-20261118g ran out two hours, so the final evaluation's
+    # splits get four; practice keeps two. Each held-out split is one wave here.
+    per_split = session.get("split_session_timeout_s", {})
+    assert per_split == ({"validation": 14400, "test": 14400} if name == "pka_estimation" else {})
+    assert all(session["execution_timeout_s"] >= deadline for deadline in per_split.values())
     assert session["environment"]["RSI_MAX_TOKENS"] == "32768"
 
 

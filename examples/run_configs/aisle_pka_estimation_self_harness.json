@@ -171,6 +171,10 @@
             "runtime_source_root": "{config_dir}/../..",
             "concurrency": 2,
             "session_timeout_s": 7200,
+            "split_session_timeout_s": {
+              "validation": 14400,
+              "test": 14400
+            },
             "request_timeout_s": 7200,
             "execution_timeout_s": 28800,
             "queue_timeout_s": 7200,

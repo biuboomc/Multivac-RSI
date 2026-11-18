@@ -205,6 +205,13 @@ def test_the_declared_budget_is_the_one_the_harness_run_configures(name):
     declared = task_spec(name)["extra"]["session_budget"]["session_timeout_s"]
     session = run_config(RUNS[name][1])["task_setup"]["options"]["evaluation"]["options"]["session"]
     assert session["session_timeout_s"] == declared
+    held_out = task_spec(name)["extra"]["session_budget"].get("held_out_session_timeout_s")
+    per_split = session.get("split_session_timeout_s", {})
+    if held_out is None:
+        assert not per_split, "a per-split deadline the package does not declare"
+    else:
+        assert per_split and set(per_split.values()) == {held_out}
+        assert task_spec(name)["extra"]["session_budget"]["held_out_deviation"]
 
 
 # -- which upstream revision a package was built from -------------------------

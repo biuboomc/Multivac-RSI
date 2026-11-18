@@ -165,6 +165,8 @@
     },
     "session_budget": {
       "session_timeout_s": 7200,
+      "held_out_session_timeout_s": 14400,
+      "held_out_deviation": "The held-out splits (validation, test) the final evaluation reads give a session 14400 s, twice the practice deadline and half of upstream's 28800 s. In aisle-pka-smoke-20261118g both validation sessions (4ul, 5ul) ran out 7200 s at 112 and 119 minutes without a plan, three of the six sessions of that run hit the deadline, and the run ended with no held-out score; the lead set the final deadline apart from practice on 2026-11-19. Practice keeps 7200 s to bound cost.",
       "upstream_agent_timeout_s": 28800,
       "upstream_action_limit": "10 actions, one of which must be the submission",
       "upstream_source": "tasks/chemistry/pka-estimation/task.toml [agent] timeout_sec, restated in instruction.md",
