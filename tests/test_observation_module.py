@@ -17,7 +17,7 @@ from rsiplat.agent_driver import AgentDriverSpec
 from rsiplat.observation import (INDEX_PATH, INNER_MODEL, OUTER_AGENT, CapabilityRefusal, EngineCapability,
                                  ModelCapability, ObservationError, RoleBinding, check_binding, index_observations,
                                  load_declaration, load_package_declaration, parse_driver_models,
-                                 parse_run_section, preflight, resolve_plan, sealed_digests)
+                                 parse_run_section, preflight, refuse_sealed_stage, resolve_plan, sealed_digests)
 from rsiplat.observation.channels import apply_run_overrides
 from rsiplat.run_config import RunConfig, main as run_config_main
 from rsiplat.task_package import load_task_package
@@ -269,6 +269,31 @@ def test_a_staged_file_of_a_source_outside_the_visible_set_is_refused(tmp_path):
         {"roles": {"outer_agent": {"channels": ["spectra"], "visible": ["spectra"]}}}))
     with pytest.raises(ObservationError, match="belongs to source screen outside the outer_agent visible set"):
         index_observations(stage, plan.role_declaration(), hidden=plan.hidden_workspace_sources())
+
+
+def test_sealed_bytes_are_refused_in_a_stage_no_channel_indexes(tmp_path):
+    """A role with no channel never reaches index_observations, and the sealed check is not the index's.
+
+    Both pKa configurations declare the held-out instance directories sealed,
+    and the harness self-improvement run declines its only channel, so without
+    this the declaration would quietly do nothing for that run.
+    """
+    held = tmp_path / "held"
+    (held / "spectra").mkdir(parents=True)
+    (held / "spectra/B2.png").write_bytes(png(seed=99))
+    sealed = sealed_digests([held])
+    stage = tmp_path / "stage"
+    (stage / "practice/instances/p1").mkdir(parents=True)
+    (stage / "practice/instances/p1/instance.json").write_text("{}", encoding="utf-8")
+    assert refuse_sealed_stage(stage, sealed) == len(sealed)
+    (stage / "practice/instances/p1/leaked.png").write_bytes(png(seed=99))
+    with pytest.raises(ObservationError, match="holds sealed material: practice/instances/p1/leaked.png"):
+        refuse_sealed_stage(stage, sealed)
+
+
+def test_nothing_sealed_means_nothing_to_sweep(tmp_path):
+    (tmp_path / "stage").mkdir()
+    assert refuse_sealed_stage(tmp_path / "stage", frozenset()) == 0
 
 
 def test_the_digest_follows_what_is_perceived_not_who_receives_it():

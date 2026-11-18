@@ -38,7 +38,7 @@ from rsiplat.observation.channels import (MAX_IMAGE_BYTES, MAX_IMAGES, MAX_KEEP_
                                           apply_run_overrides, load_declaration, load_package_declaration)
 from rsiplat.observation.delivery import (DELIVERIES, DELIVERY_KINDS, INDEX_PATH, INDEX_SCHEMA, SESSION_INLINE,
                                           STEP_REQUEST, TOOL_RESULT, WORKSPACE_FILE, Delivery, ObservationHistory,
-                                          index_observations, session_files)
+                                          index_observations, refuse_sealed_stage, session_files)
 from rsiplat.observation.errors import CapabilityRefusal, ObservationError
 from rsiplat.observation.plan import (RECEIPT_FILE, RECORD_PATH, ObservationPlan, digest_of, parse_run_section,
                                       receipt_record, resolve_plan, run_record)
@@ -53,7 +53,7 @@ __all__ = [
     "MODALITIES", "ModelCapability", "OUTER_AGENT", "ObservationError", "ObservationHistory", "ObservationPlan",
     "RECEIPT_FILE", "RECORD_PATH", "ROLES", "RoleBinding", "SCHEMA", "SESSION_INLINE", "STEP_REQUEST", "Source", "TOOL_RESULT",
     "Transform", "WORKSPACE_FILE", "apply_run_overrides", "check_binding", "digest_of",
-    "evaluated_session_binding", "index_observations", "session_files",
+    "evaluated_session_binding", "index_observations", "refuse_sealed_stage", "session_files",
     "load_declaration", "load_package_declaration", "merge_driver_models", "outer_agent_binding",
     "parse_driver_models", "parse_run_section", "preflight", "receipt_record", "registered_transforms",
     "resolve_plan", "run_record", "sealed_digests", "sniff_image", "sniff_image_bytes",

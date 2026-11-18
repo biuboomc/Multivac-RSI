@@ -1139,7 +1139,7 @@ class ConfiguredTaskSetup:
         declares no observations for the outer Agent.
         """
         from rsiplat.observation import (INDEX_PATH, OUTER_AGENT, index_observations, load_package_declaration,
-                                         resolve_plan, sealed_digests)
+                                         refuse_sealed_stage, resolve_plan, sealed_digests)
         declared = load_package_declaration(package.root, package.host.manifest)
         configured = thaw_json(self.agent_config.get("observations") or {})
         if declared is None:
@@ -1149,10 +1149,15 @@ class ConfiguredTaskSetup:
         plan = getattr(self, "observation_plan", None)
         if plan is None:
             plan = resolve_plan(declared, legacy=configured, sealed=list(configured.get("sealed", ())))
-        if not plan.channels(OUTER_AGENT):
-            # Only the model under test observes anything; the Agent's stage has no index.
-            return None
         sealed = sealed_digests(self._resolve(ref) for ref in configured.get("sealed", ()))
+        if not plan.channels(OUTER_AGENT):
+            # Only the model under test observes anything, so the Agent's stage
+            # has no index. The sealed check still runs: it is a property of the
+            # run's declared sealed material, not of any channel, and skipping
+            # it here is how a run could declare held-out instances sealed and
+            # have the declaration quietly do nothing.
+            refuse_sealed_stage(stage, sealed)
+            return None
         index = index_observations(stage, plan.role_declaration(OUTER_AGENT), sealed=sealed,
                                    hidden=plan.hidden_workspace_sources(OUTER_AGENT))
         return {"index": INDEX_PATH,

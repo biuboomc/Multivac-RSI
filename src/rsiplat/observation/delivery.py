@@ -81,6 +81,20 @@ def _matches(rel, patterns):
     return not rel.startswith(".rsi/") and any(fnmatch.fnmatchcase(rel, pattern) for pattern in patterns)
 
 
+def refuse_sealed_stage(stage, sealed) -> int:
+    """Refuse a staged tree that holds sealed bytes, with no channel involved.
+
+    :func:`index_observations` does this as its first step, but a role that
+    receives no channel never reaches it. The sealed check is not the index's:
+    a run that declares sealed material has it checked whether or not its
+    Agent was given anything to observe. Returns how many digests were checked
+    against, so a caller can record that the check ran.
+    """
+    stage = Path(stage).resolve(strict=True)
+    refuse_sealed(_walk(stage), sealed)
+    return len(sealed)
+
+
 def index_observations(stage, declaration, *, sealed=frozenset(), hidden=()) -> dict:
     """Check every declared image (or text file) in ``stage`` and write the Agent's index.
 
