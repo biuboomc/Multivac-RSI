@@ -1119,10 +1119,17 @@ def _agent_gpu_roles(package, setup=None) -> list[str]:
 
 
 def _initial_run_dir_available(config: RunConfig) -> bool:
-    """Allow only the selected launch file and empty bootstrap log filenames."""
+    """Allow only the selected launch file, bootstrap logs, and an ownership claim.
+
+    The claim is allowed because it is written before anything else and is the
+    only thing a controller killed in that first instant can leave behind.
+    Without this, such a directory could never be launched into again.
+    """
     if not config.run_dir.exists():
         return True
-    entries = list(config.run_dir.iterdir())
+    from rsiplat.run_takeover import only_ownership_records
+    entries = [entry for entry in config.run_dir.iterdir()
+               if not (entry.name == "control" and only_ownership_records(entry))]
     if not entries:
         return True
     source = config.source_path
@@ -1461,15 +1468,6 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     from rsiplat.host import Host
     from rsiplat.task_setup import DefaultTaskSetup, validate_setup,validate_research_bindings
     package = config.check()
-    # Before anything is written into the run directory: refuse a directory
-    # another controller owns. A refused controller that had already bound an
-    # authority, rewritten task_spec.json and appended to the ledger would have
-    # damaged the run it was refused from.
-    from rsiplat.run_takeover import owner_verdict
-    _owned = owner_verdict(config.run_dir)
-    if _owned["owned"]:
-        raise ValueError("this run directory is owned by another controller (%s); "
-                         "its heartbeat is %s s old" % (_owned["reason"], _owned.get("heartbeat_age_s")))
     _declare_run_secrets(config)
     if resume is not None and config.driver_service:
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
@@ -1520,7 +1518,6 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # A run resumed later already adopted its node; only a new run checks it.
         from rsiplat.run_nodes import open_fork
         fork = open_fork(config)
-    backend = resolver.create({"backend": config.backend, "options": config.backend_options})
     host = None
     service = None
     episode = None
@@ -1538,7 +1535,21 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     failure_stage = None
     infrastructure = None
     placement_timeout = None
+    # Last thing before the first write, and the first thing under the lock:
+    # take the directory, or refuse. A read-only check here would not do -- two
+    # controllers seconds apart (an operator and a cron, or two of the planned
+    # idempotent ``--resume-run``) both read "nobody is alive", and both then
+    # bound an authority, rewrote task_spec.json and appended to the ledger of
+    # one run. Whoever loses this raises before the ``try`` below, so it writes
+    # nothing at all -- not even the ``runtime_failure.json`` a failure inside
+    # the try would leave in a directory that is not its own.
+    from rsiplat.run_takeover import claim_ownership
+    claim_ownership(config.run_dir)
     try:
+        # Creating the backend is itself a write: a local-process backend makes
+        # its unit root inside the run directory. So it happens after the claim,
+        # which is why the claim is the last statement before this ``try``.
+        backend = resolver.create({"backend": config.backend, "options": config.backend_options})
         # A package-local task-evaluation plugin must be imported before its
         # setup's backend hook can inspect it. The package root is already
         # resolved and trusted at this point; no backend resource has been
@@ -1582,12 +1593,9 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry,
                                       defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None,
                                       invocation_levels=invocation_levels)
-        # Before any lease: say who owns this run directory, and start the tick
-        # that both sweeps the gateway and beats this controller's heartbeat.
-        # A second controller on the same directory is refused here rather than
-        # discovered by two processes holding the same GPUs.
-        from rsiplat.run_takeover import claim_ownership
-        claim_ownership(config.run_dir)
+        # The directory was claimed before any of this was written; now that
+        # there is a Host, start the tick that beats this controller's heartbeat
+        # and sweeps its leases for timeouts.
         host.start_maintenance()
         from rsiplat.monitoring.runtime import RuntimeObserver
         monitor_observer = RuntimeObserver(host).start()
@@ -1929,14 +1937,6 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 host.close()
         finally:
             try:
-                # Finished with this directory. Without saying so, the record
-                # this controller left would refuse the next one -- including a
-                # resume in this very process.
-                from rsiplat.run_takeover import release_ownership
-                release_ownership(config.run_dir)
-            except Exception:
-                pass
-            try:
                 if service is not None:
                     service.close(host)
             finally:
@@ -1955,6 +1955,17 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     'failure_stage':failure_stage,**failure_detail,**failure_message}
                 with (episode/'outcome.json').open('x',encoding='utf-8') as output:
                     json.dump(outcome,output,indent=2);output.write('\n')
+            try:
+                # Last of all, because this directory is only free once
+                # everything that writes into it has finished. Released any
+                # earlier, a successor could start while this controller was
+                # still closing its service, its setup and its monitor -- and
+                # the monitor's own result would then land on top of the
+                # successor's.
+                from rsiplat.run_takeover import release_ownership
+                release_ownership(config.run_dir)
+            except Exception:
+                pass
 
 
 #: This package's directory, for naming a frame that ``__name__`` cannot name.

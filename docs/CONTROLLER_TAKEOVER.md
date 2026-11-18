@@ -29,14 +29,23 @@ heartbeat_interval_s, released_at_wall?}`，原子写（写 tmp → fsync → re
 |---|---|---|
 | 没有 owner 记录 | False | `no_owner` |
 | 前任自己声明已结束 | False | `released` |
-| 本机，但 `boot_id` 变了（机器重启过） | False | `machine_rebooted` |
-| 本机、同一次 boot，那个进程**还在** | **True** | `process_alive` |
-| 本机、同一次 boot，那个进程**可证**没了 | False | `process_gone` |
-| 本机、读不到 `/proc`（记录里没有进程身份），心跳新鲜 | True | `heartbeat_fresh` |
-| 本机、读不到 `/proc`，心跳过期 | False | `heartbeat_expired` |
-| 另一台机器，心跳新鲜 | True | `heartbeat_fresh` |
-| 另一台机器，心跳过期 | **True** | `other_machine_needs_force` |
-| 另一台机器，心跳过期，`force=True` | False | `forced_takeover` |
+| **同一次 boot**，那个进程**还在** | **True** | `process_alive` |
+| **同一次 boot**，那个进程**可证**没了 | False | `process_gone` |
+| 同一次 boot、记录里没有进程身份，心跳新鲜 | True | `heartbeat_fresh` |
+| 同一次 boot、记录里没有进程身份，心跳过期 | False | `heartbeat_expired` |
+| **同一台机器**但不是这次 boot（重启过） | False | `machine_rebooted` |
+| 判不定是不是本机，心跳新鲜 | True | `heartbeat_fresh` |
+| 判不定是不是本机，心跳过期 | **True** | `other_machine_needs_force` |
+| 同上，`force=True` | False | `forced_takeover` |
+
+**怎么算"同一台机器"**（`_same_boot` / `_same_machine`）：
+
+* **同一次 boot** = `boot_id` 完全相等。它是每次 boot 一个随机 UUID，相等就意味着同机同 boot，
+  这也是这个模块唯一会去问"那个 pid 还在不在"的前提。
+* **同一台机器** = `boot_id` 不同，但 `/etc/machine-id`（退回 `/var/lib/dbus/machine-id`）**和** hostname 都相等。
+* **hostname 相等不算同机**：共享 GPFS 运行目录的同名 pod，记录的 `boot_id` 和本机不同，
+  只按 hostname 判就成了"机器重启过"——那是在另一个 pod 还在跑的时候无条件接管。
+  读不到 machine-id 就按"不是本机"处理：拒绝，除非 force。
 
 几条值得单独说的：
 
@@ -45,19 +54,33 @@ heartbeat_interval_s, released_at_wall?}`，原子写（写 tmp → fsync → re
   所以"进程还在"压过时钟——时钟只在读不到进程身份时才自己说话。
 * 进程身份不看命令行，看 **`boot_id` + `/proc/<pid>/stat` 的 start_ticks**
   （和 `rsiplat.driver_services.process_identity` 给部署进程做指纹用的是同一套字段）。
-* **`boot_id` 要在活性之前读**：上一次 boot 的 pid 现在存在，那也是另一个进程。
+* **boot / machine 的判定要在活性之前**：上一次 boot 的 pid 现在存在，那也是另一个进程。
   控制机重启是这里控制器最常见的死法，重启后必须能直接接管，不该还要人工 force。
+* **读不到自己的身份不等于失去所有权**。`beat` 只在磁盘上的记录**确实是别人的**时候返回 False
+  （维护线程据此停掉）；`boot_id` 这一次读失败时它**抛异常**，让调用方下一拍再试。
+  原先一次读失败就返回 False，于是心跳永久停掉，还记成"被接管"。
 * **跨机不做自动仲裁**：另一台机器的心跳过期什么都不能证明——可能机器死了，也可能只是网络不通。
   所以默认拒绝，要接管必须显式 `force`，而这是这个模块唯一自己做不了的判断，所以它被当作人工决定记进台账。
 * **结束时要交还**（`release_ownership`，记录保留并打上 `released_at_wall`，不删）。
   不交还的话，同一个进程里的续跑会被自己前一轮留下的记录拦住。
 
 控制器侧的接法（`run_config._run_from_config`）：
-`config.check()` 之后、**往 run 目录写任何东西之前**先读一次 `owner_verdict` 拒绝（只读，不写），
-Host 建好、取第一个租约之前 `claim_ownership` + `start_maintenance()`，
-整个 `finally` 链的最前面 `release_ownership`。
-拒绝得晚就等于没拒绝：原先的次序下，被拒的控制器已经绑了自己的 authority、重写了 `task_spec.json`、
-往还在跑的运行的 ledger 里追加过了。
+
+* `claim_ownership(config.run_dir)` 是**第一次写入之前的最后一句**，也是整个 `try` 之前的最后一句。
+  判定和认领是**一把 flock 下的一步**：只读的检查不够——相隔几秒的两个控制器
+  （人工加 cron，或者两个计划中的幂等 `--resume-run`）会都读到"没人活着"，
+  然后都去绑自己的 authority、重写 `task_spec.json`、往同一个运行的 ledger 里追加。
+  输的那个在 `try` 之前就抛了，**什么都不写**——连 `runtime_failure.json` 都不会落在别人的目录里。
+* 因此 backend 的构造被挪到了 claim 之后：`local_process` backend 会在 run 目录里建自己的 unit 根，
+  构造它本身就是一次写入。
+* claim 在 `control/` 里只会留下 `owner.json` / `owner.lock` / `resume_history.jsonl`，
+  所以"这个 run 目录还是空的"这件事得理解成"除了这份认领之外是空的"——
+  `run_authority.bind_run_authority` 的"必须是新目录"和 `_initial_run_dir_available`
+  都按 `only_ownership_records` 放过它（只有认领、没有配置也没有账，就不算一次运行）。
+* Host 建好之后 `start_maintenance()`。
+* `release_ownership` 在整个 `finally` 链的**最后**：目录要等到所有还会往里写的拆除动作
+  （service、setup、monitor 的 close，episode 的 `outcome.json`）都做完才算放开。
+  放早了，接管者可能在前任还在写的时候启动，而前任的 `monitor_result.json` 会盖在接管者的结果上。
 
 ### 2. 在册租约（`rsiplat.compute.held_leases`）
 

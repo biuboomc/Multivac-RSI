@@ -603,9 +603,11 @@ def budget(run: Path) -> dict:
 #: What a ledger entry's own ``data`` is worth saying, in reading order.
 #:
 #: A lease entry carries how long it waited and what it used, and those are the
-#: only record of a lease a finished run keeps: ``control/compute_leases`` is an
-#: empty directory once the run is over, and the live holdings live in the
-#: running host's gateway rather than in any file.
+#: only record of a lease a finished run keeps. ``control/compute_leases/open``
+#: holds a record *while* a lease is held (``compute/held_leases.py``, for a
+#: successor controller to release), and drops it at settlement -- except where
+#: the backend never confirmed the unit stopped, when the record stays behind
+#: marked ``unconfirmed_release`` for someone to go and look.
 #:
 #: ``scheduler_queue_s`` and ``boot_s`` are here because they are what says
 #: *which* deadline ended a lease, and the pair above them does not.
@@ -890,10 +892,12 @@ LEASE_KINDS = ("lease", "infra_failure")
 def leases(run: Path) -> list:
     """Every lease outcome this run recorded, oldest first.
 
-    Read from the ledger because that is where a lease is written down. A
-    finished run's ``control/compute_leases`` is empty, and what a *running*
-    run holds right now is in its host's gateway, reachable only over the
-    child-control channel, so no reader of files can answer that.
+    Read from the ledger because that is where a lease *outcome* is written
+    down. What a running run holds right now is in its host's gateway, and on
+    disk in ``control/compute_leases/open`` -- but that is a successor's
+    teardown list, not an accounting record: it says what to release, never
+    what anything cost. A finished run's is empty, bar a release the backend
+    never confirmed.
 
     Both a held lease and a failed one are reported. ``queued_s`` against
     ``provisioning_s`` in a failed row says which deadline ended it: a job the

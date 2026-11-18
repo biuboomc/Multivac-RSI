@@ -724,9 +724,10 @@ def _handler(service: Service):
                     # (run_facts.split_reuse); measuredPanel prints its line.
                     "split_reuse": split_reuse(facts.path),
                     # The totals said what a run charged; these say what for.
-                    # A lease is only in the ledger: control/compute_leases is
-                    # empty once a run ends, and what a running run holds is in
-                    # its host's gateway, not in any file.
+                    # A lease *outcome* is only in the ledger.
+                    # control/compute_leases/open lists what a running run
+                    # holds, for a successor controller to release, and says
+                    # nothing about cost.
                     "spend": spend(facts.path, LEDGER_ENTRIES),
                     "leases": leases(facts.path),
                     "can_release": service.allow_release,

@@ -77,8 +77,19 @@ def bind_run_authority(run_dir: str | Path, authority: RunAuthority, *, resume: 
         return path
     # Reject old runs too: creating a new snapshot must not legitimise or reset
     # an existing ledger/configuration. Empty backend directories are harmless.
-    state_names = ("task_spec.json", "ledger.jsonl", "workspace", "artifacts", "control")
-    if any((root / name).exists() for name in state_names):
+    #
+    # ``control`` is no longer evidence of a run by itself. The controller claims
+    # ownership of the directory before it writes anything else -- that is what
+    # keeps two controllers off one run -- and the claim lives in ``control/``.
+    # A control directory holding nothing but that claim carries no
+    # configuration and no accounting, so it is not a run.
+    from rsiplat.run_takeover import only_ownership_records
+    state_names = ("task_spec.json", "ledger.jsonl", "workspace", "artifacts")
+    control = root / "control"
+    existing = any((root / name).exists() for name in state_names)
+    if control.exists() and not only_ownership_records(control):
+        existing = True
+    if existing:
         raise RunAuthorityError("authority requires a new run directory; use resume for an existing run")
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
