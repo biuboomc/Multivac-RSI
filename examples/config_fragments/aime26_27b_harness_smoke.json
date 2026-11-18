@@ -1,0 +1,30 @@
+{
+  "agent": {
+    "timeout_s": 21600
+  },
+  "driver_service": {
+    "options": {
+      "ttl_s": 28800
+    }
+  },
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "n_attempts": 1
+        }
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 86400,
+          "gpu_s": 72000
+        },
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 1,
+          "max_attempts": 1
+        }
+      }
+    }
+  }
+}

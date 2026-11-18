@@ -1,0 +1,413 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/rsibench_aime26_harbor",
+  "run_dir": "{site:rsi_root}/runs/aime26-h27b-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 172800,
+      "job_prefix": "aime26-h27b"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 604800,
+    "session_id": "aime26-h27b-agent",
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "local_serve",
+      "base_url": "http://managed-driver.invalid/v1",
+      "model": "qwen3-8-27b-driver",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "32768",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "131072",
+      "RSI_DSH_WEB_TOOLS": "disabled"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "vllm-reviewed-context",
+      "options": {},
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "harbor-harness",
+        "options": {
+          "dataset": {
+            "path": "{site:rsi_root}/source/sources/rsibench/benchmarks/aime/datasets/full_30_2026",
+            "sha256": "bfb216e8e248c7927018cc34bfa65581de6fc1a695de97ed1ce9cadf2ddfed9b"
+          },
+          "agent": {
+            "name": "terminus-2",
+            "model_name": "openai/candidate",
+            "kwargs": {
+              "parser_name": "json",
+              "temperature": 1.0,
+              "max_turns": 200,
+              "suppress_max_turns_warning": true,
+              "model_info": {
+                "max_input_tokens": 65536,
+                "max_output_tokens": 4096,
+                "input_cost_per_token": 0.0,
+                "output_cost_per_token": 0.0
+              },
+              "llm_kwargs": {
+                "api_key": "EMPTY"
+              },
+              "llm_call_kwargs": {
+                "max_tokens": 4096
+              }
+            }
+          },
+          "environment": {
+            "type": "brainbox",
+            "kwargs": {
+              "project": "{site:brainbox_project}",
+              "credential_env": "RSI_BRAINBOX_KEY",
+              "dockerfile_images": {
+                "d637ec69ad42e6a832e8a6ea37867ef100fca8ffdd67f8240c5ff2faa0e55756": "{site:user_images}@sha256:f3077f01b29eebc6745776b84ea13dfc8f71ca4b235c1b70c9ad0ddaa46b72f0"
+              },
+              "cpu": "1",
+              "memory": "2Gi",
+              "lifecycle_minutes": 120,
+              "template_prefix": "rsiplat-harbor",
+              "sandbox_prefix": "rsiplat-aime26",
+              "network": "none",
+              "api_base_env": "RSI_BRAINBOX_API_BASE"
+            }
+          },
+          "proxy": {
+            "codec": "{site:rsi_root}/source/sources/rsibench/backend/e2b_eval/tool_proxy.py",
+            "codec_sha256": "f409e42d9c7402eda53d2359d34d335b5499da5c9b4a375b0d120ec64efcdfad",
+            "fixed": {
+              "max_tokens": 4096,
+              "temperature": 1.0,
+              "top_p": 0.95,
+              "top_k": 20
+            },
+            "max_context": 65536,
+            "max_prompt": 61439,
+            "timeout_s": 1800
+          },
+          "serve": {
+            "image": "{site:gpu_vllm_qwen3_5_lora}",
+            "python": "/usr/bin/python3.12",
+            "gpu": 1,
+            "cpu": 16,
+            "mem_gb": 120,
+            "port": 8000,
+            "ready_timeout_s": 5400,
+            "environment": {
+              "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
+              "XDG_CACHE_HOME": "/tmp/rsiplat-cache",
+              "VLLM_CACHE_ROOT": "/tmp/rsiplat-cache/vllm"
+            },
+            "triton_cache_manager": "same_directory"
+          },
+          "harbor_python": "{site:rsi_root}/source/venvs/harbor-4c66aa6/bin/python",
+          "credential_files": {
+            "RSI_BRAINBOX_KEY": null,
+            "RSI_BRAINBOX_API_BASE": null
+          },
+          "n_attempts": 4,
+          "n_concurrent": 16,
+          "max_parallel_evaluations": 1,
+          "runtime_threads": 64,
+          "execution_timeout_s": 10800,
+          "retry": {
+            "max_retries": 4,
+            "include_exceptions": [
+              "EnvironmentStartTimeoutError",
+              "SandboxInternalException"
+            ],
+            "min_wait_sec": 60,
+            "max_wait_sec": 600,
+            "wait_multiplier": 2
+          },
+          "model": {
+            "path": "{self_model}",
+            "sha256": "{self_model_sha256}"
+          },
+          "reference_id": "generation_harness",
+          "harness": {
+            "fixed": {
+              "scope": "target_agent",
+              "runtime": "harbor-terminus-2",
+              "voting": {
+                "samples_per_trial": 1,
+                "rule": "single"
+              }
+            },
+            "sampling_bounds": {
+              "temperature": [
+                0.0,
+                1.5
+              ],
+              "top_p": [
+                0.05,
+                1.0
+              ],
+              "top_k": [
+                -1,
+                200
+              ],
+              "max_tokens": [
+                512,
+                4096
+              ]
+            },
+            "tool_options": {
+              "terminal": {
+                "fixed": true
+              },
+              "max_turns": {
+                "kwarg": "max_turns",
+                "range": [
+                  1,
+                  400
+                ]
+              },
+              "parser": {
+                "kwarg": "parser_name",
+                "choices": [
+                  "json",
+                  "xml"
+                ]
+              }
+            }
+          },
+          "delivery": "system_prompt",
+          "proxy_placement": "serving_lease",
+          "proxy_lease": {
+            "python": "/usr/bin/python3.12",
+            "ready_timeout_s": 900
+          }
+        }
+      },
+      "sources": {
+        "harness": {
+          "path": "{self_harness}"
+        },
+        "harness_none": {
+          "path": "{config_dir}/../self_iteration/aime26_harness_none"
+        }
+      },
+      "agent": {
+        "package_brief": false,
+        "brief": [
+          "package:agent_protocol_harness_27b.md"
+        ],
+        "inventory": {
+          "goal": "Improve the terminus-2 harness (instructions, skills, sampling, agent options) under which Qwen3.8-27B -- the same weights that drive you -- solves Harbor AIME 2026. The weights are fixed and are not a candidate.",
+          "candidate_kind": "agent_harness",
+          "candidate": "/workspace/mount_space/self/harness",
+          "generation_harness": "reference id generation_harness (the gen0 harness this run was seeded with)",
+          "submission": "rsiplat eval submit-attempt --kind agent_harness --path self/harness --async",
+          "sampling_bounds": {
+            "temperature": [
+              0.0,
+              1.5
+            ],
+            "top_p": [
+              0.05,
+              1.0
+            ],
+            "top_k": [
+              -1,
+              200
+            ],
+            "max_tokens": [
+              512,
+              4096
+            ]
+          },
+          "tool_options": {
+            "max_turns": [
+              1,
+              400
+            ],
+            "parser": [
+              "json",
+              "xml"
+            ],
+            "terminal": true
+          },
+          "eval_profile": "harbor_harness",
+          "harness_delivery": "system_prompt: what the harness says arrives as the system message heading every conversation with the target model, so the Harbor task statement is never rewritten. prompt.agents and prompt.skills are the text; prompt.template is refused under this delivery because the evaluation does not write the instruction.",
+          "control_arm": "reference id no_harness: the same weights with no harness at all. The final protocol measures it beside the gen0 harness and the selection, so a harness that helps can be told from one that only beats another harness."
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "source:harness",
+            "to": "self/harness",
+            "mode": "777",
+            "file_mode": "666"
+          }
+        ],
+        "writable": [
+          {
+            "path": "self",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness/skills",
+            "mode": "777"
+          }
+        ]
+      },
+      "references": {
+        "generation_harness": {
+          "from": "source:harness",
+          "as": "harness"
+        },
+        "no_harness": {
+          "from": "source:harness_none",
+          "as": "harness"
+        }
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 604800,
+          "gpu_s": 700000,
+          "lease_count": 300,
+          "max_concurrent_leases": 4,
+          "max_gpu_per_lease": 1,
+          "max_concurrent_gpus": 2
+        },
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 30,
+          "max_attempts": 30
+        },
+        "lease_images": {
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        },
+        "service_only_roles": [],
+        "agent_requestable": [
+          "env",
+          "worker"
+        ]
+      },
+      "final": {
+        "candidates": [
+          "selected",
+          "generation_harness",
+          "no_harness"
+        ],
+        "report": {
+          "samples": 30,
+          "scope": "fixed final protocol: three arms measured side by side (avg@4) on Harbor AIME 2026 full_30_2026 with the fixed Qwen3.5-4B-Base weights, the same sampling and the same per-task time limit -- the selected harness, the gen0 reference harness, and the no_harness control (examples/self_iteration/aime26_harness_none, which applies nothing). The harness reaches the model as the token proxy's system message (delivery system_prompt), so every arm reads the same task statement; the gate scores the same 30 problems with aggregate feedback and the package has no separate held-out split"
+        }
+      }
+    }
+  },
+  "driver_service": {
+    "plugin": "managed-vllm",
+    "options": {
+      "image": "{site:gpu_vllm_qwen3_5_lora}",
+      "model_source": "{self_model}",
+      "runtime_source_root": "{config_dir}/../..",
+      "context": 131072,
+      "output_allowance": 32768,
+      "ttl_s": 604800,
+      "ready_timeout_s": 7200,
+      "cpu": 8,
+      "mem_gb": 64,
+      "python": "/usr/bin/python3.12",
+      "identity_profile": "lifecycle",
+      "tool_parser": "qwen3_coder",
+      "server_args": [
+        "--reasoning-parser",
+        "qwen3",
+        "--default-chat-template-kwargs",
+        "{\"enable_thinking\": true}",
+        "--gpu-memory-utilization",
+        "0.85"
+      ],
+      "environment": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HOME": "/tmp/rsiplat-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
+        "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
+        "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
+      }
+    }
+  },
+  "self_iteration": {
+    "subject": "harness",
+    "initial": {
+      "model": {
+        "path": "{site:base_model_qwen3_8_27b}",
+        "sha256": "8bcbfaff14b2b5c1603243474ed25a782ea35f655b3698476f988193b5146d9f"
+      },
+      "harness": {
+        "path": "../self_iteration/aime26_harness_gen0",
+        "scope": "target_agent",
+        "runtime": "harbor-terminus-2"
+      }
+    },
+    "promotion": {
+      "mode": "after_final",
+      "reference": "generation_harness",
+      "metric": "accuracy",
+      "direction": "maximize",
+      "min_delta": 0.13
+    },
+    "generations": 1
+  }
+}

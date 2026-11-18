@@ -20,7 +20,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 21600,
+    "timeout_s": 604800,
     "session_id": "aime26-w27b-agent",
     "evidence": {
       "native_trace": "required",
@@ -224,7 +224,7 @@
             "RSI_BRAINBOX_KEY": null,
             "RSI_BRAINBOX_API_BASE": null
           },
-          "n_attempts": 1,
+          "n_attempts": 4,
           "n_concurrent": 16,
           "max_parallel_evaluations": 1,
           "runtime_threads": 64,
@@ -309,17 +309,17 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 86400,
-          "gpu_s": 108000,
-          "lease_count": 120,
+          "wall_s": 604800,
+          "gpu_s": 900000,
+          "lease_count": 300,
           "max_concurrent_leases": 4,
           "max_gpu_per_lease": 1,
           "max_concurrent_gpus": 3
         },
         "stop": {
           "mode": "attempts",
-          "min_attempts": 1,
-          "max_attempts": 1
+          "min_attempts": 30,
+          "max_attempts": 30
         },
         "lease_images": {
           "train": "{site:trl_peft_train_image}",
@@ -397,7 +397,7 @@
       "runtime_source_root": "{config_dir}/../..",
       "context": 131072,
       "output_allowance": 32768,
-      "ttl_s": 259200,
+      "ttl_s": 604800,
       "ready_timeout_s": 7200,
       "cpu": 8,
       "mem_gb": 64,
