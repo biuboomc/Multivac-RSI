@@ -205,6 +205,16 @@ harness，照旧是 `infrastructure` 失败（`retryable: true`：基线会自�
 两个会话各调用模型 47、59 次后被整批作废。`plan_harness.json` 另记
 `sessions_reached_model`。
 
+**`checked_plan_harness` 可以并行评测。** 选项 `max_parallel_evaluations`（缺省 1，
+即一个评测结束才开始下一个，与以前相同）与 Harbor 同名选项一样：同时最多跑 N 个
+已提交的评测，其余按提交顺序排队。每个评测各用自己的运行目录、自己的 Driver 代理
+scope 和自己的 env 租约（`session.cpu`、`session.mem_gb`，0 卡），所以 N 个评测同时
+持有 N 个 env 租约、最多 N × `session.concurrency` 个会话。会话之后的 checker 步骤
+（只复制并检查计划，几秒）仍在评测 Host 上一次一个评测地跑。它不进评测身份：指
+纹、协议和每个分数在任何取值下都一样。插件用 `required_concurrent_leases()` 声明这
+些租约（与 `required_gpu_leases()` 同形状，每个租约一项）；启动检查把它们计入
+`max_concurrent_leases` 的那一项还没有接上。
+
 **评测指纹因此变了。** 每个评测的 evaluator fingerprint 都对它自己的源文件取
 sha256，所以给它加分类记录（或会话时长）就换了指纹，分数的算法并没有变。
 `v02/p2-classes-more` 换了这 7 个：OSWorld 内层 `osworld-harness` 与外层 outer
@@ -212,7 +222,8 @@ harness、Harbor 的权重与 harness 两种（`harbor_evaluation.py`、`harbor_
 `rsibench-gpqa` 与 `rsibench-gpqa-harness`、`checked-plan-harness`
 （`plan_harness_backend.py`）；此前 `v02/p2-outcome-classes` 换过
 `solver-checker`、`checked-plan-harness` 和 WildClaw 内外两个；
-`v02/plan-harness-all-timeout` 又换了 `checked-plan-harness`（上面的作废条件）。同一运行里参考与候
+`v02/plan-harness-all-timeout` 又换了 `checked-plan-harness`（上面的作废条件），
+`v02/plan-harness-parallel` 再换一次（它的两份源文件加了并行选项，算法不变）。同一运行里参考与候
 选用同一份代码快照，不受影响；改动前写下的 baseline 回执会被之后测的候选按"协议
 不同"拒绝，需要重测参考。
 
