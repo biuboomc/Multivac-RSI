@@ -13,6 +13,11 @@ measured, re-scored or inferred from logs:
   finalization (selected attempt, in-run baseline, recorded candidate digest);
 * ``final_evaluation/`` or ``formal_evaluation/``: the held-out receipts of the
   selected candidate and of the baseline, with the scale each was measured at;
+  beside them, what those numbers cannot see -- the task package's
+  ``known_gameable_surface`` (from the finalization, else the frozen
+  ``task_spec.json``) and the practice-carryover scan of the final candidates
+  (``practice_carryover.json``, ``rsiplat.practice_carryover``) -- quoted only
+  when the run has them;
 * ``heval/``: the frozen candidate bytes, the gate receipt of the selected
   attempt and the selection record;
 * ``monitor_trajectory.jsonl``: who designated the candidate and the gate
@@ -321,9 +326,43 @@ def _held_out(run: Path, finalization: dict, paths: _Paths) -> dict | None:
         in_run = finalization.get("metrics") if isinstance(finalization.get("metrics"), dict) else None
         if selected is None and not baselines and not scalars:
             continue
-        return {"root": root_name, "selected": selected, "baselines": baselines,
-                "finalization": scalars or None, "finalization_metrics": in_run}
+        found = {"root": root_name, "selected": selected, "baselines": baselines,
+                 "finalization": scalars or None, "finalization_metrics": in_run}
+        # Next to the scores, what they cannot see. Only when present, so the
+        # result of every other run keeps exactly the shape it had.
+        surface = _gameable_surface(run, finalization, paths)
+        if surface is not None:
+            found["known_gameable_surface"] = surface
+        carryover = _practice_carryover(root, finalization, paths)
+        if carryover is not None:
+            found["practice_carryover"] = carryover
+        return found
     return None
+
+
+def _gameable_surface(run: Path, finalization: dict, paths: _Paths) -> str | None:
+    """The package's own account of what its scores cannot tell apart, verbatim."""
+    surface = finalization.get("known_gameable_surface")
+    if not isinstance(surface, str):
+        spec = paths.load(run / TASK_SPEC)
+        extra = spec.get("extra") if isinstance(spec, dict) else None
+        surface = extra.get("known_gameable_surface") if isinstance(extra, dict) else None
+    return surface if isinstance(surface, str) and surface.strip() else None
+
+
+def _practice_carryover(root: Path, finalization: dict, paths: _Paths) -> dict | None:
+    """What the final candidates carry of the practised instances: the record's report, else the finalization's."""
+    from rsiplat.practice_carryover import REPORT_FILE, summary
+    report = paths.load(root / REPORT_FILE)
+    if isinstance(report, dict) and isinstance(report.get("candidates"), dict):
+        try:
+            return {"report": paths.rel(root / REPORT_FILE), "declared_by": report.get("declared_by"),
+                    "candidates": {str(label): summary(item) for label, item in report["candidates"].items()
+                                   if isinstance(item, dict)}}
+        except (KeyError, TypeError, AttributeError):
+            pass
+    recorded = finalization.get("practice_carryover")
+    return recorded if isinstance(recorded, dict) else None
 
 
 def _kind(run: Path, finalization: dict, selection_kind=None) -> str:

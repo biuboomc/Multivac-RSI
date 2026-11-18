@@ -182,7 +182,11 @@ class TaskEvaluation(Protocol):
     # reference_bound(reference_id, path), candidate_digest(path),
     # final(context, broker) -> report, close(context). bind() reads
     # context.resume to reattach instead of creating new private state; only
-    # plugins that set supports_resume = True are restored.
+    # plugins that set supports_resume = True are restored. A plugin whose
+    # package declares what identifies an instance records it in freeze
+    # (rsiplat.practice_carryover.record_instance_fingerprints); the final
+    # protocol then reports what each final candidate carries of the splits
+    # the Agent practised on.
 
 
 #: Separates a plugin group from one of its members: ``GROUP:MEMBER``.

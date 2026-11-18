@@ -135,6 +135,15 @@ attempts (best 1.4319610123507471 on validation) and reported nothing.
 path references; the Broker then records a version of each at every round and
 refuses a candidate that changed a part the declaration holds fixed.
 
+The final evaluation record quotes, beside the scores, what the scores cannot
+see: the task package's ``extra.known_gameable_surface``, verbatim, and -- when
+the evaluation plugin recorded what identifies each instance -- what every
+final candidate carries of the instances the Agent practised on
+(:mod:`rsiplat.practice_carryover`), written to
+``final_evaluation/practice_carryover.json`` and journalled as
+``practice_carryover_scan``. Both are reports: neither changes a score or a
+selection, and a scan that cannot run is recorded as such, never raised.
+
 Path references inside options use explicit roots:
   package:<rel>    file inside the selected task package
   source:<name>[/<rel>]  a pinned source declared under ``sources``
@@ -1564,7 +1573,8 @@ class ConfiguredTaskSetup:
                 if kept_id is not None else {})
         hook = getattr(self.plugin, "final", None)
         if hook is not None:
-            outcome = {**dict(hook(self.context, self.broker)), **kept}
+            outcome = {**dict(hook(self.context, self.broker)), **kept,
+                       **self._final_annotations(host, package, ["selected"], {})}
             return outcome if fallback is None else {
                 **outcome, "selected_by": "host_fallback", "fallback": fallback}
         selected = self.broker.selected_payload_path()
@@ -1583,6 +1593,8 @@ class ConfiguredTaskSetup:
             attempt_id=self.broker.selected_attempt_id, initiator="configured_protocol", research_owner="agent")
         from rsiplat.evaluation_preflight import final_target
         target = final_target(package.host.run_intent.evaluation, self.final_config)
+        annotations = self._final_annotations(host, package, list(self.final_config.get("candidates", ["selected"])),
+                                              target)
         # The final measurement goes through the evaluation module like every
         # other score in the run. It cannot go through the Agent's own session:
         # that session is bound to the gate target, its anti-cheat refuses the
@@ -1617,7 +1629,7 @@ class ConfiguredTaskSetup:
                                "phase": label, "error": str(error)}
                     if metrics:
                         failure["measured"] = {key: dict(value) for key, value in metrics.items()}
-                    return failure
+                    return {**failure, **annotations}
                 metrics[label] = dict(answer["metrics"])
                 if answer.get("same_candidate_as"):
                     # Evaluated once: this label's numbers are the earlier label's receipt.
@@ -1625,10 +1637,62 @@ class ConfiguredTaskSetup:
         finally:
             final.close()
         reported = self._report_targets(host, package)
-        return {**result, "metrics": metrics,
+        return {**result, "metrics": metrics, **annotations,
                 **({"same_candidate_as": same_candidate_as} if same_candidate_as else {}),
                 **({"report_metrics": reported} if reported else {}),
                 **thaw_json(self.final_config.get("report", {}))}
+
+    def _final_splits(self, package):
+        """The splits the final protocol and its report targets measure, as their targets name them."""
+        from rsiplat.evaluation_preflight import run_targets
+        return [target["split"] for role, target in run_targets(package.host.run_intent.evaluation,
+                                                                final_config=self.final_config)
+                if (role == "final" or role.startswith("report:")) and isinstance(target.get("split"), str)]
+
+    def _final_annotations(self, host, package, labels, target):
+        """What the final evaluation record quotes beside the scores: what they cannot see.
+
+        The task package's ``extra.known_gameable_surface``, verbatim, and --
+        when the evaluation plugin recorded what identifies each instance --
+        what each final candidate carries of the instances the Agent practised
+        on (``rsiplat.practice_carryover``). Generation 1 of
+        aisle-color001-gen5cont-20261118a selected a harness holding a lookup
+        table keyed by all sixteen practised targets; the final protocol scored
+        it on disjoint targets and nothing said what that number left out.
+        Both are findings, never refusals: a scan that cannot run is recorded
+        and the final protocol goes on.
+        """
+        from rsiplat import practice_carryover
+        out = {}
+        extra = getattr(getattr(package, "task_spec", None), "extra", None)
+        surface = extra.get("known_gameable_surface") if isinstance(extra, Mapping) else None
+        if isinstance(surface, str) and surface.strip():
+            out["known_gameable_surface"] = surface
+        run_dir = getattr(host, "run_dir", None)
+        if run_dir is None or not (Path(run_dir) / practice_carryover.RECORD).is_file():
+            # No plugin recorded what identifies an instance: nothing to scan and nothing to say.
+            return out
+        try:
+            final_splits = self._final_splits(package) if self.final_config is not None else []
+            candidates = []
+            for label in labels:
+                try:
+                    designated = self._designate(label, target)
+                except Exception as error:  # noqa: BLE001 -- the final protocol reports its own designation failure
+                    candidates.append({"label": label, "error": "%s: %s" % (type(error).__name__, error)})
+                    continue
+                candidates.append({"label": label, "path": designated.source_path,
+                                   "attempt_id": designated.attempt_id,
+                                   "candidate_sha256": designated.candidate_sha256})
+            found = practice_carryover.scan_final_candidates(run_dir, candidates, final_splits=final_splits,
+                                                             journal=host.trajectory_journal())
+        except Exception as error:  # noqa: BLE001 -- a report that failed must not take the scores with it
+            reason = "%s: %s" % (type(error).__name__, error)
+            host.trajectory_journal().append("practice_carryover_scan", ok=False, status="error", error=reason)
+            found = {"status": "error", "error": reason}
+        if found is not None:
+            out["practice_carryover"] = found
+        return out
 
     def _designate(self, label, target):
         """The designated candidate a final or report session measures under ``label``.
