@@ -47,6 +47,9 @@ RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认
   因为这些卡数只在插件的选项里、`prepare` 之前看不到。网关的两个例外在这里照样成立
   （单个 1 卡 heval 可以越过上限一卡、`deploy` 交接给 `deploy` 可以同时持两卡），
   `max_concurrent_eval_gpus` 则是评测自己的一档上限，与工作租约互不相抵。
+  平台上限 `PLATFORM_MAX_CONCURRENT_GPUS = 8` 来自用户 11-19 的规则「每个运行最多八张单卡」，
+  是平台对单个运行的上限，不是站点值：任务包或运行声明的 `max_concurrent_gpus` 超过它，
+  在读预算时就拒绝（check-only 失败）；heval 越过上限一卡的例外也到它为止。
   报错说明这个上限是任务包声明的（只能收紧，要改任务包或
   `extra.budget_ceilings`）还是可以在 `overrides.budget` 里改。
   评测插件同时跑 N 个评测（`max_parallel_evaluations`，Harbor 与 checked-plan-harness）时，
