@@ -1,6 +1,6 @@
 # AISLE color_4targets 闭环版：作为 M6「外部 harness 拆解」的验收用例（设计稿）
 
-日期：2026-11-19。状态：**只出设计，未写代码，未起任何运行**。分支 `v02/aisle-closed-loop`，基于主干 `49f26d6c`。**修订 2**：回应协调会话的两轮审查（一审九条、二审八条），逐条对照见 §10；D1–D7 已由用户经协调会话定下（§8）。
+日期：2026-11-19。状态：**只出设计，未写插件代码**；已跑 P0 探针（0 卡，结果见 §4.5）。分支 `v02/aisle-closed-loop`，基于主干 `49f26d6c`。**修订 2**：回应协调会话的两轮审查（一审九条、二审八条），逐条对照见 §10；D1–D7 已由用户经协调会话定下（§8）。**修订 3**：补 P0 探针结果（§4.5）以及由此带来的改动，逐条见 §10。
 
 ## 0. 这是什么
 
@@ -283,6 +283,41 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 
 原稿「逐任务的 reward 与 ΔE」的承诺**改写为**：逐布局给 reward 和参考值，ΔE 和解出目标数只给整次评测的聚合值。
 
+### 4.5 P0 探针结果（2026-11-19）
+
+**探针本身**：
+- **单元**：rjob-container 单元，0 卡，4 CPU / 16 GB，作业前缀 `aisle-cl-p0`，`--negative-tags` 排除节点 2167。
+- **提交了几次**：真正提交的单元有 7 个（run4–run10）。前三次（run1–run3）都在提交之前就失败了，没有产生作业：站点值读法不对、运行目录不在 GPFS 上、缺登录环境。
+- **释放**：每次结束都由驱动释放，并用 `rjob get` 核实为 `STOPPED`、0 个活动副本。
+- **证据位置**：`{site:rsi_root}/scratch/claude-rsi-e8dc-aisle-closed-p0/run4…run10`。run5 是全量检查，run6–run10 只查 DSH。探针脚本是临时脚本，不进提交。
+
+| # | 检查项 | 结果 | 对设计的影响 |
+|---|---|---|---|
+| 1 | 嵌套 daemon 拉起 `{site:agent_runner_image}` | **通过**：<br>• vfs 下拉取约 30 s；<br>• 镜像以 root 运行，是 `full` target：<br>&nbsp;&nbsp;– `/opt/harness/bin/claude` 2.1.306；<br>&nbsp;&nbsp;– `node`；<br>&nbsp;&nbsp;– `/usr/local/bin/dsh`；<br>&nbsp;&nbsp;– Python 3.12.14；<br>&nbsp;&nbsp;– `deepseek_harness` 可导入 | 镜像带有自己的 ENTRYPOINT（`rsi-agent-runner`）。不覆盖它，任何命令都会被当作参数拒掉，容器立即退出（run4 全部失败就是这个原因）。所以 `compute.container.run` **必须**能设 `entrypoint`，这一项加入 P-H |
+| 1′ | 平台能力路径（`compute.container.run`，`network: none` 和 `container:<name>`） | 能力接受这两种网络形状；但用这个镜像时，被上一条的 ENTRYPOINT 卡住 | 同上 |
+| 2 | 地址 | **通过**：<br>• `--add-host` 加在加入方容器上会被 docker 拒绝；<br>• **加在拥有网络命名空间的模拟器容器上则可以**：加入方的 `/etc/hosts` 里能看到 `127.0.0.1 simulator`；<br>• `COLOR_SIM_URL=http://simulator:8000` 可用，`color_tool.py health` → `ready`（run6–run10） | 地址可以**与上游相同**：模拟器容器加 `--add-host simulator:127.0.0.1`，会话设 `COLOR_SIM_URL=http://simulator:8000`。V2 偏差 ③ 取消，P-H 加 `add_hosts` |
+| 3 | 泄露路径 1、3、4、5、8 | **通过**：<br>• 会话容器只有 `lo`，路由表为空；<br>• `/proc` 里只有会话自己的进程，见不到服务进程；<br>• 全盘搜不到 `model_trees.json`、`ledger.json`、`*.joblib`、`/control/token`；<br>• 没有 docker socket；<br>• 向外连接报 `Network is unreachable`，DNS 解析失败 | 无 |
+| 3′ | 第 12 条：写满磁盘 | **通过**：<br>• `/work`（1 GB）和 `/tmp`（256 MB）都写到 ENOSPC 为止；<br>• 根文件系统和 `/app` 只读；<br>• 单元磁盘没有被这 1.25 GB 占用；<br>• 写满之后 `propose` 照常被接受，账本照常写盘 | 无 |
+| 3″ | 第 11 条：连接洪水 | **部分**：<br>• 会话进程的 `nofile` 上限是 1024，所以 2000 个连接里只开出 1021 个；<br>• 洪水期间，服务对新连接直接断开（`RemoteDisconnected`）；<br>• `pids_limit: 128` 被耗尽，可信侧的 `docker exec` 也起不来（`procReady not received`）；<br>• 上游原版服务和加固版服务**都没有崩溃，也没有 OOM**，洪水一停，1.5 s 内恢复；<br>• 洪水期间的可用性没量出来：探测客户端和洪水共用一个文件描述符表，探测客户端先报了 EMFILE | 会话能在自己活着的时候让服务暂时不可用，但弄不死它。会话一停，服务就恢复，封存照常进行。所以 §4.3 的责任规则必要，也足够。<br>另外两点：<br>• 可信侧对 `sim` 的 `exec`（例如读令牌）必须放在会话容器停掉之后，§4.1 的顺序已经是这样；<br>• P-H 加 `ulimits`，给会话容器显式设 `nofile` |
+| 4 | DSH 在 `network: none` 容器里跑一轮，在工具子进程里实测 `color_tool.py` | **通过**（run7–run10）：<br>• DSH 在 `network: none` 的会话容器里经回环上的脚本化模型走完一轮；<br>• 模型发出的 `bash` 工具调用在设了 `DSH_PERMISSION_MODE=danger-full-access` 后执行成功，工具输出里有 `color_tool.py health` 的 `ready` 和 `URL=http://simulator:8000`，说明 `COLOR_SIM_URL` 能传进工具子进程；<br>• 不设这个变量时，DSH 默认要求 `workspace-write` 沙箱，工具调用被拒（run8、run9）。容器里 Landlock 只有 ABI 1（docker 29.1.3 默认 seccomp 放行），`/opt/harness/bin/bwrap` 也在，但 DSH 仍判定没有可用的沙箱后端；<br>• `/work` tmpfs 默认带 `noexec`，DSH 解出的原生模块 `koffi.node` 加载失败，改成 `exec` 后解决（run6 → run7） | • 会话 tmpfs 必须带 `exec`，P-H 的 `tmpfs` 要支持挂载选项；<br>• DSH 用 `DSH_PERMISSION_MODE=danger-full-access`：现有的 AISLE 运行配置都已经这样设（例如 `aisle_color_4targets_openloop_configured.json:42`），容器本身就是边界，和平台对 Codex 工作租约的做法一致（`engines.py:774-779`）。不是新决定 |
+| 4′ | shared-file relay | **部分**：<br>• relay 在 `network: none` 容器里能起来，能按配置只放行一个 operation；<br>• 探针里没有 Host 侧桥，所以请求按预期返回 `bridge_write_failed`；<br>• 端到端（Host 侧桥加计量代理）没测 | Host 侧桥是现有平台代码，与网络形状无关。端到端随 V3 的第一次真实会话验证；第二审第 8 条「未证明」的标注保留到那时 |
+| 5 | Claude Code 请求的路径 | Claude Code 2.1.306 发的是 `POST /v1/messages?beta=true`；不指定模型时默认用 `claude-opus-5-5` | shared-file relay（`driver_file_bridge.py:156-157`）和 Host 侧桥（`:314`）要求路径**完全相等**，带查询串的请求会被 404；TCP 代理按 `urlsplit(...).path` 比较（`driver_proxy.py:148`），没有这个问题。D4 ② 因此要先让 relay 和桥忽略查询串（**平台**），重估见 §6 |
+| 6 | 封存与判分 | **通过**：<br>• 上游参考解的两块板经完整的容器对写入账本；<br>• 停掉会话容器后服务仍在线；<br>• `verify` 容器加入模拟器的网络命名空间，用上游 `score.py --seal-url` 打分：`valid: true`、**reward 0.9975**、4/4，与上游 oracle 一致（这次账本里多一块写满磁盘时交的板，不影响得分）；<br>• 封存后，`propose` 返回 `trial sealed for verification` | V3(a) 已经在完整路径上通过一次 |
+| 7 | 空闲出网采样 | **通过**：在容器对私有的网络命名空间里采样 5 分钟，共 1176 次，端点数 **0**。<br>作为对照，同时在单元宿主的网络命名空间采样 60 s，记到 1 个非 Driver 端点（`10.102.226.129:8060`，TIME_WAIT），就是开环那次误报的那一类 | D6 = `fail` 的前提成立 |
+| 8 | 资源用量 | 空闲时 `sim` 用 36 MiB、1 个 pid，`agent` 用 98 MiB | `sim` 的 1.5 GB 内存余量足够；`pids_limit: 128` 已在洪水下验证 |
+
+**P-H 的最终清单**：
+- `compute.container.run` 增加以下参数：
+  - `entrypoint`；
+  - `add_hosts`；
+  - `read_only_rootfs`；
+  - `tmpfs`，带大小和挂载选项（含 `exec`）；
+  - `ulimits`；
+  - `cap_drop`；
+  - `no_new_privileges`；
+  - `user`。
+- 工作量从 1 人日改为 **1.5 人日**。
+
 ## 5. 验收标准：什么算「拆解成功」
 
 **拆解成功 = V1–V5 全过**，其中 V4-M 和 V4-Q 都是硬门槛。V6 是自改运行本身的验收，单独判。
@@ -290,7 +325,7 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 | 编号 | 内容 | 怎么核 | 要跑吗 |
 |---|---|---|---|
 | **V1 入口闭合** | 闭环配置经 `python -m rsiplat.inbound submit --config FILE` 提交，`status` 能看到状态，结束后 `fetch` 拿到 `result.json`（`rsiplat.run_result.v1`）。下列字段必须齐全：判决；候选及 `digest_verified: true`；产物种类；留出集上候选对基线的分数（validation 与 test）；被接受的依据；`known_gameable_surface`；practice 带入扫描；Agent 原生轨迹是否保留；`measurement` 块 | 在结果文件上逐字段核对 | 随 R1 一起跑 |
-| **V2 协议逐项保真** | 把 §1 的每一项写成「上游值 / 我们的值 / 证据」，每项必须是「相等」或「列为已知偏差」，没有第三种。已知偏差预先列出：<br>① 预测器换成树转储（有 `equivalence.json`），ΔE 换成 stdlib 实现；<br>② 服务传输层加了请求头超时和在途连接上限；<br>③ 模拟器地址是 `127.0.0.1:8000`，不是 `simulator:8000`（同样经 `COLOR_SIM_URL` 传递，只是主机名不同）；<br>④ 会话容器的内存上限是进程 2 GB 加 1 GB tmpfs；<br>⑤ 镜像没有 apt 层；<br>⑥ 多布局分片；<br>⑦ 会话容器以 root 运行（P-H 的 `user` / `cap_drop` 落地后消除）。<br>出网强制、`/app` 路径、2 CPU、两容器结构、封存模式判分，都是「相等」 | 文档加单元测试，逐项断言参数 | 不需要 GPU |
+| **V2 协议逐项保真** | 把 §1 的每一项写成「上游值 / 我们的值 / 证据」，每项必须是「相等」或「列为已知偏差」，没有第三种。已知偏差预先列出：<br>① 预测器换成树转储（有 `equivalence.json`），ΔE 换成 stdlib 实现；<br>② 服务传输层加了请求头超时和在途连接上限；<br>③ ~~模拟器地址~~：P0 证明，模拟器容器加 `--add-host` 后，地址可与上游相同，都是 `http://simulator:8000`，此条取消；<br>④ 会话容器的内存上限是进程 2 GB 加 1 GB tmpfs；<br>⑤ 镜像没有 apt 层；<br>⑥ 多布局分片；<br>⑦ 会话容器以 root 运行（P-H 的 `user` / `cap_drop` 落地后消除）。<br>出网强制、`/app` 路径、2 CPU、两容器结构、封存模式判分，都是「相等」 | 文档加单元测试，逐项断言参数 | 不需要 GPU |
 | **V3 服务逐位复现** | (a)–(f) 全过 | (a)(b)(d) 可以在本地对 `service/server.py` 跑，(c)(e)(f) 走真实的容器对 | 不需要 GPU |
 | V3 (a) | oracle 两块板经**我们的服务**写出账本，经**上游 `score.py` 逐字节**打分：reward = **0.9975**，诊断与上游一致 | | |
 | V3 (b) | 上游三条公开 agent 运行逐板经服务重放：reward 0.955 / 0.89 / 0.955，各目标最佳 ΔE（1e-6）和首次成功板号一致 | | |
@@ -321,21 +356,26 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 | 项 | 层 | 工作量 |
 |---|---|---|
 | P0 探针（§4.1） | — | 0.3（运行约 20 分钟，已批准） |
-| P-H：`compute.container.run` 增加 `read_only_rootfs`、`tmpfs`（带大小）、`cap_drop`、`no_new_privileges`、`user` | 平台 | 1 |
+| P-H：`compute.container.run` 增加 `entrypoint`、`add_hosts`、`read_only_rootfs`、`tmpfs`（带大小和挂载选项）、`ulimits`、`cap_drop`、`no_new_privileges`、`user`（§4.5） | 平台 | 1.5 |
 | P3 `result.json` 的 `measurement` 块 | 平台 | 0.5 |
 | 插件 `checked-ledger-harness`，包括：<br>• 单元池与容器组生命周期；<br>• relay；<br>• `verify` / `replay` 容器；<br>• 责任规则与重试；<br>• 结果类别；<br>• V4-Q 的必要条件与诱饵检验；<br>• `references` 子命令 | 插件 | 4 |
 | 会话 worker 按配置选引擎（D4 ② 的主要工作） | 插件 | 0.5–1 |
 | 包 `aisle_color_4targets_closedloop`，包括：<br>• `prepare_source.py` 与 `equivalence.json`；<br>• `service/server.py`（含传输层加固和诱饵开关）；<br>• 上游客户端、brief、上游判官逐字节；<br>• 监视规则、开发记录 | 包 | 2.5 |
 | V2/V3 测试与运行配置（自改配置、inbound 提交配置、诱饵配置、前沿锚点配置） | 配置/测试 | 1.5 |
-| **合计** | | **约 10–11 人日** |
+| **合计** | | **约 10.5–11.5 人日**（不含 D4 ②） |
 
-**D4 ② 重估**（二审意见 7）：
-- **不需要新镜像**：runner 镜像的 `full` target 已经带了 Claude Code 和 Node，`ClaudeCodeHarness` 也已注册。
-- **工作量**：worker 泛化 0.5–1 人日，加上前沿锚点配置 0.25 人日，合计约 **0.75–1.25 人日**，低于 1.5 人日的线，所以纳入本轮。
-- **两个前提**，都由 P0 核实：
-  - `{site:agent_runner_image}` 确实是 `full` target；
-  - relay 只转发一个 operation，这对 Claude Code 够用。
-- 如果 relay 还要支持更多路径，大约另加 0.5–1 人日。到那时再报，不默认去做。
+**D4 ② 重估**（二审意见 7；按 P0 结果再次修正）：
+- **不需要新镜像**：P0 已证实 runner 镜像是 `full` target，`ClaudeCodeHarness` 也已注册。
+- **新发现**：Claude Code 实际请求的是 `/v1/messages?beta=true`，而 shared-file relay 和 Host 侧桥都要求路径完全相等（§4.5 第 5 项），这里要改。
+
+| 工作 | 层 | 估计 |
+|---|---|---|
+| worker 按配置选择引擎 | 插件 | 0.5–1 人日 |
+| relay 和 Host 侧桥比较路径时忽略查询串，与 TCP 代理一致 | 平台 | 0.25–0.5 人日 |
+| 前沿锚点配置（显式指定模型） | 配置 | 0.25 人日 |
+| **合计** | | **1–1.75 人日** |
+
+- **结论**：区间跨过了 1.5 人日的线，所以**交协调会话重新决定**本轮做不做，不默认纳入。
 
 **卡时**：
 - **卡数**：每个运行 1 张卡，用来服务 Qwen。
@@ -370,15 +410,15 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 | D1 | `upstream_reward` 为主指标；平均最佳 ΔE 与 `targets_solved` 作为计数并列；`min_delta` 由会话臂的重复测量来定 | §3、§5 V3(f)′ |
 | D2 | 方案 N；P0 已批准：0 卡、4 CPU、约 20 分钟、独立作业前缀、排除节点 2167，跑完释放并用 `rjob get` 核实；前提是二审第 1、4 条已写进设计并覆盖进 P0 | §4.1 |
 | D3 | ①，逐任务反馈，不给逐板账本；通道已说清楚 | §4.4 |
-| D4 | 本轮选 ①；② 重估为 0.75–1.25 人日，低于 1.5 人日，按协调会话的条件纳入本轮作为前沿锚点（V4-F），前提是 P0 第 1、5 项通过；模型由协调会话或用户定 | §5、§6 |
+| D4 | 本轮选 ①。② 按 P0 结果再次重估为 1–1.75 人日，多出来的是 relay 的查询串修正。区间跨过 1.5 人日的线，**待协调会话重新决定** | §4.5、§6 |
 | D5 | 1 代 × 30 次尝试 × 1 卡 × c = 6 单元 | §6 |
 | D6 | `fail`，P0 的空闲采样必须为 0 | §4.2 |
 | D7 | 允许在 dev 上跑会话，只用于 V4；k = 3；闭环步的定义改为「必要条件 + 诱饵对照」 | §5 |
 
 ## 9. 下一步
 
-1. 本修订报协调会话，然后起 P0。
-2. P0 结果出来后报协调会话。在那之前不写插件代码。
+1. P0 已完成，结果见 §4.5。
+2. 等协调会话看过 P0 结果、重新决定 D4 之后再写插件代码。
 3. P0 通过后，按 包（含 `equivalence.json`）→ P-H → 插件 → V2/V3/V4-M（全在 CPU 上）→ P3 的顺序写代码。
 4. V3 和 V4-M 全过之后再提交 R0。R0 和 R1 都涉及 GPU，由用户另开会话并选模型。
 
@@ -410,3 +450,15 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 | 6 中 | `min_delta` 用错了噪声 | **成立** | 改为 R0 里 gen0 在 validation 上重复 3 次，取约 2 倍噪声 | §5 V3(f)′、§6 |
 | 7 中 | D4 ② 又估错了 | **成立**：`engines.py:1759`；runner 镜像 `full` target 带 Claude Code 和 Node | 重估为 0.75–1.25 人日，纳入本轮（V4-F），以 P0 第 1、5 项为前提 | §5、§6 |
 | 8 低 | OSWorld 没有证明 relay 在 `network: none` 下可用 | **成立**：`runner.py:141` 默认 `default` | 改为「未证明，由 P0 验证」 | §3、§7 |
+
+### 修订 3（P0 结果）
+
+| 发现 | 修改 | 位置 |
+|---|---|---|
+| runner 镜像带有自己的 ENTRYPOINT，现有能力没法覆盖 | P-H 加 `entrypoint` | §4.5、§6 |
+| 模拟器容器上的 `--add-host` 对加入方容器也生效 | 地址与上游相同；V2 偏差 ③ 取消；P-H 加 `add_hosts` | §4.5、§5 |
+| tmpfs 默认 `noexec`，DSH 的原生模块加载不了 | 会话 tmpfs 带 `exec` | §4.5 |
+| DSH 默认的 `workspace-write` 沙箱在嵌套容器里不可用 | 沿用现有 AISLE 配置里的 `DSH_PERMISSION_MODE=danger-full-access`，由容器作边界 | §4.5 |
+| Claude Code 请求 `/v1/messages?beta=true`，relay 要求路径完全相等 | D4 ② 重估为 1–1.75 人日，待重新决定 | §4.5、§6 |
+| 洪水下服务不崩、能恢复，但会耗尽 `pids_limit` | 责任规则保留；P-H 加 `ulimits`；可信侧的 `exec` 放在会话容器停掉之后 | §4.5 |
+
