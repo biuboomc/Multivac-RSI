@@ -155,6 +155,7 @@ class OsWorldWeightsScorer:
         self.forbidden_agent_root = Path(forbidden_agent_root).resolve() if forbidden_agent_root is not None else None
         self.runner_factory = runner_factory
         self.baseline_reference: Path | None = None
+        self._base_checked = False
         #: Per-round serving facts, for the receipt's metadata.
         self.last_serving: dict[str, object] = {}
 
@@ -163,6 +164,28 @@ class OsWorldWeightsScorer:
 
         weights_form(Path(path))
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
+
+    def _adapter_base(self) -> Path:
+        """The base an adapter arm is served over: the run's bound reference.
+
+        The reference arm scores the checkpoint the broker bound, so an adapter
+        arm served over the configured path instead would be two checkpoints
+        nobody checked were the same bytes. The two are compared on the first
+        adapter round, and the one that was measured is what is served.
+        """
+        if self.baseline_reference is None:
+            raise ValueError("an OSWorld adapter is served over the run's bound base reference, "
+                             "and this run bound none")
+        bound = self.baseline_reference.resolve()
+        if not self._base_checked:
+            # Digesting 52 GB twice a round is not affordable, so the two are
+            # compared once, and only when they are not already one directory.
+            if bound != self.base_model and (self.candidate_digest(bound)
+                                             != self.candidate_digest(self.base_model)):
+                raise ValueError("the configured OSWorld base checkpoint and the reference the run "
+                                 "bound are different bytes")
+            self._base_checked = True
+        return bound
 
     def _assert_inputs_unchanged(self, split: str) -> None:
         self.task_sets.assert_unchanged(self.source_root, split)
@@ -199,7 +222,7 @@ class OsWorldWeightsScorer:
         form, _ = weights_form(candidate)
         if baseline and form != "full":
             raise ValueError("the OSWorld weights reference is the generation's own base checkpoint")
-        weights = candidate if form == "full" else self.base_model
+        weights = candidate if form == "full" else self._adapter_base()
         adapter = None if form == "full" else candidate
         with served_target(self.host, self.serve, weights, adapter=adapter, label=label,
                            journal_fields={"purpose": "reference" if baseline else "candidate",

@@ -202,7 +202,6 @@
             "kind": "openai_compatible",
             "base_url": "http://osworld-target.invalid/v1",
             "model": "osworld-target",
-            "api_key_env": "RSI_DRIVER_KEY",
             "timeout_s": 3600,
             "api_protocol": "chat_completions",
             "output_limit_parameter": "max_tokens",
@@ -285,11 +284,25 @@
           "generation_harness"
         ],
         "target": {
-          "split": "domains_n3_v1"
+          "split": "domains_n3_v1",
+          "metrics": [
+            {
+              "id": "overall_score",
+              "direction": "maximize",
+              "public": true
+            }
+          ]
         },
         "report_targets": {
           "held_out_repeat": {
-            "split": "domains_n3_v1"
+            "split": "domains_n3_v1",
+            "metrics": [
+              {
+                "id": "overall_score",
+                "direction": "maximize",
+                "public": true
+              }
+            ]
           }
         },
         "report": {
