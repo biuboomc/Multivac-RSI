@@ -172,5 +172,43 @@ def describe(outcome: Mapping | None) -> str:
     return line
 
 
+def combine(reports) -> dict:
+    """Several receipts' :func:`report` values added up, for a view of more than one receipt.
+
+    ``receipts`` says how many said nothing (``unclassified``) or could not be
+    read (``malformed``) beside the ones counted, so a total never reads as
+    covering receipts it does not. There is no mean here: receipts of one run
+    may measure different splits, and a mean across them would be a new score.
+    """
+    seen = {CLASSIFIED: 0, UNCLASSIFIED: 0, MALFORMED: 0}
+    counts = {name: 0 for name in CLASSES}
+    for outcome in reports:
+        status = (outcome or {}).get("status", UNCLASSIFIED)
+        status = status if status in seen else MALFORMED
+        seen[status] += 1
+        if status == CLASSIFIED:
+            for name in CLASSES:
+                counts[name] += int(outcome["counts"][name])
+    return {"status": CLASSIFIED if seen[CLASSIFIED] else UNCLASSIFIED, "receipts": seen,
+            "items": sum(counts.values()), "counts": counts}
+
+
+def describe_combined(combined: Mapping) -> str:
+    """One plain line for :func:`combine`: ``over 3 of 5 receipts: 120 items: 104 scored, 16 timeout``."""
+    seen = combined["receipts"]
+    total = sum(seen.values())
+    if not total:
+        return "no receipt"
+    if not seen[CLASSIFIED]:
+        if total == 1:
+            return "the one receipt does not report outcome classes (unclassified)"
+        return f"none of {total} receipts reports outcome classes (unclassified)"
+    line = f"over {seen[CLASSIFIED]} of {total} receipt{'' if total == 1 else 's'}: " + describe(combined)
+    if seen[MALFORMED]:
+        line += f" ({seen[MALFORMED]} malformed)"
+    return line
+
+
 __all__ = ["CLASSES", "CLASSIFIED", "ERROR", "MALFORMED", "METADATA_KEY", "NO_SUBMISSION", "OutcomeClassError",
-           "REJECTED", "SCHEMA", "SCORED", "TIMEOUT", "UNCLASSIFIED", "describe", "read", "report", "summarize"]
+           "REJECTED", "SCHEMA", "SCORED", "TIMEOUT", "UNCLASSIFIED", "combine", "describe", "describe_combined",
+           "read", "report", "summarize"]

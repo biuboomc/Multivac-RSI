@@ -45,7 +45,7 @@ from rsiplat.runs_web import DEFAULT_PORT, ssh_session
 from rsiplat.run_chart import area, axis, sparkline, step_samples, ticks
 from rsiplat.run_facts import (ZONE, AttemptSummaries, RunFacts, ago, budget, chart, clock,
                                counts, cycle, highlights, human, leases, list_facts, live_runs,
-                               narrative, read_facts, receipts, spend, tail_lines)
+                               narrative, read_facts, receipts, spend, split_reuse, tail_lines)
 
 #: How many trajectory entries the trail screen reads. Waiting collapses, so
 #: this counts things that happened rather than rows that were written.
@@ -1027,6 +1027,12 @@ class Console:
         if not rows:
             out.append(("this run has produced no receipt", "accent"))
             return out
+        # Before the final receipts are read as held out: whether they are.
+        reuse = split_reuse(facts.path, rows)
+        if reuse["line"]:
+            for chunk in textwrap.wrap(reuse["line"], max(20, width - 2)):
+                out.append((chunk, "warn" if reuse["same_as_practice"] or reuse["shared"] else "muted"))
+            out.append(("", "muted"))
         for row in rows:
             label = "final" if row["final"] else ("probe" if row["probe"] else "attempt")
             out.append((f"{label:<9}{row['label']}", "accent"))
@@ -1096,6 +1102,20 @@ class Console:
                         f"{figure(line['best_candidate']):>10}{figure(line['gained']):>9}"
                         f"{line['attempts']:>6}{line['improved']:>4}  "
                         + sparkline([point["best"] for point in line["points"]], 12), ""))
+        # How each run's measured items came out, by class: counts beside the
+        # curves, never folded into them (run_compare.outcomes).
+        out.append(("", "muted"))
+        out.append(("how the measured items came out", "muted"))
+        for line in reading["series"]:
+            outcome = line.get("outcomes") or {}
+            out.append((f"  {line['run'][:60]}", ""))
+            for title, key in (("held-out", "final"), ("every receipt", "all")):
+                total = outcome.get(key) or {}
+                counts = total.get("counts") or {}
+                unscored = total.get("status") == "classified" and counts.get("scored", 0) < total.get("items", 0)
+                text = f"{title}: {outcome.get(key + '_line') or 'no receipt'}"
+                for chunk in textwrap.wrap(text, max(20, width - 6)) or [""]:
+                    out.append((f"    {chunk}", "warn" if unscored else "muted"))
         return out
 
     def charges(self, facts) -> list:

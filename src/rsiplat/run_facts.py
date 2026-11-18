@@ -798,6 +798,9 @@ def receipts(run: Path) -> list:
                           + [(name, _scale_text(rich[name])) for name in MEASURED if name in rich]),
                 "outcomes": outcome,
                 "outcome_line": outcome_classes.describe(outcome),
+                # The split by name, when the receipt names one plainly
+                # (``split_reuse`` compares these; ``scale`` is display text).
+                "split": meta["split"] if isinstance(meta.get("split"), str) and meta["split"] else None,
             })
         # A final label evaluated once, as another label: its own row, carrying
         # that label's receipt and saying so, so no console shows two
@@ -812,6 +815,55 @@ def receipts(run: Path) -> list:
             out.append({**measured, "label": label, "same_candidate_as": first,
                         "where": f"{base}/{label} (same candidate as {first}: {measured['where']})"})
     return out
+
+
+def _declared_split(run: Path) -> str | None:
+    """The split the run's own evaluation was configured on (``task_spec.json`` run intent)."""
+    spec = _load(run / "task_spec.json")
+    extra = spec.get("extra") if isinstance(spec, dict) else None
+    intent = extra.get("run_intent") if isinstance(extra, dict) else None
+    evaluation = intent.get("evaluation") if isinstance(intent, dict) else None
+    split = evaluation.get("split") if isinstance(evaluation, dict) else None
+    return split if isinstance(split, str) and split else None
+
+
+def split_reuse(run: Path, rows: list | None = None) -> dict:
+    """Whether the held-out split is one the run practised on.
+
+    ``held_out`` is a name for where the final receipts are, not a promise:
+    AIME26 measures its final candidates on ``full_30_2026``, the same thirty
+    problems every attempt was scored on, so its "held-out" score is a
+    practice score. Practice splits are those of every receipt measured
+    before the final evaluation (attempts, references, probes) and the split
+    the run's evaluation was configured on; final splits are those of the
+    held-out receipts. ``same_as_practice`` is ``True`` when every final split
+    was practised on, ``False`` when none was or only some were (``shared``
+    names those), and ``None`` when either side is not recorded. A reading
+    only: nothing scores, gates or selects on it.
+    """
+    run = Path(run)
+    rows = receipts(run) if rows is None else rows
+    final = {row["split"] for row in rows if row.get("final") and row.get("split")}
+    practice = {row["split"] for row in rows if not row.get("final") and row.get("split")}
+    declared = _declared_split(run)
+    if declared:
+        practice.add(declared)
+    shared = sorted(final & practice)
+    same = None if not final or not practice else final <= practice
+    if same is None:
+        line = ("" if not final else
+                "the split practised on is not recorded, so whether the held-out split was practised on is unknown")
+    elif same:
+        line = (f"held-out split {', '.join(sorted(final))} is the split the run practised on:"
+                " the final score is a practice score, not a held-out one")
+    elif shared:
+        line = (f"held-out splits {', '.join(sorted(final))} include {', '.join(shared)},"
+                " which the run practised on")
+    else:
+        line = (f"held-out split {', '.join(sorted(final))} differs from the practice split"
+                f" {', '.join(sorted(practice))}")
+    return {"final_splits": sorted(final), "practice_splits": sorted(practice), "shared": shared,
+            "same_as_practice": same, "line": line}
 
 
 #: The kinds under which a lease's outcome is written down.
@@ -1134,7 +1186,7 @@ __all__ = ["AttemptSummaries", "OPERATOR_STOP", "STOP_REQUEST", "ZONE", "attempt
            "SCALE", "SPENT", "STEPPED", "STEP_EVENTS", "VACANCIES",
            "ago", "budget", "chart", "clock", "counts", "cycle", "highlights", "human",
            "leases", "LEASE_KINDS", "list_facts", "live_runs", "narrative", "quiet_row", "read_facts",
-           "receipts", "spend", "stream_lines", "tail_lines"]
+           "receipts", "split_reuse", "spend", "stream_lines", "tail_lines"]
 
 
 # ----------------------------------------------------- structure, stack, opdefs

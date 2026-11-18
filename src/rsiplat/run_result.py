@@ -347,6 +347,11 @@ def _held_out(run: Path, finalization: dict, paths: _Paths) -> dict | None:
         carryover = _practice_carryover(root, finalization, paths)
         if carryover is not None:
             found["practice_carryover"] = carryover
+        # Whether "held out" is: the key keeps its name for every reader, and
+        # this says when the final split is one the run practised on (AIME26
+        # ``full_30_2026``). A reading only; nothing selects on it.
+        from rsiplat.run_facts import split_reuse
+        found["split_reuse"] = split_reuse(run)
         return found
     return None
 

@@ -21,7 +21,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from rsiplat.run_facts import RunFacts, chart, read_facts, structure
+from rsiplat import outcome_classes
+from rsiplat.run_facts import RunFacts, chart, read_facts, receipts, structure
 
 
 def _points(curve: dict) -> list[dict]:
@@ -50,6 +51,21 @@ def changed(run: Path) -> dict:
             "definitions": len(facts["definitions"]), "script_leases": len(facts["script_leases"])}
 
 
+def outcomes(run: Path) -> dict:
+    """How a run's measured items came out, by outcome class, beside its curve.
+
+    Two totals from the receipts (``run_facts.receipts``): over the held-out
+    ones (``final``) and over every receipt the run wrote (``all``), each with
+    a plain line both consoles print. Counts only: a score is never derived
+    from them, and a run whose evaluation does not class its items says so.
+    """
+    rows = receipts(Path(run))
+    every = outcome_classes.combine(row.get("outcomes") for row in rows)
+    final = outcome_classes.combine(row.get("outcomes") for row in rows if row.get("final"))
+    return {"all": every, "final": final, "all_line": outcome_classes.describe_combined(every),
+            "final_line": outcome_classes.describe_combined(final)}
+
+
 def series(run: Path, facts: RunFacts | None = None) -> dict:
     """One run as a line: where it started, where it got to, what it spent."""
     facts = facts or read_facts(Path(run))
@@ -57,7 +73,8 @@ def series(run: Path, facts: RunFacts | None = None) -> dict:
     if curve.get("status") != "ok":
         return {"run": facts.name, "task": facts.task, "status": curve.get("status") or "unavailable",
                 "reason": curve.get("reason", ""), "layers": facts.layers,
-                "harness": facts.harness, "model": facts.model, "points": []}
+                "harness": facts.harness, "model": facts.model, "points": [],
+                "outcomes": outcomes(Path(run))}
     points = _points(curve)
     start = reference(curve)
     best = points[-1]["best"] if points else None
@@ -89,6 +106,8 @@ def series(run: Path, facts: RunFacts | None = None) -> dict:
         "improved": len([p for p in curve.get("points") or [] if p.get("improved")]),
         "tokens": curve.get("total_tokens"),
         "changed": changed(Path(run)),
+        # How the measured items came out, by class; never part of the curve.
+        "outcomes": outcomes(Path(run)),
         "points": [{"tokens": point.get("stack_tokens") or 0, "best": point["best"],
                     "score": point.get("score"), "improved": bool(point.get("improved")),
                     "kind": point.get("kind"), "label": point.get("label") or ""}
@@ -194,4 +213,4 @@ def rollup(facts_list) -> list[dict]:
     return out
 
 
-__all__ = ["changed", "compare", "reference", "rollup", "series"]
+__all__ = ["changed", "compare", "outcomes", "reference", "rollup", "series"]

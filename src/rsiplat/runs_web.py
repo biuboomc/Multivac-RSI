@@ -38,7 +38,7 @@ from rsiplat import storage
 from rsiplat.run_compare import compare, rollup
 from rsiplat.run_facts import (ZONE, AttemptSummaries, budget, chart, clock, counts, cycle,
                                human, leases, list_facts, live_runs, highlights, narrative,
-                               read_facts, receipts, spend, stream_lines, structure)
+                               read_facts, receipts, spend, split_reuse, stream_lines, structure)
 
 #: A run directory name, as the only thing a request may name.  Anything else
 #: cannot reach the filesystem: no request builds a path from request text.
@@ -720,6 +720,9 @@ def _handler(service: Service):
                     # carried beside its split, its instance count and its kind
                     # because none of the three is optional for reporting it.
                     "receipts": receipts(facts.path),
+                    # Whether the final receipts are held out at all
+                    # (run_facts.split_reuse); measuredPanel prints its line.
+                    "split_reuse": split_reuse(facts.path),
                     # The totals said what a run charged; these say what for.
                     # A lease is only in the ledger: control/compute_leases is
                     # empty once a run ends, and what a running run holds is in
@@ -1707,11 +1710,14 @@ function structurePanel(st) {
 // Every receipt beside the scale its number is on. A score without its split,
 // its instance count and its kind is not reportable, so the three travel with
 // the metric and the page never shows one without the others.
-function measuredPanel(rows) {
+function measuredPanel(rows, reuse) {
   if (!rows || !rows.length) {
     return `<p class="note">this run has produced no receipt</p>`;
   }
-  return `<ol class="traj">${rows.map(r => `
+  const said = reuse && reuse.line
+    ? `<p class="note ${reuse.same_as_practice || (reuse.shared || []).length ? "error" : "dim"}">${esc(reuse.line)}</p>`
+    : "";
+  return said + `<ol class="traj">${rows.map(r => `
     <li class="said">
       <span class="when">${esc(r.final ? "final" : (r.probe ? "probe" : "attempt"))}</span>
       <span class="what">${esc(r.label)}</span>
@@ -1756,7 +1762,7 @@ function drawDetail(data) {
     <h3>how its loop and stack changed</h3>
     ${structurePanel(data.structure)}
     <h3>what it measured</h3>
-    ${measuredPanel(data.receipts)}
+    ${measuredPanel(data.receipts, data.split_reuse)}
     <h3>what it charged</h3>
     <dl>
       <dt>wall</dt><dd>${b.wall_s ? (b.wall_s / 3600).toFixed(1) + " h" : "-"}</dd>
@@ -2176,6 +2182,19 @@ async function drawCompare() {
         <td class="num">${s.attempts}</td>
         <td class="num">${s.improved}</td>
         <td class="num">${big(s.tokens)}</td></tr>`).join("")}</tbody></table>
+    <h3>how the measured items came out</h3>
+    <table><thead><tr>
+      <th class="clip">run</th><th class="clip">held-out receipts</th><th class="clip">every receipt</th>
+    </tr></thead><tbody>${data.series.map(s => {
+      const o = s.outcomes || {};
+      const ink = key => {
+        const t = o[key] || {};
+        return t.status === "classified" && (t.counts || {}).scored < t.items ? "error" : "dim";
+      };
+      return `<tr><td class="clip" title="${esc(s.run)}">${esc(s.run)}</td>
+        <td class="${ink("final")}">${esc(o.final_line || "no receipt")}</td>
+        <td class="${ink("all")}">${esc(o.all_line || "no receipt")}</td></tr>`;
+    }).join("")}</tbody></table>
     <div class="row"><button id="clear-picked">clear</button></div>`;
   const clear = document.getElementById("clear-picked");
   if (clear) clear.addEventListener("click", () => {
