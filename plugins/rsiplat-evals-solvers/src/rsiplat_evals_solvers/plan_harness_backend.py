@@ -207,6 +207,23 @@ def session_seconds(rows, ids):
     return out
 
 
+def reached_model(row) -> bool:
+    """Whether one evaluated session reached the model.
+
+    It did if it ended ``ok``, or if its native traces record at least one
+    model response (``tokens.model_calls``, counted from the usage records
+    ``harness_session_evidence.token_totals`` reads). A session cut at its
+    deadline after 47 model calls reached the model; one whose every request
+    was refused, or that never started, did not. Trajectory events alone do
+    not count: a session whose requests all failed still writes them.
+    """
+    if row.get("status") == "ok":
+        return True
+    tokens = row.get("tokens")
+    calls = tokens.get("model_calls") if isinstance(tokens, Mapping) else None
+    return isinstance(calls, int) and not isinstance(calls, bool) and calls > 0
+
+
 def session_outcomes(rows, detail, ids, metric):
     """The outcome record of a split's sessions over the checker's per-instance scores."""
     sessions = {row.get("id"): row for row in rows}
@@ -357,13 +374,31 @@ class PlanHarnessScorer:
         from rsiplat_evals_harness_support.harness_session_evidence import token_receipt
         tokens = token_receipt(rows)
         summary = {"split": split, "instances": len(ids), "sessions_ok": sum(r.get("status") == "ok" for r in rows),
+                   "sessions_reached_model": sum(reached_model(r) for r in rows),
                    "plans_extracted": len(plans), "plans_sha256": plans, "metrics": metrics,
                    "session_tokens": tokens, "session_deadline_s": session_deadline(self.session, split)}
         (run_dir / "plan_harness.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n",
                                                    encoding="utf-8")
-        if rows and not summary["sessions_ok"]:
-            # No session reached the model: that measures the setup, not the harness.
-            raise BackendError("no harness evaluation session completed; see Host sessions.jsonl")
+        if rows and not summary["sessions_reached_model"]:
+            # No session reached the model: that measures the setup, not the
+            # harness. Until 11-19 the test was "no session ended ok", which
+            # voided aisle-pka-smoke-20261118g's final evaluation: both sessions
+            # ran out their 7200 s after 47 and 59 model calls, the checker had
+            # scored both instances at the infeasible penalty, and the platform
+            # threw that away as an infrastructure failure. A session that timed
+            # out after reaching the model is a measured instance that wrote no
+            # plan -- scored at the penalty, classed ``timeout`` -- exactly as a
+            # timed-out instance already was in an evaluation where another
+            # session ended ok, and as upstream AISLE scores a missing answer.
+            #
+            # ``retryable`` (the adapter's ``score``) is the diagnostic the Agent
+            # and the run report see; the platform does not act on it. Running
+            # again can help here and does happen: a baseline measured before the
+            # Agent is re-run up to twice, and the Agent may resubmit a practice
+            # attempt or a reference (``retry_failed``). A final evaluation is
+            # never re-run: its receipt directory is sealed once it holds evidence.
+            raise BackendError("no harness evaluation session reached the model (none ended ok and no "
+                               "session's traces record a model call); see Host sessions.jsonl")
         return {"status": "passed", "split": split, "instances": ids, "metrics": metrics,
                 "per_task": raw.get("per_task"), "output_artifact_sha256": raw["output_artifact_sha256"],
                 "sessions_ok": summary["sessions_ok"], "plans_extracted": len(plans), "session_tokens": tokens,
