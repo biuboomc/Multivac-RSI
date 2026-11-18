@@ -31,8 +31,17 @@ from rsiplat.heval import (
 BACKEND_NAME = "rsibench_gpqa_heval"
 
 
+#: Broker fields beyond the platform's own agent-visible set.
+#:
+#: ``improvement_ok`` is the Monitor's improvement-round verdict, which the
+#: broker used to publish only as ``evidence_ok`` -- a name read as a verdict
+#: on the Agent's *trajectory* evidence, which it has never been. Both are
+#: listed because the projection below *filters* rather than refuses: a key
+#: missing from this set is dropped silently, so publishing the clearer name
+#: without listing it here would have left this family -- whose numbers are
+#: the published ones -- seeing the ambiguous name only.
 _BROKER_EXTRA: frozenset[str] = frozenset(
-    {"evidence_ok", "monitor", "capability_ok", "datasets"}
+    {"improvement_ok", "evidence_ok", "monitor", "capability_ok", "datasets"}
 )
 
 # §1.D diagnostic slots — always present; null when the scorer has no telemetry.
