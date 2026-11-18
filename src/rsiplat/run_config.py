@@ -1461,6 +1461,15 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     from rsiplat.host import Host
     from rsiplat.task_setup import DefaultTaskSetup, validate_setup,validate_research_bindings
     package = config.check()
+    # Before anything is written into the run directory: refuse a directory
+    # another controller owns. A refused controller that had already bound an
+    # authority, rewritten task_spec.json and appended to the ledger would have
+    # damaged the run it was refused from.
+    from rsiplat.run_takeover import owner_verdict
+    _owned = owner_verdict(config.run_dir)
+    if _owned["owned"]:
+        raise ValueError("this run directory is owned by another controller (%s); "
+                         "its heartbeat is %s s old" % (_owned["reason"], _owned.get("heartbeat_age_s")))
     _declare_run_secrets(config)
     if resume is not None and config.driver_service:
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
@@ -1919,6 +1928,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             if host is not None:
                 host.close()
         finally:
+            try:
+                # Finished with this directory. Without saying so, the record
+                # this controller left would refuse the next one -- including a
+                # resume in this very process.
+                from rsiplat.run_takeover import release_ownership
+                release_ownership(config.run_dir)
+            except Exception:
+                pass
             try:
                 if service is not None:
                     service.close(host)

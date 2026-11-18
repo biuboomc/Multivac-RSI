@@ -3,34 +3,48 @@
 A formal run is 39-93 hours of wall clock and 30 evaluation attempts. If the
 controller process or the control machine goes away, two things have to be true
 before anything continues: it must be decidable whether the predecessor is
-really gone, and whatever compute it was holding must be released before a
-successor leases any more. Neither was decidable before this module:
+really gone, and whatever compute it was holding must be accounted for before a
+successor leases any more.
 
-* liveness was inferred from ``/proc/<pid>/cmdline`` containing the run
-  directory (:mod:`rsiplat.run_resume`), which is not even true of a controller
-  started with a relative configuration path, and which a reused pid defeats;
-* nothing on disk said which leases were held (see
-  :mod:`rsiplat.compute.held_leases`).
+The ordering of the verdict is the whole of this module, and it is deliberately
+conservative in one direction: **a live controller is never declared dead.**
 
-What is decided here, and what is deliberately not:
+* **This host, this boot, that process still running** -- owned, whatever the
+  heartbeat says. A heartbeat can be stale because the controller is busy; a
+  running process is not an opinion. (This is why an expired heartbeat alone
+  must never be enough: a second controller that took a live run over would
+  have two processes holding the same GPUs.)
+* **This host, this boot, that process provably gone** -- not owned.
+* **This host, a different boot** -- not owned. The machine rebooted since that
+  record was written, so the process cannot exist; this is the common case
+  after a control-host restart, which is how controllers mostly die here.
+* **This host, no ``/proc``** -- the heartbeat is all there is, so fresh means
+  owned and expired means not.
+* **Another host, fresh heartbeat** -- owned.
+* **Another host, expired heartbeat** -- *still refused*. It proves nothing: the
+  machine may be dead, or the network to it may be. There is no automatic
+  cross-machine arbitration; an operator says so with ``force=True``, and that
+  human decision is recorded like any other.
+* **Released** -- a controller that finished says so, and the directory is free
+  again. Without that, a resume in the same process was refused by the record
+  its own predecessor left.
 
-* **Same machine, fresh heartbeat** -- owned. A second controller is refused.
-* **Same machine, expired heartbeat** -- not owned; a successor may take over,
-  and the handover is appended to ``control/resume_history.jsonl``.
-* **Another machine, expired heartbeat** -- *still refused*. An expired
-  heartbeat from a host this process cannot see proves nothing: the machine may
-  be dead, or the network to it may be. There is no automatic cross-machine
-  arbitration; an operator says so with ``force=True`` and that human decision
-  is recorded like any other.
+Claiming, beating and releasing all happen under one ``flock`` on
+``control/owner.lock``, so two controllers starting at the same moment cannot
+both read "nobody owns this".
 
-Releasing is not resuming: :func:`reclaim_open_leases` destroys what it finds
-and the successor leases afresh. The opposite -- re-attaching a live lease --
-has a Protocol, a journal and conformance tests in this tree
-(``retained_resources`` / ``attach_resource``) and **no backend that implements
-them**; see docs/COMPUTE_RETENTION.md.
+Releasing is not resuming: :func:`reclaim_open_leases` accounts for what it
+finds; it only reports a lease as released when the backend confirms the unit
+is gone **and** declares that it can tear down a unit it did not provision
+itself. No backend declares that yet, so today it reports rather than claims --
+see docs/CONTROLLER_TAKEOVER.md. The opposite (re-attaching a live lease) has a
+Protocol, a journal and conformance tests in this tree
+(``retained_resources`` / ``attach_resource``) and no implementation; it is
+unsupported, per docs/RESEARCH_OPERATION_RECOVERY.md.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -41,13 +55,19 @@ from rsiplat.compute.held_leases import HeldLeases, held_dir
 
 #: How often a live controller beats its heartbeat.
 HEARTBEAT_INTERVAL_S = 30.0
-#: A heartbeat older than this many intervals is not a live controller.
+#: A heartbeat older than this many intervals is not a live controller -- but
+#: only where nothing better than the heartbeat can be observed.
 HEARTBEAT_EXPIRY_INTERVALS = 3
 #: Ownership record, relative to the run directory.
 OWNER_FILE = "control/owner.json"
-#: Append-only record of every claim and every handover.
+#: The lock every change of ownership is made under.
+LOCK_FILE = "control/owner.lock"
+#: Append-only record of every claim, handover and release.
 HISTORY_FILE = "control/resume_history.jsonl"
 SCHEMA = "rsiplat.run_owner.v1"
+#: A backend declares this (on its ``Capabilities``) when it can destroy a unit
+#: from a held-lease record alone, in a process that never provisioned it.
+RECLAIM_CAPABILITY = "reclaims_foreign_units"
 
 
 def now_wall() -> float:
@@ -60,24 +80,11 @@ def expiry_s() -> float:
 
 
 def boot_id() -> str | None:
-    """This boot of this kernel, so a reused pid from a previous boot is not mistaken for a live one."""
+    """This boot of this kernel, so a pid from a previous boot is not mistaken for a live one."""
     try:
         return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip() or None
     except OSError:
         return None
-
-
-def _owner_path(run_dir) -> Path:
-    return Path(run_dir) / OWNER_FILE
-
-
-def owner_record(run_dir) -> dict | None:
-    """The ownership record on disk, or None when nobody has claimed this run."""
-    try:
-        body = json.loads(_owner_path(run_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return body if isinstance(body, dict) and body.get("pid") else None
 
 
 def process_start_ticks(pid=None) -> str | None:
@@ -110,28 +117,67 @@ def _process_gone(record) -> bool | None:
     return ticks != recorded
 
 
+def _owner_path(run_dir) -> Path:
+    return Path(run_dir) / OWNER_FILE
+
+
+def owner_record(run_dir) -> dict | None:
+    """The ownership record on disk, or None when nobody has claimed this run."""
+    try:
+        body = json.loads(_owner_path(run_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return body if isinstance(body, dict) and body.get("pid") else None
+
+
+@contextlib.contextmanager
+def _owner_lock(run_dir):
+    """Serialise every change of ownership, so a check and its write are one step."""
+    try:
+        import fcntl
+    except ImportError:  # not Linux; the race stays, and there is nothing better here
+        yield
+        return
+    path = Path(run_dir) / LOCK_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
+
+
 def owner_verdict(run_dir, *, force: bool = False) -> dict:
     """Whether this run is owned, and why -- names, ages and a reason, never a value."""
     record = owner_record(run_dir)
     if record is None:
-        return {"owned": False, "reason": "no_owner", "previous": None}
+        return {"owned": False, "reason": "no_owner", "previous": None, "forced": False}
     age = max(0.0, now_wall() - float(record.get("heartbeat_at_wall") or 0.0))
-    here = record.get("host") == socket.gethostname() and record.get("boot_id") == boot_id()
-    verdict = {"owned": True, "reason": "heartbeat_fresh", "previous": record,
-               "heartbeat_age_s": round(age, 3), "same_machine": here, "forced": False}
-    if age <= expiry_s():
-        if here and _process_gone(record) is True:
-            # Its heartbeat is fresh but the process that wrote it is provably
-            # gone: a controller killed between two beats, on this machine,
-            # where that is a fact rather than a guess.
-            return {**verdict, "owned": False, "reason": "process_gone"}
-        return verdict
+    here = record.get("host") == socket.gethostname()
+    base = {"previous": record, "heartbeat_age_s": round(age, 3), "same_machine": here, "forced": False}
+    if record.get("released_at_wall"):
+        return {**base, "owned": False, "reason": "released"}
+    if here and record.get("boot_id") != boot_id():
+        # This machine has rebooted since that record: the process cannot exist.
+        return {**base, "owned": False, "reason": "machine_rebooted"}
     if here:
-        return {**verdict, "owned": False, "reason": "heartbeat_expired"}
+        gone = _process_gone(record)
+        if gone is False:
+            # Running, whatever the heartbeat says. A busy controller is not a dead one.
+            return {**base, "owned": True, "reason": "process_alive"}
+        if gone is True:
+            return {**base, "owned": False, "reason": "process_gone"}
+    if age <= expiry_s():
+        return {**base, "owned": True, "reason": "heartbeat_fresh"}
+    if here:
+        return {**base, "owned": False, "reason": "heartbeat_expired"}
     if force:
-        return {**verdict, "owned": False, "reason": "forced_takeover", "forced": True}
-    # Another machine's expired heartbeat proves nothing on its own.
-    return {**verdict, "reason": "other_machine_needs_force"}
+        return {**base, "owned": False, "reason": "forced_takeover", "forced": True}
+    return {**base, "owned": True, "reason": "other_machine_needs_force"}
 
 
 def _append_history(run_dir, entry: dict) -> None:
@@ -144,6 +190,18 @@ def _append_history(run_dir, entry: dict) -> None:
         os.fsync(stream.fileno())
 
 
+def _write_owner(run_dir, record: dict) -> None:
+    path = _owner_path(run_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name("%s.%d.tmp" % (path.name, os.getpid()))
+    with temporary.open("w", encoding="utf-8") as stream:
+        json.dump(record, stream, sort_keys=True)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+
+
 def claim_ownership(run_dir, *, force: bool = False) -> dict:
     """Take ownership of this run directory, or refuse because somebody else owns it.
 
@@ -151,70 +209,118 @@ def claim_ownership(run_dir, *, force: bool = False) -> dict:
     appended to ``control/resume_history.jsonl`` -- including an operator's
     ``force``, which is the one decision this module cannot make itself.
     """
-    verdict = owner_verdict(run_dir, force=force)
-    if verdict["owned"]:
-        raise ValueError("another controller owns this run directory (%s); its heartbeat is %s s old"
-                         % (verdict["reason"], verdict.get("heartbeat_age_s")))
-    record = {"schema_version": SCHEMA, "pid": os.getpid(), "host": socket.gethostname(),
-              "boot_id": boot_id(), "pid_start_ticks": process_start_ticks(),
-              "started_at_wall": now_wall(), "heartbeat_at_wall": now_wall(),
-              "heartbeat_interval_s": HEARTBEAT_INTERVAL_S}
-    path = _owner_path(run_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".json.tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        json.dump(record, stream, sort_keys=True)
-        stream.write("\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-    temporary.replace(path)
-    _append_history(run_dir, {"event": "run_owner_claimed", "previous": verdict.get("previous"),
-                              "verdict": {key: verdict[key] for key in ("reason", "same_machine", "forced")
-                                          if key in verdict},
-                              "claimed": record})
-    return record
+    with _owner_lock(run_dir):
+        verdict = owner_verdict(run_dir, force=force)
+        if verdict["owned"]:
+            raise ValueError("another controller owns this run directory (%s); its heartbeat is %s s old"
+                             % (verdict["reason"], verdict.get("heartbeat_age_s")))
+        record = {"schema_version": SCHEMA, "pid": os.getpid(), "host": socket.gethostname(),
+                  "boot_id": boot_id(), "pid_start_ticks": process_start_ticks(),
+                  "started_at_wall": now_wall(), "heartbeat_at_wall": now_wall(),
+                  "heartbeat_interval_s": HEARTBEAT_INTERVAL_S}
+        _write_owner(run_dir, record)
+        _append_history(run_dir, {"event": "run_owner_claimed", "previous": verdict.get("previous"),
+                                  "verdict": {key: verdict[key] for key in ("reason", "same_machine", "forced")
+                                              if key in verdict},
+                                  "claimed": record})
+        return record
+
+
+def owns(run_dir) -> bool:
+    """True when the record on disk is this very process."""
+    record = owner_record(run_dir)
+    return bool(record and record.get("pid") == os.getpid()
+                and record.get("boot_id") == boot_id()
+                and not record.get("released_at_wall"))
 
 
 def beat(run_dir) -> bool:
-    """Say this controller is still here. False when it no longer owns the run."""
-    record = owner_record(run_dir)
-    if record is None or record.get("pid") != os.getpid() or record.get("boot_id") != boot_id():
+    """Say this controller is still here. False when it no longer owns the run.
+
+    False is a fact the caller has to act on: another controller has taken the
+    directory over, so this one must stop touching its leases.
+    """
+    with _owner_lock(run_dir):
+        if not owns(run_dir):
+            return False
+        _write_owner(run_dir, {**owner_record(run_dir), "heartbeat_at_wall": now_wall()})
+        return True
+
+
+def release_ownership(run_dir) -> bool:
+    """Give the directory up, because this controller is finished with it.
+
+    The record is kept and marked, not deleted: a successor needs to know that
+    the last controller ended on purpose, and an auditor needs to know who it
+    was. Without this, continuing a run in the same process was refused by the
+    record the previous attempt had left behind.
+    """
+    with _owner_lock(run_dir):
+        if not owns(run_dir):
+            return False
+        record = {**owner_record(run_dir), "released_at_wall": now_wall()}
+        _write_owner(run_dir, record)
+        _append_history(run_dir, {"event": "run_owner_released", "released": record})
+        return True
+
+
+def _can_reclaim(backend) -> bool:
+    """Whether this backend can destroy a unit a previous process provisioned."""
+    try:
+        return bool(getattr(backend.capabilities(), RECLAIM_CAPABILITY, False))
+    except Exception:
         return False
-    record = {**record, "heartbeat_at_wall": now_wall()}
-    path = _owner_path(run_dir)
-    temporary = path.with_suffix(".json.tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        json.dump(record, stream, sort_keys=True)
-        stream.write("\n")
-    temporary.replace(path)
-    return True
 
 
 def reclaim_open_leases(run_dir, backend) -> list[str]:
-    """Destroy every lease this run still holds, and forget it. Returns the lease ids.
+    """Account for every lease this run still holds. Returns the ids confirmed released.
 
-    Idempotent: a second call over the same directory finds nothing, which is
-    what makes a repeated takeover safe. A record whose backend handle is
-    missing is dropped without a call -- there is nothing to destroy, and
-    leaving it would make every later takeover report work it did not do.
+    A record is dropped only when the backend confirms the unit is gone. Three
+    things keep a record instead, and each is reported rather than hidden:
+
+    * the backend cannot tear down a unit it did not provision (no production
+      backend can today: ``destroy`` looks the handle up in that process's own
+      table and answers ``gone`` for anything it has never seen, which would
+      make a successor announce a release that never happened);
+    * there is no handle yet, because the predecessor died while submitting;
+    * ``destroy`` failed, or did not confirm the unit stopped.
+
+    Idempotent for the records it drops: a second call over the same directory
+    finds nothing to drop, which is what makes a repeated takeover safe.
     """
     held = HeldLeases(held_dir(run_dir))
-    reclaimed, failed = [], []
-    for entry in held.entries():
+    entries = held.entries()
+    if not entries:
+        return []
+    reclaimed, inspect = [], []
+    reclaims = _can_reclaim(backend)
+    for entry in entries:
         lease_id, handle = str(entry["lease_id"]), entry.get("handle")
-        if handle:
-            try:
-                backend.destroy(handle)
-            except Exception as error:  # a backend that cannot be reached must not hide the rest
-                failed.append({"lease_id": lease_id, "error_type": type(error).__name__})
-                continue
+        if not handle:
+            inspect.append({"lease_id": lease_id, "reason": entry.get("state") or "no_handle"})
+            continue
+        if not reclaims:
+            inspect.append({"lease_id": lease_id, "reason": "backend_cannot_reclaim_foreign_units",
+                            "backend": entry.get("backend"), "handle": handle})
+            continue
+        try:
+            report = backend.destroy(handle)
+        except Exception as error:
+            inspect.append({"lease_id": lease_id, "reason": "destroy_failed",
+                            "error_type": type(error).__name__})
+            continue
+        final = getattr(getattr(report, "final_state", None), "value", None)
+        if final is not None and final != "gone":
+            inspect.append({"lease_id": lease_id, "reason": "release_unconfirmed", "final_state": final})
+            continue
         held.drop(lease_id)
         reclaimed.append(lease_id)
-    if reclaimed or failed:
-        _append_history(run_dir, {"event": "leases_reclaimed", "reclaimed": reclaimed, "failed": failed})
+    _append_history(run_dir, {"event": "leases_reclaimed", "reclaimed": reclaimed,
+                              "needs_inspection": inspect})
     return reclaimed
 
 
-__all__ = ["HEARTBEAT_EXPIRY_INTERVALS", "HEARTBEAT_INTERVAL_S", "HISTORY_FILE", "OWNER_FILE", "SCHEMA",
-           "beat", "boot_id", "claim_ownership", "expiry_s", "now_wall", "owner_record", "owner_verdict",
-           "process_start_ticks", "reclaim_open_leases"]
+__all__ = ["HEARTBEAT_EXPIRY_INTERVALS", "HEARTBEAT_INTERVAL_S", "HISTORY_FILE", "LOCK_FILE", "OWNER_FILE",
+           "RECLAIM_CAPABILITY", "SCHEMA", "beat", "boot_id", "claim_ownership", "expiry_s", "now_wall",
+           "owner_record", "owner_verdict", "owns", "process_start_ticks", "reclaim_open_leases",
+           "release_ownership"]

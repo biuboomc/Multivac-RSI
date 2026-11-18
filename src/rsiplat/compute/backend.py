@@ -176,6 +176,12 @@ class Capabilities:
     retained_workspace_restore: bool = False  # recreate a runtime on an existing workspace; not live reattachment
     tracked_executions: bool = False  # stable command identities and authoritative lookup/observation
     retained_resources: bool = False  # attach/fence an existing resource with original resolved policy
+    #: ``destroy`` works on a unit this process never provisioned, from a
+    #: held-lease record alone (``rsiplat.run_takeover.reclaim_open_leases``).
+    #: A backend whose ``destroy`` only looks its own in-process table up must
+    #: leave this False: answering "gone" for a handle it has never seen would
+    #: make a successor controller announce a release that never happened.
+    reclaims_foreign_units: bool = False
     direct_ssh: bool = False  # agent-held per-lease keys; bytes relayed to the unit's sshd (DirectSshBackend)
     #: ``exec`` honours ``inactivity_timeout_s``: it observes progress above the
     #: transport, as bytes arriving from the command, and gives up on a unit

@@ -788,6 +788,9 @@ class PolicyGateway:
                 self._append_retained(live,'admission',{
                     'backend':self._caps.name,'task_id':self.task.task_id,'run_id':self.task.run_id,
                     'spec':asdict(spec),'requester':requester.value,'resolved_sha256':resolved_fingerprint(resolved)})
+            # Provisioning can take minutes. A controller that dies inside that
+            # window leaves a submitted job and, without this, no record of it.
+            self._record_held(live, state="submitting")
             try:
                 live.handle = self.backend.provision(resolved)
                 self._persist_retained(live)
@@ -865,11 +868,20 @@ class PolicyGateway:
         record that names it rather than letting the lease read as cleanly
         released.
         """
-        report = self.backend.destroy(live.handle)
+        try:
+            report = self.backend.destroy(live.handle)
+        except BackendError:
+            # The unit may still be there; the held record must say so rather
+            # than being dropped as if this run had let go of it.
+            live.release_state = "unconfirmed"
+            raise
         try:
             final = BackendState(getattr(report, "final_state", BackendState.GONE))
         except ValueError:
             final = None
+        # Whatever the caller does next, the held record must be able to say
+        # whether anyone confirmed this unit stopped.
+        live.release_state = final.value if final is not None else "unconfirmed"
         if final is not None and final is not BackendState.GONE:
             self.budget.ledger.record(
                 LedgerKind.NOTE, ref=str(live.rec.id), charged=False,
@@ -1440,24 +1452,38 @@ class PolicyGateway:
             self._persist_retained(live)
             return observation
 
-    def _record_held(self, live) -> None:
-        """Write what a successor needs to release this lease, if anything is reading.
+    def _record_held(self, live, *, state: str | None = None) -> None:
+        """Write what a successor needs to find this lease, if anything is reading.
+
+        Written before the backend is asked to provision (there is no handle
+        yet, and a submission that outlives this process still has to be
+        findable), again once there is a handle, and again at READY.
 
         A failure here must not end a run that is otherwise fine, but it must
         not be silent either: the ledger says once that the holdings of this
         run are no longer being recorded.
+
+        What it does **not** yet carry is everything a cold teardown needs on
+        the production backend: an rjob job is destroyed through that backend's
+        own in-memory table, so a successor process cannot stop it from the
+        handle alone. Until a backend can tear down a unit it never
+        provisioned, :func:`rsiplat.run_takeover.reclaim_open_leases` reports
+        such a record instead of claiming to have released it.
         """
-        if self.held_leases is None or live.handle is None:
+        if self.held_leases is None:
             return
         from rsiplat.compute.retention import resolved_fingerprint
         rec = live.rec
         try:
             self.held_leases.record({
-                "lease_id": str(rec.id), "state": rec.state.value, "role": rec.spec.role.value,
+                "lease_id": str(rec.id), "state": state or rec.state.value, "role": rec.spec.role.value,
                 "gpu": int(rec.spec.gpu), "cpu": float(rec.spec.cpu), "mem_gb": int(rec.spec.mem_gb or 0),
                 "timeout_s": int(rec.spec.timeout_s), "requester": getattr(
                     getattr(live.resolved, "requester", None), "value", None),
-                "backend": self._caps.name, "handle": str(live.handle),
+                "backend": self._caps.name,
+                "handle": None if live.handle is None else str(live.handle),
+                "label": rec.spec.label or None, "image": rec.spec.image,
+                "rsi_id": rec.spec.rsi_id,
                 "resolved_sha256": resolved_fingerprint(live.resolved),
                 "task_id": self.task.task_id, "run_id": self.task.run_id,
                 "recorded_at_wall": time.time()})
@@ -1468,14 +1494,26 @@ class PolicyGateway:
                     note="held lease records unavailable; a successor cannot release this run's leases",
                     data={"error_type": type(error).__name__})
 
-    def _drop_held(self, lease_id) -> None:
+    #: Release outcomes that mean the backend confirmed the unit is gone.
+    CONFIRMED_RELEASE = (BackendState.GONE.value, "no_unit")
+
+    def _drop_held(self, live) -> None:
+        """Forget a settled lease -- unless nobody confirmed its unit stopped.
+
+        An unconfirmed release is the one case where the record still matters:
+        the lease is over for this run, but the unit may be holding its cards,
+        and this record is the only thing that names it for whoever stops it.
+        So it is kept and marked rather than deleted.
+        """
         if self.held_leases is None:
             return
+        rec = live.rec
         try:
-            self.held_leases.drop(str(lease_id))
+            if live.handle is not None and live.release_state not in self.CONFIRMED_RELEASE:
+                self._record_held(live, state="unconfirmed_release")
+                return
+            self.held_leases.drop(str(rec.id))
         except Exception:
-            # The lease has settled either way; a stale record is reclaimed as a
-            # no-op (its handle is already gone) rather than left to block one.
             pass
 
     def _persist_retained(self,live):
@@ -2236,8 +2274,9 @@ class PolicyGateway:
                 self.budget.charge_lease(r)
                 live.accounted = True
                 live.final_receipt = r
-            # Settled: this run no longer holds it, so a successor must not try.
-            self._drop_held(rec.id)
+            # Settled: this run no longer holds it, so a successor must not try
+            # -- unless the backend never confirmed the unit stopped.
+            self._drop_held(live)
             # As a note, not on the receipt: a settlement entry is pinned to
             # exactly {queued_s, provisioning_s, usage} by operation_evidence
             # and operation_record, and a receipt field the ledger cannot carry
@@ -2252,16 +2291,38 @@ class PolicyGateway:
         return r
 
     # -------------------------------------------------------------- sweeping
-    def sweep(self) -> list[LeaseId]:
-        """Enforce wall-clock timeouts and WORKER idle auto-release. Call periodically."""
+    def sweep(self, *, timeouts_only: bool = False) -> list[LeaseId]:
+        """Enforce wall-clock timeouts and WORKER idle auto-release. Call periodically.
+
+        **A busy lease is skipped, not waited for.** ``exec`` holds a lease's
+        lock for the whole of a remote command, and an Agent session is one
+        such command lasting hours: a sweep that blocked on that lock stopped
+        enforcing anything at all for every other lease, and starved whatever
+        else shared its thread. Skipping is what ``state`` and
+        ``monitor_snapshot`` already do, and a lease that is running a command
+        is not a lease anyone needs swept.
+
+        ``timeouts_only`` leaves idle GPU release alone. It exists because
+        ``idle_gpu_release_s`` had never once been enforced -- ``sweep`` had no
+        production caller -- and "idle" is currently measured as the gap
+        between ``Session.run`` calls, which says nothing about a
+        ``connect_exec`` or a tracked execution in flight. Turning that into a
+        periodic kill would end a 20-minute training command in the middle. The
+        periodic caller therefore asks for timeouts only until idle is measured
+        from something that knows a command is running.
+        """
         closed: list[LeaseId] = []
         for lid, live in list(self._live.items()):
-            with live.lock:
+            if not live.lock.acquire(blocking=False):
+                continue  # a command is running in it; it is not idle and not stuck
+            try:
                 if live.rec.state.terminal:
                     continue
                 self._enforce_timeout(live)
                 if live.rec.state.terminal:
                     closed.append(lid)
+                    continue
+                if timeouts_only:
                     continue
                 idle_limit = live.resolved.policy.idle_gpu_release_s
                 if idle_limit and live.rec.spec.gpu > 0 and live.rec.state in (LeaseState.READY, LeaseState.RUNNING):
@@ -2276,6 +2337,8 @@ class PolicyGateway:
                     if idle is not None and idle > idle_limit:
                         self.kill(lid, f"GPU idle for {idle:.0f}s > {idle_limit}s")
                         closed.append(lid)
+            finally:
+                live.lock.release()
         return closed
 
     # ----------------------------------------------------- host-injected env

@@ -1,7 +1,7 @@
 # 控制器接管与续跑（第 0 层：所有权、在册租约、维护 tick）
 
 正式运行一次 30 个评测尝试、墙钟 39–93 小时。控制器进程或控制机一旦出事，有两件事必须先成立，
-之后才谈得上"接着跑"：**能判定前任是不是真的没了**，以及**前任占着的算力先被释放，successor 才去租新的**。
+之后才谈得上"接着跑"：**能判定前任是不是真的没了**，以及**前任占着的算力先被交代清楚，successor 才去租新的**。
 这两件事在第 0 层之前都判定不了：
 
 * 活性靠读 `/proc/<pid>/cmdline` 里有没有 run 目录（`rsiplat.run_resume`）——控制器用相对路径启动时
@@ -9,7 +9,7 @@
 * **磁盘上没有任何东西说这次运行握着哪些租约**：`ledger.jsonl` 只在租约**结算**时写行，
   `control/compute_leases/` 的哈希链日志只在 backend 声明 `retained_resources` 时才写，
   而树里没有任何 backend 声明它（`run_facts` 自己就写着"运行结束后 control/compute_leases 是个空目录"）；
-* `PolicyGateway.sweep()` 在平台里**没有任何调用方**，超时和空闲放卡只会在有人问网关
+* `PolicyGateway.sweep()` 在平台里**没有任何调用方**，超时只会在有人问网关
   （`wait`/`exec`/`state`）时顺带发生。等 Agent 会话的控制器几个小时不问网关，死掉的控制器永远不问，
   于是唯一会放掉卡的是 backend 自己的占位寿命 `sleep(timeout_s + 600)`。
 
@@ -18,41 +18,76 @@
 ### 1. 运行所有权凭证 + 心跳（`rsiplat.run_takeover`）
 
 `control/owner.json`：`{pid, host, boot_id, pid_start_ticks, started_at_wall, heartbeat_at_wall,
-heartbeat_interval_s}`，原子写（写 tmp → fsync → replace）。
+heartbeat_interval_s, released_at_wall?}`，原子写（写 tmp → fsync → replace）。
+认领、心跳、释放**全都在 `control/owner.lock` 的一把 flock 下**做，所以"先判定再写"是一步，
+两个同时启动的控制器不会都读到"没人占"。
 `control/resume_history.jsonl` 是追加写的台账，每次认领、每次接管、每次回收租约各一行。
 
-判定表（`owner_verdict`）：
+判定表（`owner_verdict`），**顺序就是这一层的全部**，而且只在一个方向上保守：**活着的控制器绝不会被判死**。
 
-| 情形 | `owned` | `reason` | 含义 |
-|---|---|---|---|
-| 没有 owner 记录 | False | `no_owner` | 新运行 |
-| 心跳新鲜，且进程在 | True | `heartbeat_fresh` | 有人在跑，第二个控制器被拒 |
-| 心跳新鲜，但**同机**上那个进程**可证**已没了 | False | `process_gone` | 两次心跳之间被 kill |
-| 心跳过期，**同机** | False | `heartbeat_expired` | 可以接管 |
-| 心跳过期，**另一台机器** | True | `other_machine_needs_force` | **拒绝**——见下 |
-| 心跳过期，另一台机器，`force=True` | False | `forced_takeover` | 运维说了算，这个决定写进台账 |
+| 情形 | `owned` | `reason` |
+|---|---|---|
+| 没有 owner 记录 | False | `no_owner` |
+| 前任自己声明已结束 | False | `released` |
+| 本机，但 `boot_id` 变了（机器重启过） | False | `machine_rebooted` |
+| 本机、同一次 boot，那个进程**还在** | **True** | `process_alive` |
+| 本机、同一次 boot，那个进程**可证**没了 | False | `process_gone` |
+| 本机、读不到 `/proc`（记录里没有进程身份），心跳新鲜 | True | `heartbeat_fresh` |
+| 本机、读不到 `/proc`，心跳过期 | False | `heartbeat_expired` |
+| 另一台机器，心跳新鲜 | True | `heartbeat_fresh` |
+| 另一台机器，心跳过期 | **True** | `other_machine_needs_force` |
+| 另一台机器，心跳过期，`force=True` | False | `forced_takeover` |
 
-进程身份不看命令行，看 **`boot_id` + `/proc/<pid>/stat` 的 start_ticks**
-（和 `rsiplat.driver_services.process_identity` 给部署进程做指纹用的是同一套字段），
-这才区分得开"活着的控制器"和"复用的 pid"。`/proc` 读不到时（非 Linux）退回只看心跳。
+几条值得单独说的：
 
-**跨机不做自动仲裁**：另一台机器的心跳过期什么都不能证明——可能机器死了，也可能只是网络不通。
-所以默认拒绝，要接管必须显式 `force`，而这是这个模块唯一自己做不了的判断，所以它被当作人工决定记进台账。
+* **心跳过期本身不能判死**。心跳是在一个同时还在驱动 Agent 会话的进程里往共享文件系统写一次，
+  晚到的原因多得是。只凭时钟判死，就会让第二个控制器在活着的运行上启动，两个进程握同一批卡。
+  所以"进程还在"压过时钟——时钟只在读不到进程身份时才自己说话。
+* 进程身份不看命令行，看 **`boot_id` + `/proc/<pid>/stat` 的 start_ticks**
+  （和 `rsiplat.driver_services.process_identity` 给部署进程做指纹用的是同一套字段）。
+* **`boot_id` 要在活性之前读**：上一次 boot 的 pid 现在存在，那也是另一个进程。
+  控制机重启是这里控制器最常见的死法，重启后必须能直接接管，不该还要人工 force。
+* **跨机不做自动仲裁**：另一台机器的心跳过期什么都不能证明——可能机器死了，也可能只是网络不通。
+  所以默认拒绝，要接管必须显式 `force`，而这是这个模块唯一自己做不了的判断，所以它被当作人工决定记进台账。
+* **结束时要交还**（`release_ownership`，记录保留并打上 `released_at_wall`，不删）。
+  不交还的话，同一个进程里的续跑会被自己前一轮留下的记录拦住。
+
+控制器侧的接法（`run_config._run_from_config`）：
+`config.check()` 之后、**往 run 目录写任何东西之前**先读一次 `owner_verdict` 拒绝（只读，不写），
+Host 建好、取第一个租约之前 `claim_ownership` + `start_maintenance()`，
+整个 `finally` 链的最前面 `release_ownership`。
+拒绝得晚就等于没拒绝：原先的次序下，被拒的控制器已经绑了自己的 authority、重写了 `task_spec.json`、
+往还在跑的运行的 ledger 里追加过了。
 
 ### 2. 在册租约（`rsiplat.compute.held_leases`）
 
 `control/compute_leases/open/<lease_id>.json`，一个租约一个文件，原子写：
-`{lease_id, state, role, gpu, cpu, mem_gb, timeout_s, requester, backend, handle, resolved_sha256,
-task_id, run_id, recorded_at_wall}`。
+`{lease_id, state, role, gpu, cpu, mem_gb, timeout_s, requester, backend, handle, label, image,
+rsi_id, resolved_sha256, task_id, run_id, recorded_at_wall}`。
 
-* 写入点：backend 返回 handle 的那一刻（`PolicyGateway` provision 之后）和转到 READY 时；
-* 删除点：租约结算时（`_receipt` 里 `charge_lease` 之后）；
+* 写入点三个：**提交之前**（`state: "submitting"`，还没有 handle——provision 可能几分钟，
+  死在这个窗口里的控制器会留下一个已提交的作业，不写就没人知道它存在）、
+  backend 返回 handle 的那一刻、转到 READY 时；
+* 删除点：租约结算时（`_receipt` 里 `charge_lease` 之后）——**除非释放没被确认**：
+  那时记录留下并改成 `state: "unconfirmed_release"`，因为对这次运行租约是结束了，
+  但单元可能还占着卡，而这条记录是唯一指名它的东西；
 * 失败时不拖垮运行，但也不沉默：ledger 里会有一条
   "held lease records unavailable; a successor cannot release this run's leases"。
 
-`reclaim_open_leases(run_dir, backend)` 是 successor 侧：逐条 `backend.destroy(handle)`，成功就删记录，
-返回回收掉的 lease id；**幂等**（第二次什么都不回收），这才让"重复接管"安全。
-backend 调不通的那几条留在原地、记进台账的 `failed`，不影响其余。
+`reclaim_open_leases(run_dir, backend)` 是 successor 侧：逐条交代清楚，返回的是**确认已释放**的 lease id，
+其余留在原地并记进台账的 `needs_inspection`。有三种情况会留下而不是释放：
+
+1. **backend 停不了别的进程起的单元**。生产 rjob 设备的 `destroy` 是在提交那个进程自己的表里查 handle，
+   对没见过的 handle 直接回 `gone`——successor 要是信了，就会宣布一次根本没发生的释放，
+   然后在还占着的卡旁边再租一批。所以必须由 backend 自己声明
+   `Capabilities.reclaims_foreign_units`，**树里没有任何 backend 声明它**，
+   于是今天这个函数对生产 backend 只报告、不声称；
+2. 还没有 handle（前任死在提交窗口里）；
+3. `destroy` 抛错，或者没确认单元已停。
+
+幂等：第二次调用不会再回收任何东西，这才让"重复接管"安全。
+`reclaim_open_leases` 目前**没有生产调用方**——第 2 层的 `--resume-run` 才是它的调用点；
+这一层只保证"磁盘上有东西可回收"，不自己在启动时回收。
 
 **回收不是复活**：这一层不复活租约，释放完让 successor 重新租。
 "把活着的租约接回来"那条路（`Capabilities.retained_resources` / `attach_resource` /
@@ -63,22 +98,37 @@ backend 调不通的那几条留在原地、记进台账的 `failed`，不影响
 
 ### 3. 维护 tick（`Host.start_maintenance`）
 
-一个 daemon 线程，默认每 `HEARTBEAT_INTERVAL_S`（30 s）做两件事：`gateway.sweep()` 和写心跳。
-于是"这个控制器还活着"和"这个控制器还在管它的租约"是**同一个事实**——心跳新鲜就意味着
-超时租约正在被回收。控制器（`run_config._run_from_config`）在 Host 建好、拿到所有权之后立刻启动它，
-`Host.close()` 停掉它。tick 里任何一步出错，ledger 里记一条
-"maintenance tick failed; leases are not being swept"（每种步骤只记第一次），不让线程悄悄死掉。
+一个 daemon 线程，默认每 `HEARTBEAT_INTERVAL_S`（30 s）做两件事，**次序和参数都是有意的**：
+
+1. **先单独写心跳**。`sweep` 里曾经是 `with live.lock`，而 `exec` 在一条远程命令的整个时长里握着这把锁——
+   Agent 会话就是这样一条命令，几个小时。tick 排在它后面，心跳就会停，活着的运行在下一个来看的
+   控制器眼里就是死的。现在 `sweep` 遇到正忙的租约**跳过而不是等**（和 `state`、`monitor_snapshot` 的做法一致），
+   心跳也不排在 sweep 后面。
+   心跳返回 False（所有权已被别人接管）时，这个线程记一条 ledger note 后**自己停掉**——
+   被接管的控制器不该再去动那些租约。
+2. **`sweep(timeouts_only=True)`**：只管墙钟超时，**不碰空闲放卡**。
+   `idle_gpu_release_s` 在这之前从来没有被执行过（`sweep` 没有调用方），而"空闲"现在是用
+   `Session.run` 之间的间隔算的，它看不见正在跑的 `connect_exec` 或 tracked execution：
+   一个训练命令跑了 20 分钟的 worker，和一个被遗弃的 worker，在这个指标下一模一样。
+   把它挂到定时器上就会在命令中途杀掉活的工作。受影响的不是假设：
+   严格角色表里 WORKER / DEPLOY 的默认就是 900 s，`ai4ai_dpo` 的 worker 也显式写着 `idle_gpu_release_s: 900`。
+   等到"空闲"是从知道命令在跑的东西上量出来的，再谈把它交给 tick。
+   显式调用方拿到的仍然是完整的 `sweep()`，那条路没有变。
+
+于是"这个控制器还活着"和"这个控制器还在管它的租约超时"是**同一个事实**。
+tick 里任何一步出错，ledger 里记一条（每种步骤只记第一次），不让线程悄悄死掉。
 
 **默认不开**：`Host.create` 不会自己起线程，必须显式 `start_maintenance()`。
-这样 7900 条测试里那些"自己调 sweep 才应该发生"的断言不受影响，也不会给每个短命 Host 挂一个线程。
+这样测试里那些"自己调 sweep 才应该发生"的断言不受影响，也不会给每个短命 Host 挂一个线程。
+`Host.close()` 停掉它。
 
 ## 还没做的（后续层）
 
 * **第 1 层**：可续 / 作废的判定表（authority 自校验、ledger 可重放、broker 状态自洽），
   以及孤立评测的处置——**有 receipt 且自校验通过就采信、绝不重跑**；running 而 backend 不支持
   `resume_running` 的，隔离后对同一候选重测一次（算同一 attempt 的 retry，不占新配额），原 attempt 标 `orphaned`。
-* **第 2 层**：`--resume-run <run_dir>`（幂等可重入，取代"人工写 manifest"）、`--force-takeover`、
-  `run_resumed` 事件、`heval/attempt_cursor.json` 交叉校验。
+* **第 2 层**：`--resume-run <run_dir>`（幂等可重入，取代"人工写 manifest"，也是 `reclaim_open_leases`
+  的调用点）、`--force-takeover`、`run_resumed` 事件、`heval/attempt_cursor.json` 交叉校验。
 * **第 3 层**：链的续跑（代边界就是天然 checkpoint；被 kill 的一代没有 `promotion.json`，
   "丢弃这一代、从 incumbent 继续"必须是一条有记录的合法路径）。
 * 不做 watchdog：第一版只做幂等可重入的启动，自动化交给运维。

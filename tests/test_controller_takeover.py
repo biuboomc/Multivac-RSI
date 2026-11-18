@@ -26,15 +26,25 @@ What was missing, and why each test is the fact it is:
   ``/proc/<pid>/cmdline`` (``run_resume.py``), which a reused pid defeats and a
   dead control machine makes meaningless.
 
-Deliberately not asserted here, because the design question is still open: what
-verdict a *different machine's* fresh heartbeat deserves (no automatic
-cross-machine arbitration), and what happens to an evaluation that was running
-when the controller died (re-score the same candidate, or abandon that attempt).
+The ordering of the verdict is itself one of these facts, and it is
+conservative in one direction only: **a live controller is never declared
+dead.** An expired heartbeat alone must not condemn a process that is still
+running, or a second controller would start on a live run and two processes
+would hold the same GPUs. What a dead controller leaves behind is decided by
+what can be observed -- a reaped pid, a previous boot of this machine -- and
+never by the clock alone where something better can be read.
+
+Deliberately not asserted here, because it belongs to the next layer: what
+happens to an evaluation that was running when the controller died (re-score
+the same candidate as a retry of that attempt, or abandon it).
 """
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -46,6 +56,51 @@ from conftest import make_task
 from fakes import FakeGpuBackend
 
 HELD = "control/compute_leases/open"
+
+
+class ColdStartBackend(FakeGpuBackend):
+    """A backend that can stop a unit some earlier process started.
+
+    The production rjob device cannot: ``destroy`` looks the handle up in the
+    table of the process that submitted it. A backend that genuinely can says
+    so with ``reclaims_foreign_units``, and nothing in the tree does -- so this
+    is the only place a cold release is exercised at all.
+    """
+
+    def capabilities(self):
+        return replace(super().capabilities(), reclaims_foreign_units=True)
+
+
+class LongCommandBackend(FakeGpuBackend):
+    """A backend whose ``exec`` takes as long as the command it was given.
+
+    ``FakeGpuBackend.exec`` returns immediately, which is the one thing a real
+    Agent session is not: what matters here is that the gateway holds that
+    lease's lock for the whole of the call, for hours at a time.
+    """
+
+    command_s = 5.0
+
+    def exec(self, handle, argv, env, timeout_s, *, inactivity_timeout_s=0):
+        time.sleep(self.command_s)
+        return super().exec(handle, argv, env, timeout_s, inactivity_timeout_s=inactivity_timeout_s)
+
+
+def _reaped_process():
+    """A pid that really ran and was reaped, with the start ticks it really had.
+
+    Both halves matter: the pid alone can be reused by something else, and the
+    start ticks are what say "this is not that process".
+    """
+    import subprocess
+    from rsiplat.run_takeover import process_start_ticks
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        ticks = process_start_ticks(child.pid)
+    finally:
+        child.kill()
+        child.wait()
+    return child.pid, ticks
 
 
 def _gpu_host(tmp_path, backend, **task_kw):
@@ -78,20 +133,52 @@ def test_a_lease_is_on_disk_while_it_is_held(tmp_path):
 
 
 def test_a_successor_releases_what_its_predecessor_held(tmp_path):
-    """The crash case: the predecessor never ran its release path, and the GPU is still charged."""
+    """The crash case: the predecessor never ran its release path, and the GPU is still charged.
+
+    The successor is a **new backend instance**, as a new process would be: the
+    record on disk is the only thing it has to go on. Reusing the predecessor's
+    instance would have tested nothing -- that object already knows the unit.
+    """
     from rsiplat.run_takeover import reclaim_open_leases
-    backend = FakeGpuBackend()
-    host = _gpu_host(tmp_path, backend)
+    host = _gpu_host(tmp_path, ColdStartBackend())
     context = host.agent_context()
     lease = context.compute.request(LeaseSpec(role=Role.TRAIN, image="x", timeout_s=600, gpu=1))
     assert context.compute.wait(lease, timeout_s=5) == LeaseState.READY
     run_dir = host.run_dir
     del host, context  # a controller that was killed: no close(), no release, no abort
 
-    reclaimed = reclaim_open_leases(run_dir, backend)
+    successor = ColdStartBackend()
+    reclaimed = reclaim_open_leases(run_dir, successor)
     assert [str(item) for item in reclaimed] == [str(lease)]
     assert not _held(run_dir), "what was reclaimed is no longer held"
-    assert reclaim_open_leases(run_dir, backend) == [], "taking over twice reclaims nothing twice"
+    assert reclaim_open_leases(run_dir, successor) == [], "taking over twice reclaims nothing twice"
+
+
+def test_a_backend_that_cannot_stop_a_foreign_unit_reports_instead_of_claiming(tmp_path):
+    """What is true today, said out loud, because the alternative is a false release.
+
+    ``FakeGpuBackend.destroy`` answers "gone" for a handle it has never seen,
+    and so does the rjob device. A successor that took that answer at face
+    value would announce a release that never happened and lease fresh cards
+    beside the ones still held. So the record is kept, the lease is reported
+    for inspection, and nothing is claimed.
+    """
+    from rsiplat.run_takeover import HISTORY_FILE, reclaim_open_leases
+    host = _gpu_host(tmp_path, FakeGpuBackend())
+    context = host.agent_context()
+    lease = context.compute.request(LeaseSpec(role=Role.TRAIN, image="x", timeout_s=600, gpu=1))
+    assert context.compute.wait(lease, timeout_s=5) == LeaseState.READY
+    run_dir = host.run_dir
+    del host, context
+
+    assert reclaim_open_leases(run_dir, FakeGpuBackend()) == [], "nothing may be reported as released"
+    assert str(lease) in _held(run_dir), "a lease nobody could stop stays on the books"
+    history = [json.loads(line) for line in
+               (run_dir / HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    pending, = history[-1]["needs_inspection"]
+    assert pending["lease_id"] == str(lease)
+    assert pending["reason"] == "backend_cannot_reclaim_foreign_units"
+    assert pending["handle"], "the operator is told which unit to go and stop"
 
 
 def test_a_lease_past_its_timeout_ends_without_anyone_asking(tmp_path):
@@ -126,27 +213,110 @@ def test_a_live_run_refuses_a_second_controller(tmp_path):
     owner = claim_ownership(run_dir)
     assert owner["pid"] and owner["host"]
     verdict = owner_verdict(run_dir)
-    assert verdict["owned"] is True and verdict["reason"] == "heartbeat_fresh"
+    assert verdict["owned"] is True
+    # Where the process can be observed, that is the reason; the heartbeat is
+    # the fallback, not the first thing asked.
+    from rsiplat.run_takeover import process_start_ticks
+    assert verdict["reason"] == ("process_alive" if process_start_ticks() is not None else "heartbeat_fresh")
     with pytest.raises(ValueError, match="owns"):
         claim_ownership(run_dir)
 
 
-def test_an_expired_heartbeat_can_be_taken_over_and_the_handover_is_recorded(tmp_path, monkeypatch):
+def test_a_dead_controllers_run_can_be_taken_over_and_the_handover_is_recorded(tmp_path):
+    """A controller that is provably gone: its pid was reaped on this very boot."""
     from rsiplat import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     first = run_takeover.claim_ownership(run_dir)
-    # The predecessor stopped writing its heartbeat: its wall clock stands still
-    # while this one moves on, which is all a successor can observe.
-    monkeypatch.setattr(run_takeover, "now_wall", lambda: time.time() + 10 * run_takeover.HEARTBEAT_INTERVAL_S)
+    pid, ticks = _reaped_process()
+    if ticks is None:
+        pytest.skip("this host has no readable /proc: process identity cannot be recorded")
+    (run_dir / run_takeover.OWNER_FILE).write_text(
+        json.dumps({**first, "pid": pid, "pid_start_ticks": ticks}), encoding="utf-8")
+
+    verdict = run_takeover.owner_verdict(run_dir)
+    assert verdict["owned"] is False and verdict["reason"] == "process_gone"
+    second = run_takeover.claim_ownership(run_dir)
+    assert second["pid"] == os.getpid(), "the successor records itself, not its predecessor"
+    history = [json.loads(line) for line in
+               (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert history[-1]["previous"]["pid"] == pid
+    assert history[-1]["verdict"]["reason"] == "process_gone"
+
+
+def test_an_expired_heartbeat_does_not_condemn_a_controller_that_is_still_running(tmp_path, monkeypatch):
+    """The dangerous half of the verdict, and the reason for its ordering.
+
+    A beat is a write to a shared filesystem inside a process that is also
+    driving an Agent session; it can be late for reasons that have nothing to
+    do with the controller being dead. Condemning it on the clock alone would
+    let a second controller start on a live run, and the two would hold the
+    same GPUs. A running process is not an opinion, so it outranks the
+    heartbeat.
+    """
+    from rsiplat import run_takeover
+    if run_takeover.process_start_ticks() is None:
+        pytest.skip("this host has no readable /proc: liveness cannot be observed")
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    run_takeover.claim_ownership(run_dir)  # this very process, and it is alive
+    monkeypatch.setattr(run_takeover, "now_wall",
+                        lambda: time.time() + 100 * run_takeover.HEARTBEAT_INTERVAL_S)
+
+    verdict = run_takeover.owner_verdict(run_dir)
+    assert verdict["heartbeat_age_s"] > run_takeover.expiry_s(), "the heartbeat is long expired"
+    assert verdict["owned"] is True and verdict["reason"] == "process_alive"
+    with pytest.raises(ValueError, match="owns"):
+        run_takeover.claim_ownership(run_dir)
+
+
+def test_a_run_can_be_taken_over_after_the_control_host_reboots(tmp_path):
+    """How a controller mostly dies here: the control machine goes down.
+
+    Nothing of that process survives a reboot, so there is nothing to ask and
+    nothing for an operator to force: a record from a previous boot of this
+    same machine is simply not an owner. The pid in the record is left alive on
+    purpose -- a pid from a previous boot that exists now is a different
+    process, and the boot id has to be read before liveness, not after.
+    """
+    from rsiplat import run_takeover
+    if run_takeover.boot_id() is None:
+        pytest.skip("this host does not publish a boot id")
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    first = run_takeover.claim_ownership(run_dir)
+    (run_dir / run_takeover.OWNER_FILE).write_text(
+        json.dumps({**first, "boot_id": "11111111-1111-4111-8111-111111111111"}), encoding="utf-8")
+
+    verdict = run_takeover.owner_verdict(run_dir)
+    assert verdict["owned"] is False and verdict["reason"] == "machine_rebooted"
+    second = run_takeover.claim_ownership(run_dir)
+    assert second["boot_id"] == run_takeover.boot_id()
+    history = [json.loads(line) for line in
+               (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert history[-1]["verdict"]["reason"] == "machine_rebooted"
+
+
+def test_where_process_identity_cannot_be_read_the_heartbeat_is_all_there_is(tmp_path, monkeypatch):
+    """The fallback, which is the only place the clock decides on its own.
+
+    A record claimed where ``/proc`` could not be read carries no process
+    identity, so there is nothing to outrank the heartbeat. An expired one is
+    then taken at its word -- which is why the record says whether it has that
+    identity rather than leaving a reader to guess.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    first = run_takeover.claim_ownership(run_dir)
+    (run_dir / run_takeover.OWNER_FILE).write_text(
+        json.dumps({**first, "pid_start_ticks": None}), encoding="utf-8")
+    monkeypatch.setattr(run_takeover, "now_wall",
+                        lambda: time.time() + 10 * run_takeover.HEARTBEAT_INTERVAL_S)
+
     verdict = run_takeover.owner_verdict(run_dir)
     assert verdict["owned"] is False and verdict["reason"] == "heartbeat_expired"
-    second = run_takeover.claim_ownership(run_dir)
-    assert second["pid"] == first["pid"], "same process here, but a new ownership record"
-    history = [json.loads(line) for line in
-               (run_dir / "control/resume_history.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert history[-1]["previous"]["started_at_wall"] == first["started_at_wall"]
-    assert history[-1]["verdict"]["reason"] == "heartbeat_expired"
+    run_takeover.claim_ownership(run_dir)
 
 
 def test_another_machines_expired_heartbeat_needs_an_operators_word(tmp_path, monkeypatch):
@@ -179,6 +349,88 @@ def test_another_machines_expired_heartbeat_needs_an_operators_word(tmp_path, mo
     assert history[-1]["previous"]["host"] == "another-control-host"
 
 
+def test_the_tick_keeps_beating_and_sweeping_while_a_lease_runs_a_long_command(tmp_path):
+    """One lease's lock is held for the whole of a command; everything else goes on.
+
+    An Agent session is one such command, hours long. A sweep that waited for
+    that lock would hold the maintenance thread for the same hours: the
+    heartbeat behind it would stop, the run would read as dead to the next
+    controller that looked, and no other lease's timeout would be enforced
+    either. So the sweep skips a busy lease, and the beat never queues behind
+    it.
+    """
+    import threading
+    from rsiplat import run_takeover
+    host = _gpu_host(tmp_path, LongCommandBackend())
+    try:
+        run_takeover.claim_ownership(host.run_dir)
+        context = host.agent_context()
+        busy = context.compute.request(LeaseSpec(role=Role.ENV, image="x", timeout_s=600))
+        expiring = context.compute.request(LeaseSpec(role=Role.ENV, image="x", timeout_s=1))
+        assert context.compute.wait(busy, timeout_s=5) == LeaseState.READY
+        assert context.compute.wait(expiring, timeout_s=5) == LeaseState.READY
+        result = []
+        runner = threading.Thread(target=lambda: result.append(
+            context.compute.exec(busy, ["train.py"], timeout_s=120)))
+        runner.start()
+        try:
+            time.sleep(0.3)  # it is inside the command now, holding that lease's lock
+            before = run_takeover.owner_record(host.run_dir)["heartbeat_at_wall"]
+            host.start_maintenance(interval_s=0.5)
+            # Both have to be observed *while* the command is in flight; that
+            # the command outlives the observation is the whole point, so the
+            # loop ends the moment it does not.
+            proved, deadline = False, time.time() + 4
+            while runner.is_alive() and time.time() < deadline:
+                if (run_takeover.owner_record(host.run_dir)["heartbeat_at_wall"] > before
+                        and any("TIMEOUT" in entry.note
+                                for entry in host.ledger.of_kind(LedgerKind.LEASE))):
+                    proved = True
+                    break
+                time.sleep(0.2)
+            assert proved, ("while one lease runs a command, the heartbeat must keep moving and "
+                            "another lease past its timeout must still be ended")
+        finally:
+            runner.join(timeout=60)
+        assert result and result[0].ok, "and the command itself was left alone"
+    finally:
+        host.close()
+
+
+def test_a_long_command_is_not_released_as_idle_under_the_controller(tmp_path):
+    """``idle_gpu_release_s`` had never been enforced, and must not be enforced on a timer.
+
+    Idle is measured as the gap since the last ``Session.run``, which says
+    nothing about a command running right now: a worker twenty minutes into a
+    training command looks exactly as idle as an abandoned one. Turning the
+    knob on with the maintenance tick would have ended live work. So the tick
+    asks for timeouts only, and a full sweep -- still what an explicit caller
+    gets -- skips a lease that is busy.
+    """
+    import threading
+    backend = LongCommandBackend()
+    host = _gpu_host(tmp_path, backend)
+    try:
+        context = host.agent_context()
+        lease = context.compute.request(LeaseSpec(role=Role.WORKER, image="x", timeout_s=3600, gpu=1))
+        assert context.compute.wait(lease, timeout_s=5) == LeaseState.READY
+        backend.set_gpu_idle(next(iter(backend.units)), 5000.0)  # far past the 900 s policy
+        assert host.gateway.sweep(timeouts_only=True) == [], (
+            "the periodic tick must never release a GPU for being idle")
+        runner = threading.Thread(target=lambda: context.compute.exec(lease, ["train.py"], timeout_s=120))
+        runner.start()
+        try:
+            time.sleep(0.3)
+            assert host.gateway.sweep() == [], "a lease running a command is not swept, idle or not"
+            assert runner.is_alive(), "the command must still be running, or this proves nothing"
+        finally:
+            runner.join(timeout=60)
+        assert host.gateway.sweep() == [lease], (
+            "asked explicitly, with nothing running, the knob still works")
+    finally:
+        host.close()
+
+
 def test_the_controller_claims_the_run_directory_before_any_lease(tmp_path, monkeypatch):
     """The wiring: a controller that got as far as its loop has said who owns the run.
 
@@ -186,7 +438,6 @@ def test_the_controller_claims_the_run_directory_before_any_lease(tmp_path, monk
     which reaches the configured loop and fails there -- well past the point
     where leases start being taken.
     """
-    import os
     from rsiplat.loop_operations.part_edit import PartEditRefused
     from rsiplat.run_config import RunConfig, run_from_config
     from rsiplat import run_takeover
@@ -210,8 +461,36 @@ def test_the_controller_claims_the_run_directory_before_any_lease(tmp_path, monk
 
     owner = run_takeover.owner_record(config.run_dir)
     assert owner is not None and owner["pid"] == os.getpid()
-    assert run_takeover.owner_verdict(config.run_dir)["reason"] == "heartbeat_fresh"
+    # And it gave the directory back on the way out, or continuing this run in
+    # this same process would be refused by the record it had just left.
+    assert run_takeover.owner_verdict(config.run_dir)["reason"] == "released"
     history = [json.loads(line) for line in
                (config.run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
     claims = [entry for entry in history if entry["event"] == "run_owner_claimed"]
     assert len(claims) == 1 and claims[0]["previous"] is None and claims[0]["verdict"]["reason"] == "no_owner"
+    assert [entry["event"] for entry in history][-1] == "run_owner_released"
+
+
+def test_a_refused_controller_has_not_touched_the_run_directory(tmp_path):
+    """Refusing late is not refusing.
+
+    The check used to come after the Host was built, by which time the second
+    controller had bound its own authority, rewritten ``task_spec.json`` and
+    appended to the ledger of a run that was still going. So the verdict is
+    read before anything in the directory is written, and a refused controller
+    leaves it exactly as it found it.
+    """
+    from rsiplat.run_config import RunConfig, run_from_config
+    from rsiplat import run_takeover
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    config = RunConfig.load(path)
+    (config.run_dir / "control").mkdir(parents=True, exist_ok=True)
+    run_takeover.claim_ownership(config.run_dir)  # a live controller owns it
+    before = sorted(entry.name for entry in config.run_dir.iterdir())
+
+    with pytest.raises(ValueError, match="owned by another controller"):
+        run_from_config(config)
+    assert sorted(entry.name for entry in config.run_dir.iterdir()) == before
