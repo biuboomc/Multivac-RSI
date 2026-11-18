@@ -66,6 +66,15 @@ cut-off workspace is not graded, and the task counts in `agent_error_rate`
 rather than entering `overall_score` as a measured zero. A subagent's own
 timeout, which is logged under that subagent's session id, is not the task's.
 
+Every receipt also carries an `outcomes` record (`rsiplat.outcome_classes`):
+each task's class -- `scored`, `timeout` (`agent_timed_out`) or `error` (any
+other unscored task: a nonzero agent exit, a container or grader fault) -- the
+count per class, and `overall_score` over the scored tasks alone. It sits
+beside the metrics only: `overall_score` itself still averages every task, an
+unscored one as its 0.0, and `overall_score_gain` and the gate read it exactly
+as before. `rsiplat runs` and `control/result.json` show the record next to the
+score.
+
 `model_max_tokens` is the target Agent's explicit per-request output allowance
 (8192 in the DeepSeek smoke profile). It is written into the custom OpenClaw
 model catalog and matched by the Host proxy's enforced request bound, so an

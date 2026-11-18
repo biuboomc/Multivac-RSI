@@ -30,6 +30,7 @@ from .evaluation import (
     _safe_source_pin,
     _validate_profile_source_coverage,
     evaluator_fingerprint as inner_evaluator_fingerprint,
+    task_outcomes,
 )
 from .runner import RunnerSettings, TaskResult, TaskSpec, aggregate_task_results, parse_task, task_input_manifest
 
@@ -444,6 +445,7 @@ class WildClawBenchOuterHarnessAdapter:
             "agent_errors": sum(result.error is not None for result in outcome.results),
             "purpose": "reference" if reference else "candidate",
             "split": self.split,
+            "outcomes": task_outcomes(outcome.results),
             # Only a structural manifest crosses into the receipt. Never put
             # the downstream DSH response, scoped key, or target text here.
             "builder": {

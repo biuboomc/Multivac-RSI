@@ -39,7 +39,8 @@ from rsiplat.adapters import EvaluationReceipt
 from rsiplat.compute.backend import BackendError
 from rsiplat.config_snapshot import thaw_json
 from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationExecutionError, ThreadedEvaluationBackend
-from rsiplat_evals_solvers.solver_checker_backend import FEASIBLE_RATE, FEEDBACK_MODES, PER_TASK
+from rsiplat import outcome_classes
+from rsiplat_evals_solvers.solver_checker_backend import FEASIBLE_RATE, FEEDBACK_MODES, PER_TASK, instance_outcome, outcome_record
 
 NAME = "checked_plan_harness"
 CANDIDATE_KIND = "agent_harness"
@@ -151,6 +152,34 @@ def count_metrics(counts, results, ids):
         else:
             out[name] = float(sum(results.get(instance, {}).get(spec["field"]) == spec["equals"] for instance in ids))
     return out
+
+
+def session_outcome(row, checked):
+    """One instance's outcome class: the session's own end first, then the checker's.
+
+    A session that produced a plan is classed by what the checker made of it
+    (``checked``). Otherwise the plan program had nothing to copy and the
+    checker saw only a failed program, so the session says why: it ran out its
+    deadline, it failed, it ended without a plan block, or its plan block was
+    not a usable plan.
+    """
+    if row.get("plan") == "extracted":
+        return checked
+    status = row.get("status")
+    if status == "timeout":
+        return outcome_classes.TIMEOUT
+    if status != "ok":
+        return outcome_classes.ERROR
+    if row.get("plan") == "no_json_block":
+        return outcome_classes.NO_SUBMISSION
+    return outcome_classes.REJECTED
+
+
+def session_outcomes(rows, detail, ids, metric):
+    """The outcome record of a split's sessions over the checker's per-instance scores."""
+    sessions = {row.get("id"): row for row in rows}
+    classes = {name: session_outcome(sessions.get(name) or {}, instance_outcome(detail[name])) for name in ids}
+    return outcome_classes.summarize(classes, {name: detail[name].get("score") for name in ids}, metric=metric)
 
 
 def instance_prompt(brief, instance_dir, prompt_files, images):
@@ -305,7 +334,10 @@ class PlanHarnessScorer:
             raise BackendError("no harness evaluation session completed; see Host sessions.jsonl")
         return {"status": "passed", "split": split, "instances": ids, "metrics": metrics,
                 "per_task": raw.get("per_task"), "output_artifact_sha256": raw["output_artifact_sha256"],
-                "sessions_ok": summary["sessions_ok"], "plans_extracted": len(plans), "session_tokens": tokens}
+                "sessions_ok": summary["sessions_ok"], "plans_extracted": len(plans), "session_tokens": tokens,
+                # Beside the metrics: which sessions were measured, which timed
+                # out or wrote no plan, and the mean over the measured alone.
+                outcome_classes.METADATA_KEY: session_outcomes(rows, detail, ids, self.protocol["metric"]["id"])}
 
     def _sessions(self, candidate, split, ids, run_dir, driver, driver_environment, credential):
         from rsiplat.agent_cpu import stage_platform_runtime
@@ -482,6 +514,7 @@ class PlanHarnessAdapter:
             if not isinstance(rows, Mapping) or sorted(rows) != sorted(raw["instances"]):
                 raise PlanHarnessError("per-task feedback needs one row per instance of the scored split")
             metadata[PER_TASK] = {name: dict(rows[name]) for name in sorted(rows)}
+        outcome_record(raw, metadata)
         receipt = EvaluationReceipt(NAME, self.fingerprint, digest, {name: float(metrics[name]) for name in names},
                                     str(run_dir / "receipt.json"), metadata)
         (run_dir / "receipt.json").write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
@@ -528,4 +561,5 @@ def register_plan_harness_evaluation(registry, *, scorer, protocol):
 
 
 __all__ = ["CANDIDATE_KIND", "MODALITY", "NAME", "harness_digest", "PLAN_PROGRAM", "PlanHarnessAdapter", "PlanHarnessScorer", "count_metrics",
-           "extract_plan", "instance_prompt", "plan_harness_capabilities", "plan_harness_fingerprint", "register_plan_harness_evaluation"]
+           "extract_plan", "instance_prompt", "plan_harness_capabilities", "plan_harness_fingerprint", "register_plan_harness_evaluation",
+           "session_outcome", "session_outcomes"]

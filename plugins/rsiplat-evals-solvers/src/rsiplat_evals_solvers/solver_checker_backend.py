@@ -45,6 +45,7 @@ from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Role
 from rsiplat.config_snapshot import thaw_json
 from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationExecutionError, ThreadedEvaluationBackend
 from rsiplat.monitor import payload_digest
+from rsiplat import outcome_classes
 
 NAME = "solver_checker"
 SCORES = ("relative_gap", "primal_gap", "ratio", "objective")
@@ -274,6 +275,27 @@ def instance_score(result, reference, metric):
     return min(penalty, gap)
 
 
+#: Why an instance has no checked result, as :meth:`SolverCheckerRunner._check`
+#: words it, and the outcome class that is (``rsiplat.outcome_classes``).
+_UNCHECKED_OUTCOME = {"timeout": outcome_classes.TIMEOUT, "no_output": outcome_classes.NO_SUBMISSION,
+                      "exit_code": outcome_classes.ERROR, "checker_failed": outcome_classes.ERROR}
+
+
+def instance_outcome(result):
+    """One instance's outcome class, from the same result :func:`instance_score` reads.
+
+    ``scored`` exactly where :func:`instance_score` measures rather than
+    penalises. Otherwise the reason says which: the solver ran out of time,
+    wrote nothing, exited nonzero, or crashed or stalled the checker; any other
+    reason is the checker's own word for an answer it rejected.
+    """
+    objective = result.get("objective")
+    if (result.get("feasible") is True and not isinstance(objective, bool)
+            and isinstance(objective, (int, float)) and math.isfinite(objective)):
+        return outcome_classes.SCORED
+    return _UNCHECKED_OUTCOME.get(result.get("reason"), outcome_classes.REJECTED)
+
+
 def checker_only_files(instance, patterns):
     """Instance-relative paths under ``instance`` that match a ``checker_only`` glob."""
     instance = Path(instance)
@@ -493,7 +515,9 @@ class SolverCheckerRunner:
         self._verify_split(split)
         metric, references = self.protocol["metric"], self.protocol["references"]
         scores = {name: instance_score(results[name], references[name], metric) for name in ids}
-        detail = {name: {**runs[name], **results[name], "reference": references[name], "score": scores[name]}
+        outcomes = {name: instance_outcome(results[name]) for name in ids}
+        detail = {name: {**runs[name], **results[name], "reference": references[name], "score": scores[name],
+                         "outcome": outcomes[name]}
                   for name in ids}
         (run_dir / "private_instance_results.json").write_text(json.dumps(detail, indent=2) + "\n", encoding="utf-8")
         metrics = {metric["id"]: sum(scores.values()) / len(ids),
@@ -506,7 +530,22 @@ class SolverCheckerRunner:
                 metrics[RECORD] = float(references[ids[0]])
         return {"status": "passed", "split": split, "instances": ids, "output_artifact_sha256": output_digest,
                 "metrics": metrics,
-                "per_task": instance_rows(self.protocol, results, runs, ids)}
+                "per_task": instance_rows(self.protocol, results, runs, ids),
+                # Beside the metrics, never in them: which instances were
+                # measured and the mean over those alone.
+                outcome_classes.METADATA_KEY: outcome_classes.summarize(outcomes, scores, metric=metric["id"])}
+
+
+def outcome_record(raw, metadata):
+    """Copy a runner's outcome record into receipt metadata, checked; a runner without one adds nothing."""
+    record = raw.get(outcome_classes.METADATA_KEY)
+    if record is None:
+        return
+    try:
+        outcome_classes.read({outcome_classes.METADATA_KEY: record})
+    except outcome_classes.OutcomeClassError as error:
+        raise SolverCheckerError("solver-checker outcome record is malformed: " + str(error)) from error
+    metadata[outcome_classes.METADATA_KEY] = thaw_json(record)
 
 
 class SolverCheckerAdapter:
@@ -595,6 +634,7 @@ class SolverCheckerAdapter:
                 raise SolverCheckerError(
                     "per-task feedback needs one row per instance of the scored split")
             metadata[PER_TASK] = {name: dict(rows[name]) for name in sorted(rows)}
+        outcome_record(raw, metadata)
         receipt = EvaluationReceipt(NAME, self.fingerprint, digest,
             {name: float(metrics[name]) for name in reported},
             str(run_dir / "receipt.json"), metadata)

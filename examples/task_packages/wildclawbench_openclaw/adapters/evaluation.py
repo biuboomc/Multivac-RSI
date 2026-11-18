@@ -61,6 +61,37 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     return "wildclawbench-openclaw@sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def task_outcome(result: TaskResult) -> str:
+    """One task's outcome class (``rsiplat.outcome_classes``), in this package's own words.
+
+    ``scored`` is the runner's ``scored``: the grader measured the workspace.
+    An unscored task timed out (the exec bound or the embedded run's own
+    deadline, ``agent_timed_out``) or failed otherwise (a nonzero agent exit,
+    a container or grader fault). WildClaw has no separate "no answer": a run
+    that finishes is graded on whatever workspace it left.
+    """
+    from rsiplat import outcome_classes
+
+    if result.scored:
+        return outcome_classes.SCORED
+    return outcome_classes.TIMEOUT if result.agent_timed_out else outcome_classes.ERROR
+
+
+def task_outcomes(results: Sequence[TaskResult]) -> dict[str, object]:
+    """The receipt's outcome record: classes per task and ``overall_score`` over the scored ones.
+
+    Beside the metrics, never in them: ``overall_score`` still averages an
+    unscored task in as its 0.0, exactly as before.
+    """
+    from rsiplat import outcome_classes
+
+    classes = {result.task_id: task_outcome(result) for result in results}
+    if len(classes) != len(results):
+        raise ValueError("WildClaw task ids must be unique within one evaluation")
+    return outcome_classes.summarize(classes, {result.task_id: result.overall_score for result in results},
+                                     metric="overall_score")
+
+
 def _safe_source_pin(value: Mapping[str, object] | None) -> dict[str, object]:
     """Keep the meaningful pin, never a controller-local source path."""
     pin = dict(value or {})
@@ -418,6 +449,7 @@ class WildClawBenchAdapter:
                 "agent_errors": sum(result.error is not None for result in results),
                 "purpose": "reference" if reference else "candidate",
                 "split": self.split,
+                "outcomes": task_outcomes(results),
             },
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)
