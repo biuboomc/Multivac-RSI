@@ -175,6 +175,18 @@ def session_outcome(row, checked):
     return outcome_classes.REJECTED
 
 
+def session_deadline(session, split):
+    """The deadline, in seconds, each evaluated session of ``split`` runs under.
+
+    ``session.split_session_timeout_s[split]`` where the configuration names
+    the split, otherwise ``session.session_timeout_s``. The deadline decides
+    what an unanswered instance scores, so the receipt quotes it
+    (``session_deadline_s``); no metric, gate or Agent feedback reads it.
+    """
+    per_split = session.get("split_session_timeout_s") or {}
+    return per_split.get(split, session["session_timeout_s"])
+
+
 def session_seconds(rows, ids):
     """Each evaluated session's own wall-clock seconds, from its worker row's ``elapsed_s``.
 
@@ -346,7 +358,7 @@ class PlanHarnessScorer:
         tokens = token_receipt(rows)
         summary = {"split": split, "instances": len(ids), "sessions_ok": sum(r.get("status") == "ok" for r in rows),
                    "plans_extracted": len(plans), "plans_sha256": plans, "metrics": metrics,
-                   "session_tokens": tokens}
+                   "session_tokens": tokens, "session_deadline_s": session_deadline(self.session, split)}
         (run_dir / "plan_harness.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n",
                                                    encoding="utf-8")
         if rows and not summary["sessions_ok"]:
@@ -356,11 +368,13 @@ class PlanHarnessScorer:
                 "per_task": raw.get("per_task"), "output_artifact_sha256": raw["output_artifact_sha256"],
                 "sessions_ok": summary["sessions_ok"], "plans_extracted": len(plans), "session_tokens": tokens,
                 "session_seconds": session_seconds(rows, ids),
+                "session_deadline_s": summary["session_deadline_s"],
                 # Beside the metrics: which sessions were measured, which timed
                 # out or wrote no plan, and the mean over the measured alone.
                 outcome_classes.METADATA_KEY: session_outcomes(rows, detail, ids, self.protocol["metric"]["id"])}
 
     def _sessions(self, candidate, split, ids, run_dir, driver, driver_environment, credential):
+        """Run one evaluated session per instance of ``split``, each under :func:`session_deadline`."""
         from rsiplat.agent_cpu import stage_platform_runtime
         from rsiplat.compute.lease import LeaseSpec, Role
         from rsiplat.compute.readiness import wait_compute_ready
@@ -397,7 +411,7 @@ class PlanHarnessScorer:
                         self.brief, instance, self.protocol["prompt_files"], [f["to"] for f in files])})
                 config = {"harness": "/job/harness", "questions": "/job/questions.json",
                           "output": "/job/out/answers.jsonl", "workroot": "/job/sessions",
-                          "concurrency": session["concurrency"], "session_timeout_s": session["session_timeout_s"],
+                          "concurrency": session["concurrency"], "session_timeout_s": session_deadline(session, split),
                           "driver": driver}
                 if credential is not None:
                     config["credential_file"] = "/job/driver_credential"
@@ -534,6 +548,10 @@ class PlanHarnessAdapter:
             # Each session's own wall-clock time (``session_seconds``); Host-side receipt only.
             metadata["session_seconds"] = {str(name): float(value)
                                            for name, value in sorted(raw["session_seconds"].items())}
+        deadline = raw.get("session_deadline_s")
+        if isinstance(deadline, (int, float)) and not isinstance(deadline, bool):
+            # The deadline these sessions ran under (``session_deadline``); Host-side receipt only.
+            metadata["session_deadline_s"] = float(deadline)
         if target.get("feedback") == PER_TASK:
             rows = raw.get("per_task")
             if not isinstance(rows, Mapping) or sorted(rows) != sorted(raw["instances"]):
@@ -587,4 +605,4 @@ def register_plan_harness_evaluation(registry, *, scorer, protocol):
 
 __all__ = ["CANDIDATE_KIND", "MODALITY", "NAME", "harness_digest", "PLAN_PROGRAM", "PlanHarnessAdapter", "PlanHarnessScorer", "count_metrics",
            "extract_plan", "instance_prompt", "plan_harness_capabilities", "plan_harness_fingerprint", "register_plan_harness_evaluation",
-           "session_outcome", "session_outcomes", "session_seconds"]
+           "session_outcome", "session_outcomes", "session_seconds", "session_deadline"]

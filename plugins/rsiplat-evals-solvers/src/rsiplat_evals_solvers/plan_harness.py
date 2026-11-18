@@ -41,7 +41,12 @@ from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation, _dotte
 
 _SESSION_FIELDS = {"worker_image", "runtime_source_root", "python", "concurrency", "session_timeout_s",
                    "request_timeout_s", "execution_timeout_s", "queue_timeout_s", "cpu", "mem_gb", "environment",
-                   "egress", "egress_violation"}
+                   "egress", "egress_violation", "split_session_timeout_s"}
+#: ``session.split_session_timeout_s``: ``{split: seconds}``, a session deadline
+#: for the named splits in place of ``session_timeout_s`` (for example a longer
+#: one for the held-out splits the final evaluation reads, while practice keeps
+#: the cheaper deadline). Every split it names must exist in the source, and the
+#: env lease (``execution_timeout_s``) must outlast the longest deadline.
 #: ``session.egress``: ``open`` (the default) leaves the env lease as it is;
 #: ``driver_only`` makes the sessions' egress advisory-only-to-the-Driver and
 #: detected (``rsiplat.egress_watch``). ``egress_violation`` says what a
@@ -132,6 +137,15 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
             value = session[key]
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                 raise ValueError("session." + key + " must be positive")
+        per_split = session.get("split_session_timeout_s", {})
+        if not isinstance(per_split, dict) or any(
+                not isinstance(k, str) or not k or isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0
+                for k, v in per_split.items()):
+            raise ValueError("session.split_session_timeout_s maps split names to positive seconds")
+        if per_split and max(per_split.values()) > session["execution_timeout_s"]:
+            raise ValueError("session.execution_timeout_s must outlast every split_session_timeout_s")
+        if "split_session_timeout_s" in session:
+            session["split_session_timeout_s"] = dict(per_split)
         if any(not isinstance(k, str) or not isinstance(v, str) for k, v in session["environment"].items()):
             raise ValueError("session.environment must be strings")
         if {"PYTHONPATH", "NO_PROXY", "no_proxy", "RSI_AGENT_IMAGE_INPUT"} & set(session["environment"]):
@@ -241,6 +255,10 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
         missing = [name for name in self.agent_splits if name not in self.splits]
         if missing:
             raise ValueError("agent_splits names splits the source does not have: " + ", ".join(missing))
+        unknown = sorted(set(self.session.get("split_session_timeout_s", {})) - set(self.splits))
+        if unknown:
+            raise ValueError("session.split_session_timeout_s names splits the source does not have: "
+                             + ", ".join(unknown))
         self.session["worker_image"] = assert_image_digest_pinned(self.session["worker_image"])
         root = Path(self.session["runtime_source_root"])
         if not (root / "src/rsiplat").is_dir():

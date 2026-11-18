@@ -341,6 +341,12 @@ def test_the_evaluated_session_is_declared_for_the_preflight():
      "cannot replace runtime selection"),
     ({"plan": {"output": "picked.json", "max_bytes": 0}}, "max_bytes"),
     ({"held_out": {"numbers": [""]}}, "dotted path"),
+    ({"session": {"worker_image": IMAGE, "runtime_source_root": "x", "split_session_timeout_s": {"validation": 0}}},
+     "positive seconds"),
+    ({"session": {"worker_image": IMAGE, "runtime_source_root": "x", "split_session_timeout_s": ["validation"]}},
+     "positive seconds"),
+    ({"session": {"worker_image": IMAGE, "runtime_source_root": "x", "execution_timeout_s": 3600,
+                  "split_session_timeout_s": {"validation": 7200}}}, "outlast every split_session_timeout_s"),
 ])
 def test_invalid_options_fail_at_construction(tmp_path, changes, message):
     with pytest.raises(ValueError, match=message):
@@ -410,3 +416,90 @@ def test_managed_driver_sessions_are_refused_without_the_metered_transport(tmp_p
     with pytest.raises(BackendError, match="unmetered"):
         with scorer._session_driver():
             pass
+
+
+# -- a session deadline per split (pKa's held-out splits, 2026-11-19) ---------------------
+
+def test_a_split_named_in_split_session_timeout_s_gets_its_own_deadline():
+    """aisle-pka-smoke-20261118g: both validation sessions ran out the two hours
+    practice uses, and the run ended with no held-out score. The held-out splits
+    may now be given a longer deadline than practice; others keep the default."""
+    session = {"session_timeout_s": 7200, "split_session_timeout_s": {"validation": 14400}}
+    assert backend_module.session_deadline(session, "validation") == 14400
+    assert backend_module.session_deadline(session, "practice") == 7200
+    assert backend_module.session_deadline({"session_timeout_s": 1800}, "validation") == 1800
+
+
+def test_a_split_session_timeout_for_a_split_the_source_lacks_is_refused(tmp_path):
+    evaluation = plugin(tmp_path, session={"worker_image": IMAGE, "runtime_source_root": str(ROOT), "cpu": 2,
+                                           "split_session_timeout_s": {"holdout": 14400}})
+    with pytest.raises(ValueError, match="splits the source does not have: holdout"):
+        bound(tmp_path, evaluation)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the packed plan program is a POSIX shell script")
+def test_the_receipt_quotes_the_deadline_its_sessions_ran_under(tmp_path, monkeypatch):
+    evaluation = plugin(tmp_path, session={"worker_image": IMAGE, "runtime_source_root": str(ROOT), "cpu": 2,
+                                           "session_timeout_s": 600,
+                                           "split_session_timeout_s": {"validation": 1200}})
+    target, _facts, _stage, registry = bound(tmp_path, evaluation)
+    sessions, driver, _seen = canned({"b": "```json\n[3]\n```", "c": "```json\n[3]\n```"})
+    monkeypatch.setattr(backend_module.PlanHarnessScorer, "_sessions", sessions)
+    monkeypatch.setattr(backend_module.PlanHarnessScorer, "_session_driver", driver)
+    candidate = harness(tmp_path / "frozen/candidate")
+    runner = evaluation_backend_from_config({**target, "split": "validation"}, registry=registry)
+    try:
+        configured = {**target, "split": "validation",
+                      "execution_context": {"candidate_sha256": evaluation.candidate_digest(candidate)}}
+        handle = runner.evaluate(candidate, configured, run_dir=tmp_path / "eval/v")
+        assert runner.wait(handle, timeout_s=120).state == "completed"
+        assert runner.receipt(handle).metadata["session_deadline_s"] == 1200.0
+        summary = json.loads((tmp_path / "eval/v/plan_harness.json").read_text())
+        assert summary["session_deadline_s"] == 1200
+    finally:
+        runner.close()
+        evaluation.close(None)
+
+
+def test_the_worker_is_handed_the_splits_deadline(tmp_path, monkeypatch):
+    """The deadline reaches the session worker's config, not only the receipt."""
+    import rsiplat.agent_cpu as agent_cpu
+    import rsiplat.compute.readiness as readiness
+    handed = {}
+
+    class Stop(Exception):
+        pass
+
+    class Compute:
+        def request(self, spec):
+            return "L1"
+
+        def put(self, lease, source, target):
+            if target == "/job/config.json":
+                handed.update(json.loads(Path(source).read_text()))
+                raise Stop()
+
+        def stop(self, lease):
+            pass
+
+        def release(self, lease):
+            pass
+
+    scorer = backend_module.PlanHarnessScorer.__new__(backend_module.PlanHarnessScorer)
+    scorer.host = SimpleNamespace(host_compute=lambda: Compute())
+    scorer.session = {"worker_image": IMAGE, "execution_timeout_s": 28800, "queue_timeout_s": 60, "cpu": 1,
+                      "mem_gb": 1, "concurrency": 2, "session_timeout_s": 7200,
+                      "split_session_timeout_s": {"validation": 14400}, "environment": {}, "image_input": False}
+    scorer.runtime_source_root = ROOT
+    scorer.channels, scorer.sources = [], {}
+    scorer.splits_root = tmp_path / "splits"
+    (scorer.splits_root / "validation/b").mkdir(parents=True)
+    scorer.brief = "Solve."
+    scorer.protocol = {"prompt_files": []}
+    monkeypatch.setattr(readiness, "wait_compute_ready", lambda compute, lease, timeout: None)
+    monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda compute, lease, root, packages: {"PYTHONPATH": "/x"})
+    monkeypatch.setattr(backend_module, "instance_prompt", lambda *a, **k: "prompt")
+    with pytest.raises(Stop):
+        scorer._sessions(tmp_path / "c", "validation", ["b"], tmp_path / "run", {"base_url": "http://d.invalid:1/v1"},
+                         {}, None)
+    assert handed["session_timeout_s"] == 14400
