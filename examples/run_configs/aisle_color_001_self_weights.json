@@ -408,7 +408,12 @@
       "lora_alpha": 16,
       "lora_target_modules": [
         "q_proj",
-        "v_proj"
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "in_proj_qkv",
+        "in_proj_z",
+        "out_proj"
       ],
       "num_train_epochs": 1,
       "per_device_train_batch_size": 1,
