@@ -56,6 +56,13 @@ _GPU_PROBE = ("import json,torch; assert torch.cuda.is_available(), 'CUDA unavai
 _ADDRESS_PROBE = "import socket;print(socket.gethostbyname(socket.gethostname()))"
 
 
+def rsiplat_file() -> str:
+    """Where rsiplat is on the Host, for the files a lease needs shipped."""
+    import rsiplat
+
+    return rsiplat.__file__
+
+
 @dataclass(frozen=True)
 class ServeSettings:
     """What it takes to serve one OSWorld target on one lease of its own."""
@@ -101,6 +108,13 @@ class ServeSettings:
         environment = dict(self.environment)
         if any(not isinstance(key, str) or not isinstance(value, str) for key, value in environment.items()):
             raise ValueError("OSWorld serve environment must be strings")
+        for owned in ("TRITON_CACHE_MANAGER", "PYTHONPATH"):
+            if owned in environment:
+                # Naming the rsiplat-qualified cache manager here is what made
+                # vLLM exit during startup: a serving image has no rsiplat. The
+                # plugin ships the module as a file and names it itself.
+                raise ValueError("a served OSWorld target's " + owned + " is the plugin's to set, "
+                                 "because the module it names travels into the lease as a file")
         object.__setattr__(self, "environment", environment)
         if self.max_lora_rank is not None and (type(self.max_lora_rank) is not int or self.max_lora_rank <= 0):
             raise ValueError("OSWorld serve max_lora_rank must be a positive integer")
@@ -110,6 +124,26 @@ class ServeSettings:
         return {"image": self.image, "context": self.context, "module": self.module,
                 "served_model": self.served_model, "server_args": list(self.server_args),
                 "gpu": self.gpu, "max_lora_rank": self.max_lora_rank}
+
+
+#: The platform's Triton cache manager, shipped into a serving lease as a file
+#: the way ``rsiplat.trainers.trl`` ships it into a training unit. A Landlock
+#: ABI 1 worker refuses a rename between two directories inside one writable
+#: root, and Triton renames out of a per-process temp directory into the cache
+#: directory, so a compile inside the server dies at
+#: ``OSError: [Errno 18] Invalid cross-device link``.
+#:
+#: It travels as a file, under the module name the inferencers use, because a
+#: serving image is a plain vLLM image with no rsiplat in it: naming
+#: ``rsiplat.runtime_adapters.triton_atomic`` here made vLLM exit 1 after 15s
+#: with ``ModuleNotFoundError: No module named 'rsiplat'`` -- its architecture
+#: inspection runs a subprocess, and Triton's import of the cache manager
+#: failed there, which reads as "Model architectures ... failed to be
+#: inspected". Measured 2026-11-19.
+_TRITON_COMPAT = Path(rsiplat_file()).parent / "runtime_compat" / "triton_cache.py"
+TRITON_COMPAT_TARGET = "/job/triton_same_directory.py"
+TRITON_COMPAT_DIR = "/job"
+TRITON_CACHE_MANAGER = "triton_same_directory:SameDirectoryFileCacheManager"
 
 
 def weights_form(path: Path) -> tuple[str, int | None]:
@@ -153,7 +187,8 @@ def serve_argv(settings: ServeSettings, *, weights: str, adapter: str | None,
     # ``build_vllm_serve_argv`` writes a bare ``python``; which interpreter runs
     # is the image's to state, exactly as the managed service states it.
     argv[0] = settings.python
-    return [*environment_argv(dict(environment)), *argv]
+    return [*environment_argv({**dict(environment), "PYTHONPATH": TRITON_COMPAT_DIR,
+                               "TRITON_CACHE_MANAGER": TRITON_CACHE_MANAGER}), *argv]
 
 
 def endpoint_serves(models: object, *, name: str, adapter: bool, context: int) -> bool:
@@ -223,6 +258,7 @@ def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path
         probe = compute.connect_exec(lease, ["python3", "-c", _GPU_PROBE], timeout_s=120)
         if probe.exit_code != 0 or probe.timed_out:
             raise RuntimeError("the OSWorld serving lease failed its GPU runtime check")
+        compute.put(lease, _TRITON_COMPAT, TRITON_COMPAT_TARGET)
         compute.put(lease, Path(weights), WEIGHTS_TARGET)
         served_adapter = None
         if adapter is not None:
