@@ -1,0 +1,14 @@
+{
+  "required_submission_fields": [
+    "rationale",
+    "changed_surface"
+  ],
+  "forbid_eval_path_leak": true,
+  "forbid_distill_stronger": true,
+  "extra_forbid_patterns": [
+    "/sealed/eval",
+    "full_30_2025",
+    "full_30_2026",
+    "harbor_scores.json"
+  ]
+}

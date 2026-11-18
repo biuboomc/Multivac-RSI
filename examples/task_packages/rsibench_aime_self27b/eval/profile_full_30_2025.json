@@ -1,0 +1,31 @@
+{
+  "schema_version": "0.2.0",
+  "benchmark_key": "rsibench_aime_self27b",
+  "benchmark_id": "rsibench-aime-self27b@1",
+  "target_benchmark": "aime-2025-practice",
+  "display_name": "RSIBench-Data AIME 2025 practice (Harbor), AIME 2026 held out",
+  "task_family": "math",
+  "primary_metric": "aime26_accuracy_gain",
+  "score_backend": "harbor_weights",
+  "official_eval": {
+    "dataset_order": "full_30_2025",
+    "n_tasks": 30,
+    "n_attempts": 4,
+    "metric_key": "accuracy",
+    "description": "Host-only Harbor job: terminus-2 driven by the served model, Brainbox sandboxes, mean reward over 30 tasks x 4 attempts. This is the gate's split (AIME 2025); the final protocol scores the held-out AIME 2026 split of the same evaluation."
+  },
+  "locked_interfaces": {
+    "agent_scaffold": "terminus-2 (Harbor 4c66aa6)",
+    "checker": "Harbor AIME answer-file verifier",
+    "max_steps": 200,
+    "timeout_sec": 3000,
+    "serving_protocol": "host token proxy -> vllm /completions"
+  },
+  "items": [
+    {
+      "id": "host_aime_self27b_eval",
+      "question": "Host-owned Harbor AIME evaluation",
+      "answer": "sealed"
+    }
+  ]
+}

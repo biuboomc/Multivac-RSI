@@ -12,6 +12,7 @@ import hashlib
 import math
 from pathlib import Path
 import shutil
+from typing import Mapping
 
 
 def tree_sha256(root):
@@ -49,7 +50,15 @@ def retry_policy(retry):
 class HarborWeightsEvaluation:
     """Options (all from ``task_setup.options.evaluation.options``):
 
-    ``dataset``: ``{"path", "sha256", "task_names"?, "n_tasks"?}``;
+    ``dataset``: ``{"path", "sha256", "task_names"?, "n_tasks"?}``, the one dataset every session
+    scores; or ``datasets``, a mapping from split name to such a dataset, when the run's gate and
+    its final protocol score different problems -- practice on one year's and held out on another's.
+    Exactly one of the two is declared. With ``datasets``, the package's own split must be among the
+    keys (that is what the gate scores), the other splits are what a run's ``final.target`` or a
+    report target may name, and each dataset is pinned and checked separately. A gain is only ever
+    measured within a split: each split keeps its own baseline receipt, so a candidate is never
+    compared with a number measured on other problems. Declaring more than one dataset also means a
+    run node's measured baseline cannot be adopted, because such a baseline belongs to one split;
     ``agent``: Harbor ``{"name"|"import_path", "model_name", "kwargs"}``;
     ``environment``: ``{"type"|"import_path", "kwargs"}`` (see ``rsiplat.harbor_environments``);
     ``proxy``: ``{"codec", "codec_sha256", "fixed", "max_context", "max_prompt", "timeout_s"?, "extra_body"?}``;
@@ -83,12 +92,16 @@ class HarborWeightsEvaluation:
     identity: the proxy's code, codec and parameters are, and none of them change with where it runs.
     """
 
-    # A run started from a run node adopts the node's measured baseline (rsiplat.run_nodes).
+    #: A run started from a run node adopts the node's measured baseline
+    #: (rsiplat.run_nodes). Set per instance: a baseline belongs to one split, so
+    #: an evaluation with several datasets cannot say which one an adopted
+    #: receipt was measured on.
     supports_reference_adoption = True
     #: Further score-backend modules whose code is part of the evaluation identity.
     EXTRA_SOURCES = ()
 
-    def __init__(self, *, dataset, agent, environment, proxy, serve, harbor_python, n_attempts=1, n_concurrent=8,
+    def __init__(self, *, agent, environment, proxy, serve, harbor_python, dataset=None, datasets=None,
+                 n_attempts=1, n_concurrent=8,
                  credential_files=None, served_model="candidate", delete_environment=True,
                  candidate_source="training_service", queue_timeout_s=172800, execution_timeout_s=14400, retry=None,
                  max_parallel_evaluations=1, runtime_threads=None, proxy_placement="control_host",
@@ -114,6 +127,19 @@ class HarborWeightsEvaluation:
             if not base.is_absolute() or not (base / "config.json").is_file():
                 raise ValueError("adapter_base must be an absolute path to a model directory")
             self.adapter_base = str(base.resolve())
+        if (dataset is None) == (datasets is None):
+            raise ValueError("declare exactly one of dataset (one dataset for every session) or "
+                             "datasets (one per split)")
+        self.datasets = None
+        if datasets is not None:
+            if (not isinstance(datasets, Mapping) or not datasets
+                    or any(not isinstance(split, str) or not split.strip() or not isinstance(spec, Mapping)
+                           for split, spec in datasets.items())):
+                raise ValueError("datasets maps a split name to that split's dataset")
+            self.datasets = {str(split): dict(spec) for split, spec in datasets.items()}
+            # Resolved in prepare, once the package says which split the gate scores.
+            dataset = next(iter(self.datasets.values()))
+            self.supports_reference_adoption = False
         self.dataset, self.agent, self.environment = dict(dataset), dict(agent), dict(environment)
         self.proxy, self.serve = dict(proxy), dict(serve)
         self.harbor_python, self.credential_files = str(harbor_python), dict(credential_files or {})
@@ -162,12 +188,24 @@ class HarborWeightsEvaluation:
         from rsiplat_evals_harbor.harbor_weights import read_credentials
         read_credentials(self.credential_files)
         self._check_candidate_source(package)
-        root = Path(self.dataset["path"])
-        if not root.is_dir() or tree_sha256(root) != self.dataset.get("sha256"):
-            raise ValueError("Harbor dataset differs from its configured sha256")
-        for name in self.dataset.get("task_names") or ():
-            if not (root / name / "task.toml").is_file():
-                raise ValueError(f"Harbor dataset lacks task {name}")
+        self.split = package.primary_profile.official_eval.dataset_order
+        if self.datasets is None:
+            self.splits = (self.split,)
+        else:
+            if self.split not in self.datasets:
+                raise ValueError("datasets must declare the split this package's gate scores (%s); it "
+                                 "declares %s" % (self.split, ", ".join(sorted(self.datasets))))
+            # The gate's dataset is the package's split; the rest are what a
+            # final or report target may name.
+            self.dataset = dict(self.datasets[self.split])
+            self.splits = tuple(sorted(self.datasets))
+        for split, spec in (self.datasets or {self.split: self.dataset}).items():
+            root = Path(spec["path"])
+            if not root.is_dir() or tree_sha256(root) != spec.get("sha256"):
+                raise ValueError("Harbor dataset for split %s differs from its configured sha256" % split)
+            for name in spec.get("task_names") or ():
+                if not (root / name / "task.toml").is_file():
+                    raise ValueError(f"Harbor dataset lacks task {name}")
         codec = Path(self.proxy["codec"])
         if hashlib.sha256(codec.read_bytes()).hexdigest() != self.proxy.get("codec_sha256"):
             raise ValueError("Harbor proxy codec differs from its configured sha256")
@@ -188,11 +226,14 @@ class HarborWeightsEvaluation:
             raise ValueError("Harbor agent needs model_name and name or import_path")
         evaluation = package.host.run_intent.to_dict()["evaluation"]
         self._check_baseline(evaluation)
-        self.split = package.primary_profile.official_eval.dataset_order
         environment = {**self.environment, "kwargs": {k: v for k, v in self.environment.get("kwargs", {}).items()
                                                       if k != "record_path"}}
         self.protocol = {"dataset": self.dataset, "agent": self.agent, "environment": environment, "proxy": self.proxy,
                          "served_model": self.served_model, "serve": self.serve, **self.job,
+                         # Only when a run declares them, so one dataset keeps its protocol -- and
+                         # therefore its fingerprint and its comparability -- exactly as before.
+                         **({"datasets": {split: dict(spec) for split, spec in sorted(self.datasets.items())}}
+                            if self.datasets is not None else {}),
                          "harbor_python": self.harbor_python, "credential_envs": sorted(self.credential_files),
                          **({"adapter_base": self.adapter_base} if self.adapter_base else {}),
                          **self._protocol_extra(context)}
@@ -232,8 +273,9 @@ class HarborWeightsEvaluation:
         from rsiplat_evals_harbor.harbor_evaluation import register_harbor_evaluation
         from rsiplat_evals_harbor.harbor_weights import HarborWeightsScorer
         host = context.host
-        if tree_sha256(self.dataset["path"]) != self.dataset["sha256"]:
-            raise ValueError("Harbor dataset changed after prepare")
+        for split, spec in (self.datasets or {self.split: self.dataset}).items():
+            if tree_sha256(spec["path"]) != spec["sha256"]:
+                raise ValueError("Harbor dataset for split %s changed after prepare" % split)
 
         def authorize(provenance, path):
             if provenance is None and self.candidate_source == "agent":
@@ -251,7 +293,7 @@ class HarborWeightsEvaluation:
                                           adapter_base=self.adapter_base, **self.timeouts)
         self.baseline_receipt_path = host.run_dir / "heval/baseline_receipt.json"
         register_harbor_evaluation(registry, scorer=self.scorer, protocol=self.protocol, split=self.split,
-                                   max_parallel=self.max_parallel_evaluations,
+                                   splits=self.splits, max_parallel=self.max_parallel_evaluations,
                                    baseline_receipt_path=self.baseline_receipt_path)
 
     def reference_bound(self, reference_id, path):

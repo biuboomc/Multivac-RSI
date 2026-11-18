@@ -1,6 +1,6 @@
 {
   "schema_version": "rsiplat.run_config.v1",
-  "package": "../task_packages/rsibench_aime26_harbor",
+  "package": "../task_packages/rsibench_aime_self27b",
   "run_dir": "{site:rsi_root}/runs/aime26-h27b-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
   "compute": {
@@ -78,10 +78,6 @@
       "evaluation": {
         "plugin": "harbor-harness",
         "options": {
-          "dataset": {
-            "path": "{site:rsi_root}/source/sources/rsibench/benchmarks/aime/datasets/full_30_2026",
-            "sha256": "bfb216e8e248c7927018cc34bfa65581de6fc1a695de97ed1ce9cadf2ddfed9b"
-          },
           "agent": {
             "name": "terminus-2",
             "model_name": "openai/candidate",
@@ -226,6 +222,16 @@
           "proxy_lease": {
             "python": "/usr/bin/python3.12",
             "ready_timeout_s": 900
+          },
+          "datasets": {
+            "full_30_2025": {
+              "path": "{site:rsi_root}/source/sources/aime2025_harbor/full_30_2025",
+              "sha256": "7eac1f61379dba84a5dd5edb6eadaa930f2c86c2e837c837ed47f98973933d21"
+            },
+            "full_30_2026": {
+              "path": "{site:rsi_root}/source/sources/rsibench/benchmarks/aime/datasets/full_30_2026",
+              "sha256": "bfb216e8e248c7927018cc34bfa65581de6fc1a695de97ed1ce9cadf2ddfed9b"
+            }
           }
         }
       },
@@ -240,7 +246,7 @@
       "agent": {
         "package_brief": false,
         "brief": [
-          "package:agent_protocol_harness_27b.md"
+          "package:agent_protocol_harness.md"
         ],
         "inventory": {
           "goal": "Improve the terminus-2 harness (instructions, skills, sampling, agent options) under which Qwen3.8-27B -- the same weights that drive you -- solves Harbor AIME 2026. The weights are fixed and are not a candidate.",
@@ -348,7 +354,15 @@
         ],
         "report": {
           "samples": 30,
-          "scope": "fixed final protocol: three arms measured side by side (avg@4) on Harbor AIME 2026 full_30_2026 with the fixed Qwen3.8-27B weights -- the same weights that drive the Agent, the same sampling and the same per-task time limit -- the selected harness, the gen0 reference harness, and the no_harness control (examples/self_iteration/aime26_harness_none, which applies nothing). The harness reaches the model as the token proxy's system message (delivery system_prompt), so every arm reads the same task statement; the gate scores the same 30 problems with aggregate feedback and the package has no separate held-out split"
+          "scope": "fixed final protocol on the held-out split: the selected harness, the gen0 reference harness and the no_harness control (examples/self_iteration/aime26_harness_none, which applies nothing), measured side by side (avg@4) on Harbor AIME 2026 full_30_2026 under the same sampling and the same per-task time limit. The gate and the Agent's practice are the 30 AIME 2025 problems (split full_30_2025), which the Agent may train on; the 2026 problems never enter its workspace and are scored only here. The report target 'repeat' measures every arm on the held-out split a second time, so the reference has the two held-out measurements the formal-run rule asks for and the gap between the two says what the noise is. AIME 2025 is public and may be in the 27B's own pre-training, so a practice score can be inflated by memory rather than reasoning; that affects the signal the Agent iterates against, not the held-out number, which is the 2026 problems."
+        },
+        "target": {
+          "split": "full_30_2026"
+        },
+        "report_targets": {
+          "repeat": {
+            "split": "full_30_2026"
+          }
         }
       }
     }

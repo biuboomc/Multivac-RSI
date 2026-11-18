@@ -1,0 +1,44 @@
+{
+  "schema_version": "rsiplat.evaluation_config.v1",
+  "config_id": "rsibench-aime-self27b",
+  "benchmark": "RSIBench-Data AIME (Harbor terminus-2): 2025 practice, 2026 held out",
+  "ownership": "agent_owned",
+  "baseline": {
+    "required": true,
+    "reference_id": "pristine_model",
+    "comparison": "matched_base_model",
+    "metric": "accuracy"
+  },
+  "targets": [
+    {
+      "id": "full_30_2025",
+      "modality": "llm",
+      "adapter": "harbor_weights",
+      "suite": "AIME 2025 (practice; the final protocol holds out AIME 2026)",
+      "split": "full_30_2025",
+      "candidate_kind": "weights",
+      "feedback": "aggregate",
+      "metrics": [
+        {
+          "id": "accuracy",
+          "direction": "maximize",
+          "minimum_delta": 0.0
+        },
+        {
+          "id": "errored_trial_rate",
+          "direction": "minimize",
+          "public": true
+        }
+      ],
+      "stop": {
+        "mode": "attempts",
+        "min_attempts": 30,
+        "max_attempts": 30
+      },
+      "resources": {
+        "max_gpu_per_lease": 1,
+        "max_concurrent_gpus": 1
+      }
+    }
+  ]
+}

@@ -111,9 +111,12 @@ def evaluator_fingerprint(protocol: Mapping[str, object], *, extra_sources=()) -
 class HarborEvaluationAdapter:
     name = NAME
 
-    def __init__(self, scorer, split, fingerprint, baseline_receipt_path=None, name=NAME,
+    def __init__(self, scorer, splits, fingerprint, baseline_receipt_path=None, name=NAME,
                  baseline_reference_id=None):
-        self.scorer, self.split, self.fingerprint = scorer, split, fingerprint
+        #: Every split this evaluation scores, each on its own dataset. One of
+        #: them is the gate's; the others are what a final or report target names.
+        self.splits = (splits,) if isinstance(splits, str) else tuple(splits)
+        self.scorer, self.fingerprint = scorer, fingerprint
         self.name = name
         self.baseline_receipt_path = baseline_receipt_path
         self.baseline_reference_id = baseline_reference_id
@@ -123,24 +126,41 @@ class HarborEvaluationAdapter:
         run_dir.mkdir(parents=True, exist_ok=True)
         return run_dir
 
-    def _baseline(self):
-        if self.baseline_receipt_path is None or not Path(self.baseline_receipt_path).is_file():
+    def _baseline_path(self, split):
+        """Where this split's gain baseline is kept.
+
+        One split keeps the configured path, so nothing moves for the runs that
+        have one. Several splits each keep their own file beside it: a gain is
+        the difference between two numbers measured on the same problems, and a
+        held-out split's reference is not the gate's.
+        """
+        if self.baseline_receipt_path is None or len(self.splits) == 1:
+            return self.baseline_receipt_path
+        path = Path(self.baseline_receipt_path)
+        return path.with_name("%s-%s%s" % (path.stem, split, path.suffix))
+
+    def _baseline(self, split):
+        path = self._baseline_path(split)
+        if path is None or not Path(path).is_file():
             return None
-        baseline = json.loads(Path(self.baseline_receipt_path).read_text(encoding="utf-8"))
+        baseline = json.loads(Path(path).read_text(encoding="utf-8"))
         if baseline.get("evaluator_fingerprint") != self.fingerprint:
             raise ValueError("baseline was measured under a different evaluation protocol")
+        if baseline.get("metadata", {}).get("split") not in (None, split):
+            raise ValueError("baseline was measured on a different split")
         return float(baseline["metrics"]["accuracy"])
 
     def score(self, candidate, target, *, run_dir):
-        if target.get("split") != self.split:
-            raise ValueError("configured Harbor split differs from the bound dataset")
+        split = target.get("split")
+        if split not in self.splits:
+            raise ValueError("configured Harbor split differs from the bound datasets")
         self.prepare(target, run_dir=run_dir)
         context = target.get("execution_context", {})
         reference = context.get("purpose") == "reference"
-        baseline_score = None if reference else self._baseline()
+        baseline_score = None if reference else self._baseline(split)
         try:
-            scores = (self.scorer(Path(candidate), baseline=True) if reference
-                      else self.scorer(Path(candidate), provenance=context.get("artifact_source")))
+            scores = (self.scorer(Path(candidate), baseline=True, split=split) if reference
+                      else self.scorer(Path(candidate), provenance=context.get("artifact_source"), split=split))
         except (OSError, RuntimeError) as error:
             raise EvaluationExecutionError(str(error), kind="infrastructure") from error
         total = int(scores["n_total"])
@@ -161,7 +181,7 @@ class HarborEvaluationAdapter:
             metrics["accuracy_gain"] = metrics["accuracy"] - baseline_score
         receipt = EvaluationReceipt(self.name, self.fingerprint, str(context.get("candidate_sha256") or "") or None, metrics,
                                     str(run_dir / "receipt.json"),
-                                    {"trials": total, "split": self.split, "errors_by_type": scores.get("errors_by_type", {}),
+                                    {"trials": total, "split": split, "errors_by_type": scores.get("errors_by_type", {}),
                                      "host_evidence": scores.get("generation"), "purpose": "reference" if reference else "candidate",
                                      "requester": context.get("requester"),
                                      # How the candidate reached the model, when the scorer has a
@@ -177,8 +197,9 @@ class HarborEvaluationAdapter:
                                      **({outcome_classes.METADATA_KEY: outcomes} if outcomes else {})})
         (run_dir / "receipt.json").write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
         if reference and self.baseline_receipt_path is not None and self._is_gain_baseline(context):
-            Path(self.baseline_receipt_path).parent.mkdir(parents=True, exist_ok=True)
-            Path(self.baseline_receipt_path).write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
+            path = Path(self._baseline_path(split))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
         self._receipt = receipt
         return receipt
 
@@ -201,24 +222,33 @@ class HarborEvaluationAdapter:
         return {"metrics": {key: value for key, value in receipt.metrics.items() if key in names}}
 
 
-def register_harbor_evaluation(registry, *, scorer, protocol, split, baseline_receipt_path=None, max_parallel=1,
-                               name=NAME, candidate_kind="weights", extra_sources=(), baseline_reference_id=None):
+def register_harbor_evaluation(registry, *, scorer, protocol, split, splits=None, baseline_receipt_path=None,
+                               max_parallel=1, name=NAME, candidate_kind="weights", extra_sources=(),
+                               baseline_reference_id=None):
     """Register one Harbor evaluation under ``name``; ``candidate_kind`` is what it scores.
+
+    ``split`` is the split the gate scores and ``splits`` every split this
+    evaluation accepts -- one dataset per split, so a run may gate on one year's
+    problems and hold another's out. It defaults to ``(split,)``, which is one
+    split and nothing else, as before.
 
     ``baseline_reference_id`` names the reference whose measurement becomes the
     gain baseline; other references the run declares are measured as themselves.
     ``None`` keeps the earlier behaviour, where the last reference measured wins.
     """
+    accepted = tuple(splits) if splits else (split,)
+    if split not in accepted:
+        raise ValueError("the gate's split must be one this evaluation accepts")
     fingerprint = evaluator_fingerprint(protocol, extra_sources=extra_sources)
 
     def adapter(target):
         if target.get("evaluator_runtime", {}).get("fingerprint") != fingerprint:
             raise ValueError("Harbor evaluator fingerprint differs from the bound protocol")
-        if target.get("split") != split:
-            raise ValueError("configured Harbor split differs from the bound dataset")
+        if target.get("split") not in accepted:
+            raise ValueError("configured Harbor split differs from the bound datasets")
         if any(metric.get("id") not in METRICS for metric in target.get("metrics", ())):
             raise ValueError("unsupported Harbor metric")
-        return HarborEvaluationAdapter(scorer, split, fingerprint, baseline_receipt_path, name=name,
+        return HarborEvaluationAdapter(scorer, accepted, fingerprint, baseline_receipt_path, name=name,
                                        baseline_reference_id=baseline_reference_id)
 
     def backend(target):

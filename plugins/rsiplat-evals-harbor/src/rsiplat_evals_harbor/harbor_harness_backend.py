@@ -382,7 +382,7 @@ class HarborHarnessScorer(HarborWeightsScorer):
         return load_harness(path, self.harness_policy, base_fixed=self.protocol["proxy"]["fixed"],
                             delivery=self.delivery)
 
-    def __call__(self, path, *, baseline=False, provenance=None):
+    def __call__(self, path, *, baseline=False, provenance=None, split=None):
         candidate = Path(path).resolve()
         if baseline:
             if not self._bound_reference(candidate):
@@ -391,9 +391,10 @@ class HarborHarnessScorer(HarborWeightsScorer):
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
         self.load(candidate)
         with self._slots:
-            return self._score(self.model, purpose="reference" if baseline else "candidate", subject=candidate)
+            return self._score(self.model, purpose="reference" if baseline else "candidate", subject=candidate,
+                               split=split)
 
-    def _variant(self, evidence, subject):
+    def _variant(self, evidence, subject, split=None):
         """What the configured delivery changes in the configured job for this candidate.
 
         The record names the delivery, so a reader of the evidence can tell
@@ -401,7 +402,7 @@ class HarborHarnessScorer(HarborWeightsScorer):
         """
         from rsiplat.monitor import payload_digest
         harness = self.load(subject)
-        dataset = self.protocol["dataset"]
+        dataset = self.dataset_for(split)
         record = {"harness": str(subject), "delivery": self.delivery,
                   "harness_sha256": payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(subject)),
                   "sampling": harness["sampling"], "agent_kwargs": harness["agent_kwargs"]}

@@ -11,7 +11,7 @@ PROTOCOL={"dataset":{"path":"/d","sha256":"0"*64},"n_attempts":4}
 
 class Scorer:
     def __init__(self,results):self.results,self.calls=list(results),[]
-    def __call__(self,path,*,baseline=False,provenance=None):
+    def __call__(self,path,*,baseline=False,provenance=None,split=None):
         self.calls.append((path,baseline,provenance));return self.results.pop(0)
 
 
@@ -35,6 +35,89 @@ def test_reference_then_candidate_reports_gain_and_error_rate(tmp_path):
     assert receipt.metrics["accuracy_gain"]==pytest.approx(0.15) and receipt.metrics["errored_trial_rate"]==0.05
     assert scorer.calls[0][1] is True and scorer.calls[1][2]=={"job":"j"}
     assert candidate.project_feedback(receipt,policy={"metrics":["accuracy"]})=={"metrics":{"accuracy":0.40}}
+
+
+SPLIT_PROTOCOL={"datasets":{"practice":{"path":"/p","sha256":"1"*64},
+                             "held_out":{"path":"/h","sha256":"2"*64}},
+                "dataset":{"path":"/p","sha256":"1"*64},"n_attempts":4}
+
+
+class SplitScorer:
+    """Records the split each scoring was asked for."""
+    def __init__(self,results):self.results,self.calls=list(results),[]
+    def __call__(self,path,*,baseline=False,provenance=None,split=None):
+        self.calls.append((str(path),baseline,split));return self.results.pop(0)
+
+
+def split_target(fingerprint,split,purpose=None):
+    context={"purpose":purpose,"reference_id":"pristine_model"} if purpose else {"artifact_source":{"job":"j"}}
+    return {"split":split,"metrics":[{"id":"accuracy"}],"evaluator_runtime":{"fingerprint":fingerprint},
+            "execution_context":context}
+
+
+def test_each_declared_split_is_scored_on_its_own_dataset_and_against_its_own_baseline(tmp_path):
+    """A gate on last year's problems and a held-out final on this year's are one
+    evaluation with two datasets: the split says which, and a gain never crosses them."""
+    registry=AdapterRegistry()
+    scorer=SplitScorer([{"harbor_score":0.25,"n_total":120,"n_errored_trials":0},
+                        {"harbor_score":0.40,"n_total":120,"n_errored_trials":0},
+                        {"harbor_score":0.10,"n_total":120,"n_errored_trials":0}])
+    fingerprint=register_harbor_evaluation(registry,scorer=scorer,protocol=SPLIT_PROTOCOL,split="practice",
+                                           splits=("practice","held_out"),
+                                           baseline_receipt_path=tmp_path/"baseline.json")
+    # The practice reference becomes the practice baseline.
+    reference=registry.create("evaluation","harbor_weights",target=split_target(fingerprint,"practice","reference"))
+    reference.score(tmp_path/"base",split_target(fingerprint,"practice","reference"),run_dir=tmp_path/"r")
+    candidate=registry.create("evaluation","harbor_weights",target=split_target(fingerprint,"practice"))
+    receipt=candidate.score(tmp_path/"c",split_target(fingerprint,"practice"),run_dir=tmp_path/"c1")
+    assert receipt.metrics["accuracy_gain"]==pytest.approx(0.15) and receipt.metadata["split"]=="practice"
+    # The held-out split has no baseline of its own, so it reports no gain -- it
+    # is not compared with a number measured on other problems.
+    held=registry.create("evaluation","harbor_weights",target=split_target(fingerprint,"held_out"))
+    receipt=held.score(tmp_path/"c",split_target(fingerprint,"held_out"),run_dir=tmp_path/"c2")
+    assert "accuracy_gain" not in receipt.metrics and receipt.metadata["split"]=="held_out"
+    assert [call[2] for call in scorer.calls]==["practice","practice","held_out"]
+    # A split the evaluation does not declare is refused, as an unknown split always was.
+    with pytest.raises(ValueError,match="split"):
+        registry.create("evaluation","harbor_weights",target=split_target(fingerprint,"full_30_2024"))
+
+
+def test_the_job_for_a_split_names_that_splits_dataset(tmp_path):
+    import rsiplat_evals_harbor.harbor_weights as hw
+    scorer=hw.HarborWeightsScorer(None,tmp_path,protocol={**SPLIT_PROTOCOL,"served_model":"candidate",
+                                                          "proxy":{},"environment":{"type":"brainbox","kwargs":{}},
+                                                          "agent":{"name":"terminus-2"}},
+                                  harbor_python=sys.executable,serve={"image":"img@sha256:"+"0"*64},
+                                  credential_files={})
+    assert scorer.job_protocol(tmp_path/"rec",split="held_out")["dataset"]["path"]=="/h"
+    assert scorer.job_protocol(tmp_path/"rec",split="practice")["dataset"]["path"]=="/p"
+    # Without declared datasets the one configured dataset is used, as before.
+    plain=hw.HarborWeightsScorer(None,tmp_path,protocol={"dataset":{"path":"/only"},"served_model":"candidate",
+                                                         "proxy":{},"environment":{"type":"brainbox","kwargs":{}},
+                                                         "agent":{"name":"terminus-2"}},
+                                 harbor_python=sys.executable,serve={"image":"img@sha256:"+"0"*64},
+                                 credential_files={})
+    assert plain.job_protocol(tmp_path/"rec",split="anything")["dataset"]["path"]=="/only"
+
+
+def test_two_datasets_are_declared_by_split_and_checked_each(tmp_path):
+    """The options take one dataset or a map of them, never both, and the package's
+    own split must be among them -- that is the one the gate scores."""
+    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    options=dict(agent={"name":"terminus-2","model_name":"openai/candidate"},environment={"type":"brainbox"},
+                 proxy={"codec":"/c.py","codec_sha256":"0"*64},serve={"image":"img@sha256:"+"0"*64},
+                 harbor_python=sys.executable)
+    both=dict(dataset={"path":"/p","sha256":"1"*64},datasets={"practice":{"path":"/p","sha256":"1"*64}})
+    with pytest.raises(ValueError,match="dataset"):
+        HarborWeightsEvaluation(**options,**both)
+    with pytest.raises(ValueError,match="dataset"):
+        HarborWeightsEvaluation(**options)
+    paired=HarborWeightsEvaluation(**options,datasets={"practice":{"path":"/p","sha256":"1"*64},
+                                                       "held_out":{"path":"/h","sha256":"2"*64}})
+    assert paired.datasets is not None and set(paired.datasets)=={"practice","held_out"}
+    # A measured baseline belongs to one split, so a node's cannot be adopted.
+    assert paired.supports_reference_adoption is False
+    assert HarborWeightsEvaluation(**options,dataset={"path":"/p","sha256":"1"*64}).supports_reference_adoption is True
 
 
 def test_a_job_whose_every_trial_errored_is_an_infrastructure_failure_not_a_zero(tmp_path):

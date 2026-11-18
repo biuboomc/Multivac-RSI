@@ -20,6 +20,7 @@ import urllib.request
 import uuid
 import urllib.parse
 from pathlib import Path, PurePosixPath
+from typing import Mapping
 
 from rsiplat.generation import PLATFORM_MOUNT_ROOT
 from rsiplat.plugin_trees import package_dir
@@ -245,16 +246,33 @@ class HarborWeightsScorer:
     def _bound_reference(self, candidate):
         return any(Path(candidate) == path for path in self.bound_references.values())
 
-    def job_protocol(self, record_path, variant=None):
+    def dataset_for(self, split):
+        """The dataset this split is scored on: its own, or the one configured dataset.
+
+        A run that declares ``datasets`` scores each split on the problems that
+        split names -- practice on one, held out on another -- and a run that
+        declares one dataset scores every session on it, as before.
+        """
+        declared = self.protocol.get("datasets")
+        if isinstance(declared, Mapping) and split is not None and split in declared:
+            return dict(declared[split])
+        configured = self.protocol.get("dataset")
+        return dict(configured) if configured is not None else None
+
+    def job_protocol(self, record_path, variant=None, *, split=None):
         """The job runner's protocol: the evaluated job plus execution-only settings.
 
         ``variant`` (see :meth:`_variant`) replaces the dataset directory and
         adds agent keyword arguments or skill directories for one evaluation;
-        the configured protocol itself is never changed.
+        the configured protocol itself is never changed. ``split`` picks the
+        dataset when the run declared one per split (:meth:`dataset_for`).
         """
         variant = variant or {}
-        job = {key: self.protocol[key] for key in ("dataset", "agent", "environment", "n_attempts", "n_concurrent",
+        job = {key: self.protocol[key] for key in ("agent", "environment", "n_attempts", "n_concurrent",
                                                    "delete_environment", "retry") if key in self.protocol}
+        dataset = self.dataset_for(split)
+        if dataset is not None:
+            job["dataset"] = dataset
         job["environment"] = {**job["environment"], "kwargs": {**job["environment"].get("kwargs", {}),
                                                                "record_path": str(record_path)}}
         if variant.get("dataset_path"):
@@ -306,10 +324,10 @@ class HarborWeightsScorer:
         self.candidate_authorizer(provenance, candidate)
         return candidate
 
-    def __call__(self, path, *, baseline=False, provenance=None):
+    def __call__(self, path, *, baseline=False, provenance=None, split=None):
         candidate = self._candidate(path, baseline=baseline, provenance=provenance)
         with self._slots:
-            return self._score(candidate, purpose="reference" if baseline else "candidate")
+            return self._score(candidate, purpose="reference" if baseline else "candidate", split=split)
 
     def _worker_path(self, compute, lease, tree, fallback):
         """Where the serving worker reads ``tree``: its place in the Agent's mount, or a copy put there.
@@ -459,7 +477,7 @@ class HarborWeightsScorer:
             except Exception as error:  # diagnostics must not mask the result
                 (evidence / (name + ".unavailable")).write_text(f"{type(error).__name__}\n", encoding="utf-8")
 
-    def _variant(self, evidence, subject):
+    def _variant(self, evidence, subject, split=None):
         """What this evaluation changes in the configured job: nothing, for weights.
 
         ``subject`` is what the evaluation scores when it is not the served
@@ -472,11 +490,11 @@ class HarborWeightsScorer:
         """
         return {}
 
-    def _score(self, candidate, *, purpose, subject=None):
+    def _score(self, candidate, *, purpose, subject=None, split=None):
         generation = "harbor-heval-" + uuid.uuid4().hex[:10]
         evidence = self.host.run_dir / "heval" / generation
         evidence.mkdir(parents=True, exist_ok=True)
-        variant = dict(self._variant(evidence, subject) or {})
+        variant = dict(self._variant(evidence, subject, split) or {})
         runtime = stage_runtime(evidence / "runtime")
         env = {**os.environ, "PYTHONPATH": str(runtime), **read_credentials(self.credential_files)}
         for key in ("NO_PROXY", "no_proxy"):
@@ -497,7 +515,7 @@ class HarborWeightsScorer:
                 proxy, api_base = self._host_proxy(tokenizer, upstream=upstream, evidence=evidence, env=env,
                                                    fixed=variant.get("fixed"), system=variant.get("system"))
             bypass_proxy_for(env, api_base)
-            job = self.job_protocol(evidence / "environment_records.jsonl", variant)
+            job = self.job_protocol(evidence / "environment_records.jsonl", variant, split=split)
             (evidence / "protocol.json").write_text(json.dumps(job, indent=2) + "\n")
             with (evidence / "job.log").open("w") as log:
                 result = subprocess.run([self.harbor_python, "-m", "rsiplat.harbor_runtime.job_runner", "--protocol",
@@ -520,7 +538,7 @@ class HarborWeightsScorer:
                 collected = True
             prompts = proxy_prompts(evidence / "proxy_requests.jsonl")
             scores.update({"purpose": purpose, "checkpoint": str(candidate), "wall_s": time.time() - started,
-                           "generation": generation, **dict(variant.get("record") or {}),
+                           "generation": generation, "split": split, **dict(variant.get("record") or {}),
                            # An adapter's number belongs to the pair, so the base is on the record.
                            **({"adapter_base": str(self.adapter_base)} if is_adapter_candidate(candidate) else {}),
                            # Always present, so "not counted" never reads as "nothing was cut".

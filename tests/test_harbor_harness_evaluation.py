@@ -167,7 +167,7 @@ def test_the_scorer_refuses_the_live_tree_and_a_baseline_it_was_not_bound_to(tmp
 def test_the_harness_evaluation_registers_under_its_own_name_and_kind(tmp_path):
     registry=AdapterRegistry()
     calls=[]
-    def scored(path,*,baseline=False,provenance=None):
+    def scored(path,*,baseline=False,provenance=None,split=None):
         calls.append((path,baseline));return {"harbor_score":0.4,"n_total":120,"n_errored_trials":3}
     protocol={"dataset":{"path":"/d","sha256":"0"*64},"harness_policy":POLICY}
     fingerprint=register_harbor_evaluation(registry,scorer=scored,protocol=protocol,split="s",name="harbor_harness",
@@ -305,7 +305,7 @@ def test_a_prompt_template_is_refused_where_the_instruction_is_not_written(tmp_p
 
 def test_the_delivery_reaches_the_receipt_a_reader_compares_scores_with(tmp_path):
     registry=AdapterRegistry()
-    def scored(path,*,baseline=False,provenance=None):
+    def scored(path,*,baseline=False,provenance=None,split=None):
         return {"harbor_score":0.4,"n_total":120,"n_errored_trials":3,"delivery":"system_prompt"}
     protocol={"dataset":{"path":"/d","sha256":"0"*64},"harness_delivery":"system_prompt"}
     fingerprint=register_harbor_evaluation(registry,scorer=scored,protocol=protocol,split="s",name="harbor_harness",
@@ -359,7 +359,7 @@ def test_only_the_configured_baseline_reference_becomes_the_gain_baseline(tmp_pa
     """The control arm is measured, not compared against: it must not replace the baseline receipt."""
     registry=AdapterRegistry()
     measured={"generation_harness":0.25,"no_harness":0.40}
-    def scored(path,*,baseline=False,provenance=None):
+    def scored(path,*,baseline=False,provenance=None,split=None):
         return {"harbor_score":measured[Path(path).name],"n_total":120,"n_errored_trials":2,
                 "delivery":"system_prompt"}
     receipts=tmp_path/"baseline_receipt.json"

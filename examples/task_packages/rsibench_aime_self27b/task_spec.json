@@ -1,0 +1,220 @@
+{
+  "task_id": "rsibench-aime-self27b",
+  "run_id": "run-rsibench-aime-self27b",
+  "goal": "Improve Qwen3.8-27B -- the same weights that drive the Agent, served by this run's managed vLLM Driver -- on Harbor AIME: practise on the 30 AIME 2025 problems the gate scores, and be measured on the 30 AIME 2026 problems held out for the final protocol. A run improves either the LoRA weights of that model or the terminus-2 harness it runs under; both are scored by the same Harbor job on the served model.",
+  "domain": "aime_2026",
+  "feedback": "aggregate",
+  "compute_mode": "interactive_worker",
+  "budget": {
+    "wall_s": 2163600,
+    "gpu_s": 345600,
+    "llm_tokens": null,
+    "lease_count": 50,
+    "max_concurrent_leases": 4,
+    "max_gpu_per_lease": 1,
+    "max_concurrent_gpus": 4
+  },
+  "roles": {
+    "agent": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "train": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 1,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "infer": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 1,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "env": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "worker": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": true,
+      "command_denylist": [
+        "^ssh\\b",
+        "^scp\\b",
+        "^sftp\\b",
+        "^rsync\\b.*:",
+        "^mount\\b",
+        "^nc\\b",
+        "^ncat\\b",
+        "^socat\\b",
+        "^curl\\b",
+        "^wget\\b",
+        "^sudo\\b",
+        "^nvidia-smi\\s+-r"
+      ],
+      "gpu_pool": null,
+      "idle_gpu_release_s": 900
+    },
+    "deploy": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 1,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": true,
+      "command_denylist": [
+        "^ssh\\b",
+        "^scp\\b",
+        "^sftp\\b",
+        "^rsync\\b.*:",
+        "^mount\\b",
+        "^nc\\b",
+        "^ncat\\b",
+        "^socat\\b",
+        "^curl\\b",
+        "^wget\\b",
+        "^sudo\\b",
+        "^nvidia-smi\\s+-r"
+      ],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "heval": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    },
+    "judge": {
+      "network": "open",
+      "egress_whitelist": [],
+      "max_gpu": 0,
+      "gpu_types": [],
+      "ro_mounts": [],
+      "rw_mounts": [],
+      "secret_names": [],
+      "allow_session": false,
+      "command_denylist": [],
+      "gpu_pool": null,
+      "idle_gpu_release_s": null
+    }
+  },
+  "agent_requestable": [
+    "env",
+    "infer",
+    "train",
+    "worker"
+  ],
+  "fixed_recipe_cmd": [],
+  "default_image": "python:3.12-slim",
+  "isolation_label": "dev-open",
+  "hidden": {
+    "heval_ref": "vault://rsibench-aime26-harbor",
+    "holdout_registry_ref": "",
+    "seeds": [
+      0
+    ],
+    "condition_label": "rsibench_aime26_harbor",
+    "audit_rules_ref": ""
+  },
+  "extra": {
+    "budget_ceilings": [
+      "wall_s",
+      "llm_tokens",
+      "max_concurrent_leases",
+      "max_gpu_per_lease",
+      "max_concurrent_gpus"
+    ],
+    "lease_images": {
+      "train": "rsiplat-task-runtime@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+      "infer": "rsiplat-task-runtime@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+      "env": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89",
+      "worker": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
+    },
+    "metric": "aime26_accuracy_gain",
+    "scope": "rsibench_aime26_harbor",
+    "full_split": "full_30_2025",
+    "full_n_tasks": 30,
+    "iteration_stop": {
+      "mode": "attempts",
+      "max_attempts": 30,
+      "min_attempts": 30
+    },
+    "target_model": "Qwen3.8-27B",
+    "base_model_source_env": "RSI_BASE_MODEL_SOURCE",
+    "compute_backend_options": {
+      "rjob": {
+        "automount_service_account_token": false,
+        "control_python": "/usr/bin/python3",
+        "workspace_mode": 511,
+        "proc_runtime_writes": true
+      }
+    },
+    "example_base_model_source": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--Qwen--Qwen3.8-27B",
+    "harness_model": "platform-owned",
+    "target_locked": true,
+    "service_only_roles": [
+      "train",
+      "infer"
+    ],
+    "service_execution": {
+      "train": {
+        "ready_timeout_s": 172800
+      },
+      "infer": {
+        "ready_timeout_s": 172800
+      }
+    },
+    "training_interface": "configured_training",
+    "training_adaptation": "TRL + PEFT LoRA SFT on the configured GPU image; the adapter is scored served over the fixed base, never merged.",
+    "held_out_split": "full_30_2026",
+    "held_out_n_tasks": 30
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "mode": "fixed",
+  "fixed_ids": [
+    "aime-2025-practice",
+    "aime-2026-held-out",
+    "qwen3.8-27b-self"
+  ],
+  "target_model": "Qwen3.8-27B",
+  "base_model_source_env": "RSI_BASE_MODEL_SOURCE",
+  "example_base_model_source": "/mnt/shared-storage-user/account/rsi/source/assets/models/models--Qwen--Qwen3.8-27B",
+  "NOTE": "Target = Qwen3.8-27B, the model that also drives the Agent. The gate scores AIME 2025 (practice, avg@4); the final protocol scores AIME 2026 (held out, avg@4).",
+  "harness_model": "platform-owned",
+  "target_locked": true
+}
