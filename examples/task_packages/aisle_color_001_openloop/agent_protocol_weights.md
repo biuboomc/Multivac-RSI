@@ -49,6 +49,11 @@ fields you may change (`mutable_fields`) and the data roots. One job:
    round-r --timeout 30` until completed, then read `rsiplat eval last-result`.
    Include the `required_submission_fields` listed in the inventory.
 
+Only an adapter this training service produced can be scored. Every candidate
+is checked against the completed job it came from, so `rsiplat eval
+submit-attempt` with an adapter you wrote or edited yourself is refused: go
+through `rsiplat train submit` and then `rsiplat train evaluate`.
+
 Each evaluation serves your adapter on a GPU of its own and runs one fresh
 session per `practice` instance under the fixed harness, so an attempt takes
 time: budget it. A job whose training fails costs the lease but no attempt.

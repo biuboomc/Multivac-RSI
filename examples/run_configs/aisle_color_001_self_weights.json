@@ -201,6 +201,17 @@
           },
           "harness": "{self_harness}",
           "adapter_base": "{self_base}",
+          "candidate_transport": {
+            "kind": "budgeted_proxy",
+            "bounds_plugin": "declared-api-limits",
+            "options": {
+              "max_output_tokens": 32768
+            },
+            "listen_host": "0.0.0.0",
+            "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+            "port": 0
+          },
+          "adapter_base_sha256": "{self_base_sha256}",
           "candidate_service": {
             "image": "{site:gpu_vllm_qwen3_5_lora}",
             "cpu": 8,
@@ -364,7 +375,7 @@
       "direction": "minimize",
       "min_delta": 1.0
     },
-    "generations": 2
+    "generations": 1
   },
   "training": {
     "adapter_config": {
