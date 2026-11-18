@@ -397,6 +397,15 @@ def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapp
         native = {"mode": spec.evidence.native_trace,
                   **dict(trace or {"ok": False, "retained": False,
                                    "reason": "no native trace retention receipt was written"})}
+        # What the periodic snapshot has been doing. The session counts it
+        # (``runner.trace_evidence.snapshot_writer``) because ``at_rest``
+        # discards the writer's answer; without this a snapshot failing every
+        # interval for hours looks exactly like one never asked to run.
+        snapshots = report.get("trace_snapshots")
+        if isinstance(snapshots, Mapping):
+            native["snapshots"] = {key: snapshots.get(key) for key in
+                                   ("requested", "written", "failed", "last_error_type",
+                                    "last_error_turn") if snapshots.get(key) is not None}
         # A snapshot pulled while the session ran is a complete, validated
         # archive of a *prefix* of the session, so a transport that dies at the
         # end costs the tail rather than the whole; agent_cpu already declines
@@ -420,6 +429,12 @@ def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapp
             snapshot_is_prefix_of_session=bool(snapshot and snapshot.get("is_prefix_of_session")),
             snapshot_archive_sha256=(snapshot or {}).get("archive_sha256"),
             snapshot_pulled_at=(snapshot or {}).get("pulled_at"),
+            # The periodic snapshot's own record, whatever the end-of-session
+            # export did: a run whose snapshots were all failing says so even
+            # when the final export succeeded and nothing looked wrong.
+            snapshots_written=(native.get("snapshots") or {}).get("written"),
+            snapshots_failed=(native.get("snapshots") or {}).get("failed"),
+            snapshot_last_error_type=(native.get("snapshots") or {}).get("last_error_type"),
             # Why the Agent's own trajectory is not here, as the type and the
             # fixed reason -- never the message, which can name a path. Under
             # "optional" this row is the only place in the trajectory an

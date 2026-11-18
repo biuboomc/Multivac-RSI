@@ -202,14 +202,34 @@ def _at_rest_hooks(harness, *, session_id: str, workdir, evidence, sensitive):
     from rsiplat.runner.session_liveness import at_rest, heartbeat_writer
     from rsiplat.runner.trace_evidence import snapshot_writer
     from rsiplat.runner.native_checkpoint import checkpoint_snapshot_writer
-    return at_rest(
+    snapshots = snapshot_writer(harness, session_id=session_id, workdir=workdir,
+                                spec=evidence, secrets=sensitive)
+    hook = at_rest(
         heartbeat_writer(session_id=session_id,
                          interval_s=int(_seconds("RSI_SESSION_HEARTBEAT_S", 60))),
-        snapshot_writer(harness, session_id=session_id, workdir=workdir,
-                        spec=evidence, secrets=sensitive),
+        snapshots,
         checkpoint_snapshot_writer(harness, session_id=session_id, workdir=workdir,
                                    spec=evidence, secrets=sensitive),
     )
+    # ``at_rest`` discards each hook's answer -- it has to, since one raising
+    # must not stop the next -- so the snapshot writer's own counts are read
+    # from here instead and travel in the session report.
+    if hook is not None:
+        hook.snapshot_stats = getattr(snapshots, "stats", None)
+    return hook
+
+
+def _with_snapshot_counts(report, hook):
+    """Put the periodic snapshot's own counts on the session report.
+
+    A failing snapshot is not a failing session, so this changes no ``stop``
+    and no ``ok``; it only means the Host record can say that evidence was
+    being collected and was not arriving.
+    """
+    stats = getattr(hook, "snapshot_stats", None)
+    if not isinstance(stats, dict) or not stats.get("requested"):
+        return report
+    return {**dict(report), "trace_snapshots": dict(stats)}
 
 
 def _seconds(name: str, default: float) -> float:
@@ -548,19 +568,21 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
             from rsiplat.agent_gate import call_gate, gate_endpoint_from_env
             from rsiplat.runner.own_loop import run_layer_session
             endpoint = gate_endpoint_from_env()
+            _layer_snapshot = _at_rest_hooks(harness, session_id=args.session_id,
+                                             workdir=workdir, evidence=evidence,
+                                             sensitive=sensitive)
             report = run_layer_session(
                 harness, prompt=prompt, workdir=workdir, session_id=args.session_id,
                 call=lambda request: _gate_call(call_gate, endpoint, request),
                 session_deadline_at=_session_deadline_at(),
-                after_turn=_at_rest_hooks(harness, session_id=args.session_id,
-                                          workdir=workdir, evidence=evidence,
-                                          sensitive=sensitive),
+                after_turn=_layer_snapshot,
                 driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
                 driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                 driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
                 driver_stall_activations=_retry_bound("RSI_DRIVER_STALL_ACTIVATIONS"),
             )
             ok = report.get("stop") == "lower_finished"
+            report = _with_snapshot_counts(report, _layer_snapshot)
             print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
             return 0 if ok else 1
         if iteration_raw:
@@ -634,6 +656,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                     if not isinstance(selected, str) or not selected:
                         report = {**report, "session_stop": report["stop"], "stop": "selection_missing"}
                         ok = False
+            report = _with_snapshot_counts(report, _trace_snapshot)
             print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
             return 0 if ok else 1
         result = harness.run_turn(prompt, session_id=args.session_id)

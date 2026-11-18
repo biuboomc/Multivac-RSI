@@ -636,6 +636,12 @@ def _trace_evidence(path: Path, paths: _Paths) -> dict | None:
            "from_snapshot": snapshot is not None,
            "archive_sha256": native.get("archive_sha256"),
            "native_records": native.get("native_records")}
+    if isinstance(native.get("snapshots"), dict):
+        counts = native["snapshots"]
+        out["snapshots"] = {"requested": counts.get("requested") is True,
+                            "written": counts.get("written"),
+                            "failed": counts.get("failed"),
+                            "last_error_type": counts.get("last_error_type")}
     if snapshot is not None:
         out["snapshot_is_prefix_of_session"] = snapshot.get("is_prefix_of_session") is True
         out["archive_sha256"] = snapshot.get("archive_sha256")
@@ -696,6 +702,17 @@ def _evidence(runs, paths: _Paths) -> dict | None:
             "retained": all(item["retained"] for item in sessions),
             "sessions_missing_trace": [item["session"] for item in sessions if not item["retained"]],
             "sessions": sessions}
+    snapshots = [item["snapshots"] for item in sessions if isinstance(item.get("snapshots"), dict)]
+    failing = [item for item in snapshots if int(item.get("failed") or 0) > 0]
+    if snapshots:
+        # A periodic snapshot that had been failing every interval for hours
+        # and one that was never asked to run both produced no snapshot and
+        # read identically, because ``at_rest`` discarded the writer's answer.
+        out["trace_snapshots"] = {
+            "failed": sum(int(item.get("failed") or 0) for item in snapshots),
+            "written": sum(int(item.get("written") or 0) for item in snapshots),
+            "requested": any(item.get("requested") for item in snapshots),
+            "last_error_type": next((item.get("last_error_type") for item in reversed(failing)), None)}
     if checkpoints:
         applicable = [item for item in checkpoints if item["applicable"]]
         out["native_checkpoint"] = {

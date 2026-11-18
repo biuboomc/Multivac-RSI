@@ -332,14 +332,26 @@ def snapshot_writer(harness, *, session_id: str, workdir: Path, spec: AgentEvide
 
     The callable never raises. A snapshot is evidence taken beside the session,
     and a session must not fail because one could not be written; the export
-    taken at session end is unaffected either way. It answers whether it wrote
-    one, so a caller that wants to count them can.
+    taken at session end is unaffected either way.
+
+    It also keeps count, on ``write.stats``. Its answer alone was not enough:
+    the only caller wraps it in ``session_liveness.at_rest``, which discards
+    every hook's return value (``runner.main._at_rest_hooks``), so a snapshot
+    that had been failing every interval for two hours and one that was never
+    asked to run were the same thing -- no snapshot and no record of trying.
+    ``requested`` separates those two; ``failed`` and ``last_error_type`` say
+    what has been happening.
     """
     written = [0.0]
+    stats: dict[str, object] = {"requested": False, "written": 0, "failed": 0,
+                                "last_error_type": None, "last_error_turn": None}
 
     def write(turn: int = 0) -> bool:
         if spec.native_trace == "disabled" or spec.stream_interval_s <= 0:
+            # Never asked to run. Nothing counted, and ``requested`` stays
+            # false, which is the whole distinction this records.
             return False
+        stats["requested"] = True
         now = clock()
         if written[0] and now - written[0] < spec.stream_interval_s:
             return False
@@ -347,10 +359,17 @@ def snapshot_writer(harness, *, session_id: str, workdir: Path, spec: AgentEvide
         try:
             export_native_trace_snapshot(harness, session_id=session_id, workdir=workdir,
                                          spec=spec, secrets=secrets)
-        except Exception:
+        except Exception as error:
+            stats["failed"] = int(stats["failed"]) + 1
+            # The type only. The message can name a path, and this travels to
+            # the Host record and from there into a published result.
+            stats["last_error_type"] = type(error).__name__
+            stats["last_error_turn"] = int(turn)
             return False
+        stats["written"] = int(stats["written"]) + 1
         return True
 
+    write.stats = stats
     return write
 
 
