@@ -1,0 +1,88 @@
+{
+  "schema_version": "rsiplat.osworld.task-profile.v1",
+  "profile_id": "practice_n1_v1",
+  "display_name": "OSWorld Ubuntu category-balanced 10-task practice profile v1, disjoint from domains_n3_v1",
+  "selection_scope": "fixed",
+  "selection_rule": "Disjoint from domains_n3_v1 by construction: every task of that profile is excluded. From each of the same ten upstream categories, the eligible tasks (proxy=false, fixed_ip=false, no googledrive/login setup action, an instruction and an evaluator) are ordered by the number of upstream setup actions and then by task id, and the first 1 are selected -- the same low-setup-risk ordering domains_n3_v1 used.",
+  "upstream": {
+    "repository": "https://github.com/xlang-ai/OSWorld.git",
+    "git_commit": "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"
+  },
+  "coverage": {
+    "task_count": 10,
+    "category_counts": {
+      "chrome": 1,
+      "gimp": 1,
+      "libreoffice_calc": 1,
+      "libreoffice_impress": 1,
+      "libreoffice_writer": 1,
+      "multi_apps": 1,
+      "os": 1,
+      "thunderbird": 1,
+      "vlc": 1,
+      "vs_code": 1
+    }
+  },
+  "selection": [
+    {
+      "category": "chrome",
+      "task_id": "3720f614-37fd-4d04-8a6b-76f54f8c222d",
+      "task_path": "evaluation_examples/examples/chrome/3720f614-37fd-4d04-8a6b-76f54f8c222d.json",
+      "sha256": "decd234bd4ec430aae757235fe347b641b0858b79664ebe572feecb4707181fd"
+    },
+    {
+      "category": "gimp",
+      "task_id": "e19bd559-633b-4b02-940f-d946248f088e",
+      "task_path": "evaluation_examples/examples/gimp/e19bd559-633b-4b02-940f-d946248f088e.json",
+      "sha256": "276e96f9ea9fdade9c6ab5be08d77608c074dc1a0ea1a91c1e337d6a59a32318"
+    },
+    {
+      "category": "libreoffice_calc",
+      "task_id": "04d9aeaf-7bed-4024-bedb-e10e6f00eb7f",
+      "task_path": "evaluation_examples/examples/libreoffice_calc/04d9aeaf-7bed-4024-bedb-e10e6f00eb7f.json",
+      "sha256": "6f83faf8a9492770f2c3fcd939ee55ea614e3c800aae10fdc7d901a08387aaaf"
+    },
+    {
+      "category": "libreoffice_impress",
+      "task_id": "05dd4c1d-c489-4c85-8389-a7836c4f0567",
+      "task_path": "evaluation_examples/examples/libreoffice_impress/05dd4c1d-c489-4c85-8389-a7836c4f0567.json",
+      "sha256": "ac8fe4b98fb5d3497939f5f5cd5a0897dd5ab0c401551d1fa249d13c6e3094fd"
+    },
+    {
+      "category": "libreoffice_writer",
+      "task_id": "0e47de2a-32e0-456c-a366-8c607ef7a9d2",
+      "task_path": "evaluation_examples/examples/libreoffice_writer/0e47de2a-32e0-456c-a366-8c607ef7a9d2.json",
+      "sha256": "4395cc3300da919051c2a318f0000db1d5c5de32af616abda99df7a284bed61d"
+    },
+    {
+      "category": "multi_apps",
+      "task_id": "f8369178-fafe-40c2-adc4-b9b08a125456",
+      "task_path": "evaluation_examples/examples/multi_apps/f8369178-fafe-40c2-adc4-b9b08a125456.json",
+      "sha256": "a1a0c5f860d04ca5dd034aadd41d729dd0c32716991c9aa59329a280faf1a616"
+    },
+    {
+      "category": "os",
+      "task_id": "13584542-872b-42d8-b299-866967b5c3ef",
+      "task_path": "evaluation_examples/examples/os/13584542-872b-42d8-b299-866967b5c3ef.json",
+      "sha256": "78aa0f75f8b7f09b8b4844bc411369260dfb122aedcb21ac514b4392aaff8fc8"
+    },
+    {
+      "category": "thunderbird",
+      "task_id": "3f28fe4f-5d9d-4994-a456-efd78cfae1a3",
+      "task_path": "evaluation_examples/examples/thunderbird/3f28fe4f-5d9d-4994-a456-efd78cfae1a3.json",
+      "sha256": "d47ced9d6f815349f2d268679649883fc567af340484b4e39108c72c0f842666"
+    },
+    {
+      "category": "vlc",
+      "task_id": "5ac2891a-eacd-4954-b339-98abba077adb",
+      "task_path": "evaluation_examples/examples/vlc/5ac2891a-eacd-4954-b339-98abba077adb.json",
+      "sha256": "4e038a7bb4c3770186209d68402e678ff723238cb31684fe452f0b0c6f4665da"
+    },
+    {
+      "category": "vs_code",
+      "task_id": "930fdb3b-11a8-46fe-9bac-577332e2640e",
+      "task_path": "evaluation_examples/examples/vs_code/930fdb3b-11a8-46fe-9bac-577332e2640e.json",
+      "sha256": "aa0c99be17c31536dac0a3561466a7ecd47e8688c7e1697dd5a9d6cd00e007bc"
+    }
+  ]
+}

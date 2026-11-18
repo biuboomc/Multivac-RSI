@@ -1,0 +1,369 @@
+"""Serving the OSWorld target model on a GPU lease, and the splits a run scores.
+
+Both variants of this task need the same two things, so they live here rather
+than in either of them.
+
+**A served target.** The desktop Agent talks to one OpenAI-compatible endpoint.
+Today's deepseek configuration names an external one; a run whose target is a
+model this cluster holds has to serve it, and a run whose candidate *is* weights
+has to serve a directory that did not exist when the configuration was written.
+:func:`served_target` leases one card, puts the weights (and an adapter, when
+there is one), starts the serving library, proves the endpoint lists what was
+asked for, and releases the lease whatever happens -- so a card never outlives
+the round that asked for it.
+
+**More than one split.** A run scores its attempts on one task set and its
+final arms on another, disjoint one: a formal run makes tens of attempts, and
+at an hour and a half for thirty tasks the held-out set cannot be the set every
+attempt is measured on. :class:`TaskSets` binds a task set per split, so one
+evaluator answers for the practice split its attempts use and the held-out
+split its final arms use, with every task of both pinned in one fingerprint.
+
+``rsibench_gpqa_weights`` is the precedent for leasing and serving a model
+inside an evaluation; the readiness and model-listing checks here are
+:class:`rsiplat.driver_services.vllm.ManagedVllmService`'s, including the one
+fact that cost ``v02lora-chain-20261117a`` a whole readiness window -- a LoRA
+card may report ``max_model_len: null``, which states no bound of its own
+rather than a different one.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import time
+from typing import Mapping, Sequence
+import urllib.request
+import uuid
+
+from .runner import TaskSpec, load_task_profile, parse_task, task_input_manifest
+
+#: Where the weights and an adapter are put inside the serving lease.
+WEIGHTS_TARGET = "/job/osworld_target_weights"
+ADAPTER_TARGET = "/job/osworld_target_adapter"
+
+#: vLLM lists one card per served name, so a served adapter's base needs its own.
+BASE_NAME_SUFFIX = "-base"
+
+#: Health-poll cadence while the server loads tens of gigabytes of weights.
+POLL_S = 5.0
+
+_GPU_PROBE = ("import json,torch; assert torch.cuda.is_available(), 'CUDA unavailable'; "
+              "free,total=torch.cuda.mem_get_info(); "
+              "print(json.dumps({'free_bytes':free,'total_bytes':total,'devices':torch.cuda.device_count()}))")
+_ADDRESS_PROBE = "import socket;print(socket.gethostbyname(socket.gethostname()))"
+
+
+@dataclass(frozen=True)
+class ServeSettings:
+    """What it takes to serve one OSWorld target on one lease of its own."""
+
+    image: str
+    context: int
+    served_model: str
+    python: str = "/usr/bin/python3.12"
+    module: str = "vllm.entrypoints.openai.api_server"
+    port: int = 8000
+    gpu: int = 1
+    cpu: int = 8
+    mem_gb: int = 128
+    ready_timeout_s: int = 7200
+    queue_timeout_s: int = 172800
+    execution_timeout_s: int = 28800
+    max_lora_rank: int | None = None
+    server_args: tuple[str, ...] = ()
+    environment: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        from rsiplat.agent_cpu import assert_image_digest_pinned
+        from rsiplat.driver_services.vllm import RESERVED_SERVER_ARGS, RESERVED_WITH_ADAPTER
+
+        object.__setattr__(self, "image", assert_image_digest_pinned(self.image))
+        if not isinstance(self.served_model, str) or not self.served_model.strip():
+            raise ValueError("a served OSWorld target needs the model name its requests carry")
+        for name in ("context", "port", "cpu", "mem_gb", "ready_timeout_s", "queue_timeout_s",
+                     "execution_timeout_s"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or type(value) is not int or value <= 0:
+                raise ValueError("OSWorld serve " + name + " must be a positive integer")
+        if type(self.gpu) is not int or self.gpu < 1:
+            raise ValueError("serving an OSWorld target needs at least one GPU")
+        if self.port > 65535:
+            raise ValueError("invalid OSWorld serve port")
+        reserved = set(RESERVED_SERVER_ARGS) | set(RESERVED_WITH_ADAPTER)
+        values = tuple(str(value) for value in self.server_args)
+        if any(value.split("=", 1)[0] in reserved for value in values):
+            raise ValueError("OSWorld serve server_args cannot move the weights, the served name, "
+                             "the context bound, the address or the adapter flags")
+        object.__setattr__(self, "server_args", values)
+        environment = dict(self.environment)
+        if any(not isinstance(key, str) or not isinstance(value, str) for key, value in environment.items()):
+            raise ValueError("OSWorld serve environment must be strings")
+        object.__setattr__(self, "environment", environment)
+        if self.max_lora_rank is not None and (type(self.max_lora_rank) is not int or self.max_lora_rank <= 0):
+            raise ValueError("OSWorld serve max_lora_rank must be a positive integer")
+
+    def protocol(self) -> dict[str, object]:
+        """What a receipt reader needs in order to know how the target was served."""
+        return {"image": self.image, "context": self.context, "module": self.module,
+                "served_model": self.served_model, "server_args": list(self.server_args),
+                "gpu": self.gpu, "max_lora_rank": self.max_lora_rank}
+
+
+def weights_form(path: Path) -> tuple[str, int | None]:
+    """``("adapter", rank)`` or ``("full", None)``, refusing anything else.
+
+    The two forms ``rsibench_gpqa_weights`` accepts, checked the same way: an
+    adapter directory is a PEFT one (``adapter_config.json`` and no
+    ``config.json``) and its rank is read, because vLLM allocates its LoRA
+    slots at a rank from a fixed set.
+    """
+    if (path / "adapter_config.json").is_file() and not (path / "config.json").is_file():
+        from rsiplat.self_iteration import validate_adapter
+
+        return "adapter", int(validate_adapter(path)["rank"])
+    if not (path / "config.json").is_file():
+        raise ValueError("OSWorld target weights are a PEFT adapter directory (adapter_config.json) "
+                         "or a full checkpoint (config.json)")
+    if not any(path.glob("*.safetensors")):
+        raise ValueError("OSWorld target checkpoint lacks model safetensors")
+    return "full", None
+
+
+def serve_argv(settings: ServeSettings, *, weights: str, adapter: str | None,
+               rank: int | None, environment: Mapping[str, str]) -> list[str]:
+    """The serving command for these weights: alone, or with an adapter over them."""
+    from rsiplat.driver_services.contract import environment_argv
+    from rsiplat.driver_services.vllm import lora_rank
+    from rsiplat.serve import build_vllm_serve_argv
+
+    name = settings.served_model
+    base_name = name if adapter is None else name + BASE_NAME_SUFFIX
+    extra = ["--max-model-len", str(settings.context), "--served-model-name", base_name,
+             *settings.server_args]
+    if adapter is None:
+        argv = build_vllm_serve_argv(weights, port=settings.port, module=settings.module, extra=extra)
+    else:
+        argv = build_vllm_serve_argv(
+            weights, port=settings.port, module=settings.module, extra=extra, adapter=adapter,
+            adapter_name=name,
+            max_lora_rank=lora_rank(rank if settings.max_lora_rank is None else settings.max_lora_rank))
+    # ``build_vllm_serve_argv`` writes a bare ``python``; which interpreter runs
+    # is the image's to state, exactly as the managed service states it.
+    argv[0] = settings.python
+    return [*environment_argv(dict(environment)), *argv]
+
+
+def endpoint_serves(models: object, *, name: str, adapter: bool, context: int) -> bool:
+    """Whether this ``/v1/models`` listing shows the target that was asked for."""
+    rows = models.get("data") if isinstance(models, Mapping) else None
+    if not isinstance(rows, list) or any(not isinstance(row, Mapping) for row in rows):
+        return False
+    if not adapter:
+        return any(row.get("id") == name and row.get("max_model_len") == context for row in rows)
+    base = any(row.get("id") == name + BASE_NAME_SUFFIX and row.get("max_model_len") == context
+               for row in rows)
+    served = next((row for row in rows if row.get("id") == name), None)
+    if not base or served is None:
+        return False
+    stated = served.get("max_model_len")
+    # A LoRA card carries this bound in some builds, omits it in others, and in
+    # the build this platform runs sets it to null: no bound of its own.
+    return stated is None or stated == context
+
+
+@contextmanager
+def proxy_bypass(address: str):
+    """Keep the control host's own egress proxy off a lease address, then put it back."""
+    saved = {key: os.environ.get(key) for key in ("NO_PROXY", "no_proxy")}
+    joined = ",".join(filter(None, [saved["NO_PROXY"] or "", saved["no_proxy"] or "", address]))
+    os.environ["NO_PROXY"] = joined
+    os.environ["no_proxy"] = joined
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+@contextmanager
+def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path | None = None,
+                  label: str | None = None, journal_fields: Mapping[str, object] | None = None):
+    """These weights on one GPU lease, as a base URL the Host can reach.
+
+    Yields ``(base_url, facts)``; ``facts`` is receipt-safe (the form, an
+    adapter's rank, the lease id, the served name, the cards held). The lease is
+    released in ``finally``, which is what keeps a card from outliving the round.
+    """
+    form, rank = weights_form(Path(weights))
+    if adapter is not None:
+        adapter_form, rank = weights_form(Path(adapter))
+        if adapter_form != "adapter":
+            raise ValueError("an OSWorld target's adapter must be a PEFT adapter directory")
+        if form != "full":
+            raise ValueError("an adapter is served over a full base checkpoint")
+    generation = label or ("osworld-target-" + uuid.uuid4().hex[:10])
+    compute = host.host_compute()
+    lease = host.request_deploy(generation, gpu=settings.gpu, cpu=settings.cpu, mem_gb=settings.mem_gb,
+                               image=settings.image, timeout_s=settings.execution_timeout_s,
+                               wait_timeout_s=settings.queue_timeout_s)
+    try:
+        probe = compute.connect_exec(lease, ["python3", "-c", _GPU_PROBE], timeout_s=120)
+        if probe.exit_code != 0 or probe.timed_out:
+            raise RuntimeError("the OSWorld serving lease failed its GPU runtime check")
+        compute.put(lease, Path(weights), WEIGHTS_TARGET)
+        served_adapter = None
+        if adapter is not None:
+            compute.put(lease, Path(adapter), ADAPTER_TARGET)
+            served_adapter = ADAPTER_TARGET
+        address = compute.connect_exec(lease, ["python3", "-c", _ADDRESS_PROBE], timeout_s=60)
+        if address.exit_code or address.timed_out:
+            raise RuntimeError("cannot observe the OSWorld serving lease address")
+        public = address.stdout.strip()
+        argv = serve_argv(settings, weights=WEIGHTS_TARGET, adapter=served_adapter, rank=rank,
+                          environment=settings.environment)
+        url = host.launch_model_service(lease, weight_dir=WEIGHTS_TARGET, public_host=public,
+                                        argv=argv, port=settings.port) + "/v1"
+        with proxy_bypass(public):
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            deadline = time.monotonic() + settings.ready_timeout_s
+            while True:
+                try:
+                    models = json.load(opener.open(url + "/models", timeout=10))
+                    if not endpoint_serves(models, name=settings.served_model,
+                                           adapter=served_adapter is not None, context=settings.context):
+                        raise ValueError("unexpected OSWorld target model metadata")
+                    break
+                except (OSError, ValueError):
+                    if host.serve_process_alive(lease, port=settings.port) is False:
+                        raise RuntimeError("the OSWorld target server exited during startup")
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("the OSWorld target server did not become ready")
+                    time.sleep(POLL_S)
+            facts = {"form": "adapter_over_base" if served_adapter else form, "adapter_rank": rank,
+                     "lease_id": str(lease), "served_model": settings.served_model, "gpu": settings.gpu}
+            host.trajectory_journal().append("osworld_target_served", **{**facts,
+                                                                         **dict(journal_fields or {})})
+            yield url, facts
+    finally:
+        compute.release(lease)
+
+
+@contextmanager
+def session_endpoint(host, driver: Mapping[str, object], transport: Mapping[str, object], *,
+                     base_url: str | None = None, model: str | None = None, purpose: str,
+                     compute=None, lease=None):
+    """The metered endpoint a unit reaches, over an external target or a served one."""
+    from rsiplat.agent_driver import AgentDriverSpec
+    from rsiplat.driver_transport import budgeted_endpoint
+
+    from .runner import DriverEndpoint
+
+    asked = dict(driver)
+    if base_url is not None:
+        asked["base_url"] = base_url
+    if model is not None:
+        asked["model"] = model
+    spec = AgentDriverSpec(**asked)
+    shared = {}
+    if dict(transport).get("delivery") == "shared_file":
+        # The lease's own Host-shared mount carries the bridge; nothing site-specific.
+        shared = {"shared_root": compute.host_mount_path(lease),
+                  "consumer_shared_root": compute.agent_mount_path(lease)}
+    with budgeted_endpoint(host, spec, dict(transport), purpose=purpose, **shared) as endpoint:
+        yield DriverEndpoint(endpoint.base_url, endpoint.api_key, endpoint.model, spec.timeout_s,
+                             scope_id=endpoint.scope_id, operation=endpoint.operation,
+                             transport=endpoint.delivery, bridge_root=endpoint.bridge_root)
+
+
+class TaskSets:
+    """The pinned task set of every split this evaluator answers for.
+
+    A run scores its attempts on one split and its final arms on another, so an
+    evaluator binds more than one task set and each round says which it is
+    scoring. Every task of every split is in the protocol the fingerprint
+    covers, so a configuration cannot quietly move either set.
+    """
+
+    def __init__(self, profiles: Mapping[str, Mapping[str, object]], *, gate: str):
+        if not profiles:
+            raise ValueError("an OSWorld evaluator binds at least one task set")
+        if gate not in profiles:
+            raise ValueError("the OSWorld split a run scores its attempts on must be one of its profiles")
+        # Keyed by split; a profile loaded by name carries that name as its id.
+        self.profiles = {split: {**dict(profile), "id": profile.get("id", split)}
+                         for split, profile in profiles.items()}
+        self.gate = gate
+        self.tasks: dict[str, tuple[TaskSpec, ...]] = {}
+        self.manifests: dict[str, Mapping[str, object]] = {}
+
+    @classmethod
+    def load(cls, profile_names: Sequence[str], *, gate: str) -> "TaskSets":
+        """The task sets of these registered profiles, each keyed by its own id."""
+        names = [str(name) for name in profile_names]
+        if not names or len(set(names)) != len(names):
+            raise ValueError("OSWorld task_profiles must name at least one profile, each once")
+        return cls({name: load_task_profile(name) for name in names}, gate=gate)
+
+    @property
+    def splits(self) -> tuple[str, ...]:
+        return tuple(self.profiles)
+
+    def upstream_commit(self) -> str:
+        commits = {profile["upstream_git_commit"] for profile in self.profiles.values()}
+        if len(commits) != 1:
+            raise ValueError("OSWorld task profiles pin different upstream revisions")
+        return commits.pop()
+
+    def parse(self, source_root: Path) -> None:
+        """Verify every task of every split against the configured source."""
+        seen: dict[tuple[str, str], str] = {}
+        for split, profile in self.profiles.items():
+            tasks = tuple(parse_task(source_root, entry) for entry in profile["selection"])
+            for task in tasks:
+                key = (task.category, task.task_id)
+                if key in seen and seen[key] != split:
+                    raise ValueError("OSWorld splits " + seen[key] + " and " + split
+                                     + " share a task: an attempt split and a held-out split must be disjoint")
+                seen[key] = split
+            self.tasks[split] = tasks
+            self.manifests[split] = task_input_manifest(tasks)
+
+    def of(self, split: str) -> tuple[TaskSpec, ...]:
+        if split not in self.tasks:
+            raise ValueError("this OSWorld evaluator binds no task set for split " + repr(split))
+        return self.tasks[split]
+
+    def manifest(self, split: str) -> Mapping[str, object]:
+        if split not in self.manifests:
+            raise ValueError("this OSWorld evaluator binds no task set for split " + repr(split))
+        return self.manifests[split]
+
+    def assert_unchanged(self, source_root: Path, split: str) -> None:
+        tasks = self.of(split)
+        if task_input_manifest(tasks) != self.manifest(split):
+            raise ValueError("OSWorld task input manifest differs from evaluator preparation")
+        for task in tasks:
+            if parse_task(source_root, {"category": task.category, "task_id": task.task_id,
+                                        "task_path": task.task_path, "sha256": task.sha256}) != task:
+                raise ValueError("OSWorld task source changed after evaluator preparation")
+
+    def protocol(self) -> dict[str, object]:
+        return {"gate": self.gate,
+                "profiles": {split: {key: profile[key] for key in ("id", "sha256", "upstream_git_commit")}
+                             for split, profile in sorted(self.profiles.items())},
+                "input_manifests": {split: self.manifests[split] for split in sorted(self.manifests)}}
+
+    def freeze_record(self) -> dict[str, object]:
+        return {"gate_split": self.gate,
+                "task_counts": {split: len(tasks) for split, tasks in sorted(self.tasks.items())}}
+
+
+__all__ = ["ADAPTER_TARGET", "BASE_NAME_SUFFIX", "POLL_S", "ServeSettings", "TaskSets",
+           "WEIGHTS_TARGET", "endpoint_serves", "proxy_bypass", "serve_argv", "served_target",
+           "session_endpoint", "weights_form"]

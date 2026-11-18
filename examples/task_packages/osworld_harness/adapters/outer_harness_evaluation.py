@@ -134,7 +134,8 @@ class OsWorldOuterHarnessScorer:
                  target_driver_transport: Mapping[str, object], outer_driver: Mapping[str, object],
                  outer_driver_transport: Mapping[str, object], inner_seed: str | Path, worker: OuterWorkerSettings,
                  forbidden_agent_root: str | Path | None = None, container_host=None,
-                 container_unit: Mapping[str, object] | None = None):
+                 container_unit: Mapping[str, object] | None = None, split: str = "domains_n3_v1",
+                 task_profile: Mapping[str, object] | None = None):
         self.host = host
         self.source_root = Path(source_root).resolve()
         self.tasks = tuple(tasks)
@@ -148,9 +149,17 @@ class OsWorldOuterHarnessScorer:
         self.worker = worker
         self.forbidden_agent_root = Path(forbidden_agent_root).resolve() if forbidden_agent_root is not None else None
         self.baseline_reference: Path | None = None
+        from .target_serving import TaskSets
+
+        # The outer variant scores one split: the inner scorer is given that one
+        # task set, already verified here, under the split's own name.
+        task_sets = TaskSets({split: dict(task_profile or {})}, gate=split)
+        task_sets.tasks[split] = self.tasks
+        task_sets.manifests[split] = self.input_manifest
+        self.split = split
         self.target_scorer = OsWorldHarnessScorer(
-            host, source_root=self.source_root, tasks=self.tasks, settings=self.target_settings,
-            input_manifest=self.input_manifest, driver=self.target_driver,
+            host, source_root=self.source_root, task_sets=task_sets, settings=self.target_settings,
+            driver=self.target_driver,
             driver_transport=self.target_driver_transport, forbidden_agent_root=self.forbidden_agent_root,
             container_host=container_host, container_unit=container_unit,
         )
@@ -270,7 +279,8 @@ class OsWorldOuterHarnessScorer:
         elif self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
         generated, manifest = self._build_inner_harness(candidate, run_dir=Path(run_dir))
-        results = self.target_scorer(generated, baseline=False, run_dir=Path(run_dir) / "target_evaluation")
+        results = self.target_scorer(generated, baseline=False, run_dir=Path(run_dir) / "target_evaluation",
+                                     split=self.split)
         return OuterHarnessScore(tuple(results), manifest)
 
 
@@ -498,6 +508,7 @@ class OsWorldOuterHarnessEvaluation:
             raise RuntimeError("outer OSWorld evaluator was not prepared")
         self.container_host = bind_container_host(context, self.container_backend, self.container_unit)
         self.scorer = OsWorldOuterHarnessScorer(context.host, source_root=self.source_root, tasks=self.tasks,
+            split=self.split, task_profile=self.task_profile,
             target_settings=self.target_settings, input_manifest=self.input_manifest, target_driver=self.target_driver,
             target_driver_transport=self.target_driver_transport, outer_driver=self.outer_driver,
             outer_driver_transport=self.outer_driver_transport, inner_seed=self.inner_seed, worker=self.worker,

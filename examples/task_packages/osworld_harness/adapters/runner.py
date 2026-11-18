@@ -50,7 +50,8 @@ TARGET_RUNTIME = "osworld"
 TASK_PROFILE_SCHEMA = "rsiplat.osworld.task-profile.v1"
 UPSTREAM_REPOSITORY = "https://github.com/xlang-ai/OSWorld.git"
 UPSTREAM_COMMIT = "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"
-_PROFILE_FILES = {"domains_n3_v1": "profile_domains_n3_v1.json"}
+_PROFILE_FILES = {"domains_n3_v1": "profile_domains_n3_v1.json",
+                  "practice_n1_v1": "profile_practice_n1_v1.json"}
 _CREDENTIAL_SETUP_TYPES = frozenset({"googledrive", "login"})
 #: Where the loop container keeps the upstream tree, the loop and per-task files.
 _LOOP_ROOT = "/opt/rsi-osworld"

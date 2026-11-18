@@ -70,7 +70,7 @@
         "plugin": "osworld_harness=package:adapters:OsWorldHarnessEvaluation",
         "options": {
           "source": "osworld",
-          "task_profile": "domains_n3_v1",
+          "task_profiles": ["domains_n3_v1"],
           "split": "domains_n3_v1",
           "target_runtime": "{self_harness_runtime}",
           "provider_name": "{site:osworld_provider}",

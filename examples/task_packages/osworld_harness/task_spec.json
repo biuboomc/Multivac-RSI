@@ -6,13 +6,13 @@
   "feedback": "aggregate",
   "compute_mode": "interactive_worker",
   "budget": {
-    "wall_s": 172800,
-    "gpu_s": 0,
+    "wall_s": 259200,
+    "gpu_s": 259200,
     "llm_tokens": null,
     "lease_count": 24,
-    "max_concurrent_leases": 2,
-    "max_gpu_per_lease": 0,
-    "max_concurrent_gpus": 0
+    "max_concurrent_leases": 6,
+    "max_gpu_per_lease": 1,
+    "max_concurrent_gpus": 3
   },
   "roles": {
     "agent": {"network": "open", "max_gpu": 0},
@@ -35,6 +35,7 @@
   },
   "extra": {
     "candidate_kind": "agent_harness",
+    "budget_ceilings": ["wall_s", "llm_tokens", "max_concurrent_leases", "max_gpu_per_lease", "max_concurrent_gpus"],
     "metric": "overall_score_gain",
     "iteration_stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 1},
     "selected_task_set": "domains_n3_v1"

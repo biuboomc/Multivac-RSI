@@ -39,6 +39,11 @@ def _outer_module():
     return importlib.import_module(module.__package__ + ".outer_harness_evaluation")
 
 
+def _serving_module():
+    module = _adapter_module()
+    return importlib.import_module(module.__package__ + ".target_serving")
+
+
 def _outer_worker_module():
     module = _adapter_module()
     return importlib.import_module(module.__package__ + ".outer_harness_worker")
@@ -188,13 +193,14 @@ def test_inner_adapter_compares_a_reference_without_task_level_feedback(tmp_path
         def candidate_digest(self, path):
             return "baseline-digest" if Path(path) == baseline else "candidate-digest"
 
-        def __call__(self, path, *, baseline, run_dir):
+        def __call__(self, path, *, baseline, run_dir, split):
+            assert split == "unit"
             score = 0.4 if baseline else 0.7
             return [runner.TaskResult("chrome", "unit-task", score, True, 2, 0.1, None)]
 
     receipt_path = tmp_path / "baseline-receipt.json"
-    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", split="unit",
-                                                baseline_receipt_path=receipt_path)
+    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", splits=("unit",),
+                                                gate_split="unit", baseline_receipt_path=receipt_path)
     adapter.score(baseline, {"split": "unit", "execution_context": {"purpose": "reference",
                   "candidate_sha256": "baseline-digest"}}, run_dir=tmp_path / "reference")
     candidate_receipt = adapter.score(candidate, {"split": "unit", "execution_context": {"purpose": "candidate",
@@ -247,9 +253,10 @@ def test_inner_and_outer_plugins_prepare_a_pinned_synthetic_protocol(tmp_path):
         source_pins={"osworld": {"git_commit": "unit-pin"}, "seed": {}},
         package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=run_evaluation))),
     )
-    inner = evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+    inner = evaluation.OsWorldHarnessEvaluation(source="osworld", split="domains_n3_v1", driver=_driver(),
                                                  driver_transport=_transport(), **_device_options(tmp_path))
-    inner.task_profile = profile
+    inner.split = "unit"
+    inner.task_sets = _serving_module().TaskSets({"unit": profile}, gate="unit")
     resolver, created = _resolver()
     inner.configure_compute(resolver)
     fields = inner.prepare(context)
@@ -314,7 +321,7 @@ def test_outer_builder_returns_only_a_target_harness_manifest(tmp_path, monkeypa
 def test_osworld_target_runtime_is_not_an_outer_profile_runtime(tmp_path):
     evaluation = _adapter_module()
     with pytest.raises(ValueError, match="target_runtime=osworld"):
-        evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+        evaluation.OsWorldHarnessEvaluation(source="osworld", split="domains_n3_v1", driver=_driver(),
                                              driver_transport=_transport(), target_runtime="codex",
                                              **_device_options(tmp_path))
 
@@ -324,7 +331,7 @@ def test_the_vm_runs_on_a_container_device_with_kvm_never_the_control_host(tmp_p
     from rsiplat.compute.devices import DeviceRequirementError
 
     evaluation = _adapter_module()
-    plugin = evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+    plugin = evaluation.OsWorldHarnessEvaluation(source="osworld", split="domains_n3_v1", driver=_driver(),
                                                   driver_transport=_transport(), **_device_options(tmp_path))
     assert not hasattr(plugin, "validate_backend")  # nothing is checked on the control host
     resolver, _ = _resolver(devices=("container",))
@@ -333,11 +340,11 @@ def test_the_vm_runs_on_a_container_device_with_kvm_never_the_control_host(tmp_p
     with pytest.raises(DeviceRequirementError, match="fake-container-device.*device kvm"):
         plugin.prepare(context)
     with pytest.raises(ValueError, match="mem_gb"):
-        evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+        evaluation.OsWorldHarnessEvaluation(source="osworld", split="domains_n3_v1", driver=_driver(),
                                              driver_transport=_transport(),
                                              **_device_options(tmp_path, container_unit={"image": "u", "mem_gb": 8}))
     with pytest.raises(ValueError, match="provider_name=docker"):
-        evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+        evaluation.OsWorldHarnessEvaluation(source="osworld", split="domains_n3_v1", driver=_driver(),
                                              driver_transport=_transport(),
                                              **_device_options(tmp_path, provider_name="aws"))
 
@@ -885,15 +892,19 @@ def test_the_scorer_gives_each_round_its_own_record_directory(tmp_path, monkeypa
         yield "compute", "lease", "boxes"
 
     monkeypatch.setattr(evaluation, "container_lease", _lease)
-    monkeypatch.setattr(evaluation.OsWorldHarnessScorer, "_session_driver",
-                        lambda self, compute=None, lease=None: nullcontext("endpoint"))
+    monkeypatch.setattr(evaluation, "session_endpoint",
+                        lambda *args, **kwargs: nullcontext("endpoint"))
     settings = runner.RunnerSettings(vm_image=VM_IMAGE, env_image=ENV_IMAGE, path_to_vm="/data/vms/Ubuntu.qcow2")
-    scorer = evaluation.OsWorldHarnessScorer(object(), source_root=source, tasks=(task,), settings=settings,
-                                             input_manifest=runner.task_input_manifest((task,)), driver=_driver(),
+    task_sets = _serving_module().TaskSets({"unit": {"selection": (), "sha256": "a" * 64,
+                                                     "upstream_git_commit": "unit-pin"}}, gate="unit")
+    task_sets.tasks["unit"] = (task,)
+    task_sets.manifests["unit"] = runner.task_input_manifest((task,))
+    scorer = evaluation.OsWorldHarnessScorer(object(), source_root=source, task_sets=task_sets, settings=settings,
+                                             driver=_driver(),
                                              driver_transport=_transport(), runner_factory=_Runner,
                                              container_host=object(), container_unit={"image": "unit:1"})
     scorer.baseline_reference = harness
-    results = scorer(harness, baseline=True, run_dir=tmp_path / "evaluation_runs/ref-1")
+    results = scorer(harness, baseline=True, run_dir=tmp_path / "evaluation_runs/ref-1", split="unit")
     assert results[0].score == 0.25
     assert captured["record_dir"] == tmp_path / "evaluation_runs/ref-1"
 
@@ -910,12 +921,13 @@ def test_the_receipt_counts_a_rounds_records_without_naming_a_task(tmp_path):
         def candidate_digest(self, path):
             return "baseline-digest"
 
-        def __call__(self, path, *, baseline, run_dir):
+        def __call__(self, path, *, baseline, run_dir, split):
             result = runner.TaskResult("chrome", "unit-task", 0.5, True, 1, 0.2, None)
             runner.write_task_record(Path(run_dir) / runner.task_record_dirname(task), runner.task_record(result))
             return [result]
 
-    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", split="unit",
+    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", splits=("unit",),
+                                                gate_split="unit",
                                                 baseline_receipt_path=tmp_path / "baseline-receipt.json")
     receipt = adapter.score(baseline, {"split": "unit", "execution_context": {"purpose": "reference",
                             "candidate_sha256": "baseline-digest"}}, run_dir=tmp_path / "reference")
