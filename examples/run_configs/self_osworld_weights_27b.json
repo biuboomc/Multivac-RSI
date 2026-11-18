@@ -118,7 +118,7 @@
         "plugin": "osworld_weights=package:adapters:OsWorldWeightsEvaluation",
         "options": {
           "source": "osworld",
-          "harness": "target_harness",
+          "harness_source": "target_harness",
           "base_model": "{self_base}",
           "base_revision": "{self_base_revision}",
           "split": "practice_n1_v1",

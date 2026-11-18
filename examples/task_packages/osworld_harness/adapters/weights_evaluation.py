@@ -71,6 +71,10 @@ from .runner import (
 from .target_serving import ServeSettings, TaskSets, served_target, session_endpoint, weights_form
 
 
+#: The configuration names the fixed target harness by *source* id, in an
+#: option called ``harness_source`` rather than ``harness``: a key named
+#: ``harness`` anywhere in an example document is read as an agent-harness
+#: engine name (``tests/test_harness_registry.py``), and a source id is not one.
 ADAPTER = "osworld_weights"
 CANDIDATE_KIND = "weights"
 #: The reference every arm is compared with: the generation's own base weights,
@@ -313,7 +317,7 @@ def register_osworld_weights_evaluation(registry, *, scorer: OsWorldWeightsScore
 class OsWorldWeightsEvaluation:
     """Configured plugin: the weights sibling of :class:`OsWorldHarnessEvaluation`."""
 
-    def __init__(self, *, source: str, split: str, harness: str, base_model: str,
+    def __init__(self, *, source: str, split: str, harness_source: str, base_model: str,
                  driver: Mapping[str, object], driver_transport: Mapping[str, object],
                  serve: Mapping[str, object], vm_image: str, env_image: str, path_to_vm: str,
                  container_compute: Mapping[str, object], container_unit: Mapping[str, object],
@@ -325,17 +329,17 @@ class OsWorldWeightsEvaluation:
                  vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
                  network: str = "default", relay_port: int = 18790, max_invalid_replies: int | None = None,
                  egress: Mapping[str, object] | None = None, base_revision: str | None = None):
-        for name, value in (("source", source), ("split", split), ("harness", harness)):
+        for name, value in (("source", source), ("split", split), ("harness_source", harness_source)):
             if not isinstance(value, str) or not value:
                 raise ValueError("OSWorld weights evaluation requires " + name)
-        if "/" in source or "/" in harness:
-            raise ValueError("OSWorld source and harness must each name one configured source")
+        if "/" in source or "/" in harness_source:
+            raise ValueError("OSWorld source and harness_source must each name one configured source")
         if target_runtime != TARGET_RUNTIME:
             raise ValueError("OSWorld evaluator supports only target_runtime=osworld")
         if base_revision is not None and (not isinstance(base_revision, str) or not base_revision):
             raise ValueError("OSWorld base_revision must be a non-empty string")
         self.source_name, self.split, self.target_runtime = source, split, target_runtime
-        self.harness_source, self.base_model_option = harness, str(base_model)
+        self.harness_source, self.base_model_option = harness_source, str(base_model)
         self.base_revision = base_revision
         self.task_sets = TaskSets.load(task_profiles, gate=split)
         self.settings, self.driver, self.driver_transport = runner_settings_and_driver(
