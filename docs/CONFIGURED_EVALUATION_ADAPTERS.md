@@ -194,13 +194,25 @@ AAR 仍是 `unclassified`：上游 native composite 只交回每个基准的均�
 有效样本数，被它的有效率 / 去混淆规则排除的样本不说原因，逐样本类别会是猜测。
 要分类得让上游 runner 交出逐样本结果（它是评测指纹的固定源文件之一）。
 
+**`checked_plan_harness` 只在没有会话触达模型时整批作废。** 触达模型指会话以
+`ok` 结束，或它的原生轨迹里记有模型响应（`tokens.model_calls` > 0；只有轨迹事件
+不算，请求全被拒的会话也会写事件）。一个会话都没触达时，测的是环境而不是
+harness，照旧是 `infrastructure` 失败（`retryable: true`：基线会自动重测至多两
+次，练习与参考 Agent 可以重交；最终评测目录封存后从不重测）。触达了模型却全部
+超时的，照常出回执：每个实例按检查器的不可行罚分计，类别 `timeout`，与部分超时
+时超时实例的算法一致，也与上游 AISLE"没提交记 0 分、不作废"一致。2026-11-19 之
+前的条件是"没有会话以 `ok` 结束"，`aisle-pka-smoke-20261118g` 的最终评测因此在
+两个会话各调用模型 47、59 次后被整批作废。`plan_harness.json` 另记
+`sessions_reached_model`。
+
 **评测指纹因此变了。** 每个评测的 evaluator fingerprint 都对它自己的源文件取
 sha256，所以给它加分类记录（或会话时长）就换了指纹，分数的算法并没有变。
 `v02/p2-classes-more` 换了这 7 个：OSWorld 内层 `osworld-harness` 与外层 outer
 harness、Harbor 的权重与 harness 两种（`harbor_evaluation.py`、`harbor_weights.py`）、
 `rsibench-gpqa` 与 `rsibench-gpqa-harness`、`checked-plan-harness`
 （`plan_harness_backend.py`）；此前 `v02/p2-outcome-classes` 换过
-`solver-checker`、`checked-plan-harness` 和 WildClaw 内外两个。同一运行里参考与候
+`solver-checker`、`checked-plan-harness` 和 WildClaw 内外两个；
+`v02/plan-harness-all-timeout` 又换了 `checked-plan-harness`（上面的作废条件）。同一运行里参考与候
 选用同一份代码快照，不受影响；改动前写下的 baseline 回执会被之后测的候选按"协议
 不同"拒绝，需要重测参考。
 
