@@ -2,7 +2,7 @@
   "task_setup": {
     "options": {
       "overrides": {
-        "stop": {
+        "iteration_stop": {
           "mode": "attempts",
           "min_attempts": 1,
           "max_attempts": 1

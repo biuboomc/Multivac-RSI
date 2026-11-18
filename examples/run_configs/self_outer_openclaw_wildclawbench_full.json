@@ -22,7 +22,7 @@
     "python": "python3",
     "timeout_s": 259200,
     "session_id": "self-outer-openclaw-wildclawbench-all-tasks-agent",
-    "evidence": {"native_trace": "optional", "native_checkpoint": "optional", "max_bytes": 67108864},
+    "evidence": {"native_trace": "required", "native_checkpoint": "optional", "max_bytes": 67108864},
     "driver": {
       "kind": "openai_compatible",
       "base_url": "{self_driver_base_url}",

@@ -20,6 +20,7 @@
   "agent": {
     "transport": "compute_worker",
     "harness": "dsh",
+    "evidence": {"native_trace": "required"},
     "python": "python3",
     "timeout_s": 600,
     "session_id": "lm-eval-group-score-only",

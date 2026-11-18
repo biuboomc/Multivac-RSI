@@ -59,7 +59,7 @@
     "timeout_s": 259200,
     "session_id": "aisle-safety-self-agent",
     "evidence": {
-      "native_trace": "optional",
+      "native_trace": "required",
       "native_checkpoint": "optional",
       "max_bytes": 67108864
     },

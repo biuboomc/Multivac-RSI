@@ -23,7 +23,7 @@
     "python": "python3",
     "timeout_s": 72000,
     "session_id": "robocasa365-harness-agent",
-    "evidence": {"native_trace": "optional", "native_checkpoint": "optional", "max_bytes": 67108864},
+    "evidence": {"native_trace": "required", "native_checkpoint": "optional", "max_bytes": 67108864},
     "driver": {
       "kind": "openai_compatible",
       "base_url": "{site:llm_gateway}",

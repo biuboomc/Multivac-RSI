@@ -13,6 +13,23 @@ FIVE_TASKS = ("rsibench_gpqa", "godel_gpqa_drop", "posttrain_aime2025", "ai4ai_d
 CPU_SOLVER_TASKS = ("roadef2020_rte_maintenance", "epfl_lut6_synthesis", "roadef2026_segment_routing",
                     "miplib2017_primal", "iea37_wind_layout") + tuple(
     sorted(p.name for p in (ROOT / "examples/task_packages").glob("fewshots_p0*")))
+#: The run configs whose numbers are published, and which therefore require the
+#: Agent's own native trace: a run we draw conclusions from without the
+#: trajectory behind them is not a passed run, and under ``required`` it fails
+#: at session end rather than completing quietly. Smoke and example configs
+#: stay ``optional`` on purpose. The four AISLE task packages have eight run
+#: configs between them (docs/AISLE_UPSTREAM_FIDELITY.md), AIME26 has its
+#: weights variant, its harness variant and the layer stack the single-layer
+#: run is published against, and CUA contributes the two full WildClawBench
+#: templates -- its OSWorld configs are smoke-only, so none of them is here.
+CONCLUSION_BEARING = frozenset(
+    [f"{task}_configured" for task in FIVE_TASKS]
+    + [f"aisle_color_{name}_{variant}" for name in ("001", "4targets", "safety")
+       for variant in ("openloop_configured", "self_harness")]
+    + ["aisle_pka_estimation_static_configured", "aisle_pka_estimation_self_harness",
+       "rsibench_aime26_configured", "rsibench_aime26_harness_configured", "layered_aime26",
+       "self_openclaw_wildclawbench_full", "self_outer_openclaw_wildclawbench_full",
+       "robocasa365_harness_configured", "lm_eval_group_score"])
 EXAMPLES = ([f"{task}_configured" for task in FIVE_TASKS] + ["self_weights_gpqa", "self_weights_gpqa_chain", "self_adapter_gpqa_chain",
              "self_harness_gpqa",
              "self_osworld_harness_smoke", "self_outer_osworld_harness_smoke",
@@ -86,11 +103,18 @@ def test_site_binding_fills_every_placeholder_without_changing_task_settings(tmp
 def test_examples_carry_the_validated_agent_runtime(example):
     agent = json.loads((ROOT / "examples/run_configs" / f"{example}.json").read_text(encoding="utf-8"))["agent"]
     assert agent["driver_transport"]["kind"] == "budgeted_proxy"
-    # Only the five formal reproductions insist on native evidence; a failed export
-    # there fails the run. Every other example keeps it best-effort.
-    expected = "required" if example in {f"{task}_configured" for task in FIVE_TASKS} else "optional"
-    assert agent["evidence"]["native_trace"] == expected
-    assert agent["evidence"]["native_checkpoint"] == expected
+    # A config whose numbers are published insists on the Agent's own
+    # trajectory: a run without that evidence is not a passed run, and under
+    # ``required`` it fails at session end. Smoke and example configs keep it
+    # best-effort, which 6afdbfd5 made visible either way.
+    assert agent["evidence"]["native_trace"] == (
+        "required" if example in CONCLUSION_BEARING else "optional")
+    # The checkpoint is a separate policy and only the five formal
+    # reproductions insist on it: only the DSH engine declares
+    # ``native_checkpoint_export``, so ``required`` is refused before the
+    # session starts on any other engine.
+    assert agent["evidence"]["native_checkpoint"] == (
+        "required" if example in {f"{task}_configured" for task in FIVE_TASKS} else "optional")
     assert int(agent["env"]["RSI_DRIVER_RETRIES"]) > 0
     # An example may give its Agent the web, because some tasks are about what is
     # published now, but never by naming a proxy: that is the site's own value.

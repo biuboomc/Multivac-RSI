@@ -22,7 +22,7 @@
     "timeout_s": 1983600,
     "session_id": "layered-aime26-top-agent",
     "evidence": {
-      "native_trace": "optional",
+      "native_trace": "required",
       "native_checkpoint": "optional",
       "max_bytes": 67108864
     },
