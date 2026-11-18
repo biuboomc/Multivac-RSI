@@ -380,6 +380,7 @@
     "adapter_config": {
       "adapter": "trl",
       "version": "1.17.1",
+      "triton_cache_manager": "same_directory",
       "python": "/usr/bin/python3",
       "lease": {
         "image": "{site:trl_peft_train_image}",
