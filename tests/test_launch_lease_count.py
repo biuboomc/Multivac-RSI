@@ -138,3 +138,15 @@ def test_parallel_harness_evaluations_past_the_lease_ceiling_refuse_the_launch(t
     assert ("%d leases at once" % (ceiling + 1)) in report["refusal"]
     assert ("max_concurrent_leases=%d" % ceiling) in report["refusal"]
     assert ("%d evaluations at once (max_parallel_evaluations)" % many) in report["refusal"]
+
+
+def test_a_score_only_run_holds_no_agent_lease(tmp_path, capsys, monkeypatch):
+    """lm_eval_group_score scores its references with no Agent (``score_only`` -> ``agentless``):
+    no worker lease and no Driver are held, so its one scoring lease fits ``max_concurrent_leases: 1``."""
+    from test_launch_readiness import CONFIGS
+    path = CONFIGS / "lm_eval_group_score.json"
+    _driver_key(monkeypatch, path)
+    code, report = _check(tmp_path, capsys, path)
+    assert code == 0, report
+    leases = report["launch_readiness"]["leases"]
+    assert leases["held"] == [] and leases["at_once"] == 1 == leases["max_concurrent_leases"]

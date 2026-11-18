@@ -916,6 +916,9 @@ class RunConfig:
         # counting a declaration of it too would count it twice.
         plugin_leases = readiness.declared_gpu_leases([(evaluation_label, plugin)] if plugin is not None else [])
         parallel = readiness.declared_parallel_evaluations(evaluation_label, plugin)
+        # A stack host / score-only evaluation runs with no Agent: no session,
+        # so neither the Agent's worker lease nor a managed Driver is held.
+        agentless = getattr(plugin, "agentless", False) is True
         run("environment", lambda: readiness.check_environment(required, environ))
         gate_kind = None
         if (setup is not None and callable(getattr(setup, "gate_target", None))
@@ -933,7 +936,8 @@ class RunConfig:
         run("gpu", lambda: self._gpu_demand(package, training_adapters, factories or {},
                                             plugin_leases=plugin_leases, parallel=parallel))
         run("leases", lambda: self._lease_demand(package, training_adapters, factories or {},
-                                                 plugin_leases=plugin_leases, parallel=parallel))
+                                                 plugin_leases=plugin_leases, parallel=parallel,
+                                                 agentless=agentless))
         if refusals:
             raise readiness.LaunchRefusal(" | ".join(refusals))
         return out
@@ -1009,11 +1013,17 @@ class RunConfig:
                                           # gateway's deploy-handover allowance is keyed by it.
                                           rsi_identity=bool(self.self_iteration))
 
-    def _lease_demand(self, package, training_adapters, factories, *, plugin_leases=(), parallel=1):
-        """The configuration's own leases, GPU or not, against the run's ``max_concurrent_leases``."""
+    def _lease_demand(self, package, training_adapters, factories, *, plugin_leases=(), parallel=1,
+                      agentless=False):
+        """The configuration's own leases, GPU or not, against the run's ``max_concurrent_leases``.
+
+        An agentless evaluation (``agentless``: a score-only framework group, a
+        stack host) runs no Agent session, so the run holds neither the
+        Agent's worker lease nor a managed Driver (``run_config`` main path).
+        """
         from rsiplat import launch_readiness as readiness
         budget, ceilings = self._effective_budget(package)
-        return readiness.check_lease_demand(budget, held=self._session_leases(factories),
+        return readiness.check_lease_demand(budget, held=[] if agentless else self._session_leases(factories),
                                             on_demand=self._on_demand_leases(training_adapters),
                                             evaluation=plugin_leases, parallel=parallel, ceilings=ceilings)
 

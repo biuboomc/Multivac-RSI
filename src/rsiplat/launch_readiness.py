@@ -452,10 +452,11 @@ def check_lease_demand(budget, *, held: Iterable, on_demand: Iterable = (), eval
     if at_once > limit:
         parts = ["%d held for the whole session (%s)" % (standing, holders)]
         if evaluation:
-            each = "%d lease%s each (%s)" % (len(evaluation), "" if len(evaluation) == 1 else "s",
-                                             ", ".join(lease["label"] for lease in evaluation))
-            parts.append(("%d evaluations at once (max_parallel_evaluations) x %s" % (parallel, each))
-                         if parallel > 1 else "one evaluation's " + each)
+            leases = "%d lease%s" % (len(evaluation), "" if len(evaluation) == 1 else "s")
+            names = ", ".join(lease["label"] for lease in evaluation)
+            parts.append(("%d evaluations at once (max_parallel_evaluations) x %s each (%s)"
+                          % (parallel, leases, names)) if parallel > 1
+                         else "one evaluation's %s (%s)" % (leases, names))
         refusals.append("the run would hold %d leases at once -- %s -- over max_concurrent_leases=%d%s"
                         % (at_once, " + ".join(parts), limit, _where("max_concurrent_leases", fixed)))
     for lease in on_demand:
