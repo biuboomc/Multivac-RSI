@@ -257,7 +257,7 @@
           "training_description": "rsiplat train describe",
           "base_model": "the generation's base checkpoint; the training service verifies it by digest",
           "fixed_harness": "the target harness is the Host's and does not change: only the weights behind the desktop Agent do",
-          "submission": "rsiplat eval submit-attempt --kind weights --path <checkpoint> --async",
+          "submission": "rsiplat train submit --path <request> --request-id round-N, then rsiplat train evaluate <completed request id> --attempt-id eval-N --rationale <why> --changed-surface training_data; a weights attempt is scored only through its training job, because the evaluator checks the provenance of the checkpoint it is handed",
           "eval_profile": "osworld_weights_practice_n1_v1"
         }
       },
@@ -378,7 +378,12 @@
       "lora_dropout": 0.0,
       "lora_target_modules": [
         "q_proj",
-        "v_proj"
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "in_proj_qkv",
+        "in_proj_z",
+        "out_proj"
       ],
       "num_train_epochs": 1,
       "per_device_train_batch_size": 1,
@@ -394,6 +399,7 @@
       "dataset_text_field": "text",
       "dataset_train_split": "train"
     },
+    "failure_feedback": "stderr_tail",
     "mutable_fields": [
       "/learning_rate",
       "/lora_alpha"

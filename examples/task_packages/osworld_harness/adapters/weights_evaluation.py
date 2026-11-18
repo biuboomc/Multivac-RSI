@@ -156,6 +156,8 @@ class OsWorldWeightsScorer:
         self.runner_factory = runner_factory
         self.baseline_reference: Path | None = None
         self._base_checked = False
+        #: Base-checkpoint digests already computed in this run, by identity.
+        self._base_digests: dict[tuple, str] = {}
         #: Per-round serving facts, for the receipt's metadata.
         self.last_serving: dict[str, object] = {}
 
@@ -164,6 +166,24 @@ class OsWorldWeightsScorer:
 
         weights_form(Path(path))
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
+
+    def base_digest(self, path: Path) -> str:
+        """The digest of a base checkpoint, computed once per run.
+
+        ``payload_digest`` reads every byte and a base checkpoint here is 52 GB,
+        so recomputing it each round added minutes of card time to every attempt
+        for a tree that is a read-only asset. The memo key is the tree's
+        identity -- path, total bytes and newest mtime -- so a replaced or
+        edited tree is not served from the memo.
+        """
+        resolved = Path(path).resolve()
+        files = [item for item in resolved.rglob("*") if item.is_file()]
+        stats = [item.stat() for item in files]
+        key = (str(resolved), len(files), sum(stat.st_size for stat in stats),
+               max((stat.st_mtime_ns for stat in stats), default=0))
+        if key not in self._base_digests:
+            self._base_digests[key] = self.candidate_digest(resolved)
+        return self._base_digests[key]
 
     def _adapter_base(self) -> Path:
         """The base an adapter arm is served over: the run's bound reference.
@@ -180,8 +200,8 @@ class OsWorldWeightsScorer:
         if not self._base_checked:
             # Digesting 52 GB twice a round is not affordable, so the two are
             # compared once, and only when they are not already one directory.
-            if bound != self.base_model and (self.candidate_digest(bound)
-                                             != self.candidate_digest(self.base_model)):
+            if bound != self.base_model and (self.base_digest(bound)
+                                             != self.base_digest(self.base_model)):
                 raise ValueError("the configured OSWorld base checkpoint and the reference the run "
                                  "bound are different bytes")
             self._base_checked = True
@@ -262,7 +282,7 @@ class OsWorldWeightsAdapter:
         if baseline.get("metadata", {}).get("split") != self.gate_split:
             raise ValueError("OSWorld baseline receipt was measured on another split")
         if self.scorer.baseline_reference is not None:
-            expected = self.scorer.candidate_digest(self.scorer.baseline_reference)
+            expected = self.scorer.base_digest(self.scorer.baseline_reference)
             if baseline.get("model_fingerprint") != expected:
                 raise ValueError("OSWorld baseline receipt differs from the bound base model")
         try:
