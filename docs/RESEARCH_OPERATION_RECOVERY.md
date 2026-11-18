@@ -502,6 +502,12 @@ env/argv，控制帧只经内存传输，错误响应不回显请求。目录要
 见 `docs/evidence/2026-10-13-worker-control.json`。未实现 SSH 通道、后代进程
 fencing、rjob 接回或 worker 丢失后结果恢复，不开启生产 tracked/retained 标记。
 
+**2026-11-19 设计评审结论：`retained_resources` / `attach_resource` /
+`research_recovery=tracked` 的状态是「未支持（只有 conformance stub）」。** 这棵树里有 Protocol、
+有哈希链日志、有 conformance 测试、有配置开关，但**没有任何生产 backend 实现它**，所以正式运行的配置
+不要选 `research_recovery=tracked`。控制器丢失后的做法是**先释放再重新租**，不是把活租约接回来——
+见 `docs/CONTROLLER_TAKEOVER.md`。
+
 2026-10-13源码核对：当前rjob后端尚未声明tracked_executions/retained_resources，
 也未实现begin/lookup/observe/cancel/attach接口。任务配置选tracked不能因此算生产
 可执行；此前ServiceExecutionPolicy在执行时拒绝。现在共享validate_backend在
