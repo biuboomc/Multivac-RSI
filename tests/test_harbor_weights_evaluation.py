@@ -154,6 +154,101 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
     assert "/opt/vllm/bin/python" in shell and "PYTHONPATH=/job/proxy" in shell and shell.endswith("proxy.pid")
 
 
+def _adapter(root, rank=8):
+    """A PEFT LoRA adapter directory, the shape rsiplat.self_iteration accepts."""
+    root.mkdir(parents=True)
+    (root/"adapter_config.json").write_text(json.dumps({"r":rank,"peft_type":"LORA","lora_alpha":16}))
+    (root/"adapter_model.safetensors").write_bytes(b"\0")
+    return root
+
+
+def _checkpoint(root):
+    root.mkdir(parents=True)
+    (root/"config.json").write_text("{}")
+    (root/"tokenizer_config.json").write_text("{}")
+    (root/"model-00001-of-00001.safetensors").write_bytes(b"\0")
+    return root
+
+
+def test_an_adapter_candidate_is_scoreable_only_over_a_configured_base(tmp_path):
+    """Its number belongs to the pair, so without the base the submission is refused."""
+    from types import SimpleNamespace
+    import rsiplat_evals_harbor.harbor_weights as hw
+    adapter,base=_adapter(tmp_path/"cand"),_checkpoint(tmp_path/"base")
+    common=dict(protocol={"served_model":"candidate","proxy":{"max_context":65536}},harbor_python=sys.executable,
+                serve={"image":"img@sha256:"+"0"*64},credential_files={},candidate_authorizer=lambda prov,path:None)
+    host=SimpleNamespace(run_dir=tmp_path/"run")
+    without=hw.HarborWeightsScorer(host,tmp_path,**common)
+    with pytest.raises(ValueError,match="adapter_base"):
+        without._candidate(adapter,baseline=False,provenance=None)
+    # A whole checkpoint is taken exactly as before, with or without the option.
+    assert without._candidate(_checkpoint(tmp_path/"ckpt"),baseline=False,provenance=None)==tmp_path/"ckpt"
+    paired=hw.HarborWeightsScorer(host,tmp_path,adapter_base=base,**common)
+    assert paired._candidate(adapter,baseline=False,provenance=None)==adapter
+    # Full or merged weights under an adapter_config.json are still refused by name.
+    merged=_adapter(tmp_path/"merged")
+    (merged/"model-00001-of-00001.safetensors").write_bytes(b"\0")
+    with pytest.raises(ValueError,match="full or merged weights"):
+        paired._candidate(merged,baseline=False,provenance=None)
+    # And the configured base must itself be a model directory.
+    with pytest.raises(ValueError,match="adapter_base"):
+        hw.HarborWeightsScorer(host,tmp_path,adapter_base=tmp_path/"cand",**common)
+
+
+def test_an_adapter_is_served_as_the_base_with_the_adapter_applied(tmp_path,monkeypatch):
+    """The argv proved in docs/evidence/2026-11-16-vllm-0-32-0-image.json: no merge, no copy."""
+    from pathlib import PurePosixPath
+    from types import SimpleNamespace
+    import rsiplat_evals_harbor.harbor_weights as hw
+    calls={"puts":[]}
+    class Compute:
+        def put(self,lease,src,dst):calls["puts"].append((Path(src).name,dst))
+        def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="10.0.0.2\n")
+    class Host:
+        def launch_vllm_serve(self,lease,*,weight_dir,public_host,argv,port):
+            calls["weight_dir"],calls["argv"]=weight_dir,argv
+            return "http://10.0.0.2:8000"
+    monkeypatch.setattr(hw,"wait_serve_healthy",lambda *a,**k:None)
+    adapter,base=_adapter(tmp_path/"cand"),_checkpoint(tmp_path/"base")
+    common=dict(protocol={"served_model":"candidate","proxy":{"max_context":65536}},harbor_python=sys.executable,
+                serve={"image":"img@sha256:"+"0"*64},credential_files={})
+    scorer=hw.HarborWeightsScorer(Host(),tmp_path,adapter_base=base,**common)
+    api_base,worker_model,tokenizer=scorer._serve(Compute(),"lease",adapter,tmp_path)
+    argv=calls["argv"]
+    assert api_base=="http://10.0.0.2:8000/v1"
+    assert argv[argv.index("--model")+1]=="/workspace/mount_space/base"
+    # The candidate answers under the protocol's served name; the base takes "-base".
+    assert argv[argv.index("--served-model-name")+1]=="candidate-base"
+    assert argv[-5:]==["--enable-lora","--lora-modules","candidate=/workspace/mount_space/cand",
+                       "--max-lora-rank","8"]
+    # Both trees are in the run's mount, so nothing is transferred and nothing is merged.
+    assert calls["puts"]==[] and calls["weight_dir"]=="/workspace/mount_space/base"
+    # An adapter carries no tokenizer, so the pair's tokenizer is the base's.
+    assert tokenizer==base and worker_model==PurePosixPath("/workspace/mount_space/base")
+    served=json.loads((tmp_path/"serve.json").read_text())
+    assert served["adapter"]=="/workspace/mount_space/cand" and served["adapter_base"]=="/workspace/mount_space/base"
+    # A whole checkpoint is served as itself, with no LoRA flags and its own tokenizer.
+    plain=hw.HarborWeightsScorer(Host(),tmp_path,**common)
+    _,worker_model,tokenizer=plain._serve(Compute(),"lease",_checkpoint(tmp_path/"ckpt"),tmp_path)
+    assert "--enable-lora" not in calls["argv"] and tokenizer==tmp_path/"ckpt"
+    assert calls["argv"][calls["argv"].index("--served-model-name")+1]=="candidate"
+
+
+def test_the_configured_base_is_part_of_the_evaluation_identity(tmp_path):
+    """Scoring an adapter over a base is not the same measurement as scoring a checkpoint."""
+    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    base=_checkpoint(tmp_path/"base")
+    options=dict(dataset={"path":"/d","sha256":"0"*64},agent={"name":"terminus-2","model_name":"openai/candidate"},
+                 environment={"type":"brainbox"},proxy={"codec":"/c.py","codec_sha256":"0"*64},
+                 serve={"image":"img@sha256:"+"0"*64},harbor_python=sys.executable)
+    assert HarborWeightsEvaluation(**options).adapter_base is None
+    paired=HarborWeightsEvaluation(**options,adapter_base=str(base))
+    assert paired.adapter_base==str(base)
+    for bad in ("relative/base",str(tmp_path/"missing")):
+        with pytest.raises(ValueError,match="adapter_base"):
+            HarborWeightsEvaluation(**options,adapter_base=bad)
+
+
 def test_placement_and_its_lease_options_are_validated(tmp_path):
     import rsiplat_evals_harbor.harbor_weights as hw
     common=dict(protocol={"served_model":"m","proxy":{}},harbor_python=sys.executable,
@@ -326,7 +421,8 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
     scorer=hw.HarborWeightsScorer(Host(),tmp_path,protocol=protocol,harbor_python=sys.executable,
                                   serve={"image":"img@sha256:"+"0"*64},credential_files={},
                                   proxy_placement="serving_lease",proxy_lease={"port":8123})
-    monkeypatch.setattr(scorer,"_serve",lambda compute,lease,candidate,evidence:("http://10.0.0.2:8000/v1","/job/m"))
+    monkeypatch.setattr(scorer,"_serve",
+                        lambda compute,lease,candidate,evidence:("http://10.0.0.2:8000/v1","/job/m",candidate))
     monkeypatch.setattr(scorer,"_lease_proxy",lambda *args,**kwargs:"http://10.0.0.2:8123/v1")
     def job(argv,**kwargs):
         Path(argv[argv.index("--output")+1]).write_text(json.dumps({"harbor_score":0.5,"n_total":4,"n_errored_trials":0}))

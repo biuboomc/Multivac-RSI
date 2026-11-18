@@ -61,6 +61,11 @@ class HarborWeightsEvaluation:
     the evaluation identity, as all of ``serve`` is;
     ``harbor_python``, ``n_attempts``, ``n_concurrent``, ``credential_files`` ``{ENV: host path | null}``
     (null takes the value from the controller's environment);
+    ``adapter_base``: the base model a LoRA adapter candidate is served over. Set it, and a
+    candidate that is a PEFT adapter (``adapter_config.json`` and no ``config.json``) is served as
+    base-plus-adapter by one vLLM, the way ``rsibench-gpqa-weights`` already serves one; left out,
+    this evaluation takes whole checkpoints only, exactly as before. Scoring an adapter over a base
+    is not the same measurement as scoring a checkpoint, so it is part of the evaluation identity;
     ``retry``: ``{"max_retries", "include_exceptions", "min_wait_sec"?, "max_wait_sec"?, "wait_multiplier"?}``
     reruns trials that failed with one of the named infrastructure exceptions. It is part of the
     evaluation identity, and the candidate's own failures (timeouts, unreadable rewards) are never retried.
@@ -87,7 +92,7 @@ class HarborWeightsEvaluation:
                  credential_files=None, served_model="candidate", delete_environment=True,
                  candidate_source="training_service", queue_timeout_s=172800, execution_timeout_s=14400, retry=None,
                  max_parallel_evaluations=1, runtime_threads=None, proxy_placement="control_host",
-                 proxy_lease=None):
+                 proxy_lease=None, adapter_base=None):
         if candidate_source not in ("training_service", "agent"):
             raise ValueError("candidate_source must be training_service or agent")
         if runtime_threads is None and type(n_concurrent) is int:
@@ -101,6 +106,14 @@ class HarborWeightsEvaluation:
         if any(not isinstance(k, str) or not k or v is not None and not Path(str(v)).expanduser().is_absolute()
                for k, v in (credential_files or {}).items()):
             raise ValueError("credential_files map environment names to absolute Host paths or null (controller env)")
+        self.adapter_base = None
+        if adapter_base:
+            # Checked here rather than at bind, so a run whose base is missing
+            # is refused by the launch check instead of after it started.
+            base = Path(adapter_base)
+            if not base.is_absolute() or not (base / "config.json").is_file():
+                raise ValueError("adapter_base must be an absolute path to a model directory")
+            self.adapter_base = str(base.resolve())
         self.dataset, self.agent, self.environment = dict(dataset), dict(agent), dict(environment)
         self.proxy, self.serve = dict(proxy), dict(serve)
         self.harbor_python, self.credential_files = str(harbor_python), dict(credential_files or {})
@@ -181,6 +194,7 @@ class HarborWeightsEvaluation:
         self.protocol = {"dataset": self.dataset, "agent": self.agent, "environment": environment, "proxy": self.proxy,
                          "served_model": self.served_model, "serve": self.serve, **self.job,
                          "harbor_python": self.harbor_python, "credential_envs": sorted(self.credential_files),
+                         **({"adapter_base": self.adapter_base} if self.adapter_base else {}),
                          **self._protocol_extra(context)}
         self.fingerprint = evaluator_fingerprint(self.protocol, extra_sources=self.EXTRA_SOURCES)
         metrics = list(evaluation["metrics"])
@@ -234,7 +248,7 @@ class HarborWeightsEvaluation:
                                           candidate_authorizer=authorize, max_parallel=self.max_parallel_evaluations,
                                           runtime_threads=self.runtime_threads,
                                           proxy_placement=self.proxy_placement, proxy_lease=self.proxy_lease,
-                                          **self.timeouts)
+                                          adapter_base=self.adapter_base, **self.timeouts)
         self.baseline_receipt_path = host.run_dir / "heval/baseline_receipt.json"
         register_harbor_evaluation(registry, scorer=self.scorer, protocol=self.protocol, split=self.split,
                                    max_parallel=self.max_parallel_evaluations,

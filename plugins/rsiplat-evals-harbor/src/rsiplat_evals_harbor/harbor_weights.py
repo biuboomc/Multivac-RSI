@@ -91,6 +91,18 @@ def input_modality_args(serve):
     return list(TEXT_ONLY_SERVER_ARGS) if declared == ["text"] else []
 
 
+def is_adapter_candidate(path):
+    """Whether this candidate is a LoRA adapter rather than a whole checkpoint.
+
+    A PEFT adapter directory holds ``adapter_config.json`` and no
+    ``config.json``: the weights it changes are the base model's, so it is
+    scoreable only over the base it was trained on, which the evaluation
+    configures as ``adapter_base``.
+    """
+    path = Path(path)
+    return (path / "adapter_config.json").is_file() and not (path / "config.json").is_file()
+
+
 def runtime_manifest():
     root = PLATFORM
     return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in RUNTIME_SOURCES}
@@ -176,7 +188,7 @@ class HarborWeightsScorer:
 
     def __init__(self, host, rsi_root, *, protocol, harbor_python, serve, credential_files, candidate_authorizer=None,
                  queue_timeout_s=172800.0, execution_timeout_s=14400.0, max_parallel=1, runtime_threads=None,
-                 proxy_placement="control_host", proxy_lease=None):
+                 proxy_placement="control_host", proxy_lease=None, adapter_base=None):
         if "@sha256:" not in str(serve.get("image", "")):
             raise ValueError("Harbor serving image must be digest-pinned")
         if candidate_authorizer is not None and not callable(candidate_authorizer):
@@ -192,6 +204,13 @@ class HarborWeightsScorer:
             raise ValueError(f"proxy_lease takes only {LEASE_PROXY_OPTIONS}")
         if "port" in proxy_lease and (type(proxy_lease["port"]) is not int or not 0 < proxy_lease["port"] < 65536):
             raise ValueError("proxy_lease port must be a port number")
+        # The base model an adapter candidate is served over. Without it this
+        # scorer takes whole checkpoints only, exactly as it did before.
+        self.adapter_base = None
+        if adapter_base:
+            self.adapter_base = Path(adapter_base).resolve()
+            if not (self.adapter_base / "config.json").is_file() or not (self.adapter_base / "tokenizer_config.json").is_file():
+                raise ValueError("adapter_base must be a model directory with config.json and tokenizer assets")
         self.host, self.rsi_root = host, Path(rsi_root).resolve()
         self.protocol, self.harbor_python, self.serve = dict(protocol), str(harbor_python), dict(serve)
         self.credential_files = dict(credential_files)
@@ -248,12 +267,23 @@ class HarborWeightsScorer:
         frozen_root = (self.host.run_dir / "heval" / "frozen_candidates").resolve()
         if not candidate.is_relative_to(self.rsi_root) and not candidate.is_relative_to(frozen_root):
             raise ValueError("checkpoint must be inside this run's RSI mount or its Host frozen candidates")
-        if not candidate.is_dir() or not (candidate / "config.json").is_file():
-            raise ValueError("Harbor weights submission needs a checkpoint directory with config.json")
-        if not any(candidate.glob("*.safetensors")):
-            raise ValueError("checkpoint lacks model safetensors")
-        if not (candidate / "tokenizer_config.json").is_file():
-            raise ValueError("checkpoint lacks tokenizer assets")
+        if not candidate.is_dir():
+            raise ValueError("Harbor weights submission needs a checkpoint directory")
+        if is_adapter_candidate(candidate):
+            # What is measured is the pair (configured base, this adapter). A run
+            # that did not configure the base cannot say what its number belongs to.
+            if self.adapter_base is None:
+                raise ValueError("this evaluation scores whole checkpoints; an adapter candidate needs "
+                                 "the base model it is served over (evaluation option adapter_base)")
+            from rsiplat.self_iteration import validate_adapter
+            validate_adapter(candidate)
+        else:
+            if not (candidate / "config.json").is_file():
+                raise ValueError("Harbor weights submission needs a checkpoint directory with config.json")
+            if not any(candidate.glob("*.safetensors")):
+                raise ValueError("checkpoint lacks model safetensors")
+            if not (candidate / "tokenizer_config.json").is_file():
+                raise ValueError("checkpoint lacks tokenizer assets")
         if baseline:
             if not self._bound_reference(candidate):
                 raise ValueError("baseline must be a Host-frozen reference model")
@@ -268,18 +298,49 @@ class HarborWeightsScorer:
         with self._slots:
             return self._score(candidate, purpose="reference" if baseline else "candidate")
 
+    def _worker_path(self, compute, lease, tree, fallback):
+        """Where the serving worker reads ``tree``: its place in the run's mount, or a copy put there.
+
+        A base model inside the mount costs no transfer at all -- which is what
+        makes a 52 GB base affordable per evaluation -- while a Host-frozen
+        candidate outside it is put once, as before.
+        """
+        tree = Path(tree)
+        if tree.is_relative_to(self.rsi_root):
+            return PurePosixPath(PLATFORM_MOUNT_ROOT.as_posix()) / tree.relative_to(self.rsi_root).as_posix()
+        worker = PurePosixPath(fallback)
+        compute.put(lease, tree, str(worker))
+        return worker
+
     def _serve(self, compute, lease, candidate, evidence):
-        in_mount = candidate.is_relative_to(self.rsi_root)
-        worker_model = (PurePosixPath(PLATFORM_MOUNT_ROOT.as_posix()) / candidate.relative_to(self.rsi_root).as_posix()
-                        if in_mount else PurePosixPath("/job/frozen_model"))
-        if not in_mount:
-            compute.put(lease, candidate, str(worker_model))
+        """Serve the candidate; return its api_base, the served tree on the worker and its tokenizer.
+
+        A whole checkpoint is served as itself. An adapter candidate is served
+        as the pair: vLLM loads the configured ``adapter_base`` and applies the
+        adapter, which answers under the protocol's served name while the base
+        answers under that name plus ``-base``. That argv is the one proved on
+        this cluster in ``docs/evidence/2026-11-16-vllm-0-32-0-image.json``, and
+        nothing is merged or copied.
+        """
+        port, served = int(self.serve.get("port", 8000)), self.protocol["served_model"]
+        adapter = is_adapter_candidate(candidate)
+        worker_candidate = self._worker_path(compute, lease, candidate, "/job/frozen_model")
+        if adapter:
+            from rsiplat.driver_services.vllm import lora_rank
+            from rsiplat.self_iteration import validate_adapter
+            worker_model = self._worker_path(compute, lease, self.adapter_base, "/job/base_model")
+            served_name = served + "-base"
+            lora = ["--enable-lora", "--lora-modules", f"{served}={worker_candidate}",
+                    "--max-lora-rank", str(lora_rank(validate_adapter(candidate)["rank"]))]
+            # An adapter carries no tokenizer; the pair's tokenizer is the base's.
+            tokenizer = self.adapter_base
+        else:
+            worker_model, served_name, lora, tokenizer = worker_candidate, served, [], Path(candidate)
         address = compute.connect_exec(lease, ["python3", "-c",
             "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.connect(('10.255.255.255',1));"
             "print(s.getsockname()[0])"], timeout_s=30)
         if address.exit_code or not address.stdout.strip():
             raise RuntimeError("cannot observe the serving worker address")
-        port, served = int(self.serve.get("port", 8000)), self.protocol["served_model"]
         # Worker-local caches: compilers publish with rename, which a shared
         # mount may refuse across directories.
         environment = [f"{key}={value}" for key, value in sorted(self.serve.get("environment", {}).items())]
@@ -291,17 +352,20 @@ class HarborWeightsScorer:
                             "TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager"]
         argv = [*(["env", *environment] if environment else []), self.serve.get("python", "python3"), "-m",
                 "vllm.entrypoints.openai.api_server", "--model", str(worker_model),
-                "--served-model-name", served, "--host", "0.0.0.0", "--port", str(port),
+                "--served-model-name", served_name, "--host", "0.0.0.0", "--port", str(port),
                 "--max-model-len", str(self.protocol["proxy"]["max_context"]), *self.serve.get("server_args", []),
-                *input_modality_args(self.serve)]
+                *input_modality_args(self.serve), *lora]
         url = self.host.launch_vllm_serve(lease, weight_dir=str(worker_model), public_host=address.stdout.strip(),
                                           argv=argv, port=port)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         alive = getattr(self.host, "serve_process_alive", None)
         wait_serve_healthy(url, opener=opener.open, deadline_s=float(self.serve.get("ready_timeout_s", 3600)), interval_s=5,
                            is_alive=(lambda: alive(lease, port=port)) if callable(alive) else None)
-        (evidence / "serve.json").write_text(json.dumps({"lease_id": str(lease), "url": url, "argv": argv}, indent=2) + "\n")
-        return url + "/v1", worker_model
+        (evidence / "serve.json").write_text(json.dumps(
+            {"lease_id": str(lease), "url": url, "argv": argv,
+             **({"adapter": str(worker_candidate), "adapter_base": str(worker_model)} if adapter else {})},
+            indent=2) + "\n")
+        return url + "/v1", worker_model, tokenizer
 
     def _proxy_settings(self, fixed=None, system=None):
         """The proxy's configured parameters, with what this evaluation sets for itself.
@@ -315,9 +379,14 @@ class HarborWeightsScorer:
         return {**self.protocol["proxy"], **({"fixed": dict(fixed)} if fixed is not None else {}),
                 **({"system": str(system)} if system else {})}
 
-    def _host_proxy(self, candidate, *, upstream, evidence, env, fixed=None, system=None):
-        """Start the token proxy on the control host; return the process and its api_base."""
-        config = {**self._proxy_settings(fixed, system), "tokenizer": str(candidate), "upstream": upstream,
+    def _host_proxy(self, tokenizer, *, upstream, evidence, env, fixed=None, system=None):
+        """Start the token proxy on the control host; return the process and its api_base.
+
+        ``tokenizer`` is the model whose tokenizer renders and counts a
+        conversation: the candidate checkpoint, or, for an adapter candidate,
+        the base it is served over.
+        """
+        config = {**self._proxy_settings(fixed, system), "tokenizer": str(tokenizer), "upstream": upstream,
                   "served_model": self.protocol["served_model"], "port": 0, "bind": "127.0.0.1",
                   "log": str(evidence / "proxy_requests.jsonl")}
         (evidence / "proxy.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -403,13 +472,13 @@ class HarborWeightsScorer:
         proxy, collected = None, False
         started = time.time()
         try:
-            upstream, worker_model = self._serve(compute, lease, candidate, evidence)
+            upstream, worker_model, tokenizer = self._serve(compute, lease, candidate, evidence)
             if self.proxy_placement == "serving_lease":
                 api_base = self._lease_proxy(compute, lease, worker_model=worker_model, upstream=upstream,
                                              evidence=evidence, fixed=variant.get("fixed"),
                                              system=variant.get("system"))
             else:
-                proxy, api_base = self._host_proxy(candidate, upstream=upstream, evidence=evidence, env=env,
+                proxy, api_base = self._host_proxy(tokenizer, upstream=upstream, evidence=evidence, env=env,
                                                    fixed=variant.get("fixed"), system=variant.get("system"))
             bypass_proxy_for(env, api_base)
             job = self.job_protocol(evidence / "environment_records.jsonl", variant)
@@ -436,6 +505,8 @@ class HarborWeightsScorer:
             prompts = proxy_prompts(evidence / "proxy_requests.jsonl")
             scores.update({"purpose": purpose, "checkpoint": str(candidate), "wall_s": time.time() - started,
                            "generation": generation, **dict(variant.get("record") or {}),
+                           # An adapter's number belongs to the pair, so the base is on the record.
+                           **({"adapter_base": str(self.adapter_base)} if is_adapter_candidate(candidate) else {}),
                            # Always present, so "not counted" never reads as "nothing was cut".
                            "proxy_prompts": prompts if prompts is not None else {"unavailable": True}})
             (evidence / "candidate.json").write_text(json.dumps(scores, indent=2) + "\n")
