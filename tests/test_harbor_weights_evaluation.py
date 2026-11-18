@@ -174,25 +174,34 @@ def test_an_adapter_candidate_is_scoreable_only_over_a_configured_base(tmp_path)
     """Its number belongs to the pair, so without the base the submission is refused."""
     from types import SimpleNamespace
     import rsiplat_evals_harbor.harbor_weights as hw
-    adapter,base=_adapter(tmp_path/"cand"),_checkpoint(tmp_path/"base")
+    # rsi_root is the Agent's workspace mount: candidates live there, the base does not.
+    workspace=tmp_path/"workspace";workspace.mkdir()
+    adapter=_adapter(workspace/"cand")
+    base=_checkpoint(tmp_path/"assets/base")
     common=dict(protocol={"served_model":"candidate","proxy":{"max_context":65536}},harbor_python=sys.executable,
                 serve={"image":"img@sha256:"+"0"*64},credential_files={},candidate_authorizer=lambda prov,path:None)
     host=SimpleNamespace(run_dir=tmp_path/"run")
-    without=hw.HarborWeightsScorer(host,tmp_path,**common)
+    without=hw.HarborWeightsScorer(host,workspace,**common)
     with pytest.raises(ValueError,match="adapter_base"):
         without._candidate(adapter,baseline=False,provenance=None)
     # A whole checkpoint is taken exactly as before, with or without the option.
-    assert without._candidate(_checkpoint(tmp_path/"ckpt"),baseline=False,provenance=None)==tmp_path/"ckpt"
-    paired=hw.HarborWeightsScorer(host,tmp_path,adapter_base=base,**common)
+    assert without._candidate(_checkpoint(workspace/"ckpt"),baseline=False,provenance=None)==workspace/"ckpt"
+    paired=hw.HarborWeightsScorer(host,workspace,adapter_base=base,**common)
     assert paired._candidate(adapter,baseline=False,provenance=None)==adapter
     # Full or merged weights under an adapter_config.json are still refused by name.
-    merged=_adapter(tmp_path/"merged")
+    merged=_adapter(workspace/"merged")
     (merged/"model-00001-of-00001.safetensors").write_bytes(b"\0")
     with pytest.raises(ValueError,match="full or merged weights"):
         paired._candidate(merged,baseline=False,provenance=None)
     # And the configured base must itself be a model directory.
     with pytest.raises(ValueError,match="adapter_base"):
-        hw.HarborWeightsScorer(host,tmp_path,adapter_base=tmp_path/"cand",**common)
+        hw.HarborWeightsScorer(host,workspace,adapter_base=workspace/"cand",**common)
+    # A base inside the Agent's workspace would let the Agent decide half of its
+    # own measurement -- and only the candidate arm's half, since the reference
+    # is Host-frozen. rsi_root is that workspace.
+    inside=_checkpoint(workspace/"self/base")
+    with pytest.raises(ValueError,match="Agent's workspace"):
+        hw.HarborWeightsScorer(host,workspace,adapter_base=inside,**common)
 
 
 def test_an_adapter_is_served_as_the_base_with_the_adapter_applied(tmp_path,monkeypatch):
@@ -209,29 +218,34 @@ def test_an_adapter_is_served_as_the_base_with_the_adapter_applied(tmp_path,monk
             calls["weight_dir"],calls["argv"]=weight_dir,argv
             return "http://10.0.0.2:8000"
     monkeypatch.setattr(hw,"wait_serve_healthy",lambda *a,**k:None)
-    adapter,base=_adapter(tmp_path/"cand"),_checkpoint(tmp_path/"base")
+    # The Agent's workspace mount is the scorer's root; the base lives in the
+    # shared asset store outside it, as a base the Agent cannot write must.
+    workspace=tmp_path/"workspace";workspace.mkdir()
+    adapter,base=_adapter(workspace/"cand"),_checkpoint(tmp_path/"assets/base")
     common=dict(protocol={"served_model":"candidate","proxy":{"max_context":65536}},harbor_python=sys.executable,
                 serve={"image":"img@sha256:"+"0"*64},credential_files={})
-    scorer=hw.HarborWeightsScorer(Host(),tmp_path,adapter_base=base,**common)
+    scorer=hw.HarborWeightsScorer(Host(),workspace,adapter_base=base,**common)
     api_base,worker_model,tokenizer=scorer._serve(Compute(),"lease",adapter,tmp_path)
     argv=calls["argv"]
     assert api_base=="http://10.0.0.2:8000/v1"
-    assert argv[argv.index("--model")+1]=="/workspace/mount_space/base"
+    assert argv[argv.index("--model")+1]=="/job/base_model"
     # The candidate answers under the protocol's served name; the base takes "-base".
     assert argv[argv.index("--served-model-name")+1]=="candidate-base"
     assert argv[-5:]==["--enable-lora","--lora-modules","candidate=/workspace/mount_space/cand",
                        "--max-lora-rank","8"]
-    # Both trees are in the run's mount, so nothing is transferred and nothing is merged.
-    assert calls["puts"]==[] and calls["weight_dir"]=="/workspace/mount_space/base"
+    # The adapter is read from the Agent's mount; the base is transferred once,
+    # and nothing is merged.
+    assert calls["puts"]==[("base","/job/base_model")] and calls["weight_dir"]=="/job/base_model"
     # An adapter carries no tokenizer, so the pair's tokenizer is the base's.
-    assert tokenizer==base and worker_model==PurePosixPath("/workspace/mount_space/base")
+    assert tokenizer==base and worker_model==PurePosixPath("/job/base_model")
     served=json.loads((tmp_path/"serve.json").read_text())
-    assert served["adapter"]=="/workspace/mount_space/cand" and served["adapter_base"]=="/workspace/mount_space/base"
+    assert served["adapter"]=="/workspace/mount_space/cand" and served["adapter_base"]=="/job/base_model"
     # A whole checkpoint is served as itself, with no LoRA flags and its own tokenizer.
-    plain=hw.HarborWeightsScorer(Host(),tmp_path,**common)
-    _,worker_model,tokenizer=plain._serve(Compute(),"lease",_checkpoint(tmp_path/"ckpt"),tmp_path)
-    assert "--enable-lora" not in calls["argv"] and tokenizer==tmp_path/"ckpt"
+    plain=hw.HarborWeightsScorer(Host(),workspace,**common)
+    _,worker_model,tokenizer=plain._serve(Compute(),"lease",_checkpoint(workspace/"ckpt"),tmp_path)
+    assert "--enable-lora" not in calls["argv"] and tokenizer==workspace/"ckpt"
     assert calls["argv"][calls["argv"].index("--served-model-name")+1]=="candidate"
+    assert calls["argv"][calls["argv"].index("--model")+1]=="/workspace/mount_space/ckpt"
 
 
 def test_the_configured_base_is_part_of_the_evaluation_identity(tmp_path):

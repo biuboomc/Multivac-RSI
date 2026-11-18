@@ -204,6 +204,7 @@ class HarborWeightsScorer:
             raise ValueError(f"proxy_lease takes only {LEASE_PROXY_OPTIONS}")
         if "port" in proxy_lease and (type(proxy_lease["port"]) is not int or not 0 < proxy_lease["port"] < 65536):
             raise ValueError("proxy_lease port must be a port number")
+        self.host, self.rsi_root = host, Path(rsi_root).resolve()
         # The base model an adapter candidate is served over. Without it this
         # scorer takes whole checkpoints only, exactly as it did before.
         self.adapter_base = None
@@ -211,7 +212,13 @@ class HarborWeightsScorer:
             self.adapter_base = Path(adapter_base).resolve()
             if not (self.adapter_base / "config.json").is_file() or not (self.adapter_base / "tokenizer_config.json").is_file():
                 raise ValueError("adapter_base must be a model directory with config.json and tokenizer assets")
-        self.host, self.rsi_root = host, Path(rsi_root).resolve()
+            if self.adapter_base.is_relative_to(self.rsi_root):
+                # ``rsi_root`` is the Agent's own workspace mount. An adapter is
+                # scored as the pair, so a base inside that workspace would let
+                # the Agent decide half of its own measurement -- and only the
+                # candidate arm's half, since the reference is Host-frozen.
+                raise ValueError("adapter_base may not be inside the Agent's workspace: the base an "
+                                 "adapter is scored over must be one the Agent cannot write")
         self.protocol, self.harbor_python, self.serve = dict(protocol), str(harbor_python), dict(serve)
         self.credential_files = dict(credential_files)
         self.candidate_authorizer = candidate_authorizer
@@ -299,11 +306,14 @@ class HarborWeightsScorer:
             return self._score(candidate, purpose="reference" if baseline else "candidate")
 
     def _worker_path(self, compute, lease, tree, fallback):
-        """Where the serving worker reads ``tree``: its place in the run's mount, or a copy put there.
+        """Where the serving worker reads ``tree``: its place in the Agent's mount, or a copy put there.
 
-        A base model inside the mount costs no transfer at all -- which is what
-        makes a 52 GB base affordable per evaluation -- while a Host-frozen
-        candidate outside it is put once, as before.
+        ``rsi_root`` is the Agent's workspace mount, which every lease sees at
+        :data:`PLATFORM_MOUNT_ROOT`, so a tree inside it is read in place. A
+        Host-frozen candidate and the shared asset store are both outside it
+        and are transferred once per evaluation, as the candidate always was:
+        for a 52 GB base that is the ~700 s a 27B serving lease has measured
+        between its budget start and its first billed request.
         """
         tree = Path(tree)
         if tree.is_relative_to(self.rsi_root):
