@@ -541,6 +541,8 @@ _DROP_KEYS = frozenset(
         "authorization",
         # Written by the trajectory itself; see TRUNCATION_KEY.
         "truncated_fields",
+        # Written by the trajectory itself; see FULL_TEXT_KEY.
+        "full_text",
     }
 )
 #: Reserved: the trajectory writes this itself to declare a truncation, so a
@@ -555,6 +557,22 @@ TRUNCATION_KEY = "truncated_fields"
 #: It now declares, the way ``loop_runner.STATED_CHARS`` declares its own.
 LISTED_ITEMS = 8
 _TAIL_KEYS = frozenset({"error", "execution_error"})
+#: The Agent's own words for a round: why it submitted what it did. A row keeps
+#: the first 240 characters of each, which on v02gpu-c2-aime26h-20261118d cut
+#: every round's reason mid-sentence; the whole text goes to a file beside the
+#: journal (:data:`FULL_TEXT_SUFFIX`) and the row says where (:data:`FULL_TEXT_KEY`).
+FULL_TEXT_FIELDS = frozenset({"declared", "rationale"})
+#: Reserved, like :data:`TRUNCATION_KEY`: ``{field: pointer}`` for a field cut
+#: in the row whose whole text is beside it -- ``file`` (beside the journal),
+#: ``sha256`` of the kept text, ``chars`` of the text and ``kept_chars`` -- or,
+#: past the file's bound, ``kept: false`` and why.
+FULL_TEXT_KEY = "full_text"
+#: ``monitor_trajectory.jsonl`` keeps its full texts in ``monitor_trajectory_texts.jsonl``.
+FULL_TEXT_SUFFIX = "_texts.jsonl"
+#: Bounds on what is kept: one text, and the whole file. A text is kept once
+#: however many rows quote it (the same reason is method, evidence and submit).
+FULL_TEXT_CHARS = 16_000
+FULL_TEXT_FILE_BYTES = 4 * 1024 * 1024
 _SECRET_MARKERS = ("sk-", "bearer ", "api_key=", "gate_token")
 
 
@@ -630,6 +648,71 @@ class TrajectoryJournal:
         self.path = Path(path)
         self.render_md = render_md
         self._lock = threading.Lock()
+        self._texts_lock = threading.Lock()
+        self._kept: set[str] | None = None
+        self._kept_bytes = 0
+
+    @property
+    def texts_path(self) -> Path:
+        """Where the full texts of :data:`FULL_TEXT_FIELDS` go, beside the journal."""
+        return self.path.with_name(self.path.stem + FULL_TEXT_SUFFIX)
+
+    def _keep_full(self, event: str, key: str, value: str) -> dict[str, Any] | None:
+        """Keep a field's whole text beside the journal when the row cuts it; the row's pointer.
+
+        Stripped of secret markers as the row's own text is. Bounded per text
+        (:data:`FULL_TEXT_CHARS`) and per file (:data:`FULL_TEXT_FILE_BYTES`);
+        past the file's bound the pointer says the text was not kept rather
+        than pointing at nothing. A failure to write never fails the row.
+        """
+        full = _strip_secrets(value)
+        if len(full) <= _limit_for(key):
+            return None
+        kept = full[:FULL_TEXT_CHARS]
+        digest = hashlib.sha256(kept.encode("utf-8")).hexdigest()
+        pointer: dict[str, Any] = {"file": self.texts_path.name, "sha256": digest, "chars": len(full),
+                                   "kept_chars": len(kept)}
+        with self._texts_lock:
+            try:
+                if self._kept is None:
+                    self._kept, self._kept_bytes = set(), 0
+                    if self.texts_path.is_file():
+                        for line in self.texts_path.read_text(encoding="utf-8").splitlines():
+                            try:
+                                item = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            if isinstance(item, dict) and isinstance(item.get("sha256"), str):
+                                self._kept.add(item["sha256"])
+                        self._kept_bytes = self.texts_path.stat().st_size
+                if digest in self._kept:
+                    return pointer
+                line = json.dumps({"ts": _utc_now(), "event": str(event), "field": key, "sha256": digest,
+                                   "chars": len(full), "text": kept}, ensure_ascii=False) + "\n"
+                size = len(line.encode("utf-8"))
+                if self._kept_bytes + size > FULL_TEXT_FILE_BYTES:
+                    return {"kept": False, "chars": len(full), "reason": "the full-text file reached its bound"}
+                self.texts_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.texts_path.open("a", encoding="utf-8") as fh:
+                    fh.write(line)
+                self._kept.add(digest)
+                self._kept_bytes += size
+                return pointer
+            except OSError as error:
+                return {"kept": False, "chars": len(full), "reason": type(error).__name__}
+
+    def full_text(self, sha256: str) -> str | None:
+        """A kept text by its digest, or None."""
+        if not self.texts_path.is_file():
+            return None
+        for line in self.texts_path.read_text(encoding="utf-8").splitlines():
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(item, dict) and item.get("sha256") == sha256 and isinstance(item.get("text"), str):
+                return item["text"]
+        return None
 
     def append(self, event: str, **fields: Any) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -649,6 +732,10 @@ class TrajectoryJournal:
                 text = _redact_tail(val) if key in _TAIL_KEYS else _redact(val, _limit_for(key))
                 if text:
                     row[key] = text
+                    if key in FULL_TEXT_FIELDS:
+                        pointer = self._keep_full(event, key, val)
+                        if pointer is not None:
+                            row.setdefault(FULL_TEXT_KEY, {})[key] = pointer
             elif isinstance(val, bool):
                 row[key] = val
             elif isinstance(val, (int, float)):
@@ -1060,6 +1147,8 @@ __all__ = [
     "DEFAULT_DISTILL_PATTERNS",
     "LISTED_ITEMS",
     "TRUNCATION_KEY",
+    "FULL_TEXT_KEY",
+    "FULL_TEXT_FIELDS",
     "DEFAULT_FORBIDDEN_PATTERNS",
     "MONITOR_REVIEW_GROUP",
     "REVIEW_SEVERITIES",
