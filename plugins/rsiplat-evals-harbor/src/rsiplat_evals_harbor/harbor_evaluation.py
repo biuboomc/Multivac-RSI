@@ -100,6 +100,10 @@ class HarborEvaluationAdapter:
                                      # How the candidate reached the model, when the scorer has a
                                      # choice of mechanisms: a score says nothing without it.
                                      **({"delivery": str(scores["delivery"])} if scores.get("delivery") else {}),
+                                     # How many prompts the token proxy cut, and whether each kept
+                                     # its system message (``harbor_weights.proxy_prompts``).
+                                     **({"proxy_prompts": dict(scores["proxy_prompts"])}
+                                        if isinstance(scores.get("proxy_prompts"), Mapping) else {}),
                                      **({"reference_id": context["reference_id"]} if reference else {})})
         (run_dir / "receipt.json").write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
         if reference and self.baseline_receipt_path is not None and self._is_gain_baseline(context):

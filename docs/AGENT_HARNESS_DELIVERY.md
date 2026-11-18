@@ -88,6 +88,21 @@ the configured one in the same message, because the client's is the engine's own
 operating contract — how to answer, which format — and it belongs nearest the
 turns it governs.
 
+A conversation longer than the allowed prompt (`max_prompt`, 61439 tokens in the
+AIME configuration) is cut, and **the cut keeps the system message**: the head of
+the render through the opening of the next turn stays, and the cut falls in what
+follows it. Before, the proxy kept only the last `allowed_prompt` tokens, so the
+system message went first; in the Harbor evaluations of 11-15 and 11-17,
+30–45% of all model calls were cut (for example 1405 of 3110 and 891 of 2274),
+so a harness delivered here would have been missing from a third or more of the
+calls without a trace. A system message that alone fills the allowed prompt is
+refused (`PromptHeadError`, an error row in the proxy log), never cut away.
+Terminus-2 sends no system message of its own, so a conversation without a
+harness — a weights evaluation, the `no_harness` arm — is cut exactly as before.
+Every request's row in `heval/<generation>/proxy_requests.jsonl` says whether it
+was cut (`truncated`) and how many tokens its system head kept
+(`system_tokens`); the evaluation counts them into the receipt.
+
 `prompt.template` is **refused** under this delivery. It places `{instruction}`,
 and this delivery does not write the instruction; a candidate that set it and
 had it ignored would be scored as if it had not set it.
@@ -204,19 +219,21 @@ A harness-variant score is uninterpretable without all three of these, per arm:
 - **the delivery mechanism** (`metadata.delivery`). Scores from two mechanisms
   are not comparable, and the fingerprint already refuses to mix their
   baselines; the field is there so a human reading two numbers knows that.
+- **the prompt cuts** (`metadata.proxy_prompts`: `requests`, `truncated`,
+  `system_kept`, `system_refused`, `failed`). A harness arm's `system_kept`
+  should equal its `truncated`; a `system_refused` above zero means the harness
+  alone did not fit the prompt and those calls got no answer. The `no_harness`
+  arm has no system message, so its `system_kept` is 0.
 
 And the three arms together, or the gain is against a floor nobody measured.
 
 ## What is still open
 
-- **A long conversation truncates the system message away.** The proxy keeps
-  the last `allowed_prompt` tokens of the rendered conversation, and the system
-  message is at the head, so a transcript long enough to hit the limit drops it
-  — exactly as it already drops the first user turn under `instruction`
-  delivery. With `max_prompt` 61439 that is a long trial, but it happens.
-  Pinning the system message against truncation is a separate change to code
-  every Harbor evaluation shares, including the weights runs; it should be made
-  with a measurement that shows it matters, not on principle.
+- **A cut prompt loses its first user turn**, the task statement, under every
+  delivery: the cut keeps the system message (above) and the end of the
+  transcript, not the turn that states the problem. That is how every Harbor
+  evaluation has always cut, and keeping that turn too would be a change to the
+  protocol of every arm, made with its own measurement.
 - **`custom_agent` is unproven**, as above.
 - **Whether the harness variant is worth measuring at all** is not settled by
   this change. Fixing the delivery removes a defect that made the old numbers

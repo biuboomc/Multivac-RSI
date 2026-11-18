@@ -51,6 +51,36 @@ def runtime_manifest():
     return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in RUNTIME_SOURCES}
 
 
+def proxy_prompts(log):
+    """What the token proxy did to one evaluation's prompts, counted from its request log.
+
+    ``truncated``: requests whose prompt exceeded the allowed prompt and were
+    cut to it; ``system_kept``: those of them that kept a system message at
+    their head (a harness delivered as ``system_prompt`` is one); ``system_refused``:
+    requests refused because the system message alone did not fit; ``failed``:
+    requests that got no completion. None when there is no log to count.
+    """
+    log = Path(log)
+    if not log.is_file():
+        return None
+    counts = {"requests": 0, "truncated": 0, "system_kept": 0, "system_refused": 0, "failed": 0}
+    with log.open(encoding="utf-8", errors="replace") as rows:
+        for line in rows:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            cut = row.get("truncated") is True
+            counts["requests"] += 1
+            counts["truncated"] += cut
+            counts["system_kept"] += cut and int(row.get("system_tokens") or 0) > 0
+            counts["system_refused"] += row.get("error") == "PromptHeadError"
+            counts["failed"] += "error" in row
+    return counts
+
+
 def stage_runtime(directory):
     root = PLATFORM
     package = Path(directory) / "rsiplat"
@@ -324,7 +354,7 @@ class HarborWeightsScorer:
         lease = self.host.request_deploy(generation, gpu=int(self.serve.get("gpu", 1)), cpu=float(self.serve.get("cpu", 8)),
                                          mem_gb=int(self.serve.get("mem_gb", 120)), image=self.serve["image"],
                                          timeout_s=int(self.execution_timeout_s), wait_timeout_s=self.queue_timeout_s)
-        proxy = None
+        proxy, collected = None, False
         started = time.time()
         try:
             upstream, worker_model = self._serve(compute, lease, candidate, evidence)
@@ -348,8 +378,15 @@ class HarborWeightsScorer:
             if result.returncode != 0 or not (evidence / "scores.json").is_file():
                 raise RuntimeError("Harbor job failed; see Host job.log")
             scores = json.loads((evidence / "scores.json").read_text())
+            if self.proxy_placement == "serving_lease":
+                # Now, not at release: the prompt counts below are read from these records.
+                self._collect_lease_proxy(compute, lease, evidence)
+                collected = True
+            prompts = proxy_prompts(evidence / "proxy_requests.jsonl")
             scores.update({"purpose": purpose, "checkpoint": str(candidate), "wall_s": time.time() - started,
-                           "generation": generation, **dict(variant.get("record") or {})})
+                           "generation": generation, **dict(variant.get("record") or {}),
+                           # Always present, so "not counted" never reads as "nothing was cut".
+                           "proxy_prompts": prompts if prompts is not None else {"unavailable": True}})
             (evidence / "candidate.json").write_text(json.dumps(scores, indent=2) + "\n")
             return scores
         except Exception:
@@ -361,7 +398,7 @@ class HarborWeightsScorer:
                 (evidence / "serve_diagnostics.log").write_text(f"unavailable: {type(error).__name__}\n")
             raise
         finally:
-            if self.proxy_placement == "serving_lease":
+            if self.proxy_placement == "serving_lease" and not collected:
                 # Before the release takes the worker, and with it the proxy.
                 self._collect_lease_proxy(compute, lease, evidence)
             if proxy is not None and proxy.poll() is None:

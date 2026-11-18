@@ -179,7 +179,8 @@ def test_a_cut_without_a_system_message_keeps_the_tail_as_before(upstream,codec)
 
 
 def test_every_request_is_logged_with_what_its_cut_did(upstream,codec,tmp_path):
-    """Kept, cut and refused prompts are each a log row: what an evaluation counts its cuts from."""
+    """Kept, cut and refused prompts are each a log row, and the evaluation counts them from those rows."""
+    from rsiplat_evals_harbor.harbor_weights import proxy_prompts
     sampler=template_sampler(upstream[0],codec,system="S"*60,max_prompt=400)
     log=tmp_path/"proxy_requests.jsonl"
     server=ThreadingHTTPServer(("127.0.0.1",0),make_handler(sampler,None,log))
@@ -202,3 +203,4 @@ def test_every_request_is_logged_with_what_its_cut_did(upstream,codec,tmp_path):
     assert [(r["truncated"],r["system_tokens"],r.get("error")) for r in rows]==[
         (False,0,None),(True,len("<|im_start|>system\n"+"S"*60+"<|im_end|>\n<|im_start|>user\n"),None),
         (True,0,"PromptHeadError")]
+    assert proxy_prompts(log)=={"requests":3,"truncated":2,"system_kept":1,"system_refused":1,"failed":1}

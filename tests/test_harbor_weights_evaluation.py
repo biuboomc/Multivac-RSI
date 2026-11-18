@@ -285,3 +285,55 @@ def test_harbor_weights_fingerprints_the_candidate_with_the_payload_digest(tmp_p
                                                              "candidate_sha256":digest})+"\n")
     candidate=derive_result(run)["candidate"]
     assert candidate["digest_verified"] is True and candidate["path"]=="heval/frozen_candidates/eval-r3/output"
+
+
+def test_the_receipt_says_how_many_prompts_the_proxy_cut(tmp_path):
+    registry=AdapterRegistry()
+    prompts={"requests":40,"truncated":13,"system_kept":13,"system_refused":0,"failed":0}
+    scorer=Scorer([{"harbor_score":0.25,"n_total":120,"n_errored_trials":0,"proxy_prompts":prompts},
+                   {"harbor_score":0.30,"n_total":120,"n_errored_trials":0}])
+    fingerprint=register_harbor_evaluation(registry,scorer=scorer,protocol=PROTOCOL,split="full_30_2026")
+    adapter=registry.create("evaluation","harbor_weights",target=target(fingerprint,"reference"))
+    receipt=adapter.score(tmp_path/"base",target(fingerprint,"reference"),run_dir=tmp_path/"r")
+    assert receipt.metadata["proxy_prompts"]==prompts
+    assert json.loads((tmp_path/"r/receipt.json").read_text())["metadata"]["proxy_prompts"]==prompts
+    # A scorer that counted nothing says nothing; it does not claim zero cuts.
+    receipt=adapter.score(tmp_path/"base",target(fingerprint,"reference"),run_dir=tmp_path/"r2")
+    assert "proxy_prompts" not in receipt.metadata
+
+
+def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_released(tmp_path,monkeypatch):
+    """The serving-lease proxy's records reach the scores; they used to be fetched only at release."""
+    from types import SimpleNamespace
+    import rsiplat_evals_harbor.harbor_weights as hw
+    rows=[{"truncated":True,"system_tokens":90,"prompt_tokens":61439},{"truncated":False,"system_tokens":0},
+          {"truncated":True,"system_tokens":0,"error":"PromptHeadError"}]
+    released=[]
+    class Compute:
+        def put(self,lease,src,dst):pass
+        def connect_exec(self,lease,argv,timeout_s):
+            assert not released, "the proxy's records are read from the live lease"
+            text="".join(json.dumps(row)+"\n" for row in rows) if argv[-1].endswith("proxy_requests.jsonl") else ""
+            return SimpleNamespace(exit_code=0,stdout=text,stderr="")
+        def release(self,lease):released.append(lease)
+    class Host:
+        run_dir=tmp_path/"run"
+        def host_compute(self):return Compute()
+        def request_deploy(self,generation,**options):return "lease-1"
+    protocol={"served_model":"candidate","environment":{"type":"brainbox","kwargs":{}},
+              "proxy":{"codec":str(tmp_path/"codec.py"),"codec_sha256":"0"*64,"max_context":65536,"max_prompt":61439,
+                       "fixed":{"max_tokens":4096}}}
+    scorer=hw.HarborWeightsScorer(Host(),tmp_path,protocol=protocol,harbor_python=sys.executable,
+                                  serve={"image":"img@sha256:"+"0"*64},credential_files={},
+                                  proxy_placement="serving_lease",proxy_lease={"port":8123})
+    monkeypatch.setattr(scorer,"_serve",lambda compute,lease,candidate,evidence:("http://10.0.0.2:8000/v1","/job/m"))
+    monkeypatch.setattr(scorer,"_lease_proxy",lambda *args,**kwargs:"http://10.0.0.2:8123/v1")
+    def job(argv,**kwargs):
+        Path(argv[argv.index("--output")+1]).write_text(json.dumps({"harbor_score":0.5,"n_total":4,"n_errored_trials":0}))
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(hw.subprocess,"run",job)
+    scores=scorer._score(tmp_path/"candidate",purpose="candidate")
+    assert scores["proxy_prompts"]=={"requests":3,"truncated":2,"system_kept":1,"system_refused":1,"failed":1}
+    evidence=Host.run_dir/"heval"/scores["generation"]
+    assert json.loads((evidence/"candidate.json").read_text())["proxy_prompts"]==scores["proxy_prompts"]
+    assert released==["lease-1"]
