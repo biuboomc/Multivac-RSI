@@ -80,6 +80,8 @@ GPU 与 `max_concurrent_gpus` 比；设了 `max_concurrent_eval_gpus` 时 heval 
 **没有上限的那一维**是 Agent 自己申请的持卡租约（任务包 `agent_requestable` 里 `max_gpu` > 0 的
 角色）：配置里除了这两个上限没有别的东西限制它们，所以不加总；运行自己的租约也要卡时，
 单独告警说它们会互相挤占。没有 Agent 的运行只加总评测。
+`launch_example.py --check-only` 的摘要把这些告警放在 `check_warnings`，`scripts/check_examples.py`
+的每一行放在 `warnings`；检查通过时它们照样出现。
 
 所有这类拒绝一次报全，在检查输出里是 `refusal`。其他失败时，平台或插件代码自己写的报错
 文本放在 `error`（附 `error_raised_in`），按控制器持有的**真实密钥值**脱敏
