@@ -122,13 +122,67 @@ tick 里任何一步出错，ledger 里记一条（每种步骤只记第一次�
 这样测试里那些"自己调 sweep 才应该发生"的断言不受影响，也不会给每个短命 Host 挂一个线程。
 `Host.close()` 停掉它。
 
+## 第 1 层：这个目录还剩下什么值钱的（`rsiplat.run_resumability`）
+
+`inspect_run(run_dir, *, config=None, resume_running=False)` **只读、不跑任何东西**，
+逐项（而不是整体）判定什么能续、什么得作废。动作是第 2 层的事。
+之所以必须逐项：一次正式运行 39–93 小时、30 个评测尝试，
+"这里面有东西不一致，重开吧"扔掉的是几天的真实测量。
+
+判定 ∈ `ok` / `warn`（照说但不挡）/ `abandon`（这一块没了，其余能续）/ `blocked`（整个不可续，并点名是哪个文件）。
+
+| facet | `blocked` 的理由 |
+|---|---|
+| `ownership` | 还活着的控制器占着（`run_takeover.owner_verdict`）——没有什么要续 |
+| `authority` | 没有 / 撕裂 / 自摘要不符：无法证明这个运行本来是什么 |
+| `run_config` | 和冻结的 `control/run_config.json` 不一致：那是另一次运行 |
+| `ledger` | 一行解析不了就整本拒（`Budget._load_existing`）。这里替它先跑一遍，**报出是撕裂的尾行还是中间某行**，因为这两件事该做的决定相反。**不做静默截断**：已 fsync 的一行就是花掉的卡时 |
+| `storage` | `control/storage_release.json` 在：存储已释放 |
+| `agent_context` | `.rsi/` 三件套缺失或是符号链接（`Host.create(resume=True)` 会拒） |
+| `broker` | 状态文件撕裂 / schema 不符 |
+| `held_leases` / `verdict_record` / `evidence` | 永不挡，只报 |
+| `chain` | 只会 `abandon`：最后一代 `generations[]` 里没有 `ok`，就是"起了没回来" |
+
+每个 attempt 一行：
+
+| disposition | 条件 | 含义 |
+|---|---|---|
+| `scored` | 在 broker 的 `_history` 里 | 终局，绝不重跑 |
+| `trusted_receipt` | 自摘要、state schema、retained target 三样都对上，且有 receipt | 采信；第 2 层据此 finalize，不跑评测（backend 自己还会再验一遍 receipt，那一关没过就落回 `orphaned`） |
+| `resumable_running` | `state == "running"` 且 backend 声明 `resume_running` | 原样接回；树里只有 ai4ai DPO 声明过 |
+| `orphaned` | 既不可采信也接不回来 | 对同一候选重测一次 |
+| `burned` | 有 claim、什么都没写下来 | 没有东西可重测，这个 id 只是永久不可用 |
+
+**配额不需要任何新机制，也故意不给**：`completed_attempts = len(_history) + reserved`，
+所以一个没走到 `_complete_record` 的尝试从来没占过配额，它的重测占的正是它本该占的那一格。
+而 `heval/attempt_claims/<id>/` 是独占 `mkdir`、**平台里没有任何地方删它**，
+所以重测只能用新的派生 id，原 id 永久烧掉。
+
+### 处置要落到磁盘：`heval/attempt_disposition.jsonl`
+
+追加写 + fsync，schema `rsiplat.attempt_disposition.v1`，一次决定一行
+（`attempt_id`、`disposition`、`reason`、`retry_attempt_id`、`decided_by`、`resume_seq`）。
+两个原因它必须持久化：
+
+* **broker 的孤立目录规则本来就拒掉了续跑要救的那种运行**：
+  `evaluation_runs/` 下任何一个没有 saved identity 的目录就让整次 restore 失败，
+  而控制器死在 `backend.evaluate` 建目录之后、下一次写状态之前，留下的正是这种目录。
+  现在那条规则额外接受"处置记录说它已作废"的 id——而且这些 id 会进 `_claimed_attempt_ids`，
+  **仍然永久烧掉**；
+* 作废一个尝试，是一次 30 次的运行把其中一次花在了无结果上。谁、什么时候、凭什么作废，是审计材料，
+  所以只追加、不重写。
+
+它是单独一个文件而不是 `broker_state.json` 里的字段：这个决定是在 **broker 打开之前**做的，
+不能放在 broker 自己拥有并整体重写的快照里；而追加写留得下历次决定，快照留不下。
+
+同时把"一份持久化评测状态是否仍然符合自己的 `sha256`"收成一个实现两个读者：
+`evaluation_backend.evaluation_state_matches_digest`（bridge 据此拒绝 restore，
+`run_resumability` 只用来报告）。
+
 ## 还没做的（后续层）
 
-* **第 1 层**：可续 / 作废的判定表（authority 自校验、ledger 可重放、broker 状态自洽），
-  以及孤立评测的处置——**有 receipt 且自校验通过就采信、绝不重跑**；running 而 backend 不支持
-  `resume_running` 的，隔离后对同一候选重测一次（算同一 attempt 的 retry，不占新配额），原 attempt 标 `orphaned`。
 * **第 2 层**：`--resume-run <run_dir>`（幂等可重入，取代"人工写 manifest"，也是 `reclaim_open_leases`
-  的调用点）、`--force-takeover`、`run_resumed` 事件、`heval/attempt_cursor.json` 交叉校验。
+  和 `attempt_disposition.record` 的调用点——第 1 层只判定，不写）、`--force-takeover`、`run_resumed` 事件、`heval/attempt_cursor.json` 交叉校验。
 * **第 3 层**：链的续跑（代边界就是天然 checkpoint；被 kill 的一代没有 `promotion.json`，
   "丢弃这一代、从 incumbent 继续"必须是一条有记录的合法路径）。
 * 不做 watchdog：第一版只做幂等可重入的启动，自动化交给运维。

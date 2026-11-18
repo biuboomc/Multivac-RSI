@@ -1,0 +1,323 @@
+"""What a run directory is still worth once its controller is gone (platform line, 11-19).
+
+Layer 0 answers whether the previous controller is really gone. These say, per
+thing, what may be continued and what has to be written off -- because a formal
+run is 39-93 hours and 30 evaluation attempts, and "something in here is
+inconsistent, start again" throws away days of real measurement.
+
+What was missing, and why each fact is the fact it is:
+
+* **A resume was all-or-nothing and silent about the reason.** Every failure
+  inside ``EvalBroker._restore_state`` becomes the one message "saved broker
+  state cannot be restored", and ``Budget._load_existing`` refuses the whole
+  ledger over a single unparseable line. An operator could not tell a torn last
+  line -- a controller killed mid-append -- from a tampered receipt, and those
+  two call for opposite decisions.
+* **The Broker's orphan rule refused the very case a resume is for.** Any
+  directory under ``heval/evaluation_runs/`` without a saved attempt identity
+  refuses the whole session, and a controller killed between
+  ``backend.evaluate`` creating that directory and the next state write leaves
+  exactly one of those.
+* **Nothing could say "this attempt was written off."** Only references had a
+  retired list; an abandoned candidate attempt had nowhere to be recorded, so
+  the decision could not be made durably even once someone made it.
+
+The quota needs no new machinery and deliberately gets none: ``completed_attempts``
+is ``len(_history) + reserved``, so an attempt that died before it was scored
+never spent a slot, and its re-score takes the slot it never took.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from rsiplat.adapters import EvaluationReceipt
+from rsiplat.attempt_disposition import latest, record, written_off
+from rsiplat.eval_broker import EvalBroker, EvalBrokerError
+from rsiplat.evaluation_backend import (EvaluationCapabilities, ThreadedEvaluationBackend,
+                                        evaluation_state_digest)
+from rsiplat.host import Host
+from rsiplat.run_resumability import ABANDON, BLOCKED, OK, WARN, inspect_run
+
+from fakes import FakeGpuBackend
+from test_eval_broker_adapter import _external_package
+
+
+def _package(tmp_path):
+    """The configured external evaluator from ``test_eval_broker_adapter``: fast and real."""
+    script = tmp_path / "evaluate.py"
+    script.write_text("import json,sys; json.dump({'metrics': {'accuracy': 0.75}}, open(sys.argv[1], 'w'))",
+                      encoding="utf-8")
+    return _external_package({
+        "adapter": "command", "suite": "external-suite", "candidate_kind": "code",
+        "metrics": [{"id": "accuracy", "direction": "maximize", "public": True}],
+        "feedback": "aggregate",
+        "evaluator_runtime": {"command": [sys.executable, str(script), "{receipt}"],
+                              "fingerprint": "eval@sha256:test"}})
+
+
+def _run_with_one_scored_attempt(tmp_path):
+    """A real run directory: real authority, real ledger, one really scored attempt."""
+    package = _package(tmp_path)
+    host = Host.from_task_package(package, FakeGpuBackend(), tmp_path / "run", defer_evaluation=True)
+    (host.workspace / "solver.py").write_text("print(42)", encoding="utf-8")
+    broker = EvalBroker.open_from_package(package, workroot=host.workspace,
+                                          run_dir=host.run_dir / "heval")
+    ack = broker.submit_attempt({"kind": "code", "path": "solver.py",
+                                 "rationale": "configured evaluator", "changed_surface": "solver"})
+    assert ack["accepted"] is True
+    run_dir = host.run_dir
+    host.close()
+    return run_dir, ack["attempt_id"]
+
+
+def _evaluation_state(root, attempt_id, *, state="completed"):
+    """One real persisted evaluation, written by the real bridge.
+
+    ``state`` rewrites it the way ``test_evaluation_running_recovery`` does: a
+    re-signed document is the only honest way to produce a running one, because
+    an unsigned document is refused before anything looks at its state.
+    """
+    capabilities = EvaluationCapabilities("custom", modalities={"llm"}, candidate_kinds={"weights"})
+    target = {"adapter": "custom", "modality": "llm", "candidate_kind": "weights",
+              "metrics": [{"id": "score"}], "evaluator_runtime": {"fingerprint": "fixed-evaluator"},
+              "execution_context": {"candidate_sha256": "cand-" + attempt_id}}
+    receipt = EvaluationReceipt("custom", "fixed-evaluator", "cand-" + attempt_id, {"score": 0.5})
+    backend = ThreadedEvaluationBackend(
+        lambda asked: SimpleNamespace(score=lambda *a, **kw: receipt), capabilities)
+    try:
+        handle = backend.evaluate("candidate", target, run_dir=root / "evaluation_runs" / attempt_id)
+        assert backend.wait(handle, timeout_s=10).state == "completed"
+    finally:
+        backend.close()
+    path = handle.run_dir / "backend_state.json"
+    if state != "completed":
+        body = json.loads(path.read_text(encoding="utf-8"))
+        body.pop("sha256")
+        body.update(state=state, receipt=None, ended_at=None, failure=None)
+        body["sha256"] = evaluation_state_digest(body)
+        path.write_text(json.dumps(body), encoding="utf-8")
+    return path
+
+
+# ---- the run as a whole -----------------------------------------------------
+def test_a_run_whose_controller_is_gone_can_be_continued(tmp_path):
+    run_dir, attempt_id = _run_with_one_scored_attempt(tmp_path)
+    verdict = inspect_run(run_dir)
+
+    assert verdict.resumable and verdict.blockers == ()
+    assert verdict.facet("authority").verdict == OK
+    assert verdict.facet("ledger").reason == "replayable"
+    assert verdict.facet("agent_context").verdict == OK
+    assert verdict.facet("broker").reason == "every_attempt_accounted"
+    scored = verdict.attempt(attempt_id)
+    assert scored.disposition == "scored" and scored.reason == "in_history_with_score"
+    assert "attempts: scored=1" in verdict.public_message
+    # A controller that vanished writes no conclusion of its own; that absence
+    # is the normal state of a run worth continuing, not a fault.
+    assert verdict.facet("verdict_record").reason == "no_conclusion_written"
+
+
+def test_a_torn_ledger_tail_blocks_a_resume_and_says_so(tmp_path):
+    """The one thing a resume cannot fix by itself, and the one it must not fix silently.
+
+    ``Budget._load_existing`` refuses the whole ledger over one unparseable
+    line. A row that reached fsync is spent GPU time, so nothing here truncates
+    anything: it reports that the last line is torn, and the decision is an
+    operator's.
+    """
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    with (run_dir / "ledger.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write('{"ts": 1763')  # a controller killed mid-append
+
+    verdict = inspect_run(run_dir)
+    ledger = verdict.facet("ledger")
+    assert not verdict.resumable and ledger.verdict == BLOCKED
+    assert ledger.reason == "torn_tail" and "line" in ledger.detail["detail"]
+    assert "ledger (torn_tail)" in verdict.public_message
+
+
+def test_a_damaged_authority_blocks_everything(tmp_path):
+    """Without the authority nothing can prove what this run was supposed to be."""
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    path = run_dir / "control" / "authority.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["configuration"]["task_spec"]["task_id"] = "something-else"
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    verdict = inspect_run(run_dir)
+    assert not verdict.resumable
+    assert verdict.facet("authority").reason == "integrity_mismatch"
+
+
+def test_a_run_a_live_controller_still_owns_has_nothing_to_resume(tmp_path):
+    from rsiplat.run_takeover import claim_ownership, process_start_ticks
+    if process_start_ticks() is None:
+        pytest.skip("this host has no readable /proc: liveness cannot be observed")
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    claim_ownership(run_dir)
+
+    verdict = inspect_run(run_dir)
+    assert not verdict.resumable
+    assert verdict.facet("ownership").reason == "process_alive"
+
+
+def test_released_storage_cannot_be_continued(tmp_path):
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    (run_dir / "control" / "storage_release.json").write_text("{}", encoding="utf-8")
+
+    verdict = inspect_run(run_dir)
+    assert not verdict.resumable and verdict.facet("storage").reason == "released"
+
+
+def test_leases_the_dead_controller_still_held_are_reported_without_blocking(tmp_path):
+    """They are layer 2's first job, not a reason to refuse: the run is fine, the cards are not."""
+    from rsiplat.compute.held_leases import HeldLeases, held_dir
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    HeldLeases(held_dir(run_dir)).record({"lease_id": "lease-1", "state": "ready", "role": "train",
+                                          "gpu": 2, "handle": "job-1", "backend": "fake"})
+
+    verdict = inspect_run(run_dir)
+    held = verdict.facet("held_leases")
+    assert verdict.resumable, "held compute is something to release, not a reason to refuse"
+    assert held.verdict == WARN and held.detail == {"leases": 1, "gpu": 2, "states": ["ready"]}
+
+
+def test_a_generation_that_started_and_never_reported_is_abandoned_not_blocking(tmp_path):
+    """``chain.json`` is the one place a step that never came back is already legible."""
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    chain = run_dir / "control" / "self_iteration" / "chain.json"
+    chain.parent.mkdir(parents=True, exist_ok=True)
+    chain.write_text(json.dumps({
+        "schema_version": "rsiplat.self_iteration.chain.v1", "run_id": "r", "subject": "weights",
+        "incumbent": {"run_dir": str(run_dir), "generation_index": 0},
+        "generations": [{"generation_id": "gen0", "generation_index": 0, "ok": True, "promoted": True},
+                        {"generation_id": "gen1", "generation_index": 1}]}), encoding="utf-8")
+
+    verdict = inspect_run(run_dir)
+    facet = verdict.facet("chain")
+    assert verdict.resumable and facet.verdict == ABANDON
+    assert facet.reason == "generation_never_reported" and facet.detail["generations"] == ["gen1"]
+
+
+# ---- the attempts -----------------------------------------------------------
+def test_a_receipt_that_still_verifies_itself_is_believed_not_re_scored(tmp_path):
+    """Self-verifying evidence is the whole point: re-scoring it would spend a 2.5 h evaluation twice."""
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    _evaluation_state(run_dir / "heval", "att-finished")
+
+    verdict = inspect_run(run_dir)
+    item = verdict.attempt("att-finished")
+    assert item.disposition == "trusted_receipt"
+    assert item.reason == "receipt_self_verified_without_saved_identity"
+    assert item.candidate_sha256 == "cand-att-finished"
+    assert verdict.resumable, "a believable receipt is not a reason to refuse"
+
+
+def test_a_receipt_that_does_not_match_its_own_digest_is_orphaned(tmp_path):
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    path = _evaluation_state(run_dir / "heval", "att-damaged")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["receipt"]["metrics"]["score"] = 0.99  # a better score, unsigned
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    verdict = inspect_run(run_dir)
+    item = verdict.attempt("att-damaged")
+    assert item.disposition == "orphaned" and item.reason == "evaluation_state_integrity_mismatch"
+    assert verdict.facet("broker").reason == "attempts_to_write_off"
+
+
+@pytest.mark.parametrize("resume_running", [False, True])
+def test_a_running_evaluation_is_only_resumable_by_a_backend_that_says_so(tmp_path, resume_running):
+    """``resume_running`` is declared by one evaluation in the tree, and claiming it falsely re-runs a scorer."""
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    _evaluation_state(run_dir / "heval", "att-running", state="running")
+
+    item = inspect_run(run_dir, resume_running=resume_running).attempt("att-running")
+    # Even a backend that can take a running job back cannot take this one: the
+    # Broker's own record of the handle is what died with the controller.
+    assert item.disposition == "orphaned"
+    assert item.reason == ("running_without_a_saved_identity" if resume_running
+                           else "running_and_backend_cannot_resume_running")
+
+
+def test_an_id_claimed_with_nothing_under_it_is_burned_not_orphaned(tmp_path):
+    """There is nothing to re-score: the submission died before the evaluator was asked.
+
+    The id itself can never be used again -- the claim is an exclusive mkdir and
+    nothing in the platform removes it -- so it is reported as spent rather than
+    as work to redo.
+    """
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    (run_dir / "heval" / "attempt_claims" / "att-never-ran").mkdir(parents=True)
+
+    item = inspect_run(run_dir).attempt("att-never-ran")
+    assert item.disposition == "burned" and item.reason == "claimed_without_evaluation"
+    assert item.evaluation_dir is None
+
+
+def test_an_attempt_already_written_off_is_not_offered_for_decision_again(tmp_path):
+    """The run is settled once every lost attempt has a recorded decision."""
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    (run_dir / "heval" / "attempt_claims" / "att-never-ran").mkdir(parents=True)
+    assert inspect_run(run_dir).facet("broker").reason == "attempts_to_write_off"
+
+    record(run_dir / "heval", [{"attempt_id": "att-never-ran", "disposition": "burned",
+                                "reason": "claimed_without_evaluation"}], resume_seq=1)
+    verdict = inspect_run(run_dir)
+    assert verdict.facet("broker").reason == "every_attempt_accounted"
+    assert verdict.facet("broker").detail["already_recorded"] == ["att-never-ran"]
+    assert verdict.attempt("att-never-ran").disposition == "burned", "the fact itself does not change"
+
+
+# ---- the decision has to survive, and the Broker has to honour it -----------
+def test_a_written_off_attempt_no_longer_blocks_the_brokers_restore(tmp_path):
+    """The case a resume exists for was the case the orphan rule refused.
+
+    A controller killed between ``backend.evaluate`` creating the directory and
+    the next state write leaves a directory with no saved identity, and that
+    alone refused the whole session -- 30 attempts' worth of measurement over
+    one lost one. With the decision on record the session restores, and the id
+    stays burned: a re-score comes in under a new derived id.
+    """
+    package = _package(tmp_path)
+    root = tmp_path / "heval"
+    EvalBroker.open_from_package(package, workroot=tmp_path, run_dir=root)
+    _evaluation_state(root, "att-ghost")
+
+    with pytest.raises(EvalBrokerError, match="cannot be restored"):
+        EvalBroker.open_from_package(package, workroot=tmp_path, run_dir=root, resume=True)
+
+    record(root, [{"attempt_id": "att-ghost", "disposition": "orphaned",
+                   "reason": "running_without_a_saved_identity",
+                   "retry_attempt_id": "att-ghost-retry"}], resume_seq=1)
+    resumed = EvalBroker.open_from_package(package, workroot=tmp_path, run_dir=root, resume=True)
+    assert "att-ghost" in resumed._claimed_attempt_ids, (
+        "an abandoned id is explained away, never freed: a re-score needs a new one")
+
+
+def test_the_disposition_journal_is_append_only_and_survives_a_torn_row(tmp_path):
+    root = tmp_path / "heval"
+    record(root, [{"attempt_id": "att-1", "disposition": "orphaned", "reason": "first"}], resume_seq=1)
+    with (root / "attempt_disposition.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write('{"schema": "rsiplat.attempt')  # killed mid-write
+    record(root, [{"attempt_id": "att-1", "disposition": "trusted_receipt", "reason": "second"},
+                  {"attempt_id": "att-2", "disposition": "burned", "reason": "claimed"}], resume_seq=2)
+
+    decided = latest(root)
+    assert decided["att-1"]["disposition"] == "trusted_receipt", "the last decision is the decision"
+    assert decided["att-1"]["resume_seq"] == 2 and decided["att-2"]["disposition"] == "burned"
+    assert written_off(root) == {"att-2"}, "att-1 was written off, then believed after all"
+    assert decided["att-1"]["decided_by"]["pid"], "who decided is on the record"
+
+
+@pytest.mark.parametrize("row", [{"attempt_id": "att-1", "disposition": "probably_fine"},
+                                 {"attempt_id": "../elsewhere", "disposition": "orphaned"}])
+def test_the_journal_refuses_a_row_that_could_explain_away_anything(tmp_path, row):
+    """The Broker reads this file to decide which directories are accounted for."""
+    with pytest.raises(ValueError):
+        record(tmp_path / "heval", [row], resume_seq=1)
+    assert not (tmp_path / "heval" / "attempt_disposition.jsonl").exists()

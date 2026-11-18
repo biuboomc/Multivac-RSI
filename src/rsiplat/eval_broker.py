@@ -1234,7 +1234,18 @@ class EvalBroker:
             # incomplete restoration instead of losing the reservation or
             # starting the evaluator again. Migration requires explicit proof.
             evaluation_root = self._state_path.parent / "evaluation_runs"
-            known = seen | set(handles) | set(candidates) | set(retired)
+            # An attempt a resume wrote off is explained: its directory is there
+            # because a controller was killed between ``backend.evaluate``
+            # creating it and the next state write, and
+            # ``heval/attempt_disposition.jsonl`` records that decision, who
+            # made it and when. Without this, the run a resume exists to rescue
+            # is the run this rule refuses. The id is still burned: it joins
+            # ``known``, which seeds ``_claimed_attempt_ids`` below, so nothing
+            # can submit under it again -- a re-score comes in under a new
+            # derived id, as it must, the claim being an exclusive mkdir that
+            # nothing removes.
+            from rsiplat.attempt_disposition import written_off
+            known = seen | set(handles) | set(candidates) | set(retired) | written_off(self._state_path.parent)
             if evaluation_root.exists() and any(path.is_dir() and path.name not in known for path in evaluation_root.iterdir()):
                 raise ValueError("evaluation directory has no saved attempt identity")
             # Validate primitive state before changing counters or reattaching a

@@ -131,6 +131,24 @@ def _digest(value: object) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def evaluation_state_digest(value: object) -> str:
+    """The digest a persisted evaluation state and its retained target are signed with."""
+    return _digest(value)
+
+
+def evaluation_state_matches_digest(document: Mapping[str, object]) -> bool:
+    """Whether a persisted evaluation state still matches its own ``sha256``.
+
+    One implementation with two readers: the bridge, which refuses to restore a
+    document that does not match, and :mod:`rsiplat.run_resumability`, which
+    only reports what it found. A document with no ``sha256`` at all does not
+    match -- it was never signed, so nothing about it can be believed.
+    """
+    recorded = document.get("sha256")
+    body = {key: value for key, value in document.items() if key != "sha256"}
+    return isinstance(recorded, str) and recorded == _digest(body)
+
+
 def validate_evaluation_receipt(receipt, target, *, candidate_sha256=None) -> EvaluationReceipt:
     """One receipt contract for library bridges, native backends and Broker.
 
@@ -503,9 +521,9 @@ class ThreadedEvaluationBackend:
             return handle
         try:
             document = json.loads((handle.run_dir / "backend_state.json").read_text(encoding="utf-8"))
-            digest = document.pop("sha256")
-            if digest != _digest(document):
+            if not evaluation_state_matches_digest(document):
                 raise EvaluationBackendError("evaluation state integrity mismatch")
+            document.pop("sha256")
             if document.get('state_schema_version')!=STATE_VERSION:raise EvaluationBackendError('unsupported evaluation state schema')
             if (document["schema_version"], document["id"], document["backend"], document["run_dir"]) != (API_VERSION, handle.id, self._capabilities.name, str(handle.run_dir)):
                 raise EvaluationBackendError("evaluation handle identity mismatch")
