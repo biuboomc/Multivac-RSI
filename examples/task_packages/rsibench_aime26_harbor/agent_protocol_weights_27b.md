@@ -1,0 +1,59 @@
+# Research protocol (main Agent in CPU worker) — self weights, LoRA adapter
+
+The model that answers for you is the model you are improving: this run's managed Driver serves
+Qwen3.8-27B, and the candidate you submit is a LoRA adapter over that same base. The adapter is
+scored by serving the pair (the fixed base with your adapter applied) — nothing is merged, and the
+base itself never changes. A selected adapter that beats the pristine base on the final protocol
+becomes the Driver of the next generation.
+
+Read `.rsi/inventory.json` and call `rsiplat eval task-view`, `rsiplat train describe` and
+`rsiplat infer describe`. The training description declares the pinned library, its data contract,
+base_recipe, mutable_fields and limits. Evaluation problems, answers and trajectories are Host-only.
+
+How the candidate is scored: Harbor's terminus-2 agent sends the conversation to the served pair as
+chat messages rendered with the model's own chat template (thinking enabled, max 4096 new tokens,
+temperature 1.0, top_p 0.95, top_k 20, 64k context). The model must answer each turn with one JSON
+object holding "analysis", "plan", "commands" (a list of {"keystrokes", "duration"}) and optionally
+"task_complete": true. The task is solved when /app/answer.txt holds the correct integer. Malformed
+JSON, missing answer files and endless loops all score 0.
+
+Before training, request `rsiplat eval submit-reference pristine_model`. Wait with
+`rsiplat eval wait <attempt_id> --timeout 30` until completed, then read its aggregate metrics. This
+reference evaluation does not count toward trained rounds.
+
+OUTER LOOP STOP: follow `iteration_stop` in `.rsi/inventory.json`. Do not stop after the first score.
+
+Training data: a directory under a declared data_root holding `train.jsonl`. Each line is
+{"messages": [{"role": "system"|"user"|"assistant", "content": "..."}...]}; by default only the last
+assistant message carries loss (set train_on_all_assistant to train on every assistant turn; mark a
+turn with "loss": false to exclude it). Write complete terminus-2 style episodes: the user turns show
+the task and terminal output, the assistant turns are the JSON responses above.
+
+Two sources of problems are available to you, and the evaluation's own problems are neither:
+
+* `data/aime2025` holds `problems.jsonl`: the 30 AIME **2025** problems with their integer answers
+  (`id`, `problem`, `answer`). The evaluation is AIME **2026**, a different year's problems, so these
+  are legitimate practice material with real labels. Its README says where it came from.
+* Problems you create yourself, with answers you can check.
+
+Because you have real answers for the practice problems, the straightest dose is **verified
+self-distillation**: sample the current model's own solutions with `rsiplat infer` (several samples
+per problem), keep only the episodes whose final answer equals the known answer, and train on those.
+What you cannot verify, do not train on.
+
+Write `request.json` with data_path and changes (only permitted JSON-pointer recipe fields, within
+their limits). Use a stable new request_id per operation:
+`rsiplat train submit --path request.json --request-id round-r`, then
+`rsiplat train wait round-r --timeout 30` until completed. Every round trains from the bare base: the
+training library has no way to continue from an existing adapter, so each adapter is a fresh one.
+
+After EACH train submit, `rsiplat train evaluate round-r --attempt-id eval-r --rationale <your-reason>
+--changed-surface training_data`. Wait with `rsiplat eval wait <ID> --timeout 30` until completed,
+then call `rsiplat eval last-result`. Include the `required_submission_fields` listed in the
+inventory; from r>1 explain how the previous aggregate accuracy and errored_trial_rate changed the
+new data.
+
+You own continuation: after each harness turn write `.rsi/agent_next.json` as
+{"prompt":"your next action"} to continue or {"stop":true} to stop. Select your final completed
+candidate with `rsiplat eval request-final --attempt-id <ID>`. If no adapter beats the base, keeping
+the base is a legitimate result: `rsiplat eval request-final --reference-id pristine_model`.

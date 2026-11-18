@@ -1,0 +1,451 @@
+{
+  "schema_version": "rsiplat.run_config.v1",
+  "package": "../task_packages/rsibench_aime26_harbor",
+  "run_dir": "{site:rsi_root}/runs/aime26-w27b-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 172800,
+      "job_prefix": "aime26-w27b"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 21600,
+    "session_id": "aime26-w27b-agent",
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "local_serve",
+      "base_url": "http://managed-driver.invalid/v1",
+      "model": "qwen3-8-27b-driver",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "32768",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "131072",
+      "RSI_DSH_WEB_TOOLS": "disabled"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "vllm-reviewed-context",
+      "options": {},
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "framework_images": {
+    "schema_version": 1,
+    "images": [
+      {
+        "adapter": "vllm_batch",
+        "image": "{site:gpu_vllm_qwen3_5_lora}",
+        "packages": {
+          "vllm": "0.32.0"
+        },
+        "python": "/usr/bin/python3.12",
+        "role": "infer",
+        "smoke_command": [
+          "/usr/bin/python3.12",
+          "-c",
+          "import vllm"
+        ],
+        "source": "prebuilt_verified",
+        "version_package": "vllm"
+      }
+    ]
+  },
+  "inference": {
+    "adapter_config": {
+      "adapter": "vllm_batch",
+      "version": "0.32.0",
+      "python": "/usr/bin/python3.12",
+      "lease": {
+        "image": "{site:gpu_vllm_qwen3_5_lora}",
+        "timeout_s": 10800,
+        "gpu": 1,
+        "cpu": 16,
+        "mem_gb": 192,
+        "disk_gb": 200
+      },
+      "engine_args": {
+        "dtype": "bfloat16",
+        "max_model_len": 32768,
+        "gpu_memory_utilization": 0.85
+      },
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "max_tokens": 4096,
+        "n": 8
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HOME": "/tmp/rsiplat-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache"
+      },
+      "triton_cache_manager": "same_directory"
+    },
+    "models": {
+      "base": {
+        "path": "{self_base}",
+        "sha256": "{self_base_sha256}"
+      }
+    },
+    "training_outputs": true,
+    "input_roots": [
+      "queries"
+    ],
+    "max_items_bytes": 8388608,
+    "max_result_bytes": 33554432,
+    "failure_feedback": "stderr_tail"
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "harbor-weights",
+        "options": {
+          "dataset": {
+            "path": "{site:rsi_root}/source/sources/rsibench/benchmarks/aime/datasets/full_30_2026",
+            "sha256": "bfb216e8e248c7927018cc34bfa65581de6fc1a695de97ed1ce9cadf2ddfed9b"
+          },
+          "agent": {
+            "name": "terminus-2",
+            "model_name": "openai/candidate",
+            "kwargs": {
+              "parser_name": "json",
+              "temperature": 1.0,
+              "max_turns": 200,
+              "suppress_max_turns_warning": true,
+              "model_info": {
+                "max_input_tokens": 65536,
+                "max_output_tokens": 4096,
+                "input_cost_per_token": 0.0,
+                "output_cost_per_token": 0.0
+              },
+              "llm_kwargs": {
+                "api_key": "EMPTY"
+              },
+              "llm_call_kwargs": {
+                "max_tokens": 4096
+              }
+            }
+          },
+          "environment": {
+            "type": "brainbox",
+            "kwargs": {
+              "project": "{site:brainbox_project}",
+              "credential_env": "RSI_BRAINBOX_KEY",
+              "dockerfile_images": {
+                "d637ec69ad42e6a832e8a6ea37867ef100fca8ffdd67f8240c5ff2faa0e55756": "{site:user_images}@sha256:f3077f01b29eebc6745776b84ea13dfc8f71ca4b235c1b70c9ad0ddaa46b72f0"
+              },
+              "cpu": "1",
+              "memory": "2Gi",
+              "lifecycle_minutes": 120,
+              "template_prefix": "rsiplat-harbor",
+              "sandbox_prefix": "rsiplat-aime26",
+              "network": "none",
+              "api_base_env": "RSI_BRAINBOX_API_BASE"
+            }
+          },
+          "proxy": {
+            "codec": "{site:rsi_root}/source/sources/rsibench/backend/e2b_eval/tool_proxy.py",
+            "codec_sha256": "f409e42d9c7402eda53d2359d34d335b5499da5c9b4a375b0d120ec64efcdfad",
+            "fixed": {
+              "max_tokens": 4096,
+              "temperature": 1.0,
+              "top_p": 0.95,
+              "top_k": 20
+            },
+            "max_context": 65536,
+            "max_prompt": 61439,
+            "timeout_s": 1800
+          },
+          "serve": {
+            "image": "{site:gpu_vllm_qwen3_5_lora}",
+            "python": "/usr/bin/python3.12",
+            "gpu": 1,
+            "cpu": 16,
+            "mem_gb": 120,
+            "port": 8000,
+            "ready_timeout_s": 5400,
+            "environment": {
+              "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
+              "XDG_CACHE_HOME": "/tmp/rsiplat-cache",
+              "VLLM_CACHE_ROOT": "/tmp/rsiplat-cache/vllm"
+            },
+            "triton_cache_manager": "same_directory"
+          },
+          "harbor_python": "{site:rsi_root}/source/venvs/harbor-4c66aa6/bin/python",
+          "credential_files": {
+            "RSI_BRAINBOX_KEY": null,
+            "RSI_BRAINBOX_API_BASE": null
+          },
+          "n_attempts": 1,
+          "n_concurrent": 16,
+          "max_parallel_evaluations": 1,
+          "runtime_threads": 64,
+          "execution_timeout_s": 10800,
+          "retry": {
+            "max_retries": 4,
+            "include_exceptions": [
+              "EnvironmentStartTimeoutError",
+              "SandboxInternalException"
+            ],
+            "min_wait_sec": 60,
+            "max_wait_sec": 600,
+            "wait_multiplier": 2
+          },
+          "adapter_base": "{self_base}",
+          "proxy_placement": "serving_lease",
+          "proxy_lease": {
+            "python": "/usr/bin/python3.12",
+            "ready_timeout_s": 900
+          }
+        }
+      },
+      "sources": {
+        "model": {
+          "path": "{self_base}"
+        },
+        "practice": {
+          "path": "{site:rsi_root}/source/sources/aime2025_practice",
+          "files": {
+            "problems.jsonl": "5658f8830819d6fc2a6caf05f442fc57ef0d8c40315a54c3a3c05e9cd6aea778",
+            "SHA256SUMS": "22f93f137d328b40f477a78d5cd369783f30523ac946267f0d7315bb7b77bf4a"
+          }
+        }
+      },
+      "research_services": [
+        "training"
+      ],
+      "agent": {
+        "package_brief": false,
+        "brief": [
+          "package:agent_protocol_weights_27b.md",
+          "package:agent_infer_27b.md"
+        ],
+        "inventory": {
+          "goal": "Improve the LoRA weights of the model that drives this Agent -- Qwen3.8-27B -- on Harbor AIME 2026. Practice on the 30 labelled AIME 2025 problems in data/aime2025 and on problems you create; keep only solutions you verified; train the pinned LoRA SFT recipe; submit the adapter, which is scored served over the fixed base.",
+          "candidate_kind": "weights",
+          "candidate": "a PEFT LoRA adapter (adapter_config.json plus adapter_model.safetensors)",
+          "training_interface": "train.submit/wait/evaluate",
+          "training_description": "rsiplat train describe",
+          "base_model": "/workspace/mount_space/self/base",
+          "practice_problems": "/workspace/mount_space/data/aime2025/problems.jsonl (AIME 2025, with answers)",
+          "eval_profile": "harbor_weights",
+          "served_pair": "the evaluation serves the fixed base with your adapter applied; the base is never modified and nothing is merged",
+          "lineage": "every round trains from the bare base: the training library cannot continue from an adapter"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "source:model",
+            "to": "self/base",
+            "generation": "base",
+            "verify": "training_model",
+            "materialize": "link"
+          },
+          {
+            "from": "source:practice",
+            "to": "data/aime2025",
+            "file_mode": "444"
+          }
+        ],
+        "writable": [
+          "data",
+          "self",
+          "queries"
+        ]
+      },
+      "references": {
+        "pristine_model": {
+          "from": "workspace:self/base"
+        }
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 86400,
+          "gpu_s": 108000,
+          "lease_count": 120,
+          "max_concurrent_leases": 4,
+          "max_gpu_per_lease": 1,
+          "max_concurrent_gpus": 3
+        },
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 1,
+          "max_attempts": 1
+        },
+        "lease_images": {
+          "train": "{site:trl_peft_train_image}",
+          "infer": "{site:gpu_vllm_qwen3_5_lora}",
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        }
+      },
+      "final": {
+        "candidates": [
+          "selected",
+          "pristine_model"
+        ],
+        "report": {
+          "samples": 30,
+          "scope": "fixed final protocol: the selected adapter (served as the fixed Qwen3.8-27B base with that adapter applied) and the pristine base, measured side by side on Harbor AIME 2026 full_30_2026 under the same sampling and the same per-task time limit. The gate scores the same 30 problems with aggregate feedback and the package has no separate held-out split, so the final protocol repeats that measurement rather than transferring to unseen problems; the Agent's practice problems are AIME 2025, which the evaluation never scores."
+        }
+      }
+    }
+  },
+  "training": {
+    "adapter_config": {
+      "adapter": "trl",
+      "version": "1.17.1",
+      "python": "/usr/local/bin/python",
+      "lease": {
+        "image": "{site:trl_peft_train_image}",
+        "timeout_s": 14400,
+        "gpu": 1,
+        "cpu": 8,
+        "mem_gb": 192,
+        "disk_gb": 200
+      }
+    },
+    "model": {
+      "path": "{self_base}",
+      "sha256": "{self_base_sha256}"
+    },
+    "recipe": {
+      "use_peft": true,
+      "lora_r": 8,
+      "lora_alpha": 16,
+      "lora_target_modules": "q_proj,v_proj",
+      "num_train_epochs": 1,
+      "per_device_train_batch_size": 1,
+      "gradient_accumulation_steps": 8,
+      "learning_rate": 0.0001,
+      "max_length": 4096,
+      "bf16": true,
+      "gradient_checkpointing": true,
+      "seed": 23,
+      "report_to": "none",
+      "save_strategy": "no",
+      "logging_steps": 1
+    },
+    "mutable_fields": [
+      "/learning_rate",
+      "/num_train_epochs",
+      "/gradient_accumulation_steps",
+      "/lora_r",
+      "/lora_alpha",
+      "/seed"
+    ],
+    "data_roots": [
+      "data"
+    ],
+    "allow_model_evolution": true,
+    "failure_feedback": "stderr_tail"
+  },
+  "driver_service": {
+    "plugin": "managed-vllm",
+    "options": {
+      "image": "{site:gpu_vllm_qwen3_5_lora}",
+      "model_source": "{self_base}",
+      "runtime_source_root": "{config_dir}/../..",
+      "context": 131072,
+      "output_allowance": 32768,
+      "ttl_s": 259200,
+      "ready_timeout_s": 7200,
+      "cpu": 8,
+      "mem_gb": 64,
+      "python": "/usr/bin/python3.12",
+      "identity_profile": "lifecycle",
+      "tool_parser": "qwen3_coder",
+      "server_args": [
+        "--reasoning-parser",
+        "qwen3",
+        "--default-chat-template-kwargs",
+        "{\"enable_thinking\": true}",
+        "--gpu-memory-utilization",
+        "0.85"
+      ],
+      "environment": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HOME": "/tmp/rsiplat-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
+        "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
+        "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
+      },
+      "adapter_source": "{self_adapter}",
+      "base_revision": "{self_base_revision}"
+    }
+  },
+  "self_iteration": {
+    "subject": "driver_weights",
+    "weights": {
+      "form": "adapter",
+      "lineage": "restart"
+    },
+    "initial": {
+      "base": {
+        "path": "{site:base_model_qwen3_8_27b}",
+        "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+        "sha256": "8bcbfaff14b2b5c1603243474ed25a782ea35f655b3698476f988193b5146d9f"
+      }
+    },
+    "promotion": {
+      "mode": "after_final",
+      "reference": "pristine_model",
+      "metric": "accuracy",
+      "direction": "maximize",
+      "min_delta": 0.13
+    },
+    "generations": 1
+  }
+}
