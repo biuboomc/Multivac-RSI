@@ -66,9 +66,12 @@ from .runner import (
     TaskResult,
     aggregate_task_results,
     desktop_env_digest,
+    task_record_dirname,
     validate_osworld_harness,
 )
 from .target_serving import ServeSettings, TaskSets, served_target, session_endpoint, weights_form
+from .trajectory_seal import (TRAJECTORY_DIRNAME, assert_outside_agent_tree, assert_sealed,
+                              publish, publishable)
 
 
 #: The configuration names the fixed target harness by *source* id, in an
@@ -137,7 +140,9 @@ class OsWorldWeightsScorer:
                  base_model: str | Path, candidate_authorizer=None,
                  forbidden_agent_root: str | Path | None = None,
                  runner_factory=OsWorldUnitRunner, container_host=None,
-                 container_unit: Mapping[str, object] | None = None):
+                 container_unit: Mapping[str, object] | None = None,
+                 trajectory_export: bool = False,
+                 agent_trajectory_root: str | Path | None = None):
         if candidate_authorizer is not None and not callable(candidate_authorizer):
             raise ValueError("candidate_authorizer must be callable")
         self.host = host
@@ -156,6 +161,14 @@ class OsWorldWeightsScorer:
         self.runner_factory = runner_factory
         self.baseline_reference: Path | None = None
         self._base_checked = False
+        #: A weights run has no other source of training data: OSWorld writes no
+        #: trajectory of its own. Exporting is opt-in because the same bytes are
+        #: the held-out measurement's answer sheet.
+        self.trajectory_export = bool(trajectory_export)
+        self.agent_trajectory_root = (Path(agent_trajectory_root).resolve()
+                                      if agent_trajectory_root is not None else None)
+        #: Per-round trajectory facts, for the receipt's metadata.
+        self.last_trajectories: dict[str, object] = {}
         #: Base-checkpoint digests already computed in this run, by identity.
         self._base_digests: dict[tuple, str] = {}
         #: Per-round serving facts, for the receipt's metadata.
@@ -207,6 +220,47 @@ class OsWorldWeightsScorer:
             self._base_checked = True
         return bound
 
+    def _trajectory_root(self, run_dir: str | Path) -> Path | None:
+        """Where this round's trajectories go: the Host's run directory, always.
+
+        Publishing a copy an Agent may read is a separate step, so the export
+        itself never writes into the Agent's workspace -- for the practice split
+        either.
+        """
+        if not self.trajectory_export:
+            return None
+        root = Path(run_dir) / "trajectories"
+        assert_outside_agent_tree(root, self.forbidden_agent_root)
+        return root
+
+    def _after_round(self, runner, tasks, *, split: str, trajectories: Path | None) -> None:
+        """Publish what this split allows, then certify that nothing else leaked.
+
+        ``assert_sealed`` runs whether or not anything was published and whether
+        or not the export is on: it is the check that survives a mistake made
+        somewhere else, so a held-out round is the most important time to run it.
+        """
+        facts: dict[str, object] = {"split": split, "exported": trajectories is not None}
+        if trajectories is not None:
+            facts.update({"written": int(getattr(runner, "trajectories_written", 0)),
+                          "failed": int(getattr(runner, "trajectories_failed", 0)),
+                          "steps": int(getattr(runner, "trajectory_steps", 0))})
+        if (trajectories is not None and self.agent_trajectory_root is not None
+                and publishable(split, gate=self.gate_split)):
+            published = 0
+            for task in tasks:
+                source = trajectories / task_record_dirname(task) / TRAJECTORY_DIRNAME
+                if not source.is_dir():
+                    continue
+                publish(source, self.agent_trajectory_root / task_record_dirname(task),
+                        split=split, gate=self.gate_split,
+                        agent_root=self.forbidden_agent_root or self.agent_trajectory_root)
+                published += 1
+            facts["published_tasks"] = published
+        facts["seal"] = assert_sealed(self.forbidden_agent_root, self.task_sets,
+                                      gate=self.gate_split)
+        self.last_trajectories = facts
+
     def _assert_inputs_unchanged(self, split: str) -> None:
         self.task_sets.assert_unchanged(self.source_root, split)
         # The harness is the constant of a weights run: a round that measured a
@@ -254,7 +308,11 @@ class OsWorldWeightsScorer:
             self.last_serving = {**facts, "purpose": "reference" if baseline else "candidate",
                                  "split": split}
             runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
-            return runner.evaluate(self.harness_path, tasks, endpoint, record_dir=Path(run_dir))
+            trajectories = self._trajectory_root(run_dir)
+            results = runner.evaluate(self.harness_path, tasks, endpoint, record_dir=Path(run_dir),
+                                      trajectory_root=trajectories)
+            self._after_round(runner, tasks, split=split, trajectories=trajectories)
+            return results
 
 
 class OsWorldWeightsAdapter:
@@ -323,6 +381,8 @@ class OsWorldWeightsAdapter:
              "task_records": task_record_count(run_dir),
              "purpose": "reference" if reference else "candidate", "split": split,
              "gain_basis": gain_basis, "serving": dict(self.scorer.last_serving),
+             # Counts and the seal's verdict; never a prompt, a reply or a task name.
+             "trajectories": dict(self.scorer.last_trajectories),
              "outcomes": task_outcomes(results)},
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)
@@ -387,7 +447,8 @@ class OsWorldWeightsEvaluation:
                  vm_cpus: int = 4, vm_ram_gb: int = 4, vm_mem_gb: int = 6, vm_disk_size_gb: int = 32,
                  vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
                  network: str = "default", relay_port: int = 18790, max_invalid_replies: int | None = None,
-                 egress: Mapping[str, object] | None = None, base_revision: str | None = None):
+                 egress: Mapping[str, object] | None = None, base_revision: str | None = None,
+                 trajectory_export: bool = False, agent_trajectory_path: str | None = None):
         for name, value in (("source", source), ("split", split), ("harness_source", harness_source)):
             if not isinstance(value, str) or not value:
                 raise ValueError("OSWorld weights evaluation requires " + name)
@@ -395,6 +456,23 @@ class OsWorldWeightsEvaluation:
             raise ValueError("OSWorld source and harness_source must each name one configured source")
         if target_runtime != TARGET_RUNTIME:
             raise ValueError("OSWorld evaluator supports only target_runtime=osworld")
+        if type(trajectory_export) is not bool:
+            raise ValueError("OSWorld trajectory_export must be a boolean")
+        if agent_trajectory_path is not None:
+            # Inside the Agent's own workspace, named relatively, so a
+            # configuration cannot point the published copy at an arbitrary
+            # path -- and only the practice split is ever published there.
+            if not isinstance(agent_trajectory_path, str) or not agent_trajectory_path:
+                raise ValueError("OSWorld agent_trajectory_path must be a non-empty string")
+            candidate = Path(agent_trajectory_path)
+            if candidate.is_absolute() or ".." in candidate.parts:
+                raise ValueError("OSWorld agent_trajectory_path is a relative path inside the "
+                                 "Agent workspace, with no parent references")
+            if not trajectory_export:
+                raise ValueError("OSWorld agent_trajectory_path has nothing to publish unless "
+                                 "trajectory_export is on")
+        self.trajectory_export = bool(trajectory_export)
+        self.agent_trajectory_path = agent_trajectory_path
         if base_revision is not None and (not isinstance(base_revision, str) or not base_revision):
             raise ValueError("OSWorld base_revision must be a non-empty string")
         self.source_name, self.split, self.target_runtime = source, split, target_runtime
@@ -532,6 +610,9 @@ class OsWorldWeightsEvaluation:
             serve=self.serve, driver=self.driver, driver_transport=self.driver_transport,
             harness_path=self.harness_path, base_model=self.base_model, candidate_authorizer=authorize,
             forbidden_agent_root=workspace,
+            trajectory_export=self.trajectory_export,
+            agent_trajectory_root=(None if self.agent_trajectory_path is None or workspace is None
+                                   else Path(workspace) / self.agent_trajectory_path),
             container_host=self.container_host, container_unit=self.container_unit)
         register_osworld_weights_evaluation(
             registry, scorer=self.scorer, fingerprint=self.fingerprint,

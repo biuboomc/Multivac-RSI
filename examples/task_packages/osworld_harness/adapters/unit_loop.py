@@ -23,7 +23,11 @@ fields (score, executed-action count, action kinds, invalid-reply count, a
 fixed error category, timings, and a bounded manifest of what upstream left in
 this task's cache: relative path, size and digest, never contents).
 Instructions, screenshots, model text and typed content stay in this
-container, apart from an explicitly requested first screenshot written to a
+container unless the Host asks for a trajectory (``trajectory_dir``), which is
+how a weights run gets training data at all; the Host decides per split whether
+any of it may be read by an Agent, because a held-out split's trajectory names
+tasks the Agent must not see. Otherwise they stay here, apart from an
+explicitly requested first screenshot written to a
 container path.
 """
 from __future__ import annotations
@@ -247,9 +251,71 @@ def system_prompt(harness: str) -> str:
     )
 
 
+#: A trajectory is the only place a weights run can get training data from:
+#: the target's own prompts and replies. Nothing else in this loop leaves the
+#: unit, so this is written only when the Host asks for it, and the Host decides
+#: per split where -- if anywhere -- a copy may be read by an Agent. A held-out
+#: split's trajectory names tasks the Agent must not see.
+TRAJECTORY_SCHEMA = "rsiplat.osworld.trajectory.v1"
+
+#: Bounds, so one task cannot fill the unit's disk or the run directory. A step
+#: is a 1920x1080 PNG plus a little text; 60 steps is above max_steps for every
+#: shipped profile.
+MAX_TRAJECTORY_STEPS = 60
+MAX_TRAJECTORY_BYTES = 256 * 1024 * 1024
+
+
+class TrajectoryWriter:
+    """One directory per task: a step's screenshot, its prompt and its reply.
+
+    The reply is written before it is parsed, so a reply that yields no legal
+    action is in the trajectory too -- for a weights run those are exactly the
+    steps worth training away from.
+    """
+
+    def __init__(self, root: object, *, max_steps: int = MAX_TRAJECTORY_STEPS,
+                 max_bytes: int = MAX_TRAJECTORY_BYTES):
+        self.root = Path(str(root))
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.max_steps, self.max_bytes = int(max_steps), int(max_bytes)
+        self.steps = 0
+        self.bytes = 0
+        self.truncated = False
+
+    def step(self, *, instruction: str, harness: str, recent_actions: Sequence[str],
+             screenshot: bytes, reply: str) -> None:
+        if self.steps >= self.max_steps or self.bytes >= self.max_bytes:
+            self.truncated = True
+            return
+        index = self.steps
+        name = "step-%03d" % index
+        shot = self.root / (name + ".png")
+        try:
+            shot.write_bytes(bytes(screenshot))
+            document = {
+                "schema": TRAJECTORY_SCHEMA, "step": index,
+                "instruction": instruction, "harness": harness,
+                "recent_action_kinds": list(recent_actions[-6:]),
+                "screenshot": shot.name, "screenshot_bytes": len(screenshot),
+                "reply": reply,
+            }
+            text = json.dumps(document, ensure_ascii=False, sort_keys=True)
+            (self.root / (name + ".json")).write_text(text, encoding="utf-8")
+        except OSError:
+            # A trajectory is never worth failing a scored task for.
+            self.truncated = True
+            return
+        self.steps += 1
+        self.bytes += len(screenshot) + len(text.encode("utf-8"))
+
+    def facts(self) -> dict[str, object]:
+        """Receipt-safe: counts and bytes, never a prompt or a reply."""
+        return {"steps": self.steps, "bytes": self.bytes, "truncated": self.truncated}
+
+
 def request_action(model: Mapping[str, object], *, harness: str, instruction: str, screenshot: bytes,
                    recent_actions: Sequence[str], max_tokens: int, width: int, height: int,
-                   timeout_s: float) -> list[tuple[str, str]]:
+                   timeout_s: float, trajectory: "TrajectoryWriter | None" = None) -> list[tuple[str, str]]:
     """Ask the target model for the next actions through the evaluator's loopback endpoint.
 
     Every action is validated before any runs, so an invalid one spends the
@@ -280,6 +346,11 @@ def request_action(model: Mapping[str, object], *, harness: str, instruction: st
             raise ValueError("content is not text")
     except (HTTPError, URLError, OSError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
         raise ModelRequestFailure("model_request_failed") from error
+    if trajectory is not None:
+        # Before parsing: a reply that yields no legal action is a step a
+        # weights run wants in its data, and ``extract_actions`` can raise.
+        trajectory.step(instruction=instruction, harness=harness, recent_actions=recent_actions,
+                        screenshot=screenshot, reply=text)
     return [action_to_command(action, width=width, height=height) for action in extract_actions(text)]
 
 
@@ -429,6 +500,12 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
     actions: list[str] = []
     invalid_limit = request.get("max_invalid_replies")
     limits = request.get("screenshot_limits") or {}
+    trajectory = (TrajectoryWriter(request["trajectory_dir"],
+                                   max_steps=int(request.get("trajectory_max_steps")
+                                                 or MAX_TRAJECTORY_STEPS),
+                                   max_bytes=int(request.get("trajectory_max_bytes")
+                                                 or MAX_TRAJECTORY_BYTES))
+                  if request.get("trajectory_dir") else None)
     max_bytes = int(limits.get("max_bytes", _DEFAULT_SCREENSHOT_MAX_BYTES))
 
     sys.path.insert(0, str(request["source_root"]))
@@ -483,7 +560,8 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
                             model, harness=harness, instruction=str(task["instruction"]),
                             screenshot=bytes(screenshot), recent_actions=actions,
                             max_tokens=int(request["model_max_tokens"]), width=width, height=height,
-                            timeout_s=min(float(model["timeout_s"]), max(1.0, deadline - time.monotonic())))
+                            timeout_s=min(float(model["timeout_s"]), max(1.0, deadline - time.monotonic())),
+                            trajectory=trajectory)
                     except ModelResponseInvalid:
                         # Upstream: no action, the step is spent, ask again.
                         result["invalid_replies"] = int(result["invalid_replies"]) + 1
@@ -523,6 +601,8 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
         result["action_kinds"] = {kind: actions.count(kind) for kind in sorted(set(actions))}
         try:
             result["artifacts"] = cache_artifacts(request.get("cache_dir"))
+            if trajectory is not None:
+                result["trajectory"] = trajectory.facts()
         except Exception:
             result["artifacts"] = {"files": [], "count": 0, "bytes": 0, "truncated": False}
         try:

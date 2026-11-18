@@ -66,6 +66,14 @@ _VM_DISK = "/System.qcow2"
 _NETWORKS = frozenset({"default", "none"})
 #: One record per task, in the round's own evaluation directory.
 TASK_RECORD_SCHEMA = "rsiplat.osworld.task-record.v1"
+
+#: What a trajectory directory may contain once it is out of the unit. The unit
+#: writes ``step-000.png`` and ``step-000.json``; anything else in there did not
+#: come from :class:`unit_loop.TrajectoryWriter`, and a scored run does not copy
+#: unexamined bytes out of a unit into its run directory.
+TRAJECTORY_MEMBER = re.compile(r"^step-\d{3}\.(png|json)$")
+MAX_TRAJECTORY_FILES = 2 * 60
+MAX_TRAJECTORY_BYTES = 256 * 1024 * 1024
 TASK_RECORD_FILE = "result.json"
 #: A record holds scalars and references only; this bounds it even so.
 MAX_TASK_RECORD_ARTIFACTS = 64
@@ -527,8 +535,47 @@ def parse_loop_result(stdout: str) -> dict[str, object]:
             "error": error[:80] if isinstance(error, str) else None, "screenshot_invalid": facts,
             "action_kinds": _action_kinds(value.get("action_kinds")),
             "artifacts": _artifact_manifest(value.get("artifacts")),
+            "trajectory": _trajectory_facts(value.get("trajectory")),
             "timings": {str(key): float(item) for key, item in timings.items()
                         if isinstance(item, (int, float)) and not isinstance(item, bool)}}
+
+
+def _trajectory_facts(value: object) -> dict[str, object]:
+    """The unit's own counts, in their structural shape only."""
+    if not isinstance(value, Mapping):
+        return {}
+    steps, size = value.get("steps"), value.get("bytes")
+    return {"steps": steps if type(steps) is int and steps >= 0 else 0,
+            "bytes": size if type(size) is int and size >= 0 else 0,
+            "truncated": bool(value.get("truncated"))}
+
+
+def validate_trajectory_export(root: str | Path) -> dict[str, object]:
+    """What the Host actually received, or a refusal.
+
+    A unit is the least trusted thing in a round, so the export is checked
+    rather than believed: every entry a regular file whose name the unit's
+    writer produces, no symlink, no directory, and both counts bounded. A
+    trajectory that fails this is left where it is for inspection and reported
+    as a failure; it is never deleted and never made Agent-visible.
+    """
+    base = Path(root)
+    entries = sorted(base.iterdir()) if base.is_dir() else []
+    files, size = 0, 0
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_file():
+            raise OsWorldRunnerError("trajectory_member_not_a_file")
+        if not TRAJECTORY_MEMBER.match(entry.name):
+            raise OsWorldRunnerError("trajectory_member_unexpected")
+        files += 1
+        size += entry.stat().st_size
+        if files > MAX_TRAJECTORY_FILES or size > MAX_TRAJECTORY_BYTES:
+            raise OsWorldRunnerError("trajectory_too_large")
+    shots = sum(1 for entry in entries if entry.name.endswith(".png"))
+    documents = sum(1 for entry in entries if entry.name.endswith(".json"))
+    if shots != documents:
+        raise OsWorldRunnerError("trajectory_step_incomplete")
+    return {"steps": documents, "files": files, "bytes": size}
 
 
 def task_record_dirname(task: TaskSpec) -> str:
@@ -602,6 +649,9 @@ class OsWorldUnitRunner:
         #: Records written and records a filesystem refused, for the round's receipt.
         self.records_written = 0
         self.records_failed = 0
+        self.trajectories_written = 0
+        self.trajectories_failed = 0
+        self.trajectory_steps = 0
 
     # ---------------------------------------------------------------- pieces
     def _exec(self, name: str, argv: Sequence[str], *, timeout_s: float, input_text: str | None = None,
@@ -675,7 +725,8 @@ class OsWorldUnitRunner:
     def run_task(self, loop: str, task: TaskSpec, *, harness: str, endpoint: DriverEndpoint | None = None,
                  scripted_actions: Sequence[Mapping[str, object]] | None = None,
                  screenshot_to: str | Path | None = None,
-                 record_dir: str | Path | None = None) -> TaskResult:
+                 record_dir: str | Path | None = None,
+                 trajectory_to: str | Path | None = None) -> TaskResult:
         """One task on a fresh VM container; ``scripted_actions`` replaces the model (smoke tests only).
 
         ``screenshot_to`` copies the task's first screenshot out of the unit --
@@ -684,6 +735,11 @@ class OsWorldUnitRunner:
         ``record_dir``, when given, receives this task's own record
         (:func:`task_record`): without it a round keeps only its aggregate, and
         which task changed between two rounds cannot be told afterwards.
+
+        ``trajectory_to``, when given, receives this task's prompts, screenshots
+        and replies. It is the only way a weights run can obtain training data,
+        and it is the caller's business -- not this runner's -- whether the split
+        being scored may be shown to an Agent.
         """
         if (endpoint is None) == (scripted_actions is None):
             raise ValueError("an OSWorld task runs with a model endpoint or a scripted action list")
@@ -696,6 +752,7 @@ class OsWorldUnitRunner:
         timings: dict[str, float] = {}
         steps, score, scored, error, invalid = 0, 0.0, False, None, 0
         shot = None
+        trajectory: Mapping[str, object] | None = None
         kinds: Mapping[str, int] = {}
         artifacts: Mapping[str, object] = _empty_artifacts()
         timed_out = False
@@ -713,6 +770,7 @@ class OsWorldUnitRunner:
                 "model": self._model(endpoint) if endpoint is not None else None,
                 "scripted_actions": list(scripted_actions) if scripted_actions is not None else None,
                 "screenshot_path": work + "/first.png" if screenshot_to is not None else None,
+                "trajectory_dir": work + "/trajectory" if trajectory_to is not None else None,
             }
             self._put_text(loop, work + "/task.json", payload.decode("utf-8"))
             self._put_text(loop, work + "/request.json", json.dumps(request), secrets=secrets)
@@ -736,6 +794,20 @@ class OsWorldUnitRunner:
                 timings.update(parsed["timings"])
                 if screenshot_to is not None:
                     self.containers.copy_out(loop, work + "/first.png", Path(screenshot_to), secrets=secrets)
+                if trajectory_to is not None:
+                    # Out before the work directory is removed, then checked
+                    # before anything is said about it. In its own handler: a
+                    # trajectory is an observation of the task and must not be
+                    # able to change what the task scored, or a refused export
+                    # would move agent_error_rate.
+                    try:
+                        target = Path(trajectory_to)
+                        target.mkdir(parents=True, exist_ok=True)
+                        self.containers.copy_out(loop, work + "/trajectory", target,
+                                                 contents=True, secrets=secrets)
+                        trajectory = validate_trajectory_export(target)
+                    except (OsWorldRunnerError, ContainerCommandError, OSError):
+                        trajectory = None
         except OsWorldRunnerError as failure:
             error = str(failure)
         except ContainerCommandError:
@@ -746,6 +818,12 @@ class OsWorldUnitRunner:
             self._exec(loop, ["rm", "-rf", "--", work], timeout_s=60, check=False)
         timings["task_s"] = round(time.monotonic() - started, 3)
         self.timings.append(timings)
+        if trajectory_to is not None:
+            if trajectory is None:
+                self.trajectories_failed += 1
+            else:
+                self.trajectories_written += 1
+                self.trajectory_steps += int(trajectory.get("steps") or 0)
         outcome = TaskResult(category=task.category, task_id=task.task_id, score=score, scored=scored, steps=steps,
                              elapsed_s=timings["task_s"], error=error, invalid_replies=invalid,
                              screenshot_invalid=shot, action_kinds=kinds, artifacts=artifacts, timed_out=timed_out)
@@ -756,14 +834,25 @@ class OsWorldUnitRunner:
         return outcome
 
     def evaluate(self, harness_path: str | Path, tasks: Sequence[TaskSpec], endpoint: DriverEndpoint, *,
-                 record_dir: str | Path | None = None) -> list[TaskResult]:
-        """Every task of one candidate, each leaving its own record under ``record_dir``."""
+                 record_dir: str | Path | None = None,
+                 trajectory_root: str | Path | None = None) -> list[TaskResult]:
+        """Every task of one candidate, each leaving its own record under ``record_dir``.
+
+        With ``trajectory_root``, each task also leaves its prompts, screenshots
+        and replies under ``<root>/<task directory>/trajectory``. Whether the
+        split being scored may be exported at all, and whether any of it may be
+        read by an Agent, is decided by the caller.
+        """
         harness = _harness_prompt(Path(harness_path).resolve())
         root = Path(record_dir) if record_dir is not None else None
+        trajectories = Path(trajectory_root) if trajectory_root is not None else None
         with self.loop(endpoint) as loop:
-            return [self.run_task(loop, task, harness=harness, endpoint=endpoint,
-                                  record_dir=None if root is None else root / task_record_dirname(task))
-                    for task in tasks]
+            return [self.run_task(
+                loop, task, harness=harness, endpoint=endpoint,
+                record_dir=None if root is None else root / task_record_dirname(task),
+                trajectory_to=(None if trajectories is None
+                               else trajectories / task_record_dirname(task) / "trajectory"))
+                for task in tasks]
 
 
 def aggregate_task_results(results: Sequence[TaskResult]) -> dict[str, float]:
@@ -778,7 +867,8 @@ def aggregate_task_results(results: Sequence[TaskResult]) -> dict[str, float]:
 
 
 __all__ = [
-    "DriverEndpoint", "MAX_TASK_RECORD_ARTIFACTS", "MAX_TASK_RECORD_BYTES", "ModelRequestFailure",
+    "DriverEndpoint", "MAX_TASK_RECORD_ARTIFACTS", "MAX_TASK_RECORD_BYTES",
+    "MAX_TRAJECTORY_BYTES", "MAX_TRAJECTORY_FILES", "ModelRequestFailure",
     "OsWorldProviderUnavailable", "OsWorldRunnerError", "OsWorldUnitRunner", "RunnerSettings",
     "TASK_PROFILE_SCHEMA", "TASK_RECORD_FILE", "TASK_RECORD_SCHEMA", "TARGET_RUNTIME", "TaskResult", "TaskSpec",
     "UPSTREAM_COMMIT", "UPSTREAM_REPOSITORY", "aggregate_task_results", "desktop_env_digest", "load_task_profile",

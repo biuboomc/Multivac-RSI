@@ -442,7 +442,10 @@ def test_the_unit_loop_attaches_to_the_sibling_vm_and_reports_structure_only():
         {"score": 1, "scored": True, "steps": 2, "error": None, "timings": {"x": 1}, "instruction": "dropped"}))
     assert parsed == {"score": 1.0, "scored": True, "steps": 2, "invalid_replies": 0, "error": None,
                       "screenshot_invalid": None, "timings": {"x": 1.0}, "action_kinds": {},
-                      "artifacts": {"files": [], "count": 0, "bytes": 0, "truncated": False}}
+                      "artifacts": {"files": [], "count": 0, "bytes": 0, "truncated": False},
+                      # A loop that was not asked for a trajectory reports none; one that
+                      # was reports counts only, never a prompt or a reply.
+                      "trajectory": {}}
     assert runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
         {"score": 0, "scored": True, "steps": 1, "invalid_replies": 3, "error": None}))["invalid_replies"] == 3
     with pytest.raises(runner.OsWorldRunnerError, match="loop_result_invalid"):

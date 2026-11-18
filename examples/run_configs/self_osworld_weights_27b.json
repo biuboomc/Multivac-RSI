@@ -119,6 +119,8 @@
         "options": {
           "source": "osworld",
           "harness_source": "target_harness",
+        "trajectory_export": true,
+        "agent_trajectory_path": "data/trajectories",
           "base_model": "{self_base}",
           "base_revision": "{self_base_revision}",
           "split": "practice_n1_v1",
