@@ -561,6 +561,9 @@ _TAIL_KEYS = frozenset({"error", "execution_error"})
 #: the first 240 characters of each, which on v02gpu-c2-aime26h-20261118d cut
 #: every round's reason mid-sentence; the whole text goes to a file beside the
 #: journal (:data:`FULL_TEXT_SUFFIX`) and the row says where (:data:`FULL_TEXT_KEY`).
+#: These two are redacted by the controller's real secret values
+#: (:func:`_redact_values`), not by :data:`_SECRET_MARKERS`: a prefix rule cut
+#: prose at "task-07", "risk-averse" or "disk-bound" (each holds ``sk-``).
 FULL_TEXT_FIELDS = frozenset({"declared", "rationale"})
 #: Reserved, like :data:`TRUNCATION_KEY`: ``{field: pointer}`` for a field cut
 #: in the row whose whole text is beside it -- ``file`` (beside the journal),
@@ -596,6 +599,18 @@ def _strip_secrets(text: str) -> str:
     if cut < len(s):
         s = s[:cut] + "…"
     return s
+
+
+def _redact_values(text: str) -> str:
+    """``text`` with every secret value the controller holds replaced, by value (``rsiplat.failure_text``).
+
+    The values are the environment variables the launcher marked as
+    credentials, those plugins and the Driver declared, and any whose name
+    says it is one -- the rule failure texts already follow. Ordinary words
+    that merely contain ``sk-`` or ``bearer `` are left as written.
+    """
+    from rsiplat import failure_text
+    return failure_text.redact(str(text or ""), failure_text.secret_values())
 
 
 def _limit_for(key: str) -> int:
@@ -657,15 +672,20 @@ class TrajectoryJournal:
         """Where the full texts of :data:`FULL_TEXT_FIELDS` go, beside the journal."""
         return self.path.with_name(self.path.stem + FULL_TEXT_SUFFIX)
 
-    def _keep_full(self, event: str, key: str, value: str) -> dict[str, Any] | None:
-        """Keep a field's whole text beside the journal when the row cuts it; the row's pointer.
+    def _keep_full(self, event: str, key: str, full: str) -> dict[str, Any] | None:
+        """Keep a field's whole (already redacted) text beside the journal when the row cuts it.
 
-        Stripped of secret markers as the row's own text is. Bounded per text
-        (:data:`FULL_TEXT_CHARS`) and per file (:data:`FULL_TEXT_FILE_BYTES`);
-        past the file's bound the pointer says the text was not kept rather
-        than pointing at nothing. A failure to write never fails the row.
+        Returns the row's pointer. Bounded per text (:data:`FULL_TEXT_CHARS`)
+        and per file (:data:`FULL_TEXT_FILE_BYTES`, read from the file's size,
+        never from its contents); past the bound, or on any failure to write,
+        the pointer says the text was not kept and why. Nothing here can fail
+        the row: a controller killed mid-write leaves a torn last line, which
+        the next write closes off before adding its own.
+
+        The file is not read back to deduplicate. One process keeps a text
+        once however many rows quote it (method, evidence and submit carry the
+        same reason); a resumed controller may keep it once more.
         """
-        full = _strip_secrets(value)
         if len(full) <= _limit_for(key):
             return None
         kept = full[:FULL_TEXT_CHARS]
@@ -675,40 +695,39 @@ class TrajectoryJournal:
         with self._texts_lock:
             try:
                 if self._kept is None:
-                    self._kept, self._kept_bytes = set(), 0
-                    if self.texts_path.is_file():
-                        for line in self.texts_path.read_text(encoding="utf-8").splitlines():
-                            try:
-                                item = json.loads(line)
-                            except json.JSONDecodeError:
-                                continue
-                            if isinstance(item, dict) and isinstance(item.get("sha256"), str):
-                                self._kept.add(item["sha256"])
-                        self._kept_bytes = self.texts_path.stat().st_size
+                    self._kept = set()
+                    self._kept_bytes = self.texts_path.stat().st_size if self.texts_path.is_file() else 0
                 if digest in self._kept:
                     return pointer
                 line = json.dumps({"ts": _utc_now(), "event": str(event), "field": key, "sha256": digest,
                                    "chars": len(full), "text": kept}, ensure_ascii=False) + "\n"
-                size = len(line.encode("utf-8"))
-                if self._kept_bytes + size > FULL_TEXT_FILE_BYTES:
+                data = line.encode("utf-8")
+                torn = False
+                if self._kept_bytes:
+                    with self.texts_path.open("rb") as fh:
+                        fh.seek(-1, 2)
+                        torn = fh.read(1) != b"\n"
+                if self._kept_bytes + len(data) + int(torn) > FULL_TEXT_FILE_BYTES:
                     return {"kept": False, "chars": len(full), "reason": "the full-text file reached its bound"}
                 self.texts_path.parent.mkdir(parents=True, exist_ok=True)
-                with self.texts_path.open("a", encoding="utf-8") as fh:
-                    fh.write(line)
+                with self.texts_path.open("ab") as fh:
+                    fh.write((b"\n" if torn else b"") + data)
                 self._kept.add(digest)
-                self._kept_bytes += size
+                self._kept_bytes += len(data) + int(torn)
                 return pointer
-            except OSError as error:
+            except Exception as error:  # noqa: BLE001 - keeping the whole text must never fail the row
                 return {"kept": False, "chars": len(full), "reason": type(error).__name__}
 
     def full_text(self, sha256: str) -> str | None:
-        """A kept text by its digest, or None."""
-        if not self.texts_path.is_file():
+        """A kept text by its digest, or None; a torn or undecodable line is skipped."""
+        try:
+            data = self.texts_path.read_bytes()
+        except OSError:
             return None
-        for line in self.texts_path.read_text(encoding="utf-8").splitlines():
+        for raw in data.splitlines():
             try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
+                item = json.loads(raw.decode("utf-8"))
+            except ValueError:
                 continue
             if isinstance(item, dict) and item.get("sha256") == sha256 and isinstance(item.get("text"), str):
                 return item["text"]
@@ -729,13 +748,20 @@ class TrajectoryJournal:
                     row[key] = head
                 continue
             if isinstance(val, str):
+                if key in FULL_TEXT_FIELDS:
+                    # The Agent's own words: redacted by real secret values,
+                    # summarised in the row, kept whole beside it.
+                    full = _redact_values(val)
+                    text = full[:_limit_for(key)]
+                    if text:
+                        row[key] = text
+                        pointer = self._keep_full(event, key, full)
+                        if pointer is not None:
+                            row.setdefault(FULL_TEXT_KEY, {})[key] = pointer
+                    continue
                 text = _redact_tail(val) if key in _TAIL_KEYS else _redact(val, _limit_for(key))
                 if text:
                     row[key] = text
-                    if key in FULL_TEXT_FIELDS:
-                        pointer = self._keep_full(event, key, val)
-                        if pointer is not None:
-                            row.setdefault(FULL_TEXT_KEY, {})[key] = pointer
             elif isinstance(val, bool):
                 row[key] = val
             elif isinstance(val, (int, float)):

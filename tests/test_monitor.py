@@ -121,7 +121,10 @@ def test_evidence_requires_rationale_and_last_result():
     assert ok.decision is MonitorDecision.ALLOW
 
 
-def test_journal_drops_gold_and_keeps_error_tail(tmp_path: Path):
+def test_journal_drops_gold_and_keeps_error_tail(tmp_path: Path, monkeypatch):
+    # The Agent's rationale is redacted by the controller's real secret values
+    # (rsiplat.failure_text), not by an ``sk-`` prefix: the key below is one.
+    monkeypatch.setenv("JUDGE_API_KEY", "sk-abcdefghijklmnopqrstuvwxyz")
     journal = TrajectoryJournal(tmp_path / "monitor_trajectory.jsonl")
     banner = "Reading additional input from stdin...\n" + ("x" * 400)
     journal.append(
