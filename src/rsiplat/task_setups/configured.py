@@ -845,9 +845,15 @@ class ConfiguredTaskSetup:
                 # (wall_s 259200 over a 172800 package) was refused otherwise.
                 _tighten_only_budget(spec.budget, asked, declared_budget_ceilings(spec))
             spec = replace(spec, budget=replace(spec.budget, **asked))
-        declared = thaw_json(spec.extra.get("iteration_stop")) or thaw_json(
-            (spec.extra.get("run_intent") or {}).get("stop")) or thaw_json(
-            package.host.run_intent.stop)
+        # What the task package asked for, read before any override replaces it.
+        # ``extra.iteration_stop`` is the package's own declaration;
+        # ``run_intent`` is the Agent's projection of the same policy, under
+        # either spelling, and the run intent itself is the last resort.
+        from rsiplat.iteration_stop import budget_mapping
+        declared = (thaw_json(spec.extra.get("iteration_stop"))
+                    or budget_mapping(thaw_json(spec.extra.get("run_intent")) or {},
+                                      label="package run intent iteration budget")
+                    or thaw_json(package.host.run_intent.stop))
         if "stop" in self.overrides:
             spec = replace(spec, extra={**spec.extra, "iteration_stop": thaw_json(self.overrides["stop"])})
         # What the Agent actually gets, what its package asked for, and which
