@@ -236,6 +236,6 @@ def test_designating_does_not_ask_the_policy_that_holds_the_agent_to_its_researc
     """
     item = _fallback_broker(tmp_path, monkeypatch)
     item.iteration_stop = SimpleNamespace(min_attempts=9)
-    with pytest.raises(EvalBrokerError, match='minimum evaluation attempts'):
+    with pytest.raises(EvalBrokerError, match='6 more attempts are required'):
         item.request_final({'attempt_id': 'att-29bbee1373'})
     assert item.designate_unselected('att-29bbee1373')['selected'] is True

@@ -704,6 +704,14 @@ class TrajectoryJournal:
                 "execution_status",
                 "status",
                 "stop_reason",
+                # Why an operation was refused, and why a piece of evidence is
+                # not here. A row that says FAIL and nothing else is not a
+                # record of anything: the refused attempt floor and the two
+                # retention rows all carry their reason and none of it reached
+                # the rendering beside the jsonl.
+                "refused",
+                "error_type",
+                "reason",
                 "error",
             ):
                 if key in row:

@@ -2793,12 +2793,9 @@ class EvalBroker:
         self._reject_profile_path(req)
         if not self._history:
             raise EvalBrokerError("no attempt to finalize", "policy")
-        minimum = int(self.iteration_stop.min_attempts or 1)
-        if len(self._history) < minimum:
-            raise EvalBrokerError(
-                f"minimum evaluation attempts required ({minimum})",
-                "budget",
-            )
+        floor = self._below_attempt_floor("choose a final candidate", attempt_id=aid)
+        if floor is not None:
+            raise EvalBrokerError(floor, "budget")
         held = self._stop_holds_research_open()
         if held is not None:
             # Selecting a candidate ends research for good, so a policy that
@@ -2890,6 +2887,52 @@ class EvalBroker:
             elapsed_s=max(0.0, time.time() - self._started_at_wall),
             target_reached=self._target_attempt_id is not None)
 
+    def _below_attempt_floor(self, operation: str, **row: Any) -> str | None:
+        """Why the Agent may not end its research yet, and what is left of the floor.
+
+        ``min_attempts`` is the one thing an iteration-budget floor is for: it
+        says *iterate at least this many times*. It was enforced here already
+        and said only ``minimum evaluation attempts required (N)`` -- a number
+        with no subject, no count of what remains, and no instruction. And it
+        was raised before any row was written, so a refused selection left no
+        trace at all: a reader of ``monitor_trajectory.jsonl`` saw the submits
+        and then nothing, and could not tell a session that was held to its
+        budget from one that never tried to end.
+
+        References do not count toward this floor. A reference evaluation takes
+        the ``reference_completed`` branch and never reaches ``_history``, so
+        the floor counts the Agent's own candidate attempts and a baseline
+        measured before the Agent started cannot satisfy it.
+
+        Nothing here can trap a session that has to end. This is the Agent's
+        own selection operation; a deadline, a stop file and an operator stop
+        end the session by their own paths and never ask this question, and the
+        Host's own ``designate_unselected`` deliberately does not consult it.
+        An Agent that cannot improve and still has attempts left is refused
+        each time it asks -- which costs it turns, not the run: its session
+        ends on its own clock, and ``overrides.unselected_fallback:
+        best_scored`` or a ``handover_triggers`` ending then designates the
+        best attempt it did measure. Refusing is the lesser harm, because an
+        Agent that stops at attempt one of five has not done the research the
+        run was configured for, and the platform cannot tell "I cannot improve"
+        from "I would rather stop".
+        """
+        completed, minimum = len(self._history), int(self.iteration_stop.min_attempts or 1)
+        if completed >= minimum:
+            return None
+        remaining = minimum - completed
+        reason = (f"this run's Agent iteration budget requires at least {minimum} of your own "
+                  f"completed attempts before you may {operation}; {completed} "
+                  f"{'is' if completed == 1 else 'are'} complete, so {remaining} more "
+                  f"{'attempt' if remaining == 1 else 'attempts'} "
+                  f"{'is' if remaining == 1 else 'are'} required. Keep iterating: improve the "
+                  f"candidate, submit it, read eval.last_result, and select when the floor is met")
+        self.monitor.note_gate("request_final", ok=False, selected=False,
+                               refused="iteration_budget_floor", reason=reason,
+                               completed_attempts=completed, min_attempts=minimum,
+                               attempts_remaining=remaining, **row)
+        return reason
+
     def _stop_holds_research_open(self) -> str | None:
         """Why the stop policy still wants another attempt, if it does.
 
@@ -2925,9 +2968,10 @@ class EvalBroker:
         aid = self._reference_attempts.get(rid)
         if aid is None or self.attempt_status({"attempt_id": aid}).get("status") != "completed":
             raise EvalBrokerError("keeping a reference requires its completed evaluation", "policy")
-        minimum = int(self.iteration_stop.min_attempts or 1)
-        if len(self._history) < minimum:
-            raise EvalBrokerError(f"minimum evaluation attempts required ({minimum})", "budget")
+        floor = self._below_attempt_floor("keep a reference as the final selection",
+                                          attempt_id=aid, reference_id=rid)
+        if floor is not None:
+            raise EvalBrokerError(floor, "budget")
         self._selected_attempt_id = aid
         selection_path = self._run_root() / 'candidate_selection.json'
         selection_path.write_text(json.dumps({'attempt_id':aid,'kind':'reference','reference_id':rid,'selected':True})+'\n',encoding='utf-8')
