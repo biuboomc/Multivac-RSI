@@ -1,13 +1,12 @@
 """A controller that dies must not take its run's compute with it (platform line, 11-19).
 
-**These tests are red by design.** They state what a 39-93 hour run needs from
-the platform when the controller process or the control machine goes away, and
-the mechanism is not there yet. Each one is a fact an operator needs, not a
-shape of an implementation, so a rename of the proposed names
-(``control/compute_leases/open/``, ``rsiplat.run_takeover``) leaves them
-meaningful.
+These state what a 39-93 hour run needs from the platform when the controller
+process or the control machine goes away. They were written red, before the
+mechanism existed; layer 0 of the resume work (:mod:`rsiplat.run_takeover`,
+:mod:`rsiplat.compute.held_leases`, ``Host.start_maintenance``) is what makes
+them pass.
 
-What is missing today, with the evidence that it is missing:
+What was missing, and why each test is the fact it is:
 
 * **A lease a controller holds is in no file.** ``ledger.jsonl`` gets a row only
   when a lease *settles* (``budget.charge_lease``), so a lease that was
@@ -107,6 +106,7 @@ def test_a_lease_past_its_timeout_ends_without_anyone_asking(tmp_path):
         context = host.agent_context()
         lease = context.compute.request(LeaseSpec(role=Role.ENV, image="x", timeout_s=1))
         assert context.compute.wait(lease, timeout_s=5) == LeaseState.READY
+        host.start_maintenance(interval_s=0.5)
         deadline = time.time() + 15
         while time.time() < deadline:
             if any("TIMEOUT" in entry.note for entry in host.ledger.of_kind(LedgerKind.LEASE)):
@@ -147,3 +147,71 @@ def test_an_expired_heartbeat_can_be_taken_over_and_the_handover_is_recorded(tmp
                (run_dir / "control/resume_history.jsonl").read_text(encoding="utf-8").splitlines()]
     assert history[-1]["previous"]["started_at_wall"] == first["started_at_wall"]
     assert history[-1]["verdict"]["reason"] == "heartbeat_expired"
+
+
+def test_another_machines_expired_heartbeat_needs_an_operators_word(tmp_path, monkeypatch):
+    """An expired heartbeat from a host this process cannot see proves nothing.
+
+    The machine may be dead, or the network to it may be. There is no automatic
+    cross-machine arbitration: an operator says so, and that decision is
+    recorded like any other.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    run_takeover.claim_ownership(run_dir)
+    elsewhere = {**run_takeover.owner_record(run_dir), "host": "another-control-host", "boot_id": "another-boot"}
+    (run_dir / run_takeover.OWNER_FILE).write_text(json.dumps(elsewhere), encoding="utf-8")
+    monkeypatch.setattr(run_takeover, "now_wall",
+                        lambda: time.time() + 10 * run_takeover.HEARTBEAT_INTERVAL_S)
+
+    verdict = run_takeover.owner_verdict(run_dir)
+    assert verdict["owned"] is True and verdict["reason"] == "other_machine_needs_force"
+    with pytest.raises(ValueError, match="owns"):
+        run_takeover.claim_ownership(run_dir)
+
+    forced = run_takeover.owner_verdict(run_dir, force=True)
+    assert forced["owned"] is False and forced["reason"] == "forced_takeover"
+    run_takeover.claim_ownership(run_dir, force=True)
+    history = [json.loads(line) for line in
+               (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert history[-1]["verdict"] == {"reason": "forced_takeover", "same_machine": False, "forced": True}
+    assert history[-1]["previous"]["host"] == "another-control-host"
+
+
+def test_the_controller_claims_the_run_directory_before_any_lease(tmp_path, monkeypatch):
+    """The wiring: a controller that got as far as its loop has said who owns the run.
+
+    The configuration is the one from ``test_a_part_edit_refusal_in_the_configured_loop_ends_legibly``,
+    which reaches the configured loop and fails there -- well past the point
+    where leases start being taken.
+    """
+    import os
+    from rsiplat.loop_operations.part_edit import PartEditRefused
+    from rsiplat.run_config import RunConfig, run_from_config
+    from rsiplat import run_takeover
+    from test_loop_host import total
+    from test_run_abort_ending import RSIHUB_LOOP
+    from test_run_config import setup_config, worker_settings
+
+    path, raw = setup_config(tmp_path)
+    raw["agent"].update(transport="compute_worker", worker=worker_settings())
+    loop = json.loads(json.dumps(RSIHUB_LOOP))
+    loop["positions"] = total(loop["positions"])
+    raw.update(loop=loop)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setattr("rsiplat.plugin_reference.metadata.entry_points", lambda: {})
+    config = RunConfig.load(path)
+    monkeypatch.setattr("rsiplat.agent_worker.run_configured_worker",
+                        lambda host, spec, worker, *, stage_dir, on_ready: (
+                            on_ready(host.host_compute(), "lease-loop"), {"ok": True, "stop": "agent"})[1])
+    with pytest.raises(PartEditRefused):
+        run_from_config(config)
+
+    owner = run_takeover.owner_record(config.run_dir)
+    assert owner is not None and owner["pid"] == os.getpid()
+    assert run_takeover.owner_verdict(config.run_dir)["reason"] == "heartbeat_fresh"
+    history = [json.loads(line) for line in
+               (config.run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    claims = [entry for entry in history if entry["event"] == "run_owner_claimed"]
+    assert len(claims) == 1 and claims[0]["previous"] is None and claims[0]["verdict"]["reason"] == "no_owner"

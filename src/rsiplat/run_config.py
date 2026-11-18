@@ -1573,6 +1573,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry,
                                       defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None,
                                       invocation_levels=invocation_levels)
+        # Before any lease: say who owns this run directory, and start the tick
+        # that both sweeps the gateway and beats this controller's heartbeat.
+        # A second controller on the same directory is refused here rather than
+        # discovered by two processes holding the same GPUs.
+        from rsiplat.run_takeover import claim_ownership
+        claim_ownership(config.run_dir)
+        host.start_maintenance()
         from rsiplat.monitoring.runtime import RuntimeObserver
         monitor_observer = RuntimeObserver(host).start()
         host.run_config = config

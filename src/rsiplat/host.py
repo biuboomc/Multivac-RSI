@@ -24,6 +24,7 @@ from rsiplat.compute.backend import ComputeBackend
 from rsiplat.agent_gate import AGENT_GATE_ENV, AGENT_GATE_LISTEN_ENV, AGENT_GATE_TOKEN_ENV, AgentGateServer
 from rsiplat.compute.client import ComputeClient
 from rsiplat.compute.gateway import PolicyGateway, SecretStore
+from rsiplat.compute.held_leases import HeldLeases, held_dir
 from rsiplat.compute.lease import LeaseId, LeaseReceipt, LeaseSpec, LeaseState, Requester, Role
 from rsiplat.feedback import FeedbackChannel
 from rsiplat.generation import GenerationRegistry, PLATFORM_MOUNT_ROOT
@@ -101,6 +102,8 @@ class Host:
     #: The run configuration this Host was started from (``rsiplat.run_config``).
     run_config: object | None = field(default=None, repr=False)
     _trajectory: object | None = field(default=None, repr=False)
+    #: ``(thread, stop_event)`` of the maintenance tick, when one is running.
+    _maintenance: object | None = field(default=None, repr=False)
 
     @classmethod
     def create(cls, task: TaskSpec, backend: ComputeBackend, run_dir: str | Path,
@@ -172,6 +175,7 @@ class Host:
             accounting_group=accounting_root.gateway.accounting_group if accounting_root else None,
             retention_journal=cls._compute_retention_journal(run_dir,budget.ledger,authority,task),
             device_journal=run_dir / "compute_device.jsonl",
+            held_leases=HeldLeases(held_dir(run_dir)),
         )
         archive = Archive(ledger, run_dir / "archive.jsonl")
         feedback = FeedbackChannel(task.feedback)
@@ -839,7 +843,60 @@ class Host:
         self.trajectory_journal().append("unstarted_research_stopped", reason=reason, killed_leases=killed)
         return killed
 
+    def start_maintenance(self, interval_s: float | None = None) -> None:
+        """Sweep expired leases and beat this run's heartbeat, without being asked.
+
+        ``PolicyGateway.sweep`` ends a lease past its timeout and releases an
+        idle GPU, but it only ever ran as a side effect of someone calling
+        ``wait``/``exec``/``state``, and it had no caller of its own anywhere in
+        the platform. A controller that is waiting on a long Agent session asks
+        the gateway nothing for hours, and a controller that has died asks it
+        nothing ever -- which left the backend's placeholder lifetime as the
+        only thing that freed a GPU. The same tick writes the heartbeat
+        :mod:`rsiplat.run_takeover` reads, so "this controller is alive" and
+        "this controller is still minding its leases" are one fact.
+
+        Idempotent; the thread is a daemon and is stopped by :meth:`close`.
+        """
+        import threading
+        from rsiplat.run_takeover import HEARTBEAT_INTERVAL_S, beat
+        if self._maintenance is not None:
+            return
+        period = float(HEARTBEAT_INTERVAL_S if interval_s is None else interval_s)
+        if period <= 0:
+            raise ValueError("maintenance interval must be positive")
+        stop = threading.Event()
+        failed = []
+
+        def tick():
+            while not stop.wait(period):
+                for step, action in (("sweep", self.gateway.sweep), ("heartbeat", lambda: beat(self.run_dir))):
+                    try:
+                        action()
+                    except Exception as error:
+                        if step not in failed:
+                            failed.append(step)
+                            try:
+                                self.ledger.record(LedgerKind.NOTE, ref="run.maintenance", charged=False,
+                                    note="maintenance tick failed; leases are not being swept",
+                                    data={"step": step, "error_type": type(error).__name__})
+                            except Exception:
+                                pass
+
+        thread = threading.Thread(target=tick, name="rsiplat-maintenance", daemon=True)
+        self._maintenance = (thread, stop)
+        thread.start()
+
+    def stop_maintenance(self) -> None:
+        if self._maintenance is None:
+            return
+        thread, stop = self._maintenance
+        self._maintenance = None
+        stop.set()
+        thread.join(timeout=5)
+
     def close(self) -> None:
+        self.stop_maintenance()
         from rsiplat.controller_stop import stop_requested
         if self._layer_action is not None and stop_requested():
             # An operator stop reaches the lower layer before draining evaluations.

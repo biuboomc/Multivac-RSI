@@ -358,6 +358,7 @@ class PolicyGateway:
         device_journal: str | Path | None = None,
         provisioning_timeout_s: float | None = None,
         queue_timeout_s: float | None = None,
+        held_leases=None,
     ):
         self.task = task
         from rsiplat.compute.role_images import configured_role_images
@@ -375,6 +376,11 @@ class PolicyGateway:
         self.secrets = secrets or SecretStore()
         self.generations = generations or GenerationRegistry()
         self.rsi_id: str | None = None
+        #: Where the leases this gateway holds are recorded for a successor
+        #: controller (:mod:`rsiplat.compute.held_leases`). None keeps the old
+        #: behaviour: nothing on disk names a held lease.
+        self.held_leases = held_leases
+        self._held_record_failed = False
         self._caps = backend.capabilities()
         # A role that needs a device this backend's units do not offer can never
         # be served; refuse the run here, before any lease, model call or
@@ -785,6 +791,9 @@ class PolicyGateway:
             try:
                 live.handle = self.backend.provision(resolved)
                 self._persist_retained(live)
+                # The handle exists now, so from here on a successor can
+                # release this lease even if this process never returns.
+                self._record_held(live)
                 try:
                     self._advance_from_backend(live)
                 except BackendObservationError:
@@ -817,6 +826,7 @@ class PolicyGateway:
             live.ready_deadline = rec.state_history[-1][1] + rec.spec.timeout_s
             live.phase, live.phase_at = None, None
             self._persist_retained(live)
+            self._record_held(live)
         elif st in (BackendState.PREEMPTED, BackendState.GONE) and not rec.state.terminal:
             self._fail(live, f"backend reports {st.value}")
         elif (st == BackendState.EXITED and rec.state in (LeaseState.READY, LeaseState.RUNNING)
@@ -1429,6 +1439,44 @@ class PolicyGateway:
             if observation.terminal and live.rec.state==LeaseState.RUNNING:live.rec.transition(LeaseState.READY)
             self._persist_retained(live)
             return observation
+
+    def _record_held(self, live) -> None:
+        """Write what a successor needs to release this lease, if anything is reading.
+
+        A failure here must not end a run that is otherwise fine, but it must
+        not be silent either: the ledger says once that the holdings of this
+        run are no longer being recorded.
+        """
+        if self.held_leases is None or live.handle is None:
+            return
+        from rsiplat.compute.retention import resolved_fingerprint
+        rec = live.rec
+        try:
+            self.held_leases.record({
+                "lease_id": str(rec.id), "state": rec.state.value, "role": rec.spec.role.value,
+                "gpu": int(rec.spec.gpu), "cpu": float(rec.spec.cpu), "mem_gb": int(rec.spec.mem_gb or 0),
+                "timeout_s": int(rec.spec.timeout_s), "requester": getattr(
+                    getattr(live.resolved, "requester", None), "value", None),
+                "backend": self._caps.name, "handle": str(live.handle),
+                "resolved_sha256": resolved_fingerprint(live.resolved),
+                "task_id": self.task.task_id, "run_id": self.task.run_id,
+                "recorded_at_wall": time.time()})
+        except Exception as error:
+            if not self._held_record_failed:
+                self._held_record_failed = True
+                self.budget.ledger.record(LedgerKind.NOTE, ref=str(rec.id), charged=False,
+                    note="held lease records unavailable; a successor cannot release this run's leases",
+                    data={"error_type": type(error).__name__})
+
+    def _drop_held(self, lease_id) -> None:
+        if self.held_leases is None:
+            return
+        try:
+            self.held_leases.drop(str(lease_id))
+        except Exception:
+            # The lease has settled either way; a stale record is reclaimed as a
+            # no-op (its handle is already gone) rather than left to block one.
+            pass
 
     def _persist_retained(self,live):
         if (not self._caps.retained_resources or self.retention_journal is None
@@ -2188,6 +2236,8 @@ class PolicyGateway:
                 self.budget.charge_lease(r)
                 live.accounted = True
                 live.final_receipt = r
+            # Settled: this run no longer holds it, so a successor must not try.
+            self._drop_held(rec.id)
             # As a note, not on the receipt: a settlement entry is pinned to
             # exactly {queued_s, provisioning_s, usage} by operation_evidence
             # and operation_record, and a receipt field the ledger cannot carry
