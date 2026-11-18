@@ -57,6 +57,15 @@ The runner also sets OpenClaw's independent per-model-response deadline via
 task's total deadline: the image otherwise defaults that target-Agent deadline to 30
 seconds, which can prematurely fail a healthy remote-model request.
 
+A task's own OpenClaw run can also hit the `openclaw agent --timeout` deadline
+(a task's `timeout_seconds`, bounded by `task_timeout_s`). The CLI still exits 0
+after that, so the runner reads the gateway's `embedded run timeout` line for
+the session it drives and records the task as a timed-out agent error: its
+`result.json` carries `agent_timed_out`, the cause, and `scored: false`, the
+cut-off workspace is not graded, and the task counts in `agent_error_rate`
+rather than entering `overall_score` as a measured zero. A subagent's own
+timeout, which is logged under that subagent's session id, is not the task's.
+
 `model_max_tokens` is the target Agent's explicit per-request output allowance
 (8192 in the DeepSeek smoke profile). It is written into the custom OpenClaw
 model catalog and matched by the Host proxy's enforced request bound, so an

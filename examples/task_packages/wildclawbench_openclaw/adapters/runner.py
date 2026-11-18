@@ -32,6 +32,9 @@ _ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,127}\Z")
 _TASK_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _PRIVATE_INPUTS = frozenset({"gt"})
 _TRANSCRIPT_PATH = "/root/.openclaw/agents/main/sessions/chat.jsonl"
+#: The OpenClaw session this runner drives per task.  Its gateway lines
+#: carry this id; a subagent's lines carry that subagent's own session id.
+_AGENT_SESSION_ID = "chat"
 _WORKSPACE_PATH = "/tmp_workspace"
 _APP_PATH = "/app"
 _OPENCLAW_CONFIG_PATH = "/root/.openclaw/openclaw.json"
@@ -606,6 +609,38 @@ def _score_from_stdout(value: str) -> dict[str, object]:
     raise ValueError("WildClaw grader emitted no JSON object")
 
 
+#: The gateway line OpenClaw writes when its embedded agent run hits the
+#: ``openclaw agent --timeout`` deadline, verbatim from an evaluated
+#: container (run ``v02cua-wildclaw-smoke-20261117a``)::
+#:
+#:   2026-11-16T21:27:30.921+00:00 [agent/embedded] embedded run timeout: \
+#:     runId=81eafb71-a455-4662-b322-0b5d109de0a6 sessionId=chat timeoutMs=600000
+#:
+#: ``openclaw agent`` still exits 0 after it, so this is the only faithful
+#: record that the task run was cut off instead of finishing.
+_EMBEDDED_RUN_TIMEOUT = re.compile(
+    r"\[agent/embedded\] embedded run timeout: runId=(?P<run>\S+) "
+    r"sessionId=(?P<session>\S+) timeoutMs=(?P<ms>[0-9]+)")
+
+
+def embedded_run_timeout_ms(gateway_output: str | None, *, session_id: str = _AGENT_SESSION_ID) -> int | None:
+    """The deadline, in milliseconds, the evaluated session was cut off at.
+
+    ``None`` when this task's own OpenClaw run did not time out.  The image
+    logs the same line for a subagent run under that subagent's session id;
+    only the session this runner drives ends the task, so match on it and
+    ignore the rest.  The gateway tail is bounded, so this is evidence of a
+    timeout, never evidence of its absence.
+    """
+    if not gateway_output:
+        return None
+    deadline = None
+    for match in _EMBEDDED_RUN_TIMEOUT.finditer(gateway_output):
+        if match.group("session") == session_id:
+            deadline = int(match.group("ms"))
+    return deadline
+
+
 class WildClawOpenClawRunner:
     """Run one candidate workspace through fresh target and verifier containers.
 
@@ -907,7 +942,8 @@ class WildClawOpenClawRunner:
         time.sleep(self.settings.gateway_ready_s)
         timeout = min(task.timeout_seconds, self.settings.task_timeout_s)
         return self._exec(name, ["/bin/bash", "-lc", self._ENV_EXEC, "rsi-wildclaw-agent", _TASK_ENV_PATH,
-                                 "openclaw", "agent", "--session-id", "chat", "--timeout", str(timeout),
+                                 "openclaw", "agent", "--session-id", _AGENT_SESSION_ID,
+                                 "--timeout", str(timeout),
                                  "--message", self._SYSTEM_PROMPT + task.prompt],
                           cwd=_WORKSPACE_PATH, timeout_s=timeout + 30, secrets=secrets, check=False)
 
@@ -1018,6 +1054,7 @@ class WildClawOpenClawRunner:
             delta: dict[str, object] = {}
             agent_result = CommandResult(returncode=-1)
             error: str | None = None
+            timed_out = False
             scored = False
             overall = 0.0
             transcript_text: str | None = None
@@ -1053,10 +1090,19 @@ class WildClawOpenClawRunner:
                     transcript_text = _redact(transcript.read_text(encoding="utf-8", errors="replace"), secrets)
                     delta = workspace_delta(public_input, target_output, input_max_bytes=self.settings.input_max_bytes,
                                             output_max_bytes=self.settings.output_max_bytes)
+                    # An embedded run that hit its deadline leaves a zero exit
+                    # status behind, so without the gateway line a cut-off run
+                    # would be graded like a finished one and its partial
+                    # workspace would enter the metric as a real zero.
+                    embedded_timeout_ms = embedded_run_timeout_ms(gateway_output)
+                    timed_out = agent_result.timed_out or embedded_timeout_ms is not None
                     if agent_result.timed_out:
                         error = "OpenClaw agent timed out"
                     elif agent_result.returncode != 0:
                         error = "OpenClaw agent exited " + str(agent_result.returncode)
+                    elif embedded_timeout_ms is not None:
+                        error = ("OpenClaw embedded run timed out after "
+                                 + str(embedded_timeout_ms) + " ms")
                     if error is None or self.settings.grade_on_agent_error:
                         verifier_workspace = apply_workspace_delta(task.workspace, target_output, delta,
                                                                   root / "verifier-workspace",
@@ -1091,7 +1137,7 @@ class WildClawOpenClawRunner:
                 score = {"overall_score": 0.0, "error": error}
                 overall, scored = 0.0, False
             result = TaskResult(task.id, overall, scored, None if agent_result.timed_out else agent_result.returncode,
-                                agent_result.timed_out, error, time.monotonic() - started, score, delta, transcript_sha)
+                                timed_out, error, time.monotonic() - started, score, delta, transcript_sha)
             self._write_evidence(task_evidence, result=result, transcript_text=transcript_text,
                                  agent_output=agent_output, gateway_output=gateway_output)
             results.append(result)

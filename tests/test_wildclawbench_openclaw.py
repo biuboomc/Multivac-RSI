@@ -988,3 +988,105 @@ def test_the_checker_judges_with_its_own_driver_behind_its_own_transport(tmp_pat
     with pytest.raises(ValueError, match="needs its own judge_driver_transport"):
         scorer(judge_driver=vision)
 
+
+# ------------------------------------------------------------------ embedded run timeouts
+#: The tail of the gateway log of 05_Creative_Synthesis_task_8_repo_to_homepage in
+#: run v02cua-wildclaw-smoke-20261117a (final_evaluation/selected), where a 600 s
+#: embedded-run cap was scored as a real zero.  Reproduced verbatim: detection is
+#: only as good as its match against what the evaluated image actually writes.
+_GATEWAY_EMBEDDED_TIMEOUT = (
+    "2026-11-16T21:27:28.573+00:00 [agents/tool-images] Image resized to fit limits: seg_9.png\n"
+    "2026-11-16T21:27:30.921+00:00 [agent/embedded] embedded run timeout: "
+    "runId=81eafb71-a455-4662-b322-0b5d109de0a6 sessionId=chat timeoutMs=600000\n"
+    "2026-11-16T21:27:30.933+00:00 [agent/embedded] embedded run failover decision: "
+    "runId=81eafb71-a455-4662-b322-0b5d109de0a6 stage=assistant decision=surface_error reason=timeout "
+    "provider=rsi-proxy/[REDACTED] profile=-\n"
+    "2026-11-16T21:27:30.937+00:00 [agent] run 81eafb71-a455-4662-b322-0b5d109de0a6 "
+    "ended with stopReason=toolUse\n"
+    "2026-11-16T21:27:30.942+00:00 Write failed\n"
+)
+#: From v02cua-wildclaw-smoke-20261115b (att-eef09985cf, the jigsaw task): the same
+#: line for a subagent run, under that subagent's own session id, while the task's
+#: own run continued.  That must not be read as the task timing out.
+_GATEWAY_SUBAGENT_TIMEOUT = (
+    "2026-11-14T21:39:11.954+00:00 [agent/embedded] embedded run timeout: "
+    "runId=announce:v1:agent:main:subagent:3a6c2146-7252-4c1b-826a-8c603bc30eac:"
+    "45e1bed2-4140-4e42-9e15-225cb4229f7b sessionId=4b0336e2-68e1-4614-b959-7f836d638da4 timeoutMs=120000\n"
+)
+
+
+def _endpoint(module):
+    return module.ProxyEndpoint("http://127.0.0.1:18790/v1", "agent-scope-key", "glm-5.3-flash", "agent-scope")
+
+
+def test_an_embedded_run_timeout_is_an_agent_error_not_a_graded_zero(tmp_path):
+    module = _runner_module()
+    runner, task, seen = _routing_runner(tmp_path, module)
+    runner._gateway_output = lambda name, *, secrets: _GATEWAY_EMBEDDED_TIMEOUT
+    [result] = runner.evaluate(_workspace(tmp_path / "candidate"), [task], _endpoint(module),
+                               evidence_dir=tmp_path / "evidence")
+    assert result.agent_timed_out is True
+    assert result.error == "OpenClaw embedded run timed out after 600000 ms"
+    # The task's own existing convention for an agent error: not scored, and so
+    # not a measured zero.  ``grade_on_agent_error`` is false by default, so the
+    # cut-off workspace never reaches the checker.
+    assert result.scored is False and result.overall_score == 0.0
+    assert result.score == {"overall_score": 0.0, "skipped": "agent_error"}
+    assert seen["grade_env"] is None
+    evidence = json.loads((tmp_path / "evidence/task-safety_task/result.json").read_text(encoding="utf-8"))
+    assert evidence["agent_timed_out"] is True and evidence["scored"] is False
+    assert evidence["agent_exit_code"] == 0 and "timed out" in evidence["error"]
+    assert module.aggregate_task_results([result]) == {
+        "overall_score": 0.0, "scored_task_rate": 0.0, "agent_error_rate": 1.0,
+    }
+
+
+def test_a_subagent_timeout_leaves_a_finished_task_scored(tmp_path):
+    module = _runner_module()
+    assert module.embedded_run_timeout_ms(_GATEWAY_EMBEDDED_TIMEOUT) == 600000
+    assert module.embedded_run_timeout_ms(_GATEWAY_SUBAGENT_TIMEOUT) is None
+    assert module.embedded_run_timeout_ms(None) is None and module.embedded_run_timeout_ms("") is None
+    runner, task, seen = _routing_runner(tmp_path, module)
+    runner._gateway_output = lambda name, *, secrets: _GATEWAY_SUBAGENT_TIMEOUT
+    [result] = runner.evaluate(_workspace(tmp_path / "candidate"), [task], _endpoint(module),
+                               evidence_dir=tmp_path / "evidence")
+    assert result.scored is True and result.error is None and result.agent_timed_out is False
+    assert seen["grade_env"] is not None
+
+
+def test_the_outer_harness_path_reports_a_timed_out_task_as_an_agent_error(tmp_path):
+    inner, outer = _adapter_module(), _outer_module()
+    # The outer path scores its generated target harness through the very same
+    # target scorer, hence the same runner and the same timeout verdict.
+    assert outer.WildClawBenchScorer is inner.WildClawBenchScorer
+
+    baseline = _workspace(tmp_path / "baseline")
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "outer-baseline-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            return outer.OuterHarnessScore(
+                (
+                    outer.TaskResult("task-a", 0.0, False, 0, True,
+                                     "OpenClaw embedded run timed out after 600000 ms", 1.0,
+                                     {"overall_score": 0.0, "skipped": "agent_error"}),
+                    outer.TaskResult("task-b", 0.8, True, 0, False, None, 1.0),
+                ),
+                {"status": "ok", "turn_status": "ok"},
+            )
+
+    adapter = outer.WildClawBenchOuterHarnessAdapter(
+        FakeScorer(), fingerprint="outer-fp", split="smoke",
+        baseline_receipt_path=tmp_path / "baseline-receipt.json")
+    receipt = adapter.score(
+        baseline,
+        {"split": "smoke", "execution_context": {"purpose": "reference",
+                                                 "candidate_sha256": "outer-baseline-digest"}},
+        run_dir=tmp_path / "reference",
+    )
+    assert receipt.metrics["scored_task_rate"] == 0.5 and receipt.metrics["agent_error_rate"] == 0.5
+    assert receipt.metadata["scored_tasks"] == 1 and receipt.metadata["agent_errors"] == 1
