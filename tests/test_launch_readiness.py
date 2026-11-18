@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = ROOT / "examples/run_configs"
 PLAN_HARNESS = CONFIGS / "aisle_color_001_self_harness.json"
 GPQA_WEIGHTS = CONFIGS / "rsibench_gpqa_configured.json"
+TWO_INFERENCE = CONFIGS / "val_gpqa_two_inference_libraries.json"
 SECRET = "credential-value-that-must-never-be-exported"
 
 
@@ -564,6 +565,19 @@ def test_the_agent_gpu_roles_follow_the_runs_own_access_overrides():
     assert _agent_gpu_roles(with_gpu) == ["infer", "train"]
     setup.overrides = {"agent_requestable": ["env"]}
     assert _agent_gpu_roles(with_gpu, setup) == [], "the run took the Agent's GPU roles away"
+
+
+def test_a_run_whose_role_images_are_probed_at_launch_still_checks(tmp_path, capsys, monkeypatch):
+    """This example's overrides name ``framework:`` role images, probed only at launch.
+
+    Reading the run's access overrides at check time must not resolve those:
+    resolving them refused a configuration that is fine, because nothing has
+    been probed yet when the check runs.
+    """
+    _driver_key(monkeypatch, TWO_INFERENCE)
+    code, report = _check(tmp_path, capsys, TWO_INFERENCE)
+    assert code == 0, report
+    assert report["launch_readiness"]["candidate_production"]["agent_gpu_roles"] == ["infer", "train"]
 
 
 def test_the_gpu_roles_a_run_removes_are_what_the_check_reads(tmp_path, capsys, monkeypatch):

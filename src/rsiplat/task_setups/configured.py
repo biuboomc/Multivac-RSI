@@ -947,7 +947,7 @@ class ConfiguredTaskSetup:
                 target["feedback"] = evaluation["feedback"]
         return goals
 
-    def access_overrides(self, spec):
+    def access_overrides(self, spec, *, lease_images=True):
         """``spec`` with this run's access overrides applied: what the Agent may ask for.
 
         The roles, which of them the Agent may request, the service-only
@@ -955,9 +955,16 @@ class ConfiguredTaskSetup:
         launch check reads the same thing a run will have -- a run that gives
         its Agent a GPU role, or takes one away, decides that here, and
         reading the package's own table instead got both directions wrong.
+
+        ``lease_images`` is for that caller: a ``framework:`` role image names
+        an image this run probes at launch, so resolving one before the launch
+        has probed anything refuses a configuration that is fine
+        (val_gpqa_two_inference_libraries). The launch check asks without it,
+        because a role's image is not what it came to read.
         """
         from rsiplat.spec import TaskSpec
-        if not any(key in self.overrides for key in _ACCESS[:4]):
+        keys = _ACCESS[:4] if lease_images else _ACCESS[:3]
+        if not any(key in self.overrides for key in keys):
             return spec
         raw = spec.to_dict()
         for role, policy in thaw_json(self.overrides.get("roles", {})).items():
@@ -966,7 +973,7 @@ class ConfiguredTaskSetup:
             raw["agent_requestable"] = thaw_json(self.overrides["agent_requestable"])
         if "service_only_roles" in self.overrides:
             raw["extra"]["service_only_roles"] = thaw_json(self.overrides["service_only_roles"])
-        if "lease_images" in self.overrides:
+        if lease_images and "lease_images" in self.overrides:
             raw["extra"]["lease_images"] = {**dict(raw["extra"].get("lease_images", {})), **self._lease_images()}
         return TaskSpec.from_dict(raw)
 

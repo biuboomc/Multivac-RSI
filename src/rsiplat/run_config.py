@@ -1019,7 +1019,9 @@ def _agent_gpu_roles(package, setup=None) -> list[str]:
     spec = package.task_spec
     overrides = getattr(setup, "access_overrides", None)
     if callable(overrides):
-        spec = overrides(spec)
+        # Not the role images: a ``framework:`` image is probed at launch, and
+        # resolving one here refused a configuration that is fine.
+        spec = overrides(spec, lease_images=False)
     return sorted(role.value for role in spec.agent_requestable
                   if int(getattr(spec.roles.get(role), "max_gpu", 0) or 0) > 0)
 
