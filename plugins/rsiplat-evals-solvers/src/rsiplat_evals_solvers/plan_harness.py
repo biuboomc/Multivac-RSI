@@ -39,7 +39,7 @@ checker step after the sessions -- seconds: the packed plans are only copied
 and checked -- still runs one evaluation at a time on the evaluator Host
 (``SolverCheckerRunner``). It is not part of the evaluation identity: the
 fingerprint, the protocol and every score are the same at any setting.
-:meth:`PlanHarnessEvaluation.required_concurrent_leases` says what that holds.
+:meth:`PlanHarnessEvaluation.required_gpu_leases` declares one evaluation's lease.
 """
 from __future__ import annotations
 
@@ -204,25 +204,21 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
 
     # -- the evaluated sessions, declared for the launch preflight ---------------------
 
-    def required_concurrent_leases(self):
-        """The leases the evaluations hold at once on the run's own Host: one env lease per running evaluation.
+    def required_gpu_leases(self):
+        """The lease one evaluation holds on the run's own Host: its sessions' env lease, no GPU.
 
-        Pure data from the constructor's options, in the shape of a
-        ``required_gpu_leases()`` declaration (``{"gpu", "role", "label"}``),
-        one item per lease. Each evaluation takes one env lease for its
-        sessions and releases it before its checker step; with
-        ``max_parallel_evaluations`` N, N of them can be held together, beside
-        the run's own (the Agent's worker, a managed Driver), all under the
-        task package's ``max_concurrent_leases``.
+        Each evaluation takes one env lease for its sessions
+        (``session.cpu``, ``session.mem_gb``) and releases it before its
+        checker step. It holds no GPU, but the gateway counts it against
+        ``max_concurrent_leases`` beside the run's own (the Agent's worker, a
+        managed Driver), and with ``max_parallel_evaluations`` N there are N
+        of them (``rsiplat.launch_readiness.check_lease_demand``).
 
-        The checker's leases are not here: they are taken by the evaluator
-        Host (``bind``), a gateway of its own whose ceiling is
-        ``max(max_concurrent_leases, shards)``, by one evaluation at a time.
+        The checker's leases are not here: the evaluator Host takes them
+        (``bind``), a gateway of its own whose ceiling is
+        ``max(max_concurrent_leases, shards)``, one evaluation at a time.
         """
-        n = self.max_parallel_evaluations
-        return tuple({"gpu": 0, "role": "env",
-                      "label": "the session lease of evaluation %d of %d (max_parallel_evaluations)" % (index, n)}
-                     for index in range(1, n + 1))
+        return ({"gpu": 0, "role": "env", "label": "the evaluated sessions' lease"},)
 
     @classmethod
     def evaluated_session(cls, options, agent_spec):

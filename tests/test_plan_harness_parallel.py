@@ -139,12 +139,13 @@ def test_the_default_runs_one_evaluation_after_another_as_before(tmp_path, monke
         parallel.close(None)
 
 
-def test_each_running_evaluation_is_declared_as_one_env_lease(tmp_path):
-    one = plugin(tmp_path).required_concurrent_leases()
-    assert [(lease["gpu"], lease["role"]) for lease in one] == [(0, "env")]
-    three = plugin(tmp_path, max_parallel_evaluations=3).required_concurrent_leases()
-    assert len(three) == 3 and all(set(lease) == {"gpu", "role", "label"} and lease["gpu"] == 0 for lease in three)
-    assert len({lease["label"] for lease in three}) == 3
+def test_one_evaluation_declares_its_session_lease_and_the_plugin_how_many_run_at_once(tmp_path):
+    from rsiplat import launch_readiness
+    for parallel in (1, 3):
+        evaluation = plugin(tmp_path, max_parallel_evaluations=parallel)
+        lease, = evaluation.required_gpu_leases()
+        assert lease["gpu"] == 0 and lease["role"] == "env" and set(lease) == {"gpu", "role", "label"}
+        assert launch_readiness.declared_parallel_evaluations("p", evaluation) == parallel
 
 
 @pytest.mark.parametrize("value", [0, -1, True, 1.5, "2", None])
