@@ -58,6 +58,12 @@ Each evaluation serves your adapter on a GPU of its own and runs one fresh
 session per `practice` instance under the fixed harness, so an attempt takes
 time: budget it. A job whose training fails costs the lease but no attempt.
 
+You get no GPU of your own: a training job's lease and the GPU an evaluation
+serves your adapter on are the only cards this run has, and both are taken for
+you. You cannot bring up a model to try prompts against, and `rsiplat train`
+plus `rsiplat eval` are the only ways your work reaches a GPU. Reason about the
+data you write; the score comes from the evaluation.
+
 Before your first job, request `rsiplat eval submit-reference pristine_model`
 and wait with `rsiplat eval wait <attempt_id> --timeout 30` until completed.
 That measures the bare base under the same harness -- the number every candidate

@@ -340,8 +340,7 @@
         "lease_images": {
           "env": "{site:agent_runner_image}",
           "worker": "{site:agent_runner_image}",
-          "train": "{site:trl_peft_train_image}",
-          "infer": "{site:gpu_vllm_qwen3_5_lora}"
+          "train": "{site:trl_peft_train_image}"
         },
         "iteration_stop": {
           "mode": "attempts",
@@ -438,6 +437,7 @@
     "data_roots": [
       "data"
     ],
+    "max_parallel": 1,
     "allow_model_evolution": true
   }
 }
