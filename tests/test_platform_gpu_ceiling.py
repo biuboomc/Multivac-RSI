@@ -90,3 +90,17 @@ def test_the_layer_package_at_the_ceiling_passes(tmp_path, capsys, monkeypatch):
     _driver_key(monkeypatch, LAYER_CONFIG)
     code, report = _check(tmp_path, capsys, LAYER_CONFIG)
     assert code == 0, report
+
+
+def test_the_deploy_handover_counts_in_the_sum_with_the_evaluation_allowance():
+    """max_concurrent_gpus=1 with max_concurrent_eval_gpus=7 looked like 8, but the gateway's deploy
+    handover lets the work leases reach max(1, 2) = 2 beside 7 evaluation GPUs: 9 at once."""
+    with pytest.raises(ValueError) as refused:
+        BudgetSpec(wall_s=1, max_concurrent_gpus=1, max_concurrent_eval_gpus=7)
+    message = str(refused.value)
+    assert "(2 with the deploy handover allowance)" in message and "= 9" in message
+    assert "platform ceiling of %d" % PLATFORM_MAX_CONCURRENT_GPUS in message
+    BudgetSpec(wall_s=1, max_concurrent_gpus=1, max_concurrent_eval_gpus=6)
+    BudgetSpec(wall_s=1, max_concurrent_gpus=2, max_concurrent_eval_gpus=6)
+    # Nothing held, nothing to hand over: all eight may be evaluation's.
+    BudgetSpec(wall_s=1, max_concurrent_gpus=0, max_concurrent_eval_gpus=8)

@@ -128,10 +128,17 @@ class BudgetSpec:
             return
         if int(cap) < 0:
             raise ValueError("max_concurrent_eval_gpus cannot be negative")
-        total = int(self.max_concurrent_gpus) + int(cap)
+        conc = int(self.max_concurrent_gpus)
+        # The gateway's deploy handover lets the work leases reach max(conc, 2)
+        # (``Gateway._is_deploy_handover_overlap``), beside the evaluation
+        # allowance: at max_concurrent_gpus=1 the run may hold 2 work GPUs.
+        # With nothing held there is nothing to hand over, so 0 stays 0.
+        work = max(conc, 2) if conc >= 1 else 0
+        total = work + int(cap)
         if total > PLATFORM_MAX_CONCURRENT_GPUS:
+            handover = (" (%d with the deploy handover allowance)" % work) if work != conc else ""
             raise ValueError(
-                f"max_concurrent_gpus={self.max_concurrent_gpus} + "
+                f"max_concurrent_gpus={conc}{handover} + "
                 f"max_concurrent_eval_gpus={int(cap)} = {total} exceeds the platform "
                 f"ceiling of {PLATFORM_MAX_CONCURRENT_GPUS}; separating the two "
                 "allowances does not raise the total"
@@ -140,7 +147,8 @@ class BudgetSpec:
 
 #: Absolute concurrent-GPU ceiling for one run, whatever the budget asks for:
 #: ``max_concurrent_gpus`` is at most this, and with ``max_concurrent_eval_gpus``
-#: the two sum to at most this; the gateway's one-scoring-GPU allowance never
+#: the two sum to at most this -- the work side counted at the ``max(conc, 2)``
+#: the deploy handover allows; the gateway's one-scoring-GPU allowance never
 #: passes it either. 8 is the user's rule of 2026-11-19, "at most eight single
 #: GPUs per run" -- a platform limit on one run, not a site value. This is the
 #: one place the number lives.

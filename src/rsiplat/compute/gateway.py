@@ -604,7 +604,8 @@ class PolicyGateway:
         TRAIN leases already fill ``max_concurrent_gpus=2``, so that request
         was rejected and the run exited with no score. One HEVAL may sit one
         GPU past the configured ceiling. A second HEVAL may not. The platform
-        cap of 4 still holds, and each lease is still at most one GPU.
+        ceiling (``PLATFORM_MAX_CONCURRENT_GPUS``) still holds, and each lease
+        is still at most one GPU.
         """
         if spec.role is not Role.HEVAL:
             return False
