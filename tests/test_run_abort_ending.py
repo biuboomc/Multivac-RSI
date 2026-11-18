@@ -186,7 +186,11 @@ def test_a_part_edit_refusal_in_the_configured_loop_ends_legibly(tmp_path, monke
     assert failure["failure_stage"] == "configured_loop"
     assert failure["stop"] == "configured_loop_error"
     assert failure["abort"] == {"failure_stage": "configured_loop", "error_type": "PartEditRefused",
-                                "session_started": False}
+                                "session_started": False,
+                                # The refusal's own text, which platform code wrote (rsiplat.failure_text).
+                                "error": "this run declared no improvement object, so there is no part to "
+                                         "read or change; declare one in the run's improvement objects",
+                                "error_raised_in": "rsiplat.loop_operations.part_edit"}
     assert [frame["function"] for frame in failure["failure_frames"]][-2:] == ["select", "declaration_of"]
     result = json.loads((config.run_dir / "control/monitor_result.json").read_text())
     assert result["ok"] is False and result["stop"] == "configured_loop_error"

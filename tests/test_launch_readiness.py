@@ -177,6 +177,36 @@ def test_platform_text_is_kept_and_redacted_and_foreign_text_is_withheld(monkeyp
     assert raising_module(raised.value) is None and failure_text(raised.value) == {}
 
 
+def test_a_declared_key_under_an_ordinary_name_is_redacted(tmp_path, capsys, monkeypatch):
+    """``JUDGE_SK`` looks like no secret; the plugin's declaration is what marks it."""
+    from rsiplat import failure_text as module
+    from rsiplat.plugin_reference import resolve
+    monkeypatch.setattr(module, "_DECLARED", set())
+    monkeypatch.setenv("JUDGE_SK", SECRET)
+    with pytest.raises(ValueError) as raised:
+        resolve("rsiplat.task_setups", ("echoes-" + SECRET,))
+    assert SECRET in failure_text(raised.value)["error"], "not marked yet: kept, as before"
+    _driver_key(monkeypatch, PLAN_HARNESS)
+    _declare(monkeypatch, ["JUDGE_SK"])
+    code, _report = _check(tmp_path, capsys, PLAN_HARNESS)
+    assert code == 0 and "JUDGE_SK" in module._DECLARED
+    assert failure_text(raised.value)["error"].endswith("echoes-" + REDACTED + "; found 0 "
+                                                        "(nothing installed in rsiplat.task_setups has that name)")
+
+
+def test_a_run_declares_its_driver_key_for_redaction(tmp_path, monkeypatch):
+    from rsiplat import failure_text as module
+    from rsiplat.run_config import _declare_run_secrets
+    from test_run_config import setup_config
+    monkeypatch.setattr(module, "_DECLARED", set())
+    path, raw = setup_config(tmp_path)
+    raw["agent"]["driver"]["api_key_env"] = "DRIVER_SK"
+    path.write_text(json.dumps(raw))
+    _declare_run_secrets(RunConfig.load(path))
+    monkeypatch.setenv("DRIVER_SK", SECRET)
+    assert SECRET in secret_values()
+
+
 def test_a_refusal_is_kept_whole_and_long_text_is_bounded():
     assert failure_text(LaunchRefusal("names only")) == {"error": "names only"}
     from rsiplat.failure_text import TEXT_LIMIT
@@ -283,7 +313,7 @@ def test_a_driver_and_a_training_lease_cannot_share_one_gpu():
         readiness.check_gpu_demand(budget, held=[("the managed Driver service 'managed-vllm'", 1)],
                                    on_demand=[("a training lease (trl)", 1)], ceilings={"max_concurrent_gpus"})
     message = refused.value.public_message
-    assert "a training lease (trl) needs 1 GPU while the managed Driver service 'managed-vllm' 1 is held" in message
+    assert "a training lease (trl) needs 1 GPU while the managed Driver service 'managed-vllm' (1 GPU) is held" in message
     assert "max_concurrent_gpus=1" in message and "task package declares" in message
     fits = readiness.check_gpu_demand(BudgetSpec(wall_s=10, max_concurrent_gpus=2),
                                       held=[("driver", 1)], on_demand=[("training", 1)])

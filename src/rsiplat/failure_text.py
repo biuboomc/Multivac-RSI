@@ -38,14 +38,30 @@ MIN_SECRET_LENGTH = 6
 TEXT_LIMIT = 2000
 REDACTED = "[REDACTED]"
 
+#: Variable names this process was told hold secrets (plugins' declared
+#: environment, the Driver's key variable); see :func:`declare_secret_names`.
+_DECLARED: set[str] = set()
+
 #: Modules (by ``__name__``) whose messages may be recorded.
 _PLATFORM_PREFIXES = ("rsiplat.", "rsiplat_")
+
+
+def declare_secret_names(names: Iterable[str]) -> None:
+    """Remember variable names whose values are secrets, for every later redaction in this process.
+
+    The launch check and the run's startup call this with what plugins declare
+    they read (``required_environment()``) and the Driver's ``api_key_env``, so
+    a key under a name that does not look like one (``JUDGE_SK``) is still
+    redacted by value.
+    """
+    _DECLARED.update(name for name in names if isinstance(name, str) and name)
 
 
 def secret_values(environ: Mapping[str, str] | None = None, *, names: Iterable[str] = ()) -> set[str]:
     """Every value in ``environ`` that is a secret, by its variable's name."""
     environ = os.environ if environ is None else environ
     marked = {name.strip() for name in str(environ.get(CREDENTIAL_NAMES_ENV) or "").split(",") if name.strip()}
+    marked.update(_DECLARED)
     marked.update(names)
     values = set()
     for name, value in environ.items():
@@ -119,4 +135,5 @@ def failure_text(error: BaseException, *, environ: Mapping[str, str] | None = No
     return out
 
 
-__all__ = ["CREDENTIAL_NAMES_ENV", "REDACTED", "failure_text", "raising_module", "redact", "secret_values"]
+__all__ = ["CREDENTIAL_NAMES_ENV", "REDACTED", "declare_secret_names", "failure_text", "raising_module", "redact",
+           "secret_values"]

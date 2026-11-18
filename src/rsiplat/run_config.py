@@ -883,6 +883,8 @@ class RunConfig:
         required = readiness.declared_environment(providers)
         if spec.driver.api_key_env:
             required.setdefault(spec.driver.api_key_env, []).append("agent.driver api_key_env")
+        from rsiplat.failure_text import declare_secret_names
+        declare_secret_names(required)
         training_adapters = self._training_adapters() if self.training else {}
         # Every check runs, and every refusal is reported together: an operator
         # who fixes the first should not meet the second on the next launch.
@@ -1313,6 +1315,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     from rsiplat.host import Host
     from rsiplat.task_setup import DefaultTaskSetup, validate_setup,validate_research_bindings
     package = config.check()
+    _declare_run_secrets(config)
     if resume is not None and config.driver_service:
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
     restored = resume.validate(config) if resume is not None else None
@@ -1388,6 +1391,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         bind_package_root = getattr(setup, "bind_package_root", None)
         if bind_package_root is not None:
             bind_package_root(config.package)
+        _declare_run_secrets(config, setup)
         validate_backend=getattr(setup,'validate_backend',None)
         if validate_backend is not None:validate_backend(backend)
         if resume is not None and resume.research_recovery=='tracked':
@@ -2119,6 +2123,28 @@ def _failure_detail(error):
                 out["failed_name_on"] = type(held).__name__
         break
     return out
+
+
+def _declare_run_secrets(config, setup=None):
+    """Tell redaction which variables hold this run's secrets (rsiplat.failure_text).
+
+    The Driver's ``api_key_env`` and whatever the evaluation plugin declares it
+    reads, so a key exported under a name that does not look like one is still
+    removed from any error text the run reports. Never raises.
+    """
+    try:
+        from rsiplat.failure_text import declare_secret_names
+        from rsiplat.launch_readiness import declared_environment
+        names = []
+        driver = AgentProcessSpec.from_mapping(thaw_json(config.agent)).driver
+        if driver.api_key_env:
+            names.append(driver.api_key_env)
+        plugin = getattr(setup, "_plugin", None)
+        if plugin is not None:
+            names.extend(declared_environment([("evaluation plugin", plugin)]))
+        declare_secret_names(names)
+    except Exception:  # noqa: BLE001 - redaction bookkeeping must not fail a run
+        pass
 
 
 def _failure_message(error):

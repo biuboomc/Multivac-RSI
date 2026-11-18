@@ -277,8 +277,15 @@ def test_without_score_only_the_group_is_an_ordinary_agent_scorer(tmp_path):
 
 # The shipped example ----------------------------------------------------------
 
-def test_the_shipped_example_passes_the_plugin_preflight():
+def test_the_shipped_example_passes_the_plugin_preflight(monkeypatch):
     config = RunConfig.load(EXAMPLE, overlay=site_patch(EXAMPLE))
+    # The launch check requires the Driver's key variable in the controller's
+    # environment (rsiplat.launch_readiness); a value stands in for it here.
+    from rsiplat.agent_process import AgentProcessSpec
+    from rsiplat.config_snapshot import thaw_json
+    key = AgentProcessSpec.from_mapping(thaw_json(config.agent)).driver.api_key_env
+    if key:
+        monkeypatch.setenv(key, "driver-key-for-the-check")
     findings = {}
     config.check_plugins(findings)
     capability = findings["evaluation_capabilities"]

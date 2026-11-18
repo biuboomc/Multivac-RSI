@@ -139,7 +139,7 @@ def check_gpu_demand(budget, *, held: Iterable[tuple[str, int]], on_demand: Iter
     refusals = ["%s asks for %d GPU, over max_gpu_per_lease=%d%s" % (label, gpu, per, where("max_gpu_per_lease"))
                 for label, gpu in (*held, *on_demand) if gpu > per]
     standing = sum(gpu for _label, gpu in held)
-    holders = " + ".join("%s %d" % (label, gpu) for label, gpu in held if gpu > 0)
+    holders = " + ".join("%s (%d GPU)" % (label, gpu) for label, gpu in held if gpu > 0)
     if standing > concurrent:
         refusals.append("the leases held for the whole session need %d GPU at once (%s), over"
                         " max_concurrent_gpus=%d%s" % (standing, holders, concurrent, where("max_concurrent_gpus")))
