@@ -348,7 +348,7 @@
         ],
         "report": {
           "samples": 30,
-          "scope": "fixed final protocol: three arms measured side by side (avg@4) on Harbor AIME 2026 full_30_2026 with the fixed Qwen3.5-4B-Base weights, the same sampling and the same per-task time limit -- the selected harness, the gen0 reference harness, and the no_harness control (examples/self_iteration/aime26_harness_none, which applies nothing). The harness reaches the model as the token proxy's system message (delivery system_prompt), so every arm reads the same task statement; the gate scores the same 30 problems with aggregate feedback and the package has no separate held-out split"
+          "scope": "fixed final protocol: three arms measured side by side (avg@4) on Harbor AIME 2026 full_30_2026 with the fixed Qwen3.8-27B weights -- the same weights that drive the Agent, the same sampling and the same per-task time limit -- the selected harness, the gen0 reference harness, and the no_harness control (examples/self_iteration/aime26_harness_none, which applies nothing). The harness reaches the model as the token proxy's system message (delivery system_prompt), so every arm reads the same task statement; the gate scores the same 30 problems with aggregate feedback and the package has no separate held-out split"
         }
       }
     }

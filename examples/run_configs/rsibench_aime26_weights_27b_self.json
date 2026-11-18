@@ -314,7 +314,7 @@
           "lease_count": 300,
           "max_concurrent_leases": 4,
           "max_gpu_per_lease": 1,
-          "max_concurrent_gpus": 3
+          "max_concurrent_gpus": 4
         },
         "stop": {
           "mode": "attempts",
@@ -362,12 +362,16 @@
       "use_peft": true,
       "lora_r": 8,
       "lora_alpha": 16,
-      "lora_target_modules": "q_proj,v_proj",
+      "lora_target_modules": [
+        "q_proj",
+        "v_proj"
+      ],
       "num_train_epochs": 1,
       "per_device_train_batch_size": 1,
       "gradient_accumulation_steps": 8,
       "learning_rate": 0.0001,
       "max_length": 4096,
+      "dtype": "bfloat16",
       "bf16": true,
       "gradient_checkpointing": true,
       "seed": 23,
@@ -379,8 +383,6 @@
       "/learning_rate",
       "/num_train_epochs",
       "/gradient_accumulation_steps",
-      "/lora_r",
-      "/lora_alpha",
       "/seed"
     ],
     "data_roots": [

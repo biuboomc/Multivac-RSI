@@ -23,11 +23,21 @@ reference evaluation does not count toward trained rounds.
 
 OUTER LOOP STOP: follow `iteration_stop` in `.rsi/inventory.json`. Do not stop after the first score.
 
-Training data: a directory under a declared data_root holding `train.jsonl`. Each line is
-{"messages": [{"role": "system"|"user"|"assistant", "content": "..."}...]}; by default only the last
-assistant message carries loss (set train_on_all_assistant to train on every assistant turn; mark a
-turn with "loss": false to exclude it). Write complete terminus-2 style episodes: the user turns show
-the task and terminal output, the assistant turns are the JSON responses above.
+Training data: a directory under a declared data_root holding at least one `.jsonl` file. The
+training library reads the directory, not a single file, and loads it as one `train` split. Call
+`rsiplat train describe` and read its `input_contract`: a record is one of a `messages` field, a
+`prompt` with a `completion`, or the column `dataset_text_field` names. Which tokens carry loss is
+the library's own behaviour for the shape you hand it, and there is no per-turn mask: a
+`prompt`/`completion` record puts the loss on the completion, a `messages` record trains over the
+whole rendered conversation. `max_length` is 4096 tokens and a longer record is truncated, so write
+episodes that fit -- a truncated episode loses its ending, which is the part that answers. Write
+terminus-2 style content: the task and the terminal transcript as the prompt, the JSON reply above as
+the completion.
+
+The LoRA shape is fixed in this run (rank 8 over `q_proj,v_proj`), because it decides whether the
+evaluation can serve the result at all. What you may change is exactly what `mutable_fields` lists in
+`rsiplat train describe`. The training lease has a four-hour limit, so a recipe that cannot finish
+inside it fails and costs you the attempt.
 
 Two sources of problems are available to you, and the evaluation's own problems are neither:
 

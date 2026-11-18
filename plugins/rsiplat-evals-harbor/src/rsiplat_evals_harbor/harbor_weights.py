@@ -282,8 +282,14 @@ class HarborWeightsScorer:
             if self.adapter_base is None:
                 raise ValueError("this evaluation scores whole checkpoints; an adapter candidate needs "
                                  "the base model it is served over (evaluation option adapter_base)")
+            from rsiplat.driver_services.vllm import lora_rank
             from rsiplat.self_iteration import validate_adapter
-            validate_adapter(candidate)
+            # The rank decides whether vLLM can allocate slots for this adapter at
+            # all. Checked here, before __call__ takes an evaluation slot and
+            # _score a GPU lease: an adapter trained at a rank the serving library
+            # cannot allocate used to be found after the base had been transferred
+            # to a card that was already held.
+            lora_rank(validate_adapter(candidate)["rank"])
         else:
             if not (candidate / "config.json").is_file():
                 raise ValueError("Harbor weights submission needs a checkpoint directory with config.json")

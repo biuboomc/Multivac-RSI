@@ -202,6 +202,11 @@ def test_an_adapter_candidate_is_scoreable_only_over_a_configured_base(tmp_path)
     inside=_checkpoint(workspace/"self/base")
     with pytest.raises(ValueError,match="Agent's workspace"):
         hw.HarborWeightsScorer(host,workspace,adapter_base=inside,**common)
+    # A rank the serving library cannot allocate is refused here, before an
+    # evaluation slot and a GPU lease, not after the base reached the card.
+    huge=_adapter(workspace/"huge",rank=1024)
+    with pytest.raises(ValueError,match="rank exceeds"):
+        paired._candidate(huge,baseline=False,provenance=None)
 
 
 def test_an_adapter_is_served_as_the_base_with_the_adapter_applied(tmp_path,monkeypatch):
