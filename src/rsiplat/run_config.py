@@ -873,6 +873,10 @@ class RunConfig:
           a candidate, once per evaluation it runs at once -- fit the run's GPU
           ceilings and its ``max_concurrent_leases`` at the same time.
 
+        Then it adds up the worst case, everything the configuration may hold
+        at once (``worst_case``), and *warns* past a ceiling
+        (``warnings``); that never refuses.
+
         Refuses with :class:`rsiplat.launch_readiness.LaunchRefusal`, whose
         message names variables, plugins, leases and numbers only.
         """
@@ -940,7 +944,45 @@ class RunConfig:
                                                  agentless=agentless))
         if refusals:
             raise readiness.LaunchRefusal(" | ".join(refusals))
+        worst = self._worst_case(package, training_adapters, factories or {}, plugin_leases=plugin_leases,
+                                 parallel=parallel, agentless=agentless,
+                                 agent_gpu_roles=() if agentless else _agent_gpu_roles(package, setup))
+        out["worst_case"] = worst
+        if worst.get("warnings"):
+            out["warnings"] = list(worst["warnings"])
         return out
+
+    def _worst_case(self, package, training_adapters, factories, *, plugin_leases=(), parallel=1,
+                    agentless=False, agent_gpu_roles=()):
+        """:func:`rsiplat.launch_readiness.worst_case_demand` over this configuration's own leases.
+
+        Training and inference run up to their ``max_parallel`` jobs at once
+        (one ``OperationJobs`` pool each), each of the largest lease a
+        configured library takes. An agentless run starts no Agent session and
+        binds no training, inference or Driver, so only its evaluations count.
+        """
+        from rsiplat import launch_readiness as readiness
+        budget, _ceilings = self._effective_budget(package)
+        if agentless:
+            return readiness.worst_case_demand(budget, evaluation=plugin_leases, parallel=parallel)
+        groups = []
+        if training_adapters:
+            groups.append({"label": "training leases (training.max_parallel)",
+                           "count": int(dict(thaw_json(self.training)).get("max_parallel", 1)),
+                           "gpu": max(int(adapter.lease.gpu) for adapter in training_adapters.values()),
+                           "role": "train"})
+        if self.inference:
+            inference = thaw_json(self.inference)
+            gpus = [int(dict(item.get("lease") or {}).get("gpu") or 0)
+                    for item in (inference.get("adapter_config"),
+                                 *(alt.get("adapter_config") for alt in inference.get("alternative_adapters", ())))
+                    if isinstance(item, Mapping)]
+            if gpus:
+                groups.append({"label": "inference leases (inference.max_parallel)",
+                               "count": int(inference.get("max_parallel", 1)), "gpu": max(gpus), "role": "infer"})
+        return readiness.worst_case_demand(budget, held=self._session_leases(factories), groups=groups,
+                                           evaluation=plugin_leases, parallel=parallel,
+                                           agent_gpu_roles=agent_gpu_roles)
 
     def _training_adapters(self):
         """Every training library this run permits, built as the run builds them.

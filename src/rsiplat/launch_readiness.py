@@ -30,6 +30,14 @@ plugins import". Three runs this week passed it and then could not finish:
   AISLE harness evaluation's session lease -- counts like any other. An
   evaluation plugin that runs ``max_parallel_evaluations`` evaluations at once
   holds that many sets of its leases, on both counts.
+* Those refusals put the session's leases beside one more thing at a time,
+  because that is what must fit for the run to finish. The gateway sums every
+  live lease, though, so the check also adds up the worst case -- the
+  session's leases, ``training.max_parallel`` training leases,
+  ``inference.max_parallel`` inference leases and every running evaluation's
+  -- and *warns* when that passes a ceiling (:func:`worst_case_demand`). The
+  GPU leases the Agent requests itself are bounded by nothing but the
+  ceilings, and get a warning of their own.
 
 Every refusal here is a :class:`LaunchRefusal`: its message is built from
 names, plugin selections and numbers only -- never a value read from the
@@ -476,7 +484,105 @@ def check_lease_demand(budget, *, held: Iterable, on_demand: Iterable = (), eval
     return out
 
 
+# ---- everything at once: a warning, not a refusal ------------------------------
+def worst_case_demand(budget, *, held: Iterable = (), groups: Iterable[Mapping] = (),
+                      evaluation: Iterable = (), parallel: int = 1,
+                      agent_gpu_roles: Iterable[str] = ()) -> dict:
+    """GPUs and leases if everything the configuration declares were live at once, and what that passes.
+
+    :func:`check_gpu_demand` and :func:`check_lease_demand` refuse what cannot
+    finish: the session's leases beside one more thing at a time. The gateway
+    sums every live lease (``Gateway._active_gpu_sum`` and the live-lease
+    count) and refuses the one that would pass a ceiling, so a run whose parts
+    overlap meets that refusal although each part fits alone. This adds the
+    worst case up:
+
+    * ``held``: the leases the Agent session keeps (its worker lease, a
+      managed Driver). A managed Driver is held once: each self-iteration
+      generation is a run of its own whose Driver is closed before the next
+      generation's starts, and nothing on the main path asks for a second
+      deploy lease, so the gateway's deploy-handover allowance is never room
+      for the run's other leases;
+    * ``groups``: ``{"label", "count", "gpu", "role"}`` -- leases the run takes
+      up to ``count`` at a time, each of ``gpu`` GPUs (``training.max_parallel``
+      training leases of the largest configured library,
+      ``inference.max_parallel`` inference leases);
+    * ``evaluation``: one evaluation's declared leases, ``parallel`` times.
+
+    Past a ceiling it *warns*: whether the parts overlap is the Agent's
+    pacing, and the gateway refuses the lease past the ceiling when it is
+    asked. A ``heval`` lease counts against ``max_concurrent_eval_gpus`` when
+    the run sets one; otherwise a single 1-GPU ``heval`` lease may sit one GPU
+    past ``max_concurrent_gpus`` (``Gateway._is_heval_score_overlap``), never
+    past 4.
+
+    ``agent_gpu_roles`` are the GPU roles the Agent may request itself. Nothing
+    in the configuration bounds how many of those it holds but the ceilings,
+    so they are not added up; when the run's own leases need a GPU too, a
+    warning says they compete.
+    """
+    held, evaluation = _leases(held, "deploy"), _leases(evaluation, "heval")
+    if type(parallel) is not int or parallel < 1:
+        raise TypeError("parallel evaluations must be a positive whole number")
+    concurrent = int(getattr(budget, "max_concurrent_gpus", 4))
+    limit = int(getattr(budget, "max_concurrent_leases", 4))
+    eval_cap = getattr(budget, "max_concurrent_eval_gpus", None)
+    eval_cap = None if eval_cap is None else int(eval_cap)
+    parts = [{"part": lease["label"], "leases": 1, "gpu": lease["gpu"], "role": lease["role"]} for lease in held]
+    for group in groups or ():
+        count, gpu = int(group["count"]), int(group["gpu"])
+        if count > 0:
+            parts.append({"part": "%s, %d at a time" % (group["label"], count), "leases": count,
+                          "gpu": count * gpu, "role": str(group.get("role") or "train")})
+    for lease in evaluation:
+        label = lease["label"] + ((" x %d evaluations at once (max_parallel_evaluations)" % parallel)
+                                  if parallel > 1 else "")
+        parts.append({"part": label, "leases": parallel, "gpu": parallel * lease["gpu"], "role": lease["role"]})
+    separate = eval_cap is not None
+    scoring = [part for part in parts if part["role"] == "heval"]
+    work = [part for part in parts if not (separate and part["role"] == "heval")]
+    gpus = sum(part["gpu"] for part in work)
+    leases = sum(part["leases"] for part in parts)
+    ceiling = concurrent
+    if not separate and [part["gpu"] for part in scoring if part["gpu"] > 0] == [1]:
+        ceiling = min(4, concurrent + 1)
+
+    def listed(items, key):
+        return " + ".join("%s (%d)" % (part["part"], part[key]) for part in items if part[key] > 0) or "nothing"
+
+    warnings = []
+    if gpus > ceiling:
+        warnings.append("at worst this configuration holds %d GPU at once -- %s -- over max_concurrent_gpus=%d%s:"
+                        " when they overlap, the gateway refuses the lease that would pass it"
+                        % (gpus, listed(work, "gpu"), concurrent,
+                           "" if ceiling == concurrent else " (%d with one scoring GPU past it)" % ceiling))
+    if separate:
+        evaluating = sum(part["gpu"] for part in scoring)
+        if evaluating > eval_cap:
+            warnings.append("at worst its evaluations hold %d GPU at once -- %s -- over max_concurrent_eval_gpus=%d"
+                            % (evaluating, listed(scoring, "gpu"), eval_cap))
+    if leases > limit:
+        warnings.append("at worst this configuration holds %d leases at once -- %s -- over max_concurrent_leases=%d:"
+                        " when they overlap, the gateway refuses the lease that would pass it"
+                        % (leases, listed(parts, "leases"), limit))
+    roles = sorted({str(role) for role in agent_gpu_roles or ()})
+    if roles and gpus + sum(part["gpu"] for part in scoring if separate) > 0:
+        warnings.append("the Agent may also hold GPU leases it requests itself (roles %s); nothing in the"
+                        " configuration bounds how many but max_concurrent_gpus=%d and max_concurrent_leases=%d,"
+                        " so while it holds them the leases above may be refused"
+                        % (", ".join(roles), concurrent, limit))
+    out = {"gpus": gpus, "leases": leases, "max_concurrent_gpus": concurrent, "max_concurrent_leases": limit,
+           "parts": parts}
+    if separate:
+        out["max_concurrent_eval_gpus"] = eval_cap
+    if roles:
+        out["agent_gpu_roles"] = roles
+    if warnings:
+        out["warnings"] = warnings
+    return out
+
+
 __all__ = ["CANDIDATE_PRODUCERS", "ENV_NAME", "LEASE_ROLES", "LaunchRefusal", "TRAINED_KINDS",
            "check_candidate_production", "check_environment", "check_gpu_demand", "check_lease_demand",
            "check_training_handoff", "declaration_hook", "declared_candidate_producer", "declared_environment",
-           "declared_gpu_leases", "declared_parallel_evaluations"]
+           "declared_gpu_leases", "declared_parallel_evaluations", "worst_case_demand"]
