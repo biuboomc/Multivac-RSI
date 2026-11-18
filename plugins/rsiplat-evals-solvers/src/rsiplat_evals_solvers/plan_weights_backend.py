@@ -280,8 +280,13 @@ class PlanWeightsScorer(PlanHarnessScorer):
         compute.put(lease, path, str(target))
         return target
 
-    def _serve_argv(self, base, adapter, rank, *, served):
-        """The server command line for one candidate: base alone, or base plus the adapter."""
+    def _serve_argv(self, base, adapter, rank, *, served, runtime=None):
+        """The server command line for one candidate: base alone, or base plus the adapter.
+
+        ``runtime`` is what :func:`rsiplat.agent_cpu.stage_platform_runtime`
+        returned for this lease; its ``PYTHONPATH`` goes last so a configured
+        environment cannot shadow the import path its own cache manager needs.
+        """
         from rsiplat.serve import build_vllm_serve_argv
         service = self.service
         extra = ["--trust-remote-code", *[str(item) for item in service.get("server_args", ())]]
@@ -295,7 +300,7 @@ class PlanWeightsScorer(PlanHarnessScorer):
             argv = build_vllm_serve_argv(base, port=int(service["port"]), adapter=adapter, adapter_name=served,
                                          max_lora_rank=lora_rank(rank),
                                          extra=(*extra, "--served-model-name", served + "-base"))
-        environment = dict(service.get("environment") or {})
+        environment = {**dict(service.get("environment") or {}), **dict(runtime or {})}
         if environment:
             argv = ["env", *["%s=%s" % (key, value) for key, value in sorted(environment.items())], *argv]
         return argv
@@ -319,7 +324,16 @@ class PlanWeightsScorer(PlanHarnessScorer):
             adapter = None
             if facts["form"] == "adapter":
                 adapter = self._lease_path(compute, lease, facts["path"], PurePosixPath("/job/candidate_adapter"))
-            argv = self._serve_argv(base, adapter, facts["rank"], served=served)
+            # A deploy lease has the image's vLLM and no platform runtime, so a
+            # configured TRITON_CACHE_MANAGER (or anything else) that names a
+            # module of this platform cannot be imported there and the server
+            # dies at startup -- the pristine arm with it. The managed Driver
+            # stages the same reviewed snapshot for the same reason
+            # (:mod:`rsiplat.driver_services.contract`), so the candidate's
+            # server gets the same PYTHONPATH rather than a failure.
+            from rsiplat.agent_cpu import stage_platform_runtime
+            runtime = stage_platform_runtime(compute, lease, self.runtime_source_root)
+            argv = self._serve_argv(base, adapter, facts["rank"], served=served, runtime=runtime)
             self.host.launch_vllm_serve(lease, weight_dir=base, port=port, argv=argv)
             identity = getattr(self.host.backend, "_identity_file", None)
             if identity is None:
@@ -337,7 +351,9 @@ class PlanWeightsScorer(PlanHarnessScorer):
                                # identity the configuration declared for it.
                                "base_directory": str(self.base_directory()),
                                "base_is_host_frozen": self.pristine_reference is not None,
-                               "base_sha256": self.adapter_base_sha256}
+                               "base_sha256": self.adapter_base_sha256,
+                               # Which platform snapshot the server imports from.
+                               "platform_runtime_sha256": runtime.get("RSI_PLATFORM_SOURCE_SHA256")}
                 yield {"base_url": url + "/v1", "model": served}
         except BaseException:
             # Collected while the worker still exists; it never replaces the

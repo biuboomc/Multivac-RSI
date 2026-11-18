@@ -434,7 +434,6 @@
     "mutable_fields": [
       "/learning_rate",
       "/num_train_epochs",
-      "/lora_r",
       "/lora_alpha",
       "/max_length",
       "/per_device_train_batch_size",

@@ -81,6 +81,12 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
         if any(not isinstance(key, str) or not isinstance(value, str)
                for key, value in dict(service["environment"]).items()):
             raise ValueError("candidate_service.environment must be strings")
+        if "PYTHONPATH" in dict(service["environment"]):
+            # The serving lease is given the reviewed platform snapshot's
+            # PYTHONPATH, which is what makes a configured cache manager of
+            # this platform importable there at all.
+            raise ValueError("candidate_service.environment may not set PYTHONPATH: the serving lease is "
+                             "given the platform runtime's own import path")
         service["image"] = assert_image_digest_pinned(str(service["image"]))
         service["server_args"] = [str(item) for item in service["server_args"]]
         self.candidate_service = service
