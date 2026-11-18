@@ -121,7 +121,34 @@ _COMPLETION = ('completion',)
 #: Calls TRL's own console-script entry point. ``trl.cli`` is a package with no
 #: ``__main__``, so ``python -m trl.cli`` cannot run it, and ``main`` returns
 #: the subcommand's status rather than raising, so it has to be propagated.
+#:
+#: The program opens with one compatibility shim. flash-linear-attention 0.4.1
+#: binds ``device_torch_lib = getattr(torch, device)`` *before* its own
+#: ``device = 'cuda' if device == 'cpu' else device`` correction runs, so that
+#: attribute stays ``torch.cpu``; its ``custom_device_ctx`` then calls
+#: ``torch.cpu.device(index)``, and torch 2.10 removed that name while
+#: ``torch.cuda.device`` remains. Every backward pass through a
+#: gated-delta-rule layer dies with ``AttributeError: module 'torch.cpu' has no
+#: attribute 'device'``. Measured on one H200 in the TRL+PEFT image on
+#: 2026-11-19: Qwen3.8-27B loads, a LoRA adapter attaches, the dataset decodes,
+#: the adapter saves and reloads, and the first training step fails there. The
+#: Qwen3.5 family is hybrid -- of 64 layers only 16 are full self-attention and
+#: the rest are linear-attention layers through fla -- so this is the main path
+#: for that family, not a corner.
+#:
+#: It lives here rather than in the Triton compat input because that input only
+#: ships when ``triton_cache_manager != 'native'`` while this defect is
+#: independent of the cache manager, and here it also cannot be shadowed by a
+#: ``sitecustomize`` the image happens to carry. An existing
+#: ``torch.cpu.device`` is left alone, so a torch that restores the name wins.
+#:
+#: Delete the shim once the image carries fla newer than 0.4.1 with that
+#: binding fixed, or a torch that defines ``torch.cpu.device`` again.
 _RUN = '''import sys
+import torch
+_cpu = getattr(torch, 'cpu', None)
+if _cpu is not None and not hasattr(_cpu, 'device'):
+    _cpu.device = torch.cuda.device
 from trl.cli import main
 sys.exit(main(['sft','--config',sys.argv[1]]))
 '''
