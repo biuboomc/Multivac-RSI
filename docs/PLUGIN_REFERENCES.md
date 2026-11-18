@@ -97,11 +97,11 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 | 什么都到不了，`src/`、`plugins/` 和 `examples/` 里也没东西提到 | 2 | 384 |
 | 合计（不含 1 行的 `__init__.py`） | **67** | **17863** |
 
-**可以再搬的 40 个文件 10006 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
+**可以再搬的 40 个文件 10009 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
 来证明没搬坏——它们各自都有 worker 侧部件和一份自指纹，"代码一字不改、只换位置"也不能靠读代码确认。
 其中 GPU 评测是 `aar-sycophancy-native`（11 个文件 2138 行，要判分端点加一次 reviewed train）、
 `godel-solver`（6 个 1167 行）、`posttrain-aime-official`（7 个 682 行）、
-`rsibench-gpqa-harness`（2 个 336 行）；其余 13 个是框架适配器，各自只被一个评测目标选，
+`rsibench-gpqa-harness`（2 个 339 行）；其余 13 个是框架适配器，各自只被一个评测目标选，
 它们留在 `rsiplat-evals-frameworks` 里更合适，"可以搬"只是计数规则的结论。
 唯一能在纯 CPU 上跑出结果的 `solver_checker`，恰恰在共用那一桶里，不该搬。
 
