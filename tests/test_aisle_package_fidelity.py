@@ -211,6 +211,11 @@ def test_the_declared_budget_is_the_one_the_harness_run_configures(name):
         assert not per_split, "a per-split deadline the package does not declare"
     else:
         assert per_split and set(per_split.values()) == {held_out}
+        # Only held-out splits: a longer deadline on a split the Agent sees
+        # would lengthen practice, not the final evaluation.
+        options = run_config(RUNS[name][1])["task_setup"]["options"]["evaluation"]["options"]
+        assert options["final_split"] in per_split
+        assert not set(per_split) & (set(options.get("agent_splits", ())) | {options.get("feedback_split")})
         assert task_spec(name)["extra"]["session_budget"]["held_out_deviation"]
 
 

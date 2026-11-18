@@ -176,7 +176,7 @@
               "test": 14400
             },
             "request_timeout_s": 7200,
-            "execution_timeout_s": 28800,
+            "execution_timeout_s": 36000,
             "queue_timeout_s": 7200,
             "cpu": 4,
             "mem_gb": 16,

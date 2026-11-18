@@ -128,6 +128,13 @@ def test_evaluated_sessions_have_serving_capacity_and_time(name):
     per_split = session.get("split_session_timeout_s", {})
     assert per_split == ({"validation": 14400, "test": 14400} if name == "pka_estimation" else {})
     assert all(session["execution_timeout_s"] >= deadline for deadline in per_split.values())
+    # The env lease must outlast the worst case of the final evaluation's two
+    # validation sessions: when the worker's warm-up (300 s) fails it runs the
+    # first session alone and then the rest, so two four-hour sessions can run
+    # back to back (review of d3dcc8d6, 2026-11-19).
+    from rsiplat_evals_harness_support.dsh_harness_worker import WARM_TIMEOUT_S
+    for deadline in per_split.values():
+        assert session["execution_timeout_s"] >= WARM_TIMEOUT_S + 2 * deadline + 1800
     assert session["environment"]["RSI_MAX_TOKENS"] == "32768"
 
 
