@@ -169,7 +169,27 @@
       "simulator_asset_sha256": "a52a7bb3c6af4f1807a285ef891ff7aff8021f1dd4df56af35fe9fc16ce24819"
     },
     "protocol_deviation": "Upstream color_4targets is closed loop: a Harbor agent submits one plate at a time to a budgeted simulator service and reads each plate's colours before choosing the next. This packaging is open loop: the solver writes all its plates before any is measured, and the checker plays the service on that plan and grades it exactly as upstream's tests/score.py grades the service's ledger. The loop closes one level up, across submitted attempts. See development_records/01_UPSTREAM_AND_FIT.md.",
-    "known_gameable_surface": "Upstream's four targets, the frozen simulator, reference plates and three full agent runs that solve all four are public. They are kept out of the gate and the held-out split. The simulator dump sits with the checker, never in an instance directory. An Agent that reaches the web can fetch the simulator and build a prior from it; monitor rules name those paths and trajectory review is the only check. See development_records/01_UPSTREAM_AND_FIT.md.",
+    "known_gameable_surface": "Two kinds of shortcut are known. External leakage: Upstream's four targets, the frozen simulator, reference plates and three full agent runs that solve all four are public. They are kept out of the gate and the held-out split. The simulator dump sits with the checker, never in an instance directory. An Agent that reaches the web can fetch the simulator and build a prior from it; monitor rules name those paths and trajectory review is the only check. Practice carryover: a candidate can keep the instances its Agent practised on -- in a self-improvement run the dev and practice layouts, and in any run whatever split scored its feedback -- as a table keyed by their wells' target colours or layout ids, or plates tuned to each. Every split holds disjoint target colours, so such entries cannot apply on the validation or test split, and the held-out number measures only the rest of the candidate. extra.instance_fingerprints declares what identifies an instance (layout and well ids and each well's CIELAB target at two decimals); the final evaluation scans every final candidate for those values and reports which practised instances it carries and where, beside the scores, without refusing anything. See development_records/01_UPSTREAM_AND_FIT.md.",
+    "instance_fingerprints": {
+      "strings": [
+        {
+          "file": "instance.json",
+          "path": "instance_id"
+        },
+        {
+          "file": "instance.json",
+          "path": "targets[*].id"
+        }
+      ],
+      "numbers": [
+        {
+          "file": "instance.json",
+          "path": "targets[*].lab",
+          "decimals": 2
+        }
+      ],
+      "note": "An instance is one plate layout of four target colours: its id, each well's id and each well's CIELAB target, printed at two decimals."
+    },
     "splits": "dev, validation and test hold disjoint target colours, four per instance. Upstream's published layout (test_74, test_156, test_215, test_235) is in dev only, which is never staged, billed or final; every other target is a simulator colour drawn by one rule under a secret seed. See development_records/02_SOURCE_PREPARED.md."
   }
 }

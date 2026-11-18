@@ -179,6 +179,22 @@
       "license": "Apache-2.0"
     },
     "protocol_deviation": "Upstream is closed loop: an agent chooses which of nine buffers and which indicator volume to measure, at most nine measurements plus one submission, and reads each spectrum back as an image. Here a solver receives all nine spectra of one volume at once and answers; the experimental-design half of the task is removed. See development_records/02_PLATFORM_FIT.md.",
-    "known_gameable_surface": "Upstream ships one indicator, so every split has the same pKa. The Agent sees the dev spectra and can derive that pKa itself and hard-code it in a solver; the held-out number cannot tell a hard-coded constant from a method. The indicator is named upstream and its literature pKa is public. See development_records/01_SPLITS.md."
+    "known_gameable_surface": "Upstream ships one indicator, so every split has the same pKa. The Agent sees the dev spectra and can derive that pKa itself and hard-code it in a solver; the held-out number cannot tell a hard-coded constant from a method. The indicator is named upstream and its literature pKa is public. That is practice carryover which does apply on the final split: extra.instance_fingerprints declares the instance ids and the reference pKa the checker holds (three decimals), and the final evaluation scans every final candidate for them and reports a carried pKa as a value the final split shares, beside the scores and without refusing anything. A pKa rounded to fewer decimals, or derived again at run time, is not found. See development_records/01_SPLITS.md.",
+    "instance_fingerprints": {
+      "strings": [
+        {
+          "file": "instance.json",
+          "path": "instance_id"
+        }
+      ],
+      "numbers": [
+        {
+          "file": "reference.json",
+          "path": "pka",
+          "decimals": 3
+        }
+      ],
+      "note": "An instance is one indicator volume's spectra: its id, and the reference pKa the checker holds (checker-only, three decimals). The reference is the same in every split that has one, so a carried pKa applies on the final split."
+    }
   }
 }
