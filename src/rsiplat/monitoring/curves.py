@@ -121,16 +121,29 @@ def _primary(base: Path, state: dict) -> tuple[str | None, str | None]:
     return primary, direction
 
 
+def _compared_reference(base: Path) -> str | None:
+    """The reference candidates are compared with: the evaluation's ``baseline.reference_id``."""
+    evaluation = _dict(_dict(_dict(_json(base / "task_spec.json").get("extra")).get("run_intent")).get("evaluation"))
+    compared = _dict(evaluation.get("baseline")).get("reference_id")
+    return compared if isinstance(compared, str) and compared else None
+
+
 def _rows(runs: list[Path], base: Path, usage: dict, state: dict, primary: str | None) -> list[dict]:
     start = min((u[0][0] for u in usage.values() if u[0]), default=None)
     submitted = {e["attempt_id"]: _ts(e["ts"]) for e in _jsonl(base / "gate_audit.jsonl")
                  if e.get("op") in SUBMIT_OPS and e.get("ok") and e.get("attempt_id")}
+    compared = _compared_reference(base)
     points, seen = [], set()
     for event in _jsonl(base / "monitor_trajectory.jsonl"):
         aid = event.get("attempt_id")
         if aid in seen or not event.get("ok"):
             continue
         if event.get("event") == "reference_completed":
+            if compared is not None and event.get("reference_id") not in (None, compared):
+                # A further declared reference (a no-harness control arm) is measured as
+                # itself. It is not where the curve starts: whichever reference finished
+                # first would otherwise become what every candidate's gain is read against.
+                continue
             metrics = event.get("metrics") or {}
             score = metrics.get(primary) if primary else (next(iter(metrics.values())) if len(metrics) == 1 else None)
             # The reference measures the starting model: no research went into it.

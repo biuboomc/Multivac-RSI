@@ -140,3 +140,25 @@ def test_monitor_serves_the_stack_chart_from_any_layer(stack, tmp_path):
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+
+def test_a_control_reference_never_becomes_where_the_curve_starts(stack):
+    """A run may measure a second reference -- a no-harness control arm -- beside the compared one.
+
+    Both are ``reference_completed`` rows; only the evaluation's ``baseline.reference_id`` is
+    where the best-so-far line starts, whichever finished first and whichever scored better.
+    """
+    top, base = stack
+    spec = json.loads((base / "task_spec.json").read_text())
+    spec["extra"]["run_intent"]["evaluation"]["baseline"]["reference_id"] = "gen0"
+    put(base / "task_spec.json", spec)
+    rows = [json.loads(line) for line in (base / "monitor_trajectory.jsonl").read_text().splitlines()]
+    rows[0]["reference_id"] = "gen0"
+    control = {"ts": 120.0, "event": "reference_completed", "ok": True, "attempt_id": "ref-control",
+               "reference_id": "no_harness", "metrics": {"mean_lut_ratio": 1.0, "feasible_rate": 1.0}}
+    write_jsonl(base / "monitor_trajectory.jsonl", [control] + rows)
+    chart = step_chart(top)
+    assert [(p["attempt_id"], p["kind"], p["best"], p["improved"]) for p in chart["points"]] == [
+        ("ref", "reference", 1.5, None), ("a1", "candidate", 1.2, True),
+        ("a2", "candidate", 1.2, False), ("a3", "candidate", 1.1, True)]

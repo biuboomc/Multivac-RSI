@@ -365,11 +365,21 @@ class RunStore:
 
     def scores(self, run, brokers=None):
         brokers = brokers if brokers is not None else [self.read_json(run, p)[0] for p in self.paths(run, "broker")]
-        order, references, identities = {}, set(), {}
+        order, references, identities = {}, {}, {}
         for broker in brokers:
             order.update({str(r["attempt_id"]): i + 1 for i, r in enumerate(broker.get("history", []))})
             identities.update({r['payload_sha256']: str(r['attempt_id']) for r in broker.get('history', []) if r.get('payload_sha256')})
-            references.update(str(r.get("attempt_id")) for r in broker.get("references", {}).values())
+            references.update({str(r.get("attempt_id")): str(rid) for rid, r in broker.get("references", {}).items()
+                               if isinstance(r, dict)})
+        # A run may bind several references (a no-harness control arm beside the compared
+        # harness); each is a measured baseline, but only the evaluation's own
+        # ``baseline.reference_id`` is what candidates are compared with.
+        task, _ = self.read_json(run, run / "task_spec.json")
+        extra = task.get("extra") if isinstance(task, dict) and isinstance(task.get("extra"), dict) else {}
+        intent = extra.get("run_intent") if isinstance(extra.get("run_intent"), dict) else {}
+        evaluation = intent.get("evaluation") if isinstance(intent.get("evaluation"), dict) else {}
+        declared = evaluation.get("baseline") if isinstance(evaluation.get("baseline"), dict) else {}
+        compared = declared.get("reference_id") if isinstance(declared.get("reference_id"), str) else None
         groups = {}
         for path in self.paths(run, "receipts"):
             raw, issue = self.read_json(run, path)
@@ -385,6 +395,9 @@ class RunStore:
             if not baseline and aid not in order:
                 # Formal adapters use explicit baseline/selected directories.
                 baseline = "baseline" in path.relative_to(run).parts
+            reference_id = references.get(aid) or (meta.get("reference_id") if baseline else None)
+            reference_id = reference_id if isinstance(reference_id, str) else None
+            comparison = baseline and (compared is None or reference_id in (None, compared))
             phase = "formal" if "formal_host" in path.relative_to(run).parts else str(meta.get("phase", "research"))
             fp = raw.get("evaluator_fingerprint")
             for metric, value in raw["metrics"].items():
@@ -401,7 +414,8 @@ class RunStore:
                     "range": self.metrics.get(metric, {}).get("range"),
                     "unit": self.metrics.get(metric, {}).get("unit", "score"), "points": []})
                 series["points"].append({"attempt_id": aid, "round": 0 if baseline else order.get(aid),
-                    "baseline": baseline, "value": value, "samples": meta.get("samples"),
+                    "baseline": baseline, "reference_id": reference_id, "comparison": comparison,
+                    "value": value, "samples": meta.get("samples"),
                     "selected": any(b.get("selected_attempt_id") == aid for b in brokers),
                     "candidate": raw.get("model_fingerprint"), "source": rel,
                     "receipt_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),

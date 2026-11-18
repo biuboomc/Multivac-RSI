@@ -1245,6 +1245,9 @@ class ConfiguredTaskSetup:
                                                    runtime_context=self.runtime_context,
                                                    resume=resume, object_ledger=ledger,
                                                    levels=self.invocation_levels,
+                                                   # Every reference bound below; candidates are
+                                                   # still compared with baseline.reference_id only.
+                                                   declared_references=tuple(self.references_config),
                                                    monitor_sources=tuple(
                                                        (name, self._resolve(spec)
                                                         if isinstance(spec, str) else spec)

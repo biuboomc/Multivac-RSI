@@ -453,9 +453,20 @@ class EvalBroker:
     #: Empty is every session before it, and every task whose evaluated thing
     #: perceives nothing the run configures.
     observation: Mapping[str, Any] = field(default_factory=dict)
+    #: Every reference the run's configuration declares (``references`` of a
+    #: configured task), which :meth:`bind_reference` may freeze. The
+    #: evaluation's own ``baseline.reference_id`` is always bindable; the
+    #: others -- a no-harness control arm beside the compared harness, say --
+    #: are bound and measured as themselves and are never what candidates are
+    #: compared with: the gate's reference requirement and every gain stay on
+    #: ``baseline.reference_id``. Empty is every session before it: the baseline
+    #: alone. v02gpu-c2-aime26h-20261118a declared two and died at startup
+    #: because this session refused the second.
+    declared_references: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
+        self.declared_references = self._validated_references(self.declared_references)
         self.levels = self._validated_levels(self.levels)
         if self.final_protocol and self.levels:
             # Not a tightening for its own sake: an unbilled level may not use a
@@ -541,6 +552,7 @@ class EvalBroker:
         level_sessions: Mapping[str, Any] | None = None,
         final_protocol: bool = False,
         resume: bool = False,
+        declared_references: tuple[str, ...] = (),
     ) -> "EvalBroker":
         require_host(requester, op="EvalBroker.open")
         if evaluation_adapter is None and evaluation_backend is None:
@@ -570,6 +582,7 @@ class EvalBroker:
             levels=tuple(levels),
             level_sessions=dict(level_sessions or {}),
             final_protocol=bool(final_protocol),
+            declared_references=declared_references,
             # A final session keeps no separate state file: its state *is* the
             # official receipt tree it writes, and that tree is what a resumed
             # Host restores from (see :meth:`_submit_designated`). A second
@@ -679,8 +692,13 @@ class EvalBroker:
         object_ledger: Any = None,
         levels: tuple[Any, ...] = (),
         level_sessions: Mapping[str, Any] | None = None,
+        declared_references: tuple[str, ...] = (),
     ) -> "EvalBroker":
-        """Open a broker from the explicit configured evaluation lifecycle."""
+        """Open a broker from the explicit configured evaluation lifecycle.
+
+        ``declared_references`` names every reference the run configuration
+        declares, so each may be bound; see :attr:`declared_references`.
+        """
         from rsiplat.task_package import TaskPackage
 
         if not isinstance(package, TaskPackage):
@@ -720,7 +738,21 @@ class EvalBroker:
             levels=levels,
             level_sessions=level_sessions,
             resume=resume,
+            declared_references=declared_references,
         )
+
+    @staticmethod
+    def _validated_references(names: Any) -> tuple[str, ...]:
+        """The declared reference ids: distinct safe single identifiers."""
+        if isinstance(names, (str, bytes)) or not isinstance(names, (list, tuple)):
+            raise ValueError("declared references must be a list of reference ids")
+        rows = tuple(names)
+        if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name)
+               for name in rows):
+            raise ValueError("a declared reference_id must be a safe single identifier")
+        if len(set(rows)) != len(rows):
+            raise ValueError("declared reference ids must be distinct")
+        return rows
 
     def _validated_level_sessions(self, sessions: Any) -> Mapping[str, Any]:
         """The sibling sessions, checked against the levels that name them.
@@ -1290,9 +1322,16 @@ class EvalBroker:
         entry['last_status'] = observed
         return observed
     def bind_reference(self, reference_id: str, source: Path) -> Path:
-        """Host initialization freezes a configured reference without scoring it."""
+        """Host initialization freezes a configured reference without scoring it.
+
+        Any reference the configuration declares may be bound: the evaluation's
+        own ``baseline.reference_id`` and each of :attr:`declared_references`.
+        Binding one is not comparing with it -- candidates still wait for, and
+        gain over, the baseline alone; the journal row says which one that is.
+        """
         baseline = self.evaluation_target.get("baseline", {})
-        if not isinstance(baseline, Mapping) or baseline.get("reference_id") != reference_id:
+        compared = baseline.get("reference_id") if isinstance(baseline, Mapping) else None
+        if reference_id != compared and reference_id not in self.declared_references:
             raise EvalBrokerError("reference is not declared by evaluation configuration", "policy")
         if reference_id in self._reference_candidates:
             if self._resume:
@@ -1312,7 +1351,8 @@ class EvalBroker:
         digest = payload_digest(kind=str(self.evaluation_target["candidate_kind"]), answers={}, path=path)
         self._reference_candidates[reference_id] = (path, digest)
         self._persist_state()
-        self.monitor.note_gate("reference_bound", ok=True, reference_id=reference_id, candidate_sha256=digest)
+        self.monitor.note_gate("reference_bound", ok=True, reference_id=reference_id, candidate_sha256=digest,
+                               comparison_baseline=reference_id == compared)
         return path
 
     def submit_reference(self, req: Mapping[str, Any], *, requester: Requester = Requester.HOST) -> dict[str, Any]:

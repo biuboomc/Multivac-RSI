@@ -126,7 +126,7 @@
     $('metric').value = state.metric || ''; const s = sets.find(s => s.id === state.metric);
     if (!s) { $('score-note').textContent = '尚无已完成外部评测回执。等待中或失败的评测不记作 0 分。'; return; }
     const baselines = s.points.filter(p => p.baseline), candidates = s.points.filter(p => !p.baseline);
-    const base = [...baselines].sort((a,b) => a.observed_at.localeCompare(b.observed_at)).at(-1), last = candidates.at(-1);
+    const base = baselines.filter(p => p.comparison !== false).sort((a,b) => a.observed_at.localeCompare(b.observed_at)).at(-1), last = candidates.at(-1);
     const format = v => s.unit === 'percent' ? (v * 100).toFixed(2) + '%' : Number(v).toPrecision(5);
     let best = null;
     if (['maximize', 'minimize'].includes(s.direction) && candidates.length) best = candidates.reduce((a,b) => s.direction === 'maximize' ? (b.value > a.value ? b : a) : (b.value < a.value ? b : a));
@@ -151,7 +151,7 @@
     const ticks = maxRound <= 6 ? Array.from({length:maxRound+1},(_,i)=>i) : [0,Math.round(maxRound/3),Math.round(2*maxRound/3),maxRound];
     ticks.forEach(i=>mark('text',{x:x(i),y:height-22,'text-anchor':i===0?'start':i===maxRound?'end':'middle'},i===0?'基线':'第 '+i+' 轮'));
     mark('text',{x:width-right,y:height-4,'text-anchor':'end'},'研究轮次 →'); $('chart').append(svg);
-    s.points.forEach(p=>{const button=node('button',`${p.baseline?'基线':p.attempt_id} ${format(p.value)}${p.selected?' · 已选':''}`);
+    s.points.forEach(p=>{const button=node('button',`${p.baseline?(p.comparison===false?'对照 '+p.reference_id:'基线'):p.attempt_id} ${format(p.value)}${p.selected?' · 已选':''}`);
       button.onclick=()=>{$('score-receipt').hidden=false;$('score-receipt').textContent=JSON.stringify(p,null,2);};$('score-points').append(button);});
     const unpositioned = s.points.filter(p=>p.round==null).length;
     if(unpositioned) $('score-note').textContent += ` ${unpositioned} 个分数没有轮次绑定，保留在下方回执中。`;

@@ -284,3 +284,23 @@ def test_every_split_the_example_monitor_config_names_is_one_a_target_declares()
               if isinstance(metric, dict) and metric.get("split")}
     assert named, "the example config names no split, so this guards nothing"
     assert named <= declared, sorted(named - declared)
+
+
+
+def test_the_console_compares_with_the_configured_baseline_not_a_control_arm(observed):
+    """A second bound reference (a no-harness control arm) is a measured baseline, never the compared one."""
+    store, run, key = observed
+    put(run / "task_spec.json", {"task_id": "user-task", "extra": {"parent_run_id": "parent",
+        "run_intent": {"evaluation": {"baseline": {"reference_id": "initial"}}}}})
+    put(run / "heval/broker_state.json", {"history": [{"attempt_id": "a1"}, {"attempt_id": "a2"}, {"attempt_id": "a3"}],
+        "references": {"initial": {"attempt_id": "ref"}, "no_harness": {"attempt_id": "ref-control"}},
+        "selected_attempt_id": "a3"})
+    put(run / "heval/evaluation_runs/ref-control/receipt.json", {"adapter": "custom",
+        "evaluator_fingerprint": "fixed-protocol", "model_fingerprint": "model-ref-control",
+        "metrics": {"accuracy": .9}, "metadata": {"split": "dev", "samples": 20, "purpose": "reference",
+                                                   "reference_id": "no_harness"}})
+    research = next(s for s in store.summary(key)["score_series"]
+                    if s["metric"] == "accuracy" and s["split"] == "dev" and s["evaluator"] == "fixed-protocol")
+    marks = {p["attempt_id"]: (p["baseline"], p["reference_id"], p["comparison"]) for p in research["points"]}
+    assert marks == {"ref": (True, "initial", True), "ref-control": (True, "no_harness", False),
+                     "a1": (False, None, False), "a3": (False, None, False)}
