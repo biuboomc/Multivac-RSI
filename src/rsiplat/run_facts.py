@@ -12,6 +12,7 @@ repeats only when the file changes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -801,6 +802,11 @@ def receipts(run: Path) -> list:
                 # The split by name, when the receipt names one plainly
                 # (``split_reuse`` compares these; ``scale`` is display text).
                 "split": meta["split"] if isinstance(meta.get("split"), str) and meta["split"] else None,
+                # Which measurement this is: the digest of the receipt's own
+                # content. An adapter's baseline copy (``heval/baseline_receipt.json``)
+                # is byte for byte the receipt it copies, so a reader that
+                # counts measurements counts the two once (``run_compare.outcomes``).
+                "measurement": _content_digest(payload),
             })
         # A final label evaluated once, as another label: its own row, carrying
         # that label's receipt and saying so, so no console shows two
@@ -815,6 +821,12 @@ def receipts(run: Path) -> list:
             out.append({**measured, "label": label, "same_candidate_as": first,
                         "where": f"{base}/{label} (same candidate as {first}: {measured['where']})"})
     return out
+
+
+def _content_digest(payload) -> str:
+    """sha256 of a receipt's canonical JSON, the identity of the measurement it records."""
+    text = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _declared_split(run: Path) -> str | None:

@@ -58,12 +58,39 @@ def outcomes(run: Path) -> dict:
     ones (``final``) and over every receipt the run wrote (``all``), each with
     a plain line both consoles print. Counts only: a score is never derived
     from them, and a run whose evaluation does not class its items says so.
+
+    Each measurement is counted once (:func:`measurements`), so a final label
+    that reuses another's receipt, or an adapter's baseline copy of a
+    receipt, does not double the items. ``repeats`` says how many receipt
+    rows were left out as repeats.
     """
     rows = receipts(Path(run))
-    every = outcome_classes.combine(row.get("outcomes") for row in rows)
-    final = outcome_classes.combine(row.get("outcomes") for row in rows if row.get("final"))
+    unique = measurements(rows)
+    every = outcome_classes.combine(row.get("outcomes") for row in unique)
+    final = outcome_classes.combine(row.get("outcomes") for row in unique if row.get("final"))
     return {"all": every, "final": final, "all_line": outcome_classes.describe_combined(every),
-            "final_line": outcome_classes.describe_combined(final)}
+            "final_line": outcome_classes.describe_combined(final), "repeats": len(rows) - len(unique)}
+
+
+def measurements(rows) -> list:
+    """The receipt rows with each measurement once.
+
+    Two kinds of row repeat a measurement: a final label measured as another
+    label (``same_candidate_as``: the platform lists it with the receipt it
+    reuses), and a receipt an adapter copied byte for byte -- Harbor, GPQA and
+    OSWorld write their reference receipt again as ``heval/baseline_receipt.json``
+    (``measurement``, the digest of a receipt's content). Of identical rows the
+    final one is kept, so a held-out measurement stays held out.
+    """
+    kept: dict = {}
+    for row in rows:
+        if row.get("same_candidate_as"):
+            continue
+        key = row.get("measurement") or ("where", row.get("where"))
+        earlier = kept.get(key)
+        if earlier is None or (row.get("final") and not earlier.get("final")):
+            kept[key] = row
+    return list(kept.values())
 
 
 def series(run: Path, facts: RunFacts | None = None) -> dict:
@@ -213,4 +240,4 @@ def rollup(facts_list) -> list[dict]:
     return out
 
 
-__all__ = ["changed", "compare", "outcomes", "reference", "rollup", "series"]
+__all__ = ["changed", "compare", "measurements", "outcomes", "reference", "rollup", "series"]

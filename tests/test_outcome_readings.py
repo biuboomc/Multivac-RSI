@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from rsiplat import outcome_classes
-from rsiplat.run_compare import compare, outcomes
+from rsiplat.run_compare import compare, measurements, outcomes
 from rsiplat.run_facts import receipts, split_reuse
 from rsiplat.run_result import _held_out, _Paths
 from rsiplat.runs import Console
@@ -68,7 +68,7 @@ def test_both_compare_views_carry_the_counts_and_neither_changes_the_curves(tmp_
     write(second / "final_evaluation/selected/receipt.json", _receipt("test"))
     reading = compare([first, second])
     for line in reading["series"]:
-        assert set(line["outcomes"]) == {"all", "final", "all_line", "final_line"}
+        assert set(line["outcomes"]) == {"all", "final", "all_line", "final_line", "repeats"}
     console = Console(runs, store, quiet_s=0.0)
     console.picked = {"aime-a", "old-run"}
     text = "\n".join(line for line, _ink in console.compare_display(160))
@@ -77,6 +77,40 @@ def test_both_compare_views_carry_the_counts_and_neither_changes_the_curves(tmp_
     assert "held-out: the one receipt does not report outcome classes (unclassified)" in text
     page = (Path(__file__).resolve().parents[1] / "src/rsiplat/runs_web.py").read_text(encoding="utf-8")
     assert "how the measured items came out" in page and "o.final_line" in page
+
+
+def test_one_measurement_is_counted_once_whatever_repeats_it(tmp_path):
+    """AIME26 measured its reference once; two rows repeated it.
+
+    final_evaluation/generation_harness reused selected's receipt
+    (same_candidate.json), and the adapter wrote the same receipt again as
+    heval/baseline_receipt.json. Counted per row that read 3 receipts and 360
+    items for 120 measured.
+    """
+    run = loop_run(tmp_path / "runs", "aime-h", whole_lap())
+    classes = {f"t{index:03d}": ("timeout" if index < 16 else "scored") for index in range(120)}
+    scores = {name: 0.0 for name, kind in classes.items() if kind == "scored"}
+    selected = _receipt("full_30_2026", classes, scores)
+    write(run / "final_evaluation/selected/receipt.json", selected)
+    write(run / "final_evaluation/generation_harness/same_candidate.json", {"same_candidate_as": "selected"})
+    write(run / "heval/baseline_receipt.json", selected)
+    rows = receipts(run)
+    assert len(rows) == 3
+    reading = outcomes(run)
+    assert reading["repeats"] == 2
+    assert reading["final"]["items"] == 120 and reading["all"]["items"] == 120
+    assert reading["final_line"] == "over 1 of 1 receipt: 120 items: 104 scored, 16 timeout"
+    # Of identical rows the final one is kept, so the measurement stays held out.
+    assert [row["where"] for row in measurements(rows)] == ["final_evaluation/selected"]
+
+
+def test_two_measurements_that_agree_are_still_two(tmp_path):
+    run = loop_run(tmp_path / "runs", "twice", whole_lap())
+    record = ({"a": "scored", "b": "timeout"}, {"a": 1.0})
+    write(run / "heval/evaluation_runs/att-1/receipt.json", {**_receipt("dev", *record), "artifact": "att-1"})
+    write(run / "heval/evaluation_runs/att-2/receipt.json", {**_receipt("dev", *record), "artifact": "att-2"})
+    reading = outcomes(run)
+    assert reading["repeats"] == 0 and reading["all"]["items"] == 4
 
 
 # ---- held out, or not -------------------------------------------------------
