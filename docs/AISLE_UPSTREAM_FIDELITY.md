@@ -85,31 +85,40 @@ session on the declared image, and that the declared time budget is the one the
 harness run configures. Upstream's own figures are pinned there too, because a
 fact about another repository at a fixed commit drifts without anyone noticing.
 
-### The two images, if someone builds them
+### The two images
 
-Neither image is built. `docker/aisle_tasks/pka.Dockerfile` and
-`docker/aisle_tasks/safety.Dockerfile` say exactly what each must contain:
+Both were built on 2026-11-18 from the pinned agent runner and pushed to the
+deployment's private registry. Their digests are bound as the site values
+`aisle_pka_image` and `aisle_safety_image` in the deployment's own git-ignored
+profile, never in this repository. `docker/aisle_tasks/pka.Dockerfile` and
+`docker/aisle_tasks/safety.Dockerfile` say exactly what each contains:
 `ARG BASE` / `FROM ${BASE}` on the pinned agent runner, `USER root`, one
 `pip install --no-cache-dir` of upstream's exact pins, and an import check so a
-broken wheel fails the build instead of the run. The proxy goes on the `RUN`
-line as `PIP_PROXY`, not as `http_proxy` build args: the runner image carries
-its own proxy in `ENV`, which overrides those (the lesson already written into
-`docker/cpu_tasks/fsrec.Dockerfile`).
+broken wheel fails the build instead of the run. Before the push each image
+imported its pins at exactly these versions with networking off, both as the
+image's default user and as `rsi`.
+
+The build proxy goes in as Docker's predefined `http_proxy` / `https_proxy`
+build args, which `docker history` does not record. The first build passed it
+as a custom `PIP_PROXY` ARG -- the pattern of `docker/cpu_tasks/fsrec.Dockerfile`
+-- and the site's proxy address came out in the image history in clear text; it
+was rebuilt before anything was pushed. The reason this section used to give for
+`PIP_PROXY`, that the runner image carries its own proxy in `ENV`, does not hold
+for the pinned runner: it sets none.
 
 | | image | site value | pins |
 |---|---|---|---|
 | pKa | `rsiplat-aisle-pka` | `aisle_pka_image` | `numpy==2.2.6 scipy==1.15.3 pillow==11.2.1 matplotlib==3.10.3` |
 | safety | `rsiplat-aisle-safety` | `aisle_safety_image` | `numpy==2.2.6 scipy==1.15.3 scikit-learn==1.6.1` |
 
-Both site values are in `examples/sites/example.json` as placeholder digests;
-the real digests go in the deployment's own git-ignored profile. **The
-declaration is ready behind those values, so until they are bound a launch of
-either configuration stops at the unbound site value rather than quietly
-running on a bare image.** Three steps close it: build and push each image,
-record its digest as the site value, and — only if the image is ever also used
-for `agent.worker.image` — add its digest to `SOLVER_BUILDS` in
-`tests/test_portable_agent_runner_image.py`, which records which harness
-binaries a build is known to hold.
+Both site values are in `examples/sites/example.json` as placeholder digests.
+**Until a deployment binds them, a launch of either configuration stops at the
+unbound site value rather than quietly running on a bare image.** One step is
+open, and only if wanted: the Agent's own `agent.worker.image` is still the
+plain runner, so the Agent can import these libraries only in the leases where
+its solver runs, not where it edits. Using a task image there also needs its
+digest in `SOLVER_BUILDS` in `tests/test_portable_agent_runner_image.py`, which
+records which harness binaries a build is known to hold.
 
 ## Which upstream revision a package was built from
 
