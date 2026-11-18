@@ -25,6 +25,11 @@ plugins import". Three runs this week passed it and then could not finish:
 * The other direction of the handoff: a run whose evaluation scores trained
   weights, with no training service, no Agent role that may hold a GPU and a
   plugin that trains nothing itself, reaches its gate with nothing to score.
+* Leases are counted as well as GPUs. The gateway refuses a lease past the
+  run's ``max_concurrent_leases`` whatever its GPUs, and a 0-GPU lease -- the
+  AISLE harness evaluation's session lease -- counts like any other. An
+  evaluation plugin that runs ``max_parallel_evaluations`` evaluations at once
+  holds that many sets of its leases, on both counts.
 
 Every refusal here is a :class:`LaunchRefusal`: its message is built from
 names, plugin selections and numbers only -- never a value read from the
@@ -141,7 +146,12 @@ def declared_gpu_leases(providers: Iterable[tuple[str, object]]) -> list[dict]:
     session holds its own, and a framework group scores in one ``heval``
     lease. What it will take is in the options it was constructed with, so it
     can say so before anything is leased. A declaration is
-    ``{"gpu": int, "role"?: one of LEASE_ROLES, "label"?: what the lease is for}``.
+    ``{"gpu": int, "role"?: one of LEASE_ROLES, "label"?: what the lease is for}``,
+    one per lease one evaluation holds at once; ``gpu`` may be 0, and such a
+    lease still counts against ``max_concurrent_leases``
+    (:func:`check_lease_demand`). A plugin that runs evaluations side by side
+    says how many (:func:`declared_parallel_evaluations`); the declaration is
+    still for one.
     """
     leases: list[dict] = []
     for label, provider in providers:
@@ -163,6 +173,19 @@ def declared_gpu_leases(providers: Iterable[tuple[str, object]]) -> list[dict]:
             leases.append({"label": "%s: %s" % (label, item.get("label") or "a lease"),
                            "gpu": gpu, "role": role})
     return leases
+
+
+def declared_parallel_evaluations(label: str, provider: object) -> int:
+    """How many evaluations the plugin runs at once: its ``max_parallel_evaluations``, or 1.
+
+    Harbor and ``checked-plan-harness`` take the option and pass it to their
+    threaded backend; each running evaluation takes its own leases, so the
+    leases a plugin declares are held that many times over.
+    """
+    value = 1 if provider is None else getattr(provider, "max_parallel_evaluations", 1)
+    if type(value) is not int or value < 1:
+        raise TypeError(label + ": max_parallel_evaluations must be a positive whole number")
+    return value
 
 
 def declared_candidate_producer(label: str, provider: object) -> str | None:
@@ -285,8 +308,19 @@ def _handover_allowance(held: Iterable[Mapping], *, rsi_identity: bool) -> bool:
             and holders[0]["role"] == "deploy" and holders[0]["gpu"] == 1)
 
 
+def _where(field: str, fixed) -> str:
+    """Where an operator changes ``field``: the package, when it declares the ceiling, else the run."""
+    return (" (a ceiling the task package declares; a run may only tighten it -- raising it is a"
+            " change to the package's task_spec budget, or its extra.budget_ceilings)"
+            if field in fixed else " (raise it in overrides.budget)")
+
+
+def _parallel_note(parallel: int) -> str:
+    return (" for %d evaluations at once (max_parallel_evaluations)" % parallel) if parallel > 1 else ""
+
+
 def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation: Iterable = (),
-                     ceilings: Iterable[str] = (), rsi_identity: bool = False) -> dict:
+                     ceilings: Iterable[str] = (), rsi_identity: bool = False, parallel: int = 1) -> dict:
     """Refuse a configuration whose own leases cannot fit the run's GPU ceilings.
 
     ``held`` are leases the run keeps for the whole Agent session (the Agent
@@ -306,9 +340,18 @@ def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation:
     run has, so ``rsi_identity`` says whether this run will have one.
     ``ceilings`` names the budget fields the task package declares a run may
     not raise, which decides what the message tells the operator to change.
+
+    ``parallel`` evaluations run at once (:func:`declared_parallel_evaluations`),
+    each holding the leases ``evaluation`` declares, so each of those is
+    needed ``parallel`` times. Both gateway allowances are for a single lease
+    -- a second 1-GPU ``heval`` lease may not sit past the ceiling, and a
+    handover is one deploy giving way to one -- so with ``parallel`` above 1
+    neither applies. At 1 every number and message is what it was.
     """
     held, on_demand = _leases(held, "deploy"), _leases(on_demand, "train")
     evaluation = _leases(evaluation, "heval")
+    if type(parallel) is not int or parallel < 1:
+        raise TypeError("parallel evaluations must be a positive whole number")
     per = int(getattr(budget, "max_gpu_per_lease", 1))
     concurrent = int(getattr(budget, "max_concurrent_gpus", 4))
     eval_cap = getattr(budget, "max_concurrent_eval_gpus", None)
@@ -316,9 +359,7 @@ def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation:
     fixed = set(ceilings)
 
     def where(field):
-        return (" (a ceiling the task package declares; a run may only tighten it -- raising it is a"
-                " change to the package's task_spec budget, or its extra.budget_ceilings)"
-                if field in fixed else " (raise it in overrides.budget)")
+        return _where(field, fixed)
 
     refusals = ["%s asks for %d GPU, over max_gpu_per_lease=%d%s" % (lease["label"], lease["gpu"], per,
                                                                      where("max_gpu_per_lease"))
@@ -336,15 +377,17 @@ def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation:
                                                       standing + lease["gpu"], concurrent,
                                                       where("max_concurrent_gpus")))
     for lease in evaluation:
-        gpu = lease["gpu"]
+        gpu = parallel * lease["gpu"]
         if gpu <= 0:
             continue
+        label = lease["label"] + _parallel_note(parallel)
         if lease["role"] == "heval" and eval_cap is not None:
             # Evaluation has an allowance of its own; work leases do not count
             # against it, and it does not count against theirs.
             if gpu > eval_cap:
-                refusals.append("%s needs %d GPU, over max_concurrent_eval_gpus=%d%s"
-                                % (lease["label"], gpu, eval_cap, where("max_concurrent_eval_gpus")))
+                refusals.append("%s %s %d GPU, over max_concurrent_eval_gpus=%d%s"
+                                % (label, "need" if parallel > 1 else "needs", gpu, eval_cap,
+                                   where("max_concurrent_eval_gpus")))
             continue
         ceiling, allowance = concurrent, ""
         if lease["role"] == "heval" and gpu == 1:
@@ -360,10 +403,10 @@ def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation:
             allowance = (" -- the gateway's deploy handover allowance needs the run's rsi_id, which only a"
                          " self_iteration run sets, so it does not apply here")
         if standing + gpu > ceiling:
-            refusals.append("%s needs %d GPU while %s %s held, so %d at once, over"
+            refusals.append("%s %s %d GPU while %s %s held, so %d at once, over"
                             " max_concurrent_gpus=%d%s: the candidate could never be scored%s"
-                            % (lease["label"], gpu, holders or "nothing", plural, standing + gpu, concurrent,
-                               allowance, where("max_concurrent_gpus")))
+                            % (label, "need" if parallel > 1 else "needs", gpu, holders or "nothing", plural,
+                               standing + gpu, concurrent, allowance, where("max_concurrent_gpus")))
     if refusals:
         raise LaunchRefusal("the run's GPU budget cannot hold what this configuration asks for -- "
                             + "; ".join(refusals))
@@ -374,9 +417,65 @@ def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation:
                           for lease in evaluation]}
     if eval_cap is not None:
         out["max_concurrent_eval_gpus"] = eval_cap
+    if parallel > 1:
+        out["parallel_evaluations"] = parallel
+    return out
+
+
+# ---- leases live at once against max_concurrent_leases ------------------------
+def check_lease_demand(budget, *, held: Iterable, on_demand: Iterable = (), evaluation: Iterable = (),
+                       parallel: int = 1, ceilings: Iterable[str] = ()) -> dict:
+    """Refuse a configuration whose own leases cannot be live at once under ``max_concurrent_leases``.
+
+    The gateway counts every live lease, whatever its GPUs, and refuses the
+    one past the ceiling ("max concurrent leases (N) reached",
+    ``gateway.request``). ``held`` are the leases the run keeps for the whole
+    Agent session (the Agent's worker lease, a managed Driver); ``evaluation``
+    are the leases one evaluation holds at once (the plugin's declaration,
+    :func:`declared_gpu_leases`), and ``parallel`` evaluations run side by
+    side; ``on_demand`` are leases taken one at a time while the session's are
+    held (a training job). As in :func:`check_gpu_demand`, an on-demand lease
+    is not added to the evaluations': the configuration does not say they
+    overlap. Leases the Agent itself asks for are its own choice and are not
+    counted; the gateway answers those as they come.
+    """
+    held, on_demand = _leases(held, "deploy"), _leases(on_demand, "train")
+    evaluation = _leases(evaluation, "heval")
+    if type(parallel) is not int or parallel < 1:
+        raise TypeError("parallel evaluations must be a positive whole number")
+    limit = int(getattr(budget, "max_concurrent_leases", 4))
+    fixed = set(ceilings)
+    standing = len(held)
+    at_once = standing + parallel * len(evaluation)
+    holders = ", ".join(lease["label"] for lease in held) or "nothing"
+    refusals = []
+    if at_once > limit:
+        parts = ["%d held for the whole session (%s)" % (standing, holders)]
+        if evaluation:
+            each = "%d lease%s each (%s)" % (len(evaluation), "" if len(evaluation) == 1 else "s",
+                                             ", ".join(lease["label"] for lease in evaluation))
+            parts.append(("%d evaluations at once (max_parallel_evaluations) x %s" % (parallel, each))
+                         if parallel > 1 else "one evaluation's " + each)
+        refusals.append("the run would hold %d leases at once -- %s -- over max_concurrent_leases=%d%s"
+                        % (at_once, " + ".join(parts), limit, _where("max_concurrent_leases", fixed)))
+    for lease in on_demand:
+        if standing + 1 > limit:
+            refusals.append("%s would be lease %d of max_concurrent_leases=%d while %d %s held (%s): it could"
+                            " never start%s" % (lease["label"], standing + 1, limit, standing,
+                                                "is" if standing == 1 else "are", holders,
+                                                _where("max_concurrent_leases", fixed)))
+    if refusals:
+        raise LaunchRefusal("the run's lease budget cannot hold what this configuration asks for -- "
+                            + "; ".join(refusals))
+    out = {"max_concurrent_leases": limit, "at_once": at_once,
+           "held": [{"lease": lease["label"], "role": lease["role"]} for lease in held],
+           "evaluation": [{"lease": lease["label"], "role": lease["role"]} for lease in evaluation]}
+    if parallel > 1:
+        out["parallel_evaluations"] = parallel
     return out
 
 
 __all__ = ["CANDIDATE_PRODUCERS", "ENV_NAME", "LEASE_ROLES", "LaunchRefusal", "TRAINED_KINDS",
-           "check_candidate_production", "check_environment", "check_gpu_demand", "check_training_handoff",
-           "declaration_hook", "declared_candidate_producer", "declared_environment", "declared_gpu_leases"]
+           "check_candidate_production", "check_environment", "check_gpu_demand", "check_lease_demand",
+           "check_training_handoff", "declaration_hook", "declared_candidate_producer", "declared_environment",
+           "declared_gpu_leases", "declared_parallel_evaluations"]

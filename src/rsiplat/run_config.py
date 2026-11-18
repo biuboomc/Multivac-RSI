@@ -870,7 +870,8 @@ class RunConfig:
           scores some other way;
         * the leases the configuration itself declares -- the Agent session's,
           a training job's, and the ones the evaluation plugin takes to score
-          a candidate -- fit the run's GPU ceilings at the same time.
+          a candidate, once per evaluation it runs at once -- fit the run's GPU
+          ceilings and its ``max_concurrent_leases`` at the same time.
 
         Refuses with :class:`rsiplat.launch_readiness.LaunchRefusal`, whose
         message names variables, plugins, leases and numbers only.
@@ -914,6 +915,7 @@ class RunConfig:
         # Driver's GPU is already counted from its own configuration, and
         # counting a declaration of it too would count it twice.
         plugin_leases = readiness.declared_gpu_leases([(evaluation_label, plugin)] if plugin is not None else [])
+        parallel = readiness.declared_parallel_evaluations(evaluation_label, plugin)
         run("environment", lambda: readiness.check_environment(required, environ))
         gate_kind = None
         if (setup is not None and callable(getattr(setup, "gate_target", None))
@@ -929,7 +931,9 @@ class RunConfig:
                 producer=readiness.declared_candidate_producer(evaluation_label, plugin),
                 plugin_leases=plugin_leases, agent_gpu_roles=_agent_gpu_roles(package, setup)))
         run("gpu", lambda: self._gpu_demand(package, training_adapters, factories or {},
-                                            plugin_leases=plugin_leases))
+                                            plugin_leases=plugin_leases, parallel=parallel))
+        run("leases", lambda: self._lease_demand(package, training_adapters, factories or {},
+                                                 plugin_leases=plugin_leases, parallel=parallel))
         if refusals:
             raise readiness.LaunchRefusal(" | ".join(refusals))
         return out
@@ -946,16 +950,26 @@ class RunConfig:
         registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", self.adapter_plugins, self.package))
         return configured_training_adapters(thaw_json(self.training), registry)
 
-    def _gpu_demand(self, package, training_adapters, factories, *, plugin_leases=()):
-        """The configuration's own GPU leases against the run's effective budget."""
+    def _effective_budget(self, package):
+        """The run's budget after its ``overrides.budget``, and the fields the package declares a ceiling."""
         from dataclasses import replace as _replace
-        from rsiplat import launch_readiness as readiness
         from rsiplat.task_setups.configured import declared_budget_ceilings
         budget = package.task_spec.budget
         asked = (dict(thaw_json(self.task_setup_options or {})).get("overrides") or {}).get("budget")
         if isinstance(asked, Mapping):
             budget = _replace(budget, **dict(asked))
+        try:
+            ceilings = declared_budget_ceilings(package.task_spec)
+        except ValueError:
+            ceilings = frozenset()
+        return budget, ceilings
+
+    def _session_leases(self, factories):
+        """``(label, gpu, role)`` of the leases the run holds for the whole Agent session."""
         held = []
+        if self.worker:
+            # The Agent itself runs in a lease of its own (``agent.worker``).
+            held.append(("the Agent's worker lease (agent.worker)", 0, str(self.worker.get("role") or "agent")))
         if self.driver_service:
             options = dict(thaw_json(self.driver_service.get("options") or {}))
             gpu = options.get("gpu")
@@ -966,7 +980,11 @@ class RunConfig:
                 except (KeyError, TypeError, ValueError):
                     default = 1
                 gpu = 1 if default is inspect.Parameter.empty else default
-            held.append(("the managed Driver service %r" % self.driver_service.get("plugin"), gpu))
+            held.append(("the managed Driver service %r" % self.driver_service.get("plugin"), gpu, "deploy"))
+        return held
+
+    def _on_demand_leases(self, training_adapters):
+        """``(label, gpu)`` of the leases the run takes one at a time while the session's are held."""
         on_demand = [("a training lease (%s)" % name, adapter.lease.gpu)
                      for name, adapter in sorted(training_adapters.items())]
         if self.inference:
@@ -976,16 +994,28 @@ class RunConfig:
                 if isinstance(item, Mapping):
                     on_demand.append(("an inference lease (%s)" % item.get("adapter"),
                                       int(dict(item.get("lease") or {}).get("gpu") or 0)))
-        try:
-            ceilings = declared_budget_ceilings(package.task_spec)
-        except ValueError:
-            ceilings = frozenset()
-        return readiness.check_gpu_demand(budget, held=held, on_demand=on_demand,
-                                          evaluation=plugin_leases, ceilings=ceilings,
+        return on_demand
+
+    def _gpu_demand(self, package, training_adapters, factories, *, plugin_leases=(), parallel=1):
+        """The configuration's own GPU leases against the run's effective budget."""
+        from rsiplat import launch_readiness as readiness
+        budget, ceilings = self._effective_budget(package)
+        # The Agent's worker lease holds no GPU; the GPU side reads the Driver's.
+        held = [(label, gpu) for label, gpu, role in self._session_leases(factories) if role == "deploy"]
+        return readiness.check_gpu_demand(budget, held=held, on_demand=self._on_demand_leases(training_adapters),
+                                          evaluation=plugin_leases, ceilings=ceilings, parallel=parallel,
                                           # Only a self-iteration run sets an rsi_id
                                           # (``self_iteration`` -> ``host.set_rsi_id``), and the
                                           # gateway's deploy-handover allowance is keyed by it.
                                           rsi_identity=bool(self.self_iteration))
+
+    def _lease_demand(self, package, training_adapters, factories, *, plugin_leases=(), parallel=1):
+        """The configuration's own leases, GPU or not, against the run's ``max_concurrent_leases``."""
+        from rsiplat import launch_readiness as readiness
+        budget, ceilings = self._effective_budget(package)
+        return readiness.check_lease_demand(budget, held=self._session_leases(factories),
+                                            on_demand=self._on_demand_leases(training_adapters),
+                                            evaluation=plugin_leases, parallel=parallel, ceilings=ceilings)
 
     def evaluation_capability_preflight(self, package, factories=None, *, setup=None) -> dict | None:
         """Check the run's evaluation targets against the backend its plugin declares.
