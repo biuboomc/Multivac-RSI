@@ -304,9 +304,9 @@ def test_a_training_run_with_a_harness_evaluation_is_refused_before_any_lease(tm
 def test_an_unknown_evaluation_plugin_is_refused_and_named(tmp_path, capsys, monkeypatch):
     _driver_key(monkeypatch, PLAN_HARNESS)
     code, report = _check(tmp_path, capsys, PLAN_HARNESS,
-                          {"task_setup": {"options": {"evaluation": {"plugin": "checked-plan-weights"}}}})
+                          {"task_setup": {"options": {"evaluation": {"plugin": "checked-plan-nothing"}}}})
     assert code == 2
-    assert "checked-plan-weights" in report["error"] and "rsiplat.task_evaluations" in report["error"]
+    assert "checked-plan-nothing" in report["error"] and "rsiplat.task_evaluations" in report["error"]
 
 
 def test_an_unknown_training_library_is_refused_at_the_check(tmp_path, capsys, monkeypatch):

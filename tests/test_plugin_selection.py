@@ -146,12 +146,14 @@ CONFIGS = ROOT / "examples/run_configs"
 def test_every_plugin_an_example_selects_exists(path):
     """A configuration naming a plugin nobody registered fails here, not at launch.
 
-    Eight AISLE weights drafts named ``checked-plan-weights``, an evaluation that
-    does not exist yet, and every example test passed with them in
+    Eight AISLE weights drafts named ``checked-plan-weights`` while no such
+    evaluation existed, and every example test passed with them in
     ``examples/run_configs`` (146 passed, 11-18): ``test_nothing_registered_is_unselected``
-    asks the opposite question. Each selection is resolved the way the run
-    resolves it, by its position in the configuration, so a name that only
-    looks like a plugin elsewhere is not counted.
+    asks the opposite question. That plugin was written on 11-19 and the name
+    below is one nothing registers, so the question this test asks is unchanged.
+    Each selection is resolved the way the run resolves it, by its position in
+    the configuration, so a name that only looks like a plugin elsewhere is not
+    counted.
     """
     import json
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -166,11 +168,11 @@ def test_every_plugin_an_example_selects_exists(path):
 
 def test_the_example_check_names_a_missing_evaluation():
     selections = dict(_example_selections({"task_setup": {"plugin": "configured", "options": {
-        "evaluation": {"plugin": "checked-plan-weights", "options": {}}}}}))
+        "evaluation": {"plugin": "checked-plan-nothing", "options": {}}}}}))
     selections["task_setup configured"]()
-    with pytest.raises(ValueError, match="task evaluation plugin is not registered: checked-plan-weights "
+    with pytest.raises(ValueError, match="task evaluation plugin is not registered: checked-plan-nothing "
                                          r"\(nothing installed in rsiplat.task_evaluations has that name\)"):
-        selections["evaluation checked-plan-weights"]()
+        selections["evaluation checked-plan-nothing"]()
 
 
 @pytest.mark.parametrize("key", ["bounds_plugin", "plugin"])

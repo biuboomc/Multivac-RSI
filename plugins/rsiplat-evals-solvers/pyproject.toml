@@ -17,6 +17,7 @@ godel = ["numpy>=1.24", "scipy>=1.10", "pandas>=2"]
 [project.entry-points."rsiplat.task_evaluations"]
 solver-checker = "rsiplat_evals_solvers.solver_checker:SolverCheckerEvaluation [scorer]"
 checked-plan-harness = "rsiplat_evals_solvers.plan_harness:PlanHarnessEvaluation [scorer]"
+checked-plan-weights = "rsiplat_evals_solvers.plan_weights:PlanWeightsEvaluation [scorer]"
 godel-solver = "rsiplat_evals_solvers.godel:GodelSolverEvaluation [scorer]"
 
 [tool.setuptools.packages.find]

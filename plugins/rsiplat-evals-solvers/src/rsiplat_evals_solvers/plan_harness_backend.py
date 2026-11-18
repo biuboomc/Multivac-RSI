@@ -248,6 +248,11 @@ def instance_prompt(brief, instance_dir, prompt_files, images):
 class PlanHarnessScorer:
     """Candidate harness -> one session per instance -> plans -> the task's checker."""
 
+    #: What every token request of an evaluated session is booked as.
+    PURPOSE = "harness_evaluation"
+    #: The Host-side summary this scorer writes beside its sessions.
+    SUMMARY = "plan_harness.json"
+
     def __init__(self, host, runner, protocol, *, splits_root, brief, session_channels, sources,
                  runtime_source_root, forbidden_agent_root=None, session_trace_max_bytes=None):
         from rsiplat_evals_harness_support.harness_session_evidence import (DEFAULT_SESSION_TRACE_MAX_BYTES,
@@ -287,6 +292,21 @@ class PlanHarnessScorer:
             raise BackendError("the managed Driver transport has no advertise_host for evaluation workers")
         return managed.driver, transport
 
+    def _driver_spec(self):
+        """The model the evaluated sessions call, and the transport that meters it.
+
+        Lifted out of :meth:`_session_driver` unchanged: the run's managed
+        service reached through its own bound transport, or the configured
+        external Driver. A sibling plugin whose candidate *is* the model
+        (``checked-plan-weights`` serves it on a lease of its own) overrides
+        this one method and keeps the metered proxy below as it is.
+        """
+        from rsiplat.agent_driver import AgentDriverSpec
+        session = self.session
+        if "driver" not in session:
+            return self._managed_transport()
+        return AgentDriverSpec(**session["driver"]), session["driver_transport"]
+
     @contextmanager
     def _session_driver(self):
         """Yield (worker driver config, extra environment, credential).
@@ -296,21 +316,17 @@ class PlanHarnessScorer:
         Driver through the configured transport, the managed service through
         the run's own bound transport (the one the Agent's traffic uses).
         """
-        from rsiplat.agent_driver import AgentDriverSpec
         from rsiplat.agent_process import DRIVER_CREDENTIAL_ENV
         from rsiplat.driver_proxy import DriverStreamProxy, failure_event
         from rsiplat.driver_transport import SCOPE_ENV, configured_model_client
         session = self.session
         image = {"image_input": True} if session["image_input"] else {}
-        if "driver" not in session:
-            spec, transport = self._managed_transport()
-        else:
-            spec, transport = AgentDriverSpec(**session["driver"]), session["driver_transport"]
+        spec, transport = self._driver_spec()
         journal = self.host.trajectory_journal()
-        with configured_model_client(self.host, spec, transport, purpose="harness_evaluation") as client:
+        with configured_model_client(self.host, spec, transport, purpose=self.PURPOSE) as client:
             proxy = DriverStreamProxy(client, host=transport.get("listen_host", "0.0.0.0"), port=transport.get("port", 0),
                                       on_failure=lambda **fields: journal.append(
-                                          failure_event(fields), purpose="harness_evaluation", **fields))
+                                          failure_event(fields), purpose=self.PURPOSE, **fields))
             proxy.start()
             try:
                 address = transport["advertise_host"]
@@ -329,7 +345,7 @@ class PlanHarnessScorer:
                                                    encoding="utf-8")
         seen = report.get("non_driver_endpoints")
         self.host.trajectory_journal().append(
-            "evaluated_session_egress", purpose="harness_evaluation", enforcement="advisory",
+            "evaluated_session_egress", purpose=self.PURPOSE, enforcement="advisory",
             non_driver_endpoints=seen, samples=report.get("samples"), missing=report.get("missing"))
         if self.session.get("egress_violation") == "fail" and (seen is None or seen > 0):
             raise BackendError("evaluated sessions reached %s endpoint(s) other than the Driver proxy (or left no "
@@ -377,8 +393,8 @@ class PlanHarnessScorer:
                    "sessions_reached_model": sum(reached_model(r) for r in rows),
                    "plans_extracted": len(plans), "plans_sha256": plans, "metrics": metrics,
                    "session_tokens": tokens, "session_deadline_s": session_deadline(self.session, split)}
-        (run_dir / "plan_harness.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n",
-                                                   encoding="utf-8")
+        (run_dir / self.SUMMARY).write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n",
+                                            encoding="utf-8")
         if rows and not summary["sessions_reached_model"]:
             # No session reached the model: that measures the setup, not the
             # harness. Until 11-19 the test was "no session ended ok", which
@@ -516,6 +532,12 @@ def _egress_report(compute, lease, host):
 
 class PlanHarnessAdapter:
     name = NAME
+    #: The candidate kind a target of this adapter must declare.
+    KIND = CANDIDATE_KIND
+    #: How a refusal names this evaluator, and what it calls its candidate.
+    LABEL = "checked-plan harness"
+    DIFFERS = "harness differs from the frozen candidate"
+    CHANGED = "harness changed during evaluation"
 
     def __init__(self, scorer, protocol, fingerprint):
         self.scorer, self.protocol, self.fingerprint = scorer, thaw_json(protocol), fingerprint
@@ -525,18 +547,18 @@ class PlanHarnessAdapter:
         return [self.protocol["metric"]["id"], FEASIBLE_RATE, *self.protocol["counts"]]
 
     def validate_target(self, target):
-        if target.get("adapter") != NAME:
-            raise PlanHarnessError("target does not select the checked-plan harness evaluator")
-        if target.get("candidate_kind") != CANDIDATE_KIND:
-            raise PlanHarnessError("candidate kind is agent_harness")
+        if target.get("adapter") != self.name:
+            raise PlanHarnessError("target does not select the %s evaluator" % self.LABEL)
+        if target.get("candidate_kind") != self.KIND:
+            raise PlanHarnessError("candidate kind is " + self.KIND)
         if target.get("split") not in self.protocol["splits"]:
             raise PlanHarnessError("evaluation requires one frozen Host split")
         names = [m.get("id") if isinstance(m, dict) else None for m in target.get("metrics", ())]
         if names != self.metric_names():
-            raise PlanHarnessError("checked-plan harness reports the configured score, feasible_rate, then its counts")
+            raise PlanHarnessError(self.LABEL + " reports the configured score, feasible_rate, then its counts")
         feedback = target.get("feedback", "aggregate")
         if feedback not in FEEDBACK_MODES:
-            raise PlanHarnessError("checked-plan harness supports " + ", ".join(FEEDBACK_MODES) + " feedback")
+            raise PlanHarnessError(self.LABEL + " supports " + ", ".join(FEEDBACK_MODES) + " feedback")
         if feedback == PER_TASK and len(self.protocol["splits"].get(target.get("split")) or ()) < 2:
             raise PlanHarnessError("per-task feedback needs a split with more than one instance")
         if target.get("evaluator_runtime", {}).get("fingerprint") != self.fingerprint:
@@ -547,17 +569,25 @@ class PlanHarnessAdapter:
         run_dir.mkdir(parents=True, exist_ok=True)
         return run_dir
 
-    def score(self, candidate, target, *, run_dir):
+    def _validate_candidate(self, candidate):
+        """What a candidate of this adapter's kind must be; a sibling overrides it."""
         from rsiplat.self_iteration import validate_harness
+        validate_harness(candidate)
+
+    def _candidate_digest(self, candidate):
+        """The one digest of a candidate: the broker's own payload digest."""
+        return harness_digest(candidate)
+
+    def score(self, candidate, target, *, run_dir):
         self.prepare(target, run_dir=run_dir)
         try:
-            validate_harness(candidate)
+            self._validate_candidate(candidate)
         except ValueError as error:
             raise EvaluationExecutionError(str(error), kind="candidate") from error
-        digest = harness_digest(candidate)
+        digest = self._candidate_digest(candidate)
         expected = target.get("execution_context", {}).get("candidate_sha256")
         if expected and expected != digest:
-            raise PlanHarnessError("harness differs from the frozen candidate")
+            raise PlanHarnessError(self.DIFFERS)
         try:
             raw = dict(self.scorer(Path(candidate), split=target["split"], run_dir=run_dir))
         except BackendError as error:
@@ -569,9 +599,9 @@ class PlanHarnessAdapter:
                 or not isinstance(metrics, Mapping) or not set(names) <= set(metrics)
                 or any(isinstance(metrics[k], bool) or not isinstance(metrics[k], (int, float))
                        or not math.isfinite(metrics[k]) for k in names)):
-            raise PlanHarnessError("checked-plan harness result is incomplete or mismatches the split")
-        if harness_digest(candidate) != digest:
-            raise PlanHarnessError("harness changed during evaluation")
+            raise PlanHarnessError(self.LABEL + " result is incomplete or mismatches the split")
+        if self._candidate_digest(candidate) != digest:
+            raise PlanHarnessError(self.CHANGED)
         metadata = {"split": target["split"], "instances": len(raw["instances"]),
                     "output_artifact_sha256": raw["output_artifact_sha256"], "score": self.protocol["metric"]["score"],
                     "sessions_ok": raw["sessions_ok"], "plans_extracted": raw["plans_extracted"]}
@@ -593,7 +623,7 @@ class PlanHarnessAdapter:
                 raise PlanHarnessError("per-task feedback needs one row per instance of the scored split")
             metadata[PER_TASK] = {name: dict(rows[name]) for name in sorted(rows)}
         outcome_record(raw, metadata)
-        receipt = EvaluationReceipt(NAME, self.fingerprint, digest, {name: float(metrics[name]) for name in names},
+        receipt = EvaluationReceipt(self.name, self.fingerprint, digest, {name: float(metrics[name]) for name in names},
                                     str(run_dir / "receipt.json"), metadata)
         (run_dir / "receipt.json").write_text(json.dumps(asdict(receipt), indent=2) + "\n", encoding="utf-8")
         self._receipt = receipt
