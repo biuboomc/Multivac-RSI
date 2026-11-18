@@ -164,11 +164,11 @@
       "note": "What the evaluated session, the candidate solver and the checker leases may import beyond the standard library, at upstream's own versions. The session is offline and its command policy refuses pip install, so these reach it only in the image: build it from the Dockerfile named in build and record the pushed digest as this site value. Until then a launch of either configuration stops at the unbound site value rather than running on a bare image. Upstream's own solution/solve.py opens the spectrum PNGs with PIL and digitises them with numpy, so without this stack upstream's reference cannot import, let alone score. Not faithful, for all four AISLE packages alike: upstream's agent image also apt-installs bash, ca-certificates, curl, git, tmux, nodejs, npm and ripgrep (plus procps for the colour tasks), while the agent runner has no apt layer at all and the session cannot install one. See docs/AISLE_UPSTREAM_FIDELITY.md."
     },
     "session_budget": {
-      "session_timeout_s": 3600,
+      "session_timeout_s": 7200,
       "upstream_agent_timeout_s": 28800,
       "upstream_action_limit": "10 actions, one of which must be the submission",
       "upstream_source": "tasks/chemistry/pka-estimation/task.toml [agent] timeout_sec, restated in instruction.md",
-      "deviation": "A session gets 3600 s, an eighth of upstream's 28800 s, and the same 3600 s as the other three tasks although upstream's four budgets differ by 32x. Upstream's budget covers choosing and reading nine measurements; a session here is handed all nine spectra at once.",
+      "deviation": "A session gets 7200 s, a quarter of upstream's 28800 s. It was 3600 s, the same as the other three tasks, until 2026-11-18: with the task image in place, two of the four reference sessions of aisle-pka-smoke-20261118f still ran out the hour without writing an answer (the other two took 396 s and 1009 s; in smoke e one of four timed out and one took 3072 s), and an unanswered instance scores 14.0, so the hour, not the reading, set the score. Upstream's four budgets differ by 32x. Upstream's budget covers choosing and reading nine measurements; a session here is handed all nine spectra at once.",
       "note": "session_timeout_s is the deadline for one evaluated session (the evaluation's session block); it is this platform's own figure, from its own evidence, not upstream's. upstream_agent_timeout_s is what upstream allows its agent for the whole closed-loop task. The two are not directly comparable: a session here answers one instance open loop, writing one plan and reading no measurement back. The acceptance numbers are the lead's to set; these fields only keep both figures on the page."
     },
     "upstream": {

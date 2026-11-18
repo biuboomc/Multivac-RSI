@@ -110,10 +110,17 @@ def test_evaluated_sessions_have_serving_capacity_and_time(name):
     with a 1800 s deadline, 5 of 8 reference sessions timed out without a plan
     (aisle-color001-smoke-20261116h). Two at a time, an hour each; the token
     allowance and thinking stay, since running out of tokens is plan behaviour
-    the harness is meant to learn to avoid."""
+    the harness is meant to learn to avoid.
+
+    pKa sessions get two hours (2026-11-18): with the task image in place two of
+    four reference sessions of aisle-pka-smoke-20261118f still ran out the hour
+    without an answer. The deadline is each package's own declaration
+    (``extra.session_budget``); the request timeout follows it, and the env
+    lease outlasts every wave of sessions."""
     session = load(name)["task_setup"]["options"]["evaluation"]["options"]["session"]
     assert session["concurrency"] == 2
-    assert session["session_timeout_s"] == session["request_timeout_s"] == 3600
+    expected = 7200 if name == "pka_estimation" else 3600
+    assert session["session_timeout_s"] == session["request_timeout_s"] == expected
     assert session["execution_timeout_s"] >= 8 // session["concurrency"] * session["session_timeout_s"]
     assert session["environment"]["RSI_MAX_TOKENS"] == "32768"
 

@@ -185,13 +185,17 @@ revision, not a missing one.
    on the task image, so this is a gap to close when the digests exist — until
    then the Agent cannot `import numpy` where it edits, only where it tests.
 3. **One session time budget serves four tasks whose upstream budgets differ by
-   32x.** All four declare `session_timeout_s: 3600` against upstream's 900,
-   3600, 28800 and 28800. The figure is this platform's own, from its own
-   evidence: at concurrency 4 with 1800 s, 5 of 8 reference sessions timed out
-   without a plan (`aisle-color001-smoke-20261116h`). **No value was changed
-   here** — the deviation is a reporting matter and the acceptance numbers are
-   the lead's. The two figures now sit next to each other in each package, and
-   a test keeps the declared number equal to the one the run configures.
+   32x.** The three colour packages declare `session_timeout_s: 3600` and pKa
+   `7200`, against upstream's 900, 3600, 28800 and 28800. The figures are this
+   platform's own, from its own evidence: at concurrency 4 with 1800 s, 5 of 8
+   reference sessions timed out without a plan (`aisle-color001-smoke-20261116h`),
+   so all four got an hour; on 2026-11-18 the lead widened pKa to two hours
+   after two of four reference sessions of `aisle-pka-smoke-20261118f`, with the
+   task image in place, still ran out the hour without an answer (an unanswered
+   instance scores 14.0, so the hour, not the reading, set the score). The
+   request timeout follows the session's and the env lease outlasts every wave.
+   The two figures sit next to each other in each package, and a test keeps the
+   declared number equal to the one the run configures.
 4. **Neither side's budget is directly comparable.** Upstream is closed loop and
    its budget covers choosing and reading every measurement; a session here
    answers one instance open loop, writing one plan and reading nothing back.
