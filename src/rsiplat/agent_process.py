@@ -427,23 +427,45 @@ def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapp
             **({"error_type": native.get("error_type"), "reason": native.get("reason")}
                if not trace_retained else {}))
     if spec.evidence.native_checkpoint != "disabled":
-        retained = dict(checkpoint or {"ok": False, "retained": False})
+        from rsiplat.harness_engine import CHECKPOINT_NOT_APPLICABLE
+        retained = {"mode": spec.evidence.native_checkpoint,
+                    **dict(checkpoint or {"ok": False, "retained": False,
+                                          "reason": "no native checkpoint retention receipt was written"})}
+        not_applicable = retained.get("status") == CHECKPOINT_NOT_APPLICABLE
         if spec.evidence.native_checkpoint == "required" and retained.get("retained") is not True:
             if _no_native_session(report, retained) and not trace_failed:
                 report = _evidence_absent(report, "checkpoint_capture_error", retained)
             else:
                 report = _evidence_failure(report, "checkpoint_capture_error")
-        from rsiplat.harness_engine import CHECKPOINT_NOT_APPLICABLE
+        # The same shape as the trace record, one surface over: the allowlist
+        # kept ("ok","retained","status","archive_sha256","session_sha256",
+        # "minimum_seq") and dropped error_type, reason and mode, so a
+        # retention that failed or was skipped reached the Host record as a
+        # bare ``retained: false`` and the *why* stayed in the worker. ``mode``
+        # is the policy the session ran under, which decides whether the run
+        # was allowed to continue; ``status`` plainly says not_applicable for an
+        # engine that exports no checkpoint, which is not a failure at all.
         report["native_checkpoint"] = {key: retained[key] for key in
-            ("ok", "retained", "status", "archive_sha256", "session_sha256", "minimum_seq") if key in retained}
-        if retained.get("status") == CHECKPOINT_NOT_APPLICABLE:
+            ("ok", "retained", "status", "mode", "archive_sha256", "session_sha256", "minimum_seq")
+            if key in retained}
+        if not retained.get("retained") is True:
+            report["native_checkpoint"].setdefault("status",
+                CHECKPOINT_NOT_APPLICABLE if not_applicable else "capture_failed")
+            for key in ("error_type", "reason"):
+                if retained.get(key) is not None:
+                    report["native_checkpoint"][key] = retained[key]
+        if not_applicable:
             # The engine exports no native checkpoint: recorded as such, not as a failure.
             journal.append("native_checkpoint_retained", session_id=spec.session_id, engine=spec.harness,
-                status=CHECKPOINT_NOT_APPLICABLE, reason=retained.get("reason"))
+                status=CHECKPOINT_NOT_APPLICABLE, mode=spec.evidence.native_checkpoint,
+                reason=retained.get("reason"))
         else:
             journal.append("native_checkpoint_retained", session_id=spec.session_id, engine=spec.harness,
-                ok=retained.get("retained") is True, archive_sha256=retained.get("archive_sha256"),
-                minimum_seq=retained.get("minimum_seq"))
+                ok=retained.get("retained") is True, mode=spec.evidence.native_checkpoint,
+                archive_sha256=retained.get("archive_sha256"),
+                minimum_seq=retained.get("minimum_seq"),
+                **({"error_type": retained.get("error_type"), "reason": retained.get("reason")}
+                   if retained.get("retained") is not True else {}))
     # The cause an evidence failure displaced is in "agent_stop"; carry it onto
     # the row too, so a reader of the trajectory alone sees it without report.json.
     displaced = report.get("agent_stop")

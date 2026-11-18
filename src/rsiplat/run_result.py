@@ -648,6 +648,35 @@ def _trace_evidence(path: Path, paths: _Paths) -> dict | None:
     return out
 
 
+def _checkpoint_evidence(path: Path, paths: _Paths) -> dict | None:
+    """What one Agent session's record says about keeping its native checkpoint.
+
+    Read from ``native_checkpoint`` in that session's ``report.json``, which
+    the session end writes under every policy but ``disabled``. A
+    ``not_applicable`` status is the engine declaring no checkpoint export --
+    only DSH declares one -- and says so plainly rather than arriving as a
+    bare ``retained: false`` that reads like a failure.
+    """
+    from rsiplat.harness_engine import CHECKPOINT_NOT_APPLICABLE
+    report = paths.load(path)
+    native = report.get("native_checkpoint") if isinstance(report, dict) else None
+    if not isinstance(native, dict):
+        return None
+    status = native.get("status")
+    out = {"session": paths.rel(path.parent),
+           "engine": report.get("harness") if isinstance(report, dict) else None,
+           "mode": native.get("mode"),
+           "status": status,
+           "retained": native.get("retained") is True,
+           "applicable": status != CHECKPOINT_NOT_APPLICABLE,
+           "archive_sha256": native.get("archive_sha256"),
+           "minimum_seq": native.get("minimum_seq")}
+    if not out["retained"]:
+        out["error_type"] = native.get("error_type")
+        out["reason"] = native.get("reason")
+    return out
+
+
 def _evidence(runs, paths: _Paths) -> dict | None:
     """Whether the Agent's own trajectory was kept, for every session this result covers.
 
@@ -657,15 +686,25 @@ def _evidence(runs, paths: _Paths) -> dict | None:
     tell whether it exists. ``retained`` is false here if any one session of
     the run lost its trajectory, and ``sessions_missing_trace`` names which.
     """
-    sessions = [item for run in runs for item in
-                (_trace_evidence(path, paths) for path in _agent_session_reports(run))
-                if item is not None]
-    if not sessions:
-        return None
-    return {"native_trace": {
-        "retained": all(item["retained"] for item in sessions),
-        "sessions_missing_trace": [item["session"] for item in sessions if not item["retained"]],
-        "sessions": sessions}}
+    reports = [path for run in runs for path in _agent_session_reports(run)]
+    sessions = [item for item in (_trace_evidence(path, paths) for path in reports) if item is not None]
+    checkpoints = [item for item in (_checkpoint_evidence(path, paths) for path in reports)
+                   if item is not None]
+    out: dict = {}
+    if sessions:
+        out["native_trace"] = {
+            "retained": all(item["retained"] for item in sessions),
+            "sessions_missing_trace": [item["session"] for item in sessions if not item["retained"]],
+            "sessions": sessions}
+    if checkpoints:
+        applicable = [item for item in checkpoints if item["applicable"]]
+        out["native_checkpoint"] = {
+            "retained": bool(applicable) and all(item["retained"] for item in applicable),
+            "applicable": bool(applicable),
+            "sessions_missing_checkpoint": [item["session"] for item in applicable
+                                            if not item["retained"]],
+            "sessions": checkpoints}
+    return out or None
 
 
 # ---- the result -------------------------------------------------------------
