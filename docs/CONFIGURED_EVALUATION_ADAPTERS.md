@@ -175,7 +175,10 @@ scores, metric=...)` 的记录放进回执的 `metadata["outcomes"]`。类别只
 带它。`control/result.json` 的每个回执与 `rsiplat runs`/网页控制台的回执行显示
 它；没有记录的评测显示 `unclassified`，记录不自洽显示 `malformed`。多运行对比
 （终端 `C`、网页 compare）在曲线下列出每个运行的计数：留出回执合计、全部回执合
-计，各说明有几个回执没有记录；计数不做跨回执平均。
+计，各说明有几个回执没有记录；计数不做跨回执平均。同一次测量只算一次：复用另一
+标签回执的最终标签（`same_candidate.json`）不计，适配器逐字节抄写的参考回执副本
+（Harbor、GPQA、OSWorld 的 `heval/baseline_receipt.json`）按回执内容摘要去重，
+两份中保留最终评测那份。
 
 现在报类别的评测：
 
@@ -191,6 +194,16 @@ AAR 仍是 `unclassified`：上游 native composite 只交回每个基准的均�
 有效样本数，被它的有效率 / 去混淆规则排除的样本不说原因，逐样本类别会是猜测。
 要分类得让上游 runner 交出逐样本结果（它是评测指纹的固定源文件之一）。
 
+**评测指纹因此变了。** 每个评测的 evaluator fingerprint 都对它自己的源文件取
+sha256，所以给它加分类记录（或会话时长）就换了指纹，分数的算法并没有变。
+`v02/p2-classes-more` 换了这 7 个：OSWorld 内层 `osworld-harness` 与外层 outer
+harness、Harbor 的权重与 harness 两种（`harbor_evaluation.py`、`harbor_weights.py`）、
+`rsibench-gpqa` 与 `rsibench-gpqa-harness`、`checked-plan-harness`
+（`plan_harness_backend.py`）；此前 `v02/p2-outcome-classes` 换过
+`solver-checker`、`checked-plan-harness` 和 WildClaw 内外两个。同一运行里参考与候
+选用同一份代码快照，不受影响；改动前写下的 baseline 回执会被之后测的候选按"协议
+不同"拒绝，需要重测参考。
+
 ### 回执旁的其他事实
 
 都只是新字段，分数、gate、晋升和 Agent 反馈都不读：
@@ -204,9 +217,12 @@ AAR 仍是 `unclassified`：上游 native composite 只交回每个基准的均�
   `same_as_practice` 为 `true` 时（AIME26 的 `full_30_2026`）留出分数其实是练习分
   数；`held_out` 键名不变以保持兼容。两个控制台在 measured 视图顶部打这句话。
 - 轨迹 journal（`monitor_trajectory.jsonl`）每行字段仍截到 240 字；Agent 每轮理由
-  （`declared`、`rationale`）更长时，全文（去掉密钥标记，单条至多 16000 字、整个
-  文件至多 4 MiB，同一理由只存一次）写在旁边的 `monitor_trajectory_texts.jsonl`，
-  该行的 `full_text` 字段给出文件名、sha256 和字数；超出上限时写明没保存。
+  （`declared`、`rationale`）更长时，全文（单条至多 16000 字、整个文件至多 4 MiB，
+  同一进程里同一理由只存一次）写在旁边的 `monitor_trajectory_texts.jsonl`，该行的
+  `full_text` 字段给出文件名、sha256 和字数；超出上限或写失败时写明没保存，写行本
+  身从不因此失败。这两个字段按控制器持有的真实密钥值打码（`rsiplat.failure_text`，
+  与失败文本同一规则），不再按 `sk-` 等前缀截断——旧规则会把 `task-07`、
+  `risk-averse` 截成半句。其余字段仍按原来的前缀规则。
 
 ### Agent 请求参考模型评测
 
