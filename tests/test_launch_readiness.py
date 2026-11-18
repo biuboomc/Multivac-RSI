@@ -431,14 +431,50 @@ def test_the_two_allowances_the_gateway_makes_are_not_refused_here():
     budget = BudgetSpec(wall_s=10, max_gpu_per_lease=1, max_concurrent_gpus=1)
     held = [{"label": "the managed Driver service 'managed-vllm'", "gpu": 1, "role": "deploy"}]
     for role in ("heval", "deploy"):
-        fits = readiness.check_gpu_demand(budget, held=held, on_demand=[],
+        fits = readiness.check_gpu_demand(budget, held=held, on_demand=[], rsi_identity=True,
                                           evaluation=[{"label": "scoring", "gpu": 1, "role": role}])
         assert fits["evaluation"] == [{"lease": "scoring", "gpu": 1, "role": role}]
     # Two held GPUs are not a handover, so the ceiling is the configured one again.
     with pytest.raises(LaunchRefusal, match="the candidate could never be scored"):
         readiness.check_gpu_demand(BudgetSpec(wall_s=10, max_gpu_per_lease=1, max_concurrent_gpus=2),
-                                   held=[("driver a", 1), ("driver b", 1)], on_demand=[],
+                                   held=[("driver a", 1), ("driver b", 1)], on_demand=[], rsi_identity=True,
                                    evaluation=[{"label": "scoring", "gpu": 1, "role": "deploy"}])
+
+
+def test_a_run_with_no_rsi_id_gets_no_handover_allowance():
+    """The gateway keys the deploy handover by ``rsi_id``, which only a self-iteration run sets.
+
+    Without it the gateway refuses the scoring deploy lease outright, and
+    ``request_deploy`` then waits out ``queue_timeout_s`` (default two days).
+    """
+    budget = BudgetSpec(wall_s=10, max_gpu_per_lease=1, max_concurrent_gpus=1)
+    held = [{"label": "the managed Driver service 'managed-vllm'", "gpu": 1, "role": "deploy"}]
+    serving = [{"label": "the lease serving each candidate", "gpu": 1, "role": "deploy"}]
+    with pytest.raises(LaunchRefusal) as refused:
+        readiness.check_gpu_demand(budget, held=held, on_demand=[], evaluation=serving)
+    message = refused.value.public_message
+    assert "needs the run's rsi_id, which only a self_iteration run sets" in message
+    assert "could never be scored" in message
+    # The heval allowance does not depend on an rsi_id.
+    assert readiness.check_gpu_demand(budget, held=held, on_demand=[],
+                                      evaluation=[{"label": "scoring", "gpu": 1, "role": "heval"}])
+
+
+def test_only_a_self_iteration_run_claims_the_handover_allowance(tmp_path, capsys, monkeypatch):
+    """The AISLE harness example is a self-iteration run; the GPQA example is not."""
+    asked = []
+    measured = readiness.check_gpu_demand
+
+    def record(budget, **kwargs):
+        asked.append(kwargs["rsi_identity"])
+        return measured(budget, **kwargs)
+
+    monkeypatch.setattr(readiness, "check_gpu_demand", record)
+    _driver_key(monkeypatch, PLAN_HARNESS)
+    assert _check(tmp_path, capsys, PLAN_HARNESS)[0] == 0
+    _driver_key(monkeypatch, GPQA_WEIGHTS)
+    assert _check(tmp_path, capsys, GPQA_WEIGHTS)[0] == 0
+    assert asked == [True, False]
 
 
 def test_an_evaluation_allowance_of_its_own_is_checked_against_itself():
@@ -497,6 +533,53 @@ def test_weights_nothing_in_the_run_could_train_are_refused():
     # A kind the Agent writes itself is never this refusal.
     assert readiness.check_candidate_production("agent_harness", {}, "x")
     assert readiness.check_candidate_production("source_solver", {}, "x")
+
+
+def _spec(train_gpu, requestable):
+    from rsiplat.spec import ComputeMode, FeedbackGranularity, Role, TaskSpec, strict_role_table
+    return TaskSpec(task_id="t", run_id="r", goal="g", domain="d", feedback=FeedbackGranularity.AGGREGATE,
+                    compute_mode=ComputeMode.JOB, budget=BudgetSpec(wall_s=10),
+                    roles=strict_role_table(train_gpu=train_gpu),
+                    agent_requestable=frozenset(Role(name) for name in requestable))
+
+
+def test_the_agent_gpu_roles_follow_the_runs_own_access_overrides():
+    """Both directions: a run may give its Agent a GPU role, or take one away.
+
+    ``ConfiguredTaskSetup`` applies ``overrides.roles`` and
+    ``overrides.agent_requestable`` at prepare; reading the package's own role
+    table instead refused a run that had granted a GPU role and passed one
+    that had removed it.
+    """
+    from types import SimpleNamespace
+    from rsiplat.run_config import _agent_gpu_roles
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    setup = object.__new__(ConfiguredTaskSetup)
+    setup.overrides = {}
+    without = SimpleNamespace(task_spec=_spec(0, ["train"]))
+    assert _agent_gpu_roles(without) == [] and _agent_gpu_roles(without, setup) == []
+    setup.overrides = {"roles": {"train": {"max_gpu": 1}}}
+    assert _agent_gpu_roles(without, setup) == ["train"], "the run granted the Agent a GPU role"
+    with_gpu = SimpleNamespace(task_spec=_spec(1, ["train", "infer"]))
+    assert _agent_gpu_roles(with_gpu) == ["infer", "train"]
+    setup.overrides = {"agent_requestable": ["env"]}
+    assert _agent_gpu_roles(with_gpu, setup) == [], "the run took the Agent's GPU roles away"
+
+
+def test_the_gpu_roles_a_run_removes_are_what_the_check_reads(tmp_path, capsys, monkeypatch):
+    """End to end: the GPQA package lets its Agent train, and a run may stop it.
+
+    The check used to read the package's own role table, which a run's
+    ``overrides.agent_requestable`` has not been applied to yet.
+    """
+    _driver_key(monkeypatch, GPQA_WEIGHTS)
+    code, report = _check(tmp_path, capsys, GPQA_WEIGHTS)
+    assert code == 0, report
+    assert report["launch_readiness"]["candidate_production"]["agent_gpu_roles"] == ["infer", "train"]
+    code, report = _check(tmp_path, capsys, GPQA_WEIGHTS,
+                          {"task_setup": {"options": {"overrides": {"agent_requestable": ["env"]}}}})
+    assert code == 0, report
+    assert report["launch_readiness"]["candidate_production"]["agent_gpu_roles"] == []
 
 
 def test_a_declared_producer_must_be_one_the_platform_knows():

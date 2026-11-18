@@ -270,14 +270,23 @@ def _leases(items: Iterable, role: str) -> list[dict]:
     return out
 
 
-def _handover_allowance(held: Iterable[Mapping]) -> bool:
-    """True when one 1-GPU deploy lease is all that is held (gateway: deploy handover)."""
+def _handover_allowance(held: Iterable[Mapping], *, rsi_identity: bool) -> bool:
+    """True when the gateway's deploy-handover allowance would apply to a 1-GPU deploy lease.
+
+    Two conditions, both the gateway's
+    (``gateway._is_deploy_handover_overlap``): one 1-GPU deploy lease is all
+    that is held, *and* the run has an ``rsi_id`` to key the overlap by --
+    without one the gateway refuses the second deploy outright ("no rsi_id ->
+    no overlap exception"), and only a self-iteration run sets one
+    (``self_iteration`` calls ``host.set_rsi_id``).
+    """
     holders = [lease for lease in held if lease["gpu"] > 0]
-    return len(holders) == 1 and holders[0]["role"] == "deploy" and holders[0]["gpu"] == 1
+    return (rsi_identity and len(holders) == 1
+            and holders[0]["role"] == "deploy" and holders[0]["gpu"] == 1)
 
 
 def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation: Iterable = (),
-                     ceilings: Iterable[str] = ()) -> dict:
+                     ceilings: Iterable[str] = (), rsi_identity: bool = False) -> dict:
     """Refuse a configuration whose own leases cannot fit the run's GPU ceilings.
 
     ``held`` are leases the run keeps for the whole Agent session (the Agent
@@ -292,9 +301,11 @@ def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation:
     deploy may hold two GPUs, and while evaluation shares the work allowance
     one 1-GPU ``heval`` lease may sit one GPU past the ceiling (never past 4) --
     and so is ``max_concurrent_eval_gpus``, which gives evaluation an
-    allowance of its own that training cannot crowd out. ``ceilings`` names
-    the budget fields the task package declares a run may not raise, which
-    decides what the message tells the operator to change.
+    allowance of its own that training cannot crowd out. The first of those
+    allowances is keyed by the run's ``rsi_id``, which only a self-iteration
+    run has, so ``rsi_identity`` says whether this run will have one.
+    ``ceilings`` names the budget fields the task package declares a run may
+    not raise, which decides what the message tells the operator to change.
     """
     held, on_demand = _leases(held, "deploy"), _leases(on_demand, "train")
     evaluation = _leases(evaluation, "heval")
@@ -340,9 +351,14 @@ def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation:
             ceiling = min(4, concurrent + 1)
             allowance = (", even with the one GPU the gateway lets a single 1-GPU evaluation lease"
                          " sit past the ceiling")
-        elif lease["role"] == "deploy" and gpu == 1 and _handover_allowance(held):
+        elif lease["role"] == "deploy" and gpu == 1 and _handover_allowance(held, rsi_identity=rsi_identity):
             ceiling = max(concurrent, 2)
             allowance = ", even with the deploy handover allowance of one more GPU"
+        elif lease["role"] == "deploy" and gpu == 1 and _handover_allowance(held, rsi_identity=True):
+            # The shape of a handover, without the rsi_id the gateway keys it
+            # by: it would wait on request_deploy until queue_timeout_s.
+            allowance = (" -- the gateway's deploy handover allowance needs the run's rsi_id, which only a"
+                         " self_iteration run sets, so it does not apply here")
         if standing + gpu > ceiling:
             refusals.append("%s needs %d GPU while %s %s held, so %d at once, over"
                             " max_concurrent_gpus=%d%s: the candidate could never be scored%s"

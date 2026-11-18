@@ -860,7 +860,6 @@ class ConfiguredTaskSetup:
 
     def _override(self, package):
         from rsiplat.run_intent import from_mapping
-        from rsiplat.spec import TaskSpec
         from rsiplat.task_package import _agent_task_blob, _budget_summary
         spec = package.task_spec
         if "budget" in self.overrides:
@@ -897,17 +896,7 @@ class ConfiguredTaskSetup:
                 spec = replace(spec, extra={**spec.extra, key: thaw_json(self.overrides[key])})
         if ("stop" in self.overrides or "evaluation" in self.overrides) and spec.extra.get("evaluation_goals"):
             spec = replace(spec, extra={**spec.extra, "evaluation_goals": self._goals(spec.extra["evaluation_goals"])})
-        if any(key in self.overrides for key in _ACCESS[:4]):
-            raw = spec.to_dict()
-            for role, policy in thaw_json(self.overrides.get("roles", {})).items():
-                raw["roles"][role] = {**raw["roles"][role], **policy}
-            if "agent_requestable" in self.overrides:
-                raw["agent_requestable"] = thaw_json(self.overrides["agent_requestable"])
-            if "service_only_roles" in self.overrides:
-                raw["extra"]["service_only_roles"] = thaw_json(self.overrides["service_only_roles"])
-            if "lease_images" in self.overrides:
-                raw["extra"]["lease_images"] = {**dict(raw["extra"].get("lease_images", {})), **self._lease_images()}
-            spec = TaskSpec.from_dict(raw)
+        spec = self.access_overrides(spec)
         host = replace(package.host, task_spec=spec)
         agent = replace(package.agent, task=_agent_task_blob(spec.agent_view()), budget_summary=_budget_summary(spec))
         if "evaluation" in self.overrides:
@@ -957,6 +946,29 @@ class ConfiguredTaskSetup:
             if "feedback" in evaluation:
                 target["feedback"] = evaluation["feedback"]
         return goals
+
+    def access_overrides(self, spec):
+        """``spec`` with this run's access overrides applied: what the Agent may ask for.
+
+        The roles, which of them the Agent may request, the service-only
+        routes and the role images. Separate from :meth:`_override` so the
+        launch check reads the same thing a run will have -- a run that gives
+        its Agent a GPU role, or takes one away, decides that here, and
+        reading the package's own table instead got both directions wrong.
+        """
+        from rsiplat.spec import TaskSpec
+        if not any(key in self.overrides for key in _ACCESS[:4]):
+            return spec
+        raw = spec.to_dict()
+        for role, policy in thaw_json(self.overrides.get("roles", {})).items():
+            raw["roles"][role] = {**raw["roles"][role], **policy}
+        if "agent_requestable" in self.overrides:
+            raw["agent_requestable"] = thaw_json(self.overrides["agent_requestable"])
+        if "service_only_roles" in self.overrides:
+            raw["extra"]["service_only_roles"] = thaw_json(self.overrides["service_only_roles"])
+        if "lease_images" in self.overrides:
+            raw["extra"]["lease_images"] = {**dict(raw["extra"].get("lease_images", {})), **self._lease_images()}
+        return TaskSpec.from_dict(raw)
 
     def _lease_images(self):
         """Configured role images; framework references name a probed image of this run."""

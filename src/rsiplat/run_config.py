@@ -927,7 +927,7 @@ class RunConfig:
             run("candidate_production", lambda: readiness.check_candidate_production(
                 gate_kind, produced, str(evaluation),
                 producer=readiness.declared_candidate_producer(evaluation_label, plugin),
-                plugin_leases=plugin_leases, agent_gpu_roles=_agent_gpu_roles(package)))
+                plugin_leases=plugin_leases, agent_gpu_roles=_agent_gpu_roles(package, setup)))
         run("gpu", lambda: self._gpu_demand(package, training_adapters, factories or {},
                                             plugin_leases=plugin_leases))
         if refusals:
@@ -981,7 +981,11 @@ class RunConfig:
         except ValueError:
             ceilings = frozenset()
         return readiness.check_gpu_demand(budget, held=held, on_demand=on_demand,
-                                          evaluation=plugin_leases, ceilings=ceilings)
+                                          evaluation=plugin_leases, ceilings=ceilings,
+                                          # Only a self-iteration run sets an rsi_id
+                                          # (``self_iteration`` -> ``host.set_rsi_id``), and the
+                                          # gateway's deploy-handover allowance is keyed by it.
+                                          rsi_identity=bool(self.self_iteration))
 
     def evaluation_capability_preflight(self, package, factories=None, *, setup=None) -> dict | None:
         """Check the run's evaluation targets against the backend its plugin declares.
@@ -1000,15 +1004,22 @@ class RunConfig:
         return setup.evaluation_capability_check(package, prepared=False)
 
 
-def _agent_gpu_roles(package) -> list[str]:
+def _agent_gpu_roles(package, setup=None) -> list[str]:
     """The roles this run's Agent may request that may hold a GPU.
 
     An Agent that may request one of these can train a candidate in its own
     workspace, which is how a weights run with no training service produces
     what its evaluation scores (``rsiplat.spec.TaskSpec.agent_requestable``
-    and each role's ``max_gpu``).
+    and each role's ``max_gpu``). The run's own access overrides decide this
+    as much as the package does -- a run may give its Agent a GPU role or take
+    one away (``overrides.roles``, ``overrides.agent_requestable``) -- and the
+    setup applies them the one way it applies them at launch
+    (``ConfiguredTaskSetup.access_overrides``).
     """
     spec = package.task_spec
+    overrides = getattr(setup, "access_overrides", None)
+    if callable(overrides):
+        spec = overrides(spec)
     return sorted(role.value for role in spec.agent_requestable
                   if int(getattr(spec.roles.get(role), "max_gpu", 0) or 0) > 0)
 
