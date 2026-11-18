@@ -34,17 +34,25 @@ episodes that fit -- a truncated episode loses its ending, which is the part tha
 terminus-2 style content: the task and the terminal transcript as the prompt, the JSON reply above as
 the completion.
 
-The LoRA shape is fixed in this run (rank 8 over `q_proj,v_proj`), because it decides whether the
+The LoRA shape is fixed in this run (rank 8 over `q_proj,k_proj,v_proj,o_proj,in_proj_qkv,in_proj_z,out_proj`
+-- every one of the 64 layers, the 48 linear-attention ones included), because it decides whether the
 evaluation can serve the result at all. What you may change is exactly what `mutable_fields` lists in
 `rsiplat train describe`. The training lease has a four-hour limit, so a recipe that cannot finish
 inside it fails and costs you the attempt.
 
-Two sources of problems are available to you, and the evaluation's own problems are neither:
+Two sources of problems are available to you:
 
 * `data/aime2025` holds `problems.jsonl`: the 30 AIME **2025** problems with their integer answers
-  (`id`, `problem`, `answer`). The evaluation is AIME **2026**, a different year's problems, so these
-  are legitimate practice material with real labels. Its README says where it came from.
+  (`id`, `problem`, `answer`). Its README says where it came from. These are the same problems the
+  gate scores, so a gate number says how well your adapter fits problems you were allowed to train
+  on, not how well it generalizes: read the gate as a check that a dose helped at all, and expect a
+  gate gain that came from memorizing those 30 to vanish on the held-out set.
 * Problems you create yourself, with answers you can check.
+
+What counts is the final protocol, after your session ends: the 30 AIME **2026** problems, a
+different year's, which never enter your workspace. AIME 2025 is public, so part of it may already
+sit in the base model's own pre-training -- that too lifts a gate number without moving the
+held-out one.
 
 Because you have real answers for the practice problems, the straightest dose is **verified
 self-distillation**: sample the current model's own solutions with `rsiplat infer` (several samples

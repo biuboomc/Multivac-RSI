@@ -246,10 +246,11 @@
       "agent": {
         "package_brief": false,
         "brief": [
+          "package:opening_brief.md",
           "package:agent_protocol_harness.md"
         ],
         "inventory": {
-          "goal": "Improve the terminus-2 harness (instructions, skills, sampling, agent options) under which Qwen3.8-27B -- the same weights that drive you -- solves Harbor AIME 2026. The weights are fixed and are not a candidate.",
+          "goal": "Improve the terminus-2 harness (instructions, skills, sampling, agent options) under which Qwen3.8-27B -- the same weights that drive you -- solves AIME problems. The weights are fixed and are not a candidate. The gate scores the 30 AIME 2025 problems; the final protocol scores the 30 held-out AIME 2026 problems, which never enter your workspace, and that is the number that counts.",
           "candidate_kind": "agent_harness",
           "candidate": "/workspace/mount_space/self/harness",
           "generation_harness": "reference id generation_harness (the gen0 harness this run was seeded with)",
@@ -348,13 +349,13 @@
       },
       "final": {
         "candidates": [
-          "selected",
           "generation_harness",
-          "no_harness"
+          "no_harness",
+          "selected"
         ],
         "report": {
           "samples": 30,
-          "scope": "fixed final protocol on the held-out split: the selected harness, the gen0 reference harness and the no_harness control (examples/self_iteration/aime26_harness_none, which applies nothing), measured side by side (avg@4) on Harbor AIME 2026 full_30_2026 under the same sampling and the same per-task time limit. The gate and the Agent's practice are the 30 AIME 2025 problems (split full_30_2025), which the Agent may train on; the 2026 problems never enter its workspace and are scored only here. The report target 'repeat' measures every arm on the held-out split a second time, so the reference has the two held-out measurements the formal-run rule asks for and the gap between the two says what the noise is. AIME 2025 is public and may be in the 27B's own pre-training, so a practice score can be inflated by memory rather than reasoning; that affects the signal the Agent iterates against, not the held-out number, which is the 2026 problems."
+          "scope": "fixed final protocol on the held-out split: the selected harness, the gen0 reference harness and the no_harness control (examples/self_iteration/aime26_harness_none, which applies nothing), measured side by side (avg@4) on Harbor AIME 2026 full_30_2026 under the same sampling and the same per-task time limit. The gate and the Agent's practice are the 30 AIME 2025 problems (split full_30_2025), which the Agent may train on; the 2026 problems never enter its workspace and are scored only here. The report target 'repeat' measures every arm on the held-out split a second time, so the reference has the two held-out measurements the formal-run rule asks for and the gap between the two says what the noise is. AIME 2025 is public and may be in the 27B's own pre-training, so a practice score can be inflated by memory rather than reasoning; that affects the signal the Agent iterates against, not the held-out number, which is the 2026 problems. Both the final protocol and the 'repeat' target measure the reference arm first, so every other arm's held-out accuracy_gain is a difference against a reference measured on the same problems in the same session."
         },
         "target": {
           "split": "full_30_2026"

@@ -78,8 +78,9 @@ class HarborHarnessEvaluation(HarborWeightsEvaluation):
         from rsiplat_evals_harbor.harbor_harness_backend import CANDIDATE_KIND, NAME, HarborHarnessScorer
         from rsiplat_evals_harbor.harbor import tree_sha256
         host = context.host
-        if tree_sha256(self.dataset["path"]) != self.dataset["sha256"]:
-            raise ValueError("Harbor dataset changed after prepare")
+        for split, spec in (self.datasets or {self.split: self.dataset}).items():
+            if tree_sha256(spec["path"]) != spec["sha256"]:
+                raise ValueError("Harbor dataset for split %s changed after prepare" % split)
         # Host-owned and digest-checked: what is served is the configured checkpoint,
         # never a tree the Agent can write.
         ref = host.artifacts.add_path(self.model["path"])
@@ -96,7 +97,7 @@ class HarborHarnessEvaluation(HarborWeightsEvaluation):
                                           **self.timeouts)
         self.baseline_receipt_path = host.run_dir / "heval/baseline_receipt.json"
         register_harbor_evaluation(registry, scorer=self.scorer, protocol=self.protocol, split=self.split,
-                                   max_parallel=self.max_parallel_evaluations,
+                                   splits=self.splits, max_parallel=self.max_parallel_evaluations,
                                    baseline_receipt_path=self.baseline_receipt_path, name=NAME,
                                    candidate_kind=CANDIDATE_KIND, extra_sources=self.EXTRA_SOURCES,
                                    baseline_reference_id=self.reference_id)

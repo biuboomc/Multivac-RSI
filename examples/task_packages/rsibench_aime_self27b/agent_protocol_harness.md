@@ -5,8 +5,11 @@ answer for you, served by this run's managed Driver. The weights never change in
 the target agent's harness in `self/harness`. So you are improving how you yourself are prompted and run. Read .rsi/inventory.json
 and call `rsiplat eval task-view`. Evaluation problems, answers and trajectories are Host-only.
 
-How a harness is scored: the Host serves the base weights with vLLM and runs terminus-2 on the 30 AIME 2026
-problems, 4 times each, in sandboxes; the score is the mean reward (the integer in /app/answer.txt).
+How a harness is scored: the Host serves the base weights with vLLM and runs terminus-2 on the gate's 30
+AIME **2025** problems, 4 times each, in sandboxes; the score is the mean reward (the integer in
+/app/answer.txt). After your session ends the final protocol measures the arms again on the 30 AIME **2026**
+problems, which never enter your workspace: that held-out number is the one that counts, and a gate gain
+built on the 2025 problems need not survive it.
 `self/harness/harness.json` declares what the evaluation applies, and only that:
 
 - `prompt`: what the harness says. `agents` (a file, AGENTS.md) and `skills` (a directory of `*.md` files with

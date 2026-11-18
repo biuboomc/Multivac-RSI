@@ -377,3 +377,47 @@ def test_only_the_configured_baseline_reference_becomes_the_gain_baseline(tmp_pa
     assert measure("no_harness").metrics["accuracy"]==0.40
     assert json.loads(receipts.read_text())["metrics"]["accuracy"]==0.25
     assert json.loads(receipts.read_text())["metadata"]["reference_id"]=="generation_harness"
+
+
+def test_the_harness_evaluation_binds_every_split_it_declared(tmp_path):
+    """A harness run holds a split out, so ``bind`` must register all of them.
+
+    With only the gate split accepted, a run would spend its whole session on the
+    gate and be refused at the final protocol, which measures the held-out split.
+    """
+    from types import SimpleNamespace
+    from rsiplat.adapters import AdapterRegistry
+    from rsiplat_evals_harbor.harbor import tree_sha256
+    from rsiplat_evals_harbor.harbor_evaluation import evaluator_fingerprint
+    from rsiplat_evals_harbor.harbor_harness import HarborHarnessEvaluation
+    gate, held = tmp_path / "gate", tmp_path / "held"
+    for root, name in ((gate, "g1"), (held, "h1")):
+        (root / name).mkdir(parents=True)
+        (root / name / "task.toml").write_text("name = '%s'\n" % name, encoding="utf-8")
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "config.json").write_text("{}", encoding="utf-8")
+    declared = {"gate": {"path": str(gate), "sha256": tree_sha256(gate)},
+                "held": {"path": str(held), "sha256": tree_sha256(held)}}
+    plugin = HarborHarnessEvaluation(**{k: v for k, v in options(tmp_path).items() if k != "dataset"},
+                                     datasets=declared, model={"path": str(model), "sha256": "1" * 64},
+                                     harness={"sampling_bounds": {"temperature": [0.0, 1.5]}},
+                                     reference_id="generation_harness", delivery="system_prompt")
+    # What prepare reads from the package: the split its gate scores.
+    plugin.split, plugin.splits = "gate", tuple(declared)
+    plugin.protocol = {"dataset": declared["gate"], "datasets": declared, "harness_policy": plugin.harness_policy}
+    fingerprint = evaluator_fingerprint(plugin.protocol, extra_sources=HarborHarnessEvaluation.EXTRA_SOURCES)
+    host = SimpleNamespace(run_dir=tmp_path / "run",
+                           artifacts=SimpleNamespace(add_path=lambda path: SimpleNamespace(sha256="1" * 64),
+                                                     resolve=lambda ref: model))
+    registry = AdapterRegistry()
+    plugin.bind(SimpleNamespace(host=host), registry, tmp_path / "ws")
+
+    def target(split):
+        return {"split": split, "metrics": [{"id": "accuracy"}], "execution_context": {},
+                "evaluator_runtime": {"fingerprint": fingerprint}}
+
+    for split in declared:
+        assert registry.create("evaluation", "harbor_harness", target=target(split)).splits == ("gate", "held")
+    with pytest.raises(ValueError, match="split"):
+        registry.create("evaluation", "harbor_harness", target=target("other"))
