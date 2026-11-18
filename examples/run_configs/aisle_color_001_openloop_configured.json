@@ -197,6 +197,9 @@
           "worker": "{site:agent_runner_image}"
         },
         "budget": {
+          "wall_s": 259200,
+          "gpu_s": 259200,
+          "max_concurrent_gpus": 1,
           "max_cpu_per_lease": 4
         }
       }
