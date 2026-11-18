@@ -8,16 +8,27 @@ How a harness is scored: the Host serves the base weights with vLLM and runs ter
 problems, 4 times each, in sandboxes; the score is the mean reward (the integer in /app/answer.txt).
 `self/harness/harness.json` declares what the evaluation applies, and only that:
 
-- `prompt`: `agents` (a file, AGENTS.md) and `skills` (a directory of `*.md` files with `name`/`description`
-  frontmatter) become a context block; `template` (optional file with `{instruction}` once and `{context}` at
-  most once) places it around each problem's instruction, by default before it; `prefix`/`suffix` wrap the
-  result. terminus-2 shows that text as the task description inside its own JSON-reply prompt.
+- `prompt`: what the harness says. `agents` (a file, AGENTS.md) and `skills` (a directory of `*.md` files with
+  `name`/`description` frontmatter) are joined into one text; `prefix`/`suffix` wrap it. The delivery is
+  `system_prompt`: that text arrives as the system message heading every conversation with the target model.
+  The Harbor task statement each problem gives terminus-2 is never rewritten, so write standing instructions,
+  not a problem template. `template` is refused under this delivery (nothing writes the instruction), and so
+  is a `prefix`/`suffix` with no `agents` or `skills` to wrap.
 - `sampling`: temperature, top_p, top_k and max_tokens of every model call, within the bounds in the
   inventory. They replace the evaluation's defaults for your candidate.
 - `tools`: `max_turns` and `parser` (`json` or `xml` reply format) of terminus-2; `terminal` stays true.
 - `scope`, `runtime` and `voting` are fixed: one terminus-2 run per trial, no voting.
 
-Any other field or any file the declaration does not use is refused, not ignored. Keep the harness small.
+Any other field or any file the declaration does not use is refused, not ignored. Keep the harness small:
+when a long conversation no longer fits the model's context, the proxy keeps the system message and drops
+the oldest part of the conversation after it -- the problem statement first -- so every token of the harness
+is taken from the transcript the model can still see.
+
+What is compared: your candidates' `accuracy_gain` is measured against the reference `generation_harness`
+(the gen0 harness). The run also declares `no_harness` (the same weights with no system message at all); the
+final protocol measures it beside `generation_harness` and your selection, and it is never what a candidate
+is compared with. The gate scores the same 30 problems the final protocol measures, with aggregate feedback
+only; there is no separate held-out split, so a change that fits these 30 problems is not shown to generalise.
 
 Before editing, request `rsiplat eval submit-reference generation_harness` and wait with
 `rsiplat eval wait <attempt_id> --timeout 30` until completed; read its aggregate metrics. It does not count
