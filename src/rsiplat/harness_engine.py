@@ -391,6 +391,23 @@ def exports_native_checkpoint(name: str) -> bool:
     return bool(getattr(engine_class, "native_checkpoint_export", False))
 
 
+def exports_native_trace(name: str) -> bool:
+    """Whether the engine ``name`` declares a native trace export.
+
+    This is the declaration a run configuration that says nothing about
+    ``agent.evidence.native_trace`` is defaulted from
+    (:func:`rsiplat.agent_process.agent_evidence_spec`), and the same answer
+    :mod:`rsiplat.runner.main` refuses a ``required`` policy against. False for
+    a name no engine is registered under, so an unknown engine is never
+    defaulted into a policy its runner would then refuse.
+    """
+    try:
+        engine_class = harness_engine_class(name)
+    except ValueError:
+        return False
+    return bool(getattr(engine_class, "native_trace_export", False))
+
+
 def known_harness_engines() -> str:
     """The known names as an error message says them.
 

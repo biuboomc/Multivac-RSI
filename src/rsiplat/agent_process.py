@@ -34,6 +34,38 @@ DRIVER_CREDENTIAL_ENV = "RSI_AGENT_DRIVER_API_KEY"
 DEFAULT_INACTIVITY_TIMEOUT_S = 3600
 
 
+def agent_evidence_spec(raw: Mapping[str, object], *, harness: str) -> AgentEvidenceSpec:
+    """The evidence policy of a configured run, defaulted from what the engine can do.
+
+    A configuration that states ``native_trace`` gets exactly what it states.
+    One that says nothing gets ``required`` from an engine that declares
+    ``native_trace_export`` and ``optional`` from one that does not.
+
+    The default follows the declaration rather than a blanket value for two
+    reasons that pull opposite ways. A platform whose product is evidence must
+    not finish a run quietly without the Agent's own trajectory when the
+    engine could have exported one -- under ``optional`` that was not even
+    reported until ``native_trace_retained`` and ``result.json`` started
+    saying so. But ``required`` on an engine that declares no export is
+    refused before the research session starts (:mod:`rsiplat.runner.main`),
+    so a blanket ``required`` default would refuse to run such an engine at
+    all. All five shipped engines declare the export, so every one of them
+    gets ``required`` here; the weaker value is kept for an engine, in or out
+    of tree, that genuinely cannot export a trajectory.
+
+    This is the default a configured run reads. :class:`AgentEvidenceSpec`
+    keeps ``optional`` as its own field default, which is what a spec built in
+    code with no engine in hand gets.
+    """
+    from rsiplat.harness_engine import exports_native_trace
+    if not isinstance(raw, Mapping):
+        raise ValueError("invalid Agent evidence configuration")
+    if "native_trace" in raw:
+        return AgentEvidenceSpec.from_mapping(raw)
+    return AgentEvidenceSpec.from_mapping(
+        {**dict(raw), "native_trace": "required" if exports_native_trace(harness) else "optional"})
+
+
 @dataclass(frozen=True)
 class AgentProcessSpec:
     harness: str
@@ -110,7 +142,8 @@ class AgentProcessSpec:
                    timeout_s=int(raw.get("timeout_s", 7200)),
                    session_id=str(raw.get("session_id") or "agent"),
                    env=dict(raw.get("env") or {}),
-                   evidence=AgentEvidenceSpec.from_mapping(raw.get("evidence", {})),
+                   evidence=agent_evidence_spec(raw.get("evidence", {}),
+                                                harness=str(raw.get("harness") or "")),
                    driver_transport=raw.get('driver_transport',{}),
                    session_grace_s=raw.get('session_grace_s'),
                    inactivity_timeout_s=raw.get('inactivity_timeout_s'))
@@ -348,12 +381,20 @@ def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapp
     report = dict(report)
     trace_failed = False
     if spec.evidence.native_trace != "disabled":
-        native = dict(trace or {"ok": False, "retained": False})
+        # ``mode`` is the policy this session ran under. It is on the receipt
+        # the Host writes (trace_retention) but not on the one synthesized
+        # here, and a record of a missing trace that does not say whether the
+        # run was allowed to continue cannot be read: under "optional" the run
+        # completes either way.
+        native = {"mode": spec.evidence.native_trace,
+                  **dict(trace or {"ok": False, "retained": False,
+                                   "reason": "no native trace retention receipt was written"})}
         # A snapshot pulled while the session ran is a complete, validated
         # archive of a *prefix* of the session, so a transport that dies at the
         # end costs the tail rather than the whole; agent_cpu already declines
         # to fail the session over that and this has to agree.
-        if spec.evidence.native_trace == "required" and native.get("retained") is not True and snapshot is None:
+        trace_retained = native.get("retained") is True or snapshot is not None
+        if spec.evidence.native_trace == "required" and not trace_retained:
             if _no_native_session(report, native):
                 report = _evidence_absent(report, "evidence_capture_error", native)
             else:
@@ -364,13 +405,19 @@ def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapp
         # completeness (runs.py and run_facts.py have no such field).
         report["native_evidence"] = native if snapshot is None else {**native, "snapshot": dict(snapshot)}
         journal.append("native_trace_retained", session_id=spec.session_id, engine=spec.harness,
-            ok=native.get("retained") is True or snapshot is not None,
+            ok=trace_retained, mode=spec.evidence.native_trace,
             archive_sha256=native.get("archive_sha256"),
             native_records=native.get("native_records"), artifact_id=native.get("artifact_id"),
             from_snapshot=snapshot is not None,
             snapshot_is_prefix_of_session=bool(snapshot and snapshot.get("is_prefix_of_session")),
             snapshot_archive_sha256=(snapshot or {}).get("archive_sha256"),
-            snapshot_pulled_at=(snapshot or {}).get("pulled_at"))
+            snapshot_pulled_at=(snapshot or {}).get("pulled_at"),
+            # Why the Agent's own trajectory is not here, as the type and the
+            # fixed reason -- never the message, which can name a path. Under
+            # "optional" this row is the only place in the trajectory an
+            # operator learns of it at all, because the run does not fail.
+            **({"error_type": native.get("error_type"), "reason": native.get("reason")}
+               if not trace_retained else {}))
     if spec.evidence.native_checkpoint != "disabled":
         retained = dict(checkpoint or {"ok": False, "retained": False})
         if spec.evidence.native_checkpoint == "required" and retained.get("retained") is not True:

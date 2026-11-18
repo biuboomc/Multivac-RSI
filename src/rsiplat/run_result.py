@@ -17,6 +17,8 @@ measured, re-scored or inferred from logs:
   attempt and the selection record;
 * ``monitor_trajectory.jsonl``: who designated the candidate and the gate
   feedback it got;
+* ``agent_process/report.json``: whether the Agent's own native trajectory was
+  retained -- the evidence behind any claim about how the Agent worked;
 * ``control/layer/`` and ``children/*/child.json``: for a layer stack, the L0
   run underneath (whose candidate and verdict are the run's result) and the
   upper layer's selected change to the lower layer's algorithm -- the
@@ -83,6 +85,16 @@ KIND_OF = {
 }
 #: The gate session's own state: its bound references (``EvalBroker._persist_state``).
 BROKER_STATE = Path("heval") / "broker_state.json"
+#: The Agent session's own record, which every transport writes at session end
+#: (``rsiplat.agent_process.finish_session``).
+SESSION_REPORT = Path("agent_process") / "report.json"
+#: And the same record for each episode of a resumed run. The two layouts are
+#: the ones ``rsiplat.run_resume`` accepts: ``control/resumes/<digest>`` and
+#: ``control/resumes/<digest>/retry-NNNN``.
+EPISODE_REPORTS = ("control/resumes/*/agent_process/report.json",
+                   "control/resumes/*/retry-*/agent_process/report.json")
+#: A run has a handful of Agent sessions; this only bounds a pathological tree.
+MAX_SESSIONS = 32
 
 
 def _load(path: Path):
@@ -557,6 +569,81 @@ def _kept_outcome(candidate: dict, held_out: dict | None) -> dict:
     return out
 
 
+def _agent_session_reports(run: Path) -> list[Path]:
+    """Every Agent session record under ``run``, the run's own session first."""
+    found = [run / SESSION_REPORT]
+    for pattern in EPISODE_REPORTS:
+        found.extend(sorted(run.glob(pattern)))
+    return [path for path in found if path.is_file()][:MAX_SESSIONS]
+
+
+def _trace_evidence(path: Path, paths: _Paths) -> dict | None:
+    """What one Agent session's record says about keeping its own trajectory.
+
+    Read from ``native_evidence`` in that session's ``report.json``, which the
+    session end writes whenever the export was attempted -- every policy but
+    ``disabled``. A session run under ``disabled`` has no such key and is not
+    reported here, so the result of a run that keeps no trajectory on purpose
+    keeps exactly the shape it had.
+
+    ``retained`` is the one answer a reader needs, and it is true in two
+    cases: the session's own export came back and was verified, or a
+    mid-session snapshot stood in for it. The second is a complete archive of
+    a *prefix* of the session and says so in ``from_snapshot`` and
+    ``snapshot_is_prefix_of_session`` -- nothing here reports a prefix as the
+    session's own export.
+
+    When it is false, ``error_type`` says why. Under ``native_trace:
+    optional`` that false was previously invisible: the export was attempted,
+    nothing was kept, and the run finished reporting success with no field
+    anywhere that an outside reader of ``result.json`` could read it from.
+    """
+    report = paths.load(path)
+    native = report.get("native_evidence") if isinstance(report, dict) else None
+    if not isinstance(native, dict):
+        return None
+    snapshot = native.get("snapshot") if isinstance(native.get("snapshot"), dict) else None
+    out = {"session": paths.rel(path.parent),
+           "session_id": native.get("session_id") or report.get("session_id"),
+           "engine": native.get("engine") or report.get("harness"),
+           # The configured agent.evidence.native_trace this session ran under.
+           "mode": native.get("mode"),
+           "retained": native.get("retained") is True or snapshot is not None,
+           "from_snapshot": snapshot is not None,
+           "archive_sha256": native.get("archive_sha256"),
+           "native_records": native.get("native_records")}
+    if snapshot is not None:
+        out["snapshot_is_prefix_of_session"] = snapshot.get("is_prefix_of_session") is True
+        out["archive_sha256"] = snapshot.get("archive_sha256")
+    if not out["retained"]:
+        # The type and the fixed reason only. The export's own message stays in
+        # the session's record, where it can name a path without being copied
+        # into a file that is fetched and published.
+        out["error_type"] = native.get("error_type")
+        out["reason"] = native.get("reason")
+    return out
+
+
+def _evidence(runs, paths: _Paths) -> dict | None:
+    """Whether the Agent's own trajectory was kept, for every session this result covers.
+
+    A claim about *how* an Agent reached its candidate -- that it fitted a
+    model to measurements from its own earlier attempts, say -- has no evidence
+    except that trajectory, and a reader who has only ``result.json`` could not
+    tell whether it exists. ``retained`` is false here if any one session of
+    the run lost its trajectory, and ``sessions_missing_trace`` names which.
+    """
+    sessions = [item for run in runs for item in
+                (_trace_evidence(path, paths) for path in _agent_session_reports(run))
+                if item is not None]
+    if not sessions:
+        return None
+    return {"native_trace": {
+        "retained": all(item["retained"] for item in sessions),
+        "sessions_missing_trace": [item["session"] for item in sessions if not item["retained"]],
+        "sessions": sessions}}
+
+
 # ---- the result -------------------------------------------------------------
 def derive_result(run: Path) -> dict:
     """The result of a run directory, read from its records. Never writes."""
@@ -580,6 +667,7 @@ def derive_result(run: Path) -> dict:
     strategy = _strategy(run, stories[0], paths) if stories and stories[0]["run"] == "." else None
     kind = candidate["kind"] if candidate else ("strategy" if strategy else None)
     kept = _kept_outcome(candidate, held_out) if candidate and candidate["kind"] == "reference" else None
+    evidence = _evidence([*stack, bottom], paths)
     observation = _load(bottom / "control" / OBSERVATION_FILE)
     if isinstance(observation, dict):
         paths.read.append(paths.rel(bottom / "control" / OBSERVATION_FILE))
@@ -601,6 +689,11 @@ def derive_result(run: Path) -> dict:
         "acceptance": acceptance,
         "strategy": strategy,
     }
+    if evidence is not None:
+        # Only a run that attempted the export has this; a run configured
+        # ``native_trace: disabled`` keeps exactly the shape it had, so an
+        # absent field is not read as absent evidence.
+        result["evidence"] = evidence
     if isinstance(observation, dict):
         # Only a run whose package declares observations has one; the result
         # of every other run keeps exactly the shape it had.
