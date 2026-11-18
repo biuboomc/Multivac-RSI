@@ -54,7 +54,11 @@ class HarborWeightsEvaluation:
     ``environment``: ``{"type"|"import_path", "kwargs"}`` (see ``rsiplat.harbor_environments``);
     ``proxy``: ``{"codec", "codec_sha256", "fixed", "max_context", "max_prompt", "timeout_s"?, "extra_body"?}``;
     ``serve``: ``{"image", "python"?, "gpu"?, "cpu"?, "mem_gb"?, "port"?, "server_args"?, "environment"?,
-    "ready_timeout_s"?, "triton_cache_manager"? ("native" | "same_directory")}``;
+    "ready_timeout_s"?, "triton_cache_manager"? ("native" | "same_directory"), "input_modalities"?}``.
+    ``serve.input_modalities`` declares the inputs the evaluation sends the served model, ``"text"``
+    among them; ``["text"]`` alone starts vLLM text-only (``harbor_weights.TEXT_ONLY_SERVER_ARGS``),
+    which skips its multi-modal warmup. Undeclared, the server starts as it always has. It is part of
+    the evaluation identity, as all of ``serve`` is;
     ``harbor_python``, ``n_attempts``, ``n_concurrent``, ``credential_files`` ``{ENV: host path | null}``
     (null takes the value from the controller's environment);
     ``retry``: ``{"max_retries", "include_exceptions", "min_wait_sec"?, "max_wait_sec"?, "wait_multiplier"?}``
@@ -159,6 +163,8 @@ class HarborWeightsEvaluation:
                                                     for k, v in environment.items()):
             raise ValueError("serve.environment maps variable names to strings")
         from rsiplat_evals_harbor.harbor_weights import TRITON_CACHE_MANAGERS, TRITON_COMPAT
+        from rsiplat_evals_harbor.harbor_weights import input_modality_args
+        input_modality_args(self.serve)
         if self.serve.get("triton_cache_manager", "native") not in TRITON_CACHE_MANAGERS:
             raise ValueError(f"serve.triton_cache_manager must be one of {TRITON_CACHE_MANAGERS}")
         if self.serve.get("triton_cache_manager", "native") != "native":

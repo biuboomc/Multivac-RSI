@@ -337,3 +337,63 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
     evidence=Host.run_dir/"heval"/scores["generation"]
     assert json.loads((evidence/"candidate.json").read_text())["proxy_prompts"]==scores["proxy_prompts"]
     assert released==["lease-1"]
+
+
+def _serve_argv(tmp_path,monkeypatch,serve):
+    """The argv ``_serve`` hands the Host for this ``serve`` configuration."""
+    from types import SimpleNamespace
+    import rsiplat_evals_harbor.harbor_weights as hw
+    calls={}
+    class Compute:
+        def put(self,lease,src,dst):pass
+        def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="10.0.0.2\n")
+    class Host:
+        def launch_vllm_serve(self,lease,*,weight_dir,public_host,argv,port):calls["argv"]=argv;return "http://10.0.0.2:8000"
+    monkeypatch.setattr(hw,"wait_serve_healthy",lambda *a,**k:None)
+    scorer=hw.HarborWeightsScorer(Host(),tmp_path,protocol={"served_model":"m","proxy":{"max_context":8}},
+                                  harbor_python=sys.executable,serve={"image":"img@sha256:"+"0"*64,**serve},
+                                  credential_files={})
+    model=tmp_path/"model";model.mkdir(exist_ok=True)
+    scorer._serve(Compute(),"lease",model,tmp_path)
+    return calls["argv"]
+
+
+def test_a_text_only_declaration_starts_vllm_without_image_or_video_input(tmp_path,monkeypatch):
+    """A text-only evaluation skips vLLM's multi-modal warmup (1150 s of an idle card in AIME26 run d)."""
+    argv=_serve_argv(tmp_path,monkeypatch,{"server_args":["--gpu-memory-utilization","0.9"],"input_modalities":["text"]})
+    assert argv[-3:]==["--gpu-memory-utilization","0.9","--language-model-only"]
+
+
+@pytest.mark.parametrize("serve",[{},{"input_modalities":["text","image"]},{"input_modalities":["image","text","video"]}])
+def test_without_a_text_only_declaration_the_server_starts_as_before(tmp_path,monkeypatch,serve):
+    argv=_serve_argv(tmp_path,monkeypatch,{"server_args":["--x"],**serve})
+    assert argv[argv.index("--max-model-len"):]==["--max-model-len","8","--x"]
+    assert not set(argv)&{"--language-model-only","--limit-mm-per-prompt"}
+
+
+@pytest.mark.parametrize("declared",[[],["image"],["text","text"],["text","speech"],"text",{"text":1}])
+def test_input_modalities_are_distinct_known_names_with_text_among_them(declared):
+    from rsiplat_evals_harbor.harbor_weights import input_modality_args
+    with pytest.raises(ValueError,match="input_modalities"):
+        input_modality_args({"input_modalities":declared})
+
+
+@pytest.mark.parametrize("arg",["--language-model-only","--no-language-model-only","--limit-mm-per-prompt",
+                                "--limit-mm-per-prompt={\"image\":0}",
+                                # vLLM reads underscores in an option name as dashes.
+                                "--language_model_only","--no_language_model_only","--limit_mm_per_prompt",
+                                "--limit_mm_per_prompt={\"image\":0}","--limit-mm_per-prompt"])
+def test_a_declaration_and_a_modality_flag_in_server_args_are_not_combined(arg):
+    from rsiplat_evals_harbor.harbor_weights import input_modality_args
+    with pytest.raises(ValueError,match="declare one of them"):
+        input_modality_args({"input_modalities":["text"],"server_args":[arg]})
+    # Undeclared, server_args reach vLLM untouched, as they always have.
+    assert input_modality_args({"server_args":[arg]})==[]
+
+
+def test_an_underscore_in_an_unrelated_flag_or_a_value_is_not_a_modality_flag():
+    from rsiplat_evals_harbor.harbor_weights import input_modality_args
+    serve={"input_modalities":["text"],"server_args":["--gpu_memory_utilization","0.9","--served-model-name",
+                                                     "language_model_only"]}
+    assert input_modality_args(serve)==["--language-model-only"]
+

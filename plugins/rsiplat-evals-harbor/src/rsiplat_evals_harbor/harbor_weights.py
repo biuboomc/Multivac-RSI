@@ -44,6 +44,51 @@ PROXY_PLACEMENTS = ("control_host", "serving_lease")
 LEASE_PROXY_ROOT = PurePosixPath("/job/proxy")
 LEASE_PROXY_OPTIONS = ("python", "port", "ready_timeout_s")
 DEFAULT_LEASE_PROXY_PORT = 8100
+#: The inputs an evaluation may declare it sends its served model
+#: (``serve.input_modalities``). Text is always one of them.
+INPUT_MODALITIES = ("text", "image", "video", "audio")
+#: What a text-only declaration tells vLLM. Read in the AIME26 serving image's
+#: vLLM 0.20.2: ``--language-model-only`` sets every modality's
+#: ``limit_per_prompt`` to 0 (``config/multimodal.py`` ``get_limit_per_prompt``),
+#: so ``allowed_mm_limits`` is 0 for each and the API server's multi-modal
+#: warmup (``renderers/base.py`` ``_warmup_mm_processor``) builds no dummy
+#: image or video. That warmup builds them at the full ``--max-model-len``; it
+#: held a card idle for 1150 s in AIME26 run v02gpu-c2-aime26h-20261118d. The
+#: flag names no modality, so it holds for any multi-modal architecture.
+TEXT_ONLY_SERVER_ARGS = ("--language-model-only",)
+#: vLLM flags that also decide which inputs are accepted. A declaration and one
+#: of these in ``server_args`` could disagree, so the two are not combined.
+#: vLLM 0.20.2's ``FlexibleArgumentParser`` rewrites underscores in a long
+#: option's name to dashes, so ``--limit_mm_per_prompt`` is the same flag; the
+#: check compares names after that rewrite (:func:`_vllm_option_name`).
+MODALITY_SERVER_ARGS = ("--language-model-only", "--no-language-model-only", "--limit-mm-per-prompt")
+
+
+def _vllm_option_name(arg):
+    """The option name vLLM's parser sees for one ``server_args`` item (underscores read as dashes)."""
+    name = str(arg).split("=", 1)[0]
+    return name.replace("_", "-") if name.startswith("--") else name
+
+
+def input_modality_args(serve):
+    """vLLM arguments for the declared ``serve.input_modalities``; ``[]`` when none is declared.
+
+    Without a declaration the server is started exactly as before, so a task
+    that sends images is unchanged. A declaration of ``["text"]`` alone adds
+    :data:`TEXT_ONLY_SERVER_ARGS`; one that names any other input keeps vLLM's
+    own defaults for every modality.
+    """
+    declared = serve.get("input_modalities")
+    if declared is None:
+        return []
+    if (not isinstance(declared, list) or not declared or "text" not in declared
+            or len(set(declared)) != len(declared) or any(item not in INPUT_MODALITIES for item in declared)):
+        raise ValueError(f"serve.input_modalities lists distinct names from {INPUT_MODALITIES}, text among them")
+    for arg in serve.get("server_args", []):
+        if _vllm_option_name(arg) in MODALITY_SERVER_ARGS:
+            raise ValueError(f"serve.input_modalities and server_args {str(arg).split('=', 1)[0]} both decide "
+                             "which inputs the server accepts; declare one of them")
+    return list(TEXT_ONLY_SERVER_ARGS) if declared == ["text"] else []
 
 
 def runtime_manifest():
@@ -247,7 +292,8 @@ class HarborWeightsScorer:
         argv = [*(["env", *environment] if environment else []), self.serve.get("python", "python3"), "-m",
                 "vllm.entrypoints.openai.api_server", "--model", str(worker_model),
                 "--served-model-name", served, "--host", "0.0.0.0", "--port", str(port),
-                "--max-model-len", str(self.protocol["proxy"]["max_context"]), *self.serve.get("server_args", [])]
+                "--max-model-len", str(self.protocol["proxy"]["max_context"]), *self.serve.get("server_args", []),
+                *input_modality_args(self.serve)]
         url = self.host.launch_vllm_serve(lease, weight_dir=str(worker_model), public_host=address.stdout.strip(),
                                           argv=argv, port=port)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
