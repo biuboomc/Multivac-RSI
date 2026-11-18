@@ -49,6 +49,15 @@ RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认
   `max_concurrent_eval_gpus` 则是评测自己的一档上限，与工作租约互不相抵。
   报错说明这个上限是任务包声明的（只能收紧，要改任务包或
   `extra.budget_ceilings`）还是可以在 `overrides.budget` 里改。
+  评测插件同时跑 N 个评测（`max_parallel_evaluations`，Harbor 与 checked-plan-harness）时，
+  它声明的每个租约要 N 份；网关的两个例外都只给单个租约，N > 1 时都不适用。
+* **同时在用的租约数超过 `max_concurrent_leases`**：网关不分卡数，数所有在用的租约，超了就
+  拒（"max concurrent leases (N) reached"），0 卡租约也算。检查数的是：整段会话常驻的
+  租约（`agent.worker` 时 Agent 自己的 worker 租约、托管 Driver 服务）加上
+  N × 一个评测同时持有的租约（插件 `required_gpu_leases()` 的声明，`gpu` 可以是 0，比如
+  checked-plan-harness 会话用的 env 租约）；每个按需租约（训练、推理）也要能在常驻租约之外
+  再起一个。按需租约不与评测相加——配置没说它们会重叠，与 GPU 那一项一致；Agent 自己申请
+  的租约是它自己的选择，不计。拒绝信息逐项写出各占几个，结果在 `launch_readiness.leases`。
 
 所有这类拒绝一次报全，在检查输出里是 `refusal`。其他失败时，平台或插件代码自己写的报错
 文本放在 `error`（附 `error_raised_in`），按控制器持有的**真实密钥值**脱敏

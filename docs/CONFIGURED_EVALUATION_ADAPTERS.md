@@ -211,9 +211,9 @@ harness，照旧是 `infrastructure` 失败（`retryable: true`：基线会自�
 scope 和自己的 env 租约（`session.cpu`、`session.mem_gb`，0 卡），所以 N 个评测同时
 持有 N 个 env 租约、最多 N × `session.concurrency` 个会话。会话之后的 checker 步骤
 （只复制并检查计划，几秒）仍在评测 Host 上一次一个评测地跑。它不进评测身份：指
-纹、协议和每个分数在任何取值下都一样。插件用 `required_concurrent_leases()` 声明这
-些租约（与 `required_gpu_leases()` 同形状，每个租约一项）；启动检查把它们计入
-`max_concurrent_leases` 的那一项还没有接上。
+纹、协议和每个分数在任何取值下都一样。插件用 `required_gpu_leases()` 声明一个评测的
+env 租约（0 卡），启动检查按 `max_parallel_evaluations` 乘 N，与常驻租约一起对照
+`max_concurrent_leases`（见 [运行入口](CONFIGURED_RUN_ENTRY.md)）。
 
 **评测指纹因此变了。** 每个评测的 evaluator fingerprint 都对它自己的源文件取
 sha256，所以给它加分类记录（或会话时长）就换了指纹，分数的算法并没有变。
