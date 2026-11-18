@@ -13,6 +13,15 @@ check and then could not finish, or failed and did not say why:
    example tests.
 5. A task package's ``max_concurrent_gpus: 1`` cannot hold a managed Driver and
    a training lease at once; the gateway refused the lease hours in.
+
+And the three the first pass left open (11-18, same line):
+
+6. The leases an evaluation plugin takes itself (Harbor serves every candidate
+   on ``serve.gpu`` GPUs) were not counted against the run's GPU ceilings.
+7. The other direction of the handoff: an evaluation whose candidates only a
+   training service produces, in a run that configures none.
+8. Only the evaluation plugin could declare the environment it reads; the task
+   setup and the driver service had no way to.
 """
 from __future__ import annotations
 
@@ -346,3 +355,236 @@ def test_a_weights_run_tightened_below_what_it_needs_is_refused(tmp_path, capsys
     assert code == 2, report
     assert "a training lease (llamafactory) needs 1 GPU" in report["refusal"]
     assert "max_concurrent_gpus=0" in report["refusal"]
+
+
+# ---- 6. the leases the evaluation plugin takes itself ------------------------
+class Leases:
+    """A plugin that declares leases, as an evaluation plugin's options let it."""
+
+    def __init__(self, declared):
+        self._declared = declared
+
+    def required_gpu_leases(self):
+        return self._declared
+
+
+def test_a_plugin_that_declares_no_lease_declares_nothing():
+    assert readiness.declared_gpu_leases([("evaluation plugin 'x'", object())]) == []
+    assert readiness.declared_gpu_leases([("evaluation plugin 'x'", Leases(()))]) == []
+
+
+def test_a_declared_lease_must_name_whole_gpus_and_a_role_the_gateway_knows():
+    for bad in ({"gpu": 1, "role": "scoring"}, {"gpu": -1}, {"gpu": 1.0}, {"gpu": True},
+                {"gpu": 1, "cpu": 8}, {"role": "heval"}):
+        with pytest.raises(TypeError, match="declared lease"):
+            readiness.declared_gpu_leases([("evaluation plugin 'x'", Leases([bad]))])
+    with pytest.raises(TypeError, match="required_gpu_leases"):
+        readiness.declared_gpu_leases([("evaluation plugin 'x'", Leases({"gpu": 1}))])
+    declared = readiness.declared_gpu_leases([("evaluation plugin 'x'", Leases([{"gpu": 2, "role": "deploy"}]))])
+    assert declared == [{"label": "evaluation plugin 'x': a lease", "gpu": 2, "role": "deploy"}]
+
+
+def test_harbor_declares_the_lease_it_serves_each_candidate_on():
+    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    from rsiplat_evals_harbor.harbor_harness import HarborHarnessEvaluation
+    for cls in (HarborWeightsEvaluation, HarborHarnessEvaluation):
+        plugin = object.__new__(cls)
+        plugin.serve = {"gpu": 2, "image": "x"}
+        lease, = plugin.required_gpu_leases()
+        assert lease["gpu"] == 2 and lease["role"] == "deploy" and "serve.gpu" in lease["label"]
+    plugin = object.__new__(HarborWeightsEvaluation)
+    plugin.serve = {"image": "x"}
+    assert plugin.required_gpu_leases()[0]["gpu"] == 1, "serve.gpu defaults to one, as the scorer does"
+
+
+def test_a_framework_group_declares_its_scoring_lease_only_when_it_takes_one():
+    from rsiplat_evals_frameworks.framework_group import FrameworkTaskGroup
+    plugin = object.__new__(FrameworkTaskGroup)
+    plugin.execution, plugin.lease = "compute", {"gpu": 1, "image": "x"}
+    lease, = plugin.required_gpu_leases()
+    assert lease == {"gpu": 1, "role": "heval", "label": "the scoring lease (execution compute)"}
+    plugin.execution = "local"
+    assert plugin.required_gpu_leases() == ()
+
+
+def test_aar_declares_the_one_gpu_lease_its_composite_scores_in():
+    from rsiplat_evals_aar.aar import AarSycophancyEvaluation
+    lease, = object.__new__(AarSycophancyEvaluation).required_gpu_leases()
+    assert lease["gpu"] == 1 and lease["role"] == "heval"
+
+
+def test_a_scoring_lease_is_counted_against_the_run_ceiling():
+    """One GPU for the Driver and two to score a candidate do not fit under a ceiling of two."""
+    budget = BudgetSpec(wall_s=10, max_gpu_per_lease=2, max_concurrent_gpus=2)
+    with pytest.raises(LaunchRefusal) as refused:
+        readiness.check_gpu_demand(budget, held=[("the managed Driver service 'managed-vllm'", 1)], on_demand=[],
+                                   evaluation=[{"label": "the lease serving each candidate", "gpu": 2,
+                                                "role": "deploy"}],
+                                   ceilings={"max_concurrent_gpus"})
+    message = refused.value.public_message
+    assert "the lease serving each candidate needs 2 GPU while the managed Driver service" in message
+    assert "the candidate could never be scored" in message and "task package declares" in message
+
+
+def test_the_two_allowances_the_gateway_makes_are_not_refused_here():
+    """A 1-GPU heval may sit one GPU past the ceiling, and a deploy may hand over to a deploy."""
+    budget = BudgetSpec(wall_s=10, max_gpu_per_lease=1, max_concurrent_gpus=1)
+    held = [{"label": "the managed Driver service 'managed-vllm'", "gpu": 1, "role": "deploy"}]
+    for role in ("heval", "deploy"):
+        fits = readiness.check_gpu_demand(budget, held=held, on_demand=[],
+                                          evaluation=[{"label": "scoring", "gpu": 1, "role": role}])
+        assert fits["evaluation"] == [{"lease": "scoring", "gpu": 1, "role": role}]
+    # Two held GPUs are not a handover, so the ceiling is the configured one again.
+    with pytest.raises(LaunchRefusal, match="the candidate could never be scored"):
+        readiness.check_gpu_demand(BudgetSpec(wall_s=10, max_gpu_per_lease=1, max_concurrent_gpus=2),
+                                   held=[("driver a", 1), ("driver b", 1)], on_demand=[],
+                                   evaluation=[{"label": "scoring", "gpu": 1, "role": "deploy"}])
+
+
+def test_an_evaluation_allowance_of_its_own_is_checked_against_itself():
+    """``max_concurrent_eval_gpus`` is evaluation's own ceiling; work leases do not count against it."""
+    budget = BudgetSpec(wall_s=10, max_gpu_per_lease=2, max_concurrent_gpus=2, max_concurrent_eval_gpus=1)
+    fits = readiness.check_gpu_demand(budget, held=[("driver a", 1), ("driver b", 1)], on_demand=[],
+                                      evaluation=[{"label": "scoring", "gpu": 1, "role": "heval"}])
+    assert fits["max_concurrent_eval_gpus"] == 1
+    with pytest.raises(LaunchRefusal, match="over max_concurrent_eval_gpus=1"):
+        readiness.check_gpu_demand(budget, held=[], on_demand=[],
+                                   evaluation=[{"label": "scoring", "gpu": 2, "role": "heval"}])
+
+
+def test_the_check_reports_the_lease_the_gpqa_evaluation_will_take(tmp_path, capsys, monkeypatch):
+    _driver_key(monkeypatch, GPQA_WEIGHTS)
+    code, report = _check(tmp_path, capsys, GPQA_WEIGHTS)
+    assert code == 0, report
+    lease, = report["launch_readiness"]["gpu"]["evaluation"]
+    assert lease["gpu"] == 1 and lease["role"] == "deploy"
+
+
+def test_a_scoring_lease_that_cannot_fit_refuses_the_launch(tmp_path, capsys, monkeypatch):
+    """The AISLE harness run holds a Driver; an evaluation asking for a GPU beside it does not fit."""
+    from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation
+    _driver_key(monkeypatch, PLAN_HARNESS)
+    monkeypatch.setattr(PlanHarnessEvaluation, "required_gpu_leases",
+                        lambda self: ({"gpu": 1, "role": "train", "label": "a scoring job"},), raising=False)
+    code, report = _check(tmp_path, capsys, PLAN_HARNESS,
+                          {"task_setup": {"options": {"overrides": {"budget": {"max_concurrent_gpus": 1}}}}})
+    assert code == 2, report
+    assert "a scoring job needs 1 GPU" in report["refusal"] and "could never be scored" in report["refusal"]
+
+
+# ---- 7. something in the run must produce what the evaluation scores ---------
+def test_an_evaluation_that_only_takes_the_training_service_needs_one():
+    with pytest.raises(LaunchRefusal) as refused:
+        readiness.check_candidate_production("weights", {}, "harbor-weights", producer="training_service")
+    message = refused.value.public_message
+    assert "configures no training service" in message and "candidate_source" in message
+    assert readiness.check_candidate_production("weights", {"trl": ["weights"]}, "harbor-weights",
+                                                producer="training_service")["candidate_producer"] == "training_service"
+    # The Agent trains in its own workspace, or the plugin trains what it scores.
+    for producer in ("agent", "evaluation"):
+        assert readiness.check_candidate_production("weights", {}, "harbor-weights", producer=producer)
+
+
+def test_weights_nothing_in_the_run_could_train_are_refused():
+    with pytest.raises(LaunchRefusal) as refused:
+        readiness.check_candidate_production("weights", {}, "some-weights-evaluation")
+    message = refused.value.public_message
+    assert "only training produces" in message and "agent_requestable" in message
+    # Each of the three ways a candidate can appear is enough.
+    assert readiness.check_candidate_production("final_model", {"trl": ["final_model"]}, "x")
+    assert readiness.check_candidate_production("weights", {}, "x", plugin_leases=[{"gpu": 1, "role": "train"}])
+    assert readiness.check_candidate_production("weights", {}, "x", agent_gpu_roles=["train"])["agent_gpu_roles"] == ["train"]
+    # A kind the Agent writes itself is never this refusal.
+    assert readiness.check_candidate_production("agent_harness", {}, "x")
+    assert readiness.check_candidate_production("source_solver", {}, "x")
+
+
+def test_a_declared_producer_must_be_one_the_platform_knows():
+    class Plugin:
+        def required_candidate_producer(self):
+            return "somewhere else"
+
+    with pytest.raises(TypeError, match="required_candidate_producer"):
+        readiness.declared_candidate_producer("evaluation plugin 'x'", Plugin())
+    assert readiness.declared_candidate_producer("evaluation plugin 'x'", object()) is None
+
+
+def test_harbor_and_gpqa_declare_where_their_candidates_come_from():
+    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    from rsiplat_evals_rsibench.gpqa import GpqaWeightsEvaluation
+    plugin = object.__new__(HarborWeightsEvaluation)
+    plugin.candidate_source = "agent"
+    assert plugin.required_candidate_producer() == "agent"
+    assert GpqaWeightsEvaluation().required_candidate_producer() == "training_service"
+    assert GpqaWeightsEvaluation(candidate_source="agent").required_candidate_producer() == "agent"
+
+
+def test_a_weights_run_that_forgot_its_training_service_is_refused(tmp_path, capsys, monkeypatch):
+    """The GPQA profile scores only what the run's training service produced."""
+    _driver_key(monkeypatch, GPQA_WEIGHTS)
+    # Two patches, not one merged: a null inside a merge patch removes the key
+    # from the patch, and only a patch of its own removes it from the config.
+    overlay = tmp_path / "drop-training.json"
+    overlay.write_text(json.dumps([patch for patch in (site_patch(GPQA_WEIGHTS), {"training": None}) if patch]),
+                       encoding="utf-8")
+    code = main([str(GPQA_WEIGHTS), "--check-plugins", "--overlay", str(overlay)])
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == 2, report
+    assert "accepts a candidate only from the run's configured training service" in report["refusal"]
+    assert "rsibench-gpqa-weights" in report["refusal"]
+
+
+def test_the_check_reports_what_produces_the_candidate(tmp_path, capsys, monkeypatch):
+    _driver_key(monkeypatch, GPQA_WEIGHTS)
+    code, report = _check(tmp_path, capsys, GPQA_WEIGHTS)
+    assert code == 0, report
+    produced = report["launch_readiness"]["candidate_production"]
+    assert produced["candidate_producer"] == "training_service" and produced["evaluation_candidate_kind"] == "weights"
+
+
+# ---- 8. the task setup and the driver service declare the same way ----------
+def test_a_hook_on_a_plugin_class_must_be_a_classmethod():
+    """A driver service is never constructed before launch, so its provider is the class."""
+    class Service:
+        def required_environment(self):
+            return ["RSI_SERVICE_KEY"]
+
+    with pytest.raises(TypeError, match="classmethod"):
+        readiness.declared_environment([("driver service 'managed-vllm'", Service)])
+
+    class Declared:
+        @classmethod
+        def required_environment(cls):
+            return ["RSI_SERVICE_KEY"]
+
+    assert readiness.declared_environment([("driver service 'managed-vllm'", Declared)]) == {
+        "RSI_SERVICE_KEY": ["driver service 'managed-vllm'"]}
+    assert readiness.declared_environment([("task setup 'configured'", Service())]) == {
+        "RSI_SERVICE_KEY": ["task setup 'configured'"]}
+
+
+def test_a_driver_service_that_reads_a_variable_is_checked_too(tmp_path, capsys, monkeypatch):
+    from rsiplat.driver_services.vllm import ManagedVllmService
+    _driver_key(monkeypatch, PLAN_HARNESS)
+    monkeypatch.setattr(ManagedVllmService, "required_environment",
+                        classmethod(lambda cls: ["RSI_P1_SERVICE_KEY"]), raising=False)
+    monkeypatch.delenv("RSI_P1_SERVICE_KEY", raising=False)
+    code, report = _check(tmp_path, capsys, PLAN_HARNESS)
+    assert code == 2, report
+    assert "RSI_P1_SERVICE_KEY (required by driver service 'managed-vllm')" in report["refusal"]
+
+
+def test_a_task_setup_that_reads_a_variable_is_checked_too(tmp_path, capsys, monkeypatch):
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    _driver_key(monkeypatch, PLAN_HARNESS)
+    monkeypatch.setattr(ConfiguredTaskSetup, "required_environment",
+                        lambda self: ["RSI_P1_SETUP_KEY"], raising=False)
+    monkeypatch.delenv("RSI_P1_SETUP_KEY", raising=False)
+    code, report = _check(tmp_path, capsys, PLAN_HARNESS)
+    assert code == 2, report
+    assert "RSI_P1_SETUP_KEY (required by task setup 'configured')" in report["refusal"]
+    monkeypatch.setenv("RSI_P1_SETUP_KEY", SECRET)
+    code, report = _check(tmp_path, capsys, PLAN_HARNESS)
+    assert code == 0, report
+    assert "RSI_P1_SETUP_KEY" in report["launch_readiness"]["environment"]["required"]
+    assert SECRET not in json.dumps(report), "a declared variable's value is a secret"

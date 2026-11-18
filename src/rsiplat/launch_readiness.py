@@ -17,7 +17,14 @@ plugins import". Three runs this week passed it and then could not finish:
 * A task package's GPU ceiling could not hold the leases the configuration
   needs at once (a managed Driver plus a training lease under
   ``max_concurrent_gpus: 1``). The gateway refuses that lease at run time,
-  hours in; the check now says so before any lease.
+  hours in; the check now says so before any lease. An evaluation plugin's own
+  leases count here too (Harbor serves each candidate on ``serve.gpu`` GPUs, a
+  framework group scores in one ``heval`` lease), with the two allowances the
+  gateway makes -- one 1-GPU ``heval`` lease may sit one GPU past the ceiling,
+  and a deploy handing over to a deploy may hold two.
+* The other direction of the handoff: a run whose evaluation scores trained
+  weights, with no training service, no Agent role that may hold a GPU and a
+  plugin that trains nothing itself, reaches its gate with nothing to score.
 
 Every refusal here is a :class:`LaunchRefusal`: its message is built from
 names, plugin selections and numbers only -- never a value read from the
@@ -25,11 +32,21 @@ environment or a file -- so the controller prints it whole.
 """
 from __future__ import annotations
 
+import inspect
 import re
 from collections.abc import Iterable, Mapping
 
 #: An environment variable name as a plugin may declare it.
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+#: The lease roles a plugin may declare, as the gateway knows them
+#: (``rsiplat.compute.lease.Role``).
+LEASE_ROLES = ("agent", "train", "infer", "env", "worker", "deploy", "heval", "judge")
+#: Candidate kinds nothing but a training run produces.
+TRAINED_KINDS = frozenset({"weights", "final_model"})
+#: What an evaluation plugin may declare produces the candidates it scores:
+#: the run's configured training service, the Agent in its own workspace, or
+#: the plugin itself (it trains what it scores).
+CANDIDATE_PRODUCERS = ("training_service", "agent", "evaluation")
 
 
 class LaunchRefusal(ValueError):
@@ -44,18 +61,51 @@ class LaunchRefusal(ValueError):
         self.public_message = message
 
 
+# ---- the declaration hooks ---------------------------------------------------
+def declaration_hook(label: str, provider: object, name: str):
+    """A provider's declaration hook, ready to call with no arguments, or None.
+
+    Which object a provider is depends on its kind: an evaluation plugin and a
+    task setup are built for the check, so their hooks are ordinary methods,
+    while a driver service is deliberately selected and never constructed
+    before launch (``run_config._load_configured_factory``) -- its provider is
+    the plugin's class, so a hook there has to be a ``classmethod`` or a
+    ``staticmethod``. A plain method found on a class is a plugin defect, and
+    saying that is more use to its author than a ``TypeError`` about ``self``.
+    """
+    hook = getattr(provider, name, None)
+    if hook is None:
+        return None
+    if not callable(hook):
+        raise TypeError("%s: %s must be callable" % (label, name))
+    try:
+        parameters = inspect.signature(hook).parameters.values()
+    except (TypeError, ValueError):
+        return hook
+    if any(parameter.default is parameter.empty
+           and parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD,
+                                  parameter.KEYWORD_ONLY)
+           for parameter in parameters):
+        raise TypeError("%s: %s() takes no arguments; declared on a plugin class it must be a"
+                        " classmethod or a staticmethod" % (label, name))
+    return hook
+
+
 # ---- environment -------------------------------------------------------------
 def declared_environment(providers: Iterable[tuple[str, object]]) -> dict[str, list[str]]:
     """``{variable: [who requires it]}`` from every provider's ``required_environment()``.
 
     A provider that has no such hook declares nothing. A hook returns an
     iterable of variable names; anything that is not a plain name is a plugin
-    defect and is refused as one.
+    defect and is refused as one. Every plugin kind the run selects and whose
+    code reads the controller's environment declares the same way -- the
+    evaluation plugin, the task setup, the driver service -- and this takes
+    them in one list so the refusal names them all at once.
     """
     required: dict[str, list[str]] = {}
     for label, provider in providers:
-        hook = getattr(provider, "required_environment", None)
-        if not callable(hook):
+        hook = declaration_hook(label, provider, "required_environment")
+        if hook is None:
             continue
         names = hook()
         if isinstance(names, (str, bytes)) or not isinstance(names, Iterable):
@@ -80,6 +130,59 @@ def check_environment(required: Mapping[str, list[str]], environ: Mapping[str, s
             + " -- the run would fail when that code first reads it. Export it before launching"
               " (the site profile's credential_files, or the launching shell)")
     return {"required": sorted(required)}
+
+
+# ---- the leases a plugin takes itself ---------------------------------------
+def declared_gpu_leases(providers: Iterable[tuple[str, object]]) -> list[dict]:
+    """``[{"label", "gpu", "role"}]`` from every provider's ``required_gpu_leases()``.
+
+    An evaluation plugin takes leases of its own: Harbor serves every
+    candidate on ``serve.gpu`` GPUs (a ``deploy`` lease) while the Agent
+    session holds its own, and a framework group scores in one ``heval``
+    lease. What it will take is in the options it was constructed with, so it
+    can say so before anything is leased. A declaration is
+    ``{"gpu": int, "role"?: one of LEASE_ROLES, "label"?: what the lease is for}``.
+    """
+    leases: list[dict] = []
+    for label, provider in providers:
+        hook = declaration_hook(label, provider, "required_gpu_leases")
+        if hook is None:
+            continue
+        declared = hook()
+        if isinstance(declared, (str, bytes, Mapping)) or not isinstance(declared, Iterable):
+            raise TypeError(label + ": required_gpu_leases() must return lease declarations")
+        for item in declared:
+            if not isinstance(item, Mapping) or set(item) - {"gpu", "role", "label"}:
+                raise TypeError(label + ": a declared lease is {gpu, role, label}")
+            gpu = item.get("gpu")
+            if type(gpu) is not int or gpu < 0:
+                raise TypeError(label + ": a declared lease's gpu must be a whole number of GPUs")
+            role = str(item.get("role") or "heval")
+            if role not in LEASE_ROLES:
+                raise TypeError(label + ": a declared lease's role must be one of " + ", ".join(LEASE_ROLES))
+            leases.append({"label": "%s: %s" % (label, item.get("label") or "a lease"),
+                           "gpu": gpu, "role": role})
+    return leases
+
+
+def declared_candidate_producer(label: str, provider: object) -> str | None:
+    """What an evaluation plugin declares produces the candidates it scores, or None.
+
+    One of :data:`CANDIDATE_PRODUCERS`. A plugin with an option for it (Harbor
+    and the GPQA profile take ``candidate_source``) returns what it was
+    configured with, so the check can tell a run that forgot its training
+    service from one where the Agent trains.
+    """
+    hook = declaration_hook(label, provider, "required_candidate_producer")
+    if hook is None:
+        return None
+    producer = hook()
+    if producer is None:
+        return None
+    if producer not in CANDIDATE_PRODUCERS:
+        raise TypeError("%s: required_candidate_producer() must return one of %s, or None"
+                        % (label, ", ".join(CANDIDATE_PRODUCERS)))
+    return producer
 
 
 # ---- what the run produces vs what its evaluation consumes --------------------
@@ -111,24 +214,94 @@ def check_training_handoff(gate_kind: str | None, training_kinds: Mapping[str, I
     return {"training_outputs": produced, "evaluation_candidate_kind": gate_kind}
 
 
+def check_candidate_production(gate_kind: str | None, training_kinds: Mapping[str, Iterable[str]],
+                               evaluation: str, *, producer: str | None = None,
+                               plugin_leases: Iterable[Mapping] = (),
+                               agent_gpu_roles: Iterable[str] = ()) -> dict:
+    """Something in this run must produce the candidate its evaluation scores.
+
+    The other direction of :func:`check_training_handoff`, which compares the
+    kinds when there is a training service. Here there is none, and two
+    configurations cannot then finish:
+
+    * the evaluation accepts a candidate only from the run's training service
+      (``candidate_source``), so nothing else may submit one;
+    * the evaluation scores trained weights, and nothing in the run can
+      train: no training service, no lease of the plugin's own, and no Agent
+      role that may hold a GPU.
+
+    Either way the gate is reached with nothing to score, after the run has
+    spent its wall clock. Everything named here is a configuration field or a
+    plugin name.
+    """
+    trained = {kind for kinds in training_kinds.values() for kind in kinds}
+    roles = sorted(agent_gpu_roles)
+    out = {"evaluation_candidate_kind": gate_kind, "candidate_producer": producer,
+           "training_outputs": sorted(trained), "agent_gpu_roles": roles}
+    if producer == "training_service" and not training_kinds:
+        raise LaunchRefusal(
+            "evaluation plugin %r accepts a candidate only from the run's configured training"
+            " service (its candidate_source), but this run configures no training service:"
+            " nothing may submit a candidate, so the gate would score none. Configure the run's"
+            " training service, or set the evaluation's candidate_source to agent where the"
+            " Agent trains in its own workspace" % evaluation)
+    if (gate_kind in TRAINED_KINDS and producer is None and not training_kinds
+            and not any(int(lease.get("gpu") or 0) > 0 for lease in plugin_leases) and not roles):
+        raise LaunchRefusal(
+            "evaluation plugin %r scores %r candidates, which only training produces, but nothing"
+            " in this run can train one: it configures no training service, its evaluation plugin"
+            " declares no lease of its own, and its Agent may request no role that holds a GPU"
+            " (the task package's agent_requestable roles, and their max_gpu). Configure the run's"
+            " training service, or let the Agent request a GPU role" % (evaluation, gate_kind))
+    return out
+
+
 # ---- GPU demand against the budget ceiling -----------------------------------
-def check_gpu_demand(budget, *, held: Iterable[tuple[str, int]], on_demand: Iterable[tuple[str, int]],
+def _leases(items: Iterable, role: str) -> list[dict]:
+    """``(label, gpu)``, ``(label, gpu, role)`` or a declaration, as one shape."""
+    out = []
+    for item in items or ():
+        if isinstance(item, Mapping):
+            out.append({"label": str(item.get("label")), "gpu": int(item.get("gpu") or 0),
+                        "role": str(item.get("role") or role)})
+            continue
+        label, gpu, *rest = item
+        out.append({"label": str(label), "gpu": int(gpu), "role": str(rest[0]) if rest else role})
+    return out
+
+
+def _handover_allowance(held: Iterable[Mapping]) -> bool:
+    """True when one 1-GPU deploy lease is all that is held (gateway: deploy handover)."""
+    holders = [lease for lease in held if lease["gpu"] > 0]
+    return len(holders) == 1 and holders[0]["role"] == "deploy" and holders[0]["gpu"] == 1
+
+
+def check_gpu_demand(budget, *, held: Iterable, on_demand: Iterable, evaluation: Iterable = (),
                      ceilings: Iterable[str] = ()) -> dict:
     """Refuse a configuration whose own leases cannot fit the run's GPU ceilings.
 
     ``held`` are leases the run keeps for the whole Agent session (the Agent
     worker, a managed Driver service); ``on_demand`` are leases it takes while
-    those are held (a training job). Both are what the configuration itself
+    those are held (a training job); ``evaluation`` are the ones the
+    evaluation plugin declares it takes to score a candidate
+    (:func:`declared_gpu_leases`). All three are what the configuration itself
     declares, so the comparison is exact, not a forecast: the gateway sums the
     GPUs of live leases and refuses the one that would pass
-    ``max_concurrent_gpus`` (``rsiplat.compute.gateway``), and only a Driver
-    handing over to another Driver is let past it. ``ceilings`` names the
-    budget fields the task package declares a run may not raise, which decides
-    what the message tells the operator to change.
+    ``max_concurrent_gpus`` (``rsiplat.compute.gateway._enforce_resource_limits``).
+    Its two allowances are honoured here as well -- a deploy handing over to a
+    deploy may hold two GPUs, and while evaluation shares the work allowance
+    one 1-GPU ``heval`` lease may sit one GPU past the ceiling (never past 4) --
+    and so is ``max_concurrent_eval_gpus``, which gives evaluation an
+    allowance of its own that training cannot crowd out. ``ceilings`` names
+    the budget fields the task package declares a run may not raise, which
+    decides what the message tells the operator to change.
     """
-    held, on_demand = [(label, int(gpu)) for label, gpu in held], [(label, int(gpu)) for label, gpu in on_demand]
+    held, on_demand = _leases(held, "deploy"), _leases(on_demand, "train")
+    evaluation = _leases(evaluation, "heval")
     per = int(getattr(budget, "max_gpu_per_lease", 1))
     concurrent = int(getattr(budget, "max_concurrent_gpus", 4))
+    eval_cap = getattr(budget, "max_concurrent_eval_gpus", None)
+    eval_cap = None if eval_cap is None else int(eval_cap)
     fixed = set(ceilings)
 
     def where(field):
@@ -136,26 +309,58 @@ def check_gpu_demand(budget, *, held: Iterable[tuple[str, int]], on_demand: Iter
                 " change to the package's task_spec budget, or its extra.budget_ceilings)"
                 if field in fixed else " (raise it in overrides.budget)")
 
-    refusals = ["%s asks for %d GPU, over max_gpu_per_lease=%d%s" % (label, gpu, per, where("max_gpu_per_lease"))
-                for label, gpu in (*held, *on_demand) if gpu > per]
-    standing = sum(gpu for _label, gpu in held)
-    holders = " + ".join("%s (%d GPU)" % (label, gpu) for label, gpu in held if gpu > 0)
+    refusals = ["%s asks for %d GPU, over max_gpu_per_lease=%d%s" % (lease["label"], lease["gpu"], per,
+                                                                     where("max_gpu_per_lease"))
+                for lease in (*held, *on_demand, *evaluation) if lease["gpu"] > per]
+    standing = sum(lease["gpu"] for lease in held)
+    holders = " + ".join("%s (%d GPU)" % (lease["label"], lease["gpu"]) for lease in held if lease["gpu"] > 0)
+    plural = "is" if len([1 for lease in held if lease["gpu"] > 0]) == 1 else "are"
     if standing > concurrent:
         refusals.append("the leases held for the whole session need %d GPU at once (%s), over"
                         " max_concurrent_gpus=%d%s" % (standing, holders, concurrent, where("max_concurrent_gpus")))
-    for label, gpu in on_demand:
-        if gpu > 0 and standing + gpu > concurrent:
+    for lease in on_demand:
+        if lease["gpu"] > 0 and standing + lease["gpu"] > concurrent:
             refusals.append("%s needs %d GPU while %s %s held, so %d at once, over max_concurrent_gpus=%d: it"
-                            " could never start%s" % (label, gpu, holders or "nothing",
-                                                       "is" if len([1 for _l, g in held if g > 0]) == 1 else "are",
-                                                       standing + gpu, concurrent, where("max_concurrent_gpus")))
+                            " could never start%s" % (lease["label"], lease["gpu"], holders or "nothing", plural,
+                                                      standing + lease["gpu"], concurrent,
+                                                      where("max_concurrent_gpus")))
+    for lease in evaluation:
+        gpu = lease["gpu"]
+        if gpu <= 0:
+            continue
+        if lease["role"] == "heval" and eval_cap is not None:
+            # Evaluation has an allowance of its own; work leases do not count
+            # against it, and it does not count against theirs.
+            if gpu > eval_cap:
+                refusals.append("%s needs %d GPU, over max_concurrent_eval_gpus=%d%s"
+                                % (lease["label"], gpu, eval_cap, where("max_concurrent_eval_gpus")))
+            continue
+        ceiling, allowance = concurrent, ""
+        if lease["role"] == "heval" and gpu == 1:
+            ceiling = min(4, concurrent + 1)
+            allowance = (", even with the one GPU the gateway lets a single 1-GPU evaluation lease"
+                         " sit past the ceiling")
+        elif lease["role"] == "deploy" and gpu == 1 and _handover_allowance(held):
+            ceiling = max(concurrent, 2)
+            allowance = ", even with the deploy handover allowance of one more GPU"
+        if standing + gpu > ceiling:
+            refusals.append("%s needs %d GPU while %s %s held, so %d at once, over"
+                            " max_concurrent_gpus=%d%s: the candidate could never be scored%s"
+                            % (lease["label"], gpu, holders or "nothing", plural, standing + gpu, concurrent,
+                               allowance, where("max_concurrent_gpus")))
     if refusals:
         raise LaunchRefusal("the run's GPU budget cannot hold what this configuration asks for -- "
                             + "; ".join(refusals))
-    return {"max_gpu_per_lease": per, "max_concurrent_gpus": concurrent,
-            "held": [{"lease": label, "gpu": gpu} for label, gpu in held],
-            "on_demand": [{"lease": label, "gpu": gpu} for label, gpu in on_demand]}
+    out = {"max_gpu_per_lease": per, "max_concurrent_gpus": concurrent,
+           "held": [{"lease": lease["label"], "gpu": lease["gpu"]} for lease in held],
+           "on_demand": [{"lease": lease["label"], "gpu": lease["gpu"]} for lease in on_demand],
+           "evaluation": [{"lease": lease["label"], "gpu": lease["gpu"], "role": lease["role"]}
+                          for lease in evaluation]}
+    if eval_cap is not None:
+        out["max_concurrent_eval_gpus"] = eval_cap
+    return out
 
 
-__all__ = ["ENV_NAME", "LaunchRefusal", "check_environment", "check_gpu_demand", "check_training_handoff",
-           "declared_environment"]
+__all__ = ["CANDIDATE_PRODUCERS", "ENV_NAME", "LEASE_ROLES", "LaunchRefusal", "TRAINED_KINDS",
+           "check_candidate_production", "check_environment", "check_gpu_demand", "check_training_handoff",
+           "declaration_hook", "declared_candidate_producer", "declared_environment", "declared_gpu_leases"]

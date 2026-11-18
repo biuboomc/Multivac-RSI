@@ -865,9 +865,12 @@ class RunConfig:
         * every environment variable a plugin declares it reads
           (``required_environment()``) and the Agent Driver's key variable
           are present and non-empty in the controller's environment;
-        * a run that trains produces a candidate kind its evaluation scores;
-        * the leases the configuration itself declares fit the run's GPU
-          ceilings at the same time.
+        * a run that trains produces a candidate kind its evaluation scores,
+          and a run that does not train can produce what its evaluation
+          scores some other way;
+        * the leases the configuration itself declares -- the Agent session's,
+          a training job's, and the ones the evaluation plugin takes to score
+          a candidate -- fit the run's GPU ceilings at the same time.
 
         Refuses with :class:`rsiplat.launch_readiness.LaunchRefusal`, whose
         message names variables, plugins, leases and numbers only.
@@ -879,7 +882,18 @@ class RunConfig:
         plugin = getattr(setup, "_plugin", None) if setup is not None else None
         evaluation = (dict(getattr(setup, "evaluation_config", {}) or {}).get("plugin")
                       if setup is not None else None)
-        providers = [("evaluation plugin %r" % evaluation, plugin)] if plugin is not None else []
+        evaluation_label = "evaluation plugin %r" % evaluation
+        # Every plugin kind this run selects declares the same way. The
+        # evaluation plugin and the task setup are built for the check; the
+        # driver service is deliberately not constructed before launch, so its
+        # provider is the class and its hook has to be a classmethod.
+        providers = [(evaluation_label, plugin)] if plugin is not None else []
+        if setup is not None or factories and factories.get("task_setup") is not None:
+            providers.append(("task setup %r" % self.task_setup,
+                              setup if setup is not None else factories["task_setup"]))
+        if self.driver_service and factories and factories.get("driver_service") is not None:
+            providers.append(("driver service %r" % self.driver_service.get("plugin"),
+                              factories["driver_service"]))
         required = readiness.declared_environment(providers)
         if spec.driver.api_key_env:
             required.setdefault(spec.driver.api_key_env, []).append("agent.driver api_key_env")
@@ -896,13 +910,26 @@ class RunConfig:
             except readiness.LaunchRefusal as refusal:
                 refusals.append(refusal.public_message)
 
+        # Only the evaluation plugin's leases are read here: the managed
+        # Driver's GPU is already counted from its own configuration, and
+        # counting a declaration of it too would count it twice.
+        plugin_leases = readiness.declared_gpu_leases([(evaluation_label, plugin)] if plugin is not None else [])
         run("environment", lambda: readiness.check_environment(required, environ))
-        if training_adapters and setup is not None and callable(getattr(setup, "gate_target", None)):
-            run("training_handoff", lambda: readiness.check_training_handoff(
-                setup.gate_target(package, prepared=False).get("candidate_kind"),
-                {name: adapter.capabilities().candidate_kinds for name, adapter in training_adapters.items()},
-                str(evaluation)))
-        run("gpu", lambda: self._gpu_demand(package, training_adapters, factories or {}))
+        gate_kind = None
+        if (setup is not None and callable(getattr(setup, "gate_target", None))
+                and getattr(plugin, "selection_free", False) is not True):
+            gate_kind = setup.gate_target(package, prepared=False).get("candidate_kind")
+            produced = {name: adapter.capabilities().candidate_kinds
+                        for name, adapter in training_adapters.items()}
+            if training_adapters:
+                run("training_handoff", lambda: readiness.check_training_handoff(
+                    gate_kind, produced, str(evaluation)))
+            run("candidate_production", lambda: readiness.check_candidate_production(
+                gate_kind, produced, str(evaluation),
+                producer=readiness.declared_candidate_producer(evaluation_label, plugin),
+                plugin_leases=plugin_leases, agent_gpu_roles=_agent_gpu_roles(package)))
+        run("gpu", lambda: self._gpu_demand(package, training_adapters, factories or {},
+                                            plugin_leases=plugin_leases))
         if refusals:
             raise readiness.LaunchRefusal(" | ".join(refusals))
         return out
@@ -919,7 +946,7 @@ class RunConfig:
         registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", self.adapter_plugins, self.package))
         return configured_training_adapters(thaw_json(self.training), registry)
 
-    def _gpu_demand(self, package, training_adapters, factories):
+    def _gpu_demand(self, package, training_adapters, factories, *, plugin_leases=()):
         """The configuration's own GPU leases against the run's effective budget."""
         from dataclasses import replace as _replace
         from rsiplat import launch_readiness as readiness
@@ -953,7 +980,8 @@ class RunConfig:
             ceilings = declared_budget_ceilings(package.task_spec)
         except ValueError:
             ceilings = frozenset()
-        return readiness.check_gpu_demand(budget, held=held, on_demand=on_demand, ceilings=ceilings)
+        return readiness.check_gpu_demand(budget, held=held, on_demand=on_demand,
+                                          evaluation=plugin_leases, ceilings=ceilings)
 
     def evaluation_capability_preflight(self, package, factories=None, *, setup=None) -> dict | None:
         """Check the run's evaluation targets against the backend its plugin declares.
@@ -970,6 +998,19 @@ class RunConfig:
         if setup is None:
             return None
         return setup.evaluation_capability_check(package, prepared=False)
+
+
+def _agent_gpu_roles(package) -> list[str]:
+    """The roles this run's Agent may request that may hold a GPU.
+
+    An Agent that may request one of these can train a candidate in its own
+    workspace, which is how a weights run with no training service produces
+    what its evaluation scores (``rsiplat.spec.TaskSpec.agent_requestable``
+    and each role's ``max_gpu``).
+    """
+    spec = package.task_spec
+    return sorted(role.value for role in spec.agent_requestable
+                  if int(getattr(spec.roles.get(role), "max_gpu", 0) or 0) > 0)
 
 
 def _initial_run_dir_available(config: RunConfig) -> bool:

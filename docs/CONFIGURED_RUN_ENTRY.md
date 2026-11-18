@@ -21,16 +21,33 @@ RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认
 `--check-plugins` 通过的意思是"这个运行能跑完"，不只是"配置能加载"（`rsiplat.launch_readiness`，
 结果写在检查输出的 `launch_readiness` 里）。在任何租约之前，它还会拒绝：
 
-* **控制器环境缺凭据**：评测插件可以声明它从控制器环境读的变量——实现
+* **控制器环境缺凭据**：插件可以声明它从控制器环境读的变量——实现
   `required_environment()`，返回变量名列表（Harbor 返回 `credential_files` 里路径为 `null`
   的项，AAR 返回 monitor 与 judge 的 key 变量——transport 只计量、key 仍从控制器环境读）；`agent.driver.api_key_env`
   也算。缺失或为空即拒绝，报错只列变量名和声明它的插件，从不打印值。
+  这个钩子对运行选中的每一类插件都是同一个形状：评测插件、TaskSetup、DriverService。
+  前两者在检查时已经构造出实例，DriverService 按设计在启动前不构造，所以它的声明要写成
+  `classmethod`（或 `staticmethod`）——写成普通方法会被当作插件缺陷拒绝，并说明该怎么写。
 * **产出与评测对不上**：运行配了 `training` 时，评测 gate 目标的 `candidate_kind`
   必须在训练库声明的产出种类里，否则 `train.evaluate` 会拒绝每一个训练出的候选。
   训练库名本身也在这里解析，写错的库名在检查时就失败。
+* **没有任何环节能产出评测要的候选**（上一条的反方向）：评测插件可以声明候选从哪来——
+  `required_candidate_producer()`，返回 `training_service`（只收运行自己训练服务的产出，
+  Harbor 与 GPQA 的 `candidate_source`）、`agent`（Agent 在自己工作区里训）或 `evaluation`
+  （插件自己训它所评的东西，AAR）。声明了 `training_service` 而运行没配 `training` 即拒绝。
+  此外，gate 的 `candidate_kind` 属于只有训练才产出的种类（`weights`、`final_model`）而
+  运行既没有 training、评测插件也没声明自己的租约、Agent 又没有任何可以持卡的可申请角色
+  （任务包的 `agent_requestable` 与各角色 `max_gpu`）时，同样拒绝——否则运行会跑到预算用尽、
+  gate 无候选可评。
 * **GPU 预算装不下配置自己的租约**：整段会话常驻的租约（托管 Driver 服务）加上按需租约
   （训练、推理）同时所需的卡数超过 `max_concurrent_gpus`，或单个租约超过
-  `max_gpu_per_lease`。报错说明这个上限是任务包声明的（只能收紧，要改任务包或
+  `max_gpu_per_lease`。评测插件自己要的租约也计入——`required_gpu_leases()` 返回
+  `{"gpu", "role", "label"}`（Harbor 的 `serve.gpu` 是 deploy 租约，framework group 的
+  `execution: compute` 与 AAR 的原生合成各是一个 heval 租约，AI4AI 返回它配置里的 replay 租约），
+  因为这些卡数只在插件的选项里、`prepare` 之前看不到。网关的两个例外在这里照样成立
+  （单个 1 卡 heval 可以越过上限一卡、`deploy` 交接给 `deploy` 可以同时持两卡），
+  `max_concurrent_eval_gpus` 则是评测自己的一档上限，与工作租约互不相抵。
+  报错说明这个上限是任务包声明的（只能收紧，要改任务包或
   `extra.budget_ceilings`）还是可以在 `overrides.budget` 里改。
 
 所有这类拒绝一次报全，在检查输出里是 `refusal`。其他失败时，平台或插件代码自己写的报错
