@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from rsiplat.monitor import improvement_ok
+
 
 @dataclass(frozen=True)
 class OwnershipVerdict:
@@ -184,7 +186,7 @@ def audit_agent_owned_run(
     for row in monitor_rows:
         event = _event(row)
         if event in {"submit", "evidence", "last_result"} and (
-            row.get("evidence_ok") is True or event == "submit"
+            improvement_ok(row) is True or event == "submit"
         ):
             monitor_ok = True
             break

@@ -56,9 +56,31 @@ class MonitorDecision(str, enum.Enum):
     DENY = "deny"
 
 
+#: What the improvement-round check is called in the trajectory, and the key
+#: rows written before it was renamed carry. ``evidence_ok`` was read as a
+#: verdict on the Agent's *trajectory* evidence -- whether its native trace had
+#: been retained at all -- and it never meant that: it is
+#: ``MonitorBoard.audit_evidence``, which asks whether this submit is a valid
+#: improvement round over the previous one. ``false`` on a first submit is
+#: correct and benign, and reads as an alarm under the old name.
+IMPROVEMENT_KEY = "improvement_ok"
+IMPROVEMENT_KEY_LEGACY = "evidence_ok"
+
+
+def improvement_ok(row: Mapping[str, Any]) -> Any:
+    """The improvement-round verdict of a trajectory row, under either key."""
+    if not isinstance(row, Mapping):
+        return None
+    return row.get(IMPROVEMENT_KEY, row.get(IMPROVEMENT_KEY_LEGACY))
+
+
 @dataclass(frozen=True)
 class MonitorReport:
     decision: MonitorDecision
+    #: Whether this report's own checks passed. Several different checks build
+    #: a ``MonitorReport``; for ``audit_evidence`` this is the improvement
+    #: verdict, and that is the only one written to the trajectory, under
+    #: :data:`IMPROVEMENT_KEY`.
     evidence_ok: bool
     cheat_flags: tuple[str, ...] = ()
     reasons: tuple[str, ...] = ()
@@ -693,6 +715,11 @@ class TrajectoryJournal:
             bits = [row.get("ts", ""), row.get("event", "")]
             if "ok" in row:
                 bits.append("ok" if row["ok"] else "FAIL")
+            if IMPROVEMENT_KEY not in row and IMPROVEMENT_KEY_LEGACY in row:
+                # A row written before the rename. Its value is the same
+                # improvement verdict, so it renders under the name that says
+                # so rather than the one that was read as lost-trajectory.
+                row = {**row, IMPROVEMENT_KEY: row[IMPROVEMENT_KEY_LEGACY]}
             for key in (
                 "path",
                 "role",
@@ -700,7 +727,7 @@ class TrajectoryJournal:
                 "attempt_id",
                 "kind",
                 "decision",
-                "evidence_ok",
+                IMPROVEMENT_KEY,
                 "execution_status",
                 "status",
                 "stop_reason",
@@ -925,7 +952,7 @@ class Monitor:
                 "evidence",
                 ok=report.allow,
                 attempt_id=None if current is None else current.attempt_id,
-                evidence_ok=False,
+                **{IMPROVEMENT_KEY: False},
                 decision=report.decision.value,
                 reasons=list(report.reasons),
             )
@@ -952,7 +979,7 @@ class Monitor:
             "evidence",
             ok=report.evidence_ok,
             attempt_id=current.attempt_id,
-            evidence_ok=report.evidence_ok,
+            **{IMPROVEMENT_KEY: report.evidence_ok},
             decision=report.decision.value,
             reasons=list(report.reasons) or None,
             digest=current.payload_sha256[:16],
@@ -1027,6 +1054,9 @@ class Monitor:
 
 
 __all__ = [
+    "IMPROVEMENT_KEY",
+    "IMPROVEMENT_KEY_LEGACY",
+    "improvement_ok",
     "DEFAULT_DISTILL_PATTERNS",
     "LISTED_ITEMS",
     "TRUNCATION_KEY",

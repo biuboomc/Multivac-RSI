@@ -32,6 +32,7 @@ from rsiplat.heval import (
     require_host,
 )
 from rsiplat.iteration_stop import IterationStop
+from rsiplat.monitor import improvement_ok as _improvement_ok
 from rsiplat.monitor import (
     MethodSubmission,
     Monitor,
@@ -2351,7 +2352,7 @@ class EvalBroker:
         self.monitor.note_gate(
             "submit", ok=True, attempt_id=record.attempt_id, kind=record.kind, path=record.payload_path,
             **observed,
-            digest=record.payload_sha256[:16], evidence_ok=evidence.evidence_ok,
+            digest=record.payload_sha256[:16], improvement_ok=evidence.evidence_ok,
             aggregate=projected.get("aggregate"), capability_ok=projected.get("capability_ok"), improved=projected.get("improved"),
             scores=_score_snapshot(projected), changed_surface=record.changed_surface or None, rationale=record.rationale or None,
             candidate_fingerprint=str(artifact.get("sha256"))[:16] if isinstance(artifact, Mapping) else None,
@@ -2693,7 +2694,7 @@ class EvalBroker:
             ok=True,
             attempt_id=snap.get("attempt_id"),
             aggregate=snap.get("aggregate"),
-            evidence_ok=snap.get("evidence_ok"),
+            improvement_ok=_improvement_ok(snap),
             capability_ok=snap.get("capability_ok"),
             improved=snap.get("improved"),
             scores=_score_snapshot(snap),
@@ -3222,7 +3223,12 @@ class EvalBroker:
                 "primary_metric": primary, "profile_id": self.profile.profile_id if self.profile is not None else self.evaluation_target.get("config_id"),
                 "improved": improved, "per_item": per_task or None,
                 "n_tasks": len(per_task) or None,
-                "selected": False, "evidence_ok": evidence.evidence_ok,
+                # ``improvement_ok`` is the name of this check: whether this
+                # submit is a valid improvement round over the previous one.
+                # ``evidence_ok`` is kept beside it, with the same value, for a
+                # harness or skill that reads the older key.
+                "selected": False, "improvement_ok": evidence.evidence_ok,
+                "evidence_ok": evidence.evidence_ok,
                 "monitor": evidence.to_dict(), "capability_ok": None, "datasets": [],
             }
 

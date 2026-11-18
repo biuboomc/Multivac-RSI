@@ -488,7 +488,7 @@ def _acceptance(run: Path, monitor: dict, attempt: str | None, events: dict, pat
            "final_protocol": protocol.get("initiator"),
            "final_requested": bool((seen.get("request_final") or {}).get("ok")),
            "gate": gate,
-           "gate_feedback": ({k: feedback[k] for k in ("aggregate", "improved", "evidence_ok") if k in feedback}
+           "gate_feedback": ({k: feedback[k] for k in ("aggregate", "improved", "improvement_ok", "evidence_ok") if k in feedback}
                              or None),
            "scope": finalization.get("scope")}
     return out
