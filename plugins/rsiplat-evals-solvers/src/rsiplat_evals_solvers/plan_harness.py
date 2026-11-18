@@ -29,6 +29,17 @@ Everything task-specific is configuration or package content:
 
 ``agent_splits`` are staged for the Agent (allow-listed files and session
 images only, never a reference); every other split is held out.
+
+``max_parallel_evaluations`` (default 1): how many submitted evaluations run
+at once; the rest wait in submission order. Each running evaluation takes its
+own env lease for its sessions (``session.cpu``, ``session.mem_gb``) and calls
+the Driver from ``session.concurrency`` sessions of its own, so N of them hold
+N env leases and up to N x ``session.concurrency`` sessions at once. The
+checker step after the sessions -- seconds: the packed plans are only copied
+and checked -- still runs one evaluation at a time on the evaluator Host
+(``SolverCheckerRunner``). It is not part of the evaluation identity: the
+fingerprint, the protocol and every score are the same at any setting.
+:meth:`PlanHarnessEvaluation.required_concurrent_leases` says what that holds.
 """
 from __future__ import annotations
 
@@ -78,7 +89,13 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                  references="references.json", suite="checked plan task", require_offline=True, checksums=None,
                  shards=1, max_output_mb=16, ready_timeout_s=7200, max_evaluator_leases=400,
                  service="configured-driver", driver=None, driver_transport=None, image_input=False,
-                 checker_only=(), feedback_detail="measure", session_trace_max_bytes=None):
+                 checker_only=(), feedback_detail="measure", session_trace_max_bytes=None,
+                 max_parallel_evaluations=1):
+        if type(max_parallel_evaluations) is not int or max_parallel_evaluations <= 0:
+            raise ValueError("max_parallel_evaluations must be a positive integer")
+        # Not part of the protocol: how many evaluations overlap does not change
+        # what any one of them measures, so it does not change the fingerprint.
+        self.max_parallel_evaluations = max_parallel_evaluations
         # Bytes of evaluated sessions' native traces each evaluation keeps
         # (rsiplat_evals_harness_support.harness_session_evidence; default 256 MiB, 0 none).
         from rsiplat_evals_harness_support.harness_session_evidence import (DEFAULT_SESSION_TRACE_MAX_BYTES,
@@ -186,6 +203,26 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
         self.scorer = None
 
     # -- the evaluated sessions, declared for the launch preflight ---------------------
+
+    def required_concurrent_leases(self):
+        """The leases the evaluations hold at once on the run's own Host: one env lease per running evaluation.
+
+        Pure data from the constructor's options, in the shape of a
+        ``required_gpu_leases()`` declaration (``{"gpu", "role", "label"}``),
+        one item per lease. Each evaluation takes one env lease for its
+        sessions and releases it before its checker step; with
+        ``max_parallel_evaluations`` N, N of them can be held together, beside
+        the run's own (the Agent's worker, a managed Driver), all under the
+        task package's ``max_concurrent_leases``.
+
+        The checker's leases are not here: they are taken by the evaluator
+        Host (``bind``), a gateway of its own whose ceiling is
+        ``max(max_concurrent_leases, shards)``, by one evaluation at a time.
+        """
+        n = self.max_parallel_evaluations
+        return tuple({"gpu": 0, "role": "env",
+                      "label": "the session lease of evaluation %d of %d (max_parallel_evaluations)" % (index, n)}
+                     for index in range(1, n + 1))
 
     @classmethod
     def evaluated_session(cls, options, agent_spec):
@@ -362,7 +399,8 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                                         runtime_source_root=self.session["runtime_source_root"],
                                         forbidden_agent_root=workspace,
                                         session_trace_max_bytes=self.session_trace_max_bytes)
-        register_plan_harness_evaluation(registry, scorer=self.scorer, protocol=self.protocol)
+        register_plan_harness_evaluation(registry, scorer=self.scorer, protocol=self.protocol,
+                                         max_parallel=self.max_parallel_evaluations)
 
     def candidate_digest(self, path):
         from rsiplat_evals_solvers.plan_harness_backend import harness_digest

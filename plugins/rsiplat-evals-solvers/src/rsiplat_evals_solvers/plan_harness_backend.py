@@ -622,7 +622,10 @@ def plan_harness_capabilities():
                                   feedback_modes=frozenset(FEEDBACK_MODES))
 
 
-def register_plan_harness_evaluation(registry, *, scorer, protocol):
+def register_plan_harness_evaluation(registry, *, scorer, protocol, max_parallel=1):
+    """Register ``checked-plan-harness``; ``max_parallel`` evaluations run at once (``max_parallel_evaluations``)."""
+    if type(max_parallel) is not int or max_parallel <= 0:
+        raise ValueError("max_parallel must be a positive integer")
     fingerprint = plan_harness_fingerprint(protocol)
 
     def adapter(target):
@@ -632,7 +635,7 @@ def register_plan_harness_evaluation(registry, *, scorer, protocol):
 
     def backend(target):
         adapter(target)
-        return ThreadedEvaluationBackend(adapter, plan_harness_capabilities())
+        return ThreadedEvaluationBackend(adapter, plan_harness_capabilities(), max_workers=max_parallel)
     registry.register("evaluation", NAME, adapter)
     registry.register("evaluation_backend", NAME, backend)
     return fingerprint
