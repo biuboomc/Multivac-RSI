@@ -132,6 +132,9 @@
           },
           "serve": {
             "image": "{site:gpu_vllm_qwen3_5_lora}",
+            "input_modalities": [
+              "text"
+            ],
             "python": "/usr/bin/python3.12",
             "gpu": 1,
             "cpu": 16,
