@@ -12,7 +12,11 @@ fixed by the evaluation rather than by the server or the agent. The proxy:
   as a system message, not as text pasted in front of the task statement;
 * renders the prompt with the tokenizer's chat template, falling back to the
   codec's renderer, and keeps the last ``allowed_prompt`` tokens, tokenizing
-  only the tail of the conversation those tokens can come from;
+  only the tail of the conversation those tokens can come from. A prompt cut
+  that way keeps its system message: the head of the render through the
+  opening of the next turn stays, and the cut falls in what follows. Every
+  request's log row says whether it was cut and how many tokens its system
+  head kept, so an evaluation can count both;
 * samples from an OpenAI-compatible ``/completions`` endpoint with token-id
   prompts and the configured fixed sampling parameters, ignoring any the
   client sends except ``stop``.
@@ -71,6 +75,46 @@ def memory_trimmer():
 TRIM_MEMORY = memory_trimmer()
 
 
+class PromptHeadError(ValueError):
+    """A prompt that must be cut cannot keep its system message."""
+
+
+def _content_text(content: Any) -> str:
+    """The text a chat template renders for one message's ``content``."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(str(item.get("text") or "") for item in content if isinstance(item, dict))
+    return ""
+
+
+def system_head(rendered: str, messages: list[dict[str, Any]]) -> int:
+    """How many leading characters of ``rendered`` a cut prompt keeps: its system message.
+
+    That is the render through the opening of the turn after the system
+    message, so a cut prompt still reads as the system message and then a
+    turn, and the cut falls inside that turn's text. 0 when the conversation
+    has no system message, or an empty one. Chat templates render the
+    message's text verbatim (trimmed, by the Qwen templates); a render that
+    does not contain it is refused rather than cut past it.
+    """
+    if not messages or messages[0].get("role") != "system":
+        return 0
+    system = _content_text(messages[0].get("content")).strip()
+    if not system:
+        return 0
+    at = rendered.find(system)
+    if at < 0:
+        raise PromptHeadError("the rendered prompt does not contain its system message, so a cut cannot keep it")
+    end = at + len(system)
+    for message in messages[1:]:
+        text = _content_text(message.get("content")).strip()
+        if text:
+            following = rendered.find(text, end)
+            return following if following >= 0 else end
+    return end
+
+
 def load_codec(path: str, sha256: str):
     source = Path(path)
     if hashlib.sha256(source.read_bytes()).hexdigest() != sha256:
@@ -107,10 +151,11 @@ class TokenSampler:
         operating contract (how to answer, which format), and it belongs nearest
         the turns it governs. Nothing the client sent is modified in place.
 
-        The head is rendered with the rest of the conversation, so a long enough
-        transcript truncates it away exactly as it truncates the first user
-        turn. Pinning it against truncation would be a separate change, and one
-        that should be made with a measurement that shows it matters.
+        The head is kept when a long transcript is cut to the allowed prompt
+        (``prompt_ids``): before that, the cut kept only the tail, and in the
+        Harbor evaluations of 11-15 and 11-17 a third or more of all model
+        calls were cut, so a harness delivered here would have been missing
+        from them without a trace.
         """
         if not self.system:
             return messages
@@ -119,8 +164,12 @@ class TokenSampler:
             return [head, *messages[1:]]
         return [{"role": "system", "content": self.system}, *messages]
 
-    def render(self, payload: dict[str, Any]) -> str:
-        messages = self.with_system(self.codec.normalize_messages_for_qwen(payload.get("messages") or []))
+    def conversation(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        """The messages the prompt is rendered from: normalized, headed by the configured system."""
+        return self.with_system(self.codec.normalize_messages_for_qwen(payload.get("messages") or []))
+
+    def render(self, payload: dict[str, Any], messages: list[dict[str, Any]] | None = None) -> str:
+        messages = self.conversation(payload) if messages is None else messages
         tools = payload.get("tools") or []
         try:
             kwargs: dict[str, Any] = {"tokenize": False, "add_generation_prompt": True}
@@ -130,23 +179,52 @@ class TokenSampler:
         except Exception:
             return self.codec.fallback_render_prompt(messages, tools)
 
-    def prompt_ids(self, rendered: str) -> list[int]:
-        """The last ``allowed_prompt`` ids of ``rendered``, from its tail alone.
+    def _tail_ids(self, text: str, limit: int) -> tuple[list[int], bool]:
+        """The last ``limit`` ids of ``text``, encoded from its tail alone, and whether any were cut.
 
         Encodes a tail long enough to hold the limit plus ``PROMPT_TAIL_MARGIN``
         and keeps the limit from its end, which leaves the ids the same as
-        encoding the whole render and truncating. Short renders are encoded
-        whole, as before.
+        encoding the whole text and truncating. Short texts are encoded whole.
         """
-        window = (self.allowed_prompt + PROMPT_TAIL_MARGIN) * PROMPT_TAIL_CHARS_PER_TOKEN
+        window = (limit + PROMPT_TAIL_MARGIN) * PROMPT_TAIL_CHARS_PER_TOKEN
         while True:
-            whole = window >= len(rendered)
-            token_ids = self.tokenizer.encode(rendered if whole else rendered[-window:],
-                                              add_special_tokens=False)
-            if whole or len(token_ids) >= self.allowed_prompt + PROMPT_TAIL_MARGIN:
-                del token_ids[:max(0, len(token_ids) - self.allowed_prompt)]
-                return token_ids
+            whole = window >= len(text)
+            token_ids = self.tokenizer.encode(text if whole else text[-window:], add_special_tokens=False)
+            if whole or len(token_ids) >= limit + PROMPT_TAIL_MARGIN:
+                cut = len(token_ids) > limit
+                del token_ids[:max(0, len(token_ids) - limit)]
+                return token_ids, cut
             window *= 2
+
+    def prompt_ids(self, rendered: str, messages: list[dict[str, Any]] | None = None,
+                   record: dict[str, Any] | None = None) -> list[int]:
+        """The ids sent for ``rendered``: all of them when they fit the allowed prompt.
+
+        A render that does not fit is cut to it. Without a system message (or
+        without ``messages``) the cut keeps the last ``allowed_prompt`` ids, as
+        it always did. With one, it keeps the system head (:func:`system_head`)
+        and the last ids of the rest that fit beside it, so a harness the
+        system message carries reaches the model on every request, however
+        long the transcript. A system head that alone fills the allowed prompt
+        is refused (``PromptHeadError``), never cut. ``record``, when given,
+        receives ``truncated`` and the ``system_tokens`` a cut kept.
+        """
+        token_ids, cut = self._tail_ids(rendered, self.allowed_prompt)
+        if record is not None:
+            record.update(truncated=cut, system_tokens=0)
+        head = system_head(rendered, messages) if cut and messages else 0
+        if not head:
+            return token_ids
+        del token_ids
+        head_ids = self.tokenizer.encode(rendered[:head], add_special_tokens=False)
+        room = self.allowed_prompt - len(head_ids)
+        if room <= 0:
+            raise PromptHeadError(f"the system message alone is {len(head_ids)} tokens; "
+                                  f"the evaluation allows {self.allowed_prompt}")
+        tail_ids, _ = self._tail_ids(rendered[head:], room)
+        if record is not None:
+            record["system_tokens"] = len(head_ids)
+        return head_ids + tail_ids
 
     def sample(self, token_ids: list[int], stop) -> dict[str, Any]:
         body = {"model": self.served_model, "prompt": token_ids, "n": 1, "stream": False,
@@ -158,8 +236,11 @@ class TokenSampler:
         with self._opener.open(request, timeout=self.timeout_s) as response:
             return json.load(response)
 
-    def complete(self, payload: dict[str, Any]) -> dict[str, Any]:
-        token_ids = self.prompt_ids(self.render(payload))
+    def complete(self, payload: dict[str, Any], record: dict[str, Any] | None = None) -> dict[str, Any]:
+        """One chat completion; ``record``, when given, receives what the prompt cut did."""
+        messages = self.conversation(payload)
+        token_ids = self.prompt_ids(self.render(payload, messages), messages, record)
+        del messages
         started = time.time()
         upstream = self.sample(token_ids, payload.get("stop"))
         choice = upstream["choices"][0]
@@ -219,22 +300,30 @@ def make_handler(sampler: TokenSampler, access_key: str | None, log_path: Path |
                 del payload
                 TRIM_MEMORY()
 
+        def _log(self, started, record, **fields):
+            # One row per request, answered or not: what its prompt cut did is counted
+            # from these rows (``truncated``, ``system_tokens``), refusals included.
+            if log_path is not None:
+                with log_path.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({"ts": started, "latency_s": round(time.time() - started, 3),
+                                             **fields, **record}) + "\n")
+
         def _complete(self, payload):
-            started = time.time()
+            started, record = time.time(), {}
             try:
-                response = sampler.complete(payload)
+                response = sampler.complete(payload, record)
             except urllib.error.HTTPError as error:
+                self._log(started, record, error=f"upstream HTTP {error.code}")
                 self._send(error.code, {"error": error.read().decode(errors="replace")[:500]})
                 return
             except Exception as error:
+                self._log(started, record, error=type(error).__name__)
                 self._send(502, {"error": f"{type(error).__name__}: {error}"})
                 return
-            if log_path is not None:
-                usage = response["usage"]
-                with log_path.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps({"ts": started, "latency_s": round(time.time() - started, 3),
-                        "prompt_tokens": usage["prompt_tokens"], "completion_tokens": usage["completion_tokens"],
-                        "finish_reason": response["choices"][0]["finish_reason"]}) + "\n")
+            usage = response["usage"]
+            self._log(started, record, prompt_tokens=usage["prompt_tokens"],
+                      completion_tokens=usage["completion_tokens"],
+                      finish_reason=response["choices"][0]["finish_reason"])
             self._send(200, response)
 
         def log_message(self, *args):

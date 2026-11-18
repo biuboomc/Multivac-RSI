@@ -118,3 +118,87 @@ def test_a_configured_system_prompt_heads_every_conversation(tmp_path,upstream,c
     assert both=="ALWAYS CHECK\n\nreply in JSONsolve this"
     # The client's messages are not mutated on the way through.
     assert conversation["messages"]==[{"role":"user","content":"solve this"}]
+
+
+class TemplateTokenizer:
+    """A Qwen-shaped chat template -- role markers, trimmed contents -- over one id per character."""
+    def apply_chat_template(self,messages,**kwargs):
+        if not any(m["role"]=="user" for m in messages):
+            raise ValueError("No user query found in messages.")
+        turns="".join(f"<|im_start|>{m['role']}\n{m['content'].strip()}<|im_end|>\n" for m in messages)
+        return turns+("<|im_start|>assistant\n" if kwargs.get("add_generation_prompt") else "")
+    def encode(self,text,add_special_tokens=False):return [ord(c) for c in text]
+
+
+def transcript(turns):
+    """A task statement, then alternating turns ending with the user's: an agent's growing conversation."""
+    rows=[{"role":"user","content":"Find N."}]
+    for i in range(turns):
+        rows+=[{"role":"assistant","content":f"step {i}: "+"x"*40},{"role":"user","content":f"output {i}: "+"y"*40}]
+    return {"messages":rows}
+
+
+def template_sampler(url,codec,*,system=None,max_prompt=1000):
+    return TokenSampler(tokenizer=TemplateTokenizer(),codec=codec,upstream=url,served_model="candidate",fixed=FIXED,
+                        max_context=max_prompt+FIXED["max_tokens"],max_prompt=max_prompt,timeout_s=5,system=system)
+
+
+def test_a_cut_prompt_keeps_its_system_message(upstream,codec):
+    """A harness delivered as the system message reaches the model however long the transcript grows."""
+    url,seen=upstream
+    sampler=template_sampler(url,codec,system="  ALWAYS CHECK THE ANSWER\n")
+    conversation=transcript(120)
+    whole=sampler.render(conversation)
+    assert len(whole)>(sampler.allowed_prompt+256)*4   # long enough for the windowed encoding
+    record={}
+    sampler.complete(conversation,record)
+    prompt="".join(map(chr,seen[-1][1]["prompt"]))
+    # The system message and the opening of the turn after it, then the end of the transcript.
+    head="<|im_start|>system\nALWAYS CHECK THE ANSWER<|im_end|>\n<|im_start|>user\n"
+    assert prompt.startswith(head) and whole.endswith(prompt[len(head):])
+    assert len(prompt)==sampler.allowed_prompt
+    assert record=={"truncated":True,"system_tokens":len(head)}
+    # The engine's own system message is kept with it, after the configured one.
+    sampler.complete({"messages":[{"role":"system","content":"reply in JSON"},*conversation["messages"]]},record)
+    assert "".join(map(chr,seen[-1][1]["prompt"])).startswith(
+        "<|im_start|>system\nALWAYS CHECK THE ANSWER\n\n\nreply in JSON<|im_end|>\n<|im_start|>user\n")
+    # A prompt that fits is sent whole and is not counted as cut.
+    short=transcript(2)
+    sampler.complete(short,record)
+    assert seen[-1][1]["prompt"]==[ord(c) for c in sampler.render(short)]
+    assert record=={"truncated":False,"system_tokens":0}
+
+
+def test_a_cut_without_a_system_message_keeps_the_tail_as_before(upstream,codec):
+    url,seen=upstream
+    sampler=template_sampler(url,codec)
+    conversation,record=transcript(120),{}
+    sampler.complete(conversation,record)
+    assert seen[-1][1]["prompt"]==[ord(c) for c in sampler.render(conversation)][-sampler.allowed_prompt:]
+    assert record=={"truncated":True,"system_tokens":0}
+
+
+def test_every_request_is_logged_with_what_its_cut_did(upstream,codec,tmp_path):
+    """Kept, cut and refused prompts are each a log row: what an evaluation counts its cuts from."""
+    sampler=template_sampler(upstream[0],codec,system="S"*60,max_prompt=400)
+    log=tmp_path/"proxy_requests.jsonl"
+    server=ThreadingHTTPServer(("127.0.0.1",0),make_handler(sampler,None,log))
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def post(payload):
+        request=urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/v1/chat/completions",
+                                       json.dumps(payload).encode(),{"content-type":"application/json"})
+        try:
+            with opener.open(request,timeout=5) as response:return response.status
+        except urllib.error.HTTPError as error:return error.code
+    try:
+        assert post(transcript(1))==200
+        assert post(transcript(20))==200
+        # The engine's system message makes the head alone longer than the prompt allowed:
+        # refused, never cut away.
+        assert post({"messages":[{"role":"system","content":"C"*300},*transcript(1)["messages"]]})==502
+    finally:server.shutdown();server.server_close()
+    rows=[json.loads(line) for line in log.read_text().splitlines()]
+    assert [(r["truncated"],r["system_tokens"],r.get("error")) for r in rows]==[
+        (False,0,None),(True,len("<|im_start|>system\n"+"S"*60+"<|im_end|>\n<|im_start|>user\n"),None),
+        (True,0,"PromptHeadError")]
