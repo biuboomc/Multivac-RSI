@@ -57,6 +57,7 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
                  adapter_base_sha256=None, candidate_source="training_service", **options):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         from rsiplat.driver_transport import validate_transport
+        from rsiplat_evals_solvers.plan_weights_backend import candidate_driver_spec, check_candidate_bound
         super().__init__(**options)
         if candidate_source not in CANDIDATE_SOURCES:
             raise ValueError("candidate_source must be one of " + ", ".join(CANDIDATE_SOURCES)
@@ -89,6 +90,17 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
                              "advertise_host, and binds no Driver service: the candidate's endpoint is a "
                              "lease of this evaluation's own")
         self.candidate_transport = transport
+        # The bound that will meter every evaluated session, built for real
+        # here and not in ``prepare``: a launch check constructs this plugin
+        # and does not prepare it, so a transport whose bound cannot admit an
+        # endpoint this evaluation serves itself is a ``--check-only`` refusal
+        # instead of a refusal on the first attempt, after its card (the 11-19
+        # review's first finding). Building one takes nothing: it reads the
+        # bound's own declared limits, and no endpoint exists yet.
+        self.candidate_bound = check_candidate_bound(transport, candidate_driver_spec(
+            served_name=service["served_name"], base_url="http://127.0.0.1:1/v1",
+            image_input=self.session["image_input"],
+            timeout_s=self.session.get("request_timeout_s") or 1800))
         if adapter_base_sha256 is not None and (not isinstance(adapter_base_sha256, str)
                                                 or not adapter_base_sha256.strip()):
             raise ValueError("adapter_base_sha256 is the base's declared identity, or absent")
@@ -146,8 +158,7 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
     def prepare(self, context):
         from rsiplat.artifacts import path_identity
         from rsiplat.self_iteration import validate_harness
-        from rsiplat_evals_solvers.plan_weights_backend import (candidate_driver_spec, check_candidate_bound,
-                                                                plan_weights_fingerprint)
+        from rsiplat_evals_solvers.plan_weights_backend import plan_weights_fingerprint
         target = super().prepare(context)
         for path, label in ((self.harness_source, "harness"), (self.adapter_base, "adapter_base")):
             if path.is_symlink() or not path.is_dir():
@@ -155,15 +166,7 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
         validate_harness(self.harness_source)
         if not (self.adapter_base / "config.json").is_file():
             raise ValueError("adapter_base has no config.json, so it is not a served model directory")
-        # The bound that will meter every evaluated session, built for real
-        # before any lease exists: this is what makes a transport whose bound
-        # cannot admit a served candidate a --check-only refusal rather than a
-        # refusal on the first attempt, after its card (the 11-19 review's
-        # first finding).
-        bound = check_candidate_bound(self.candidate_transport, candidate_driver_spec(
-            served_name=self.candidate_service["served_name"], base_url="http://127.0.0.1:1/v1",
-            image_input=self.session["image_input"],
-            timeout_s=self.session.get("request_timeout_s") or 1800))
+        bound = self.candidate_bound
         self.protocol.update({
             # What every session of every candidate runs under. It is part of
             # what is measured, so it is part of the evaluator's identity: a

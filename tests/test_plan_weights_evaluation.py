@@ -396,14 +396,17 @@ def test_the_candidates_bound_really_meters_its_requests():
             {"model": "something-else", "max_tokens": 16, "messages": [{"role": "user", "content": "x"}]}))
 
 
-def test_prepare_refuses_a_candidate_transport_whose_bound_cannot_admit_the_candidate(tmp_path):
-    """So ``--check-only`` says it, rather than the first attempt after its card."""
+def test_a_bound_that_cannot_admit_the_candidate_is_refused_at_construction(tmp_path):
+    """So a launch check says it, rather than the first attempt after its card.
+
+    ``--check-plugins`` builds this plugin and never prepares it, so a bound
+    built in ``prepare`` would still have failed only at controller start.
+    """
     from rsiplat.compute.backend import BackendError
-    evaluation = plugin(tmp_path, candidate_transport={
-        **CANDIDATE_TRANSPORT, "bounds_plugin": "vllm-reviewed-context",
-        "options": {"receipt": "/nonexistent/receipt.json", "receipt_sha256": "0" * 64}})
     with pytest.raises(BackendError, match="cannot meter a candidate"):
-        evaluation.prepare(TaskContext(package=package(tmp_path), sources={"toy": source(tmp_path)}))
+        plugin(tmp_path, candidate_transport={
+            **CANDIDATE_TRANSPORT, "bounds_plugin": "vllm-reviewed-context",
+            "options": {"receipt": "/nonexistent/receipt.json", "receipt_sha256": "0" * 64}})
 
 
 @pytest.mark.parametrize("transport", [
