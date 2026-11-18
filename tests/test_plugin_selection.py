@@ -91,6 +91,88 @@ def test_every_evaluation_entry_point_resolves():
         assert callable(getattr(entry.load(), "adapter", None)), entry.name
 
 
+def _example_selections(raw):
+    """``(what, resolve)`` for every plugin a run configuration selects by name, by position."""
+    from rsiplat.driver_transport import selected_bound_entry
+    from rsiplat.task_evaluation import resolve_task_evaluation
+    from rsiplat.training_runtime import default_training_registry
+    package = raw.get("package")
+    root = (CONFIGS / package).resolve() if isinstance(package, str) and "{" not in package else None
+    setup = raw.get("task_setup") or {}
+    if setup.get("plugin"):
+        yield ("task_setup " + setup["plugin"],
+               lambda: plugin_reference.resolve("rsiplat.task_setups", (setup["plugin"],), package_root=root))
+    evaluation = ((setup.get("options") or {}).get("evaluation") or {})
+    if evaluation.get("plugin"):
+        yield ("evaluation " + evaluation["plugin"],
+               lambda: resolve_task_evaluation(evaluation["plugin"], evaluation.get("options"), package_root=root))
+    service = raw.get("driver_service") or {}
+    if service.get("plugin"):
+        yield ("driver_service " + service["plugin"],
+               lambda: plugin_reference.resolve("rsiplat.driver_services", (service["plugin"],), package_root=root))
+    for group, key in (("rsiplat.backends", "compute"), ("rsiplat.adapters", "adapters")):
+        names = tuple((raw.get("plugins") or {}).get(key) or ())
+        if names:
+            yield (key + " plugins", lambda group=group, names=names:
+                   plugin_reference.resolve(group, names, package_root=root))
+    training = raw.get("training") or {}
+    libraries = [item.get("adapter_config", {}).get("adapter")
+                 for item in ({"adapter_config": training.get("adapter_config") or {}},
+                              *(training.get("alternative_adapters") or ())) if training]
+    known = set(default_training_registry().names("training"))
+    for library in filter(None, libraries):
+        def check(library=library):
+            assert library in known, "no training library " + repr(library) + " is registered"
+        yield "training library " + library, check
+
+    def bounds(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key == "bounds_plugin" and isinstance(item, str):
+                    yield item
+                else:
+                    yield from bounds(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from bounds(item)
+    for name in sorted(set(bounds(raw))):
+        yield "bounds_plugin " + name, lambda name=name: selected_bound_entry(name)
+
+
+CONFIGS = ROOT / "examples/run_configs"
+
+
+@pytest.mark.parametrize("path", sorted(CONFIGS.glob("*.json")), ids=lambda path: path.stem)
+def test_every_plugin_an_example_selects_exists(path):
+    """A configuration naming a plugin nobody registered fails here, not at launch.
+
+    Eight AISLE weights drafts named ``checked-plan-weights``, an evaluation that
+    does not exist yet, and every example test passed with them in
+    ``examples/run_configs`` (146 passed, 11-18): ``test_nothing_registered_is_unselected``
+    asks the opposite question. Each selection is resolved the way the run
+    resolves it, by its position in the configuration, so a name that only
+    looks like a plugin elsewhere is not counted.
+    """
+    import json
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    failures = []
+    for what, resolve in _example_selections(raw):
+        try:
+            resolve()
+        except (AssertionError, ValueError, KeyError) as error:
+            failures.append(what + ": " + str(error))
+    assert not failures, failures
+
+
+def test_the_example_check_names_a_missing_evaluation():
+    selections = dict(_example_selections({"task_setup": {"plugin": "configured", "options": {
+        "evaluation": {"plugin": "checked-plan-weights", "options": {}}}}}))
+    selections["task_setup configured"]()
+    with pytest.raises(ValueError, match="task evaluation plugin is not registered: checked-plan-weights "
+                                         r"\(nothing installed in rsiplat.task_evaluations has that name\)"):
+        selections["evaluation checked-plan-weights"]()
+
+
 @pytest.mark.parametrize("key", ["bounds_plugin", "plugin"])
 def test_the_scanner_reads_the_keys_a_configuration_actually_uses(tmp_path, key):
     """The first version of this scanner knew only `plugin`, and reported three
