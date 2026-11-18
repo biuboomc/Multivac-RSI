@@ -938,7 +938,8 @@ class RunConfig:
                 producer=readiness.declared_candidate_producer(evaluation_label, plugin),
                 plugin_leases=plugin_leases, agent_gpu_roles=_agent_gpu_roles(package, setup)))
         run("gpu", lambda: self._gpu_demand(package, training_adapters, factories or {},
-                                            plugin_leases=plugin_leases, parallel=parallel))
+                                            plugin_leases=plugin_leases, parallel=parallel,
+                                            agentless=agentless))
         run("leases", lambda: self._lease_demand(package, training_adapters, factories or {},
                                                  plugin_leases=plugin_leases, parallel=parallel,
                                                  agentless=agentless))
@@ -982,7 +983,10 @@ class RunConfig:
                                "count": int(inference.get("max_parallel", 1)), "gpu": max(gpus), "role": "infer"})
         return readiness.worst_case_demand(budget, held=self._session_leases(factories), groups=groups,
                                            evaluation=plugin_leases, parallel=parallel,
-                                           agent_gpu_roles=agent_gpu_roles)
+                                           agent_gpu_roles=agent_gpu_roles,
+                                           # As in _gpu_demand: the deploy handover is keyed by
+                                           # the rsi_id only a self-iteration run sets.
+                                           rsi_identity=bool(self.self_iteration))
 
     def _training_adapters(self):
         """Every training library this run permits, built as the run builds them.
@@ -1042,12 +1046,18 @@ class RunConfig:
                                       int(dict(item.get("lease") or {}).get("gpu") or 0)))
         return on_demand
 
-    def _gpu_demand(self, package, training_adapters, factories, *, plugin_leases=(), parallel=1):
-        """The configuration's own GPU leases against the run's effective budget."""
+    def _gpu_demand(self, package, training_adapters, factories, *, plugin_leases=(), parallel=1,
+                    agentless=False):
+        """The configuration's own GPU leases against the run's effective budget.
+
+        An agentless run holds no managed Driver (see :meth:`_lease_demand`),
+        so its GPU side counts none either.
+        """
         from rsiplat import launch_readiness as readiness
         budget, ceilings = self._effective_budget(package)
         # The Agent's worker lease holds no GPU; the GPU side reads the Driver's.
-        held = [(label, gpu) for label, gpu, role in self._session_leases(factories) if role == "deploy"]
+        held = [] if agentless else [(label, gpu) for label, gpu, role in self._session_leases(factories)
+                                     if role == "deploy"]
         return readiness.check_gpu_demand(budget, held=held, on_demand=self._on_demand_leases(training_adapters),
                                           evaluation=plugin_leases, ceilings=ceilings, parallel=parallel,
                                           # Only a self-iteration run sets an rsi_id

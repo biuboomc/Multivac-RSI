@@ -61,12 +61,17 @@ def test_past_the_lease_ceiling_it_warns_and_zero_gpu_leases_count():
     assert "the Agent's worker lease (agent.worker) (1)" in warning
 
 
-def test_one_scoring_gpu_may_sit_one_past_the_ceiling_but_n_may_not():
-    """The gateway lets one 1-GPU heval lease past ``max_concurrent_gpus`` (never past PLATFORM_MAX_CONCURRENT_GPUS)."""
-    budget = _budget(max_concurrent_gpus=2)
-    one = readiness.worst_case_demand(budget, held=DRIVER, groups=[TRAIN], evaluation=HEVAL)
-    assert one["gpus"] == 3 and "warnings" not in one
-    two = readiness.worst_case_demand(budget, held=DRIVER, groups=[TRAIN], evaluation=HEVAL, parallel=2)
+def test_the_one_scoring_gpu_allowance_is_not_counted_as_headroom():
+    """The gateway lets a 1-GPU heval lease past ``max_concurrent_gpus`` only when it is the
+    request that would pass it; a training lease asked for after it is refused at the ceiling.
+    Driver 1 + three training leases + one scoring lease is 5 at once, over 4: it warns."""
+    out = readiness.worst_case_demand(_budget(max_concurrent_gpus=4, max_concurrent_leases=5), held=DRIVER,
+                                      groups=[{**TRAIN, "count": 3}], evaluation=HEVAL)
+    [warning] = out["warnings"]
+    assert out["gpus"] == 5 and "5 GPU at once" in warning and "over max_concurrent_gpus=4:" in warning
+    assert "the scoring lease (1)" in warning and "scoring GPU past it" not in warning
+    two = readiness.worst_case_demand(_budget(max_concurrent_gpus=2), held=DRIVER, groups=[TRAIN],
+                                      evaluation=HEVAL, parallel=2)
     [warning] = two["warnings"]
     assert "4 GPU at once" in warning and "x 2 evaluations at once (max_parallel_evaluations) (2)" in warning
 
@@ -80,12 +85,27 @@ def test_with_an_evaluation_allowance_evaluations_are_summed_against_it_alone():
     assert "its evaluations hold 2 GPU at once" in warning and "max_concurrent_eval_gpus=1" in warning
 
 
-def test_the_deploy_handover_allowance_is_not_counted_as_headroom():
-    """A managed Driver is held once: each generation is a run of its own, whose Driver is
-    closed before the next generation's starts, so the gateway's deploy-handover allowance
-    never makes room for the run's other leases."""
-    out = readiness.worst_case_demand(_budget(max_concurrent_gpus=1), held=DRIVER, groups=[TRAIN])
-    assert out["gpus"] == 2 and "over max_concurrent_gpus=1" in out["warnings"][0]
+SERVE = [{"label": "the candidate's serving lease", "gpu": 1, "role": "deploy"}]
+
+
+def test_the_deploy_handover_is_counted_as_check_gpu_demand_counts_it():
+    """A weights evaluation serves each candidate on a deploy lease of its own while the managed
+    Driver is held. The gateway lets that second deploy in at max(max_concurrent_gpus, 2) when the
+    two deploys are the only GPUs held and the run has an rsi_id -- the same rule the refusal uses."""
+    budget = _budget(max_concurrent_gpus=1)
+    handed = readiness.worst_case_demand(budget, held=DRIVER, evaluation=SERVE, rsi_identity=True)
+    assert handed["gpus"] == 2 and "warnings" not in handed
+    readiness.check_gpu_demand(budget, held=DRIVER, on_demand=(), evaluation=SERVE, rsi_identity=True)
+    # No rsi_id: no handover, in the warning as in the gateway.
+    keyless = readiness.worst_case_demand(budget, held=DRIVER, evaluation=SERVE)
+    assert "2 GPU at once" in keyless["warnings"][0] and "over max_concurrent_gpus=1:" in keyless["warnings"][0]
+    # Another GPU lease beside them: the handover does not apply, so it is over 1.
+    crowded = readiness.worst_case_demand(budget, held=DRIVER, groups=[TRAIN], evaluation=SERVE,
+                                          rsi_identity=True)
+    assert "3 GPU at once" in crowded["warnings"][0] and "over max_concurrent_gpus=1:" in crowded["warnings"][0]
+    # Training alone beside the Driver is no handover either.
+    train = readiness.worst_case_demand(budget, held=DRIVER, groups=[TRAIN], rsi_identity=True)
+    assert train["gpus"] == 2 and "over max_concurrent_gpus=1" in train["warnings"][0]
 
 
 def test_the_agents_own_gpu_leases_are_the_unbounded_dimension_and_are_named():
@@ -131,6 +151,24 @@ def test_a_self_iteration_run_holds_its_managed_driver_once(tmp_path, capsys, mo
     assert code == 0, report
     parts = report["launch_readiness"]["worst_case"]["parts"]
     assert len([p for p in parts if p["part"].startswith("the managed Driver service")]) == 1
+
+
+def test_a_score_only_run_counts_no_managed_driver_against_its_gpus(tmp_path, capsys, monkeypatch):
+    """An agentless run starts no Agent session, so no managed Driver either: the GPU check does not
+    count one, as the lease check does not. With max_concurrent_gpus=0 and one GPU for evaluation,
+    a Driver counted by mistake would be refused as 1 GPU over 0."""
+    path = CONFIGS / "lm_eval_group_score.json"
+    _driver_key(monkeypatch, path)
+    import json
+    managed = json.loads((CONFIGS / "self_weights_gpqa.json").read_text(encoding="utf-8"))
+    transport = {**managed["agent"]["driver_transport"], "advertise_host": "controller.invalid"}
+    code, report = _check(tmp_path, capsys, path, {
+        "driver_service": managed["driver_service"], "agent": {"driver_transport": transport},
+        "task_setup": {"options": {"overrides": {"budget": {"max_concurrent_gpus": 0,
+                                                            "max_concurrent_eval_gpus": 1}}}}})
+    assert code == 0, {key: report.get(key) for key in ("error", "refusal", "message")}
+    gpu = report["launch_readiness"]["gpu"]
+    assert gpu["held"] == [] and gpu["max_concurrent_gpus"] == 0
 
 
 def test_a_score_only_run_counts_its_evaluations_only(tmp_path, capsys, monkeypatch):

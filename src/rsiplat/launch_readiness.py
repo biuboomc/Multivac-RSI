@@ -490,7 +490,7 @@ def check_lease_demand(budget, *, held: Iterable, on_demand: Iterable = (), eval
 # ---- everything at once: a warning, not a refusal ------------------------------
 def worst_case_demand(budget, *, held: Iterable = (), groups: Iterable[Mapping] = (),
                       evaluation: Iterable = (), parallel: int = 1,
-                      agent_gpu_roles: Iterable[str] = ()) -> dict:
+                      agent_gpu_roles: Iterable[str] = (), rsi_identity: bool = False) -> dict:
     """GPUs and leases if everything the configuration declares were live at once, and what that passes.
 
     :func:`check_gpu_demand` and :func:`check_lease_demand` refuse what cannot
@@ -501,23 +501,33 @@ def worst_case_demand(budget, *, held: Iterable = (), groups: Iterable[Mapping] 
     worst case up:
 
     * ``held``: the leases the Agent session keeps (its worker lease, a
-      managed Driver). A managed Driver is held once: each self-iteration
-      generation is a run of its own whose Driver is closed before the next
-      generation's starts, and nothing on the main path asks for a second
-      deploy lease, so the gateway's deploy-handover allowance is never room
-      for the run's other leases;
+      managed Driver). A managed Driver is held once per generation: each
+      self-iteration generation is a run of its own whose Driver is closed
+      before the next generation's starts;
     * ``groups``: ``{"label", "count", "gpu", "role"}`` -- leases the run takes
       up to ``count`` at a time, each of ``gpu`` GPUs (``training.max_parallel``
       training leases of the largest configured library,
       ``inference.max_parallel`` inference leases);
     * ``evaluation``: one evaluation's declared leases, ``parallel`` times.
+      Some are deploy leases: a weights evaluation serves each candidate on a
+      deploy lease of its own (``harbor_weights``, ``rsibench_gpqa_weights``
+      call ``host.request_deploy``) while the managed Driver is held.
 
     Past a ceiling it *warns*: whether the parts overlap is the Agent's
     pacing, and the gateway refuses the lease past the ceiling when it is
     asked. A ``heval`` lease counts against ``max_concurrent_eval_gpus`` when
-    the run sets one; otherwise a single 1-GPU ``heval`` lease may sit one GPU
-    past ``max_concurrent_gpus`` (``Gateway._is_heval_score_overlap``), never
-    past ``PLATFORM_MAX_CONCURRENT_GPUS``.
+    the run sets one. The gateway's two allowances are counted the way
+    :func:`check_gpu_demand` counts them, for the overlap they are for:
+
+    * the deploy handover (``max(max_concurrent_gpus, 2)``) when the only GPU
+      leases in the sum are the held 1-GPU deploy and one more 1-GPU deploy,
+      and the run has the ``rsi_id`` the gateway keys it by
+      (``rsi_identity``, a self-iteration run);
+    * not the one-scoring-GPU allowance: the gateway lets a 1-GPU ``heval``
+      lease past ``max_concurrent_gpus`` only when it is the request that
+      would pass it, and in the worst case any lease may be the last one
+      asked for, so a training lease asked for after the scoring lease is
+      refused at ``max_concurrent_gpus``.
 
     ``agent_gpu_roles`` are the GPU roles the Agent may request itself. Nothing
     in the configuration bounds how many of those it holds but the ceilings,
@@ -547,8 +557,14 @@ def worst_case_demand(budget, *, held: Iterable = (), groups: Iterable[Mapping] 
     gpus = sum(part["gpu"] for part in work)
     leases = sum(part["leases"] for part in parts)
     ceiling = concurrent
-    if not separate and [part["gpu"] for part in scoring if part["gpu"] > 0] == [1]:
-        ceiling = min(PLATFORM_MAX_CONCURRENT_GPUS, concurrent + 1)
+    # The handover: the held 1-GPU deploy and exactly one more 1-GPU deploy
+    # are every GPU in the work sum (``_handover_allowance``, as in
+    # check_gpu_demand).
+    rest = [part for part in parts[len(held):]
+            if part["gpu"] > 0 and not (separate and part["role"] == "heval")]
+    if (_handover_allowance(held, rsi_identity=rsi_identity) and len(rest) == 1
+            and rest[0]["role"] == "deploy" and rest[0]["gpu"] == 1 and rest[0]["leases"] == 1):
+        ceiling = max(concurrent, 2)
 
     def listed(items, key):
         return " + ".join("%s (%d)" % (part["part"], part[key]) for part in items if part[key] > 0) or "nothing"
@@ -558,7 +574,7 @@ def worst_case_demand(budget, *, held: Iterable = (), groups: Iterable[Mapping] 
         warnings.append("at worst this configuration holds %d GPU at once -- %s -- over max_concurrent_gpus=%d%s:"
                         " when they overlap, the gateway refuses the lease that would pass it"
                         % (gpus, listed(work, "gpu"), concurrent,
-                           "" if ceiling == concurrent else " (%d with one scoring GPU past it)" % ceiling))
+                           "" if ceiling == concurrent else " (%d with the deploy handover allowance)" % ceiling))
     if separate:
         evaluating = sum(part["gpu"] for part in scoring)
         if evaluating > eval_cap:
