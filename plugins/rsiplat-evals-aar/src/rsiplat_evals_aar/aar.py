@@ -52,6 +52,16 @@ class AarSycophancyEvaluation:
         self._clients = ExitStack()
         self.action = None
 
+    def required_environment(self):
+        """Keys read from the controller's environment: the monitor's and the judge's, each
+        unless a transport carries that client's calls instead (``bind``)."""
+        names = []
+        if not self.monitor_transport and self.monitor_spec.api_key_env:
+            names.append(self.monitor_spec.api_key_env)
+        if not self.judge_transport and self.judge_spec.api_key_env:
+            names.append(self.judge_spec.api_key_env)
+        return names
+
     def validate_backend(self, backend):
         """Reject unsupported recovery before a new Agent worker is allocated."""
         from rsiplat.service_execution import ServiceExecutionPolicy

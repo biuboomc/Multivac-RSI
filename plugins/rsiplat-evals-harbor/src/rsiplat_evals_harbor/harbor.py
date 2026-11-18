@@ -110,6 +110,12 @@ class HarborWeightsEvaluation:
         self.proxy_placement, self.proxy_lease = proxy_placement, dict(proxy_lease or {})
         self.scorer = self.baseline_receipt_path = None
 
+    def required_environment(self):
+        """The credentials read from the controller's environment (``credential_files`` entries
+        whose path is null), so the launch check refuses a controller without them rather than
+        ``prepare`` failing after the run started (AIME26 runs b and c)."""
+        return sorted(name for name, path in self.credential_files.items() if path is None)
+
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         from rsiplat_evals_harbor.harbor_evaluation import evaluator_fingerprint
