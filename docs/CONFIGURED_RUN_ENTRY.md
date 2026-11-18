@@ -18,6 +18,28 @@ RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认
 自行校验扩展字段。此检查不覆盖参数值语义、资产内容和实际环境能力。
 安装的插件属于受信任代码，模块导入应无资源或网络操作。
 
+`--check-plugins` 通过的意思是"这个运行能跑完"，不只是"配置能加载"（`rsiplat.launch_readiness`，
+结果写在检查输出的 `launch_readiness` 里）。在任何租约之前，它还会拒绝：
+
+* **控制器环境缺凭据**：评测插件可以声明它从控制器环境读的变量——实现
+  `required_environment()`，返回变量名列表（Harbor 返回 `credential_files` 里路径为 `null`
+  的项，AAR 返回无 transport 时 monitor/judge 的 key 变量）；`agent.driver.api_key_env`
+  也算。缺失或为空即拒绝，报错只列变量名和声明它的插件，从不打印值。
+* **产出与评测对不上**：运行配了 `training` 时，评测 gate 目标的 `candidate_kind`
+  必须在训练库声明的产出种类里，否则 `train.evaluate` 会拒绝每一个训练出的候选。
+  训练库名本身也在这里解析，写错的库名在检查时就失败。
+* **GPU 预算装不下配置自己的租约**：整段会话常驻的租约（托管 Driver 服务）加上按需租约
+  （训练、推理）同时所需的卡数超过 `max_concurrent_gpus`，或单个租约超过
+  `max_gpu_per_lease`。报错说明这个上限是任务包声明的（只能收紧，要改任务包或
+  `extra.budget_ceilings`）还是可以在 `overrides.budget` 里改。
+
+所有这类拒绝一次报全，在检查输出里是 `refusal`。其他失败时，平台或插件代码自己写的报错
+文本放在 `error`（附 `error_raised_in`），按控制器持有的**真实密钥值**脱敏
+（启动器标记的凭据变量、插件声明的变量、以及名字像 KEY/TOKEN/SECRET/PASSWORD 的变量），
+运行期失败同样写进 `control/runtime_failure.json`、`run_aborted` 轨迹行和
+`control/result.json` 的 `failure_error`；第三方库或来历不明的异常文本仍然不记录
+（`rsiplat.failure_text`）。
+
 ## 本地开源库示例
 
 安装平台后，先检查配置：

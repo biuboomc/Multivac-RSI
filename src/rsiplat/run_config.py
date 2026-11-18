@@ -832,12 +832,128 @@ class RunConfig:
         """
         package = self.check()
         factories = self._launch_factories()
-        capability = self.evaluation_capability_preflight(package, factories)
+        setup = self._checked_task_setup(factories)
+        capability = self.evaluation_capability_preflight(package, factories, setup=setup)
         if findings is not None and capability is not None:
             findings["evaluation_capabilities"] = capability
+        readiness = self.launch_readiness(package, factories, setup=setup)
+        if findings is not None:
+            findings["launch_readiness"] = readiness
         return package
 
-    def evaluation_capability_preflight(self, package, factories=None) -> dict | None:
+    def _checked_task_setup(self, factories):
+        """The configured task setup, built for the static check, or None.
+
+        Only a setup that offers ``evaluation_capability_check`` (the
+        configured task setup) is built: building one validates its options
+        and loads its evaluation plugin, and takes nothing.
+        """
+        if not self.task_setup:
+            return None
+        factory = factories["task_setup"]
+        if not callable(getattr(factory, "evaluation_capability_check", None)):
+            return None
+        setup = factory(**thaw_json(self.task_setup_options))
+        bind_package_root = getattr(setup, "bind_package_root", None)
+        if bind_package_root is not None:
+            bind_package_root(self.package)
+        return setup
+
+    def launch_readiness(self, package, factories=None, *, setup=None, environ=None) -> dict:
+        """What must hold for this run to finish, checked before anything is leased.
+
+        * every environment variable a plugin declares it reads
+          (``required_environment()``) and the Agent Driver's key variable
+          are present and non-empty in the controller's environment;
+        * a run that trains produces a candidate kind its evaluation scores;
+        * the leases the configuration itself declares fit the run's GPU
+          ceilings at the same time.
+
+        Refuses with :class:`rsiplat.launch_readiness.LaunchRefusal`, whose
+        message names variables, plugins, leases and numbers only.
+        """
+        from rsiplat import launch_readiness as readiness
+        environ = os.environ if environ is None else environ
+        out = {}
+        spec = AgentProcessSpec.from_mapping(thaw_json(self.agent))
+        plugin = getattr(setup, "_plugin", None) if setup is not None else None
+        evaluation = (dict(getattr(setup, "evaluation_config", {}) or {}).get("plugin")
+                      if setup is not None else None)
+        providers = [("evaluation plugin %r" % evaluation, plugin)] if plugin is not None else []
+        required = readiness.declared_environment(providers)
+        if spec.driver.api_key_env:
+            required.setdefault(spec.driver.api_key_env, []).append("agent.driver api_key_env")
+        training_adapters = self._training_adapters() if self.training else {}
+        # Every check runs, and every refusal is reported together: an operator
+        # who fixes the first should not meet the second on the next launch.
+        refusals = []
+
+        def run(key, check):
+            try:
+                out[key] = check()
+            except readiness.LaunchRefusal as refusal:
+                refusals.append(refusal.public_message)
+
+        run("environment", lambda: readiness.check_environment(required, environ))
+        if training_adapters and setup is not None and callable(getattr(setup, "gate_target", None)):
+            run("training_handoff", lambda: readiness.check_training_handoff(
+                setup.gate_target(package, prepared=False).get("candidate_kind"),
+                {name: adapter.capabilities().candidate_kinds for name, adapter in training_adapters.items()},
+                str(evaluation)))
+        run("gpu", lambda: self._gpu_demand(package, training_adapters, factories or {}))
+        if refusals:
+            raise readiness.LaunchRefusal(" | ".join(refusals))
+        return out
+
+    def _training_adapters(self):
+        """Every training library this run permits, built as the run builds them.
+
+        Building one takes nothing; it resolves the library's name, so a
+        configuration naming a library nobody registered fails here.
+        """
+        from rsiplat.evaluation_runtime import default_evaluation_registry
+        from rsiplat.training_launch import configured_training_adapters
+        registry = default_evaluation_registry()
+        registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", self.adapter_plugins, self.package))
+        return configured_training_adapters(thaw_json(self.training), registry)
+
+    def _gpu_demand(self, package, training_adapters, factories):
+        """The configuration's own GPU leases against the run's effective budget."""
+        from dataclasses import replace as _replace
+        from rsiplat import launch_readiness as readiness
+        from rsiplat.task_setups.configured import declared_budget_ceilings
+        budget = package.task_spec.budget
+        asked = (dict(thaw_json(self.task_setup_options or {})).get("overrides") or {}).get("budget")
+        if isinstance(asked, Mapping):
+            budget = _replace(budget, **dict(asked))
+        held = []
+        if self.driver_service:
+            options = dict(thaw_json(self.driver_service.get("options") or {}))
+            gpu = options.get("gpu")
+            if gpu is None:
+                factory = factories.get("driver_service")
+                try:
+                    default = inspect.signature(factory).parameters["gpu"].default if factory else 1
+                except (KeyError, TypeError, ValueError):
+                    default = 1
+                gpu = 1 if default is inspect.Parameter.empty else default
+            held.append(("the managed Driver service %r" % self.driver_service.get("plugin"), gpu))
+        on_demand = [("a training lease (%s)" % name, adapter.lease.gpu)
+                     for name, adapter in sorted(training_adapters.items())]
+        if self.inference:
+            inference = thaw_json(self.inference)
+            for item in (inference.get("adapter_config"),
+                         *(alt.get("adapter_config") for alt in inference.get("alternative_adapters", ()))):
+                if isinstance(item, Mapping):
+                    on_demand.append(("an inference lease (%s)" % item.get("adapter"),
+                                      int(dict(item.get("lease") or {}).get("gpu") or 0)))
+        try:
+            ceilings = declared_budget_ceilings(package.task_spec)
+        except ValueError:
+            ceilings = frozenset()
+        return readiness.check_gpu_demand(budget, held=held, on_demand=on_demand, ceilings=ceilings)
+
+    def evaluation_capability_preflight(self, package, factories=None, *, setup=None) -> dict | None:
         """Check the run's evaluation targets against the backend its plugin declares.
 
         Only a task setup that offers the check (``evaluation_capability_check``,
@@ -847,15 +963,10 @@ class RunConfig:
         check. Refuses (``EvaluationCapabilityError``) a target the declared
         backend would refuse when the target's session opens.
         """
-        if not self.task_setup:
+        if setup is None:
+            setup = self._checked_task_setup(factories if factories is not None else self._launch_factories())
+        if setup is None:
             return None
-        factory = (factories if factories is not None else self._launch_factories())["task_setup"]
-        if not callable(getattr(factory, "evaluation_capability_check", None)):
-            return None
-        setup = factory(**thaw_json(self.task_setup_options))
-        bind_package_root = getattr(setup, "bind_package_root", None)
-        if bind_package_root is not None:
-            bind_package_root(self.package)
         return setup.evaluation_capability_check(package, prepared=False)
 
 
@@ -2036,8 +2147,9 @@ def _capability_refusal(error):
     so it can carry neither a configuration value nor a credential, and without
     it a refused launch would say only that the configuration failed.
     """
+    from rsiplat.launch_readiness import LaunchRefusal
     from rsiplat.observation import CapabilityRefusal
-    if isinstance(error, CapabilityRefusal):
+    if isinstance(error, (CapabilityRefusal, LaunchRefusal)):
         return {"refusal": error.public_message}
     return {}
 

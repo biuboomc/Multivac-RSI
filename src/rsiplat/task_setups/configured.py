@@ -462,9 +462,12 @@ def _tighten_only_budget(packaged, overrides, ceilings):
             refused.append("%s: the task package allows %r and this run asks for %r"
                            % (field, allowed, asked))
     if refused:
-        raise ValueError(
+        from rsiplat.launch_readiness import LaunchRefusal
+        raise LaunchRefusal(
             "overrides.budget may only tighten a ceiling the task package declared, "
-            "never raise it -- " + "; ".join(refused))
+            "never raise it -- " + "; ".join(refused)
+            + ". Raising one is a change to the task package (its task_spec budget, or "
+              "extra.budget_ceilings to make that field a template rather than a ceiling)")
 
 
 def _loop_wall_deadline(report):
@@ -827,9 +830,24 @@ class ConfiguredTaskSetup:
         capability fields the plugin declares its ``prepare`` sets
         (``rsiplat.evaluation_preflight``). Either way nothing is leased yet.
         """
-        from rsiplat.evaluation_preflight import check_targets, declared_fields, run_targets
+        from rsiplat.evaluation_preflight import check_targets, run_targets
         if getattr(self.plugin, "selection_free", False) is True:
             return {"checked": [], "unchecked": [], "skipped": "the plugin scores nothing"}
+        evaluation = self.gate_target(package, prepared=prepared)
+        targets = run_targets(evaluation, final_config=self.final_config, probe_config=self.probe_config)
+        return check_targets(targets, self.plugin, label="evaluation plugin " + repr(self.evaluation_config["plugin"]))
+
+    def gate_target(self, package, *, prepared):
+        """The gate session's evaluation target, as far as it is known now.
+
+        Prepared, it is the package's target as ``prepare_package`` left it.
+        Before that (``--check-plugins``) it is the package's target with this
+        run's feedback override and the capability fields the plugin declares
+        its ``prepare`` sets (``rsiplat.evaluation_preflight``) -- among them
+        the ``candidate_kind`` the gate scores, which is what the launch check
+        compares with what the run's training produces.
+        """
+        from rsiplat.evaluation_preflight import declared_fields
         evaluation = thaw_json(package.host.run_intent.evaluation)
         if not prepared:
             # Of this run's overrides only the feedback mode is a capability
@@ -838,8 +856,7 @@ class ConfiguredTaskSetup:
             if "feedback" in asked:
                 evaluation["feedback"] = asked["feedback"]
             evaluation.update(declared_fields(self.plugin))
-        targets = run_targets(evaluation, final_config=self.final_config, probe_config=self.probe_config)
-        return check_targets(targets, self.plugin, label="evaluation plugin " + repr(self.evaluation_config["plugin"]))
+        return evaluation
 
     def _override(self, package):
         from rsiplat.run_intent import from_mapping
