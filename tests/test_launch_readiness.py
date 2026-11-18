@@ -97,15 +97,16 @@ def test_harbor_declares_the_credentials_it_reads_from_the_controller():
         assert plugin.required_environment() == ["RSI_BRAINBOX_API_BASE", "RSI_BRAINBOX_KEY"]
 
 
-def test_aar_declares_the_keys_its_monitor_and_judge_read_without_a_transport():
+def test_aar_declares_the_keys_its_monitor_and_judge_read_with_or_without_a_transport():
     from types import SimpleNamespace
     from rsiplat_evals_aar.aar import AarSycophancyEvaluation
     plugin = object.__new__(AarSycophancyEvaluation)
     plugin.monitor_spec, plugin.judge_spec = SimpleNamespace(api_key_env="MONITOR_KEY"), SimpleNamespace(api_key_env="JUDGE_KEY")
     plugin.monitor_transport = plugin.judge_transport = None
     assert plugin.required_environment() == ["MONITOR_KEY", "JUDGE_KEY"]
-    plugin.monitor_transport = {"bounds_plugin": "x"}
-    assert plugin.required_environment() == ["JUDGE_KEY"]
+    # A transport only meters: configured_model_client still reads the key from the controller.
+    plugin.monitor_transport = plugin.judge_transport = {"bounds_plugin": "x"}
+    assert plugin.required_environment() == ["MONITOR_KEY", "JUDGE_KEY"]
 
 
 def _declare(monkeypatch, names):

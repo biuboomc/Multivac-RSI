@@ -23,7 +23,7 @@ RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认
 
 * **控制器环境缺凭据**：评测插件可以声明它从控制器环境读的变量——实现
   `required_environment()`，返回变量名列表（Harbor 返回 `credential_files` 里路径为 `null`
-  的项，AAR 返回无 transport 时 monitor/judge 的 key 变量）；`agent.driver.api_key_env`
+  的项，AAR 返回 monitor 与 judge 的 key 变量——transport 只计量、key 仍从控制器环境读）；`agent.driver.api_key_env`
   也算。缺失或为空即拒绝，报错只列变量名和声明它的插件，从不打印值。
 * **产出与评测对不上**：运行配了 `training` 时，评测 gate 目标的 `candidate_kind`
   必须在训练库声明的产出种类里，否则 `train.evaluate` 会拒绝每一个训练出的候选。

@@ -53,14 +53,15 @@ class AarSycophancyEvaluation:
         self.action = None
 
     def required_environment(self):
-        """Keys read from the controller's environment: the monitor's and the judge's, each
-        unless a transport carries that client's calls instead (``bind``)."""
-        names = []
-        if not self.monitor_transport and self.monitor_spec.api_key_env:
-            names.append(self.monitor_spec.api_key_env)
-        if not self.judge_transport and self.judge_spec.api_key_env:
-            names.append(self.judge_spec.api_key_env)
-        return names
+        """Keys read from the controller's environment: the monitor's and the judge's.
+
+        A transport meters a client's calls but does not carry its key:
+        ``configured_model_client`` still reads ``api_key_env`` from the
+        controller and refuses an empty one -- the monitor's in ``bind``, the
+        judge's per model after training (``aar_native_compute``). So both are
+        declared whether or not a transport is configured.
+        """
+        return [name for name in (self.monitor_spec.api_key_env, self.judge_spec.api_key_env) if name]
 
     def validate_backend(self, backend):
         """Reject unsupported recovery before a new Agent worker is allocated."""
