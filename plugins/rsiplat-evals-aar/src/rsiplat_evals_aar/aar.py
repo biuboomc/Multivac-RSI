@@ -63,6 +63,19 @@ class AarSycophancyEvaluation:
         """
         return [name for name in (self.monitor_spec.api_key_env, self.judge_spec.api_key_env) if name]
 
+    def required_gpu_leases(self):
+        """The one-GPU ``heval`` lease the native composite scores in.
+
+        ``AarNativeComputeRunner`` requests it per scored candidate
+        (``LeaseSpec(role=Role.HEVAL, gpu=1)``), and the reviewed trainer's
+        own lease is the training adapter's, which the run declares.
+        """
+        return ({"gpu": 1, "role": "heval", "label": "the native composite's scoring lease"},)
+
+    def required_candidate_producer(self):
+        """The plugin trains what it scores: a reviewed training method, not a run service."""
+        return "evaluation"
+
     def validate_backend(self, backend):
         """Reject unsupported recovery before a new Agent worker is allocated."""
         from rsiplat.service_execution import ServiceExecutionPolicy

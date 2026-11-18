@@ -26,6 +26,14 @@ class GpqaWeightsEvaluation:
                                          else require_training_service)
         self.scorer = None
 
+    def required_gpu_leases(self):
+        """The one-GPU deploy lease ``GpqaWeightsScorer`` serves each candidate on."""
+        return ({"gpu": 1, "role": "deploy", "label": "the lease serving each candidate"},)
+
+    def required_candidate_producer(self):
+        """``training_service`` unless the Agent may train the checkpoint itself."""
+        return "training_service" if self.require_training_service else self.candidate_source
+
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         from rsiplat_evals_rsibench.rsibench_gpqa_evaluation import evaluator_fingerprint

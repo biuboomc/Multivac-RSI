@@ -58,6 +58,12 @@ class Ai4aiDpoEvaluation:
     def configure_compute(self, resolver):
         self.resolver = resolver
 
+    def required_gpu_leases(self):
+        """The configured replay leases, as this plugin's options declare them."""
+        return tuple({"gpu": int(spec.gpu), "role": spec.role.value,
+                      "label": "the configured replay %s lease" % name}
+                     for name, spec in sorted(self.replay_leases.items()) if int(spec.gpu) > 0)
+
     def _formal_backend(self):
         from rsiplat.compute.resolver import ComputeBackendResolver
         return (self.resolver or ComputeBackendResolver()).create(self.formal_compute)

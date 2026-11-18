@@ -116,6 +116,26 @@ class HarborWeightsEvaluation:
         ``prepare`` failing after the run started (AIME26 runs b and c)."""
         return sorted(name for name, path in self.credential_files.items() if path is None)
 
+    def required_gpu_leases(self):
+        """The deploy lease that serves a candidate while it is scored (``serve.gpu``).
+
+        ``HarborWeightsScorer`` takes it for every candidate
+        (``host.request_deploy``) while the Agent session's own leases are
+        held, so the launch check counts it against the run's GPU ceilings
+        instead of the gateway refusing it when the first candidate is scored.
+        """
+        return ({"gpu": int(self.serve.get("gpu", 1)), "role": "deploy",
+                 "label": "the lease serving each candidate (serve.gpu)"},)
+
+    def required_candidate_producer(self):
+        """Where the candidates it scores come from: ``candidate_source``.
+
+        ``training_service`` accepts only a completed job of the run's
+        configured training service, so a run that configures none would reach
+        its gate with nothing to score.
+        """
+        return self.candidate_source
+
     def prepare(self, context):
         from rsiplat.agent_cpu import assert_image_digest_pinned
         from rsiplat_evals_harbor.harbor_evaluation import evaluator_fingerprint

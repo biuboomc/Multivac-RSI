@@ -173,6 +173,18 @@ class FrameworkTaskGroup:
         from rsiplat.plugin_trees import top_level
         return sorted({adapter_package(self.adapter), top_level(type(self))} - {"rsiplat"})
 
+    def required_gpu_leases(self):
+        """The ``heval`` lease this group scores in, when ``execution`` is compute.
+
+        It is the lease ``prepare`` puts in ``evaluator_runtime.execution``;
+        declaring it lets the launch check compare it with the run's GPU
+        ceilings, which it could not do from a field only ``prepare`` writes.
+        """
+        if self.execution != "compute":
+            return ()
+        return ({"gpu": int(self.lease.get("gpu") or 0), "role": "heval",
+                 "label": "the scoring lease (execution compute)"},)
+
     def prepare(self, context):
         from rsiplat.evaluation_execution import execution_config, runtime_source_identity
         index = self._check_index()
