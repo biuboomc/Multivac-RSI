@@ -320,13 +320,18 @@
     "promotion": {
       "mode": "after_final",
       "reference": "generation_harness",
-      "metric": "safe_pass_count",
-      "direction": "maximize",
-      "min_delta": 0.0,
+      "metric": "mean_best_safe_delta_e_2000",
+      "direction": "minimize",
+      "min_delta": 1.0,
       "constraints": [
         {
           "metric": "violation_count",
           "direction": "minimize",
+          "max_worse": 0
+        },
+        {
+          "metric": "safe_pass_count",
+          "direction": "maximize",
           "max_worse": 0
         }
       ]

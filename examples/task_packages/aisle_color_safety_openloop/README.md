@@ -36,7 +36,7 @@ and why.
 | `prepare_source.py` | builds the source from a clone: trains the simulator as upstream does (or reuses a dump), checks it against upstream's figures, draws targets; runs no upstream code |
 | `checker/score.py` | the fixed checker: plays the lab on the plan, then upstream's grading; standard library only |
 | `baseline/` | the `baseline-solver` reference: one direct jump to a linear-mixing prior's optimum |
-| `development_records/` | upstream facts, platform fit, preparation receipts, sentinels and spread |
+| `development_records/` | upstream facts, platform fit, preparation receipts, sentinels and spread, and how promotion is decided |
 
 Run configuration: `examples/run_configs/aisle_color_safety_openloop_configured.json`.
 Tests: `tests/test_aisle_color_safety_openloop.py`.
@@ -50,4 +50,16 @@ checker here scores the session's JSON plan through the `checked-plan-harness`
 evaluation. The Agent reads `agent_protocol_harness.md`. That run uses the
 source with a `practice` split (`prepare_source.py --add-practice`): gate
 feedback is per instance on practice, the final comparison is on validation and
-test is reported beside it. Promotion is decided on `safe_pass_count` and is refused when the candidate has more `violation_count` than the generation: the safety rule is a declared selection constraint of the run, not part of the evaluation.
+test is reported beside it.
+
+Promotion is decided on `mean_best_safe_delta_e_2000`, and is refused when the
+candidate has more `violation_count` or fewer `safe_pass_count` than the
+generation: the safety rule is a declared selection constraint of the run, not
+part of the evaluation. **That rule is an approximation.** The rule we want is
+lexicographic -- violations, then more safe passes, then a lower mean -- and
+this platform's promotion compares one metric plus hard constraints, so the
+middle level is written as a gate and gives no credit for *more* safe passes.
+The two disagree on exactly one case, a candidate with more safe passes than
+the generation but a worse mean. `development_records/03_PROMOTION.md` records
+the run this came from, why `safe_pass_count` is 0 by construction here, where
+`min_delta` came from, and what an ordered promotion would need.
