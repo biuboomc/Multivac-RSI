@@ -80,6 +80,18 @@ class ServeSettings:
     queue_timeout_s: int = 172800
     execution_timeout_s: int = 28800
     max_lora_rank: int | None = None
+    #: Serve the base alone with vLLM's LoRA runtime switched on anyway.
+    #:
+    #: A weights run compares an adapter arm, served with ``--enable-lora``,
+    #: against a base arm that was served without it. vLLM's LoRA path is not
+    #: numerically the same path even when no adapter is applied, so part of
+    #: that difference is the serving stack rather than the weights. With this
+    #: set, a round that serves the base alone still passes ``--enable-lora``
+    #: and the same ``--max-lora-rank``, so both arms run the same code.
+    #:
+    #: It requires ``max_lora_rank``: "the same rank" cannot be read off an
+    #: adapter that this arm does not have.
+    symmetric_lora: bool = False
     server_args: tuple[str, ...] = ()
     environment: Mapping[str, str] = field(default_factory=dict)
 
@@ -118,12 +130,18 @@ class ServeSettings:
         object.__setattr__(self, "environment", environment)
         if self.max_lora_rank is not None and (type(self.max_lora_rank) is not int or self.max_lora_rank <= 0):
             raise ValueError("OSWorld serve max_lora_rank must be a positive integer")
+        if type(self.symmetric_lora) is not bool:
+            raise ValueError("OSWorld serve symmetric_lora must be a boolean")
+        if self.symmetric_lora and self.max_lora_rank is None:
+            raise ValueError("serving both arms on one code path needs max_lora_rank, because the "
+                             "base arm has no adapter to read a rank from")
 
     def protocol(self) -> dict[str, object]:
         """What a receipt reader needs in order to know how the target was served."""
         return {"image": self.image, "context": self.context, "module": self.module,
                 "served_model": self.served_model, "server_args": list(self.server_args),
-                "gpu": self.gpu, "max_lora_rank": self.max_lora_rank}
+                "gpu": self.gpu, "max_lora_rank": self.max_lora_rank,
+                "symmetric_lora": self.symmetric_lora}
 
 
 #: The platform's Triton cache manager, shipped into a serving lease as a file
@@ -173,10 +191,18 @@ def serve_argv(settings: ServeSettings, *, weights: str, adapter: str | None,
     from rsiplat.driver_services.vllm import lora_rank
     from rsiplat.serve import build_vllm_serve_argv
 
+
     name = settings.served_model
     base_name = name if adapter is None else name + BASE_NAME_SUFFIX
     extra = ["--max-model-len", str(settings.context), "--served-model-name", base_name,
              *settings.server_args]
+    if adapter is None and settings.symmetric_lora:
+        # The LoRA runtime is switched on with nothing loaded into it, at the
+        # rank the adapter arm will ask for, so the two arms differ in the
+        # weights and not in the server. ``build_vllm_serve_argv`` emits these
+        # flags only alongside an adapter, so this arm passes them itself.
+        extra = [*extra, "--enable-lora", "--max-lora-rank",
+                 str(lora_rank(settings.max_lora_rank))]
     if adapter is None:
         argv = build_vllm_serve_argv(weights, port=settings.port, module=settings.module, extra=extra)
     else:

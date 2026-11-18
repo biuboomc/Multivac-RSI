@@ -139,6 +139,8 @@
             "context": 32768,
             "python": "/usr/bin/python3.12",
             "port": 8001,
+        "max_lora_rank": 8,
+        "symmetric_lora": true,
             "gpu": 1,
             "cpu": 8,
             "mem_gb": 128,

@@ -550,3 +550,59 @@ def test_the_seal_is_certified_even_when_nothing_was_exported(tmp_path):
     with pytest.raises(seal.TrajectorySealError, match="readable by the Agent"):
         one._after_round(CountingRunner(), [FakeTask("held-1")], split="domains_n3_v1",
                          trajectories=None)
+
+
+# ------------------------------------- both arms on one serving code path
+def symmetric_settings(**fields):
+    base = {"image": "registry.example/vllm@sha256:" + "a" * 64, "context": 4096,
+            "served_model": "osworld-target", "gpu": 1, "max_lora_rank": 8,
+            "symmetric_lora": True}
+    return target_serving.ServeSettings(**{**base, **fields})
+
+
+def adapter_tree(path, rank=8):
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "adapter_config.json").write_text(json.dumps({
+        "peft_type": "LORA", "r": rank, "lora_alpha": 2 * rank,
+        "target_modules": ["q_proj"], "task_type": "CAUSAL_LM"}), encoding="utf-8")
+    return path
+
+
+def test_both_arms_of_a_weights_run_enable_the_same_lora_runtime(tmp_path):
+    """The reference arm served without --enable-lora was a different server.
+
+    vLLM's LoRA path is not numerically the same path even with no adapter
+    applied, so part of candidate-minus-reference was the serving stack rather
+    than the weights.
+    """
+    settings = symmetric_settings()
+    reference = target_serving.serve_argv(settings, weights="/job/model", adapter=None,
+                                          rank=None, environment={})
+    candidate = target_serving.serve_argv(settings, weights="/job/model",
+                                          adapter="/job/adapter", rank=8, environment={})
+    for argv, arm in ((reference, "reference"), (candidate, "candidate")):
+        assert "--enable-lora" in argv, "the %s arm does not enable the LoRA runtime" % arm
+        rank_at = argv.index("--max-lora-rank")
+        assert argv[rank_at + 1] == "8", "the %s arm asks for another rank" % arm
+    # Only the candidate arm loads anything into that runtime.
+    assert "--lora-modules" in candidate and "--lora-modules" not in reference
+
+
+def test_without_symmetry_the_base_arm_serves_as_it_always_did(tmp_path):
+    """The harness variant never serves an adapter and must not be changed."""
+    settings = symmetric_settings(symmetric_lora=False, max_lora_rank=None)
+    argv = target_serving.serve_argv(settings, weights="/job/model", adapter=None,
+                                     rank=None, environment={})
+    assert "--enable-lora" not in argv and "--max-lora-rank" not in argv
+
+
+def test_one_code_path_needs_a_declared_rank():
+    """"The same rank" cannot be read off an adapter this arm does not have."""
+    with pytest.raises(ValueError, match="needs max_lora_rank"):
+        symmetric_settings(max_lora_rank=None)
+
+
+def test_which_code_path_served_the_target_is_in_the_protocol():
+    assert symmetric_settings().protocol()["symmetric_lora"] is True
+    assert symmetric_settings(symmetric_lora=False, max_lora_rank=None
+                              ).protocol()["symmetric_lora"] is False
