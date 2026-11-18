@@ -1,12 +1,4 @@
 {
-  "agent": {
-    "timeout_s": 21600
-  },
-  "driver_service": {
-    "options": {
-      "ttl_s": 28800
-    }
-  },
   "task_setup": {
     "options": {
       "evaluation": {

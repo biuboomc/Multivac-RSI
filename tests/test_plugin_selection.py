@@ -39,8 +39,8 @@ report = _report()
 #: package or break the containment rule, since a `package:` reference cannot
 #: reach outside its own package. Counting files instead gave the wrong answer
 #: twice -- a benchmark names its own evaluation in several of its own files.
-SHARED_EVALUATIONS = {"ai4ai-dpo-formal", "checked-plan-harness", "harbor-weights", "layer",
-                      "rsibench-gpqa-weights", "solver-checker"}
+SHARED_EVALUATIONS = {"ai4ai-dpo-formal", "checked-plan-harness", "harbor-harness", "harbor-weights",
+                      "layer", "rsibench-gpqa-weights", "solver-checker"}
 
 
 def test_nothing_registered_is_unselected():
@@ -57,15 +57,21 @@ def test_the_shared_evaluations_are_exactly_the_ones_we_say_they_are():
     eleven, so neither is a hard-coded task config; the rest are one benchmark
     each. If that changes, the plan for moving them changes with it.
 
-    `ai4ai-dpo-formal` and `harbor-weights` are shared for a different reason
-    and the difference matters to that plan: each is one benchmark selected by
-    two configurations, rather than one evaluation serving many benchmarks. The
-    AC001 validation set runs the ai4ai task twice, single-layer on claude-code
-    and double-layer on codex; `harbor-weights` belongs to the AIME26 harbor
-    package and is named by `rsibench_aime26_configured.json` and by
-    `val_aime26_two_inference_libraries.json`, which is the same benchmark with
-    two inference libraries bound. Both are listed as shared because the count
-    says so, not because either has become general.
+    `ai4ai-dpo-formal`, `harbor-weights` and `harbor-harness` are shared for a
+    different reason and the difference matters to that plan: each is one
+    benchmark with more than one configuration, rather than one evaluation
+    serving many benchmarks. The AC001 validation set runs the ai4ai task twice,
+    single-layer on claude-code and double-layer on codex. Both Harbor
+    evaluations belong to the AIME26 harbor package, whose two variants each
+    have a second configuration now: `harbor-weights` is named by
+    `rsibench_aime26_configured.json`, by
+    `val_aime26_two_inference_libraries.json` (the same benchmark with two
+    inference libraries bound) and by `rsibench_aime26_weights_27b_self.json`
+    (the same benchmark with Qwen3.8-27B improving its own LoRA adapter), and
+    `harbor-harness` by `rsibench_aime26_harness_configured.json` and
+    `rsibench_aime26_harness_27b_self.json` (the same, on the 27B). All are
+    listed as shared because the count says so, not because any has become
+    general.
 
     `checked-plan-harness` is shared the way `solver-checker` is: one
     evaluation over four task packages (the AISLE harness configurations), with

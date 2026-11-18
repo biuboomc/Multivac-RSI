@@ -77,8 +77,8 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 | `layer` | 1 | **11** | 平台能力：分层运行的骨架 |
 | `rsibench-gpqa-weights` | 0 | **4** | 平台能力：GPQA 的四种配置 |
 | `checked-plan-harness` | 0 | **4** | 平台能力：四个 AISLE 任务的 harness 自改进 |
-| `harbor-weights` | 1 | 1 | 一个 benchmark |
-| `harbor-harness` | 0 | 1 | 平台能力：Harbor 上的 harness 候选（权重固定），与 `harbor-weights` 共用打分端 |
+| `harbor-weights` | 1 | **3** | 平台能力：AIME26 的权重候选（4B 外层训练、两推理库对照、27B 自改 adapter） |
+| `harbor-harness` | 0 | **2** | 平台能力：Harbor 上的 harness 候选（权重固定，4B 与 27B 各一份），与 `harbor-weights` 共用打分端 |
 | `godel-solver` | 1 | 1 | 一个 benchmark |
 | `posttrain-aime-official` | 0 | 1 | 一个 benchmark |
 | `rsibench-gpqa-harness` | 0 | 1 | 一个 benchmark |
