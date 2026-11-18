@@ -609,6 +609,24 @@ def resolve_site(explicit: Path | None, repo: Path | None = None) -> Path:
 MISSING_SITE_VALUE = re.compile(r"(\{[a-z_:]+\}|\{site:[A-Za-z0-9_]+\}) needs the site profile's ([A-Za-z0-9_.]+)")
 
 
+def check_warnings(log_text: str) -> list[str]:
+    """``launch_readiness.warnings`` from the controller's ``--check-plugins`` report, if it gave any.
+
+    A passing check can still warn (the worst case added up past a ceiling);
+    its log goes away with the staging directory, so the summary carries them.
+    """
+    for line in reversed(log_text.splitlines()):
+        if line.startswith("{"):
+            try:
+                report = json.loads(line)
+            except ValueError:
+                return []
+            readiness = report.get("launch_readiness") if isinstance(report, dict) else None
+            warnings = readiness.get("warnings") if isinstance(readiness, dict) else None
+            return [str(item) for item in warnings] if isinstance(warnings, list) else []
+    return []
+
+
 def configuration_failure(args, commit: str, snap: Path, error: ValueError) -> dict:
     """The launch summary for a configuration that could not be bound.
 
@@ -730,6 +748,9 @@ def main(argv=None) -> int:
                    "launch": str(launch_dir / "launch.json"), "check_ok": checked.returncode == 0,
                    "parent_run": args.parent_run, "patches": args.patch, "from_node": args.from_node,
                    "recorded": False, **storage, **caller}
+        warnings = check_warnings((stage / "check.log").read_text(encoding="utf-8", errors="replace"))
+        if warnings:
+            summary["check_warnings"] = warnings
         if checked.returncode != 0 or args.check_only:
             # Nothing is kept, so the run id is still free -- which is also why a
             # failed check reports its own last lines here: its log goes with it.

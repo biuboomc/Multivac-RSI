@@ -53,6 +53,9 @@ def main(argv=None) -> int:
             summary = {}
         ok = done.returncode == 0 and summary.get("check_ok") is True
         row = {"example": name, "ok": ok, "returncode": done.returncode}
+        if summary.get("check_warnings"):
+            # A passing check may still warn (``launch_readiness.warnings``).
+            row["warnings"] = summary["check_warnings"]
         if not ok:
             row["tail"] = (summary.get("check_tail")
                            or [line for line in (done.stderr or done.stdout).splitlines() if line.strip()][-5:])
