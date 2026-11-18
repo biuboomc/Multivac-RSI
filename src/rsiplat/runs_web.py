@@ -1720,6 +1720,8 @@ function measuredPanel(rows) {
       <span class="field ${r.scale.length ? "" : "error"}">${r.scale.length
         ? "measured on " + r.scale.map(pair => esc(pair[0]) + " " + esc(pair[1])).join(", ")
         : "on no recorded scale, so this number is not reportable"}</span>
+      ${r.outcome_line ? `<span class="field ${r.outcomes && r.outcomes.status === "classified"
+        && r.outcomes.counts.scored < r.outcomes.items ? "error" : ""}">${esc(r.outcome_line)}</span>` : ""}
     </li>`).join("")}</ol>`;
 }
 

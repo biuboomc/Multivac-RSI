@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from rsiplat import outcome_classes
 from rsiplat.eval_levels import OFFICIAL_RECEIPT_ROOTS, SAME_CANDIDATE_FILE
 from rsiplat.loop_structure import CYCLE_ORDER, FRAMEWORK_OWNED_POSITION, Position
 
@@ -781,6 +782,10 @@ def receipts(run: Path) -> list:
             spot = {name: rich[name] for name in SCALE
                     if name != "score" and name in rich}
             spot.update(meta)
+            # How many of the items behind the number were measured, and the
+            # mean over those alone; ``unclassified`` when the evaluation does
+            # not say. Both consoles print ``outcome_line`` as is.
+            outcome = outcome_classes.report(meta)
             out.append({
                 "where": str(path.relative_to(run)) if stem else str(where),
                 "label": stem or (named[-1] if named else where.name),
@@ -791,6 +796,8 @@ def receipts(run: Path) -> list:
                 "metrics": {name: value for name, value in metrics.items()},
                 "scale": ([(name, _scale_text(spot[name])) for name in SCALE if name in spot]
                           + [(name, _scale_text(rich[name])) for name in MEASURED if name in rich]),
+                "outcomes": outcome,
+                "outcome_line": outcome_classes.describe(outcome),
             })
         # A final label evaluated once, as another label: its own row, carrying
         # that label's receipt and saying so, so no console shows two

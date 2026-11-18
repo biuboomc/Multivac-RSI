@@ -151,6 +151,32 @@ raise EvaluationExecutionError(
 
 不要将所有 `ValueError` 或非零退出猜成候选失败；只有适配器了解任务语义时才标明类别。Broker 校验回执失败属于 `evaluator`。Agent 的 `attempt-status/wait` 只获得通用错误及 `failure` 的两个白名单字段。`retryable` 是诊断声明，平台不会因此重跑评分、切换 driver 或产生研究方案；provider refusal 也不能用于自动绕过或重试。当前线程桥仍不支持恢复失败/正在运行的句柄，新增分类不改变这些能力。
 
+### 逐项结果类别
+
+评测的分数是若干项（实例、任务、会话）的平均。有些项并不是测量：会话超时或没
+交答案时拿任务的罚分（AISLE 的 14.0、120），被截断的 Agent 运行拿 0。平均进去
+后它们看起来像测量值——pKa 冒烟里 7.20 是两个 14.0 罚分加两个真实误差 0.044 与
+0.756。
+
+插件可以逐项说明发生了什么：把 `rsiplat.outcome_classes.summarize(classes,
+scores, metric=...)` 的记录放进回执的 `metadata["outcomes"]`。类别只有五个：
+
+| 类别 | 含义 |
+|---|---|
+| `scored` | 评测器测量了这一项的答案，分数是测量值 |
+| `rejected` | 交了答案，但检查器按任务规则拒绝（格式错、越界、不安全），没有测量值 |
+| `no_submission` | 正常结束但没有交答案 |
+| `timeout` | 超出时限 |
+| `error` | 其他原因失败：崩溃、非零退出、检查器或容器故障 |
+
+记录含每类计数、每项类别，以及只在 `scored` 项上的主指标均值
+（`scored_mean`）。类别由插件判断，平台不猜。它**只是旁注**：回执 metrics、
+主指标、gate、promotion、relative gap 照旧计算且不读它，Agent 的反馈投影也不
+带它。`control/result.json` 的每个回执与 `rsiplat runs`/网页控制台的回执行显示
+它；没有记录的评测显示 `unclassified`，记录不自洽显示 `malformed`。首批使用者：
+`solver_checker` 与 `checked_plan_harness`（四个 AISLE 任务包等所有用这两个插件
+的任务）、WildClaw 两个适配器。
+
 ### Agent 请求参考模型评测
 
 需要同协议基线的任务可声明 `baseline: {"required": true, "reference_id": "public-base", "comparison": "matched_base_model", "metric": "accuracy"}`。基线配置由 Task Package 传入 RunIntent；Host 在初始化时调用 `broker.bind_reference("public-base", pristine_model_path)`，只冻结参考对象，不执行评分。该 API 当前针对单个主 target 的参考对象，不能据此声称多 target 的 baseline 已完整装配。

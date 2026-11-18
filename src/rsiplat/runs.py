@@ -1036,6 +1036,11 @@ class Console:
                         "" if scale else "bad"))
             for name, value in row["metrics"].items():
                 out.append((f"{'':<11}{name:<24}{value}", ""))
+            # Beside the numbers: how many of the items they average were measured.
+            outcome = row.get("outcomes") or {}
+            unscored = outcome.get("status") == "classified" and outcome["counts"]["scored"] < outcome["items"]
+            for chunk in textwrap.wrap(row.get("outcome_line") or "", max(20, width - 14)):
+                out.append((f"{'':<11}{chunk}", "warn" if unscored else "muted"))
             for chunk in textwrap.wrap(row["where"], max(20, width - 14)):
                 out.append((f"{'':<11}{chunk}", "muted"))
         return out

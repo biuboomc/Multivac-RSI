@@ -50,6 +50,8 @@ import os
 import time
 from pathlib import Path
 
+from rsiplat import outcome_classes
+
 SCHEMA_VERSION = "rsiplat.run_result.v1"
 #: Where a run's own result is written when its controller ends.
 RESULT_FILE = Path("control") / "result.json"
@@ -286,6 +288,12 @@ def _receipt(path: Path, paths: _Paths) -> dict | None:
     # scores has to be able to see which is which without the run directory.
     if meta.get("delivery"):
         out["delivery"] = str(meta["delivery"])
+    # Beside the score, never in it: how many items were measured and how many
+    # were a timeout, no answer, a rejected answer or an error that the score
+    # averaged in as its penalty value, and the mean over the measured ones
+    # alone (``rsiplat.outcome_classes``). An evaluation that does not
+    # classify its items reads ``unclassified`` here; nothing is guessed.
+    out["outcomes"] = outcome_classes.report(meta)
     # A channel fed the evaluated thing: the score is one of this observation
     # configuration's, and is compared only with others that carry the same digest.
     observed = _load(path.parent / OBSERVATION_FILE)
