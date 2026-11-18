@@ -204,3 +204,16 @@ def test_every_request_is_logged_with_what_its_cut_did(upstream,codec,tmp_path):
         (False,0,None),(True,len("<|im_start|>system\n"+"S"*60+"<|im_end|>\n<|im_start|>user\n"),None),
         (True,0,"PromptHeadError")]
     assert proxy_prompts(log)=={"requests":3,"truncated":2,"system_kept":1,"system_refused":1,"failed":1}
+
+
+def test_an_empty_key_on_stdin_refuses_to_start(tmp_path,monkeypatch):
+    """Asked for a key and given none, the proxy must not serve the cluster openly."""
+    import io
+    from rsiplat.harbor_runtime import token_sampling_proxy as tsp
+    config=tmp_path/"proxy.json"
+    config.write_text(json.dumps({"tokenizer":"/nonexistent","codec":"/nonexistent","codec_sha256":"0"*64,
+                                  "upstream":"http://127.0.0.1:1/v1","served_model":"candidate","fixed":FIXED,
+                                  "max_context":8,"max_prompt":4,"log":str(tmp_path/"log.jsonl")}))
+    monkeypatch.setattr(tsp.sys,"stdin",io.StringIO("   \n"))
+    with pytest.raises(SystemExit,match="no key arrived"):
+        tsp.main(["--config",str(config),"--access-key-stdin"])

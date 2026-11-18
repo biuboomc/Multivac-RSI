@@ -142,6 +142,7 @@ def test_one_evaluation_runs_the_harness_job_and_its_sampling_reaches_the_proxy(
     # The lease-placed proxy is configured with the candidate's sampling, not the configured one.
     class Compute:
         def put(self,lease,src,dst):pass
+        def exec(self,lease,argv,timeout_s,env=None):return SimpleNamespace(exit_code=0,stdout="")
         def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="")
     original=hw.wait_serve_healthy;hw.wait_serve_healthy=lambda *a,**k:None
     try:
@@ -251,6 +252,7 @@ def test_a_system_prompt_delivery_leaves_the_task_statement_untouched(tmp_path):
     assert s._proxy_settings(variant["fixed"],variant["system"])["system"]==variant["system"]
     class Compute:
         def put(self,lease,src,dst):pass
+        def exec(self,lease,argv,timeout_s,env=None):return SimpleNamespace(exit_code=0,stdout="")
         def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="")
     original=hw.wait_serve_healthy;hw.wait_serve_healthy=lambda *a,**k:None
     try:

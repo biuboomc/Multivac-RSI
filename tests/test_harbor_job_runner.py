@@ -70,3 +70,38 @@ def test_agent_skill_directories_reach_the_harbor_agent_config(tmp_path):
     plain=build_job_config({**protocol,"agent":{"name":"terminus-2","model_name":"openai/candidate"}},
                            api_base="a",jobs_dir=tmp_path,job_name="j")
     assert plain.agents[0].skills==[]
+
+
+def test_the_job_runner_authenticates_to_a_worker_proxy_without_writing_the_key_down(tmp_path):
+    """The key the worker's proxy requires reaches the Harbor agent in memory.
+
+    Its protocol file sits beside the scores as evidence, and the run's own
+    configuration sets a placeholder api_key for the local placement, so the key
+    has to arrive another way: the runner reads it from stdin and merges it into
+    the agent's llm_kwargs itself.
+    """
+    protocol={"agent":{"name":"terminus-2","model_name":"openai/candidate",
+                       "kwargs":{"llm_kwargs":{"api_key":"EMPTY"},"max_turns":5}},
+              "environment":{"type":"brainbox","kwargs":{"project":"p","api_base":"https://h/v1"}},
+              "dataset":{"path":str(tmp_path)},"n_attempts":1,"n_concurrent":1}
+    config=build_job_config(protocol,api_base="http://10.0.0.2:8100/v1",jobs_dir=tmp_path,job_name="j",
+                            access_key="s3cret-key")
+    kwargs=config.agents[0].kwargs
+    assert kwargs["llm_kwargs"]=={"api_key":"s3cret-key"} and kwargs["max_turns"]==5
+    assert kwargs["api_base"]=="http://10.0.0.2:8100/v1"
+    # Nothing was mutated in the protocol the scorer wrote to disk.
+    assert protocol["agent"]["kwargs"]["llm_kwargs"]=={"api_key":"EMPTY"}
+    # Without a key the local placement is unchanged: the configuration decides.
+    plain=build_job_config(protocol,api_base="http://127.0.0.1:1/v1",jobs_dir=tmp_path,job_name="j")
+    assert plain.agents[0].kwargs["llm_kwargs"]=={"api_key":"EMPTY"}
+
+
+def test_an_empty_key_on_stdin_refuses_to_run(tmp_path,monkeypatch):
+    """The runner asked for a key and got none: it would authenticate with nothing."""
+    import io,json
+    from rsiplat.harbor_runtime import job_runner
+    protocol=tmp_path/"protocol.json";protocol.write_text(json.dumps({"agent":{}}))
+    monkeypatch.setattr(job_runner.sys,"stdin",io.StringIO("\n"))
+    with pytest.raises(SystemExit,match="no key arrived"):
+        job_runner.main(["--protocol",str(protocol),"--api-base","a","--jobs-dir",str(tmp_path),
+                         "--job-name","j","--output",str(tmp_path/"out.json"),"--access-key-stdin"])

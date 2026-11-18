@@ -206,9 +206,11 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
     puts,execs={},[]
     class Compute:
         def put(self,lease,src,dst):puts[dst]=Path(src)
-        def connect_exec(self,lease,argv,timeout_s):
-            execs.append(argv)
+        def exec(self,lease,argv,timeout_s,env=None):
+            execs.append((argv,dict(env or {})))
             return SimpleNamespace(exit_code=0,stdout="")
+        def connect_exec(self,lease,argv,timeout_s):
+            raise AssertionError("the worker proxy carries a key, so it is started with exec and its env")
     codec=tmp_path/"codec.py";codec.write_text("# codec\n")
     protocol={"served_model":"candidate","proxy":{"codec":str(codec),"codec_sha256":"0"*64,"max_context":65536,
                                                   "max_prompt":61439,"fixed":{"max_tokens":4096}}}
@@ -221,8 +223,8 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
     original=module.wait_serve_healthy
     module.wait_serve_healthy=lambda url,**k:healthy.append(url)
     try:
-        api_base=scorer._lease_proxy(Compute(),"lease",worker_model="/job/frozen_model",
-                                     upstream="http://10.0.0.2:8000/v1",evidence=tmp_path)
+        api_base,access_key=scorer._lease_proxy(Compute(),"lease",worker_model="/job/frozen_model",
+                                                 upstream="http://10.0.0.2:8000/v1",evidence=tmp_path)
     finally:
         module.wait_serve_healthy=original
     assert api_base=="http://10.0.0.2:8123/v1" and healthy==["http://10.0.0.2:8123"]
@@ -233,8 +235,19 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
     assert config["tokenizer"]=="/job/frozen_model" and config["codec"]=="/job/proxy/codec.py"
     assert config["bind"]=="0.0.0.0" and config["port"]==8123
     assert config["max_prompt"]==61439 and config["fixed"]=={"max_tokens":4096}
-    shell=execs[-1][-1]
+    shell=execs[-1][0][-1]
     assert "/opt/vllm/bin/python" in shell and "PYTHONPATH=/job/proxy" in shell and shell.endswith("proxy.pid")
+    # The worker's proxy listens to the cluster, so it asks every completion for
+    # a key. The key reaches it on stdin: never in the argv, never in the
+    # configuration that is written to the lease and kept as evidence.
+    assert len(access_key)>=32 and "--access-key-stdin" in shell
+    assert execs[-1][1]=={hw.ACCESS_KEY_ENV:access_key}
+    assert access_key not in shell and ("$"+hw.ACCESS_KEY_ENV) in shell
+    assert access_key not in (tmp_path/"proxy.json").read_text() and "access" not in config
+    # The exec environment is the transport and the shell drops it before the
+    # proxy starts, so the running proxy has it in neither argv nor environ.
+    assert shell.index("unset "+hw.ACCESS_KEY_ENV) < shell.index("nohup")
+    assert all(access_key not in part for part in execs[-1][0])
 
 
 def _adapter(root, rank=8):
@@ -508,6 +521,7 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
     released=[]
     class Compute:
         def put(self,lease,src,dst):pass
+        def exec(self,lease,argv,timeout_s,env=None):return SimpleNamespace(exit_code=0,stdout='')
         def connect_exec(self,lease,argv,timeout_s):
             assert not released, "the proxy's records are read from the live lease"
             text="".join(json.dumps(row)+"\n" for row in rows) if argv[-1].endswith("proxy_requests.jsonl") else ""
@@ -525,9 +539,16 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
                                   proxy_placement="serving_lease",proxy_lease={"port":8123})
     monkeypatch.setattr(scorer,"_serve",
                         lambda compute,lease,candidate,evidence:("http://10.0.0.2:8000/v1","/job/m",candidate))
-    monkeypatch.setattr(scorer,"_lease_proxy",lambda *args,**kwargs:"http://10.0.0.2:8123/v1")
+    key="Tk9UX0FfUkVBTF9LRVlfanVzdF9hX3Rlc3Rfc3RyaW5n"
+    monkeypatch.setattr(scorer,"_lease_proxy",lambda *args,**kwargs:("http://10.0.0.2:8123/v1",key))
     def job(argv,**kwargs):
-        Path(argv[argv.index("--output")+1]).write_text(json.dumps({"harbor_score":0.5,"n_total":4,"n_errored_trials":0}))
+        out=Path(argv[argv.index("--output")+1])
+        out.write_text(json.dumps({"harbor_score":0.5,"n_total":4,"n_errored_trials":0}))
+        # Harbor writes the job and trial configurations it was given, agent
+        # kwargs and all, so this is where the key turns up.
+        jobs=Path(argv[argv.index("--jobs-dir")+1])/"j"/"t1";jobs.mkdir(parents=True)
+        (jobs/"config.json").write_text(json.dumps({"agent":{"kwargs":{"llm_kwargs":{"api_key":key}}}}))
+        (jobs/"result.json").write_bytes(b"\xff binary with "+key.encode()+b" in it")
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(hw.subprocess,"run",job)
     scores=scorer._score(tmp_path/"candidate",purpose="candidate")
@@ -535,6 +556,12 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
     evidence=Host.run_dir/"heval"/scores["generation"]
     assert json.loads((evidence/"candidate.json").read_text())["proxy_prompts"]==scores["proxy_prompts"]
     assert released==["lease-1"]
+    # The key the worker's proxy asked for is in nothing the job left behind.
+    leaked=[path for path in evidence.rglob("*") if path.is_file() and key.encode() in path.read_bytes()]
+    assert leaked==[] and json.loads((evidence/"redacted_files.json").read_text())==["jobs/j/t1/config.json",
+                                                                                     "jobs/j/t1/result.json"]
+    with pytest.raises(ValueError,match="shorter than"):
+        hw.redact_in_tree(evidence,"short")
 
 
 def _serve_argv(tmp_path,monkeypatch,serve):
@@ -603,3 +630,22 @@ def test_the_aime26_evaluations_serve_text_only(name):
     config=json.loads((root/"examples"/"run_configs"/name).read_text())
     serve=config["task_setup"]["options"]["evaluation"]["options"]["serve"]
     assert serve["input_modalities"]==["text"] and input_modality_args(serve)==["--language-model-only"]
+
+
+
+def test_the_serving_command_owns_the_variables_its_cache_manager_needs(tmp_path):
+    """A serving image carries no platform package, so the manager it is told to
+    import has to be the file the launch stages beside it. A configuration that
+    names either variable is refused here rather than overridden at launch."""
+    import rsiplat_evals_harbor.harbor_weights as hw
+    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    assert hw.SERVE_ENVIRONMENT_RESERVED==("PYTHONPATH","TRITON_CACHE_MANAGER")
+    options=dict(dataset={"path":"/p","sha256":"1"*64},agent={"name":"terminus-2","model_name":"openai/candidate"},
+                 environment={"type":"brainbox"},proxy={"codec":"/c.py","codec_sha256":"0"*64},
+                 harbor_python=sys.executable)
+    serve={"image":"img@sha256:"+"0"*64,"triton_cache_manager":"same_directory",
+           "environment":{"TRITON_CACHE_DIR":"/tmp/t"}}
+    assert HarborWeightsEvaluation(**options,serve=serve).serve["environment"]=={"TRITON_CACHE_DIR":"/tmp/t"}
+    for name in hw.SERVE_ENVIRONMENT_RESERVED:
+        with pytest.raises(ValueError,match="serve.environment may not set "+name):
+            HarborWeightsEvaluation(**options,serve={**serve,"environment":{**serve["environment"],name:"x"}})

@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def runtime_executor(protocol):
     return ThreadPoolExecutor(threads, thread_name_prefix="harbor-runtime")
 
 
-def build_job_config(protocol, *, api_base, jobs_dir, job_name):
+def build_job_config(protocol, *, api_base, jobs_dir, job_name, access_key=None):
     from harbor.models.job.config import DatasetConfig, JobConfig
     from harbor.models.trial.config import AgentConfig, EnvironmentConfig
     from rsiplat.harbor_environments import harbor_environment_config
@@ -49,6 +50,11 @@ def build_job_config(protocol, *, api_base, jobs_dir, job_name):
     agent = dict(protocol["agent"])
     kwargs = dict(agent.get("kwargs") or {})
     kwargs["api_base"] = api_base
+    if access_key:
+        # The proxy on a serving worker is reachable from the cluster and asks
+        # for this key. It arrives on stdin and stays in memory: the protocol
+        # file beside the scores must not carry a credential.
+        kwargs["llm_kwargs"] = {**(kwargs.get("llm_kwargs") or {}), "api_key": access_key}
     agent_fields = {key: agent[key] for key in ("name", "import_path", "skills") if agent.get(key)}
     dataset = {"path": Path(protocol["dataset"]["path"])}
     if protocol["dataset"].get("n_tasks"):
@@ -94,10 +100,11 @@ def summarize_attempts(attempts):
     return {"n_attempts_run": len(attempts), "n_retries": sum(retried.values()), "retried_by_type": retried}
 
 
-async def run(protocol, *, api_base, jobs_dir, job_name, attempts_log=None):
+async def run(protocol, *, api_base, jobs_dir, job_name, attempts_log=None, access_key=None):
     from harbor import Job
     asyncio.get_running_loop().set_default_executor(runtime_executor(protocol))
-    job = await Job.create(build_job_config(protocol, api_base=api_base, jobs_dir=jobs_dir, job_name=job_name))
+    job = await Job.create(build_job_config(protocol, api_base=api_base, jobs_dir=jobs_dir, job_name=job_name,
+                                            access_key=access_key))
     attempts = []
 
     async def record(event):
@@ -123,10 +130,15 @@ def main(argv=None):
     parser.add_argument("--job-name", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--attempts-log")
+    parser.add_argument("--access-key-stdin", action="store_true",
+                        help="read the token proxy's access key from the first line of stdin")
     args = parser.parse_args(argv)
+    access_key = sys.stdin.readline().strip() if args.access_key_stdin else None
+    if args.access_key_stdin and not access_key:
+        raise SystemExit("--access-key-stdin was given but no key arrived on stdin")
     protocol = json.loads(Path(args.protocol).read_text(encoding="utf-8"))
     scores = asyncio.run(run(protocol, api_base=args.api_base, jobs_dir=Path(args.jobs_dir), job_name=args.job_name,
-                             attempts_log=args.attempts_log))
+                             attempts_log=args.attempts_log, access_key=access_key))
     Path(args.output).write_text(json.dumps(scores, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 

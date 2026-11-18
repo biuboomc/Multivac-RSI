@@ -9,6 +9,7 @@ Broker receives the aggregate score.
 from __future__ import annotations
 
 import hashlib
+import secrets
 import shlex
 import json
 import os
@@ -45,6 +46,21 @@ PROXY_PLACEMENTS = ("control_host", "serving_lease")
 LEASE_PROXY_ROOT = PurePosixPath("/job/proxy")
 LEASE_PROXY_OPTIONS = ("python", "port", "ready_timeout_s")
 DEFAULT_LEASE_PROXY_PORT = 8100
+#: Variables the serving command sets for itself when a cache manager is asked
+#: for: the compatibility module's directory, and the manager named for the
+#: module as it is staged there. A configuration that sets either in
+#: ``serve.environment`` is refused rather than overridden, because it would read
+#: as choosing the manager while the launch quietly replaced it -- and a manager
+#: named for a module of the platform's own package cannot be imported on a
+#: serving image that has no platform package in it (the OSWorld serving lease
+#: exited 15 s in with ModuleNotFoundError, after its weights were already up).
+SERVE_ENVIRONMENT_RESERVED = ("PYTHONPATH", "TRITON_CACHE_MANAGER")
+#: The shortest secret :func:`redact_in_tree` will take. Anything shorter is a
+#: mistake, not a key, and replacing it would damage unrelated bytes.
+MIN_SCRUBBED_SECRET = 16
+#: The variable the serving worker's proxy reads its access key from. The compute
+#: backend exports it over the channel's stdin, so it never reaches an argv.
+ACCESS_KEY_ENV = "RSI_HARBOR_PROXY_ACCESS_KEY"
 #: The inputs an evaluation may declare it sends its served model
 #: (``serve.input_modalities``). Text is always one of them.
 INPUT_MODALITIES = ("text", "image", "video", "audio")
@@ -90,6 +106,40 @@ def input_modality_args(serve):
             raise ValueError(f"serve.input_modalities and server_args {str(arg).split('=', 1)[0]} both decide "
                              "which inputs the server accepts; declare one of them")
     return list(TEXT_ONLY_SERVER_ARGS) if declared == ["text"] else []
+
+
+def redact_in_tree(root, secret, replacement=b"[redacted]"):
+    """Replace every occurrence of ``secret`` under ``root``; return the files changed.
+
+    By value, never by prefix or key name: what has to disappear is this one
+    string, and the files it reaches are not ones this plugin writes. Harbor
+    serializes a whole job configuration into ``jobs/<job>/config.json`` and
+    into every trial's own ``config.json`` and ``result.json``, redacting the
+    environment and not the agent's kwargs -- and the terminal agent copies its
+    model settings into the trajectory. The access key is one of those kwargs,
+    because that is how an OpenAI-compatible client authenticates. So it is
+    removed from the tree afterwards, before anything is read, copied into a
+    receipt or quoted in a journal.
+
+    Bytes rather than text: a file this walks may be a log with undecodable
+    bytes in it, and a key that survived in one would be a key that leaked.
+    """
+    needle = str(secret).encode()
+    if len(needle) < MIN_SCRUBBED_SECRET:
+        # A short string would match text that is not the secret and destroy it;
+        # the key this scrubs is 43 characters of base64url.
+        raise ValueError("refusing to scrub a secret shorter than %d bytes: it would match "
+                         "content that is not the secret" % MIN_SCRUBBED_SECRET)
+    changed = []
+    for path in sorted(Path(root).rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        data = path.read_bytes()
+        if needle not in data:
+            continue
+        path.write_bytes(data.replace(needle, replacement))
+        changed.append(str(path.relative_to(root)))
+    return changed
 
 
 def is_adapter_candidate(path):
@@ -434,7 +484,7 @@ class HarborWeightsScorer:
         return proxy, json.loads(line)["listening"]
 
     def _lease_proxy(self, compute, lease, *, worker_model, upstream, evidence, fixed=None, system=None):
-        """Start the token proxy on the serving worker; return its api_base.
+        """Start the token proxy on the serving worker; return its api_base and access key.
 
         The proxy is the same pinned code wherever it runs, so this does not
         change what the model is asked: it changes whose memory renders and
@@ -443,7 +493,14 @@ class HarborWeightsScorer:
 
         The endpoint is reachable from the cluster, as the serving worker's own
         endpoint already is; the trials reach the model through the Host's job
-        runner, never from their sandboxes.
+        runner, never from their sandboxes. Reachable means reachable by anything
+        on the cluster, so this placement generates an access key the proxy
+        requires of every completion. The key is generated here, handed to the
+        worker through the exec environment -- which the compute backend sends
+        over the channel's stdin rather than in a command line -- and from there
+        into the proxy's own stdin. It is never written to the proxy
+        configuration, the evidence, a log or an argument vector, and the Host
+        keeps it only in memory, for this evaluation's job runner.
         """
         root = LEASE_PROXY_ROOT
         compute.put(lease, stage_runtime(evidence / "lease_runtime") / "rsiplat", str(root / "rsiplat"))
@@ -454,19 +511,31 @@ class HarborWeightsScorer:
                   "bind": "0.0.0.0", "log": str(root / "proxy_requests.jsonl")}
         (evidence / "proxy.json").write_text(json.dumps(config, indent=2) + "\n")
         compute.put(lease, evidence / "proxy.json", str(root / "proxy.json"))
+        access_key = secrets.token_urlsafe(32)
         argv = [self.proxy_lease.get("python") or self.serve.get("python", "python3"), "-m",
-                "rsiplat.harbor_runtime.token_sampling_proxy", "--config", str(root / "proxy.json")]
-        # Background it so connect_exec returns; the health check gates the job.
-        shell = (f"PYTHONPATH={root} nohup " + " ".join(shlex.quote(part) for part in argv)
+                "rsiplat.harbor_runtime.token_sampling_proxy", "--config", str(root / "proxy.json"),
+                "--access-key-stdin"]
+        # Background it so the exec returns; the health check gates the job.
+        #
+        # The exec environment is only the transport: the backend exports it into
+        # the one shell it starts, and that shell copies the value into a
+        # variable it does not export, unsets the exported one, and pipes the
+        # copy into the proxy's stdin. So the key is in no argv and in no
+        # /proc/<pid>/environ of the proxy -- only in the shell that dies with
+        # the launch.
+        shell = (f'k="${ACCESS_KEY_ENV}"; unset {ACCESS_KEY_ENV}; '
+                 + 'printf "%s\\n" "$k" | '
+                 + f"PYTHONPATH={root} nohup "
+                 + " ".join(shlex.quote(part) for part in argv)
                  + f" > {root}/proxy.log 2>&1 & echo $! > {root}/proxy.pid")
-        result = compute.connect_exec(lease, ["bash", "-lc", shell], timeout_s=60)
+        result = compute.exec(lease, ["bash", "-lc", shell], 60, env={ACCESS_KEY_ENV: access_key})
         if result.exit_code != 0:
             raise RuntimeError("Harbor token proxy launch on the serving worker failed")
         url = f"http://{urllib.parse.urlsplit(upstream).hostname}:{port}"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         wait_serve_healthy(url, opener=opener.open, interval_s=5,
                            deadline_s=float(self.proxy_lease.get("ready_timeout_s", 600)))
-        return url + "/v1"
+        return url + "/v1", access_key
 
     def _collect_lease_proxy(self, compute, lease, evidence):
         """Keep the worker proxy's records and output with the rest of the evidence."""
@@ -503,14 +572,15 @@ class HarborWeightsScorer:
         lease = self.host.request_deploy(generation, gpu=int(self.serve.get("gpu", 1)), cpu=float(self.serve.get("cpu", 8)),
                                          mem_gb=int(self.serve.get("mem_gb", 120)), image=self.serve["image"],
                                          timeout_s=int(self.execution_timeout_s), wait_timeout_s=self.queue_timeout_s)
-        proxy, collected = None, False
+        proxy, collected, access_key = None, False, None
         started = time.time()
         try:
             upstream, worker_model, tokenizer = self._serve(compute, lease, candidate, evidence)
             if self.proxy_placement == "serving_lease":
-                api_base = self._lease_proxy(compute, lease, worker_model=worker_model, upstream=upstream,
-                                             evidence=evidence, fixed=variant.get("fixed"),
-                                             system=variant.get("system"))
+                api_base, access_key = self._lease_proxy(compute, lease, worker_model=worker_model,
+                                                         upstream=upstream, evidence=evidence,
+                                                         fixed=variant.get("fixed"),
+                                                         system=variant.get("system"))
             else:
                 proxy, api_base = self._host_proxy(tokenizer, upstream=upstream, evidence=evidence, env=env,
                                                    fixed=variant.get("fixed"), system=variant.get("system"))
@@ -518,12 +588,28 @@ class HarborWeightsScorer:
             job = self.job_protocol(evidence / "environment_records.jsonl", variant, split=split)
             (evidence / "protocol.json").write_text(json.dumps(job, indent=2) + "\n")
             with (evidence / "job.log").open("w") as log:
-                result = subprocess.run([self.harbor_python, "-m", "rsiplat.harbor_runtime.job_runner", "--protocol",
-                                         str(evidence / "protocol.json"), "--api-base", api_base, "--jobs-dir",
-                                         str(evidence / "jobs"), "--job-name", generation, "--output",
-                                         str(evidence / "scores.json"), "--attempts-log",
-                                         str(evidence / "trial_attempts.jsonl")], stdout=log, stderr=subprocess.STDOUT,
-                                        stdin=subprocess.DEVNULL, env=env, timeout=self.execution_timeout_s)
+                runner = [self.harbor_python, "-m", "rsiplat.harbor_runtime.job_runner", "--protocol",
+                          str(evidence / "protocol.json"), "--api-base", api_base, "--jobs-dir",
+                          str(evidence / "jobs"), "--job-name", generation, "--output",
+                          str(evidence / "scores.json"), "--attempts-log",
+                          str(evidence / "trial_attempts.jsonl")]
+                # The key goes to the runner the same way it went to the proxy:
+                # on stdin, so the protocol it writes beside the scores does not
+                # carry it and neither does its command line.
+                try:
+                    result = subprocess.run(runner + (["--access-key-stdin"] if access_key else []),
+                                            stdout=log, stderr=subprocess.STDOUT, env=env,
+                                            input=(access_key + "\n") if access_key else None, text=bool(access_key),
+                                            **({} if access_key else {"stdin": subprocess.DEVNULL}),
+                                            timeout=self.execution_timeout_s)
+                finally:
+                    # Before the scores, the trial records or the log are read:
+                    # a failed scrub fails the evaluation rather than leave the
+                    # key in a file something else will copy.
+                    if access_key:
+                        redacted = redact_in_tree(evidence, access_key)
+                        (evidence / "redacted_files.json").write_text(
+                            json.dumps(sorted(redacted), indent=2) + "\n", encoding="utf-8")
             if result.returncode != 0 or not (evidence / "scores.json").is_file():
                 raise RuntimeError("Harbor job failed; see Host job.log")
             scores = json.loads((evidence / "scores.json").read_text())
@@ -557,6 +643,11 @@ class HarborWeightsScorer:
             if self.proxy_placement == "serving_lease" and not collected:
                 # Before the release takes the worker, and with it the proxy.
                 self._collect_lease_proxy(compute, lease, evidence)
+            if access_key:
+                # Again: the worker proxy's own output arrives after the first
+                # pass, and a path that raised before that pass still must not
+                # leave the key in a file.
+                redact_in_tree(evidence, access_key)
             if proxy is not None and proxy.poll() is None:
                 proxy.terminate()
                 try:

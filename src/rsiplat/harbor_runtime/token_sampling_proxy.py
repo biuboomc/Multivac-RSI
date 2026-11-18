@@ -340,6 +340,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     access_key = sys.stdin.readline().strip() if args.access_key_stdin else None
+    if args.access_key_stdin and not access_key:
+        # Otherwise the caller asked for a key, got none, and served every
+        # request on an address the whole cluster can reach.
+        raise SystemExit("--access-key-stdin was given but no key arrived on stdin")
     from transformers import AutoTokenizer
     sampler = TokenSampler(tokenizer=AutoTokenizer.from_pretrained(config["tokenizer"]),
                            codec=load_codec(config["codec"], config["codec_sha256"]), upstream=config["upstream"],

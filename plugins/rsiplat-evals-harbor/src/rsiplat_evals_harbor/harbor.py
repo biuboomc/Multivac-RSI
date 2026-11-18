@@ -119,6 +119,14 @@ class HarborWeightsEvaluation:
         if any(not isinstance(k, str) or not k or v is not None and not Path(str(v)).expanduser().is_absolute()
                for k, v in (credential_files or {}).items()):
             raise ValueError("credential_files map environment names to absolute Host paths or null (controller env)")
+        serve_environment = (serve or {}).get("environment") or {}
+        if isinstance(serve_environment, dict):
+            from rsiplat_evals_harbor.harbor_weights import SERVE_ENVIRONMENT_RESERVED
+            reserved = sorted(set(serve_environment) & set(SERVE_ENVIRONMENT_RESERVED))
+            if reserved:
+                raise ValueError("serve.environment may not set %s: the serving command sets them for the "
+                                 "Triton cache manager it stages, so a configured value would be replaced"
+                                 % ", ".join(reserved))
         self.adapter_base = None
         if adapter_base:
             # Checked here rather than at bind, so a run whose base is missing
