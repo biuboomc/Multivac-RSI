@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -549,7 +550,11 @@ def test_all_tasks_profile_prepares_a_full_pinned_protocol(tmp_path):
         proxy_advertise_host="host.docker.internal",
         driver=_driver(),
         driver_transport=_transport(),
-        **_container_device(),
+        # 60 tasks need four units and a lease that outlasts their share; the
+        # refusal when they do not is its own test below.
+        concurrency=4,
+        container_compute={"backend": "containers-test"},
+        container_unit={"image": "unit@sha256:" + "c" * 64, "cpu": 8, "mem_gb": 16, "wall_s": 28800},
     )
     evaluation = {
         "split": "domains_n2_v1",
@@ -566,6 +571,10 @@ def test_all_tasks_profile_prepares_a_full_pinned_protocol(tmp_path):
     assert len(plugin.tasks) == 60
     assert fields["split"] == "all_tasks_v1"
     assert fields["evaluator_runtime"]["task_profile"] == "all_tasks_v1"
+    # A round of four units is not the round of one that measured the
+    # reference, so the fingerprint and the frozen protocol carry it.
+    assert plugin.concurrency == 4
+    assert module.evaluator_fingerprint({"concurrency": 4}) != module.evaluator_fingerprint({"concurrency": 1})
 
 
 def test_plugin_prepare_overrides_the_package_default_split(tmp_path):
@@ -1071,8 +1080,18 @@ def _endpoint(module):
     return module.ProxyEndpoint("http://127.0.0.1:18790/v1", "agent-scope-key", "glm-5.3-flash", "agent-scope")
 
 
-def test_a_task_that_runs_out_of_its_own_deadline_is_a_scored_zero(tmp_path):
-    """A deadline the task declares itself is part of the task, not an environment fault."""
+def test_a_task_that_runs_out_of_its_own_deadline_is_graded_as_upstream_grades_it(tmp_path):
+    """A deadline the task declares itself is part of the task, not an environment fault.
+
+    And the partial workspace is what upstream WildClawBench grades. Its
+    OpenClaw runner waits for the agent, and on ``subprocess.TimeoutExpired``
+    kills it and returns the execution with ``error=None``
+    (src/agents/openclaw/runner.py at commit 8e1fde74); ``grade_the_task``
+    then runs the task's automated checks, because it skips them only when
+    that error is set. So a cut-off run is graded on what it left behind, and
+    this evaluator does the same -- a hard zero here would be a different
+    measurement wearing the benchmark's name.
+    """
     module = _runner_module()
     runner, task, seen = _routing_runner(tmp_path, module)
     # Nothing cut the declared deadline short: not task_timeout_s, and not
@@ -1082,19 +1101,31 @@ def test_a_task_that_runs_out_of_its_own_deadline_is_a_scored_zero(tmp_path):
     [result] = runner.evaluate(_workspace(tmp_path / "candidate"), [task], _endpoint(module),
                                evidence_dir=tmp_path / "evidence")
     assert result.agent_timed_out is True and result.error is None
-    # Scored and zero: the run had all the time the task allows. The cut-off
-    # workspace still never reaches the checker, so the zero is the deadline's,
-    # not a partial grade.
-    assert result.scored is True and result.overall_score == 0.0
-    assert result.score == {"overall_score": 0.0, "deadline": "task_timeout"}
-    assert seen["grade_env"] is None
+    # Scored, by the checker, on the workspace the cut-off run left.
+    assert result.scored is True and seen["grade_env"] is not None
+    assert result.overall_score == pytest.approx(1.0)
     evidence = json.loads((tmp_path / "evidence/task-safety_task/result.json").read_text(encoding="utf-8"))
     assert evidence["agent_timed_out"] is True and evidence["scored"] is True
     assert evidence["agent_exit_code"] == 0 and evidence["error"] is None
     assert module.aggregate_task_results([result]) == {
-        "overall_score": 0.0, "scored_task_rate": 1.0, "agent_error_rate": 0.0,
+        "overall_score": 1.0, "scored_task_rate": 1.0, "agent_error_rate": 0.0,
     }
     assert _adapter_module().task_outcome(result) == "scored"
+
+
+def test_the_shared_verdict_is_what_decides_whose_deadline_it_was(tmp_path):
+    """One function answers it, so the runner and the outer harness cannot disagree."""
+    from rsiplat import deadline
+
+    assert deadline.deadline_verdict(timed_out=False, failed=False, declared_s=60, effective_s=60) == "ok"
+    assert deadline.deadline_verdict(timed_out=True, failed=False, declared_s=60, effective_s=60) == "deadline"
+    assert deadline.deadline_verdict(timed_out=True, failed=False, declared_s=60, effective_s=40) == "truncated"
+    # A failure that is not the deadline's outranks both, so every run lands
+    # in exactly one class.
+    assert deadline.deadline_verdict(timed_out=True, failed=True, declared_s=60, effective_s=40) == "error"
+    for bad in (0, -1, None, True, "60"):
+        with pytest.raises(ValueError, match="must be a positive number"):
+            deadline.deadline_verdict(timed_out=True, failed=False, declared_s=bad, effective_s=60)
 
 
 def test_the_model_timeout_cutting_a_task_short_is_an_error_too(tmp_path):
@@ -1324,3 +1355,260 @@ def test_a_pairing_the_protocol_names_badly_is_refused(tmp_path):
 def test_a_paired_evaluation_declares_that_its_protocol_measures_a_reference_first(tmp_path):
     module = _adapter_module()
     assert module.WildClawBenchEvaluation.paired_reference_required is True
+
+
+# --------------------------------------------------------------------------
+# several task units in one round (concurrency)
+# --------------------------------------------------------------------------
+def _unit_runner(name, seen, *, fails=False):
+    class Runner:
+        def evaluate(self, candidate, tasks, endpoint, *, evidence_dir, judge=None):
+            seen.append((name, [task.id for task in tasks], endpoint, judge))
+            if fails:
+                raise RuntimeError("unit " + name + " lost its lease")
+            return [SimpleNamespace(task_id=task.id, unit=name) for task in tasks]
+
+    return Runner()
+
+
+def _tasks(count):
+    return [SimpleNamespace(id="t%d" % index, timeout_seconds=60) for index in range(1, count + 1)]
+
+
+def test_every_task_runs_once_and_the_results_come_back_in_the_task_sets_order(tmp_path):
+    module = _adapter_module()
+    seen = []
+    units = [(_unit_runner("a", seen), "endpoint-a", None), (_unit_runner("b", seen), "endpoint-b", "judge-b")]
+    tasks = _tasks(5)
+    results = module.evaluate_in_parallel(units, "candidate", tasks, evidence_dir=tmp_path)
+    # Round robin over the units, each unit with its own endpoint.
+    assert sorted((name, tuple(ids)) for name, ids, _endpoint, _judge in seen) == [
+        ("a", ("t1", "t3", "t5")), ("b", ("t2", "t4"))]
+    assert [(name, endpoint, judge) for name, _ids, endpoint, judge in sorted(seen)] == [
+        ("a", "endpoint-a", None), ("b", "endpoint-b", "judge-b")]
+    # The order the round reports is the task set's own, not the order the
+    # units finished in.
+    assert [result.task_id for result in results] == ["t1", "t2", "t3", "t4", "t5"]
+    assert [result.unit for result in results] == ["a", "b", "a", "b", "a"]
+
+
+def test_one_unit_failing_fails_the_round_rather_than_scoring_part_of_it(tmp_path):
+    module = _adapter_module()
+    seen = []
+    units = [(_unit_runner("a", seen), "endpoint-a", None),
+             (_unit_runner("b", seen, fails=True), "endpoint-b", None)]
+    with pytest.raises(RuntimeError, match="unit b lost its lease"):
+        module.evaluate_in_parallel(units, "candidate", _tasks(4), evidence_dir=tmp_path)
+
+
+def test_a_unit_that_skips_a_task_is_an_incomplete_round(tmp_path):
+    module = _adapter_module()
+
+    class Partial:
+        def evaluate(self, candidate, tasks, endpoint, *, evidence_dir, judge=None):
+            return [SimpleNamespace(task_id=task.id) for task in tasks[:-1]]
+
+    with pytest.raises(ValueError, match="round is incomplete: no result for t3"):
+        module.evaluate_in_parallel([(Partial(), "a", None), (Partial(), "b", None)],
+                                    "candidate", _tasks(4), evidence_dir=tmp_path)
+
+
+def test_one_unit_runs_the_whole_set_exactly_as_it_did_before(tmp_path):
+    module = _adapter_module()
+    seen = []
+    results = module.evaluate_in_parallel([(_unit_runner("only", seen), "endpoint", "judge")],
+                                          "candidate", _tasks(3), evidence_dir=tmp_path)
+    assert [ids for _name, ids, _endpoint, _judge in seen] == [["t1", "t2", "t3"]]
+    assert [result.task_id for result in results] == ["t1", "t2", "t3"]
+
+
+def test_leases_are_all_held_or_all_released(monkeypatch):
+    """A round either has the units it was configured with or does not run."""
+    from contextlib import contextmanager
+
+    module = _adapter_module()
+    held, released = [], []
+
+    @contextmanager
+    def lease(container_host, unit, *, label="wildclaw"):
+        if len(held) == 2:
+            raise RuntimeError("the device has no capacity")
+        held.append(label)
+        try:
+            yield ("compute", label, "boxes")
+        finally:
+            released.append(label)
+
+    monkeypatch.setattr(module, "container_lease", lease)
+    with pytest.raises(RuntimeError, match="no capacity"):
+        with module.container_leases(object(), {"image": "unit"}, count=4):
+            raise AssertionError("the round must not start without its units")
+    assert held == ["wildclaw-1", "wildclaw-2"] and sorted(released) == sorted(held)
+    # And when they are all there, the round gets one entry per unit.
+    held.clear()
+    released.clear()
+    with module.container_leases(object(), {"image": "unit"}, count=2) as leases:
+        assert [item[1] for item in leases] == ["wildclaw-1", "wildclaw-2"]
+    assert sorted(released) == ["wildclaw-1", "wildclaw-2"]
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.0, True, "4"])
+def test_a_concurrency_that_is_not_a_count_is_refused(bad):
+    module = _adapter_module()
+    with pytest.raises(ValueError, match="concurrency must be a positive integer"):
+        module.concurrency_option(bad)
+    assert module.concurrency_option(None) == 1 and module.concurrency_option(4) == 4
+
+
+def test_a_lease_that_cannot_outlast_the_round_is_refused_at_launch(tmp_path):
+    """The wall is checked where it can still be changed, not when the lease ends."""
+    module = _adapter_module()
+    settings = module.RunnerSettings(image="wildclaw@sha256:" + "1" * 64, proxy_advertise_host="h",
+                                     task_timeout_s=1200, warmup_timeout_s=300, grader_timeout_s=180)
+    tasks = [SimpleNamespace(id="t%d" % index, timeout_seconds=1200) for index in range(60)]
+    # 15 tasks on one of four units: 15 * (1200 + 300 + 180 + 120) + 1800.
+    assert module.lease_wall_requirement(tasks, settings=settings, concurrency=4) == (28800, 15)
+    assert module.lease_wall_requirement(tasks, settings=settings, concurrency=1)[0] == 109800
+    module.assert_lease_wall_fits(tasks, settings=settings, concurrency=4,
+                                  unit={"wall_s": 28800})
+    with pytest.raises(ValueError, match="cannot hold this profile's worst case: 15 of the 60 tasks"):
+        module.assert_lease_wall_fits(tasks, settings=settings, concurrency=4, unit={"wall_s": 28799})
+    with pytest.raises(ValueError, match="run on one of 1 unit"):
+        module.assert_lease_wall_fits(tasks, settings=settings, concurrency=1, unit={"wall_s": 21600})
+
+
+def test_the_byte_limit_names_the_real_size_and_not_a_private_file(tmp_path):
+    module = _runner_module()
+    tree = tmp_path / "tree"
+    (tree / "gt").mkdir(parents=True)
+    (tree / "exec").mkdir()
+    (tree / "exec/small.txt").write_text("x" * 10, encoding="utf-8")
+    (tree / "exec/also.txt").write_text("x" * 100, encoding="utf-8")
+    (tree / "gt/answer.txt").write_text("y" * 4000, encoding="utf-8")
+    with pytest.raises(ValueError) as refusal:
+        module._safe_tree_manifest(tree, max_bytes=1000, label="task workspace")
+    message = str(refusal.value)
+    # The real tree, not the running total at the file that tripped it.
+    assert "the tree holds 4110 bytes in 3 files" in message
+    # The ground truth is Host-only verifier input: its directory may be named,
+    # its files may not.
+    assert "gt/ (private verifier input)" in message
+    assert "answer.txt" not in message
+
+
+def test_a_pip_answer_that_will_not_change_is_reported_at_once(monkeypatch):
+    """Two backoffs for an index that will say "no such version" again is 20 s of nothing."""
+    module = _runner_module()
+    monkeypatch.setattr(module, "GRADER_DEPS_BACKOFF_S", (0.0,))
+    runner = module.WildClawOpenClawRunner.__new__(module.WildClawOpenClawRunner)
+    runner.settings = module.RunnerSettings(image="img@sha256:" + "0" * 64, proxy_advertise_host="control.test")
+    proxy = module.ProxyEndpoint("http://127.0.0.1:18790/v1", "k", "m", "s")
+    task = SimpleNamespace(env_names=(), warmup=("pip install nosuchpkg==9.9.9",))
+    attempts = []
+
+    def failing(name, argv, **options):
+        attempts.append(argv[-1])
+        return module.CommandResult(
+            1, "",
+            "ERROR: Could not find a version that satisfies the requirement nosuchpkg==9.9.9\n"
+            "ERROR: No matching distribution found for nosuchpkg==9.9.9\n", False)
+
+    runner._exec = failing
+    with pytest.raises(module.DockerCommandError, match="after 1 attempt; its answer will not change"):
+        runner._install_grader_dependencies("verifier", task, proxy, secrets=())
+    assert len(attempts) == 1
+
+    # A transport failure is still retried to the configured limit.
+    attempts.clear()
+
+    def flaky(name, argv, **options):
+        attempts.append(argv[-1])
+        return module.CommandResult(1, "", "Connection reset by peer while fetching the wheel\n", False)
+
+    runner._exec = flaky
+    with pytest.raises(module.DockerCommandError, match="after 3 attempts"):
+        runner._install_grader_dependencies("verifier", task, proxy, secrets=())
+    assert len(attempts) == module.GRADER_DEPS_ATTEMPTS
+
+
+def test_an_outer_builder_that_runs_out_of_its_own_time_is_a_scored_zero(tmp_path):
+    """The profile had the time it declares; failing to use it is its result, not infrastructure failing."""
+    module = _outer_module()
+    baseline, candidate = _workspace(tmp_path / "baseline"), _workspace(tmp_path / "candidate")
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "outer-baseline-digest" if Path(path) == baseline else "outer-candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            if baseline:
+                return module.OuterHarnessScore(
+                    (module.TaskResult("task", 0.4, True, 0, False, None, 1.0),),
+                    {"status": "ok", "turn_status": "ok",
+                     "generated_harness": {"files": ["AGENTS.md"], "size_bytes": 32}})
+            return module.OuterHarnessScore(
+                (), {"status": "deadline", "turn_status": "deadline",
+                     "deadline": "outer_session_timeout_s", "session_timeout_s": 7200},
+                builder_deadline=True)
+
+    adapter = module.WildClawBenchOuterHarnessAdapter(
+        FakeScorer(), fingerprint="outer-fp", split="smoke",
+        baseline_receipt_path=tmp_path / "baseline-receipt.json")
+    adapter.score(baseline, {"split": "smoke", "execution_context": {
+        "purpose": "reference", "candidate_sha256": "outer-baseline-digest"}}, run_dir=tmp_path / "reference")
+    receipt = adapter.score(candidate, {"split": "smoke", "execution_context": {
+        "purpose": "candidate", "candidate_sha256": "outer-candidate-digest"}}, run_dir=tmp_path / "candidate-eval")
+    # Scored, and zero, like a target task that reaches its own deadline: the
+    # round is comparable, and what it says is that this profile produced
+    # nothing in its time.
+    assert receipt.metrics["overall_score"] == 0.0 and receipt.metrics["scored_task_rate"] == 1.0
+    assert receipt.metrics["agent_error_rate"] == 0.0
+    assert receipt.metrics["overall_score_gain"] == pytest.approx(-0.4)
+    assert receipt.metrics["paired_scored_gain"] == 0.0
+    assert receipt.metadata["builder_deadline"] == "outer_session_timeout_s"
+    assert receipt.metadata["tasks"] == 0
+
+
+def test_the_outer_candidate_is_paired_with_the_outer_reference_round(tmp_path):
+    """The outer arms are paired task by task too, on the target rounds they ran."""
+    module = _outer_module()
+    runner = _runner_module()
+    baseline, candidate = _workspace(tmp_path / "baseline"), _workspace(tmp_path / "candidate")
+
+    def _record(round_dir, score):
+        task = round_dir / "target_evaluation/task-task"
+        task.mkdir(parents=True)
+        (task / "result.json").write_text(json.dumps(
+            {"task_id": "task", "overall_score": score, "scored": True}), encoding="utf-8")
+        return round_dir
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "outer-baseline-digest" if Path(path) == baseline else "outer-candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            score = 0.4 if baseline else 0.7
+            return module.OuterHarnessScore(
+                (runner.TaskResult("task", score, True, 0, False, None, 1.0),),
+                {"status": "ok", "turn_status": "ok",
+                 "generated_harness": {"files": ["AGENTS.md"], "size_bytes": 32}})
+
+    adapter = module.WildClawBenchOuterHarnessAdapter(
+        FakeScorer(), fingerprint="outer-fp", split="smoke",
+        baseline_receipt_path=tmp_path / "heval/baseline-receipt.json")
+    reference = _record(tmp_path / "reference", 0.45)
+    adapter.score(baseline, {"split": "smoke", "execution_context": {
+        "purpose": "reference", "candidate_sha256": "outer-baseline-digest"}}, run_dir=reference)
+    receipt = adapter.score(candidate, {"split": "smoke", "execution_context": {
+        "purpose": "candidate", "candidate_sha256": "outer-candidate-digest",
+        "paired_reference": {"receipt_label": "generation_harness", "run_dir": str(reference)}}},
+        run_dir=_record(tmp_path / "candidate-eval", 0.7))
+    # 0.7 - 0.45 over the one task both arms scored, from the reference round
+    # the protocol named rather than whatever receipt is on disk.
+    assert receipt.metrics["paired_scored_gain"] == pytest.approx(0.25)
+    assert receipt.metadata["paired_scored_tasks"] == 1
+    assert module.WildClawBenchOuterHarnessEvaluation.paired_reference_required is True

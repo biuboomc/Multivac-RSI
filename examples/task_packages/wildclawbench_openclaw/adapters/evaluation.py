@@ -7,6 +7,7 @@ model proxy; a second fresh container grades a reconstructed workspace delta.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 import hashlib
@@ -99,6 +100,60 @@ def round_task_scores(round_dir: str | Path) -> dict[str, tuple[float, bool]]:
             raise ValueError("WildClaw task record has no task id and overall_score: " + path.parent.name)
         out[task_id] = (float(score), bool(record.get("scored")))
     return out
+
+
+def _bound_reference_digest(scorer) -> str | None:
+    """The digest of the reference this scorer is bound to, when it is bound to one."""
+    reference = getattr(scorer, "baseline_reference", None)
+    return None if reference is None else scorer.candidate_digest(reference)
+
+
+def checked_reference_receipt(receipt: Mapping[str, object], *, fingerprint: str, what: str,
+                             expected_model: str | None = None) -> Mapping[str, object]:
+    """A reference round's receipt, checked to be this protocol's and this reference's.
+
+    Shared by the target evaluation and the outer-harness one, which measure
+    the same task set under their own protocols: the check is the same, and two
+    copies of it drifted apart once already.
+    """
+    if receipt.get("evaluator_fingerprint") != fingerprint:
+        raise ValueError("WildClaw %s was measured under a different protocol" % what)
+    if expected_model is not None and receipt.get("model_fingerprint") != expected_model:
+        raise ValueError("WildClaw %s differs from the bound reference workspace" % what)
+    return receipt
+
+
+def paired_reference_round(context: Mapping[str, object], *, fingerprint: str,
+                           expected_model: str | None = None):
+    """The reference measurement this one is paired with, as (round dir, receipt).
+
+    None when the protocol named none, and then the shared baseline receipt is
+    the only reference there is. When it did name one, this reads that round's
+    own receipt and leaves its per-task records where they are, so a protocol
+    that measures the reference k times pairs candidate repeat i with reference
+    repeat i -- not with whichever reference round happened to write the shared
+    baseline file last.
+    """
+    paired = context.get("paired_reference")
+    if paired is None:
+        return None
+    run_dir = paired.get("run_dir") if isinstance(paired, Mapping) else None
+    if not isinstance(run_dir, str) or not run_dir:
+        raise ValueError("WildClaw paired reference must say where its round is")
+    receipt = Path(run_dir) / "receipt.json"
+    if not receipt.is_file():
+        raise ValueError("WildClaw paired reference round has no receipt")
+    return Path(run_dir), checked_reference_receipt(
+        json.loads(receipt.read_text(encoding="utf-8")), fingerprint=fingerprint,
+        what="paired reference receipt", expected_model=expected_model)
+
+
+def baseline_round_dir(baseline: Mapping[str, object]) -> Path:
+    """Where the reference round left its per-task records, from its receipt."""
+    artifact = baseline.get("artifact")
+    if not isinstance(artifact, str) or not artifact:
+        raise ValueError("WildClaw baseline receipt does not say where its round is")
+    return Path(artifact).parent
 
 
 def paired_scored_gain(results: Sequence[TaskResult], reference_dir: str | Path) -> tuple[float, int]:
@@ -244,6 +299,144 @@ def container_device_config(container_compute, container_unit, *, cpu: float, me
     return ({"backend": container_compute["backend"], "options": dict(container_compute.get("options", {}))}, unit)
 
 
+#: What one task costs a lease beyond its own deadline: copying the task
+#: workspace in and the changed tree out. The warmup and the checker have
+#: their own configured bounds and are counted from those.
+TASK_OVERHEAD_S = 120
+#: What a lease costs before and after its tasks: the nested daemon coming up,
+#: the evaluated image loading, and the release.
+LEASE_SETUP_S = 1800
+
+
+@contextmanager
+def container_lease(container_host, unit: Mapping[str, object], *, label: str = "wildclaw"):
+    """One lease on the container device and its nested-container handle, released whatever happens."""
+    from rsiplat.compute.containers import LeaseContainers
+    from rsiplat.compute.lease import LeaseSpec, Role
+    from rsiplat.compute.readiness import wait_compute_ready
+
+    if container_host is None:
+        raise RuntimeError("WildClaw scorer has no container device bound")
+    compute = container_host.host_compute()
+    lease = compute.request(LeaseSpec(Role.WORKER, str(unit["image"]), int(unit["wall_s"]), cpu=unit["cpu"],
+                                      mem_gb=unit["mem_gb"], label=label + "-containers"))
+    try:
+        wait_compute_ready(compute, lease, unit["ready_timeout_s"])
+        boxes = LeaseContainers.on_lease(compute, lease, label=label)
+        try:
+            yield compute, lease, boxes
+        finally:
+            boxes.close()
+    finally:
+        compute.release(lease)
+
+
+@contextmanager
+def container_leases(container_host, unit: Mapping[str, object], *, count: int, label: str = "wildclaw"):
+    """``count`` leases on the container device, every one released whatever happens.
+
+    Concurrency is more units of the same shape rather than a bigger unit: one
+    task holds its own target container and its own verifier container, and the
+    device's CPU and memory bounds are per unit, so N tasks at once is N units.
+
+    The leases are requested one after another, so N of them wait N times in
+    the worst case; that is paid once a round rather than once a task. If one
+    cannot be acquired, the stack releases the ones already held -- a round
+    that cannot have its units does not run on some of them, because an
+    aggregate over part of the task set is a different quantity wearing the
+    same name.
+    """
+    if type(count) is not int or count < 1:
+        raise ValueError("WildClaw concurrency must be a positive integer")
+    with ExitStack() as stack:
+        yield [stack.enter_context(container_lease(container_host, unit, label=label + "-" + str(index + 1)))
+               for index in range(count)]
+
+
+def lease_wall_requirement(tasks, *, settings, concurrency: int) -> tuple[int, int]:
+    """The longest one lease can be busy, and how many tasks that share holds.
+
+    Every bound at its maximum, because the lease has to outlast the worst
+    case: a lease that ends mid-round takes its tasks with it, and a round
+    missing tasks is not the measurement the protocol describes. The full
+    WildClaw set declares 52,860 s of deadlines over 60 tasks, so one lease
+    running them all needs over 25 h -- a 6 h lease loses the round somewhere
+    around its twelfth task, with nothing in the configuration saying so
+    beforehand.
+    """
+    cost = [min(task.timeout_seconds, settings.task_timeout_s)
+            + settings.warmup_timeout_s + settings.grader_timeout_s + TASK_OVERHEAD_S
+            for task in tasks]
+    shares = [cost[index::concurrency] for index in range(concurrency)]
+    worst = max(range(len(shares)), key=lambda index: sum(shares[index]))
+    return int(sum(shares[worst]) + LEASE_SETUP_S), len(shares[worst])
+
+
+def assert_lease_wall_fits(tasks, *, settings, unit: Mapping[str, object], concurrency: int) -> None:
+    """Refuse at launch a profile whose worst case does not fit the lease it asks for."""
+    required, count = lease_wall_requirement(tasks, settings=settings, concurrency=concurrency)
+    wall = int(unit["wall_s"])
+    if required > wall:
+        raise ValueError(
+            "WildClaw container_unit.wall_s %d s cannot hold this profile's worst case: %d of the %d "
+            "tasks run on one of %d unit(s) and need %d s (their declared deadlines, each capped at "
+            "task_timeout_s %d, plus warmup_timeout_s %d, grader_timeout_s %d and %d s of workspace "
+            "copies per task, and %d s of lease setup). Raise container_unit.wall_s, raise concurrency, "
+            "or measure a smaller task profile."
+            % (wall, count, len(tasks), concurrency, required, settings.task_timeout_s,
+               settings.warmup_timeout_s, settings.grader_timeout_s, TASK_OVERHEAD_S, LEASE_SETUP_S))
+
+
+def concurrency_option(value: object) -> int:
+    """How many task units a round runs at once, 1 for one at a time.
+
+    Unlike the OSWorld evaluator, a shared-file endpoint is no reason to refuse
+    more than one here: each unit gets its own lease, its own Host-shared mount
+    and its own scoped endpoint on it, so there is one bridge per unit rather
+    than one bridge for the round.
+    """
+    if value is None:
+        return 1
+    if type(value) is not int or value < 1:
+        raise ValueError("WildClaw concurrency must be a positive integer: how many task units a "
+                         "round runs at once, 1 for one at a time")
+    return value
+
+
+def evaluate_in_parallel(units, candidate, tasks, *, evidence_dir):
+    """Every task once, spread over the units, returned in the task set's own order.
+
+    ``units`` are ``(runner, endpoint, judge)``: each has its own lease, its own
+    containers and its own scoped endpoint. A share that raises fails the whole
+    round, deliberately -- a round missing some of its tasks is not the
+    measurement the protocol describes, and the aggregate over the tasks that
+    happened to finish would be a different quantity under the same name.
+    """
+    units, tasks = list(units), list(tasks)
+    if not units:
+        raise ValueError("WildClaw round has no task unit to run on")
+
+    def run(unit, share):
+        runner, endpoint, judge = unit
+        extra = {} if judge is None else {"judge": judge}
+        return runner.evaluate(candidate, share, endpoint, evidence_dir=evidence_dir, **extra)
+
+    if len(units) == 1 or len(tasks) <= 1:
+        return list(run(units[0], tasks))
+    shares = [tasks[index::len(units)] for index in range(len(units))]
+    done: dict[str, object] = {}
+    with ThreadPoolExecutor(max_workers=len(units)) as pool:
+        busy = [(share, pool.submit(run, unit, share))
+                for unit, share in zip(units, shares) if share]
+        for share, future in busy:
+            for task, result in zip(share, future.result()):
+                done[task.id] = result
+    missing = [task.id for task in tasks if task.id not in done]
+    if missing:
+        raise ValueError("WildClaw round is incomplete: no result for " + ", ".join(sorted(missing)))
+    return [done[task.id] for task in tasks]
+
+
 def create_container_backend(resolver, container_compute):
     """The device, created through the run's compute plugins and refused unless it offers containers."""
     from rsiplat.compute.devices import require_devices
@@ -328,10 +521,12 @@ class WildClawBenchScorer:
                  runner_factory: Callable[..., WildClawOpenClawRunner] = WildClawOpenClawRunner,
                  container_host=None, container_unit: Mapping[str, object] | None = None,
                  judge_driver_transport: Mapping[str, object] | None = None,
-                 judge_driver: Mapping[str, object] | None = None):
+                 judge_driver: Mapping[str, object] | None = None, concurrency: int = 1):
         self.host = host
         self.container_host = container_host
         self.container_unit = dict(container_unit or {})
+        #: How many task units a round runs at once; see ``container_leases``.
+        self.concurrency = concurrency_option(concurrency)
         self.source_root = Path(source_root).resolve()
         self.tasks = tuple(tasks)
         self.settings = settings
@@ -364,29 +559,6 @@ class WildClawBenchScorer:
         actual = task_input_manifest(self.tasks, source_root=self.source_root)
         if actual != self.input_manifest:
             raise ValueError("WildClaw task source changed after the evaluator was prepared")
-
-    @contextmanager
-    def _container_lease(self):
-        """One lease on the container device, released whatever happens."""
-        from rsiplat.compute.containers import LeaseContainers
-        from rsiplat.compute.lease import LeaseSpec, Role
-        from rsiplat.compute.readiness import wait_compute_ready
-
-        if self.container_host is None:
-            raise RuntimeError("WildClaw scorer has no container device bound")
-        unit = self.container_unit
-        compute = self.container_host.host_compute()
-        lease = compute.request(LeaseSpec(Role.WORKER, unit["image"], int(unit["wall_s"]), cpu=unit["cpu"],
-                                          mem_gb=unit["mem_gb"], label="wildclaw-containers"))
-        try:
-            wait_compute_ready(compute, lease, unit["ready_timeout_s"])
-            boxes = LeaseContainers.on_lease(compute, lease, label="wildclaw")
-            try:
-                yield compute, lease, boxes
-            finally:
-                boxes.close()
-        finally:
-            compute.release(lease)
 
     @contextmanager
     def _session_driver(self, compute=None, lease=None):
@@ -424,12 +596,18 @@ class WildClawBenchScorer:
         elif self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
         self._assert_inputs_unchanged()
-        with self._container_lease() as (compute, lease, boxes), \
-                self._session_driver(compute, lease) as (endpoint, judge):
-            runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
-            if judge is None:
-                return runner.evaluate(candidate, self.tasks, endpoint, evidence_dir=run_dir)
-            return runner.evaluate(candidate, self.tasks, endpoint, evidence_dir=run_dir, judge=judge)
+        with ExitStack() as stack:
+            # Every unit is a lease of its own with its own containers and its
+            # own scoped endpoint on that lease's mount. All of them are held
+            # before any task starts, so a round either has the units it was
+            # configured with or does not run.
+            units = []
+            for compute, lease, boxes in stack.enter_context(
+                    container_leases(self.container_host, self.container_unit, count=self.concurrency)):
+                endpoint, judge = stack.enter_context(self._session_driver(compute, lease))
+                units.append((self.runner_factory(self.settings, source_root=self.source_root, containers=boxes),
+                              endpoint, judge))
+            return evaluate_in_parallel(units, candidate, self.tasks, evidence_dir=Path(run_dir))
 
 
 class WildClawBenchAdapter:
@@ -451,13 +629,8 @@ class WildClawBenchAdapter:
 
     def _checked_reference(self, receipt: Mapping[str, object], what: str) -> Mapping[str, object]:
         """A reference round's receipt, checked to be this protocol's and this reference's."""
-        if receipt.get("evaluator_fingerprint") != self.fingerprint:
-            raise ValueError("WildClaw %s was measured under a different protocol" % what)
-        if self.scorer.baseline_reference is not None:
-            expected = self.scorer.candidate_digest(self.scorer.baseline_reference)
-            if receipt.get("model_fingerprint") != expected:
-                raise ValueError("WildClaw %s differs from the bound reference workspace" % what)
-        return receipt
+        return checked_reference_receipt(receipt, fingerprint=self.fingerprint, what=what,
+                                         expected_model=_bound_reference_digest(self.scorer))
 
     def _baseline_receipt(self) -> Mapping[str, object]:
         """The reference round's own receipt, checked to be this protocol's."""
@@ -467,26 +640,9 @@ class WildClawBenchAdapter:
             json.loads(self.baseline_receipt_path.read_text(encoding="utf-8")), "baseline receipt")
 
     def _paired_round(self, context: Mapping[str, object]):
-        """The reference measurement this one is paired with, as (round dir, receipt).
-
-        None when the protocol named none, and then the shared baseline receipt
-        is the only reference there is. When it did name one, this reads that
-        round's own receipt and leaves its per-task records where they are, so a
-        protocol that measures the reference k times pairs candidate repeat i
-        with reference repeat i -- not with whichever reference round happened
-        to write the shared baseline file last.
-        """
-        paired = context.get("paired_reference")
-        if paired is None:
-            return None
-        run_dir = paired.get("run_dir") if isinstance(paired, Mapping) else None
-        if not isinstance(run_dir, str) or not run_dir:
-            raise ValueError("WildClaw paired reference must say where its round is")
-        receipt = Path(run_dir) / "receipt.json"
-        if not receipt.is_file():
-            raise ValueError("WildClaw paired reference round has no receipt")
-        return Path(run_dir), self._checked_reference(
-            json.loads(receipt.read_text(encoding="utf-8")), "paired reference receipt")
+        """The reference measurement this one is paired with, as (round dir, receipt)."""
+        return paired_reference_round(context, fingerprint=self.fingerprint,
+                                      expected_model=_bound_reference_digest(self.scorer))
 
     def _baseline_score(self) -> float:
         baseline = self._baseline_receipt()
@@ -496,13 +652,7 @@ class WildClawBenchAdapter:
             raise ValueError("WildClaw baseline receipt has no overall_score") from error
         return value
 
-    @staticmethod
-    def _baseline_round_dir(baseline: Mapping[str, object]) -> Path:
-        """Where the reference round left its per-task records."""
-        artifact = baseline.get("artifact")
-        if not isinstance(artifact, str) or not artifact:
-            raise ValueError("WildClaw baseline receipt does not say where its round is")
-        return Path(artifact).parent
+    _baseline_round_dir = staticmethod(baseline_round_dir)
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path):
         from rsiplat.adapters import EvaluationReceipt
@@ -621,7 +771,7 @@ class WildClawBenchEvaluation:
                  network: str = "open", verifier_network: str = "open", grade_on_agent_error: bool = False,
                  ambient_env_names: Sequence[str] = (), egress: Mapping[str, object] | None = None,
                  judge_driver_transport: Mapping[str, object] | None = None,
-                 judge_driver: Mapping[str, object] | None = None):
+                 judge_driver: Mapping[str, object] | None = None, concurrency: object = None):
         if not isinstance(source, str) or not source.strip() or "/" in source:
             raise ValueError("WildClaw source must name one configured source")
         profile = _load_task_profile(task_profile) if task_profile is not None else None
@@ -649,6 +799,10 @@ class WildClawBenchEvaluation:
             raise ValueError("WildClaw OpenClaw evaluation needs a metered external driver transport")
         self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
                                                                               cpu=cpu, mem_gb=mem_gb)
+        #: How many task units a round runs at once. Part of the protocol: a
+        #: round of four units is not the round of one that measured the
+        #: reference, so the fingerprint carries it.
+        self.concurrency = concurrency_option(concurrency)
         self.resolver = None
         self.container_backend = None
         self.container_host = None
@@ -702,6 +856,7 @@ class WildClawBenchEvaluation:
                 raise ValueError("WildClaw task_paths must stay inside the source")
             tasks.append(parse_task(source / safe, source_root=source))
         self.source_root, self.tasks = source, tuple(tasks)
+        self._assert_lease_wall_fits()
         self.input_manifest = task_input_manifest(self.tasks, source_root=source)
         evaluation = context.package.host.run_intent.evaluation
         baseline = evaluation.get("baseline", {})
@@ -716,6 +871,7 @@ class WildClawBenchEvaluation:
                                   ("id", "sha256", "upstream_git_commit", "upstream_dataset_revision")}}
                if self.task_profile is not None else {}),
             "input_manifest": self.input_manifest,
+            "concurrency": self.concurrency,
             "runner": self.settings.protocol(),
             "driver": {key: self.driver[key] for key in ("kind", "model", "timeout_s", "api_protocol",
                                                            "output_limit_parameter", "reasoning_allowance")
@@ -748,6 +904,10 @@ class WildClawBenchEvaluation:
                          "comparison": "generation_harness", "metric": "overall_score"},
         }
 
+    def _assert_lease_wall_fits(self) -> None:
+        assert_lease_wall_fits(self.tasks, settings=self.settings, unit=self.container_unit,
+                               concurrency=self.concurrency)
+
     def freeze(self, context):
         if self.source_root is None:
             raise RuntimeError("WildClaw evaluator has not prepared its source")
@@ -760,7 +920,7 @@ class WildClawBenchEvaluation:
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return {"candidate_kind": CANDIDATE_KIND, "generation_reference": "generation_harness",
                 "target_runtime": self.target_runtime, "task_profile": self.task_profile,
-                "task_count": len(self.tasks)}
+                "task_count": len(self.tasks), "concurrency": self.concurrency}
 
     def bind(self, context, registry, workspace):
         if self.source_root is None or not self.fingerprint:
@@ -772,7 +932,7 @@ class WildClawBenchEvaluation:
                                           forbidden_agent_root=workspace, container_host=self.container_host,
                                           container_unit=self.container_unit,
                                           judge_driver_transport=self.judge_driver_transport,
-                                          judge_driver=self.judge_driver)
+                                          judge_driver=self.judge_driver, concurrency=self.concurrency)
         register_wildclawbench_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint, split=self.split,
                                           baseline_receipt_path=context.host.run_dir / "heval/baseline_receipt.json")
 
@@ -797,6 +957,9 @@ class WildClawBenchEvaluation:
 
 
 __all__ = [
+    "assert_lease_wall_fits", "baseline_round_dir", "checked_reference_receipt", "concurrency_option",
+    "container_lease", "container_leases", "evaluate_in_parallel", "lease_wall_requirement",
+    "paired_reference_round",
     "ADAPTER", "CANDIDATE_KIND", "WildClawBenchAdapter", "WildClawBenchEvaluation", "WildClawBenchScorer",
     "TARGET_RUNTIME", "TASK_PROFILE_SCHEMA", "_load_task_profile", "_validate_profile_source_coverage",
     "bind_container_host", "container_device_config", "create_container_backend",

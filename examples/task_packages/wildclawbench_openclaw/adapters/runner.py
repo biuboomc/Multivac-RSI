@@ -25,6 +25,9 @@ from typing import Iterable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from rsiplat.compute.containers import ContainerCommandError, redact as _redact
+from rsiplat.deadline import ERROR as DEADLINE_ERROR
+from rsiplat.deadline import TRUNCATED as DEADLINE_TRUNCATED
+from rsiplat.deadline import deadline_verdict
 from rsiplat.driver_file_bridge import TARGET_RELAY_SOURCE, relay_config
 
 
@@ -55,6 +58,15 @@ _MAX_TREE_FILES = 65_536
 #: (exit 255) while pip was fetching 53.5 MB of wheels.
 GRADER_DEPS_ATTEMPTS = 3
 GRADER_DEPS_BACKOFF_S = (5.0, 15.0)
+#: pip output that will say the same thing on every attempt: the index has no
+#: such version, or the requirements cannot be resolved at all. Retrying it
+#: spends two backoffs (20 s per command) and reports the same failure later,
+#: so it is reported at once. Anything else -- a reset connection, a 5xx from
+#: the index, a DNS failure -- is what the retry is for.
+_PIP_SETTLED = re.compile(
+    r"No matching distribution found|Could not find a version that satisfies"
+    r"|ResolutionImpossible|is not a valid editable requirement"
+    r"|No such file or directory|Invalid requirement|double requirement given")
 _CONTROLLED_ENV_NAMES = frozenset({"OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "JUDGE_MODEL"})
 
 
@@ -476,6 +488,36 @@ def aggregate_task_results(results: Sequence[TaskResult]) -> dict[str, float]:
     }
 
 
+#: Directories of a task tree that are Host-only verifier input: the private
+#: ground truth a checker reads. A message about a limit says where in the
+#: tree it was tripped, and under these it says only that.
+_PRIVATE_TREE_PARTS = frozenset({"gt"})
+
+
+def _tree_place(relative: str) -> str:
+    """Where in the tree, without naming a private verifier file."""
+    parts = PurePosixPath(relative).parts
+    if parts and parts[0] in _PRIVATE_TREE_PARTS:
+        return parts[0] + "/ (private verifier input)"
+    return relative
+
+
+def _tree_size(directory: Path) -> tuple[int, int]:
+    """The whole tree's real size and file count, for a message about a limit it did not fit.
+
+    The running total at the file that tripped the limit says nothing about how
+    far over the tree is: a 9 GiB workspace and a 9 TiB one both report the
+    limit plus one file. Whoever reads the refusal has to decide between
+    raising the bound and fixing the task, and that needs the real number.
+    """
+    total = count = 0
+    for item in directory.rglob("*"):
+        if item.is_file() and not item.is_symlink():
+            total += item.stat().st_size
+            count += 1
+    return total, count
+
+
 def _safe_tree_manifest(root: str | Path, *, max_bytes: int, label: str) -> dict[str, object]:
     """Describe a task tree without following links or retaining its contents."""
     directory = Path(root)
@@ -488,21 +530,27 @@ def _safe_tree_manifest(root: str | Path, *, max_bytes: int, label: str) -> dict
         relative = item.relative_to(directory).as_posix()
         mode = item.lstat().st_mode
         if stat.S_ISLNK(mode) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
-            raise ValueError(label + " contains a link or special file: " + relative)
+            raise ValueError(label + " contains a link or special file: " + _tree_place(relative))
         if stat.S_ISDIR(mode):
             directories.append(relative)
             continue
         if len(files) >= _MAX_TREE_FILES:
+            total_bytes, total_files = _tree_size(directory)
             raise ValueError(label + " exceeds its file-count limit of " + str(_MAX_TREE_FILES)
-                             + " at " + relative)
+                             + ": the tree holds " + str(total_files) + " files in "
+                             + str(total_bytes) + " bytes, over the limit at " + _tree_place(relative))
         size = item.stat().st_size
         total += size
         if total > max_bytes:
-            # Name the size and the file that tripped it: a bare "exceeds its
-            # byte limit" leaves no way to tell an oversized workspace from a
-            # limit set too low, and the manifest is not written on this path.
-            raise ValueError(label + " exceeds its byte limit of " + str(max_bytes) + " bytes: "
-                             + str(total) + " bytes at " + relative + " (" + str(size) + " bytes)")
+            # Name the tree's real size and where the limit was tripped: a bare
+            # "exceeds its byte limit" leaves no way to tell an oversized
+            # workspace from a limit set too low, and the running total says
+            # only "the limit plus one file". The manifest is not written on
+            # this path, so nothing else records the size either.
+            total_bytes, total_files = _tree_size(directory)
+            raise ValueError(label + " exceeds its byte limit of " + str(max_bytes) + " bytes: the tree holds "
+                             + str(total_bytes) + " bytes in " + str(total_files) + " files, over the limit at "
+                             + _tree_place(relative) + " (" + str(size) + " bytes)")
         files[relative] = {
             "sha256": file_sha256(item),
             "size": size,
@@ -784,10 +832,14 @@ class WildClawOpenClawRunner:
                                     check=False)
                 if result.returncode == 0:
                     break
-                if attempt + 1 >= GRADER_DEPS_ATTEMPTS:
+                output = (result.stderr or "") + "\n" + (result.stdout or "")
+                settled = bool(_PIP_SETTLED.search(output)) and not result.timed_out
+                if settled or attempt + 1 >= GRADER_DEPS_ATTEMPTS:
                     detail = (result.stderr or result.stdout)[-800:]
                     raise DockerCommandError(
-                        "WildClaw grader dependency install failed after " + str(attempt + 1) + " attempts (exit "
+                        "WildClaw grader dependency install failed after " + str(attempt + 1)
+                        + (" attempt; its answer will not change on another" if settled
+                           else " attempts") + " (exit "
                         + str(result.returncode) + ("; timed out" if result.timed_out else "") + "): " + detail)
                 time.sleep(GRADER_DEPS_BACKOFF_S[min(attempt, len(GRADER_DEPS_BACKOFF_S) - 1)])
 
@@ -1122,44 +1174,44 @@ class WildClawOpenClawRunner:
                     # workspace would enter the metric as a real zero.
                     embedded_timeout_ms = embedded_run_timeout_ms(gateway_output)
                     timed_out = agent_result.timed_out or embedded_timeout_ms is not None
-                    # A task declares its own deadline (``timeout_seconds``).
-                    # Running out of that deadline is this task's result, not a
-                    # fault of the environment; only this evaluator's own bounds
-                    # cutting the declared deadline short is a failure to
-                    # measure, and then the task has no result at all.
-                    #
-                    # The deadline the run actually had is
-                    # ``_effective_model_timeout_s``: the task's own, this
-                    # evaluator's ``task_timeout_s`` and its ``model_timeout_s``,
-                    # whichever is smallest -- the same number the embedded run
-                    # is configured with. Comparing only ``task_timeout_s``
+                    # Whose deadline ended this run (``rsiplat.deadline``):
+                    # the task's own ``timeout_seconds``, or one of this
+                    # evaluator's bounds cutting it short. The deadline the run
+                    # actually had is ``_effective_model_timeout_s`` -- the
+                    # task's own, ``task_timeout_s`` and ``model_timeout_s``,
+                    # whichever is smallest, which is the number the embedded
+                    # run is configured with. Comparing only ``task_timeout_s``
                     # read a cut by ``model_timeout_s`` (120 s by default,
-                    # against tasks that declare 300-900 s) as the task's own
-                    # deadline, so a task this evaluator never gave time to
-                    # entered the metric as a real zero.
+                    # against tasks that declare 300-1200 s) as the task's own
+                    # deadline, so a task this evaluator never gave the time it
+                    # asks for entered the metric as a real zero.
+                    #
+                    # A task's own deadline is graded, not zeroed: upstream
+                    # WildClawBench kills the agent on
+                    # ``subprocess.TimeoutExpired`` and returns its execution
+                    # with ``error=None``
+                    # (src/agents/openclaw/runner.py, commit 8e1fde74), so its
+                    # own grading runs on the partial workspace exactly as it
+                    # does for a run that finished. ``agent_timed_out`` still
+                    # says what happened.
                     effective = self._effective_model_timeout_s(task)
-                    truncated = effective < task.timeout_seconds
-                    if agent_result.returncode != 0 and not agent_result.timed_out:
+                    verdict = deadline_verdict(
+                        timed_out=timed_out,
+                        failed=agent_result.returncode != 0 and not agent_result.timed_out,
+                        declared_s=task.timeout_seconds, effective_s=effective)
+                    if verdict == DEADLINE_ERROR:
+                        # One class per task, so a scored rate and an error
+                        # rate count the same tasks: a run that exited nonzero
+                        # *and* left an embedded-timeout line used to be both.
                         error = "OpenClaw agent exited " + str(agent_result.returncode)
-                    elif timed_out and truncated:
+                    elif verdict == DEADLINE_TRUNCATED:
                         error = (("OpenClaw agent timed out" if agent_result.timed_out
                                   else "OpenClaw embedded run timed out after " + str(embedded_timeout_ms) + " ms")
                                  + ": this evaluator's bounds cut this task's declared "
                                  + str(task.timeout_seconds) + " s to " + str(effective)
                                  + " s (task_timeout_s " + str(self.settings.task_timeout_s)
                                  + ", model_timeout_s " + str(self.settings.model_timeout_s) + ")")
-                    if timed_out and not truncated and error is None:
-                        # Scored, and zero: the task ran out of the time it
-                        # itself allows. ``timed_out`` still says why, so the
-                        # outcome classes can hold it apart from a finished run.
-                        #
-                        # ``error is None`` is what keeps a task in exactly one
-                        # class: a run that both exited nonzero and left an
-                        # embedded-timeout line used to be counted as an agent
-                        # error *and* as a scored zero, so the two rates did
-                        # not add up over the same tasks.
-                        overall, scored, score = 0.0, True, {"overall_score": 0.0, "deadline": "task_timeout"}
-                    elif error is None or self.settings.grade_on_agent_error:
+                    if error is None or self.settings.grade_on_agent_error:
                         verifier_workspace = apply_workspace_delta(task.workspace, target_output, delta,
                                                                   root / "verifier-workspace",
                                                                   input_max_bytes=self.settings.input_max_bytes,
