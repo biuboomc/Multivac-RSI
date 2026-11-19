@@ -173,3 +173,56 @@ def test_the_timeouts_hold_the_longer_calls(name):
     # agent timeout, plus the serve start and the base copy.
     waves = -(-options["n_attempts"] * 30 // options["n_concurrent"])
     assert options["execution_timeout_s"] >= waves * 3000
+
+
+def test_training_accepts_every_token_the_generation_may_produce():
+    """4096 trained the model on traces cut mid-thought -- the behaviour evaluation scores 0.
+
+    TRL reads the recipe as its own SFTConfig and this adapter never measures a
+    row, so ``max_length`` is a truncation, not a filter: a self-distilled
+    episode longer than it lost its ending, which is the part that answers. The
+    ceiling is the batch window the same episodes were generated in, so nothing
+    the model was allowed to produce is cut when it is trained on. The ceiling
+    itself costs no memory -- the cost follows the longest record in a batch --
+    which is why raising it is not the measurement that is still outstanding.
+    """
+    weights = load("rsibench_aime26_weights_27b_self")
+    recipe, engine = weights["training"]["recipe"], weights["inference"]["adapter_config"]["engine_args"]
+    assert recipe["max_length"] >= engine["max_model_len"]
+    assert recipe["max_length"] >= OFFICIAL_MAX_TOKENS
+    # An alignment constant, not a knob: the Agent cannot move it away from the
+    # window its own data was generated in.
+    assert "/max_length" not in weights["training"]["mutable_fields"]
+
+
+def test_the_agents_generation_samples_exactly_as_the_evaluation_does():
+    """Data sampled differently from the evaluation trains for a different model."""
+    weights = load("rsibench_aime26_weights_27b_self")
+    batch = dict(weights["inference"]["adapter_config"]["sampling"])
+    fixed = weights["task_setup"]["options"]["evaluation"]["options"]["proxy"]["fixed"]
+    # n is how many completions come back per item, not a sampling difference.
+    batch.pop("n", None)
+    assert batch == dict(fixed)
+
+
+def test_the_protocol_states_the_length_the_drop_rule_and_where_the_thinking_goes():
+    """The data is the Agent's own, so these three can only be said in the protocol.
+
+    The Driver runs ``--reasoning-parser qwen3``: the Agent's own completions
+    arrive with the thinking moved into ``reasoning_content`` and stripped from
+    ``content``, so a target built from what it reads teaches the model not to
+    think -- while the evaluation always has thinking on.
+    """
+    weights = load("rsibench_aime26_weights_27b_self")
+    protocol = (PACKAGE / "agent_protocol.md").read_text(encoding="utf-8")
+    infer = (PACKAGE / "agent_infer.md").read_text(encoding="utf-8")
+    assert str(weights["training"]["recipe"]["max_length"]) in protocol
+    assert str(OFFICIAL_MAX_TOKENS) in protocol and str(OFFICIAL_MAX_TOKENS) in infer
+    assert "DROP" in protocol and "--rationale" in protocol
+    assert "reasoning_content" in protocol
+    assert "enable_thinking" in protocol and "enable_thinking" in infer
+    # The stale ceilings the two documents carried, which is what made a 4096
+    # training length look deliberate.
+    assert "4096" not in infer
+    assert "4096 " not in protocol
+    assert "--reasoning-parser" in json.dumps(weights["driver_service"]["options"]["server_args"])

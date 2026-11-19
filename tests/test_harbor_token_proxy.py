@@ -223,3 +223,22 @@ def test_an_empty_key_on_stdin_refuses_to_start(tmp_path,monkeypatch):
     monkeypatch.setattr(tsp.sys,"stdin",io.StringIO("   \n"))
     with pytest.raises(SystemExit,match="no key arrived"):
         tsp.main(["--config",str(config),"--access-key-stdin"])
+
+
+class RecordingTokenizer(Tokenizer):
+    """Keeps the keyword arguments the render was made with."""
+    def __init__(self):self.calls=[]
+    def apply_chat_template(self,messages,**kwargs):
+        self.calls.append(kwargs)
+        return super().apply_chat_template(messages,**kwargs)
+
+
+def test_the_render_is_the_template_default_with_no_thinking_override(codec):
+    """The Agent's own data generation has to render the same way, so what this
+    passes is a contract and not an implementation detail: the template's own
+    default decides thinking, and nothing here overrides it."""
+    tokenizer=RecordingTokenizer()
+    sampler=TokenSampler(tokenizer=tokenizer,codec=codec,upstream="http://127.0.0.1:1/v1",served_model="candidate",
+                         fixed=FIXED,max_context=1000,max_prompt=500,timeout_s=5)
+    sampler.render({"messages":[{"role":"user","content":"Find N."}]})
+    assert tokenizer.calls==[{"tokenize":False,"add_generation_prompt":True}]
