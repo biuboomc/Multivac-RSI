@@ -665,6 +665,65 @@ def test_each_round_publishes_into_its_own_directory_with_its_identity(tmp_path)
     assert facts["weights_form"] == "adapter"
     assert facts["candidate_sha256"] == "c" * 64
     assert facts["tasks"] == ["task-os-prac-1"]
+    # No outcome was handed to this round, so none is claimed.
+    assert facts["outcomes"] == {}
+
+
+def test_a_published_round_says_how_each_trajectory_ended(tmp_path):
+    """Training on trajectories means choosing which ones to train on.
+
+    A directory of prompts and replies with no outcome beside it cannot be
+    filtered: a failed attempt reads exactly like a successful one, and the
+    whole point of exporting them is self-distillation from the successes.
+    """
+    import json
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    published = workspace / "data" / "trajectories"
+    one = round_scorer(tmp_path, export=True, agent_root=published, workspace=workspace)
+    trajectories = tmp_path / "run" / "trajectories"
+    for name in ("prac-1", "prac-2"):
+        clean_export(trajectories / ("task-os-" + name) / "trajectory", steps=2)
+    tasks = [FakeTask("prac-1"), FakeTask("prac-2")]
+    results = [runner.TaskResult(category="os", task_id="prac-1", score=1.0, scored=True,
+                                        steps=4, elapsed_s=1.0),
+               runner.TaskResult(category="os", task_id="prac-2", score=0.0, scored=True,
+                                        steps=15, elapsed_s=1.0, error="model_relay_not_ready",
+                                        invalid_replies=3, timed_out=True)]
+    one._after_round(CountingRunner(), tasks, results=results, split="practice_n1_v1",
+                     trajectories=trajectories, round_id=ROUND)
+    facts = json.loads((published / ROUND / "round.json").read_text(encoding="utf-8"))
+    assert facts["outcomes"]["task-os-prac-1"] == {
+        "score": 1.0, "scored": True, "steps": 4, "timed_out": False, "error": None,
+        "invalid_replies": 0}
+    assert facts["outcomes"]["task-os-prac-2"] == {
+        "score": 0.0, "scored": True, "steps": 15, "timed_out": True,
+        "error": "model_relay_not_ready", "invalid_replies": 3}
+
+
+def test_a_task_that_was_not_published_has_no_outcome_recorded(tmp_path):
+    """The map describes what is there, so a refused task does not appear in it."""
+    import json
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    published = workspace / "data" / "trajectories"
+    one = round_scorer(tmp_path, export=True, agent_root=published, workspace=workspace)
+    trajectories = tmp_path / "run" / "trajectories"
+    clean_export(trajectories / "task-os-prac-1" / "trajectory", steps=2)
+    broken = trajectories / "task-os-prac-2" / "trajectory"
+    clean_export(broken, steps=2)
+    (broken / "not-a-member.txt").write_text("x", encoding="utf-8")
+    tasks = [FakeTask("prac-1"), FakeTask("prac-2")]
+    results = [runner.TaskResult(category="os", task_id="prac-%d" % index, score=1.0,
+                                        scored=True, steps=2, elapsed_s=1.0)
+               for index in (1, 2)]
+    one._after_round(CountingRunner(), tasks, results=results, split="practice_n1_v1",
+                     trajectories=trajectories, round_id=ROUND)
+    facts = json.loads((published / ROUND / "round.json").read_text(encoding="utf-8"))
+    assert list(facts["outcomes"]) == ["task-os-prac-1"]
+    assert facts["refused_tasks"] == ["task-os-prac-2"]
 
 
 def test_a_second_round_may_not_write_over_the_first(tmp_path):

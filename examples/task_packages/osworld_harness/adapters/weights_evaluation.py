@@ -54,13 +54,14 @@ repeat arms are always paired, because that is where promotion is decided, and
 an arm that could not be paired carries no gain at all rather than one
 promotion might mistake for a paired difference.
 
-What this module does **not** do: export the target's trajectories. The loop
-keeps screenshots, prompts and replies inside its container by design, and a
-per-task record carries scalars and bounded file references only. So the
-verified-successful-trajectory training data a weights generation really wants
-has no path out of the unit yet. A run configured against this evaluator today
-proves the training/serving/scoring handoff, not self-distillation from its own
-successes.
+Trajectories do come out of the unit, under ``trajectory_export``: each round
+writes its prompts, screenshots and replies into the Host's run directory, and
+the practice split's copy is published where the Agent can read it, one
+directory per round with that round's outcomes beside it (``trajectory_seal``).
+That is the only path training data has out of a desktop task, so a weights
+generation that wants to learn from its own successes has the material and the
+means to tell a success from a failure. What it is still not is proof that
+doing so works -- the handoff is built and the selection is the Agent's.
 """
 from __future__ import annotations
 
@@ -130,6 +131,28 @@ PAIRED_BASE_DIR = "paired-base"
 #: run. What it buys is that a run whose gains stopped meaning the same thing
 #: says so in its own receipts instead of being reconstructed afterwards.
 BASE_DRIFT_THRESHOLD = 0.30
+
+
+def _published_outcomes(tasks, results, published) -> dict[str, dict[str, object]]:
+    """How each published task ended, keyed by its task directory name.
+
+    ``results`` is one result per task in the order the round ran them. A round
+    that produced none -- a caller that did not pass them -- yields an empty
+    map rather than a guess.
+    """
+    if not results:
+        return {}
+    names = set(published)
+    outcomes: dict[str, dict[str, object]] = {}
+    for task, result in zip(tasks, results):
+        name = task_record_dirname(task)
+        if name not in names:
+            continue
+        outcomes[name] = {"score": float(result.score), "scored": bool(result.scored),
+                          "steps": int(result.steps), "timed_out": bool(result.timed_out),
+                          "error": result.error,
+                          "invalid_replies": int(result.invalid_replies)}
+    return outcomes
 
 
 def _sha256(path: Path) -> str:
@@ -392,6 +415,7 @@ class OsWorldWeightsScorer:
         return root
 
     def _after_round(self, runner, tasks, *, split: str, trajectories: Path | None,
+                     results=None,
                      round_id: str, weights_form: str | None = None,
                      candidate_sha256: str | None = None) -> None:
         """Publish what this split allows, then certify that nothing else leaked.
@@ -450,7 +474,15 @@ class OsWorldWeightsScorer:
                           "refused_tasks": refused})
             identity = {"round_dir": round_id, "split": split, "weights_form": weights_form,
                         "candidate_sha256": candidate_sha256, "tasks": published,
-                        "refused_tasks": [item["task"] for item in refused]}
+                        "refused_tasks": [item["task"] for item in refused],
+                        # How each published trajectory ended. Training on
+                        # trajectories means choosing which ones to train on,
+                        # and a directory of prompts and replies with no
+                        # outcome beside it cannot be filtered: a failed
+                        # attempt reads exactly like a successful one. Only
+                        # the published split's outcomes appear here, and that
+                        # split is the one the Agent is scored on anyway.
+                        "outcomes": _published_outcomes(tasks, results, published)}
             try:
                 publish_round_facts(round_root, identity,
                                     agent_root=self.forbidden_agent_root
@@ -561,7 +593,8 @@ class OsWorldWeightsScorer:
                                   compute=compute, lease=lease) as endpoint:
                 results = runner.evaluate(self.harness_path, tasks, endpoint, record_dir=Path(run_dir),
                                           trajectory_root=trajectories)
-            self._after_round(runner, tasks, split=split, trajectories=trajectories,
+            self._after_round(runner, tasks, results=results, split=split,
+                              trajectories=trajectories,
                               round_id=Path(run_dir).name, weights_form=form,
                               # An adapter is small enough to digest every
                               # round; a full checkpoint is 52 GB and is
