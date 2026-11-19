@@ -258,11 +258,20 @@ def proxy_prompts(log):
     their head (a harness delivered as ``system_prompt`` is one); ``system_refused``:
     requests refused because the system message alone did not fit; ``failed``:
     requests that got no completion. None when there is no log to count.
+
+    ``finish_reasons`` counts how each answered call ended, and
+    ``completion_tokens_max`` is the longest one. Together they say whether the
+    output length the run configures is the length the model actually needs:
+    calls that end at ``length`` were cut mid-answer, and a maximum that sits
+    at the configured cap means the cap is what stopped them. The per-call rows
+    have carried this all along; a number nobody reads is not evidence, and
+    these are the rows that reach the receipt.
     """
     log = Path(log)
     if not log.is_file():
         return None
     counts = {"requests": 0, "truncated": 0, "system_kept": 0, "system_refused": 0, "failed": 0}
+    finish_reasons, longest, prompt_longest, total = {}, 0, 0, 0
     with log.open(encoding="utf-8", errors="replace") as rows:
         for line in rows:
             try:
@@ -277,7 +286,15 @@ def proxy_prompts(log):
             counts["system_kept"] += cut and int(row.get("system_tokens") or 0) > 0
             counts["system_refused"] += row.get("error") == "PromptHeadError"
             counts["failed"] += "error" in row
-    return counts
+            reason = row.get("finish_reason")
+            if reason is not None:
+                finish_reasons[str(reason)] = finish_reasons.get(str(reason), 0) + 1
+            answered = int(row.get("completion_tokens") or 0)
+            total += answered
+            longest = max(longest, answered)
+            prompt_longest = max(prompt_longest, int(row.get("prompt_tokens") or 0))
+    return {**counts, "finish_reasons": finish_reasons, "completion_tokens_total": total,
+            "completion_tokens_max": longest, "prompt_tokens_max": prompt_longest}
 
 
 def stage_runtime(directory):

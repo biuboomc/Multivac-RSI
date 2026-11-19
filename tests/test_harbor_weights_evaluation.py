@@ -521,7 +521,12 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
     """The serving-lease proxy's records reach the scores; they used to be fetched only at release."""
     from types import SimpleNamespace
     import rsiplat_evals_harbor.harbor_weights as hw
-    rows=[{"truncated":True,"system_tokens":90,"prompt_tokens":61439},{"truncated":False,"system_tokens":0},
+    # The rows the proxy really writes: an answered call carries how it ended
+    # and how long it ran, which is how a cap that stopped it is visible later.
+    rows=[{"truncated":True,"system_tokens":90,"prompt_tokens":61439,"completion_tokens":4096,
+           "finish_reason":"length"},
+          {"truncated":False,"system_tokens":0,"prompt_tokens":1200,"completion_tokens":100,
+           "finish_reason":"stop"},
           {"truncated":True,"system_tokens":0,"error":"PromptHeadError"}]
     released=[]
     class Compute:
@@ -558,7 +563,9 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(hw.subprocess,"run",job)
     scores=scorer._score(tmp_path/"candidate",purpose="candidate")
-    assert scores["proxy_prompts"]=={"requests":3,"truncated":2,"system_kept":1,"system_refused":1,"failed":1}
+    assert scores["proxy_prompts"]=={"requests":3,"truncated":2,"system_kept":1,"system_refused":1,"failed":1,
+                                     "finish_reasons":{"stop":1,"length":1},"completion_tokens_total":4196,
+                                     "completion_tokens_max":4096,"prompt_tokens_max":61439}
     evidence=Host.run_dir/"heval"/scores["generation"]
     assert json.loads((evidence/"candidate.json").read_text())["proxy_prompts"]==scores["proxy_prompts"]
     assert released==["lease-1"]
@@ -631,6 +638,24 @@ def test_the_runner_is_told_which_process_is_its_controller(tmp_path,monkeypatch
     assert seen["argv"][seen["argv"].index("--parent-pid")+1]==str(_os.getpid())
     # And in its own session, so the group the watchdog ends is its own.
     assert seen["session"] is True
+
+
+def test_the_summary_says_how_many_calls_ended_at_the_output_cap(tmp_path):
+    """The question a larger per-call limit exists to answer, readable from the run directory."""
+    import rsiplat_evals_harbor.harbor_weights as hw
+    log=tmp_path/"proxy_requests.jsonl"
+    log.write_text("".join(json.dumps(row)+"\n" for row in [
+        {"finish_reason":"length","completion_tokens":32768,"prompt_tokens":900},
+        {"finish_reason":"stop","completion_tokens":3564,"prompt_tokens":900},
+        {"finish_reason":"tool_calls","completion_tokens":120,"prompt_tokens":4000},
+        {"error":"upstream HTTP 500"}]))
+    counts=hw.proxy_prompts(log)
+    # One call was cut by the cap, and the longest sits exactly on it.
+    assert counts["finish_reasons"]=={"length":1,"stop":1,"tool_calls":1}
+    assert counts["completion_tokens_max"]==32768 and counts["completion_tokens_total"]==36452
+    assert counts["prompt_tokens_max"]==4000 and counts["requests"]==4 and counts["failed"]==1
+    # And no log at all is still "not counted" rather than a row of zeros.
+    assert hw.proxy_prompts(tmp_path/"absent.jsonl") is None
 
 
 def test_the_card_comes_back_even_when_the_scrub_cannot_finish(tmp_path,monkeypatch):
