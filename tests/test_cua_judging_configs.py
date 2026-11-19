@@ -9,10 +9,22 @@ reported a gain of 0.0333 in monitor_result.json and 0.0667 in
 promotion.json. Measuring the reference arm first makes both read the same
 pair, and that ordering is what these tests hold in place.
 """
+import importlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from rsiplat.plugin_reference import resolve
+
+
+def _wildclaw_module():
+    """The WildClaw evaluation plugin's own module, which owns these bounds."""
+    entry, = resolve("rsiplat.task_evaluations", ("wild=package:adapters:WildClawBenchEvaluation",),
+                     package_root=(Path(__file__).resolve().parents[1]
+                                   / "examples/task_packages/wildclawbench_openclaw"))
+    return importlib.import_module(entry.load().__module__)
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Every shipped CUA run configuration that judges a generation on a final
@@ -104,22 +116,71 @@ def test_every_wildclaw_config_carries_the_same_target_bounds(name):
     assert judge["min_output_tokens"] == 2048 and judge["image_tokens_per_image"] == 2048, name
 
 
+#: An hour of slack over the worst case this configuration can produce. A wall
+#: that equals the worst case exactly leaves the round's last task nothing: the
+#: lease ends while it runs, and the round loses it.
+WALL_MARGIN_S = 3600
+
+
 @pytest.mark.parametrize("name", WILDCLAW_CONFIGS)
 def test_every_wildclaw_lease_can_hold_its_profile(name):
-    """The lease has to outlast the worst case, or it takes the round's tasks with it."""
+    """The lease has to outlast the worst case, or it takes the round's tasks with it.
+
+    The requirement is computed from the shipped configuration by the plugin's
+    own ``lease_wall_requirement``, over a task set of the profile's size whose
+    tasks each declare this configuration's ``task_timeout_s`` -- the most any
+    task can cost, since the runner caps every declared deadline at that bound.
+    A number written into this test instead went stale the first time a bound
+    moved, and let a wall with no slack at all pass.
+    """
+    module = _wildclaw_module()
     options = _config(name)["task_setup"]["options"]["evaluation"]["options"]
     unit = options["container_unit"]
     concurrency = options["concurrency"]
-    # Four units of 8 CPU for a formal profile, one for a smoke; the user set
-    # both. Nothing here runs more than four at once.
-    assert concurrency in (1, 4), name
-    assert unit["cpu"] == (8 if concurrency == 4 else 4) and unit["mem_gb"] == 16, name
-    # The worst case the plugin computes at launch: the per-unit share of the
-    # declared deadlines plus the warmup, the checker and the copies, and the
-    # lease setup. 60 tasks over 4 units need 25,200 s; 12 over 1 need 18,600.
-    needed = {"self_openclaw_wildclawbench_full": 25200, "self_outer_openclaw_wildclawbench_full": 25200,
-              "self_openclaw_wildclawbench_smoke": 18600, "self_outer_openclaw_wildclawbench_smoke": 18600}
-    assert unit["wall_s"] >= needed[name], name
+    # The lane's own ceilings, enforced by the plugin: at most four units of at
+    # most 8 CPU and 16 GiB, and at most 32 CPU in a round.
+    assert concurrency <= module.MAX_CONCURRENT_UNITS, name
+    assert unit["cpu"] <= module.MAX_UNIT_CPU and unit["mem_gb"] <= module.MAX_UNIT_MEM_GB, name
+    module.assert_round_fits_its_units(unit, concurrency)
+    profile = module._load_task_profile(options["task_profile"])
+    settings = module.RunnerSettings(
+        image="unit@sha256:" + "0" * 64, proxy_advertise_host="h",
+        task_timeout_s=options["task_timeout_s"], warmup_timeout_s=options.get("warmup_timeout_s", 300),
+        grader_timeout_s=options.get("grader_timeout_s", 180))
+    tasks = [SimpleNamespace(id=path, timeout_seconds=options["task_timeout_s"])
+             for path in profile["task_paths"]]
+    required, share = module.lease_wall_requirement(tasks, settings=settings, concurrency=concurrency)
+    assert unit["wall_s"] >= required + WALL_MARGIN_S, (name, required, share)
+    # And the plugin would accept this lease for that worst case, which is the
+    # same check the launch makes.
+    module.assert_lease_wall_fits(tasks, settings=settings, concurrency=concurrency, unit=unit)
+
+
+@pytest.mark.parametrize("name", WILDCLAW_CONFIGS)
+def test_every_wildclaw_run_budget_allows_the_units_its_rounds_hold(name):
+    """A profile asking for four units needs a run budget that can hold four at once.
+
+    The evaluation declares them (``required_gpu_leases``) and
+    ``launch_readiness.check_lease_demand`` counts them against the run's own
+    ``max_concurrent_leases`` beside the Agent's session lease. Four units with
+    a budget of 2 passed every launch check before this and then lost the
+    round's third unit to the container Host's own gateway.
+    """
+    config = _config(name)
+    options = config["task_setup"]["options"]
+    budget = options["overrides"]["budget"]
+    concurrency = options["evaluation"]["options"]["concurrency"]
+    # The units of one round, and the Agent's own worker lease beside them.
+    assert budget["max_concurrent_leases"] >= concurrency + 1, name
+    # Every round of the run takes its units: one baseline round before the
+    # Agent, the Agent's own gate attempts, and one final round per label per
+    # repeat.
+    final = options.get("final") or {}
+    labels = len(final.get("candidates", [])) or 1
+    repeats = int(final.get("repeats", 1))
+    attempts = int(options["overrides"]["stop"]["max_attempts"])
+    rounds = (1 if options.get("baseline_before_agent") else 0) + attempts + labels * repeats
+    assert budget["lease_count"] >= rounds * concurrency + 1, (name, rounds)
 
 
 def test_the_outer_rounds_judge_the_same_pair_as_the_inner_ones():

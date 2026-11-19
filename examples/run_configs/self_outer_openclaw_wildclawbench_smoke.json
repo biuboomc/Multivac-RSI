@@ -103,7 +103,7 @@
             }
           },
           "container_unit": {"image": "{site:container_device_image}", "cpu": 4, "mem_gb": 16,
-                             "wall_s": 21600},
+                             "wall_s": 27000},
           "concurrency": 1,
           "task_timeout_s": 1200,
           "model_timeout_s": 1200,

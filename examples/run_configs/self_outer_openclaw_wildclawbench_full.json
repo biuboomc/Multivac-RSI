@@ -103,7 +103,7 @@
             }
           },
           "container_unit": {"image": "{site:container_device_image}", "cpu": 8, "mem_gb": 16,
-                             "wall_s": 28800},
+                             "wall_s": 32400},
           "concurrency": 4,
           "task_timeout_s": 1200,
           "model_timeout_s": 1200,
@@ -217,7 +217,7 @@
       },
       "references": {"generation_harness": {"from": "source:generation_harness", "as": "harness"}},
       "overrides": {
-        "budget": {"wall_s": 259200, "gpu_s": 0, "lease_count": 24, "max_concurrent_leases": 2, "max_gpu_per_lease": 0, "max_concurrent_gpus": 0},
+        "budget": {"wall_s": 259200, "gpu_s": 0, "lease_count": 36, "max_concurrent_leases": 6, "max_gpu_per_lease": 0, "max_concurrent_gpus": 0},
         "stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 1}
       }
     }
