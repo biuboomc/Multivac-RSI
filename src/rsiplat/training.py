@@ -595,6 +595,22 @@ if spec:
     sys.stderr.write(scan.stderr[-8192:])
     if scan.returncode:raise RuntimeError('training data does not fit the configured sequence length')
     if json.loads(note.read_text(encoding='utf-8')).get('rebound'):
+        # A directory, and the filter writes one file into it per file it read,
+        # under the same name. That is not tidiness: ``datasets.load_dataset``
+        # infers a directory's splits from the files in it, so a filtered copy
+        # that concatenated them would hand the trainer a directory holding one
+        # file -- read as a single ``train`` split, with the held-out rows
+        # inside it. Nothing downstream can see that. Every layer receives a
+        # legal object: the binding is a directory, the load succeeds, the run
+        # trains, it converges, it scores. There is no layer with an
+        # opportunity to object, and the job exits zero. This is the general
+        # shape to watch for -- a defect that happens by a shape being
+        # silently reinterpreted (a directory read as one split, a filename
+        # taken for a meaning) is invisible to every check downstream of it,
+        # because nothing it passes is malformed. Binding one constant
+        # directory looks clean, and looking clean is how it survived. What
+        # keeps it correct is the per-file write at the other end, in
+        # LENGTH_FILTER_SOURCE, not anything here.
         bindings[data]=kept
         # Rebuilt from the new bindings, not left holding the unfiltered path.
         # An adapter that passes its dataset through the environment rather
