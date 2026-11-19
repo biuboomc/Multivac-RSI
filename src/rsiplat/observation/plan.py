@@ -57,7 +57,7 @@ RECORD_PATH = "control/observation.json"
 RECEIPT_FILE = "observation.json"
 
 _SECTION_FIELDS = {"roles", "driver_models"}
-_ROLE_FIELDS = {"channels", "visible"}
+_ROLE_FIELDS = {"channels", "visible", "declines"}
 _CHANNEL_CHOICES = {"keep_last"}
 
 
@@ -100,6 +100,8 @@ def parse_run_section(raw) -> dict:
                 if not isinstance(choice, Mapping) or set(choice) - _CHANNEL_CHOICES:
                     raise ObservationError("%s.channels.%s is {keep_last?}" % (label, name))
                 parsed["channels"][name] = dict(choice)
+        if "declines" in section:
+            parsed["declines"] = _ids(section["declines"], label + ".declines")
         if "visible" in section:
             parsed["visible"] = _ids(section["visible"], label + ".visible")
         out["roles"][role] = parsed
@@ -208,10 +210,25 @@ def resolve_plan(declaration, section=None, *, legacy=None, sealed=()) -> Observ
         label = "observation.roles." + role
         chosen = roles_section.get(role, {})
         defaults = [item for item in declaration["channels"] if item.get("role", OUTER_AGENT) == role]
+        # A run may decline a channel by name, a required one included. Leaving
+        # a required channel out of ``channels`` silently stays refused: the
+        # package marked it essential, so dropping it is a decision the run has
+        # to state, and the resolved plan records which channels were declined.
+        declines = list(chosen.get("declines") or ())
+        for name in declines:
+            if name not in by_id:
+                raise ObservationError("%s.declines names %s, which the task package does not declare"
+                                       % (label, name))
+            if by_id[name].get("role", OUTER_AGENT) != role:
+                raise ObservationError("%s.declines names %s, a channel of %s"
+                                       % (label, name, by_id[name].get("role", OUTER_AGENT)))
         picks = chosen.get("channels")
         if picks is None:
-            picked = {item["id"]: {} for item in defaults}
+            picked = {item["id"]: {} for item in defaults if item["id"] not in declines}
         else:
+            both = [name for name in picks if name in declines]
+            if both:
+                raise ObservationError("%s names %s in both channels and declines" % (label, both[0]))
             for name in picks:
                 if name not in by_id:
                     raise ObservationError("%s.channels names %s, which the task package does not declare"
@@ -219,7 +236,8 @@ def resolve_plan(declaration, section=None, *, legacy=None, sealed=()) -> Observ
                 if by_id[name].get("role", OUTER_AGENT) != role:
                     raise ObservationError("%s.channels names %s, a channel of %s"
                                            % (label, name, by_id[name].get("role", OUTER_AGENT)))
-            dropped = [item["id"] for item in defaults if item["id"] not in picks and item["required"]]
+            dropped = [item["id"] for item in defaults
+                       if item["id"] not in picks and item["required"] and item["id"] not in declines]
             if dropped:
                 raise ObservationError("%s.channels leaves out %s, which the task package marks required"
                                        % (label, dropped[0]))
@@ -256,6 +274,10 @@ def resolve_plan(declaration, section=None, *, legacy=None, sealed=()) -> Observ
                     raise ObservationError("channel %s reads source %s, which is outside %s's visible set"
                                            % (channel["id"], name, role))
         resolved_roles[role] = {"channels": channels, "visible": visible}
+        if declines:
+            # Only when a run declined something, so a plan that declines
+            # nothing keeps the digest it had before this field existed.
+            resolved_roles[role]["declines"] = declines
     resolved = {"schema_version": PLAN_SCHEMA, "roles": resolved_roles,
                 "sources": [sources[name] for name in sorted(sources)], "sealed": list(sealed)}
     return ObservationPlan(resolved, sources)

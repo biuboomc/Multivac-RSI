@@ -315,6 +315,15 @@
       }
     }
   },
+  "observation": {
+    "roles": {
+      "outer_agent": {
+        "declines": [
+          "dev_spectra"
+        ]
+      }
+    }
+  },
   "self_iteration": {
     "subject": "harness",
     "initial": {

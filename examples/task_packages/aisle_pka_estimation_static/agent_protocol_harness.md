@@ -15,9 +15,15 @@ differently, and a run that breaks any of them scores nothing.
    show you one: this role runs DSH with its file tools removed
    (`RSI_DSH_FILE_TOOLS=shell`), so there is no `read_image` -- and no `read`,
    `write` or `edit` either, so use the bash tool for every file you open or
-   change. Only the evaluated sessions see the images. If you find yourself
-   reading spectra or producing a pKa number, you have mistaken yourself for
-   an evaluated session; stop and go back to editing the harness.
+   change. **The spectra are visible only to the evaluated sessions**, never to
+   you: the dev and practice PNG files sit in your workspace, and nothing you
+   have can render one. What you work from instead is how the sessions do
+   under your harness -- the per-instance gate feedback on `practice` below,
+   and the aggregate each round returns. If you find yourself trying to read a
+   spectrum or producing a pKa number, you have mistaken yourself for an
+   evaluated session; stop and go back to editing the harness.
+   (`development_records/03_AGENT_ROLE.md` records why the role is cut this
+   way.)
 
 3. In your first turn, submit the reference evaluation and then your first
    candidate. `rsiplat eval submit-reference generation_harness` first (it

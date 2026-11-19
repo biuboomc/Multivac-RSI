@@ -140,8 +140,17 @@ the package decides alone:
 
 Keys:
 
-- **`roles.<role>.channels`**: a list of channel ids, or a map of ids to `{keep_last}`. The run may drop
-  only optional channels, and it may choose `keep_last` from 1 to the package's `max_keep_last`.
+- **`roles.<role>.channels`**: a list of channel ids, or a map of ids to `{keep_last}`. Leaving a channel
+  out of this list drops it, and leaving out one the package marks required is refused; `keep_last` may be
+  chosen from 1 to the package's `max_keep_last`.
+- **`roles.<role>.declines`**: channel ids this role deliberately does not receive, required ones
+  included. This is the one way to drop a required channel, and the run has to name it: the resolved plan
+  records `declines` for that role, so the plan's digest and `control/observation.json` carry the decision.
+  A declined id must be declared and belong to that role, and naming it in `channels` as well is refused.
+  It exists because one task package can serve two runs with different needs -- the pKa package's
+  `dev_spectra` is required by the solver-program run, whose Agent writes the code that reads the plots,
+  and declined by the harness self-improvement run, whose Agent improves instructions rather than reading
+  spectra and runs with its image tool removed.
 - **`roles.<role>.visible`**: the role's visible source ids.
 - **`driver_models`**: see the capability preflight below.
 

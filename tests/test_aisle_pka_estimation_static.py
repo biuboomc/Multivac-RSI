@@ -214,27 +214,68 @@ def test_the_run_configuration_seals_every_held_out_instance_and_selects_the_dev
 SELF_HARNESS = ROOT / "examples/run_configs/aisle_pka_estimation_self_harness.json"
 
 
-def _self_harness(file_tools=None):
+def _self_harness(file_tools=None, declines=None):
     from site_examples import site_patch
     from rsiplat.run_config import RunConfig
     overlay = site_patch(SELF_HARNESS)
     if file_tools is not None:
         overlay.setdefault("agent", {}).setdefault("env", {})["RSI_DSH_FILE_TOOLS"] = file_tools
+    if declines is not None:
+        overlay.setdefault("observation", {}).setdefault("roles", {}).setdefault(
+            "outer_agent", {})["declines"] = list(declines)
     return RunConfig.load(SELF_HARNESS, overlay=overlay)
 
 
-def test_the_self_harness_run_gives_the_agent_and_its_sessions_read_image():
+def test_the_self_harness_run_keeps_the_images_for_its_sessions_and_takes_them_from_its_agent():
+    """The 20261119a run's Agent read the spectra itself and submitted no candidate at all.
+
+    Its product is a harness, so what it improves against is how the sessions
+    do under it; the images are theirs. image_input stays true on both sides
+    because one managed Driver serves both and checked-plan-harness refuses a
+    run whose two declarations differ -- the per-role knob is the role's own
+    environment, and the Agent declines the package's channel by name.
+    """
     raw = json.loads(SELF_HARNESS.read_text())
     session = raw["task_setup"]["options"]["evaluation"]["options"]["session"]["environment"]
-    assert raw["agent"]["env"]["RSI_DSH_FILE_TOOLS"] == session["RSI_DSH_FILE_TOOLS"] == "shell_with_read"
+    assert raw["agent"]["env"]["RSI_DSH_FILE_TOOLS"] == "shell"
+    assert session["RSI_DSH_FILE_TOOLS"] == "shell_with_read"
+    assert raw["agent"]["driver"]["image_input"] is True
+    assert raw["task_setup"]["options"]["evaluation"]["options"]["image_input"] is True
+    assert raw["observation"]["roles"]["outer_agent"]["declines"] == ["dev_spectra"]
     config = _self_harness()
-    _plan, report = config.observation_preflight(load_task_package(config.package))
-    assert report["outer_agent"]["accepts"] == ["text", "image"]
+    plan, report = config.observation_preflight(load_task_package(config.package))
+    assert plan.channels("outer_agent") == []
+    assert report["outer_agent"]["accepts"] == ["text"]
+    assert report["outer_agent"]["image_tool_removed_by"].startswith(
+        "RSI_DSH_FILE_TOOLS=shell removes DSH's file tools")
     assert report["inner_model"]["accepts"] == ["text", "image"] and report["inner_model"]["engine"] == "dsh"
 
 
-def test_the_self_harness_run_is_refused_when_the_agents_dsh_has_no_image_tool():
+def test_the_self_harness_run_is_refused_if_it_keeps_the_channel_without_an_image_tool():
+    """The declining is what makes the configuration consistent, not a loosened preflight."""
     from rsiplat.observation import CapabilityRefusal
-    config = _self_harness("shell")
+    config = _self_harness(declines=[])
     with pytest.raises(CapabilityRefusal, match="RSI_DSH_FILE_TOOLS=shell removes DSH's file tools"):
         config.observation_preflight(load_task_package(config.package))
+
+
+def test_the_solver_program_run_still_takes_the_dev_spectra_channel():
+    """3ba00332 deleted the channel from the package and broke this path for one commit.
+
+    The solver-program Agent writes the code that reads the plots and its
+    protocol tells it to look at them, so it keeps both the channel and its
+    image tool. The package still marks the channel required, which is what
+    makes a text-only pair a refusal rather than a report.
+    """
+    from site_examples import site_patch
+    from rsiplat.run_config import RunConfig
+    declaration = load_package_declaration(PACKAGE, json.loads((PACKAGE / "manifest.json").read_text()))
+    assert declaration["channels"][0]["required"] is True
+    raw = json.loads(CONFIG.read_text())
+    assert "outer_agent" not in raw["observation"]["roles"]
+    assert raw["agent"]["driver"]["image_input"] is True
+    assert "RSI_DSH_FILE_TOOLS" not in raw["agent"].get("env", {})
+    config = RunConfig.load(CONFIG, overlay=site_patch(CONFIG))
+    plan, report = config.observation_preflight(load_task_package(config.package))
+    assert [c["id"] for c in plan.channels("outer_agent")] == ["dev_spectra"]
+    assert report["outer_agent"]["accepts"] == ["text", "image"]

@@ -22,7 +22,7 @@ One instance is one volume, nine spectra each:
 
 | split | instances | Agent-visible | reference in instance |
 |---|---|---|---|
-| dev | 1 uL, 2 uL | yes, as the `dev_spectra` image channel | **no** |
+| dev | 1 uL, 2 uL | yes as images in the solver-program run, by the `dev_spectra` channel; **not** in the harness self-improvement run, which declines that channel and gives its Agent no image tool (see `03_AGENT_ROLE.md`) | **no** |
 | validation (gate) | 4 uL, 5 uL | no | yes |
 | test (final) | 3 uL | no | yes |
 

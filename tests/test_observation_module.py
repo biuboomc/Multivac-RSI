@@ -271,6 +271,48 @@ def test_a_staged_file_of_a_source_outside_the_visible_set_is_refused(tmp_path):
         index_observations(stage, plan.role_declaration(), hidden=plan.hidden_workspace_sources())
 
 
+def test_a_role_may_decline_a_declared_channel_and_the_plan_records_it():
+    """Leaving a required channel out of ``channels`` stays refused; declining it by name does not.
+
+    One task package serves two runs here: the solver-program run needs the dev
+    spectra and the harness self-improvement run must not have them, and the
+    package cannot mark the channel required for one and optional for the
+    other.
+    """
+    declared = pka_declaration()
+    plain = resolve_plan(declared)
+    assert [c["id"] for c in plain.channels(OUTER_AGENT)] == ["dev_spectra"]
+    assert "declines" not in plain.resolved["roles"][OUTER_AGENT]
+
+    section = parse_run_section({"roles": {"outer_agent": {"declines": ["dev_spectra"]}}})
+    plan = resolve_plan(declared, section)
+    assert plan.channels(OUTER_AGENT) == []
+    assert plan.resolved["roles"][OUTER_AGENT]["declines"] == ["dev_spectra"]
+    assert plan.digest != plain.digest
+    # The package still marks it required, so a run that only omits it is refused.
+    with pytest.raises(ObservationError, match="leaves out dev_spectra, which the task package marks required"):
+        resolve_plan(declared, parse_run_section({"roles": {"outer_agent": {"channels": []}}}))
+
+
+@pytest.mark.parametrize("section, message", [
+    ({"roles": {"outer_agent": {"declines": ["nothing_like_it"]}}},
+     "observation.roles.outer_agent.declines names nothing_like_it, which the task package does not declare"),
+    ({"roles": {"outer_agent": {"declines": ["session_spectra"]}}},
+     "observation.roles.outer_agent.declines names session_spectra, a channel of inner_model"),
+    ({"roles": {"outer_agent": {"channels": ["dev_spectra"], "declines": ["dev_spectra"]}}},
+     "observation.roles.outer_agent names dev_spectra in both channels and declines"),
+])
+def test_declining_is_checked_against_the_package_like_a_pick(section, message):
+    with pytest.raises(ObservationError) as refused:
+        resolve_plan(pka_declaration(), parse_run_section(section))
+    assert refused.value.args[0] == message
+
+
+def test_declines_must_be_a_list_of_ids():
+    with pytest.raises(ObservationError, match=r"observation\.roles\.outer_agent\.declines lists distinct"):
+        parse_run_section({"roles": {"outer_agent": {"declines": "dev_spectra"}}})
+
+
 def test_sealed_bytes_are_refused_in_a_stage_no_channel_indexes(tmp_path):
     """A role with no channel never reaches index_observations, and the sealed check is not the index's.
 

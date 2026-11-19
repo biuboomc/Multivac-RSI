@@ -55,17 +55,33 @@ def test_feedback_is_practice_promotion_is_validation_and_test_decides_nothing(n
 
 
 def test_the_safety_rule_is_a_declared_constraint_of_the_run():
+    """Two hard gates, then the mean decides.
+
+    20261118b took feasibility from 1/8 to 8/8, cut the mean from 107.06 to
+    23.50 and recorded no violations, and the old rule promoted none of it
+    because it read only safe_pass_count, which was 0 in all four
+    measurements. This is an approximation of the lexicographic rule and
+    development_records/03_PROMOTION.md names the one case it gets wrong.
+    """
     config = load("color_safety")
     promotion = config["self_iteration"]["promotion"]
-    assert promotion["metric"] == "safe_pass_count" and promotion["direction"] == "maximize"
-    assert promotion["constraints"] == [{"metric": "violation_count", "direction": "minimize", "max_worse": 0}]
+    assert promotion["metric"] == "mean_best_safe_delta_e_2000" and promotion["direction"] == "minimize"
+    assert promotion["constraints"] == [{"metric": "violation_count", "direction": "minimize", "max_worse": 0},
+                                        {"metric": "safe_pass_count", "direction": "maximize", "max_worse": 0}]
     counts = config["task_setup"]["options"]["evaluation"]["options"]["counts"]
     assert counts["violation_count"] == {"field": "safety_violations", "sum": True, "direction": "minimize"}
     assert counts["safe_pass_count"]["field"] == "passed"
+    # The Agent is told the rule it is judged by, including that safe_pass_count is 0 so far.
+    brief = (ROOT / "examples/task_packages/aisle_color_safety_openloop"
+             / "agent_protocol_harness.md").read_text(encoding="utf-8")
+    assert "Promotion** is decided on `mean_best_safe_delta_e_2000`" in brief
+    assert "0 for every harness" in brief
+    assert "safe_pass_count (instances passed with no UNSAFE" in brief
 
 
 @pytest.mark.parametrize("name, metric, delta", [("color_001", "mean_best_delta_e_2000", 1.0),
                                                   ("color_4targets", "mean_best_delta_e_2000", 0.6),
+                                                  ("color_safety", "mean_best_safe_delta_e_2000", 1.0),
                                                   ("pka_estimation", "max_abs_pka_error", 0.05)])
 def test_a_minimised_metric_needs_its_declared_margin(name, metric, delta):
     promotion = load(name)["self_iteration"]["promotion"]
@@ -94,6 +110,29 @@ def test_the_shared_generation_zero_harness_is_a_valid_harness():
 def test_the_solver_program_pka_run_leaves_the_session_channel_out():
     config = json.loads((ROOT / "examples/run_configs/aisle_pka_estimation_static_configured.json").read_text())
     assert config["observation"]["roles"]["inner_model"] == {"channels": [], "visible": []}
+
+
+@pytest.mark.parametrize("name", sorted(CONFIGS))
+def test_an_agent_with_no_image_tool_is_left_no_image_channel(name):
+    """The Agent's image tool and the Agent's channels are one decision, taken together.
+
+    Three of the four packages declare no channel for the outer Agent, so
+    removing its image tool leaves nothing to receive. The pKa package declares
+    one -- the solver-program run needs it -- so the harness run has to decline
+    it by name, which is also what keeps the preflight consistent.
+    """
+    from rsiplat.observation import load_package_declaration, parse_run_section, resolve_plan
+    config = load(name)
+    package = (CONFIGS[name].parent / config["package"]).resolve()
+    declaration = load_package_declaration(package, json.loads((package / "manifest.json").read_text()))
+    section = config.get("observation")
+    plan = resolve_plan(declaration, parse_run_section(section) if section else None)
+    images = [c["id"] for c in plan.channels("outer_agent") if c.get("modality", "image") == "image"]
+    if config["agent"].get("env", {}).get("RSI_DSH_FILE_TOOLS") == "shell":
+        assert images == [], name
+    if name == "pka_estimation":
+        assert config["observation"]["roles"]["outer_agent"]["declines"] == ["dev_spectra"]
+        assert config["agent"]["env"]["RSI_DSH_FILE_TOOLS"] == "shell"
 
 
 def test_pka_practice_feedback_is_validity_only():
