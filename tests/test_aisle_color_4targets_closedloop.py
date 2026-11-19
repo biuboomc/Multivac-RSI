@@ -121,13 +121,40 @@ def source(tmp_path, prepare):
     return root, model
 
 
-def _proof(tmp_path, source, **changes):
+#: Stand-in for the recipes the fake clone publishes an observation for.
+PUBLISHED_RECIPES = [(i, 200 - i, 0, 0) for i in range(60)]
+
+
+@pytest.fixture(autouse=True)
+def _published(monkeypatch, prepare):
+    monkeypatch.setattr(prepare, "published_recipes", lambda repo: list(PUBLISHED_RECIPES))
+
+
+def _sets(equivalence, step=10, count=10000, seed=0, published=None):
+    rows = PUBLISHED_RECIPES if published is None else published
+    return {"published_observations": {"recipes": len(rows), "recipes_sha256": equivalence.table_digest(rows),
+                                       "max_abs_diff": 0.0},
+            "grid_step_%d" % step: {"recipes": len(equivalence.grid(step)),
+                                    "recipes_sha256": equivalence.table_digest(equivalence.grid(step)),
+                                    "max_abs_diff": 0.0},
+            "uniform_seed_%d" % seed: {"recipes": count,
+                                       "recipes_sha256": equivalence.table_digest(equivalence.uniform(count, seed)),
+                                       "max_abs_diff": 0.0}}
+
+
+def _tables(sets):
+    return _sha(json.dumps({name: row["recipes_sha256"] for name, row in sets.items()}, sort_keys=True).encode())
+
+
+def _proof(tmp_path, source, commit, sets=None, **changes):
     root, model = source
+    equivalence = _module(PACKAGE / "equivalence.py", "aisle_4t_closed_equivalence_proof")
+    sets = _sets(equivalence) if sets is None else sets
     body = {"schema": "aisle.color_4targets.closedloop.equivalence.v1", "asset_sha256": ASSET,
-            "dump_sha256": model["dump_sha256"],
+            "upstream": {"commit": commit}, "dump_sha256": model["dump_sha256"],
             "dump_file_sha256": _sha((root / "checker/model_trees.json").read_bytes()),
             "walker_sha256": _sha((root / "checker/score.py").read_bytes()),
-            "sets": {"published_observations": {"recipes": 3, "max_abs_diff": 0.0}},
+            "sets": sets, "recipe_tables_sha256": _tables(sets),
             "max_abs_diff": 0.0, "tolerance": 1e-9, "equivalent": True, **changes}
     path = tmp_path / "equivalence.json"
     path.write_text(json.dumps(body), encoding="utf-8")
@@ -138,7 +165,7 @@ def test_the_published_layout_is_upstream_byte_for_byte_and_drawn_ones_differ_on
         prepare, clone, source, tmp_path):
     repo, commit = clone
     out = tmp_path / "closed"
-    summary = prepare.build(source[0], repo, commit, _proof(tmp_path, source), out)
+    summary = prepare.build(source[0], repo, commit, _proof(tmp_path, source, commit), out)
     assert summary["instances"] == 5 and summary["splits"] == {"dev": 2, "practice": 1, "validation": 1, "test": 1}
     upstream = (repo / UPSTREAM / "environment/input.json").read_bytes()
     assert (out / "instances/aisle-4t-d01/input.json").read_bytes() == upstream
@@ -156,7 +183,7 @@ def test_the_source_copies_upstream_and_the_service_byte_for_byte_and_pins_every
         prepare, clone, source, tmp_path):
     repo, commit = clone
     out = tmp_path / "closed"
-    prepare.build(source[0], repo, commit, _proof(tmp_path, source), out)
+    prepare.build(source[0], repo, commit, _proof(tmp_path, source, commit), out)
     listed = json.loads((out / "upstream_files.json").read_text(encoding="utf-8"))
     assert listed["commit"] == commit and set(listed["files"]) == set(prepare.UPSTREAM_FILES)
     for name, digest in listed["files"].items():
@@ -174,7 +201,7 @@ def test_a_changed_open_loop_source_stops_preparation(prepare, clone, source, tm
     path = source[0] / "instances/aisle-4t-f01/instance.json"
     path.write_text(path.read_text() + " ", encoding="utf-8")
     with pytest.raises(SystemExit, match="no longer matches its SHA256SUMS"):
-        prepare.build(source[0], repo, commit, _proof(tmp_path, source), tmp_path / "closed")
+        prepare.build(source[0], repo, commit, _proof(tmp_path, source, commit), tmp_path / "closed")
 
 
 @pytest.mark.parametrize("changes, message", [
@@ -189,7 +216,7 @@ def test_an_equivalence_proof_that_does_not_bind_this_source_stops_preparation(
         prepare, clone, source, tmp_path, changes, message):
     repo, commit = clone
     with pytest.raises(SystemExit, match=message):
-        prepare.build(source[0], repo, commit, _proof(tmp_path, source, **changes), tmp_path / "closed")
+        prepare.build(source[0], repo, commit, _proof(tmp_path, source, commit, **changes), tmp_path / "closed")
 
 
 def test_a_published_layout_that_is_not_upstream_s_stops_preparation(prepare, clone, source, tmp_path):
@@ -202,7 +229,7 @@ def test_a_published_layout_that_is_not_upstream_s_stops_preparation(prepare, cl
              for p in sorted(source[0].rglob("*")) if p.is_file() and p.name != "SHA256SUMS" and "sealed" not in p.parts]
     (source[0] / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="published layout"):
-        prepare.build(source[0], repo, commit, _proof(tmp_path, source), tmp_path / "closed")
+        prepare.build(source[0], repo, commit, _proof(tmp_path, source, commit), tmp_path / "closed")
 
 
 def test_an_instance_with_a_recipe_fails_the_audit(prepare, tmp_path):
@@ -220,7 +247,7 @@ def test_the_output_folder_must_be_new(prepare, clone, source, tmp_path):
     out.mkdir()
     (out / "x").write_text("", encoding="utf-8")
     with pytest.raises(SystemExit, match="new or empty"):
-        prepare.build(source[0], repo, commit, _proof(tmp_path, source), out)
+        prepare.build(source[0], repo, commit, _proof(tmp_path, source, commit), out)
 
 
 def test_the_recipe_sets_cover_the_simplex_and_are_reproducible(equivalence):
@@ -251,3 +278,58 @@ def test_the_comparison_reports_the_largest_difference_without_any_colour(equiva
     assert row["recipes_sha256"] == equivalence.table_digest(recipes)
     assert set(row) == {"recipes", "recipes_sha256", "max_abs_diff", "worst_index"}
     assert equivalence.compare(reference, lambda r: reference([tuple(r.values())])[0], recipes)["max_abs_diff"] == 0.0
+
+
+def test_a_bad_lab_or_a_missing_prediction_fails_the_comparison(equivalence):
+    recipes = [(200, 0, 0, 0), (0, 200, 0, 0)]
+
+    def reference(rows):
+        return [[1.0, 2.0, 3.0] for _ in rows]
+
+    with pytest.raises(SystemExit, match="finite"):
+        equivalence.compare(reference, lambda r: [1.0, float("nan"), 3.0], recipes)
+    with pytest.raises(SystemExit, match="finite"):
+        equivalence.compare(reference, lambda r: [1.0, 2.0], recipes)
+    with pytest.raises(SystemExit, match="finite"):
+        equivalence.compare(lambda rows: [[1.0, 2.0, float("inf")] for _ in rows], lambda r: [1.0, 2.0, 3.0], recipes)
+    with pytest.raises(SystemExit, match="non-numeric"):
+        equivalence.compare(reference, lambda r: None, recipes)
+    with pytest.raises(SystemExit, match="1 predictions for 2 recipes"):
+        equivalence.compare(lambda rows: [[1.0, 2.0, 3.0]], lambda r: [1.0, 2.0, 3.0], recipes)
+
+
+def test_the_proof_runs_only_on_a_clean_clone_at_the_pinned_commit(equivalence, prepare, clone, source, tmp_path):
+    repo, commit = clone
+    equivalence.check_clone(repo, commit)
+    with pytest.raises(SystemExit, match="not the pinned"):
+        equivalence.check_clone(repo, "0" * 40)
+    (repo / "stray.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(SystemExit, match="not clean"):
+        equivalence.check_clone(repo, commit)
+    with pytest.raises(SystemExit, match="not clean"):
+        prepare.build(source[0], repo, commit, _proof(tmp_path, source, commit), tmp_path / "closed")
+
+
+def _coverage_cases(equivalence):
+    good = _sets(equivalence)
+    lattice = next(name for name in good if name.startswith("grid_"))
+    uniform = next(name for name in good if name.startswith("uniform_"))
+    nan = {**good, lattice: dict(good[lattice], max_abs_diff=float("nan"))}
+    yield {"upstream": {"commit": "0" * 40}}, "upstream.commit"
+    yield {"sets": {k: v for k, v in good.items() if k != uniform}}, "exactly the published"
+    yield {"sets": nan}, "incomplete or outside tolerance"
+    yield {"sets": {**good, lattice: dict(good[lattice], recipes=good[lattice]["recipes"] - 1)}}, "whole 10 uL lattice"
+    yield {"sets": _sets(equivalence, step=20)}, "at most 10"
+    yield {"sets": _sets(equivalence, count=500)}, "10000 or more"
+    yield {"sets": _sets(equivalence, published=PUBLISHED_RECIPES[:-1])}, "every recipe the clone publishes"
+    yield {"recipe_tables_sha256": "0" * 64}, "recipe_tables_sha256"
+    yield {"max_abs_diff": float("nan")}, "within"
+
+
+def test_an_equivalence_proof_must_cover_the_whole_simplex(equivalence, prepare, clone, source, tmp_path):
+    repo, commit = clone
+    for changes, message in _coverage_cases(equivalence):
+        sets = changes.pop("sets", None)
+        path = _proof(tmp_path, source, commit, sets=sets, **changes)
+        with pytest.raises(SystemExit, match=message):
+            prepare.build(source[0], repo, commit, path, tmp_path / "closed")

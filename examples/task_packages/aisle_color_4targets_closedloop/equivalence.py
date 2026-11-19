@@ -26,11 +26,16 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 from pathlib import Path
 import platform
 import random
 import subprocess
 import sys
+
+# The walker and the open-loop helpers are loaded from pinned, read-only folders:
+# never leave a __pycache__ in them.
+sys.dont_write_bytecode = True
 
 PACKAGE = Path(__file__).resolve().parent
 OPEN_LOOP = PACKAGE.parent / "aisle_color_4targets_openloop"
@@ -78,13 +83,31 @@ def table_digest(recipes):
     return sha256_bytes(json.dumps([list(row) for row in recipes], separators=(",", ":")).encode("utf-8"))
 
 
+def lab_triple(value, who, index):
+    """A predicted Lab: exactly three finite numbers, or the proof fails."""
+    try:
+        triple = [float(item) for item in value]
+    except (TypeError, ValueError):
+        raise SystemExit("%s returned a non-numeric Lab at recipe %d" % (who, index)) from None
+    if len(triple) != 3 or not all(math.isfinite(item) for item in triple):
+        raise SystemExit("%s returned %r at recipe %d, not three finite numbers" % (who, value, index))
+    return triple
+
+
 def compare(reference, walk, recipes):
-    """Largest absolute Lab difference between two predictors over ``recipes``."""
+    """Largest absolute Lab difference between two predictors over ``recipes``.
+
+    A missing, extra, short, long, NaN or infinite prediction fails the proof;
+    nothing is skipped.
+    """
     worst, at = 0.0, None
-    expected = reference(recipes)
+    expected = list(reference(recipes))
+    if len(expected) != len(recipes):
+        raise SystemExit("the bundle returned %d predictions for %d recipes" % (len(expected), len(recipes)))
     for index, (row, lab) in enumerate(zip(recipes, expected)):
-        ours = walk(dict(zip(COMPONENTS, row)))
-        error = max(abs(float(a) - float(b)) for a, b in zip(ours, lab))
+        theirs = lab_triple(lab, "the bundle", index)
+        ours = lab_triple(walk(dict(zip(COMPONENTS, row))), "the tree walk", index)
+        error = max(abs(a - b) for a, b in zip(ours, theirs))
         if error > worst:
             worst, at = error, index
     return {"recipes": len(recipes), "recipes_sha256": table_digest(recipes), "max_abs_diff": worst,
@@ -122,6 +145,19 @@ def git_show(repo, commit, path):
                           capture_output=True).stdout
 
 
+def check_clone(repo, commit):
+    """The clone sits at the pinned commit with a clean working tree: the bundle is loaded from it."""
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+    if head != commit:
+        raise SystemExit("the clone is at %s, not the pinned %s" % (head, commit))
+    # --no-optional-locks: checking the clone must not rewrite its index.
+    dirty = subprocess.run(["git", "--no-optional-locks", "-C", str(repo), "status", "--porcelain",
+                            "--untracked-files=all"], check=True, capture_output=True, text=True).stdout
+    if dirty.strip():
+        raise SystemExit("the clone's working tree is not clean:\n" + dirty[:800])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", required=True, type=Path, help="clone of MasterAI-EAM/ai-scientists-last-exam")
@@ -135,6 +171,7 @@ def main(argv=None):
     parser.add_argument("--tolerance", type=float, default=1e-9)
     args = parser.parse_args(argv)
 
+    check_clone(args.repo, args.commit)
     config = json.loads(git_show(args.repo, args.commit, UPSTREAM + "/environment/input.json"))
     asset_bytes = git_show(args.repo, args.commit, ASSET)
     asset_sha256 = sha256_bytes(asset_bytes)

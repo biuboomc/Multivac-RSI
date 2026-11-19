@@ -29,6 +29,16 @@ The open loop had checked only the 102 published observations. The service now r
 this walk, and that pair is bound to the bundle across the whole recipe simplex, not only where upstream
 published a colour. No predicted colour is written to `equivalence.json`.
 
+Since review (2026-11-19): `equivalence.py` refuses a clone that is not at the pinned commit or has a
+dirty working tree, and fails on a missing, extra, short, NaN or infinite prediction. `prepare_source.py`
+re-derives coverage instead of trusting the file: `upstream.commit` must equal `--commit`, the lattice
+(step at most 10 µL) and the seeded uniform draw (at least 10000) are rebuilt and their recipe-table
+digests compared, the published set must be exactly the clone's published recipes, and
+`recipe_tables_sha256` and `max_abs_diff` must be the sets' own. The proof above passes these checks
+unchanged. Both scripts set `sys.dont_write_bytecode`: the first proof run left
+`checker/__pycache__/score.cpython-312.pyc` in the pinned open-loop source. It is not in that source's
+`SHA256SUMS`, so the pin still holds; it is left in place and listed for cleanup.
+
 ## 2. Source
 
     python3 -I examples/task_packages/aisle_color_4targets_closedloop/prepare_source.py \

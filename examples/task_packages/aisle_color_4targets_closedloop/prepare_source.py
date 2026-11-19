@@ -38,12 +38,17 @@ formatter must reproduce upstream's ``input.json`` bytes.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
+import math
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+
+# Helpers are loaded from the package and the open-loop package; never leave a __pycache__ behind.
+sys.dont_write_bytecode = True
 
 PACKAGE = Path(__file__).resolve().parent
 OPEN_LOOP = PACKAGE.parent / "aisle_color_4targets_openloop"
@@ -60,6 +65,10 @@ UPSTREAM_FILES = (
 SPLITS = ("dev", "practice", "validation", "test")
 EQUIVALENCE_SCHEMA = "aisle.color_4targets.closedloop.equivalence.v1"
 MAX_TOLERANCE = 1e-9
+#: Least coverage an equivalence proof must show.
+MAX_GRID_STEP = 10
+MIN_UNIFORM = 10000
+MIN_PUBLISHED = 50
 #: An instance folder carries the layout and its record, never a recipe or a model.
 FORBIDDEN = re.compile(r'"(recipe|recipes|Red|Green|Blue|water|boosters|tree_info|plates)"\s*:')
 
@@ -115,24 +124,87 @@ def drawn_input(template, instance):
     return {key: (targets if key == "targets" else value) for key, value in template.items()}
 
 
-def check_equivalence(path, asset_sha256, dump_sha256, dump_file_sha256, walker_sha256):
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def check_equivalence(path, asset_sha256, dump_sha256, dump_file_sha256, walker_sha256, commit,
+                      published_recipes=None):
+    """``equivalence.json`` names this asset, dump, walk and commit, and covers the whole simplex.
+
+    Coverage is recomputed, not read: the lattice and the seeded uniform draw
+    are deterministic, so their recipe-table digests are rebuilt here; the
+    published set's digest is rebuilt from the clone when ``published_recipes``
+    is given. Every set must be within tolerance and the overall figures must
+    be the sets' own.
+    """
+    proof = equivalence_module()
     body = json.loads(Path(path).read_text(encoding="utf-8"))
     expected = {"schema": EQUIVALENCE_SCHEMA, "asset_sha256": asset_sha256, "dump_sha256": dump_sha256,
                 "dump_file_sha256": dump_file_sha256, "walker_sha256": walker_sha256}
     wrong = sorted(key for key, value in expected.items() if body.get(key) != value)
+    if (body.get("upstream") or {}).get("commit") != commit:
+        wrong.append("upstream.commit")
     if wrong:
         raise SystemExit("equivalence.json does not bind this source: " + ", ".join(wrong))
     tolerance = body.get("tolerance")
-    if (body.get("equivalent") is not True or not isinstance(tolerance, (int, float)) or tolerance > MAX_TOLERANCE
-            or not isinstance(body.get("max_abs_diff"), (int, float)) or body["max_abs_diff"] > tolerance):
+    if (body.get("equivalent") is not True or not _number(tolerance) or tolerance > MAX_TOLERANCE
+            or not _number(body.get("max_abs_diff")) or body["max_abs_diff"] > tolerance):
         raise SystemExit("equivalence.json does not show the walk equal to the bundle within %g" % MAX_TOLERANCE)
+    sets = body.get("sets") or {}
+    grids = [name for name in sets if re.fullmatch(r"grid_step_\d+", name)]
+    uniforms = [name for name in sets if re.fullmatch(r"uniform_seed_\d+", name)]
+    if "published_observations" not in sets or len(grids) != 1 or len(uniforms) != 1 or len(sets) != 3:
+        raise SystemExit("equivalence.json must cover exactly the published, lattice and uniform recipe sets")
+    for name, row in sets.items():
+        if (not isinstance(row, dict) or type(row.get("recipes")) is not int or row["recipes"] < 1
+                or not re.fullmatch(r"[0-9a-f]{64}", str(row.get("recipes_sha256")))
+                or not _number(row.get("max_abs_diff")) or row["max_abs_diff"] > tolerance):
+            raise SystemExit("equivalence.json set %s is incomplete or outside tolerance" % name)
+    step = int(grids[0][len("grid_step_"):])
+    if step < 1 or step > MAX_GRID_STEP or proof.TOTAL % step:
+        raise SystemExit("the lattice step must divide %d and be at most %d uL" % (proof.TOTAL, MAX_GRID_STEP))
+    lattice = proof.grid(step)
+    if sets[grids[0]]["recipes"] != len(lattice) or sets[grids[0]]["recipes_sha256"] != proof.table_digest(lattice):
+        raise SystemExit("the lattice set is not the whole %d uL lattice" % step)
+    count, seed = sets[uniforms[0]]["recipes"], int(uniforms[0][len("uniform_seed_"):])
+    if count < MIN_UNIFORM or sets[uniforms[0]]["recipes_sha256"] != proof.table_digest(proof.uniform(count, seed)):
+        raise SystemExit("the uniform set is not %d or more seeded draws" % MIN_UNIFORM)
+    published = sets["published_observations"]
+    if published["recipes"] < MIN_PUBLISHED:
+        raise SystemExit("the published set holds fewer than %d recipes" % MIN_PUBLISHED)
+    if published_recipes is not None and (published["recipes"] != len(published_recipes) or
+                                          published["recipes_sha256"] != proof.table_digest(published_recipes)):
+        raise SystemExit("the published set is not every recipe the clone publishes an observation for")
+    tables = sha256_bytes(json.dumps({name: row["recipes_sha256"] for name, row in sets.items()},
+                                     sort_keys=True).encode("utf-8"))
+    if body.get("recipe_tables_sha256") != tables:
+        raise SystemExit("equivalence.json's recipe_tables_sha256 is not its sets' digest")
+    if body["max_abs_diff"] != max(row["max_abs_diff"] for row in sets.values()):
+        raise SystemExit("equivalence.json's max_abs_diff is not its sets' largest")
     return body
+
+
+def equivalence_module():
+    spec = importlib.util.spec_from_file_location("aisle_4t_closed_equivalence", PACKAGE / "equivalence.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def published_recipes(repo):
+    """Every recipe the clone publishes an observation for, as ``equivalence.py`` orders them."""
+    spec = importlib.util.spec_from_file_location("aisle_4t_openloop_prepare", OPEN_LOOP / "prepare_source.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return sorted(module.published_observations(Path(repo)))
 
 
 def build(source, repo, commit, equivalence, out):
     source, out = Path(source).resolve(), Path(out).resolve()
     if out.exists() and any(out.iterdir()):
         raise SystemExit("--out must be a new or empty folder")
+    equivalence_module().check_clone(repo, commit)
     sums = check_sums(source)
     splits = json.loads((source / "splits.json").read_text(encoding="utf-8"))
     if set(splits) != set(SPLITS):
@@ -152,7 +224,7 @@ def build(source, repo, commit, equivalence, out):
     if model.get("asset_sha256") != asset_sha256 or model.get("dump_sha256") != canonical_digest(model):
         raise SystemExit("the open-loop dump does not carry the clone's asset digest and its own digest")
     proof = check_equivalence(equivalence, asset_sha256, model["dump_sha256"], sha256_file(trees),
-                              sha256_file(walker))
+                              sha256_file(walker), commit, published_recipes(repo))
 
     staged = {}
     for split in SPLITS:
