@@ -64,10 +64,13 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
 def task_outcome(result: TaskResult) -> str:
     """One task's outcome class (``rsiplat.outcome_classes``), in this package's own words.
 
-    ``scored`` is the runner's ``scored``: the grader measured the workspace.
-    An unscored task timed out (the exec bound or the embedded run's own
-    deadline, ``agent_timed_out``) or failed otherwise (a nonzero agent exit,
-    a container or grader fault). WildClaw has no separate "no answer": a run
+    ``scored`` is the runner's ``scored``: the grader measured the workspace,
+    or the task ran out of the deadline it declares itself and so scored zero
+    (``agent_timed_out`` still says so beside the score -- a task's own
+    deadline is part of the task, not an environment fault).
+    An unscored task timed out because this evaluator's own bound cut the
+    declared deadline short, or failed otherwise (a nonzero agent exit, a
+    container or grader fault). WildClaw has no separate "no answer": a run
     that finishes is graded on whatever workspace it left.
     """
     from rsiplat import outcome_classes

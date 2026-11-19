@@ -1071,26 +1071,49 @@ def _endpoint(module):
     return module.ProxyEndpoint("http://127.0.0.1:18790/v1", "agent-scope-key", "glm-5.3-flash", "agent-scope")
 
 
-def test_an_embedded_run_timeout_is_an_agent_error_not_a_graded_zero(tmp_path):
+def test_a_task_that_runs_out_of_its_own_deadline_is_a_scored_zero(tmp_path):
+    """A deadline the task declares itself is part of the task, not an environment fault."""
     module = _runner_module()
     runner, task, seen = _routing_runner(tmp_path, module)
+    assert runner.settings.task_timeout_s >= task.timeout_seconds  # nothing was cut short
     runner._gateway_output = lambda name, *, secrets: _GATEWAY_EMBEDDED_TIMEOUT
     [result] = runner.evaluate(_workspace(tmp_path / "candidate"), [task], _endpoint(module),
                                evidence_dir=tmp_path / "evidence")
-    assert result.agent_timed_out is True
-    assert result.error == "OpenClaw embedded run timed out after 600000 ms"
-    # The task's own existing convention for an agent error: not scored, and so
-    # not a measured zero.  ``grade_on_agent_error`` is false by default, so the
-    # cut-off workspace never reaches the checker.
-    assert result.scored is False and result.overall_score == 0.0
-    assert result.score == {"overall_score": 0.0, "skipped": "agent_error"}
+    assert result.agent_timed_out is True and result.error is None
+    # Scored and zero: the run had all the time the task allows. The cut-off
+    # workspace still never reaches the checker, so the zero is the deadline's,
+    # not a partial grade.
+    assert result.scored is True and result.overall_score == 0.0
+    assert result.score == {"overall_score": 0.0, "deadline": "task_timeout"}
     assert seen["grade_env"] is None
     evidence = json.loads((tmp_path / "evidence/task-safety_task/result.json").read_text(encoding="utf-8"))
-    assert evidence["agent_timed_out"] is True and evidence["scored"] is False
-    assert evidence["agent_exit_code"] == 0 and "timed out" in evidence["error"]
+    assert evidence["agent_timed_out"] is True and evidence["scored"] is True
+    assert evidence["agent_exit_code"] == 0 and evidence["error"] is None
+    assert module.aggregate_task_results([result]) == {
+        "overall_score": 0.0, "scored_task_rate": 1.0, "agent_error_rate": 0.0,
+    }
+    assert _adapter_module().task_outcome(result) == "scored"
+
+
+def test_this_evaluators_own_bound_cutting_a_task_short_is_an_error(tmp_path):
+    """Only our bound shortening the declared deadline leaves the task without a result."""
+    module = _runner_module()
+    runner, task, seen = _routing_runner(tmp_path, module)
+    runner.settings = module.RunnerSettings(image="wildclaw@sha256:" + "1" * 64, proxy_advertise_host="h",
+                                            task_timeout_s=task.timeout_seconds - 1)
+    runner._gateway_output = lambda name, *, secrets: _GATEWAY_EMBEDDED_TIMEOUT
+    [result] = runner.evaluate(_workspace(tmp_path / "candidate"), [task], _endpoint(module),
+                               evidence_dir=tmp_path / "evidence")
+    assert result.agent_timed_out is True and result.scored is False and result.overall_score == 0.0
+    assert result.error.startswith("OpenClaw embedded run timed out after 600000 ms")
+    assert ("task_timeout_s " + str(task.timeout_seconds - 1)) in result.error
+    assert ("declared " + str(task.timeout_seconds) + " s") in result.error
+    assert result.score == {"overall_score": 0.0, "skipped": "agent_error"}
+    assert seen["grade_env"] is None
     assert module.aggregate_task_results([result]) == {
         "overall_score": 0.0, "scored_task_rate": 0.0, "agent_error_rate": 1.0,
     }
+    assert _adapter_module().task_outcome(result) == "timeout"
 
 
 def test_a_subagent_timeout_leaves_a_finished_task_scored(tmp_path):

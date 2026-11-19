@@ -60,11 +60,19 @@ seconds, which can prematurely fail a healthy remote-model request.
 A task's own OpenClaw run can also hit the `openclaw agent --timeout` deadline
 (a task's `timeout_seconds`, bounded by `task_timeout_s`). The CLI still exits 0
 after that, so the runner reads the gateway's `embedded run timeout` line for
-the session it drives and records the task as a timed-out agent error: its
-`result.json` carries `agent_timed_out`, the cause, and `scored: false`, the
-cut-off workspace is not graded, and the task counts in `agent_error_rate`
-rather than entering `overall_score` as a measured zero. A subagent's own
-timeout, which is logged under that subagent's session id, is not the task's.
+the session it drives; a subagent's own timeout, logged under that subagent's
+session id, is not the task's.
+
+What that timeout means depends on whose deadline ran out. A task declares its
+own `timeout_seconds`, and running out of it is **that task's result**: the
+record carries `scored: true`, `overall_score: 0.0` and `agent_timed_out:
+true`, the cut-off workspace is not graded, and the task enters
+`overall_score` as a zero it earned. Only when this evaluator's own
+`task_timeout_s` is **shorter** than the declared deadline, and so cut the
+task short, is there no result to record: then the task is an error, `scored:
+false`, counted in `agent_error_rate`, and the message names both bounds. Keep
+`task_timeout_s` at or above the largest `timeout_seconds` in the split (1200
+across the upstream tasks) and no task is ever cut short.
 
 Every receipt also carries an `outcomes` record (`rsiplat.outcome_classes`):
 each task's class -- `scored`, `timeout` (`agent_timed_out`) or `error` (any

@@ -1119,14 +1119,25 @@ class WildClawOpenClawRunner:
                     # workspace would enter the metric as a real zero.
                     embedded_timeout_ms = embedded_run_timeout_ms(gateway_output)
                     timed_out = agent_result.timed_out or embedded_timeout_ms is not None
-                    if agent_result.timed_out:
-                        error = "OpenClaw agent timed out"
-                    elif agent_result.returncode != 0:
+                    # A task declares its own deadline (``timeout_seconds``).
+                    # Running out of that deadline is this task's result, not a
+                    # fault of the environment; only this evaluator's own bound
+                    # cutting the declared deadline short is a failure to
+                    # measure, and then the task has no result at all.
+                    truncated = self.settings.task_timeout_s < task.timeout_seconds
+                    if agent_result.returncode != 0 and not agent_result.timed_out:
                         error = "OpenClaw agent exited " + str(agent_result.returncode)
-                    elif embedded_timeout_ms is not None:
-                        error = ("OpenClaw embedded run timed out after "
-                                 + str(embedded_timeout_ms) + " ms")
-                    if error is None or self.settings.grade_on_agent_error:
+                    elif timed_out and truncated:
+                        error = (("OpenClaw agent timed out" if agent_result.timed_out
+                                  else "OpenClaw embedded run timed out after " + str(embedded_timeout_ms) + " ms")
+                                 + ": task_timeout_s " + str(self.settings.task_timeout_s)
+                                 + " cut this task's declared " + str(task.timeout_seconds) + " s short")
+                    if timed_out and not truncated:
+                        # Scored, and zero: the task ran out of the time it
+                        # itself allows. ``timed_out`` still says why, so the
+                        # outcome classes can hold it apart from a finished run.
+                        overall, scored, score = 0.0, True, {"overall_score": 0.0, "deadline": "task_timeout"}
+                    elif error is None or self.settings.grade_on_agent_error:
                         verifier_workspace = apply_workspace_delta(task.workspace, target_output, delta,
                                                                   root / "verifier-workspace",
                                                                   input_max_bytes=self.settings.input_max_bytes,
