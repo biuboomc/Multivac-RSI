@@ -86,6 +86,17 @@ def test_every_package_declares_what_kind_it_is():
     assert sum(1 for value in declared.values() if value == "task") >= 20
 
 
+def test_a_draft_package_cannot_be_launched():
+    """Nothing in the loader read ``package_kind``, so a half-built package loaded like a task."""
+    from rsiplat.task_package import TaskPackageError, load_task_package
+
+    drafts = [p for p in packages() if kind(p) == "draft"]
+    assert drafts, "a draft package is what this is about; the kinds above list them"
+    for package in drafts:
+        with pytest.raises(TaskPackageError, match="draft"):
+            load_task_package(package)
+
+
 @pytest.mark.parametrize("package", tasks(), ids=lambda p: p.name)
 def test_a_task_package_carries_the_whole_format(package: Path):
     missing = [name for name in REQUIRED if not (package / name).is_file()]

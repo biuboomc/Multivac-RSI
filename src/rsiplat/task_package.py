@@ -347,6 +347,17 @@ def load_task_package(path: str | Path) -> TaskPackage:
     if not schema:
         raise TaskPackageError("manifest.schema_version required")
 
+    # ``package_kind`` says what the folder is for: a research task, the platform
+    # machinery a run drives it with ("control"), or a package still being built
+    # ("draft"), which is exempt from the task format and has no profiles or
+    # evaluation to bind yet. Nothing here used to read it, so a draft loaded
+    # like a task and failed later on whichever file it had not written yet.
+    if str(manifest.get("package_kind") or "").strip() == "draft":
+        raise TaskPackageError(
+            f"{manifest.get('package_id') or root.name} is a draft package: it is still being built, "
+            "so it cannot be launched"
+        )
+
     task_rel = manifest.get("task_spec")
     if not task_rel:
         raise TaskPackageError("manifest.task_spec path required (no implicit TaskSpec)")
