@@ -92,6 +92,8 @@ from .runner import (
     TaskResult,
     aggregate_task_results,
     assert_egress_for_tasks,
+    screenshot_tokens,
+    step_token_floor,
     desktop_env_digest,
     task_record_dirname,
     validate_osworld_harness,
@@ -491,7 +493,27 @@ class OsWorldWeightsScorer:
                         # attempt reads exactly like a successful one. Only
                         # the published split's outcomes appear here, and that
                         # split is the one the Agent is scored on anyway.
-                        "outcomes": _published_outcomes(tasks, results, published)}
+                        "outcomes": _published_outcomes(tasks, results, published),
+                        # Training on these is only the same thing as
+                        # evaluating with them if the sequences are built the
+                        # way the target saw them: the same chat template and
+                        # thinking mode, the same image size and therefore the
+                        # same image-token count, the same history depth, and
+                        # a sequence length that can hold a step the
+                        # evaluation allowed. A directory of trajectories with
+                        # none of that beside it leaves every one of those a
+                        # guess, and a guess that is wrong is not visible in
+                        # the loss.
+                        "produced_by": {
+                            "serving": self.serve.protocol(),
+                            "sampling": self.settings.sampling(),
+                            "history_steps": int(self.settings.history_steps),
+                            "screenshot": {"width": int(self.settings.screen_width),
+                                           "height": int(self.settings.screen_height),
+                                           "tokens": screenshot_tokens(self.settings.screen_width,
+                                                                       self.settings.screen_height)},
+                            "max_step_tokens": int(self.settings.model_max_tokens),
+                            "step_token_floor": step_token_floor(self.settings)}}
             try:
                 publish_round_facts(round_root, identity,
                                     agent_root=self.forbidden_agent_root

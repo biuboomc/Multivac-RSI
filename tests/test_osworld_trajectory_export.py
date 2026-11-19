@@ -480,7 +480,15 @@ def round_scorer(tmp_path, *, export, agent_root=None, workspace=None):
     base.mkdir(parents=True, exist_ok=True)
     (base / "config.json").write_text("{}", encoding="utf-8")
     one = weights_evaluation.OsWorldWeightsScorer(
-        NoHost(), source_root=tmp_path, task_sets=sets, settings=object(),
+        # Real settings, not a placeholder: the round facts now record what
+        # produced the trajectories -- the sampling, the history depth and the
+        # screenshot's token cost -- which a round that exports has to be able
+        # to answer.
+        NoHost(), source_root=tmp_path, task_sets=sets,
+        settings=runner.RunnerSettings(
+            vm_image="registry.example/vm@sha256:" + "b" * 64,
+            env_image="registry.example/env@sha256:" + "c" * 64,
+            path_to_vm="/data/vms/Ubuntu.qcow2", history_steps=3, max_invalid_replies=None),
         serve=target_serving.ServeSettings(image="registry.example/vllm@sha256:" + "a" * 64,
                                            context=4096, served_model="osworld-target"),
         driver={"model": "osworld-target"}, driver_transport={}, harness_path=harness,

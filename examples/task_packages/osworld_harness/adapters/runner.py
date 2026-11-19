@@ -454,6 +454,50 @@ def host_of(url_or_host: str) -> str:
     return _host_of(url_or_host)
 
 
+#: The target's image patch size and spatial merge factor, from the base
+#: checkpoint's own ``preprocessor_config.json`` (``patch_size`` 16,
+#: ``merge_size`` 2, ``Qwen2VLImageProcessorFast``). One visual token therefore
+#: covers a 32x32 block of pixels, and the processor rounds each side up to a
+#: multiple of that before it tokenizes.
+IMAGE_PATCH_SIZE = 16
+IMAGE_MERGE_SIZE = 2
+#: Each image also costs its two delimiter tokens in the chat template.
+IMAGE_DELIMITER_TOKENS = 2
+
+
+def screenshot_tokens(width: int, height: int) -> int:
+    """How many tokens one screenshot of this size becomes in the target's prompt.
+
+    Not an estimate and not a measurement of a run: it is the arithmetic the
+    model's own image processor does. A step of this evaluation sends one
+    screenshot per observation, so the training sequence length that must hold
+    a step is a multiple of this plus the text -- and the configured 1920x1080
+    screen is the single largest term in it, which is why a 4096-token training
+    recipe was training on truncated prefixes with the action cut off.
+    """
+    cell = IMAGE_PATCH_SIZE * IMAGE_MERGE_SIZE
+    if int(width) <= 0 or int(height) <= 0:
+        raise ValueError("a screenshot has a positive width and height")
+    across = -(-int(width) // cell)
+    down = -(-int(height) // cell)
+    return across * down + IMAGE_DELIMITER_TOKENS
+
+
+def step_token_floor(settings, *, harness_tokens: int = 0) -> int:
+    """The smallest sequence length that can hold one step of this evaluation, images included.
+
+    One step's prompt is the harness, then ``history_steps`` past
+    (screenshot, reply) pairs, then the current screenshot; its completion is
+    bounded by ``model_max_tokens``. A training recipe whose length is under
+    this cannot represent a step the evaluation allowed, and truncating it
+    removes the end of the sequence -- which is the action being learned.
+    """
+    one = screenshot_tokens(settings.screen_width, settings.screen_height)
+    images = (int(settings.history_steps) + 1) * one
+    replies = (int(settings.history_steps) + 1) * int(settings.model_max_tokens)
+    return int(harness_tokens) + images + replies
+
+
 def tasks_needing_egress(tasks: Sequence[TaskSpec]) -> tuple[str, ...]:
     """The selected tasks whose upstream setup downloads something."""
     return tuple(task.task_id for task in tasks if EGRESS_SETUP_TYPE in task.setup_kinds)
