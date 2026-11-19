@@ -26,7 +26,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
+import signal
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -56,38 +59,77 @@ def deliver_access_key(access_key, environ=None):
     (environ if environ is not None else os.environ)["OPENAI_API_KEY"] = str(access_key)
 
 
-def die_with_the_controller(interval_s=5.0):
+#: What a graceful stop needs from the running job, set by :func:`run`. A stop
+#: comes from a watchdog thread, which cannot reach into the event loop without
+#: these.
+_RUNNING = {}
+
+
+def end_this_process_group(grace_s=0.0):
+    """SIGTERM this whole process group, and leave without unwinding.
+
+    The group is this process and everything it started, because the caller
+    starts it in its own session. Off the main thread -- which is where the
+    watchdog calls from -- the job is first given ``grace_s`` to come down by
+    itself: the running coroutine is cancelled through the loop and awaited, so
+    Harbor can delete the environments it created. A job whose turn is stuck in
+    a provider call will not finish that, which is why the wait is bounded and
+    the kill follows either way.
+
+    Resetting the signal disposition and killing the group are deliberately not
+    one operation. ``signal.signal`` raises off the main thread, and when both
+    sat in one ``try`` that exception swallowed the kill -- in exactly the case
+    this exists for, since the watchdog is a thread. The group then kept
+    running while this process alone exited.
+    """
+    main = threading.current_thread() is threading.main_thread()
+    if grace_s > 0 and not main:
+        loop, task, done = _RUNNING.get("loop"), _RUNNING.get("task"), _RUNNING.get("done")
+        if loop is not None and task is not None and done is not None:
+            try:
+                loop.call_soon_threadsafe(task.cancel)
+            except RuntimeError:  # the loop is already closed
+                pass
+            done.wait(grace_s)
+    if main:
+        # So the SIGTERM below is fatal here too rather than re-entering this.
+        try:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        except ValueError:
+            pass
+    try:
+        os.killpg(os.getpgrp(), signal.SIGTERM)
+    except OSError:
+        pass
+    os._exit(143)
+
+
+def die_with_the_controller(parent_pid=None, interval_s=5.0, grace_s=60.0):
     """Take this process and its trials down when the controller that started it goes.
 
     The controller's stop path calls ``os._exit`` when a worker thread is stuck
     in a provider call, so nothing unwinds: no ``finally`` runs here and this
     process is not signalled. It would go on running trials, writing their
-    records and spending the model. A thread watching for the parent to change
-    (to init, when the controller is gone) ends the whole process group, which
-    this process leads because the caller started it in its own session.
+    records and spending the model.
+
+    ``parent_pid`` is the controller's own, passed on the command line. Reading
+    it from ``getppid`` instead would miss a controller that went before this
+    process got that far: this one would already have been reparented, and the
+    watchdog would compare init against init forever. With the pid given, a
+    controller that is already gone is noticed on the first comparison.
     """
-    import os
-    import signal
-    import threading
-
-    def end_the_group(signum=None, _frame=None):
-        try:
-            signal.signal(signal.SIGTERM, signal.SIG_DFL)
-            os.killpg(os.getpgrp(), signal.SIGTERM)
-        except (OSError, ValueError):
-            pass
-        os._exit(143)
-
+    parent = int(parent_pid) if parent_pid else os.getppid()
     try:
-        signal.signal(signal.SIGTERM, end_the_group)
+        signal.signal(signal.SIGTERM, lambda *_: end_this_process_group())
     except ValueError:  # not the main thread; the watchdog still applies
         pass
-    parent = os.getppid()
+    if parent_pid and os.getppid() != parent:
+        end_this_process_group(grace_s=0.0)
 
     def watch():
         while True:
             if os.getppid() != parent:
-                end_the_group()
+                end_this_process_group(grace_s=grace_s)
             time.sleep(interval_s)
 
     thread = threading.Thread(target=watch, name="parent-watchdog", daemon=True)
@@ -188,6 +230,10 @@ def summarize_attempts(attempts):
 async def run(protocol, *, api_base, jobs_dir, job_name, attempts_log=None, access_key=None):
     from harbor import Job
     asyncio.get_running_loop().set_default_executor(runtime_executor(protocol))
+    # What :func:`end_this_process_group` needs to ask this job to stop from a
+    # thread, and to tell when it has.
+    _RUNNING.update(loop=asyncio.get_running_loop(), task=asyncio.current_task(),
+                    done=threading.Event())
     job = await Job.create(build_job_config(protocol, api_base=api_base, jobs_dir=jobs_dir, job_name=job_name,
                                             access_key=access_key))
     attempts = []
@@ -202,7 +248,10 @@ async def run(protocol, *, api_base, jobs_dir, job_name, attempts_log=None, acce
                 stream.write(json.dumps(attempt) + "\n")
 
     job.on_trial_ended(record)
-    scores = extract_scores(await job.run())
+    try:
+        scores = extract_scores(await job.run())
+    finally:
+        _RUNNING["done"].set()
     scores.update(summarize_attempts(attempts))
     return scores
 
@@ -217,13 +266,15 @@ def main(argv=None):
     parser.add_argument("--attempts-log")
     parser.add_argument("--access-key-stdin", action="store_true",
                         help="read the token proxy's access key from the first line of stdin")
+    parser.add_argument("--parent-pid", type=int,
+                        help="the controller's pid; this process ends when it is no longer the parent")
     args = parser.parse_args(argv)
     access_key = sys.stdin.readline().strip() if args.access_key_stdin else None
     if args.access_key_stdin and not access_key:
         raise SystemExit("--access-key-stdin was given but no key arrived on stdin")
     if access_key:
         deliver_access_key(access_key)
-    die_with_the_controller()
+    die_with_the_controller(parent_pid=args.parent_pid)
     protocol = json.loads(Path(args.protocol).read_text(encoding="utf-8"))
     scores = asyncio.run(run(protocol, api_base=args.api_base, jobs_dir=Path(args.jobs_dir), job_name=args.job_name,
                              attempts_log=args.attempts_log, access_key=access_key))

@@ -280,8 +280,13 @@ def make_handler(sampler: TokenSampler, access_key: str | None, log_path: Path |
         def do_POST(self):
             # Constant time: the comparison is against a credential, and a
             # caller on the cluster can time as many attempts as it likes.
-            if access_key and not hmac.compare_digest(self.headers.get("authorization", ""),
-                                                      f"Bearer {access_key}"):
+            # Bytes, not text: http.server decodes a header as latin-1, so one
+            # byte over 0x7f in what a caller sent made compare_digest raise
+            # TypeError -- the handler thread died with a traceback in the log
+            # and the caller got no answer at all, where it should have got 401.
+            if access_key and not hmac.compare_digest(
+                    self.headers.get("authorization", "").encode("latin-1", "replace"),
+                    ("Bearer " + access_key).encode("latin-1", "replace")):
                 self._send(401, {"error": "unauthorized"})
                 return
             if not self.path.rstrip("/").endswith("/chat/completions"):

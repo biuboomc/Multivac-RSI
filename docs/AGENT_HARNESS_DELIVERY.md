@@ -227,6 +227,34 @@ A harness-variant score is uninterpretable without all three of these, per arm:
 
 And the three arms together, or the gain is against a floor nobody measured.
 
+## What a stop actually reaches
+
+The controller's stop path calls `os._exit` when a worker thread is stuck in a
+provider call. Nothing unwinds then: no `finally` runs in the controller, and
+the job runner it started is not signalled. So the runner is started in its own
+session and watches for its parent to change; when it does, it asks the running
+coroutine to cancel, waits up to sixty seconds for it, and then SIGTERMs its own
+process group and leaves. The controller's pid is passed to it on the command
+line, because a controller that exited before the runner read its arguments has
+already been replaced as the parent, and `getppid` would then have nothing to
+compare against.
+
+What that reaches is this process group: the runner and the processes it
+started. **It does not reach the task environments.** A Brainbox sandbox and a
+container are not in the group -- they are the environment adapter's, created
+through an API -- so what removes them is Harbor deleting them as its job
+unwinds (`EnvironmentConfig(delete=True)`), which is what the sixty seconds are
+for, or, failing that, their own `lifecycle_minutes` expiring. A stop while a
+turn is wedged in a provider call is exactly the case where the cancellation
+will not finish inside that window, so the honest statement is: the model stops
+being spent and no further records are written, and the sandboxes of trials that
+were in flight persist until their lifetime runs out. Nothing in this path kills
+them, and nothing claims to.
+
+Owed, and not fixed here: the token proxy in the `control_host` placement is
+started in its own session with no such watchdog, so a controller that exits
+that way leaves it holding control-host memory until someone notices.
+
 ## What is still open
 
 - **A cut prompt loses its first user turn**, the task statement, under every

@@ -570,6 +570,69 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
         hw.redact_in_tree(evidence,"short")
 
 
+def test_the_scrub_reports_a_directory_it_cannot_enter_instead_of_skipping_it(tmp_path):
+    """rglob swallowed an unlistable directory; a searchless one ended the whole pass."""
+    import os
+    import rsiplat_evals_harbor.harbor_weights as hw
+    if os.geteuid()==0:
+        pytest.skip("root enters a mode-000 directory")
+    key="Tk9UX0FfUkVBTF9LRVlfanVzdF9hX3Rlc3Rfc3RyaW5n"
+    tree=tmp_path/"evidence"
+    for name in ("closed","searchless"):
+        (tree/name).mkdir(parents=True)
+        (tree/name/"inside.json").write_text("before "+key+" after")
+    (tree/"after.json").write_text("before "+key+" after")
+    (tree/"closed").chmod(0o000)      # cannot be listed
+    (tree/"searchless").chmod(0o400)  # can be listed, cannot be entered
+    try:
+        with pytest.raises(RuntimeError,match="could not be scrubbed") as refused:
+            hw.redact_in_tree(tree,key)
+        assert "closed" in str(refused.value) and "searchless" in str(refused.value)
+        # And the file outside them is done, rather than left behind the first failure.
+        assert key not in (tree/"after.json").read_text()
+    finally:
+        for name in ("closed","searchless"):
+            (tree/name).chmod(0o700)
+
+
+def test_the_runner_is_told_which_process_is_its_controller(tmp_path,monkeypatch):
+    """Its own session leaves it nothing to recognise the controller by."""
+    from types import SimpleNamespace
+    import rsiplat_evals_harbor.harbor_weights as hw
+    seen={}
+    class Compute:
+        def put(self,lease,src,dst):pass
+        def exec(self,lease,argv,timeout_s,env=None):return SimpleNamespace(exit_code=0,stdout='')
+        def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="",stderr="")
+        def release(self,lease):pass
+        def env_out_of_band(self):return True
+    class Host:
+        run_dir=tmp_path/"run"
+        def host_compute(self):return Compute()
+        def request_deploy(self,generation,**options):return "lease-1"
+    protocol={"served_model":"candidate","environment":{"type":"brainbox","kwargs":{}},
+              "proxy":{"codec":str(tmp_path/"codec.py"),"codec_sha256":"0"*64,"max_context":65536,
+                       "max_prompt":61439,"fixed":{"max_tokens":4096}}}
+    scorer=hw.HarborWeightsScorer(Host(),tmp_path,protocol=protocol,harbor_python=sys.executable,
+                                  serve={"image":"img@sha256:"+"0"*64},credential_files={})
+    monkeypatch.setattr(scorer,"_serve",
+                        lambda compute,lease,candidate,evidence:("http://10.0.0.2:8000/v1","/job/m",candidate,
+                                                                 "http://10.0.0.2:8000"))
+    monkeypatch.setattr(scorer,"_host_proxy",
+                        lambda *args,**kwargs:(None,"http://127.0.0.1:9/v1"))
+    def job(argv,**kwargs):
+        seen["argv"],seen["session"]=list(argv),kwargs.get("start_new_session")
+        Path(argv[argv.index("--output")+1]).write_text(json.dumps({"harbor_score":0.5,"n_total":4,
+                                                                    "n_errored_trials":0}))
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(hw.subprocess,"run",job)
+    scorer._score(tmp_path/"candidate",purpose="candidate")
+    import os as _os
+    assert seen["argv"][seen["argv"].index("--parent-pid")+1]==str(_os.getpid())
+    # And in its own session, so the group the watchdog ends is its own.
+    assert seen["session"] is True
+
+
 def test_the_card_comes_back_even_when_the_scrub_cannot_finish(tmp_path,monkeypatch):
     """A scrub that raises used to skip the release and hold a GPU until the execution wall."""
     from types import SimpleNamespace
@@ -774,6 +837,39 @@ def test_the_aime26_evaluations_serve_text_only(name):
     serve=config["task_setup"]["options"]["evaluation"]["options"]["serve"]
     assert serve["input_modalities"]==["text"] and input_modality_args(serve)==["--language-model-only"]
 
+
+
+@pytest.mark.parametrize("arg",["--host","--host=0.0.0.0","--port","--port=9000","--host_","--port"])
+def test_serve_args_may_not_move_where_the_server_listens(tmp_path,arg):
+    """vLLM takes the last value, and server_args comes after: a configured --host would undo the binding."""
+    import rsiplat_evals_harbor.harbor_weights as hw
+    if arg=="--host_":
+        # Not a listener flag, and vLLM reads an underscore as a dash only in an
+        # option's own name -- this one is not that option.
+        hw.check_server_args({"server_args":[arg,"x"]})
+        return
+    with pytest.raises(ValueError,match="where the server"):
+        hw.check_server_args({"server_args":[arg,"x"]})
+
+
+def test_an_unrelated_serve_arg_is_left_alone(tmp_path):
+    import rsiplat_evals_harbor.harbor_weights as hw
+    hw.check_server_args({"server_args":["--gpu-memory-utilization","0.9","--max-num-seqs","8"]})
+    hw.check_server_args({})
+
+
+def test_the_configuration_refuses_a_listener_argument_before_anything_runs():
+    """Checked where the evaluation is built, so --check-only catches it."""
+    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    options=dict(agent={"name":"terminus-2","model_name":"openai/candidate"},environment={"type":"brainbox"},
+                 proxy={"codec":"/c.py","codec_sha256":"0"*64},harbor_python=sys.executable,
+                 dataset={"path":"/p","sha256":"1"*64})
+    with pytest.raises(ValueError,match="where the server"):
+        HarborWeightsEvaluation(**options,serve={"image":"img@sha256:"+"0"*64,
+                                                 "server_args":["--host","0.0.0.0"]})
+    # And an unrelated one is still accepted.
+    HarborWeightsEvaluation(**options,serve={"image":"img@sha256:"+"0"*64,
+                                             "server_args":["--gpu-memory-utilization","0.9"]})
 
 
 def test_the_serving_command_owns_the_variables_its_cache_manager_needs(tmp_path):

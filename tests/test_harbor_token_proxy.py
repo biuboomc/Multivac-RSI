@@ -93,6 +93,10 @@ def test_http_handler_requires_key_and_rejects_streaming(upstream,codec,tmp_path
     try:
         message={"messages":[{"role":"user","content":"hi"}]}
         assert post(message,"wrong")[0]==401
+        # http.server decodes a header as latin-1, so a byte over 0x7f used to
+        # make compare_digest raise TypeError: the handler thread died and the
+        # caller got no answer where it should have got 401.
+        assert post(message,"k\u00e9y")[0]==401
         assert post({**message,"stream":True},"k")[0]==400
         status,reply=post(message,"k")
         assert status==200 and reply["model"]=="candidate"

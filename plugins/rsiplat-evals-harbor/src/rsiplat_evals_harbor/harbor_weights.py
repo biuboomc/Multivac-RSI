@@ -79,12 +79,29 @@ TEXT_ONLY_SERVER_ARGS = ("--language-model-only",)
 #: option's name to dashes, so ``--limit_mm_per_prompt`` is the same flag; the
 #: check compares names after that rewrite (:func:`_vllm_option_name`).
 MODALITY_SERVER_ARGS = ("--language-model-only", "--no-language-model-only", "--limit-mm-per-prompt")
+#: vLLM arguments that decide where the server listens. The evaluation decides
+#: that: with the proxy on the serving worker the candidate is bound to the
+#: worker's loopback, which is the whole of its access control. vLLM's parser
+#: takes the last value for an option, and ``server_args`` is placed after these,
+#: so a configured ``--host 0.0.0.0`` would silently undo that binding and a
+#: configured ``--port`` would point the readiness probe and the proxy at a port
+#: nothing listens on -- a card held until the readiness deadline.
+LISTENER_SERVER_ARGS = ("--host", "--port")
 
 
 def _vllm_option_name(arg):
     """The option name vLLM's parser sees for one ``server_args`` item (underscores read as dashes)."""
     name = str(arg).split("=", 1)[0]
     return name.replace("_", "-") if name.startswith("--") else name
+
+
+def check_server_args(serve):
+    """Refuse ``serve.server_args`` that would move where the server listens."""
+    for arg in (serve or {}).get("server_args") or []:
+        if _vllm_option_name(arg) in LISTENER_SERVER_ARGS:
+            raise ValueError("serve.server_args may not set %s: the evaluation decides where the server "
+                             "listens, and vLLM's parser would take the configured value instead"
+                             % str(arg).split("=", 1)[0])
 
 
 def input_modality_args(serve):
@@ -130,22 +147,40 @@ def redact_in_tree(root, secret, replacement=b"[redacted]"):
         # the key this scrubs is 43 characters of base64url.
         raise ValueError("refusing to scrub a secret shorter than %d bytes: it would match "
                          "content that is not the secret" % MIN_SCRUBBED_SECRET)
-    changed, unscrubbed = [], []
-    for path in sorted(Path(root).rglob("*")):
-        if path.is_symlink() or not path.is_file():
-            continue
+    root = Path(root)
+
+    def name(path):
         try:
-            data = path.read_bytes()
-            if needle not in data:
+            return str(Path(path).relative_to(root))
+        except ValueError:
+            return str(path)
+
+    changed, unscrubbed = [], []
+
+    def cannot_enter(error):
+        # ``rglob`` swallowed these: a directory this cannot list was skipped in
+        # silence, and its files were neither scrubbed nor reported.
+        unscrubbed.append("%s: %s" % (name(getattr(error, "filename", "?")), type(error).__name__))
+
+    for directory, _, names in os.walk(root, onerror=cannot_enter):
+        for entry in sorted(names):
+            path = Path(directory) / entry
+            try:
+                # Inside the guard: a directory that can be listed but not
+                # searched raises here, and that used to end the whole pass.
+                if path.is_symlink() or not path.is_file():
+                    continue
+                data = path.read_bytes()
+                if needle not in data:
+                    continue
+                path.write_bytes(data.replace(needle, replacement))
+            except OSError as error:
+                # One file this cannot read or write must not leave the rest of
+                # the tree holding the secret: the failure is collected and
+                # raised at the end, after every other file has been done.
+                unscrubbed.append("%s: %s" % (name(path), type(error).__name__))
                 continue
-            path.write_bytes(data.replace(needle, replacement))
-        except OSError as error:
-            # One file this cannot read or write must not leave the rest of the
-            # tree holding the secret: the failure is collected and raised at
-            # the end, after every other file has been done.
-            unscrubbed.append("%s: %s" % (path.relative_to(root), type(error).__name__))
-            continue
-        changed.append(str(path.relative_to(root)))
+            changed.append(name(path))
     if unscrubbed:
         raise RuntimeError("%d file(s) under %s could not be scrubbed: %s"
                            % (len(unscrubbed), root, "; ".join(unscrubbed)))
@@ -676,7 +711,11 @@ class HarborWeightsScorer:
                           str(evidence / "protocol.json"), "--api-base", api_base, "--jobs-dir",
                           str(evidence / "jobs"), "--job-name", generation, "--output",
                           str(evidence / "scores.json"), "--attempts-log",
-                          str(evidence / "trial_attempts.jsonl")]
+                          str(evidence / "trial_attempts.jsonl"),
+                          # Its own session leaves it no way to recognise this
+                          # process later, and a controller that exits before it
+                          # reads this would already have been reparented.
+                          "--parent-pid", str(os.getpid())]
                 # The key goes to the runner the same way it went to the proxy:
                 # on stdin, so the protocol it writes beside the scores does not
                 # carry it and neither does its command line.

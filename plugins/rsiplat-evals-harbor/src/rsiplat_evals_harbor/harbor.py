@@ -119,6 +119,8 @@ class HarborWeightsEvaluation:
         if any(not isinstance(k, str) or not k or v is not None and not Path(str(v)).expanduser().is_absolute()
                for k, v in (credential_files or {}).items()):
             raise ValueError("credential_files map environment names to absolute Host paths or null (controller env)")
+        from rsiplat_evals_harbor.harbor_weights import check_server_args
+        check_server_args(serve or {})
         serve_environment = (serve or {}).get("environment") or {}
         if isinstance(serve_environment, dict):
             from rsiplat_evals_harbor.harbor_weights import SERVE_ENVIRONMENT_RESERVED
