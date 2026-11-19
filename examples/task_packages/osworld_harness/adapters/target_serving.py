@@ -381,6 +381,22 @@ def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path
         from rsiplat.driver_services.vllm import lora_rank
 
         lora_rank(rank if settings.max_lora_rank is None else settings.max_lora_rank)
+        if settings.max_lora_rank is not None and rank > settings.max_lora_rank:
+            # The slot size is the configured one, and vLLM refuses an adapter
+            # wider than it -- after the card is held and the base checkpoint
+            # is in place. A legal rank is not the same as a rank this server
+            # has room for, and only this comparison catches the difference.
+            raise ValueError("an OSWorld adapter of rank " + str(rank) + " cannot be served under "
+                             "serve.max_lora_rank " + str(settings.max_lora_rank)
+                             + ": raise the configured rank or train a narrower adapter")
+        if settings.max_lora_rank is not None and rank > settings.max_lora_rank:
+            # The slot size is the configured one, and vLLM refuses an adapter
+            # wider than it -- after the card is held and the base checkpoint
+            # is in place. A legal rank is not the same as a rank this server
+            # has room for, and only this comparison catches the difference.
+            raise ValueError("an OSWorld adapter of rank " + str(rank) + " cannot be served under "
+                             "serve.max_lora_rank " + str(settings.max_lora_rank)
+                             + ": raise the configured rank or train a narrower adapter")
     generation = label or ("osworld-target-" + uuid.uuid4().hex[:10])
     compute = host.host_compute()
     # Requested without waiting, so the lease id exists before anything can

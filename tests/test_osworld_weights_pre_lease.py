@@ -96,6 +96,46 @@ def test_a_rank_vllm_can_allocate_gets_as_far_as_asking_for_a_card(tmp_path):
     assert "request_deploy" in host.calls
 
 
+def test_an_adapter_wider_than_the_configured_slot_is_refused_before_the_lease(tmp_path):
+    """A legal rank is not the same as a rank this server has room for.
+
+    ``serve.max_lora_rank`` is the slot size the server is started with, and
+    vLLM refuses an adapter wider than it -- after the card is held and the
+    52 GB base is in place. Rank 32 is a rank vLLM allocates, so the earlier
+    check passes it; only the comparison with the configured slot catches it.
+    """
+    host = RecordingHost()
+    base = full_checkpoint(tmp_path / "base")
+    adapter = adapter_dir(tmp_path / "adapter", rank=32)
+    settings = serve_settings(max_lora_rank=8)
+    with pytest.raises(ValueError, match="cannot be served under serve.max_lora_rank"):
+        with target_serving.served_target(host, settings, base, adapter=adapter):
+            pass
+    assert "request_deploy" not in host.calls
+
+
+def test_an_adapter_that_fits_the_configured_slot_gets_as_far_as_the_card(tmp_path):
+    host = RecordingHost()
+    base = full_checkpoint(tmp_path / "base")
+    adapter = adapter_dir(tmp_path / "adapter", rank=8)
+    with pytest.raises(AssertionError, match="a card was leased"):
+        with target_serving.served_target(host, serve_settings(max_lora_rank=8), base,
+                                          adapter=adapter):
+            pass
+    assert "request_deploy" in host.calls
+
+
+def test_a_narrower_adapter_than_the_slot_is_allowed(tmp_path):
+    """The slot may be wider than the adapter; vLLM only refuses the other way."""
+    host = RecordingHost()
+    base = full_checkpoint(tmp_path / "base")
+    adapter = adapter_dir(tmp_path / "adapter", rank=8)
+    with pytest.raises(AssertionError, match="a card was leased"):
+        with target_serving.served_target(host, serve_settings(max_lora_rank=16), base,
+                                          adapter=adapter):
+            pass
+
+
 def scorer(tmp_path, *, authorizer=None, base=None, host=None):
     task_sets = target_serving.TaskSets({"gate": {"selection": (), "sha256": "a" * 64,
                                                   "upstream_commit": "b" * 40}}, gate="gate")
