@@ -105,20 +105,21 @@ def test_the_monitor_result_carries_the_stop_the_abort_and_the_session(tmp_path)
     from rsiplat.run_config import _abort_ending
     report = _abort_ending(_host([]), _setup(), None, error_type="PartEditRefused",
                            failure_stage="configured_loop")
-    observer = RuntimeObserver.__new__(RuntimeObserver)
-    import threading
-    observer._stop, observer._thread, observer.interval = threading.Event(), threading.Thread(target=lambda: None), 0
-    observer._thread.start()
-    observer.path = tmp_path / "monitor_runtime.json"
+    # Constructed, not hand-built. This was a ``__new__`` with the four
+    # attributes ``close`` happened to read, and it then needed a fifth, a
+    # sixth and a seventh as the writer learned to check ownership -- each time
+    # failing with an AttributeError that said nothing about this test's
+    # subject, which is the report. The constructor needs nothing but a stand-in
+    # Host, and the periodic tick is harmless with ``_write`` stubbed out.
+    from types import SimpleNamespace
+    (tmp_path / "control").mkdir(exist_ok=True)  # a real run has one before it observes
+    observer = RuntimeObserver(SimpleNamespace(run_dir=tmp_path, monitor_resources=lambda: [],
+                                               budget=SimpleNamespace(token_accounting=lambda: {})),
+                               interval_s=60)
     observer._write = lambda **kwargs: None
-    # This observer is hand-built to exercise close()'s report alone, so it has
-    # to carry the state close() reads: an observer that lost the run directory
-    # writes neither of its files, and the write itself is decided under the
-    # ownership lock of the run directory (RuntimeObserver._replace_if_ours).
-    observer._disowned = False
-    observer.run_dir = tmp_path
+    observer._thread.start()
     observer.close(report=report, failed=True, failure_stage="configured_loop")
-    result = json.loads((tmp_path / "monitor_result.json").read_text())
+    result = json.loads((tmp_path / "control/monitor_result.json").read_text())
     assert result["ok"] is False and result["stop"] == "configured_loop_error"
     assert result["failure_stage"] == "configured_loop"
     assert result["abort"]["error_type"] == "PartEditRefused"
