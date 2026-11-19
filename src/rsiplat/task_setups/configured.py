@@ -203,6 +203,7 @@ DEFAULT_HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure")
 #: The run stop the controller gives an infrastructure ending
 #: (``run_config.INFRASTRUCTURE_FAILURE_STOP``).
 INFRASTRUCTURE_STOP = "infrastructure_failure"
+from rsiplat.monitoring.runtime import AGENT_STOPPED_WITHOUT_CANDIDATE  # noqa: E402 -- beside the other stops
 #: The run's stop when a session-time hand-over was measured: distinct from
 #: ``selected`` (the Agent chose) and from ``loop_wall_deadline``.
 SESSION_HANDOVER_STOP = "session_handover"
@@ -1413,6 +1414,21 @@ class ConfiguredTaskSetup:
             return None
         return dict(self.broker.selected_identity().get("provenance") or {})
 
+    def _completed_attempts(self, report) -> int | None:
+        """How many candidates completed: the session's own count, else the gate's; None when neither says."""
+        count = report.get("completed_attempts")
+        if isinstance(count, int) and not isinstance(count, bool):
+            return count
+        status = getattr(self.broker, "iteration_status", None)
+        if callable(status):
+            try:
+                count = (status() or {}).get("completed_attempts")
+            except Exception:  # noqa: BLE001 -- a count, never a reason to fail finalization
+                return None
+            if isinstance(count, int) and not isinstance(count, bool):
+                return count
+        return None
+
     def scored_so_far(self) -> dict:
         """What this run has already measured, for a report that has no selection.
 
@@ -1608,6 +1624,16 @@ class ConfiguredTaskSetup:
                         else self._hand_over_on_budget(host, report) if budget_ended
                         else self._hand_over_on_session_time(host, report) if session_time
                         else self._fall_back_to_best_scored(host, report))
+            # The Agent ended its own session and never completed a candidate:
+            # an ending of its own, said as such (``AGENT_STOPPED_WITHOUT_CANDIDATE``).
+            zero = (fallback is None and not (infrastructure or deadline or budget_ended or session_time)
+                    and report.get("stop") == "agent" and self._completed_attempts(report) == 0)
+            if zero:
+                return {"ok": False,
+                        "reason": ("the Agent stopped its own session without submitting a candidate: "
+                                   "no attempt completed, so there is nothing to select or hand over"),
+                        "ending": AGENT_STOPPED_WITHOUT_CANDIDATE, "completed_attempts": 0,
+                        **self.scored_so_far()}
             if fallback is None:
                 # Nothing measured, so nothing to hand over -- and the run says
                 # so instead of designating. Designating an unmeasured

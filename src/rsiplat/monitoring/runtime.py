@@ -9,6 +9,33 @@ import uuid
 
 _TURN_TIMEOUT = re.compile(r"timed out after ([0-9]+(?:\.[0-9]+)?) seconds")
 
+#: The run's stop when the Agent ended its own session (``stop: agent``) and
+#: no candidate of it ever completed: nothing measured, nothing to select or
+#: hand over. Before it had a name of its own the run read
+#: ``task_finalization_failed`` -- as if a final protocol had broken -- and
+#: only ``completed_attempts: 0`` deep in the session record said what
+#: happened (aisle-pka-harness-20261119a gen0: three turns, 13 M tokens, the
+#: Agent solved a task instance itself and wrote ``stop``).
+AGENT_STOPPED_WITHOUT_CANDIDATE = "agent_stopped_without_candidate"
+
+
+def stopped_without_candidate(record) -> bool:
+    """Whether a run record (``monitor_result.json``) ended that way, for runs before the stop existed too.
+
+    Read from the run's own stop when it has it, else from what it kept of the
+    session: the Agent's own stop and zero completed attempts.
+    """
+    if not isinstance(record, dict):
+        return False
+    if record.get("stop") == AGENT_STOPPED_WITHOUT_CANDIDATE:
+        return True
+    session = record.get("agent_session") if isinstance(record.get("agent_session"), dict) else {}
+    finalization = record.get("task_finalization") if isinstance(record.get("task_finalization"), dict) else {}
+    agent_stop = record.get("agent_stop") or session.get("agent_stop")
+    attempts = session.get("completed_attempts")
+    return (record.get("ok") is False and agent_stop == "agent" and attempts == 0
+            and not finalization.get("ok"))
+
 
 def agent_session_record(report):
     """A value-free record of how the Agent session ended, or None.

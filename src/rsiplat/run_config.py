@@ -1446,11 +1446,16 @@ def _finalized_report(report, finalization):
     is the run's configured ending, so it is ok with that ending's own stop and
     the session's stop kept as ``agent_stop``; so is a budget that ended the
     session after the Agent had selected, once that selection was measured.
-    Every other ending keeps its verdict.
+    Every other ending keeps its verdict. An Agent that stopped its own
+    session with no completed candidate fails the run under a stop of its own
+    (``agent_stopped_without_candidate``), not as a final protocol that failed.
     """
     report = {**report, "task_finalization": dict(finalization)}
     if finalization["ok"] is False:
-        return {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
+        from rsiplat.monitoring.runtime import AGENT_STOPPED_WITHOUT_CANDIDATE
+        stop = (AGENT_STOPPED_WITHOUT_CANDIDATE if finalization.get("ending") == AGENT_STOPPED_WITHOUT_CANDIDATE
+                else "task_finalization_failed")
+        return {**report, "ok": False, "agent_stop": report.get("stop"), "stop": stop}
     if _deadline_handover_completed(report, finalization):
         return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "loop_wall_deadline"}
     if _budget_handover_completed(report, finalization):
