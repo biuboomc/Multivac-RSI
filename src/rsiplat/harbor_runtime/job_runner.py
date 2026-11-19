@@ -65,25 +65,46 @@ def deliver_access_key(access_key, environ=None):
 _RUNNING = {}
 
 
-def end_this_process_group(grace_s=0.0):
-    """SIGTERM this whole process group, and leave without unwinding.
+#: How long the trials get to end on SIGTERM before they are killed.
+MEMBER_GRACE_S = 10.0
 
-    The group is this process and everything it started, because the caller
-    starts it in its own session. Off the main thread -- which is where the
-    watchdog calls from -- the job is first given ``grace_s`` to come down by
-    itself: the running coroutine is cancelled through the loop and awaited, so
-    Harbor can delete the environments it created. A job whose turn is stuck in
-    a provider call will not finish that, which is why the wait is bounded and
-    the kill follows either way.
 
-    Resetting the signal disposition and killing the group are deliberately not
-    one operation. ``signal.signal`` raises off the main thread, and when both
-    sat in one ``try`` that exception swallowed the kill -- in exactly the case
-    this exists for, since the watchdog is a thread. The group then kept
-    running while this process alone exited.
+def group_members(pgid=None, procfs="/proc"):
+    """The pids in this process group other than this process.
+
+    Read from procfs rather than signalled with ``killpg``, because this
+    process is in the group it is ending: a group signal would be delivered
+    here too, and the disposition dance that used to avoid that is what
+    swallowed the kill. Signalling the members by pid never touches us, so the
+    two stages can both run.
     """
-    main = threading.current_thread() is threading.main_thread()
-    if grace_s > 0 and not main:
+    pgid = os.getpgrp() if pgid is None else pgid
+    mine, members = os.getpid(), []
+    for entry in sorted(Path(procfs).iterdir() if Path(procfs).is_dir() else []):
+        if not entry.name.isdigit() or int(entry.name) == mine:
+            continue
+        try:
+            # "pid (comm) state ppid pgrp ..." -- comm can hold spaces and
+            # parentheses, so the fields are counted from the last ')'.
+            fields = (entry / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
+            if int(fields[2]) == pgid:
+                members.append(int(entry.name))
+        except (OSError, IndexError, ValueError):
+            continue
+    return members
+
+
+def end_this_process_group(grace_s=0.0, member_grace_s=MEMBER_GRACE_S, sleep=time.sleep):
+    """End the trials and leave. Does not return.
+
+    With ``grace_s``, the running job is first asked to stop -- its coroutine
+    cancelled through the loop and awaited -- so Harbor can delete the
+    environments it created. Then every other member of this process group is
+    sent SIGTERM, given ``member_grace_s``, and SIGKILLed: a single SIGTERM
+    left anything that ignores it running, and this process is deliberately
+    not among the recipients, so both stages actually happen.
+    """
+    if grace_s > 0:
         loop, task, done = _RUNNING.get("loop"), _RUNNING.get("task"), _RUNNING.get("done")
         if loop is not None and task is not None and done is not None:
             try:
@@ -91,17 +112,35 @@ def end_this_process_group(grace_s=0.0):
             except RuntimeError:  # the loop is already closed
                 pass
             done.wait(grace_s)
-    if main:
-        # So the SIGTERM below is fatal here too rather than re-entering this.
-        try:
-            signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        except ValueError:
-            pass
-    try:
-        os.killpg(os.getpgrp(), signal.SIGTERM)
-    except OSError:
-        pass
+    members = group_members()
+    for signal_number, wait in ((signal.SIGTERM, True), (signal.SIGKILL, False)):
+        for pid in members:
+            try:
+                os.kill(pid, signal_number)
+            except OSError:
+                continue
+        if wait and members and member_grace_s > 0:
+            sleep(member_grace_s)
+            members = group_members()
     os._exit(143)
+
+
+def controller_gone(parent_pid):
+    """Whether the process that started this one is gone.
+
+    By existence, not by ``getppid``: an interpreter that is reached through a
+    wrapper script which does not ``exec`` is not the controller's direct
+    child, and comparing parents would have declared the controller dead at
+    startup and ended every evaluation. A pid the kernel has reused would be
+    read as alive, which costs nothing but a missed stop.
+    """
+    try:
+        os.kill(int(parent_pid), 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:  # exists, owned by another user
+        return False
+    return False
 
 
 def die_with_the_controller(parent_pid=None, interval_s=5.0, grace_s=60.0):
@@ -112,30 +151,35 @@ def die_with_the_controller(parent_pid=None, interval_s=5.0, grace_s=60.0):
     process is not signalled. It would go on running trials, writing their
     records and spending the model.
 
-    ``parent_pid`` is the controller's own, passed on the command line. Reading
-    it from ``getppid`` instead would miss a controller that went before this
-    process got that far: this one would already have been reparented, and the
-    watchdog would compare init against init forever. With the pid given, a
-    controller that is already gone is noticed on the first comparison.
+    ``parent_pid`` is the controller's own, passed on the command line, and is
+    watched by :func:`controller_gone`.
+
+    A SIGTERM -- which the controller sends when it is still alive enough to
+    kill this process group -- is answered by asking the job to stop and
+    returning, so the event loop can act on the cancellation; a thread ends the
+    group once the job is down or the grace has run out.
     """
-    parent = int(parent_pid) if parent_pid else os.getppid()
+    def on_sigterm(_signum, _frame):
+        threading.Thread(target=end_this_process_group, args=(grace_s,),
+                         name="stop-after-sigterm", daemon=True).start()
+
     try:
-        signal.signal(signal.SIGTERM, lambda *_: end_this_process_group())
+        signal.signal(signal.SIGTERM, on_sigterm)
     except ValueError:  # not the main thread; the watchdog still applies
         pass
-    if parent_pid and os.getppid() != parent:
-        # Does not return in a real runner. The return is for a caller that has
-        # replaced it: without one, such a caller would be left holding a
-        # watchdog thread whose next tick kills its own process group.
+    if parent_pid and controller_gone(parent_pid):
         end_this_process_group(grace_s=0.0)
         return None
 
     def watch():
         while True:
-            if os.getppid() != parent:
+            if parent_pid and controller_gone(parent_pid):
+                end_this_process_group(grace_s=grace_s)
+            elif not parent_pid and os.getppid() != parent:
                 end_this_process_group(grace_s=grace_s)
             time.sleep(interval_s)
 
+    parent = os.getppid()
     thread = threading.Thread(target=watch, name="parent-watchdog", daemon=True)
     thread.start()
     return thread
