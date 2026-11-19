@@ -347,7 +347,7 @@ def _no_channel_setup(sealed_dir, plan=None):
 
 
 def test_the_sealed_sweep_runs_on_a_stage_the_agent_has_no_channel_in(tmp_path):
-    """The wiring, not the sweep: _index_observations must sweep before it returns None.
+    """The wiring, not the sweep: _index_observations must sweep, and say that it did.
 
     This is the pKa harness run's own shape -- its Agent declines the only
     channel it was offered -- so the early return is the path that run takes.
@@ -360,7 +360,9 @@ def test_the_sealed_sweep_runs_on_a_stage_the_agent_has_no_channel_in(tmp_path):
     stage = tmp_path / "stage"
     (stage / "practice/instances/p1").mkdir(parents=True)
     (stage / "practice/instances/p1/instance.json").write_text("{}", encoding="utf-8")
-    assert index(setup, package, stage) is None
+    # The fact the channel branch records, recorded by this branch too: the
+    # count is how an audit tells a swept stage from an unswept one.
+    assert index(setup, package, stage) == {"sealed_files_checked": 1}
     (stage / "practice/instances/p1/B2.png").write_bytes(png(seed=99))
     with pytest.raises(ObservationError, match="holds sealed material: practice/instances/p1/B2.png"):
         index(setup, package, stage)

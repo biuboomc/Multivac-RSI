@@ -98,7 +98,7 @@ the general statement is one sentence:
 > **A candidate that improves on violations, or on safe passes, earns nothing
 > for it here, and is refused unless the mean also improves by more than 1.0.**
 
-Three concrete cases, all of which lexicographic promotes and this rule
+Four concrete cases, all of which lexicographic promotes and this rule
 refuses:
 
 1. **Fewer violations, same safe passes, worse mean.** Lexicographic decides at
@@ -112,10 +112,18 @@ refuses:
 3. **More safe passes, worse mean.** The same as 2 with the sign flipped, and
    the starkest: a candidate that passed an instance the reference could not is
    refused for a worse average distance.
+4. **Fewer violations, fewer safe passes.** Lexicographic decides at level one
+   and promotes: trading safe passes for fewer UNSAFE samples is the trade the
+   ordering was chosen to make. Here the two live on the same level as two
+   independent gates, so the `safe_pass_count` gate refuses the candidate and
+   the improvement on violations buys it nothing. This is the one case where
+   the two rules disagree about *which* safety number matters more, rather than
+   about safety against the mean.
 
-The reverse direction does not diverge: a candidate with *more* violations or
-*fewer* safe passes is refused by both, by the gate here and at level one or
-two there.
+The reverse direction diverges only through that same door: a candidate with
+*more* violations is refused by both, and so is one with *fewer* safe passes
+and no change in violations (the gate here, level two there). Only case 4 --
+fewer safe passes bought with fewer violations -- splits them.
 
 With today's numbers the two rules agree, because every measurement has
 `safe_pass_count` 0 and `violation_count` 0, so both gates are satisfied by

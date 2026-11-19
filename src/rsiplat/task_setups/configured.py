@@ -1136,7 +1136,10 @@ class ConfiguredTaskSetup:
 
         Runs after everything that stages Agent material, so it sees the stage
         the Agent will get. Returns the inventory fact, or None when the package
-        declares no observations for the outer Agent.
+        declares no observations at all. A package that declares observations
+        but gives this run's Agent no channel still returns a fact: the sealed
+        sweep ran, and its count belongs in the inventory exactly as it does
+        when there are channels.
         """
         from rsiplat.observation import (INDEX_PATH, OUTER_AGENT, index_observations, load_package_declaration,
                                          refuse_sealed_stage, resolve_plan, sealed_digests)
@@ -1156,8 +1159,10 @@ class ConfiguredTaskSetup:
             # run's declared sealed material, not of any channel, and skipping
             # it here is how a run could declare held-out instances sealed and
             # have the declaration quietly do nothing.
-            refuse_sealed_stage(stage, sealed)
-            return None
+            # The count is recorded the same way the channel branch records it
+            # below: an audit asking whether the sweep ran gets the same answer
+            # whichever branch the run took.
+            return {"sealed_files_checked": refuse_sealed_stage(stage, sealed)}
         index = index_observations(stage, plan.role_declaration(OUTER_AGENT), sealed=sealed,
                                    hidden=plan.hidden_workspace_sources(OUTER_AGENT))
         return {"index": INDEX_PATH,

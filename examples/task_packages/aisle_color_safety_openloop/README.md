@@ -61,7 +61,9 @@ and this platform's promotion compares one metric plus hard constraints, so the
 first two levels are written as gates and give no credit for *better*. A
 candidate that improves on violations or on safe passes earns nothing for it
 and is refused unless the mean also improves by more than 1.0, which diverges
-from lexicographic in three concrete cases.
+from lexicographic in four concrete cases -- including a candidate that buys
+fewer violations with fewer safe passes, which the ordering promotes and the
+two gates refuse.
 `development_records/03_PROMOTION.md` lists them, and records the run this came
 from, why `safe_pass_count` is 0 by construction here, where `min_delta` came
 from, and what an ordered promotion would need.
