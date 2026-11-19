@@ -116,3 +116,46 @@ def test_the_two_27b_profiles_are_the_ones_this_was_measured_on():
         tasks = [runner.parse_task(source, entry) for entry in profile["selection"]]
         counts[split] = (len(runner.tasks_needing_egress(tasks)), len(tasks))
     assert counts == {"practice": (4, 10), "held_out": (10, 30)}
+
+
+# --------------------- what the platform keeps direct, so a config need not say it
+def test_the_defaults_keep_every_cluster_internal_destination_direct():
+    """The four configs declare only the control host; this is why that is enough.
+
+    A committed example may carry no literal address (tests/test_launch_example.py
+    refuses one, and it cannot tell a standard range from a deployment's), so the
+    ranges live in EgressProxy and the guarantee lives here. If a change to
+    DEFAULT_NO_PROXY ever stopped covering one of these, model traffic and lease
+    traffic would start going out through a shared HTTP proxy -- silently, and
+    only on the deployment whose addresses fell out of the list.
+    """
+    proxy = egress()
+    for host in ("127.0.0.1", "localhost",
+                 # This cluster: 100.96.x is inside carrier-grade NAT, which is
+                 # where every lease and the control host itself are.
+                 "100.96.0.1", "100.127.255.254", "100.64.0.0",
+                 "10.1.2.3", "172.16.0.9", "172.31.255.1", "192.168.1.1", "169.254.1.1"):
+        assert proxy.covers(host), host
+    for name in ("vllm.default.svc", "worker.cluster.local", "box.local"):
+        assert proxy.covers(name), name
+
+
+def test_a_public_destination_is_not_kept_direct():
+    """Otherwise the proxy would be declared and never used, which is the other failure."""
+    proxy = egress()
+    for host in ("huggingface.co", "8.8.8.8", "203.0.113.9"):
+        assert not proxy.covers(host), host
+
+
+def test_the_two_27b_configs_declare_the_proxy_as_a_site_value_only():
+    """No address in a tracked file, and nothing but the control host beside it."""
+    import json
+    from pathlib import Path
+
+    for name in ("self_osworld_weights_27b.json", "self_osworld_harness_27b.json",
+                 "self_osworld_harness_smoke.json", "self_outer_osworld_harness_smoke.json"):
+        path = Path(__file__).resolve().parents[1] / "examples/run_configs" / name
+        options = json.loads(path.read_text(encoding="utf-8"))["task_setup"]["options"]
+        declared = options["evaluation"]["options"]["egress"]
+        assert declared["proxy"] == "{site:egress_proxy}", name
+        assert declared["no_proxy"] == ["{site:control_host}"], name
