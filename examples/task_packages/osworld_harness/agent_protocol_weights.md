@@ -15,6 +15,16 @@ request. `rsiplat train describe` states the request shape, which recipe fields
 are yours, and what the training service accepts as a dataset. The adapter is
 produced by the training service, never written by hand.
 
+After each round on the practice split, the Host leaves that round's
+trajectories under `data/trajectories/<round directory>/`: one directory per
+task holding the prompt, the screenshot and the reply of every step, and a
+`round.json` naming the round, the split and the candidate they came from.
+They are the only record of what the target actually did, so they are the
+material a dataset is built from -- and the round directory is what tells this
+round's trajectories from the last round's. Nothing from the held-out split is
+ever published there. A task whose export was refused simply has no directory;
+there is never a partly written one.
+
 One step per turn, with one tool call and brief reasoning.
 
 1. Read the reference result and `rsiplat train describe`.
