@@ -167,6 +167,70 @@ def test_every_wildclaw_lease_can_hold_its_profile(name):
     module.assert_lease_wall_fits(tasks, settings=settings, concurrency=concurrency, unit=unit)
 
 
+def _wildclaw_source_root():
+    """The pinned upstream checkout, resolved the way a launch resolves it.
+
+    Site values never live in this repository, so this reads the three places
+    a launch reads: ``RSI_TASK_SOURCES``, ``RSI_ROOT``, or a local
+    (git-ignored) site profile's ``rsi_root``. The resolver is the one
+    ``test_task_package_source_consistency`` already uses, so there is one
+    answer to "where is the prepared source" and not two.
+    """
+    from test_task_package_source_consistency import _sources_root
+
+    root = _sources_root()
+    return None if root is None else root / "wildclawbench"
+
+
+@pytest.mark.parametrize("name", WILDCLAW_CONFIGS)
+def test_every_wildclaw_lease_holds_its_profiles_real_tasks(name):
+    """The same check as the launch makes, over the tasks the launch will parse.
+
+    The test above models every task at ``task_timeout_s`` and no warmup,
+    because the task files are upstream. That estimate is far below the real
+    cost -- the 60-task profile declares 77 warmup lines with 28 checker
+    installs among them -- and four shipped configurations passed it while
+    ``prepare()`` would have refused every one of them at launch: 27,760 s
+    needed against a 27,000 s wall on the smokes, 33,440 s against 32,400 s on
+    the full profiles. A guard that says it checked the wall while modelling
+    tasks that do not exist is the failure it was written to prevent, so this
+    runs the real thing wherever the pinned source is on the host.
+    """
+    module = _wildclaw_module()
+    root = _wildclaw_source_root()
+    if root is None or not root.is_dir():
+        pytest.skip("the pinned WildClawBench source is not on this host, so the real warmup lines "
+                    "cannot be read: point RSI_TASK_SOURCES at the prepared sources directory (or "
+                    "RSI_ROOT at the site root, or write a local site profile with rsi_root) and run "
+                    "this again. Without it only the deadline part of the wall is checked, by "
+                    "test_every_wildclaw_lease_can_hold_its_profile.")
+    runner = importlib.import_module(module.__package__ + ".runner")
+    options = _config(name)["task_setup"]["options"]["evaluation"]["options"]
+    profile = module._load_task_profile(options["task_profile"])
+    missing = [path for path in profile["task_paths"] if not (root / path).is_file()]
+    if missing:
+        pytest.skip("the WildClawBench source on this host is not the revision this profile pins "
+                    "(upstream " + str(profile["upstream_git_commit"])[:12] + "): " + str(len(missing))
+                    + " of its " + str(len(profile["task_paths"])) + " task files are missing")
+    settings = module.RunnerSettings(
+        image="unit@sha256:" + "0" * 64, proxy_advertise_host="h",
+        task_timeout_s=options["task_timeout_s"], warmup_timeout_s=options.get("warmup_timeout_s", 300),
+        grader_timeout_s=options.get("grader_timeout_s", 180))
+    tasks = [runner.parse_task(root / path, source_root=root) for path in profile["task_paths"]]
+    concurrency = options["concurrency"]
+    unit = options["container_unit"]
+    # The launch's own check, over the real tasks.
+    module.assert_lease_wall_fits(tasks, settings=settings, concurrency=concurrency, unit=unit)
+    # And the real cost is above the deadline-only estimate, so that test
+    # cannot stand in for this one: these tasks do declare warmup.
+    real, _ = module.lease_wall_requirement(tasks, settings=settings, concurrency=concurrency)
+    estimate, _ = module.lease_wall_requirement(
+        [SimpleNamespace(id=path, timeout_seconds=options["task_timeout_s"])
+         for path in profile["task_paths"]], settings=settings, concurrency=concurrency)
+    assert real > estimate, (name, real, estimate)
+    assert any(task.warmup for task in tasks), name
+
+
 @pytest.mark.parametrize("name", WILDCLAW_CONFIGS)
 def test_every_wildclaw_run_budget_allows_the_units_its_rounds_hold(name):
     """A profile asking for four units needs a run budget that can hold four at once.
