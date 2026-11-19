@@ -1051,7 +1051,7 @@ class ConfiguredTaskSetup:
         hook = getattr(self.plugin, "stage", None)
         if hook is not None:
             hook(self.context, stage)
-        observed = self._index_observations(package, stage)
+        observed, observes_channels = self._index_observations(package, stage)
         if observed is not None:
             facts["observations"] = observed
         inventory = {"package_id": package.agent.package_id, **thaw_json(self.agent_config.get("inventory", {})), **facts}
@@ -1070,10 +1070,14 @@ class ConfiguredTaskSetup:
         parts = [package.agent.opening_brief.rstrip()] if self.agent_config.get("package_brief", True) else []
         parts += [self._resolve(ref).read_text(encoding="utf-8").rstrip() for ref in self.agent_config.get("brief", ())]
         parts = plugin_opening_brief(self.plugin, self.context, package.agent.opening_brief, parts)
-        if observed is not None:
+        if observes_channels:
             # The Agent observes declared channels, so it may derive its own
             # (``rsiplat.observation.derived``); a capability nobody mentions is
             # one nobody uses. What to derive is the Agent's own decision.
+            # Keyed on there being a channel, not on the inventory fact: a run
+            # whose Agent declines its only channel still records the sealed
+            # sweep, and telling that Agent it may derive channels would
+            # describe a capability built on observations it does not receive.
             from rsiplat.observation.derived import brief_line
             parts.append(brief_line())
         (rsi / "opening_brief.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
@@ -1135,11 +1139,14 @@ class ConfiguredTaskSetup:
         """Check the staged image observations and write the Agent's index of them.
 
         Runs after everything that stages Agent material, so it sees the stage
-        the Agent will get. Returns the inventory fact, or None when the package
-        declares no observations at all. A package that declares observations
-        but gives this run's Agent no channel still returns a fact: the sealed
-        sweep ran, and its count belongs in the inventory exactly as it does
-        when there are channels.
+        the Agent will get. Returns ``(inventory fact, the Agent observes a
+        channel)``. The fact is None only when the package declares no
+        observations at all: a package that declares them and gives this run's
+        Agent no channel still reports its sealed sweep, because that count
+        belongs in the inventory exactly as it does when there are channels.
+        The second value is what the caller must decide the Agent's derived
+        observation text on -- the fact being present does not mean the Agent
+        observes anything.
         """
         from rsiplat.observation import (INDEX_PATH, OUTER_AGENT, index_observations, load_package_declaration,
                                          refuse_sealed_stage, resolve_plan, sealed_digests)
@@ -1148,7 +1155,7 @@ class ConfiguredTaskSetup:
         if declared is None:
             if configured:
                 raise ValueError("agent.observations is configured but the task package declares no observations")
-            return None
+            return None, False
         plan = getattr(self, "observation_plan", None)
         if plan is None:
             plan = resolve_plan(declared, legacy=configured, sealed=list(configured.get("sealed", ())))
@@ -1162,12 +1169,12 @@ class ConfiguredTaskSetup:
             # The count is recorded the same way the channel branch records it
             # below: an audit asking whether the sweep ran gets the same answer
             # whichever branch the run took.
-            return {"sealed_files_checked": refuse_sealed_stage(stage, sealed)}
+            return {"sealed_files_checked": refuse_sealed_stage(stage, sealed)}, False
         index = index_observations(stage, plan.role_declaration(OUTER_AGENT), sealed=sealed,
                                    hidden=plan.hidden_workspace_sources(OUTER_AGENT))
         return {"index": INDEX_PATH,
                 "channels": {c["id"]: c["count"] for c in index["channels"]},
-                "sealed_files_checked": len(sealed)}
+                "sealed_files_checked": len(sealed)}, True
 
     def restore_agent(self, host, package):
         """Reuse the retained stage and private protocol; never re-stage assets."""

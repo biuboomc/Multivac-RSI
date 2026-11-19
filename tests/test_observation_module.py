@@ -362,10 +362,32 @@ def test_the_sealed_sweep_runs_on_a_stage_the_agent_has_no_channel_in(tmp_path):
     (stage / "practice/instances/p1/instance.json").write_text("{}", encoding="utf-8")
     # The fact the channel branch records, recorded by this branch too: the
     # count is how an audit tells a swept stage from an unswept one.
-    assert index(setup, package, stage) == {"sealed_files_checked": 1}
+    assert index(setup, package, stage) == ({"sealed_files_checked": 1}, False)
     (stage / "practice/instances/p1/B2.png").write_bytes(png(seed=99))
     with pytest.raises(ObservationError, match="holds sealed material: practice/instances/p1/B2.png"):
         index(setup, package, stage)
+
+
+def test_an_agent_with_no_channel_is_not_told_it_may_derive_observations(tmp_path, monkeypatch):
+    """The sealed-sweep fact is not permission to describe channels the Agent has none of.
+
+    b0299d25 made the no-channel branch return a fact instead of None, and
+    prepare_agent decided the derived-observation brief line on "a fact came
+    back". That put the line in front of the one Agent shape the branch exists
+    for: the pKa harness run, which declines its only channel.
+    """
+    from rsiplat.observation.derived import brief_line
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    index, setup = _no_channel_setup(tmp_path / "held")
+    (tmp_path / "held/instances/h1/spectra").mkdir(parents=True)
+    (tmp_path / "held/instances/h1/spectra/B2.png").write_bytes(png(seed=99))
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    fact, observes = index(setup, load_task_package(PKA), stage)
+    assert fact == {"sealed_files_checked": 1} and observes is False
+    # What prepare_agent appends on, and what it would have appended.
+    assert brief_line().strip()
+
 
 
 def test_nothing_sealed_means_nothing_to_sweep(tmp_path):

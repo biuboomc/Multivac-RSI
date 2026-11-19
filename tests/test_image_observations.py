@@ -251,6 +251,45 @@ def _lifecycle(tmp_path, options, **override):
     return setup, host, package
 
 
+def test_an_agent_with_no_channel_is_not_told_it_may_derive_observations(tmp_path, image_plugin):
+    """The sealed-sweep fact is not permission to describe channels the Agent has none of.
+
+    b0299d25 made _index_observations return a fact instead of None when the
+    Agent has no channel, and prepare_agent decided the derived-observation
+    brief line on "a fact came back". That put the line in front of the one
+    Agent shape that branch exists for -- the pKa harness run, whose Agent
+    declines the only channel it is offered -- describing a capability built on
+    observations it does not receive.
+    """
+    from rsiplat.observation import load_package_declaration, parse_run_section, resolve_plan
+    from rsiplat.observation.derived import brief_line
+    setup, host, package = _lifecycle(tmp_path, _options(tmp_path))
+    declared = load_package_declaration(package.root, package.host.manifest)
+    setup.bind_observation(resolve_plan(declared, parse_run_section(
+        {"roles": {"outer_agent": {"declines": ["spectra"]}}})))
+    try:
+        stage = setup.prepare_agent(host, package)
+        brief = (stage / ".rsi/opening_brief.md").read_text(encoding="utf-8")
+        assert "Derived observation channels" not in brief
+        assert brief_line().split(":")[0] not in brief
+        # The sweep is still recorded: the fact and the brief line are now two
+        # separate decisions, and only the second one moved.
+        inventory = json.loads((stage / ".rsi/inventory.json").read_text())
+        assert inventory["observations"] == {"sealed_files_checked": 0}
+        assert not (stage / INDEX_PATH).exists()
+    finally:
+        host.close()
+
+
+def test_an_agent_with_a_channel_is_still_told_it_may_derive_observations(tmp_path, image_plugin):
+    setup, host, package = _lifecycle(tmp_path, _options(tmp_path))
+    try:
+        stage = setup.prepare_agent(host, package)
+        assert "Derived observation channels" in (stage / ".rsi/opening_brief.md").read_text(encoding="utf-8")
+    finally:
+        host.close()
+
+
 def test_the_configured_setup_indexes_the_stage_the_agent_receives(tmp_path, image_plugin):
     setup, host, package = _lifecycle(tmp_path, _options(tmp_path))
     try:
