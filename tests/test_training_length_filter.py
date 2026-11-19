@@ -312,3 +312,43 @@ def test_the_executor_carries_the_filter_program():
     assert "filter_source=''" not in TRAINING_BOOTSTRAP
     assert "length filter" in TRAINING_BOOTSTRAP
     assert plan().executor_sha256 == hashlib.sha256(TRAINING_BOOTSTRAP.encode()).hexdigest()
+
+
+# ------------------------------------ the threshold a configuration actually sets
+def adapter_from(**fields):
+    from rsiplat.training_runtime import training_adapter_from_config
+
+    return training_adapter_from_config({
+        "adapter": "trl", "version": "1.17.1",
+        "lease": {"image": "cpu-label", "gpu": 0, "cpu": 1, "mem_gb": 1, "timeout_s": 60},
+        **fields})
+
+
+def test_a_configuration_can_set_the_drop_threshold():
+    """A field on the adapter that the factory does not forward is not a setting.
+
+    The dataclass gained max_dropped_fraction and the configuration factory did
+    not, so a run that named it was refused outright as an unknown TRL
+    configuration field -- and one that did not name it got the default with no
+    way to say otherwise. The same shape of defect as a RunnerSettings field
+    that no plugin constructor takes.
+    """
+    assert adapter_from().max_dropped_fraction == 0.0
+    assert adapter_from(max_dropped_fraction=0.5).max_dropped_fraction == 0.5
+
+
+def test_the_threshold_is_still_validated_through_the_factory():
+    with pytest.raises(ValueError, match="fraction between 0 and 1"):
+        adapter_from(max_dropped_fraction=2.0)
+
+
+def test_an_unknown_field_is_still_refused():
+    with pytest.raises(ValueError, match="unknown TRL configuration fields"):
+        adapter_from(max_dropped_fractions=0.5)
+
+
+def test_the_declared_filter_carries_the_configured_threshold(tmp_path):
+    """End to end: the configuration's number reaches the plan the unit runs."""
+    adapter = adapter_from(max_dropped_fraction=0.25)
+    assert adapter._length_filter({"max_length": 65536})["max_dropped_fraction"] == 0.25
+    assert adapter._length_filter({})is None
