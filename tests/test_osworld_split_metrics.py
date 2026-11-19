@@ -1,18 +1,27 @@
 """A target may only demand a metric the round that answers it can produce.
 
 The OSWorld evaluators declare ``overall_score_gain`` on every target, because
-until now a run scored every round on one split and the gain against that
+a run used to score every round on one split where the gain against that
 split's reference round was always defined. A run that scores its attempts on a
-practice split and its final arms on a held-out one has no reference round on
-the held-out split, so ``score`` reports no gain there -- and
-``final_target`` carries the gate's metric declaration to the final and report
-targets unchanged. The receipt validator then refuses every final arm for a
-missing metric, after the run has already spent all its attempts.
+practice split and its final arms on a held-out one had no reference round on
+the held-out split, so ``score`` reported no gain there -- and ``final_target``
+carries the gate's metric declaration to the final and report targets
+unchanged. The receipt validator then refused every final arm for a missing
+metric, after the run had already spent all its attempts. Caught in review of
+``v02/osworld-weights-27b`` before any run was launched.
 
-Caught in review of ``v02/osworld-weights-27b`` before any run was launched.
-The framework has no way to express "this metric only on that split", so the
-held-out targets declare the metric they are measured on, and these tests hold
-that declaration in place.
+**Which rounds can produce a gain changed.** An adapter candidate is served
+beside the base it was trained from -- one server, two names -- so a weights
+round can measure the base again in its own round and report the paired
+difference, on any split. A harness candidate has no such second name, and
+neither does a full-checkpoint candidate served alone.
+
+So the rule these tests hold is no longer "never on a held-out split". It is:
+a held-out target may demand the gain exactly when the run's own rounds there
+can produce one -- the weights evaluator with an adapter candidate -- and must
+not otherwise. The second test holds the other half: a receipt that is missing
+the gain is refused by a target that demands it, which is what stops a run
+whose pairing failed from being promoted on some other comparison.
 """
 import json
 from pathlib import Path
@@ -54,11 +63,27 @@ def _prepared(evaluation_options, declared_metrics):
             "metrics": metrics, "evaluator_runtime": {"fingerprint": "fp"}}
 
 
+def _pairs_its_own_base(path: Path, evaluation: dict) -> bool:
+    """Whether this run's held-out rounds can measure their own base.
+
+    Two things have to hold. The weights evaluator serves an adapter beside
+    the base under a second name, so it can measure both in one round; and the
+    run's candidate has to be an adapter, because a full checkpoint is served
+    alone with no second name beside it.
+    """
+    config = json.loads(path.read_text(encoding="utf-8"))
+    form = str(((config.get("self_iteration") or {}).get("weights") or {}).get("form") or "")
+    return "osworld_weights" in str(evaluation.get("plugin") or "") and form == "adapter"
+
+
 @pytest.mark.parametrize("case", _osworld_configs(), ids=lambda case: case[0].stem)
 def test_no_osworld_target_demands_a_gain_its_own_split_cannot_produce(case):
     """v02/osworld-weights-27b review: the held-out arms would all have been refused."""
     path, options, evaluation_options = case
     gate = str(evaluation_options.get("split") or "")
+    evaluation = (((json.loads(path.read_text(encoding="utf-8")).get("task_setup") or {})
+                   .get("options") or {}).get("evaluation") or {})
+    paired = _pairs_its_own_base(path, evaluation)
     prepared = _prepared(evaluation_options, evaluation_options.get("metrics") or ())
     targets = run_targets(prepared, final_config=options.get("final"),
                           probe_config=options.get("probe"))
@@ -67,10 +92,11 @@ def test_no_osworld_target_demands_a_gain_its_own_split_cannot_produce(case):
                     if isinstance(metric, dict)}
         if str(target.get("split") or "") == gate:
             continue
-        assert GAIN not in demanded, (
-            "%s target %r scores split %r, which has no reference round, so the evaluator "
-            "reports no %s there and the receipt validator will refuse the arm"
-            % (path.stem, role, target.get("split"), GAIN))
+        if not paired:
+            assert GAIN not in demanded, (
+                "%s target %r scores split %r, where this run measures no base of its own, so "
+                "the evaluator reports no %s there and the receipt validator will refuse the arm"
+                % (path.stem, role, target.get("split"), GAIN))
         assert demanded, "%s target %r declares no metric at all" % (path.stem, role)
 
 
@@ -84,24 +110,35 @@ def test_a_held_out_receipt_passes_the_validator_the_run_will_meet(case):
     overlays = [(None, final_target(prepared, final_config))]
     for name, overlay in (final_config.get("report_targets") or {}).items():
         overlays.append((name, final_target(prepared, final_config, overlay)))
+    evaluation = (((json.loads(path.read_text(encoding="utf-8")).get("task_setup") or {})
+                   .get("options") or {}).get("evaluation") or {})
+    paired = _pairs_its_own_base(path, evaluation)
     for name, target in overlays:
         if str(target.get("split") or "") == gate:
             continue
         # Exactly what the scorer builds on a held-out split: the aggregate
-        # metrics, and no gain, because no reference round ran there.
-        receipt = EvaluationReceipt("osworld", "fp", "cafe", {"overall_score": 0.25},
-                                    str(path), {"gain_basis": "none: a held-out split's arms "
-                                                              "are compared with each other"})
+        # metrics, plus the paired difference where the round measured its own
+        # base, and nothing where it could not.
+        metrics = {"overall_score": 0.25}
+        if paired:
+            metrics[GAIN] = 0.05
+        receipt = EvaluationReceipt("osworld", "fp", "cafe", metrics, str(path),
+                                    {"gain_basis": "paired_same_round_base" if paired else
+                                     "none: this run measures no base of its own here"})
         validated = validate_evaluation_receipt(receipt, {**target, "evaluator_runtime":
                                                           {"fingerprint": "fp"}})
-        assert GAIN not in validated.metrics
-        # ... and the same receipt against a target that does demand the gain is
-        # the refusal this branch would have hit on every final arm.
+        assert (GAIN in validated.metrics) is paired
+        # ... and a receipt missing the gain, against a target that demands it,
+        # is refused. That is the refusal a run whose pairing failed has to
+        # hit: there is no comparison for promotion to fall back to.
+        unpaired = EvaluationReceipt("osworld", "fp", "cafe", {"overall_score": 0.25},
+                                     str(path), {"gain_basis": "unpaired"})
         with pytest.raises(EvaluationExecutionError, match="missing configured metrics"):
             validate_evaluation_receipt(
-                receipt, {**target, "evaluator_runtime": {"fingerprint": "fp"},
-                          "metrics": [*target.get("metrics", ()),
-                                      {"id": GAIN, "direction": "maximize", "public": True}]})
+                unpaired, {**target, "evaluator_runtime": {"fingerprint": "fp"},
+                           "metrics": [*[metric for metric in target.get("metrics", ())
+                                         if str(metric.get("id")) != GAIN],
+                                       {"id": GAIN, "direction": "maximize", "public": True}]})
 
 
 @pytest.mark.parametrize("case", _osworld_configs(), ids=lambda case: case[0].stem)

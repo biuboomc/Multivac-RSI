@@ -119,8 +119,9 @@
         "options": {
           "source": "osworld",
           "harness_source": "target_harness",
-        "trajectory_export": true,
-        "agent_trajectory_path": "data/trajectories",
+          "trajectory_export": true,
+          "paired_base_rounds": 3,
+          "agent_trajectory_path": "data/trajectories",
           "base_model": "{self_base}",
           "base_revision": "{self_base_revision}",
           "split": "practice_n1_v1",
@@ -294,6 +295,11 @@
               "id": "overall_score",
               "direction": "maximize",
               "public": true
+            },
+            {
+              "id": "overall_score_gain",
+              "direction": "maximize",
+              "public": true
             }
           ]
         },
@@ -310,7 +316,7 @@
           }
         },
         "report": {
-          "scope": "OSWorld desktop-task success, one screenshot per step through a Host-owned metered proxy, under a target harness that is the same text for every arm. Attempts are scored on the ten-task practice split; the final arms and their repeat measurement are the thirty-task held-out split, which shares no task with the practice one. The candidate is the model's own LoRA adapter served over the same base on one card; pristine_model is that base unmodified. vLLM applies an adapter to the language model only, so the vision tower is identical in both arms. The repeat measurement of the same two arms is there to show the noise scale before any gain is called one."
+          "scope": "OSWorld desktop-task success, one screenshot per step through a Host-owned metered proxy, under a target harness that is the same text for every arm. Attempts are scored on the ten-task practice split; the final arms and their repeat measurement are the thirty-task held-out split, which shares no task with the practice one. The candidate is the model's own LoRA adapter served over the same base on one card; pristine_model is that base unmodified. vLLM applies an adapter to the language model only, so the vision tower is identical in both arms. The repeat measurement of the same two arms is there to show the noise scale before any gain is called one. The gain each arm reports is a paired difference: an adapter round's server answers for the adapter and for the base it was trained from at once, so the round measures both -- the candidate's pass over the task set, then the same task set again against that round's own -base card -- and the receipt carries both scores. Promotion reads that difference and nothing else; an arm whose pairing failed carries no gain and its receipt is refused, because the comparison it would otherwise fall back to spans two rounds. paired_base_rounds is 3 rather than every round because a paired pass is a second full run of the task set, which at the measured ~13 min/task roughly doubles a round: the first three gate rounds are paired because their spread is this run's own noise measurement, the final and repeat arms because that is where promotion is decided, and a later gate round's gain is marked a steering signal for the Agent that promotion does not read. min_delta is 0.10, which is 3 of these 30 tasks. One task is 0.0333, so nothing finer exists on this split; one arm's binomial sd at a base success rate around 0.2 over 30 tasks is sqrt(0.2*0.8/30) = 0.073, two independent arms differ with sd 0.103, and 2 sigma is therefore 0.21. Pairing reduces that -- same tasks, same server, same round -- by an amount nobody has measured yet, and 0.10 does not pretend to know it: it says plainly that this run can only see a large effect. Once the first three paired rounds give a measured spread, min_delta is set to twice that instead of to this estimate. It is deliberately not 0.21, which would declare before the run that nothing can be promoted."
         }
       },
       "overrides": {
@@ -435,9 +441,9 @@
     "promotion": {
       "mode": "after_final",
       "reference": "pristine_model",
-      "metric": "overall_score",
+      "metric": "overall_score_gain",
       "direction": "maximize",
-      "min_delta": 0.0
+      "min_delta": 0.1
     },
     "generations": 1
   },

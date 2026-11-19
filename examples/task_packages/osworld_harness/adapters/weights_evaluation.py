@@ -26,11 +26,26 @@ one weight transfer, and the name the desktop Agent requests never changes.
 Two splits, one evaluator. Attempts are scored on the practice split and the
 final arms on the held-out one; which is which is the configuration's
 (``task_profiles`` and ``split``), and :class:`target_serving.TaskSets` refuses
-two splits that share a task. ``overall_score_gain`` is a gate-split metric: the
-Host measures the reference on that split before the Agent starts, so the gain
-has a reference to be a gain over. The held-out split has no such reference
-round -- its two arms (``selected`` and ``pristine_model``) are the comparison --
-so a receipt from it carries no gain rather than a zero that would read as one.
+two splits that share a task.
+
+**The gain is a paired difference.** An adapter round's server answers for the
+adapter and for the base it was trained from at the same time, so a round can
+measure both: the candidate's pass over the task set, then a second pass over
+the same task set against this round's own ``-base`` card. ``overall_score_gain``
+is that difference -- candidate minus the base as measured minutes earlier, on
+the same server, the same desktop images and the same tasks -- and the receipt
+carries both scores. It replaces the comparison this module made before, which
+subtracted a baseline measured in an *earlier* round and so carried that round's
+drift inside what it called a gain.
+
+Pairing costs a second pass over the task set and no second card. A
+configuration that cannot afford it on every attempt sets ``paired_base_rounds``
+to pair the first N gate rounds only; a later gate round then falls back to the
+stored baseline receipt and its gain is marked a **steering signal** -- it is
+there for the Agent to turn on, and promotion does not read it. The final and
+repeat arms are always paired, because that is where promotion is decided, and
+an arm that could not be paired carries no gain at all rather than one
+promotion might mistake for a paired difference.
 
 What this module does **not** do: export the target's trajectories. The loop
 keeps screenshots, prompts and replies inside its container by design, and a
@@ -69,7 +84,8 @@ from .runner import (
     task_record_dirname,
     validate_osworld_harness,
 )
-from .target_serving import ServeSettings, TaskSets, served_target, session_endpoint, weights_form
+from .target_serving import (BASE_NAME_SUFFIX, ServeSettings, TaskSets, served_target,
+                              session_endpoint, weights_form)
 from .trajectory_seal import (TRAJECTORY_DIRNAME, assert_outside_agent_tree, assert_sealed,
                               publish, publishable)
 
@@ -86,6 +102,10 @@ CANDIDATE_KIND = "weights"
 REFERENCE_ID = "pristine_model"
 #: What the target is: a desktop task driven by one screenshot per step.
 MODALITY = "vision"
+#: Where a paired round keeps the base pass's per-task records: beside the
+#: candidate's, under a name ``task_record_count``'s ``task-*/`` glob does not
+#: reach, so the receipt's record count stays the candidate's own.
+PAIRED_BASE_DIR = "paired-base"
 
 
 def _sha256(path: Path) -> str:
@@ -173,6 +193,8 @@ class OsWorldWeightsScorer:
         self._base_digests: dict[tuple, str] = {}
         #: Per-round serving facts, for the receipt's metadata.
         self.last_serving: dict[str, object] = {}
+        #: This round's own base measurement, when the round was paired.
+        self.last_paired: dict[str, object] = {}
 
     def candidate_digest(self, path: str | Path) -> str:
         from rsiplat.monitor import payload_digest
@@ -267,8 +289,39 @@ class OsWorldWeightsScorer:
         # different one measured the wrong thing.
         validate_osworld_harness(self.harness_path)
 
+    def _paired_base_round(self, base_url: str, compute, lease, boxes, tasks, *,
+                           run_dir: str | Path) -> dict[str, object]:
+        """The same task set, again, in this round, against this round's own base card.
+
+        An adapter round's server answers for the adapter under the stable
+        served name and for the base under ``served_model-base``, so the base
+        needs no second card and no second weight transfer: it needs a second
+        pass over the task set. The candidate pass and this one share the
+        server, the harness, the task set, the desktop images and the hour, so
+        their difference is the adapter and nothing else -- which is what makes
+        it the difference promotion may be decided on.
+
+        The base's session leaves no trajectory. It is not the evaluated
+        session, and an Agent that could read it would be reading the Host's
+        measurement of the model it is trying to beat.
+        """
+        model = self.serve.served_model + BASE_NAME_SUFFIX
+        with session_endpoint(self.host, self.driver, self.driver_transport, base_url=base_url,
+                              model=model, purpose=ADAPTER, compute=compute, lease=lease) as endpoint:
+            # Its own runner: the counters a receipt reports are the
+            # candidate's, and a shared runner would add this pass to them.
+            runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
+            results = runner.evaluate(self.harness_path, tasks, endpoint,
+                                      record_dir=Path(run_dir) / PAIRED_BASE_DIR,
+                                      trajectory_root=None)
+        metrics = aggregate_task_results(results)
+        return {"served_model": model, "tasks": len(results),
+                "scored_tasks": sum(item.scored for item in results),
+                "agent_errors": sum(item.error is not None for item in results),
+                "overall_score": metrics["overall_score"]}
+
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path,
-                 split: str, provenance=None) -> list[TaskResult]:
+                 split: str, provenance=None, pair_base: bool = False) -> list[TaskResult]:
         """Every task of one split, on one candidate's weights, under this run's fixed harness.
 
         A candidate is weights, and the only thing in this run that may produce
@@ -298,20 +351,32 @@ class OsWorldWeightsScorer:
             raise ValueError("the OSWorld weights reference is the generation's own base checkpoint")
         weights = candidate if form == "full" else self._adapter_base()
         adapter = None if form == "full" else candidate
+        if pair_base and adapter is None:
+            # Nothing to pair against: this arm *is* the base, and a second
+            # pass over the same weights would be a repeat measurement rather
+            # than a paired one. The configuration already has a repeat arm.
+            raise ValueError("a paired same-round base needs an adapter candidate; a full-weights "
+                             "arm is the base itself")
+        self.last_paired = {}
         with served_target(self.host, self.serve, weights, adapter=adapter, label=label,
                            journal_fields={"purpose": "reference" if baseline else "candidate",
                                            "split": split}) as (base_url, facts), \
-                container_lease(self.container_host, self.container_unit, label=label) as (compute, lease, boxes), \
-                session_endpoint(self.host, self.driver, self.driver_transport, base_url=base_url,
-                                 model=self.serve.served_model, purpose=ADAPTER,
-                                 compute=compute, lease=lease) as endpoint:
+                container_lease(self.container_host, self.container_unit, label=label) as (compute, lease, boxes):
             self.last_serving = {**facts, "purpose": "reference" if baseline else "candidate",
                                  "split": split}
             runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
             trajectories = self._trajectory_root(run_dir)
-            results = runner.evaluate(self.harness_path, tasks, endpoint, record_dir=Path(run_dir),
-                                      trajectory_root=trajectories)
+            with session_endpoint(self.host, self.driver, self.driver_transport, base_url=base_url,
+                                  model=self.serve.served_model, purpose=ADAPTER,
+                                  compute=compute, lease=lease) as endpoint:
+                results = runner.evaluate(self.harness_path, tasks, endpoint, record_dir=Path(run_dir),
+                                          trajectory_root=trajectories)
             self._after_round(runner, tasks, split=split, trajectories=trajectories)
+            if pair_base:
+                # After the candidate's pass, so a refused or failed base pass
+                # costs the round its gain and not its score.
+                self.last_paired = self._paired_base_round(base_url, compute, lease, boxes, tasks,
+                                                           run_dir=run_dir)
             return results
 
 
@@ -319,13 +384,67 @@ class OsWorldWeightsAdapter:
     name = ADAPTER
 
     def __init__(self, scorer: OsWorldWeightsScorer, *, fingerprint: str, splits: Sequence[str],
-                 gate_split: str, baseline_receipt_path: Path | None = None):
+                 gate_split: str, baseline_receipt_path: Path | None = None,
+                 paired_base_rounds: int = 0, paired_state_path: Path | None = None):
         self.scorer = scorer
         self.fingerprint = fingerprint
         self.splits = tuple(splits)
         self.gate_split = gate_split
         self.baseline_receipt_path = baseline_receipt_path
+        #: How many gate rounds measure the base again in their own round.
+        #: ``0`` pairs every gate round. The final and repeat arms are paired
+        #: whatever this says.
+        self.paired_base_rounds = paired_base_rounds
+        self.paired_state_path = paired_state_path
         self._receipt = None
+
+    def _gate_rounds_scored(self) -> int:
+        """How many gate rounds this run has already scored, across restarts.
+
+        On disk rather than in memory: a resumed controller starts a new
+        process, and a counter that reset there would pair the first rounds
+        again and call them the first rounds.
+        """
+        if self.paired_state_path is None or not self.paired_state_path.is_file():
+            return 0
+        try:
+            scored = json.loads(self.paired_state_path.read_text(encoding="utf-8"))["gate_rounds"]
+            return max(0, int(scored))
+        except (OSError, ValueError, TypeError, KeyError):
+            # An unreadable counter reads as zero, which pairs this round: the
+            # conservative answer costs a pass and never drops a pairing.
+            return 0
+
+    def _record_gate_round(self, scored: int) -> None:
+        if self.paired_state_path is None:
+            return
+        self.paired_state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.paired_state_path.write_text(
+            json.dumps({"gate_rounds": scored + 1, "paired_base_rounds": self.paired_base_rounds}) + "\n",
+            encoding="utf-8")
+
+    def _pairing(self, *, split: str, reference: bool, form: str, scored: int) -> tuple[bool, str]:
+        """Whether this round measures the base again in its own round, and why.
+
+        The answer is in every receipt, because a gain's basis decides what may
+        be done with it: a paired difference is what promotion reads, and the
+        unpaired gate gain is a steering signal for the Agent.
+        """
+        if reference:
+            return False, ("base_round: this arm is the base, so its difference from the "
+                           "same-round base is zero by identity")
+        if form == "full":
+            return False, ("unpaired_full_weights_candidate: a full-weights arm is served alone, "
+                           "with no base card beside it to measure again")
+        if split != self.gate_split:
+            return True, "paired_same_round_base: a final or repeat arm is always paired"
+        if self.paired_base_rounds == 0:
+            return True, "paired_same_round_base: every gate round of this run is paired"
+        if scored < self.paired_base_rounds:
+            return True, ("paired_same_round_base: gate round %d of the first %d, whose spread is "
+                          "this run's own noise measurement" % (scored + 1, self.paired_base_rounds))
+        return False, ("steering_signal: compared with the baseline receipt measured in an earlier "
+                       "round, not with a same-round base; promotion does not read it")
 
     def prepare(self, target: Mapping[str, object], *, run_dir: Path) -> Path:
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -359,18 +478,27 @@ class OsWorldWeightsAdapter:
             raise ValueError("OSWorld evaluation execution context must be an object")
         reference = context.get("purpose") == "reference"
         candidate_path = Path(candidate)
+        form, _ = weights_form(candidate_path)
+        scored = self._gate_rounds_scored()
+        paired, gain_basis = self._pairing(split=split, reference=reference, form=form, scored=scored)
         results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir, split=split,
-                              provenance=context.get("artifact_source"))
+                              provenance=context.get("artifact_source"), pair_base=paired)
         metrics = aggregate_task_results(results)
-        gain_basis = "gate_split_reference"
-        if split != self.gate_split:
-            # No reference round is measured on a held-out split: its own two
-            # arms are the comparison. A zero here would read as "no change".
-            gain_basis = "none: a held-out split's arms are compared with each other"
-        elif reference:
+        same_round_base = dict(self.scorer.last_paired)
+        if reference:
             metrics["overall_score_gain"] = 0.0
-        else:
+        elif paired:
+            if "overall_score" not in same_round_base:
+                raise ValueError("a paired OSWorld round produced no same-round base measurement")
+            metrics["overall_score_gain"] = (metrics["overall_score"]
+                                             - float(same_round_base["overall_score"]))
+        elif split == self.gate_split and form != "full":
+            # The steering signal: a difference from an earlier round's
+            # baseline, carried so the Agent has something to turn on.
             metrics["overall_score_gain"] = metrics["overall_score"] - self._baseline_score()
+        # Anything else carries no gain at all. A receipt that declares the
+        # metric is then refused, which is the point: promotion must stop
+        # rather than fall back to a comparison across rounds.
         receipt = EvaluationReceipt(
             self.name, self.fingerprint,
             str(context.get("candidate_sha256") or self.scorer.candidate_digest(candidate_path)), metrics,
@@ -381,6 +509,11 @@ class OsWorldWeightsAdapter:
              "task_records": task_record_count(run_dir),
              "purpose": "reference" if reference else "candidate", "split": split,
              "gain_basis": gain_basis, "serving": dict(self.scorer.last_serving),
+             # Whether this round measured its own base, what that base scored,
+             # and whether the gain beside it may decide a promotion.
+             "pairing": {"paired": paired, "basis": gain_basis,
+                         "gain_is_promotable": bool(reference or paired),
+                         "same_round_base": same_round_base or None},
              # Counts and the seal's verdict; never a prompt, a reply or a task name.
              "trajectories": dict(self.scorer.last_trajectories),
              "outcomes": task_outcomes(results)},
@@ -392,6 +525,10 @@ class OsWorldWeightsAdapter:
             self.baseline_receipt_path.parent.mkdir(parents=True, exist_ok=True)
             self.baseline_receipt_path.write_text(json.dumps(asdict(receipt), ensure_ascii=False, indent=2) + "\n",
                                                    encoding="utf-8")
+        if not reference and split == self.gate_split:
+            # After the receipt is written: a round that failed before this
+            # leaves the paired budget where it was.
+            self._record_gate_round(scored)
         self._receipt = receipt
         return receipt
 
@@ -405,7 +542,9 @@ class OsWorldWeightsAdapter:
 
 def register_osworld_weights_evaluation(registry, *, scorer: OsWorldWeightsScorer, fingerprint: str,
                                         splits: Sequence[str], gate_split: str,
-                                        baseline_receipt_path: Path) -> str:
+                                        baseline_receipt_path: Path,
+                                        paired_base_rounds: int = 0,
+                                        paired_state_path: Path | None = None) -> str:
     from rsiplat.evaluation_backend import ThreadedEvaluationBackend
 
     allowed = {"overall_score", "overall_score_gain", "scored_task_rate", "agent_error_rate"}
@@ -422,7 +561,9 @@ def register_osworld_weights_evaluation(registry, *, scorer: OsWorldWeightsScore
             raise ValueError("unsupported OSWorld metric")
         return OsWorldWeightsAdapter(scorer, fingerprint=fingerprint, splits=splits,
                                      gate_split=gate_split,
-                                     baseline_receipt_path=baseline_receipt_path)
+                                     baseline_receipt_path=baseline_receipt_path,
+                                     paired_base_rounds=paired_base_rounds,
+                                     paired_state_path=paired_state_path)
 
     def backend(target):
         adapter(target)
@@ -448,7 +589,8 @@ class OsWorldWeightsEvaluation:
                  vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
                  network: str = "default", relay_port: int = 18790, max_invalid_replies: int | None = None,
                  egress: Mapping[str, object] | None = None, base_revision: str | None = None,
-                 trajectory_export: bool = False, agent_trajectory_path: str | None = None):
+                 trajectory_export: bool = False, agent_trajectory_path: str | None = None,
+                 paired_base_rounds: int = 0):
         for name, value in (("source", source), ("split", split), ("harness_source", harness_source)):
             if not isinstance(value, str) or not value:
                 raise ValueError("OSWorld weights evaluation requires " + name)
@@ -456,6 +598,10 @@ class OsWorldWeightsEvaluation:
             raise ValueError("OSWorld source and harness_source must each name one configured source")
         if target_runtime != TARGET_RUNTIME:
             raise ValueError("OSWorld evaluator supports only target_runtime=osworld")
+        if type(paired_base_rounds) is not int or paired_base_rounds < 0:
+            raise ValueError("OSWorld paired_base_rounds must be a non-negative integer: how many "
+                             "gate rounds measure the base again in their own round, 0 for all")
+        self.paired_base_rounds = paired_base_rounds
         if type(trajectory_export) is not bool:
             raise ValueError("OSWorld trajectory_export must be a boolean")
         if agent_trajectory_path is not None:
@@ -551,6 +697,10 @@ class OsWorldWeightsEvaluation:
             # part of the protocol, not of the candidate.
             "fixed_harness_sha256": self._harness_digest(harness),
             "serve": self.serve.protocol(), "base_revision": self.base_revision,
+            # How the gain is measured is part of the protocol a fingerprint
+            # covers: two runs that paired different rounds did not measure
+            # the same quantity, and their receipts may not be compared.
+            "paired_base_rounds": self.paired_base_rounds,
             "driver": {key: self.driver[key] for key in
                        ("kind", "model", "timeout_s", "api_protocol", "output_limit_parameter")},
             "driver_transport": {key: self.driver_transport[key] for key in
@@ -617,7 +767,9 @@ class OsWorldWeightsEvaluation:
         register_osworld_weights_evaluation(
             registry, scorer=self.scorer, fingerprint=self.fingerprint,
             splits=self.task_sets.splits, gate_split=self.task_sets.gate,
-            baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json")
+            baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json",
+            paired_base_rounds=self.paired_base_rounds,
+            paired_state_path=context.host.run_dir / "heval" / "paired_rounds.json")
 
     def reference_bound(self, reference_id, path):
         if reference_id != REFERENCE_ID or self.scorer is None:
@@ -641,7 +793,8 @@ class OsWorldWeightsEvaluation:
 
 
 __all__ = [
-    "ADAPTER", "CANDIDATE_KIND", "MODALITY", "OsWorldWeightsAdapter", "OsWorldWeightsEvaluation",
+    "ADAPTER", "CANDIDATE_KIND", "MODALITY", "PAIRED_BASE_DIR",
+    "OsWorldWeightsAdapter", "OsWorldWeightsEvaluation",
     "OsWorldWeightsScorer", "REFERENCE_ID", "evaluation_capabilities", "evaluation_fields",
     "evaluator_fingerprint", "register_osworld_weights_evaluation",
 ]
