@@ -275,6 +275,23 @@ def test_a_drip_feeding_client_does_not_hold_a_thread_past_the_deadline(tmp_path
     assert held < 8.0
 
 
+def _ask_health(port) -> bytes:
+    """One ``/health`` request on a connection of its own, and the answer's head."""
+    asking = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        asking.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        asking.settimeout(5)
+        answer = b""
+        while b"\r\n\r\n" not in answer:
+            chunk = asking.recv(4096)
+            if not chunk:
+                break
+            answer += chunk
+        return answer
+    finally:
+        asking.close()
+
+
 def test_over_the_connection_limit_the_relay_says_so(tmp_path):
     """A connection dropped in silence cannot be told from a crashed relay."""
     relay, port, _ = _relay(tmp_path, max_connections=2, read_deadline_s=30.0)
@@ -284,17 +301,21 @@ def test_over_the_connection_limit_the_relay_says_so(tmp_path):
             held = socket.create_connection(("127.0.0.1", port), timeout=5)
             held.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n")
             stalled.append(held)
-        time.sleep(0.5)
-        refused = socket.create_connection(("127.0.0.1", port), timeout=5)
-        refused.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-        answer = b""
-        refused.settimeout(5)
-        while b"\r\n\r\n" not in answer:
-            chunk = refused.recv(4096)
-            if not chunk:
+        # Waited for, not slept through. The relay is over its limit once it has
+        # accepted both stalled connections, and a 0.5 s sleep stood in for
+        # that: under a full suite's load the third connection arrived before
+        # the relay had accepted the second one and was answered 200 OK, which
+        # failed this test for a reason that had nothing to do with limits.
+        # Every answer before the refusal has to be a healthy one, so an
+        # over-eager refusal is still caught, and if the refusal never comes
+        # this fails at the deadline rather than hanging.
+        answer, deadline = b"", time.monotonic() + 30
+        while time.monotonic() < deadline:
+            answer = _ask_health(port)
+            if answer.startswith(b"HTTP/1.1 503"):
                 break
-            answer += chunk
-        refused.close()
+            assert answer.startswith(b"HTTP/1.1 200"), answer[:80]
+            time.sleep(0.05)
     finally:
         for held in stalled:
             held.close()
