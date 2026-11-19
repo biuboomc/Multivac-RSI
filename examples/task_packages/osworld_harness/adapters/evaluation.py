@@ -552,7 +552,7 @@ class OsWorldHarnessEvaluation:
                  concurrency: int | None = None,
                  task_profiles: Sequence[str] = ("domains_n3_v1",), target_runtime: str = TARGET_RUNTIME,
                  provider_name: str = "docker", screen_width: int = 1920, screen_height: int = 1080,
-                 max_steps: int = 15, task_timeout_s: int = 900, model_timeout_s: int = 120,
+                 max_steps: int = 15, task_timeout_s: int = 900, task_setup_timeout_s: int = 300, model_timeout_s: int = 120,
                  model_max_tokens: int = 4096, action_pause_s: float = 1.0, enable_proxy: bool = False,
                  vm_cpus: int = 4, vm_ram_gb: int = 4, vm_mem_gb: int = 6, vm_disk_size_gb: int = 32,
                  vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
@@ -577,7 +577,8 @@ class OsWorldHarnessEvaluation:
         self.settings, self.driver, self.driver_transport = runner_settings_and_driver(
             driver, driver_transport, vm_image=vm_image, env_image=env_image, path_to_vm=path_to_vm,
             provider_name=provider_name, screen_width=screen_width, screen_height=screen_height,
-            max_steps=max_steps, task_timeout_s=task_timeout_s, model_timeout_s=model_timeout_s,
+            max_steps=max_steps, task_timeout_s=task_timeout_s,
+            task_setup_timeout_s=task_setup_timeout_s, model_timeout_s=model_timeout_s,
             model_max_tokens=model_max_tokens, action_pause_s=action_pause_s, enable_proxy=enable_proxy,
             vm_cpus=vm_cpus, vm_ram_gb=vm_ram_gb, vm_mem_gb=vm_mem_gb, vm_disk_size_gb=vm_disk_size_gb,
             vm_ready_timeout_s=vm_ready_timeout_s, env_cpus=env_cpus, env_mem_gb=env_mem_gb, network=network,

@@ -135,7 +135,7 @@ class OsWorldOuterHarnessScorer:
                  outer_driver_transport: Mapping[str, object], inner_seed: str | Path, worker: OuterWorkerSettings,
                  forbidden_agent_root: str | Path | None = None, container_host=None,
                  container_unit: Mapping[str, object] | None = None, split: str = "domains_n3_v1",
-                 task_profile: Mapping[str, object] | None = None):
+                 task_profile: Mapping[str, object] | None = None, concurrency: object = None):
         self.host = host
         self.source_root = Path(source_root).resolve()
         self.tasks = tuple(tasks)
@@ -162,6 +162,7 @@ class OsWorldOuterHarnessScorer:
             driver=self.target_driver,
             driver_transport=self.target_driver_transport, forbidden_agent_root=self.forbidden_agent_root,
             container_host=container_host, container_unit=container_unit,
+            concurrency=concurrency,
         )
 
     def candidate_digest(self, path: str | Path) -> str:
@@ -388,12 +389,15 @@ class OsWorldOuterHarnessEvaluation:
                  task_profile: str = "domains_n3_v1",
                  target_runtime: str = TARGET_RUNTIME, outer_runtime: str = OUTER_RUNTIME,
                  provider_name: str = "docker", screen_width: int = 1920, screen_height: int = 1080,
-                 max_steps: int = 15, task_timeout_s: int = 900, model_timeout_s: int = 120,
+                 max_steps: int = 15, task_timeout_s: int = 900, task_setup_timeout_s: int = 300, model_timeout_s: int = 120,
                  model_max_tokens: int = 4096, action_pause_s: float = 1.0, enable_proxy: bool = False,
                  vm_cpus: int = 4, vm_ram_gb: int = 4, vm_mem_gb: int = 6, vm_disk_size_gb: int = 32,
                  vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
                  network: str = "default", relay_port: int = 18790, max_invalid_replies: int | None = None,
                  egress: Mapping[str, object] | None = None,
+                 temperature: float = 0.0, top_p: float | None = None, top_k: int | None = None,
+                 min_p: float | None = None, presence_penalty: float | None = None,
+                 history_steps: int = 0, concurrency: object = None,
                  outer_python: str = "python3", outer_session_timeout_s: int = 7200,
                  outer_execution_timeout_s: int = 9000, outer_queue_timeout_s: int = 7200,
                  outer_cpu: float = 2.0, outer_mem_gb: int = 8, outer_environment: Mapping[str, str] | None = None):
@@ -418,11 +422,15 @@ class OsWorldOuterHarnessEvaluation:
         self.target_settings, self.target_driver, self.target_driver_transport = runner_settings_and_driver(
             driver, driver_transport, vm_image=vm_image, env_image=env_image, path_to_vm=path_to_vm,
             provider_name=provider_name, screen_width=screen_width, screen_height=screen_height,
-            max_steps=max_steps, task_timeout_s=task_timeout_s, model_timeout_s=model_timeout_s,
+            max_steps=max_steps, task_timeout_s=task_timeout_s,
+            task_setup_timeout_s=task_setup_timeout_s, model_timeout_s=model_timeout_s,
             model_max_tokens=model_max_tokens, action_pause_s=action_pause_s, enable_proxy=enable_proxy,
             vm_cpus=vm_cpus, vm_ram_gb=vm_ram_gb, vm_mem_gb=vm_mem_gb, vm_disk_size_gb=vm_disk_size_gb,
             vm_ready_timeout_s=vm_ready_timeout_s, env_cpus=env_cpus, env_mem_gb=env_mem_gb, network=network,
-            relay_port=relay_port, max_invalid_replies=max_invalid_replies, egress=egress)
+            relay_port=relay_port, max_invalid_replies=max_invalid_replies,
+            temperature=temperature, top_p=top_p, top_k=top_k, min_p=min_p,
+            presence_penalty=presence_penalty, history_steps=history_steps, egress=egress)
+        self.concurrency = concurrency
         self.container_compute, self.container_unit = container_device_config(
             container_compute, container_unit, settings=self.target_settings)
         self.resolver = None
@@ -522,7 +530,8 @@ class OsWorldOuterHarnessEvaluation:
             target_settings=self.target_settings, input_manifest=self.input_manifest, target_driver=self.target_driver,
             target_driver_transport=self.target_driver_transport, outer_driver=self.outer_driver,
             outer_driver_transport=self.outer_driver_transport, inner_seed=self.inner_seed, worker=self.worker,
-            forbidden_agent_root=workspace, container_host=self.container_host, container_unit=self.container_unit)
+            forbidden_agent_root=workspace, container_host=self.container_host,
+            container_unit=self.container_unit, concurrency=self.concurrency)
         register_osworld_outer_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint, split=self.split,
             baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json")
 
