@@ -226,6 +226,52 @@ def test_the_count_lands_in_the_field_a_run_s_own_files_carry(trl_prepared, tmp_
     assert seen["data_length_filter"]["dropped_over_length"]["count"] == 1
 
 
+def test_a_failed_job_carries_the_count_that_explains_it(trl_prepared, tmp_path):
+    """The other path the count has to survive: the job that did not finish.
+
+    ``_run`` assigns ``entry['data_filter']`` from the result before it looks at
+    ``result.ok``, so a refusal carries it -- and a refusal is the case where
+    the count matters most, because at the default threshold the drop is why
+    the job failed. This drives ``_persist``, not just ``_project``: the body it
+    writes to ``control/training/<job>/state.json`` is the same body it hands to
+    ``seal_terminal``, so the number an operator reads is the number the seal
+    covers, and neither is a later edit of the other.
+    """
+    import json as _json
+    from types import SimpleNamespace
+
+    from rsiplat.training_action import TrainingAction
+
+    previous, adapter, refs, _ = trl_prepared
+    plan = trl_plan_for(previous, adapter, refs)
+    note = {"max_length": 256, "samples": 4, "kept": 0,
+            "dropped_over_length": {"count": 4, "fraction": 1.0, "rows": [],
+                                    "longest_dropped_tokens": 9000},
+            "longest_sample_tokens": 9000, "max_dropped_fraction": 0.0, "rebound": False}
+    entry = {"id": "round-9", "state": "failed", "plan": plan, "manifest_sha256": "a" * 64,
+             "candidate": None, "usage": None, "data_filter": note, "binding": "b" * 64}
+    sealed = {}
+
+    def seal_terminal(job_id, manifest, body, artifacts):
+        sealed["job_id"] = job_id
+        sealed["body"] = _json.loads(_json.dumps(body))
+        return "c" * 64
+
+    action = SimpleNamespace(root=tmp_path, evidence=SimpleNamespace(seal_terminal=seal_terminal),
+                             _project=lambda e: TrainingAction._project(SimpleNamespace(), e))
+    TrainingAction._persist(action, entry)
+
+    written = _json.loads((tmp_path / "round-9" / "state.json").read_text(encoding="utf-8"))
+    assert written["state"] == "failed"
+    assert written["failure"]["code"] == "training_failed"
+    assert written["data_length_filter"]["dropped_over_length"]["count"] == 4
+    assert written["data_length_filter"]["kept"] == 0
+    # Sealed, not merely written beside the seal.
+    assert sealed["job_id"] == "round-9"
+    assert sealed["body"]["data_length_filter"] == note
+    assert written["terminal_sha256"] == "c" * 64
+
+
 def test_a_job_whose_plan_declared_no_filter_carries_no_such_field(trl_prepared):
     """Absent, not zero: a job that measured nothing must not claim it dropped nothing."""
     from types import SimpleNamespace
