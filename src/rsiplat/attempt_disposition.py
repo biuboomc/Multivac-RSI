@@ -49,8 +49,11 @@ RESUMABLE_RUNNING = "resumable_running"
 ORPHANED = "orphaned"
 #: The id was claimed and nothing came of it. Nothing to re-score.
 BURNED = "burned"
+#: The attempt was refused -- at submission, or at finalization -- and the
+#: refusal is on record. It is over, and nobody has to decide anything about it.
+SETTLED = "settled"
 
-DISPOSITIONS = (SCORED, TRUSTED_RECEIPT, RESUMABLE_RUNNING, ORPHANED, BURNED)
+DISPOSITIONS = (SCORED, TRUSTED_RECEIPT, RESUMABLE_RUNNING, ORPHANED, BURNED, SETTLED)
 #: The dispositions that say "this attempt's own evaluation directory is explained
 #: away": the Broker may restore a session that still has one.
 WRITTEN_OFF = (ORPHANED, BURNED)

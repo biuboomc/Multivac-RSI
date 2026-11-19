@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from rsiplat.attempt_disposition import (BURNED, ORPHANED, RESUMABLE_RUNNING, SCORED,
+from rsiplat.attempt_disposition import (BURNED, ORPHANED, RESUMABLE_RUNNING, SCORED, SETTLED,
                                          TRUSTED_RECEIPT, latest as latest_dispositions)
 
 SCHEMA = "rsiplat.run_resumability.v1"
@@ -156,8 +156,25 @@ class RunResumability:
 
 # --------------------------------------------------------------- run-level facets
 def _ownership(run_dir: Path) -> Facet:
+    """Whether anybody still holds this directory -- and whether that can be known at all."""
     from rsiplat.run_takeover import owner_verdict
     verdict = owner_verdict(run_dir)
+    if verdict["reason"] == "no_owner":
+        # A run with no ownership record is not a run nobody is running. Every
+        # run started before this layer existed has none -- including the ones
+        # on this host at the moment -- and from outside there is nothing to
+        # tell a live one from an abandoned one: no heartbeat to be stale, and a
+        # ledger whose last row was written an hour ago is equally consistent
+        # with a long evaluation and with a dead controller. So it is a human's
+        # call, except where the run wrote its own conclusion.
+        try:
+            age = max(0.0, time.time() - (run_dir / "ledger.jsonl").stat().st_mtime)
+        except OSError:
+            age = None
+        detail = {"ledger_age_s": None if age is None else round(age, 1)}
+        if (run_dir / "control" / "monitor_result.json").is_file():
+            return Facet("ownership", WARN, "no_ownership_record_but_run_concluded", detail)
+        return Facet("ownership", BLOCKED, "no_ownership_record", detail)
     if verdict["owned"]:
         return Facet("ownership", BLOCKED, verdict["reason"],
                      {"heartbeat_age_s": verdict.get("heartbeat_age_s"),
@@ -199,6 +216,16 @@ def _run_configuration(run_dir: Path, config: Any) -> Facet:
     return Facet("run_config", OK, "matches_frozen_run")
 
 
+def _budget_spec(run_dir: Path):
+    """The run's own budget, from the authority, so the ledger can be replayed against it."""
+    from rsiplat.spec import TaskSpec
+    try:
+        document = json.loads((run_dir / "control" / "authority.json").read_text(encoding="utf-8"))
+        return TaskSpec.from_dict(document["configuration"]["task_spec"]).budget
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def _ledger(run_dir: Path) -> Facet:
     """The replay the resume will actually do, done here for its error message.
 
@@ -210,7 +237,7 @@ def _ledger(run_dir: Path) -> Facet:
     truncates anything -- a row that reached fsync is spent GPU time, and
     dropping it silently would under-charge the run.
     """
-    from rsiplat.budget import Ledger, LedgerIntegrityError, LedgerKind
+    from rsiplat.budget import Budget, Ledger, LedgerIntegrityError, LedgerKind
     path = run_dir / "ledger.jsonl"
     if not path.is_file():
         return Facet("ledger", BLOCKED, "missing")
@@ -227,11 +254,25 @@ def _ledger(run_dir: Path) -> Facet:
     rows = list(ledger)
     if not any(entry.ref == "budget.start" for entry in ledger.of_kind(LedgerKind.NOTE)):
         return Facet("ledger", BLOCKED, "no_budget_origin", {"rows": len(rows)})
+    # Loading the rows is not the replay. ``Budget.resume`` recomputes the whole
+    # of the spend from them, and it is where a charge identity that conflicts
+    # with a persisted receipt, or a token reservation with no typed
+    # settlement, is refused -- neither of which a parse can see. It writes
+    # nothing: ``record_start=False``, and the ledger is already in memory.
+    spec = _budget_spec(run_dir)
+    if spec is None:
+        return Facet("ledger", WARN, "loaded_but_not_replayed",
+                     {"rows": len(rows), "detail": "the authority does not yield a budget"})
+    try:
+        Budget.resume(spec, ledger)
+    except Exception as error:  # noqa: BLE001 - whatever it refuses, a resume refuses too
+        return Facet("ledger", BLOCKED, "replay_refused",
+                     {"rows": len(rows), "error_type": type(error).__name__, "detail": str(error)})
     if torn_tail:
         # Parsed, but the file does not end on a row boundary: the next append
         # would glue itself onto a partial line.
         return Facet("ledger", WARN, "torn_tail_parsed", {"rows": len(rows)})
-    return Facet("ledger", OK, "replayable", {"rows": len(rows)})
+    return Facet("ledger", OK, "replayed", {"rows": len(rows)})
 
 
 def _storage(run_dir: Path) -> Facet:
@@ -281,6 +322,86 @@ def _verdict_record(run_dir: Path) -> Facet:
     if (run_dir / "control" / "monitor_result.json").is_file():
         return Facet("verdict_record", WARN, "already_concluded")
     return Facet("verdict_record", OK, "no_conclusion_written")
+
+
+def _sealed(run_dir: Path, *, resume_running: bool) -> Facet:
+    """A final, sealed measurement that died half-made has to be made again.
+
+    A designated evaluation (``final_evaluation``, ``formal_evaluation``, a
+    report target's own) keeps **no** broker state: its receipt tree *is* its
+    state, and the Broker refuses to overwrite a sealed result. So one that was
+    interrupted cannot be continued and cannot be believed -- the only honest
+    outcome is to abandon it and measure again, which is a decision, not
+    something to do quietly.
+    """
+    root = run_dir / BROKER_ROOT
+    if not root.is_dir():
+        return Facet("sealed_evaluation", OK, "none")
+    sealed, incomplete = [], []
+    for state in sorted(root.rglob(RECEIPT_STATE)):
+        label = state.parent.relative_to(root).as_posix()
+        if label.split("/")[0] == EVALUATION_RUNS:
+            continue  # an ordinary billed attempt; the Broker's own state covers it
+        sealed.append(label)
+        disposition, reason, _candidate = _receipt_verdict(state.parent, resume_running=resume_running)
+        if disposition != TRUSTED_RECEIPT:
+            incomplete.append({"label": label, "reason": reason})
+    if incomplete:
+        return Facet("sealed_evaluation", ABANDON, "sealed_measurement_incomplete",
+                     {"sealed": sealed, "incomplete": incomplete})
+    return Facet("sealed_evaluation", OK, "every_sealed_measurement_complete", {"sealed": sealed})
+
+
+def _evidence(run_dir: Path) -> Facet:
+    """The files a crash leaves torn, none of which stops a resume.
+
+    ``task_spec.json`` is rewritten whole on every start, including a resume, so
+    a torn one is replaced; ``monitor_trajectory.md`` is re-rendered from the
+    journal on the next row. They are reported because an operator reading the
+    directory should not have to wonder.
+    """
+    torn = []
+    spec = run_dir / "task_spec.json"
+    if spec.is_file():
+        try:
+            json.loads(spec.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            torn.append("task_spec.json")
+    journal = run_dir / "monitor_trajectory.jsonl"
+    try:
+        raw = journal.read_bytes()
+    except OSError:
+        raw = b""
+    if raw and not raw.endswith(b"\n"):
+        torn.append("monitor_trajectory.jsonl")
+    if torn:
+        return Facet("evidence", WARN, "torn", {"files": torn})
+    return Facet("evidence", OK, "intact")
+
+
+def _refused_at_submission(run_dir: Path) -> dict[str, str]:
+    """Attempt ids the Monitor or the gate refused, from the trajectory journal.
+
+    A refused submission has already had its answer: the claim is burned, but
+    there is nothing to decide about it and nothing was lost. It is read from
+    the journal because that is the only place a refusal before
+    ``backend.evaluate`` is written down.
+    """
+    refused: dict[str, str] = {}
+    try:
+        lines = (run_dir / "monitor_trajectory.jsonl").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return refused
+    for line in lines:
+        if '"submit_error"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue  # a torn row; the journal is not fsynced
+        if row.get("event") == "submit_error" and isinstance(row.get("attempt_id"), str):
+            refused[row["attempt_id"]] = "refused_at_submission"
+    return refused
 
 
 def _chain(run_dir: Path) -> Facet:
@@ -376,6 +497,7 @@ def _broker(run_dir: Path, *, resume_running: bool) -> tuple[Facet, list[Attempt
         return Facet("broker", BLOCKED, "state_unreadable", {"error_type": type(error).__name__}), []
 
     decided = latest_dispositions(root)
+    refused = _refused_at_submission(run_dir)
     attempts: list[AttemptDisposition] = []
     for attempt_id in history:
         attempts.append(AttemptDisposition(
@@ -386,8 +508,22 @@ def _broker(run_dir: Path, *, resume_running: bool) -> tuple[Facet, list[Attempt
         record = saved.get("record") if isinstance(saved, Mapping) else None
         if candidate is None and isinstance(record, Mapping):
             candidate = record.get("payload_sha256")
+        if (runs / attempt_id / "finalization_error.json").is_file():
+            # The Monitor refused this evaluation's finalization and said so
+            # beside the receipt. Nothing is pending and nothing is lost.
+            disposition, reason = SETTLED, "rejected_at_finalization"
         attempts.append(AttemptDisposition(attempt_id, disposition, reason,
                                            str(runs / attempt_id), candidate))
+    # A reference evaluation that cannot be restored stops the whole session,
+    # and no write-off may clear it: dropping a baseline would change what the
+    # gate compares against. It is reported as a blocker instead -- continuing
+    # needs a new reference binding, which is nobody's decision to take here.
+    stuck_references = []
+    for attempt_id in sorted(references):
+        disposition, reason, _candidate = _receipt_verdict(runs / attempt_id,
+                                                           resume_running=resume_running)
+        if disposition not in (TRUSTED_RECEIPT, RESUMABLE_RUNNING):
+            stuck_references.append({"attempt_id": attempt_id, "reason": reason})
     known = set(history) | set(candidates) | references | retired
     # A directory nobody saved an identity for: a controller killed between
     # ``backend.evaluate`` creating it and the next state write. This is the case
@@ -401,13 +537,22 @@ def _broker(run_dir: Path, *, resume_running: bool) -> tuple[Facet, list[Attempt
             # Nothing is holding its handle any more: the Broker's own record of
             # it is what died, so there is no running job to take back.
             disposition, reason = ORPHANED, "running_without_a_saved_identity"
-        attempts.append(AttemptDisposition(attempt_id, disposition,
-                                           reason if disposition != TRUSTED_RECEIPT
-                                           else "receipt_self_verified_without_saved_identity",
-                                           str(directory), candidate))
+        elif disposition == TRUSTED_RECEIPT:
+            # The receipt verifies, and it still cannot be used: the Broker has
+            # no submission for this id -- no record, no candidate digest, no
+            # score -- and inventing one would be scoring an attempt nobody
+            # made. The evidence stays on disk for a reader; the attempt is
+            # written off so the session can restore, and the id stays burned.
+            disposition, reason = BURNED, "completed_receipt_without_saved_identity"
+        attempts.append(AttemptDisposition(attempt_id, disposition, reason, str(directory), candidate))
     accounted = {item.attempt_id for item in attempts}
     for directory in sorted(path for path in claims.iterdir() if path.is_dir()) if claims.is_dir() else []:
         if directory.name in accounted or directory.name in retired:
+            continue
+        if directory.name in refused:
+            # The submission was refused before the evaluator was asked, and the
+            # refusal is in the journal. The id is spent; nothing is undecided.
+            attempts.append(AttemptDisposition(directory.name, SETTLED, refused[directory.name]))
             continue
         # Claimed, and nothing was ever written under it: the submission died
         # before the evaluator was asked. There is nothing to re-score, and the
@@ -416,8 +561,11 @@ def _broker(run_dir: Path, *, resume_running: bool) -> tuple[Facet, list[Attempt
 
     unexplained = [item.attempt_id for item in attempts
                    if item.disposition in (ORPHANED, BURNED) and item.attempt_id not in decided]
-    detail = {"history": len(history), "pending": len(candidates),
+    detail = {"history": len(history), "pending": len(candidates), "references": len(references),
               "already_recorded": sorted(set(decided) & {item.attempt_id for item in attempts})}
+    if stuck_references:
+        return Facet("broker", BLOCKED, "reference_evaluation_cannot_be_restored",
+                     {**detail, "stuck_references": stuck_references}), attempts
     if unexplained:
         return Facet("broker", ABANDON, "attempts_to_write_off",
                      {**detail, "attempts": sorted(unexplained)}), attempts
@@ -437,7 +585,7 @@ def inspect_run(run_dir: str | Path, *, config: Any = None, resume_running: bool
     broker, attempts = _broker(root, resume_running=resume_running)
     facets = [_ownership(root), _authority(root), _run_configuration(root, config), _ledger(root),
               _storage(root), _agent_context(root), _held_leases(root), _verdict_record(root),
-              broker, _chain(root)]
+              broker, _sealed(root, resume_running=resume_running), _evidence(root), _chain(root)]
     facets.sort(key=lambda facet: (-_SEVERITY[facet.verdict], facet.name))
     return RunResumability(str(root), tuple(facets), tuple(attempts), time.time())
 

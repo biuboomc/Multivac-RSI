@@ -1245,7 +1245,8 @@ class EvalBroker:
             # derived id, as it must, the claim being an exclusive mkdir that
             # nothing removes.
             from rsiplat.attempt_disposition import written_off
-            known = seen | set(handles) | set(candidates) | set(retired) | written_off(self._state_path.parent)
+            written_off_ids = written_off(self._state_path.parent)
+            known = seen | set(handles) | set(candidates) | set(retired) | written_off_ids
             if evaluation_root.exists() and any(path.is_dir() and path.name not in known for path in evaluation_root.iterdir()):
                 raise ValueError("evaluation directory has no saved attempt identity")
             # Validate primitive state before changing counters or reattaching a
@@ -1270,6 +1271,20 @@ class EvalBroker:
                 self._pending_evaluations[aid] = {"handle":handle, "reference_id":rid,
                     "candidate_sha256":digest, "finalized":False, "error":None}
             for aid, (handle, record) in candidates.items():
+                if aid in written_off_ids:
+                    # A resume wrote this attempt off (``attempt_disposition``).
+                    # It is the commonest shape of all: ``_submit_attempt``
+                    # persists the candidate the moment the evaluator is handed
+                    # it, so a controller killed during a 2.5 hour evaluation
+                    # leaves one saved and still running -- and the bridge
+                    # refuses to restore a running evaluation unless the backend
+                    # declares ``resume_running``, which none does. Restoring it
+                    # is impossible; refusing the whole session over it threw
+                    # away the other twenty-nine attempts. So it is not
+                    # reattached and not reserved -- the quota slot it never
+                    # spent is free again -- while its id stays claimed, so
+                    # nothing can be submitted under it.
+                    continue
                 self._resume_evaluation(aid, handle)
                 self._pending_evaluations[aid] = {"record":record, "handle":handle,
                     "finalized":False, "error":None}
@@ -1321,6 +1336,13 @@ class EvalBroker:
 
     def _resume_evaluation(self, aid, handle, run_dir=None):
         from rsiplat.evaluation_backend import EvaluationObservationError
+        if self._evaluation_capabilities is None or self.evaluation_backend is None:
+            # A saved pending evaluation and no asynchronous backend to hand it
+            # back to. Found while pinning what a resume does with one: the
+            # handle check read ``None.name`` and the restore died of an
+            # AttributeError instead of refusing.
+            raise EvalBrokerError("saved evaluation cannot be resumed: this session has no "
+                                  "asynchronous evaluation backend", "runtime")
         self._validate_handle(aid, handle, run_dir)
         restored = self.evaluation_backend.resume(handle)
         if restored != handle:

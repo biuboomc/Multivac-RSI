@@ -199,14 +199,15 @@ tick 出错时 ledger 里记一条（只记第一次），不让线程悄悄死�
 
 | facet | `blocked` 的理由 |
 |---|---|
-| `ownership` | 还活着的控制器占着（`run_takeover.owner_verdict`）——没有什么要续 |
+| `ownership` | 还活着的控制器占着；**或者根本没有所有权记录**——这一层之前起的运行（包括此刻机器上那些）都没有，而从外面看不出它是活的还是死的（没有心跳可以过期，ledger 一小时没动既像长评测也像死掉的控制器），所以是人工判断。例外：运行自己写下了结论（`monitor_result.json`）就只 `warn` |
 | `authority` | 没有 / 撕裂 / 自摘要不符：无法证明这个运行本来是什么 |
 | `run_config` | 和冻结的 `control/run_config.json` 不一致：那是另一次运行 |
-| `ledger` | 一行解析不了就整本拒（`Budget._load_existing`）。这里替它先跑一遍，**报出是撕裂的尾行还是中间某行**，因为这两件事该做的决定相反。**不做静默截断**：已 fsync 的一行就是花掉的卡时 |
+| `ledger` | 一行解析不了就整本拒（`Budget._load_existing`）。这里**真的跑一遍 `Budget.resume`**（只读，`record_start=False`）：解析得过不等于重放得过——charge 身份冲突、token 预留没有结算，都只在重放时才拒。**不做静默截断**：已 fsync 的一行就是花掉的卡时 |
 | `storage` | `control/storage_release.json` 在：存储已释放 |
 | `agent_context` | `.rsi/` 三件套缺失或是符号链接（`Host.create(resume=True)` 会拒） |
-| `broker` | 状态文件撕裂 / schema 不符 |
-| `held_leases` / `verdict_record` / `evidence` | 永不挡，只报 |
+| `broker` | 状态文件撕裂 / schema 不符；**或者有一个接不回来的 reference 评测**——丢掉基线会改变门比的是什么，所以任何处置都不能作废它，继续需要重新绑定 reference，而那不是这里能做的决定 |
+| `sealed_evaluation` | 只会 `abandon`：`final_evaluation` / `formal_evaluation` / `report_targets/*/<label>` 这类封存测量**不留 broker 状态**（它的回执树就是它的状态），中途死掉既接不回来也不能采信，只能重做——而这是一个决定，不该悄悄做掉 |
+| `held_leases` / `verdict_record` / `evidence` | 永不挡，只报（`evidence` 报的是撕裂的 `task_spec.json` / `monitor_trajectory.jsonl`——前者续跑时本来就整个重写，后者下一行就补上） |
 | `chain` | 只会 `abandon`：最后一代 `generations[]` 里没有 `ok`，就是"起了没回来" |
 
 每个 attempt 一行：
@@ -214,10 +215,11 @@ tick 出错时 ledger 里记一条（只记第一次），不让线程悄悄死�
 | disposition | 条件 | 含义 |
 |---|---|---|
 | `scored` | 在 broker 的 `_history` 里 | 终局，绝不重跑 |
-| `trusted_receipt` | 自摘要、state schema、retained target 三样都对上，且有 receipt | 采信；第 2 层据此 finalize，不跑评测（backend 自己还会再验一遍 receipt，那一关没过就落回 `orphaned`） |
-| `resumable_running` | `state == "running"` 且 backend 声明 `resume_running` | 原样接回；树里只有 ai4ai DPO 声明过 |
-| `orphaned` | 既不可采信也接不回来 | 对同一候选重测一次 |
-| `burned` | 有 claim、什么都没写下来 | 没有东西可重测，这个 id 只是永久不可用 |
+| `trusted_receipt` | **broker 存了这次提交**，且自摘要、state schema、retained target 三样都对上、有 receipt | 采信；第 2 层据此 finalize，不跑评测（backend 自己还会再验一遍 receipt，那一关没过就落回 `orphaned`） |
+| `resumable_running` | 已保存，`state == "running"`，且 backend 声明 `resume_running` | 原样接回；树里只有 ai4ai DPO 声明过 |
+| `orphaned` | 已保存，但既不可采信也接不回来（最常见：评测跑了一半控制器被杀） | 对同一候选重测一次 |
+| `burned` | 有 claim 什么都没写下来；**或者回执自证通过但 broker 没有这次提交**——没有记录、没有候选摘要、没有分数，硬塞进去等于给一次没人提交过的尝试打分。证据留在盘上给人看，尝试作废，id 永久烧掉 |
+| `settled` | 提交被 Monitor 拒了（journal 里的 `submit_error`），或者 finalization 被拒（回执旁边的 `finalization_error.json`） | 已经有答案了，没有要决定的，也没丢任何测量 |
 
 **配额不需要任何新机制，也故意不给**：`completed_attempts = len(_history) + reserved`，
 所以一个没走到 `_complete_record` 的尝试从来没占过配额，它的重测占的正是它本该占的那一格。
@@ -233,8 +235,15 @@ tick 出错时 ledger 里记一条（只记第一次），不让线程悄悄死�
 * **broker 的孤立目录规则本来就拒掉了续跑要救的那种运行**：
   `evaluation_runs/` 下任何一个没有 saved identity 的目录就让整次 restore 失败，
   而控制器死在 `backend.evaluate` 建目录之后、下一次写状态之前，留下的正是这种目录。
-  现在那条规则额外接受"处置记录说它已作废"的 id——而且这些 id 会进 `_claimed_attempt_ids`，
-  **仍然永久烧掉**；
+  现在那条规则额外接受"处置记录说它已作废"的 id；
+* **被写掉的已保存候选，恢复时不再去接回来**，也不占 reserved 名额。
+  这是最常见的一种崩溃：`_submit_attempt` 在把候选交给评测器的那一刻就持久化了它，
+  所以"评测跑了一半控制器被杀"留下的正是"已保存、仍在跑"，
+  而 bridge 对 running 的恢复要求 backend 声明 `resume_running`——树里没有任何 backend 声明。
+  接是接不回来的；为它拒掉整个会话等于拿另外 29 次尝试去赔一次。
+  （一个 reference 评测接不回来则另当别论：那会改变门比的是什么，所以只能挡住，见 facet 表。）
+
+  两处都把这些 id 放进 `_claimed_attempt_ids`：**id 仍然永久烧掉**，重测只能用新的派生 id；
 * 作废一个尝试，是一次 30 次的运行把其中一次花在了无结果上。谁、什么时候、凭什么作废，是审计材料，
   所以只追加、不重写。
 
