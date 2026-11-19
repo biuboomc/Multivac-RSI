@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -185,6 +186,182 @@ def test_the_bridge_journals_the_bound_reason_and_the_providers_code_never_its_m
     assert failures == [{"error_type": "HTTPError", "http_status": 403, "response_started": False,
                          "provider_error_code": "insufficient_quota", "provider_error_type": "new_api_error"}]
     assert "sk-should-never" not in json.dumps(failures)
+
+
+# -- the relay's own limits, which a consumer asks for ------------------------
+
+
+def test_the_default_relay_configuration_has_no_limits_in_it():
+    """What OSWorld and WildClawBench write: the relay they had before the limits existed."""
+    plain = bridge_module.relay_config(root="/bridge", api_key="scoped", operation="/chat/completions",
+                                       scope_id="scope-1", timeout_s=10)
+    assert set(plain) == {"root", "api_key", "operation", "scope_id", "timeout_s", "max_body_bytes"}
+    asked = bridge_module.relay_config(root="/bridge", api_key="scoped", operation="/chat/completions",
+                                       scope_id="scope-1", timeout_s=10, limits=True)
+    assert {key: asked[key] for key in bridge_module.RELAY_LIMIT_DEFAULTS} == bridge_module.RELAY_LIMIT_DEFAULTS
+    narrowed = bridge_module.relay_config(root="/bridge", api_key="scoped", operation="/chat/completions",
+                                          scope_id="scope-1", timeout_s=10, limits={"max_connections": 2})
+    assert narrowed["max_connections"] == 2 and narrowed["watch_stop"] is True
+    for wrong in ({"max_connection": 2}, 7):
+        try:
+            bridge_module.relay_config(root="/bridge", api_key="scoped", operation="/chat/completions",
+                                       scope_id="scope-1", timeout_s=10, limits=wrong)
+        except ValueError:
+            continue
+        raise AssertionError("an unknown relay limit must be refused: %r" % (wrong,))
+
+
+def _relay(tmp_path, **limits):
+    """A relay with no Host bridge behind it; these tests are about the relay itself."""
+    root = tmp_path / "bridge"
+    for name in ("requests", "claims", "responses"):
+        (root / name).mkdir(parents=True)
+    config = tmp_path / "relay.json"
+    config.write_text(json.dumps(bridge_module.relay_config(
+        root=str(root), api_key="scoped", operation="/chat/completions", scope_id="scope-1", timeout_s=2,
+        limits=limits or None)), encoding="utf-8")
+    port = _free_port()
+    relay = subprocess.Popen([sys.executable, "-I", "-c", bridge_module.TARGET_RELAY_SOURCE, str(config), str(port)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            if opener.open(f"http://127.0.0.1:{port}/health", timeout=1).status == 200:
+                break
+        except OSError:
+            if time.monotonic() > deadline:
+                relay.kill()
+                raise
+            time.sleep(0.05)
+    return relay, port, root
+
+
+def _drip(port, seconds, every_s=0.2):
+    """A connection that sends one byte at a time: every byte resets a socket timeout."""
+    connection = socket.create_connection(("127.0.0.1", port), timeout=5)
+    connection.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+    end = time.monotonic() + seconds
+    sent = 0
+    while time.monotonic() < end:
+        try:
+            connection.sendall(b"X")
+            sent += 1
+        except OSError:
+            return connection, sent, True
+        time.sleep(every_s)
+    return connection, sent, False
+
+
+def test_a_drip_feeding_client_does_not_hold_a_thread_past_the_deadline(tmp_path):
+    """A socket timeout is not a deadline: one byte resets it. The relay has a clock."""
+    relay, port, _ = _relay(tmp_path, max_connections=4, read_deadline_s=1.0)
+    try:
+        started = time.monotonic()
+        connection, _, closed_on_us = _drip(port, 8.0)
+        held = time.monotonic() - started
+        if not closed_on_us:  # the peer stopped reading; the next send then fails
+            connection.settimeout(3)
+            try:
+                connection.sendall(b"X" * 4096)
+                closed_on_us = connection.recv(1) == b""
+            except OSError:
+                closed_on_us = True
+        connection.close()
+    finally:
+        relay.terminate()
+        relay.wait(timeout=5)
+    assert closed_on_us, "the relay kept reading a drip for 8 s against a 1 s deadline"
+    assert held < 8.0
+
+
+def test_over_the_connection_limit_the_relay_says_so(tmp_path):
+    """A connection dropped in silence cannot be told from a crashed relay."""
+    relay, port, _ = _relay(tmp_path, max_connections=2, read_deadline_s=30.0)
+    stalled = []
+    try:
+        for _ in range(2):
+            held = socket.create_connection(("127.0.0.1", port), timeout=5)
+            held.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            stalled.append(held)
+        time.sleep(0.5)
+        refused = socket.create_connection(("127.0.0.1", port), timeout=5)
+        refused.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        answer = b""
+        refused.settimeout(5)
+        while b"\r\n\r\n" not in answer:
+            chunk = refused.recv(4096)
+            if not chunk:
+                break
+            answer += chunk
+        refused.close()
+    finally:
+        for held in stalled:
+            held.close()
+        relay.terminate()
+        relay.wait(timeout=5)
+        logged = relay.stderr.read().decode(errors="replace")
+    assert answer.startswith(b"HTTP/1.1 503"), answer[:80]
+    assert b"Retry-After: 1" in answer and b"relay_busy" in answer
+    assert "refused" in logged and "limit of 2" in logged
+
+
+def test_without_limits_the_relay_holds_whatever_arrives(tmp_path):
+    """The behaviour every consumer had: no cap, no deadline, no stop marker."""
+    relay, port, root = _relay(tmp_path)
+    stalled = []
+    try:
+        for _ in range(12):  # more than the opt-in cap would allow
+            held = socket.create_connection(("127.0.0.1", port), timeout=5)
+            held.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            stalled.append(held)
+        time.sleep(1.5)  # longer than the opt-in deadline's shortest setting
+        for held in stalled:
+            held.settimeout(0.3)
+            try:
+                assert held.recv(1) != b"", "a stalled connection was dropped where no deadline was asked for"
+            except TimeoutError:
+                pass
+        # And a stop marker is not read at all, so a request still goes to the directory.
+        (root / bridge_module.STOP_MARKER).write_text('{"reason": "x", "fault": "consumer"}', encoding="utf-8")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "hi"}]}).encode()
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body,
+                                         headers={"Authorization": "Bearer scoped",
+                                                  "Content-Type": "application/json"})
+        try:
+            opener.open(request, timeout=10)
+            raise AssertionError("no Host bridge is serving, so this cannot succeed")
+        except urllib.error.HTTPError as answered:
+            assert answered.code == 504, "with no limits the relay waits for its answer, as it always did"
+        assert len(list((root / "requests").iterdir())) == 1
+    finally:
+        for held in stalled:
+            held.close()
+        relay.terminate()
+        relay.wait(timeout=5)
+
+
+def test_with_the_marker_watched_a_stopped_bridge_answers_at_once(tmp_path):
+    relay, port, root = _relay(tmp_path, max_connections=4, read_deadline_s=5.0, watch_stop=True)
+    try:
+        (root / bridge_module.STOP_MARKER).write_text('{"reason": "byte_limit", "fault": "consumer"}',
+                                                      encoding="utf-8")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "hi"}]}).encode()
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body,
+                                         headers={"Authorization": "Bearer scoped",
+                                                  "Content-Type": "application/json"})
+        started = time.monotonic()
+        try:
+            opener.open(request, timeout=10)
+            raise AssertionError("a stopped bridge serves nothing")
+        except urllib.error.HTTPError as answered:
+            assert answered.code == 503 and time.monotonic() - started < 2
+        assert list((root / "requests").iterdir()) == []
+    finally:
+        relay.terminate()
+        relay.wait(timeout=5)
 
 
 def test_provider_error_facts_keep_only_short_plain_identifiers():

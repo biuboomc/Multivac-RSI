@@ -97,6 +97,22 @@ def test_a_draft_package_cannot_be_launched():
             load_task_package(package)
 
 
+def test_the_kind_is_read_as_a_kind_not_as_a_string(tmp_path):
+    """``Draft`` and `` draft `` are that kind; a kind nobody knows is not a task."""
+    from rsiplat.task_package import PACKAGE_KINDS, TaskPackageError, load_task_package
+
+    assert PACKAGE_KINDS == {"task", "control", "draft"}
+    for named, message in ((" Draft ", "draft"), ("DRAFT", "draft"), ("sketch", "package_kind"),
+                            ("", "task_spec")):
+        folder = tmp_path / ("kind-" + (named.strip() or "empty"))
+        folder.mkdir()
+        (folder / "manifest.json").write_text(
+            json.dumps({"schema_version": "1.0.0", "package_id": "k", "package_kind": named}),
+            encoding="utf-8")
+        with pytest.raises(TaskPackageError, match=message):
+            load_task_package(folder)
+
+
 @pytest.mark.parametrize("package", tasks(), ids=lambda p: p.name)
 def test_a_task_package_carries_the_whole_format(package: Path):
     missing = [name for name in REQUIRED if not (package / name).is_file()]

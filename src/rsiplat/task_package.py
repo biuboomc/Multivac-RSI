@@ -23,6 +23,10 @@ from rsiplat.targets import TargetMode, TargetScope
 
 MANIFEST_NAME = "manifest.json"
 SCHEMA_VERSION = "1.0.0"
+#: What a package folder may declare itself to be (``manifest.package_kind``):
+#: a research task, the platform machinery a run drives it with, or a package
+#: still being built -- which ``load_task_package`` refuses to launch.
+PACKAGE_KINDS: frozenset[str] = frozenset({"task", "control", "draft"})
 
 # Keys that must never appear in agent-facing package projections.
 HOST_ONLY_FIELD_KEYS: frozenset[str] = frozenset(
@@ -352,7 +356,15 @@ def load_task_package(path: str | Path) -> TaskPackage:
     # ("draft"), which is exempt from the task format and has no profiles or
     # evaluation to bind yet. Nothing here used to read it, so a draft loaded
     # like a task and failed later on whichever file it had not written yet.
-    if str(manifest.get("package_kind") or "").strip() == "draft":
+    # Case and surrounding space are not part of the kind, and a kind nobody
+    # here knows is refused rather than treated as a task.
+    named = manifest.get("package_kind")
+    kind = (str(named).strip().casefold() if named is not None else "task") or "task"
+    if kind not in PACKAGE_KINDS:
+        raise TaskPackageError(
+            f"manifest.package_kind {named!r} is not one of {', '.join(sorted(PACKAGE_KINDS))}"
+        )
+    if kind == "draft":
         raise TaskPackageError(
             f"{manifest.get('package_id') or root.name} is a draft package: it is still being built, "
             "so it cannot be launched"

@@ -289,13 +289,65 @@ def test_a_named_pipe_never_holds_an_in_flight_slot(tmp_path):
     assert rejected == [400] * 4 and len(driver.received) == 1
 
 
-def test_a_symlink_where_a_request_belongs_is_never_read(tmp_path):
-    bridge, _ = _bridge(tmp_path, **ALL)
+def test_a_symlink_where_a_request_belongs_is_a_rejection_not_an_upstream_failure(tmp_path):
+    """Otherwise whoever can write the directory can forge upstream-failure records."""
+    parent = tmp_path / "shared"
+    parent.mkdir(exist_ok=True)
+    failures, rejections = [], []
+    bridge = bridge_module.SharedFileDriverBridge(_Driver(), api_key="scoped", scope_id="scope-1",
+                                                   root_parent=parent, poll_s=0.005,
+                                                   on_failure=lambda **f: failures.append(f),
+                                                   on_rejection=lambda **f: rejections.append(f), **ALL)
     name = "%032x" % 7
     (bridge.requests / (name + ".json")).symlink_to("/etc/passwd")
     with bridge:
         assert _wait(lambda: (bridge.responses / (name + ".json")).exists(), 10), bridge.stopped
-        assert _reply(bridge, name)["status"] in (400, 502)
+        reply = _reply(bridge, name)
+    assert reply["status"] == 400 and reply["code"] == "driver_request_or_usage_invalid"
+    assert failures == [], "a request file the Host cannot open is not an upstream failure"
+    assert [entry["error_type"] for entry in rejections] == ["ValueError"]
+
+
+def test_nothing_claimed_in_the_round_of_a_breach_goes_upstream(tmp_path, monkeypatch):
+    """The breach is recorded before this round's workers start, so none of them forwards.
+
+    An oversized request file is the one breach the claim loop itself finds --
+    it can arrive after the count -- so the census is stubbed out to say the
+    directory was in order when the round began.
+    """
+    driver = _Driver(delay_s=0.05)
+    bridge, breaches = _bridge(tmp_path, driver, **ALL)
+    monkeypatch.setattr(bridge, "_census", lambda: None)
+    for _ in range(3):
+        _request(bridge)
+    _place(bridge.requests / (uuid4().hex + ".json"), b"{" + b" " * (33 << 20) + b"}")
+    with bridge:
+        assert _wait(lambda: bridge.limit_breach is not None, 10)
+        time.sleep(0.3)
+        assert _wait(lambda: not any(bridge.claims.iterdir()), 10), "a claimed request is still being handled"
+    assert driver.received == [], "a request claimed in the round of a breach reached upstream"
+    assert bridge.limit_breach["reason"] == "request_file_limit" and breaches == [bridge.limit_breach]
+
+
+def test_after_a_stop_the_directory_stops_growing(tmp_path):
+    """Nobody will read those responses: the relay answers 503 from the marker."""
+    bridge, _ = _bridge(tmp_path, **ALL)
+    with bridge:
+        (bridge.root / "nested").mkdir()
+        assert _wait(lambda: bridge.stopped is not None)
+        late = bridge.responses / ("%032x.json" % 3)
+        late.write_bytes(b"{}")
+        assert _wait(lambda: not late.exists()), "a response written after the stop was left there"
+
+
+def test_closing_a_bridge_is_not_a_stop(tmp_path):
+    """close() removes the directory under the serve loop; that is not worth a record."""
+    bridge, breaches = _bridge(tmp_path, **{**ALL, "max_in_flight": 1})
+    bridge.start()
+    time.sleep(0.05)
+    bridge.close()
+    time.sleep(0.2)
+    assert breaches == [] and bridge.stopped is None and bridge.limit_breach is None
 
 
 def test_a_private_bridge_is_entered_only_by_its_owner(tmp_path):
@@ -432,6 +484,105 @@ def test_the_endpoint_journals_a_stop_that_is_not_the_consumers(tmp_path, monkey
     reason = [fields for event, fields in events if event == "driver_bridge_stopped"]
     assert reason == [{"purpose": "evaluator", "reason": "bridge_unreadable", "fault": "bridge",
                        "error": "PermissionError"}]
+
+
+def test_the_caller_hears_even_when_the_journal_raises(tmp_path, monkeypatch):
+    """Neither record may swallow the other: the journal is first, the caller is in a finally."""
+    driver_transport, spec, host, shared, events, made = _endpoint_harness(monkeypatch, tmp_path)
+    heard = []
+
+    class _Angry:
+        def append(self, event, **fields):
+            events.append((event, fields))
+            raise RuntimeError("the journal is full")
+
+    monkeypatch.setattr(host, "trajectory_journal", lambda: _Angry(), raising=False)
+    with driver_transport.budgeted_endpoint(host, spec, {}, shared_root=shared, bridge_limits=True,
+                                            on_limit=lambda **f: heard.append(f)) as endpoint:
+        root = shared / endpoint.bridge_root.rsplit("/", 1)[-1]
+        (root / "nested").mkdir()
+        assert _wait(lambda: heard)
+    assert [event for event, _ in events] == ["driver_bridge_limit"]
+    assert heard[0]["reason"] == "unexpected_directory"
+
+
+def test_the_endpoint_tells_its_caller_why_the_bridge_stopped(tmp_path, monkeypatch):
+    """A caller that scores the consumer reads this at the end, however it heard about it."""
+    driver_transport, spec, host, shared, events, made = _endpoint_harness(monkeypatch, tmp_path)
+    with driver_transport.budgeted_endpoint(host, spec, {}, shared_root=shared, bridge_limits=True) as endpoint:
+        assert endpoint.bridge_stopped() is None
+        root = shared / endpoint.bridge_root.rsplit("/", 1)[-1]
+        (root / "nested").mkdir()
+        assert _wait(lambda: endpoint.bridge_stopped() is not None)
+        assert endpoint.bridge_stopped()["fault"] == "consumer"
+
+
+def test_a_tcp_endpoint_has_no_bridge_to_ask_about(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from rsiplat import driver_transport
+
+    @contextmanager
+    def _client(host, spec, config, purpose):
+        yield _Driver()
+
+    class _Proxy:
+        api_key, scope_id = "scoped", "scope-1"
+        server = SimpleNamespace(server_port=1)
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            return self
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(driver_transport, "configured_model_client", _client)
+    monkeypatch.setattr(driver_transport, "validate_transport", lambda transport: {"delivery": "tcp"})
+    monkeypatch.setattr(driver_transport, "DriverStreamProxy", _Proxy)
+    spec = SimpleNamespace(model="m", operation="/chat/completions")
+    with driver_transport.budgeted_endpoint(SimpleNamespace(), spec, {}) as endpoint:
+        assert endpoint.bridge_root is None and endpoint.bridge_stopped is None
+
+
+def test_the_other_consumers_of_the_bridge_ask_for_nothing(tmp_path):
+    """OSWorld and WildClawBench keep the bridge and the relay they had.
+
+    Read from the source rather than run: both adapters drive a whole lease and
+    a container runtime, and what matters here is only that neither asks for a
+    limit. The behaviour those defaults mean is pinned by
+    ``test_a_bridge_with_no_limits_counts_nothing`` and by the relay tests.
+    """
+    root = Path(__file__).resolve().parents[1]
+    for package in ("osworld_harness", "wildclawbench_openclaw"):
+        for module in sorted((root / "examples/task_packages" / package / "adapters").glob("*.py")):
+            text = module.read_text(encoding="utf-8")
+            assert "bridge_limits" not in text, "%s asks for bridge limits" % module.name
+            assert "limits=" not in text, "%s asks for relay limits" % module.name
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="a second uid needs root; P0d and P0e measure this on a 0-card unit "
+                                              "with the relay's uid and the session's uid really apart")
+def test_a_private_bridge_keeps_a_second_uid_out(tmp_path):
+    bridge, _ = _bridge(tmp_path, private=True, **ALL)
+    try:
+        child = os.fork()
+        if child == 0:
+            code = 0
+            try:
+                os.setgid(65534)
+                os.setuid(65534)
+                list(bridge.requests.iterdir())
+            except PermissionError:
+                code = 7
+            except Exception:
+                code = 1
+            os._exit(code)
+        assert os.waitpid(child, 0)[1] >> 8 == 7
+    finally:
+        bridge.close()
 
 
 def test_an_endpoint_asks_for_no_limits_by_default(tmp_path, monkeypatch):

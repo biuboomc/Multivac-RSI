@@ -1,7 +1,7 @@
 """Configured Host-owned driver transport and transient worker credentials."""
 from contextlib import contextmanager,nullcontext
 from dataclasses import dataclass,field,replace
-from collections.abc import Mapping
+from collections.abc import Callable,Mapping
 import ipaddress
 import os
 from urllib.parse import urlsplit
@@ -178,6 +178,11 @@ class BudgetedEndpoint:
     delivery: str = 'tcp'
     #: For ``shared_file``: the bridge directory as the consumer sees it.
     bridge_root: str | None = field(default=None, repr=False)
+    #: For ``shared_file``: why the bridge stopped serving, or None while it serves
+    #: (``reason`` and ``fault``; ``fault: "consumer"`` is the consumer's own breach).
+    #: A caller that scores the consumer reads this at the end instead of relying
+    #: on having heard ``on_limit`` at the time.
+    bridge_stopped: Callable[[],dict|None]|None=field(default=None,repr=False)
 
 
 def bridge_limits_kwargs(bridge_limits):
@@ -237,11 +242,14 @@ def budgeted_endpoint(host,driver_spec,transport,*,shared_root=None,consumer_sha
     def limit(**fields):
         # The journal line first, and whether or not anyone is listening: a
         # stop that scores a session has to leave a record even when the
-        # caller's own handler raises.
-        if journal is not None:
-            journal.append('driver_bridge_limit' if fields.get('fault')=='consumer' else 'driver_bridge_stopped',
-                           purpose=purpose,**fields)
-        if on_limit is not None:on_limit(**fields)
+        # caller's own handler raises. And the caller hears even when the
+        # journal itself raises, so neither one can swallow the other.
+        try:
+            if journal is not None:
+                journal.append('driver_bridge_limit' if fields.get('fault')=='consumer' else 'driver_bridge_stopped',
+                               purpose=purpose,**fields)
+        finally:
+            if on_limit is not None:on_limit(**fields)
     with configured_model_client(host,driver_spec,config,purpose=purpose) as client:
         proxy=DriverStreamProxy(client,host=config.get('listen_host','0.0.0.0'),port=config.get('port',0),
                                 on_failure=failure)
@@ -257,8 +265,10 @@ def budgeted_endpoint(host,driver_spec,transport,*,shared_root=None,consumer_sha
                                               private=private_bridge,**caps).start()
                 consumer_root=(str(bridge.root) if consumer_shared_root is None
                                else str(consumer_shared_root).rstrip('/')+'/'+bridge.root.name)
+            held=bridge
             yield BudgetedEndpoint('http://'+name+':'+str(proxy.server.server_port)+'/v1',proxy.api_key,driver_spec.model,
-                                   proxy.scope_id,driver_spec.operation,delivery,consumer_root)
+                                   proxy.scope_id,driver_spec.operation,delivery,consumer_root,
+                                   (lambda:held.stopped) if held is not None else None)
         finally:
             if bridge is not None:bridge.close()
             proxy.close()
