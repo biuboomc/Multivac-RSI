@@ -190,3 +190,50 @@ def test_partial_attachment_is_not_reported_as_success(original_inference,monkey
     finally:
         for resource in backend.admissions:backend.destroy(resource)
         resumed.close()
+
+
+def test_the_count_lands_in_the_field_a_run_s_own_files_carry(trl_prepared, tmp_path):
+    """control/training/<job>/state.json, under data_length_filter.
+
+    The collected TrainResult above is one end and this is the other: the
+    projection that becomes state.json, given that result's own note. Nothing
+    in between but one assignment, and the field is sealed with the rest of the
+    terminal body, so an operator and the Agent read the same number.
+
+    It is the platform's field, not the Agent's rationale. A protocol that asks
+    the Agent to drop its own over-length episodes and write the count in free
+    text cannot be checked by anything.
+    """
+    from types import SimpleNamespace
+
+    from rsiplat.training_action import TrainingAction
+
+    previous, adapter, refs, _ = trl_prepared
+    plan = trl_plan_for(previous, adapter, refs)
+    note = {"max_length": 256, "samples": 4, "kept": 3,
+            "dropped_over_length": {"count": 1, "fraction": 0.25, "rows": [],
+                                    "longest_dropped_tokens": 900},
+            "longest_sample_tokens": 900, "max_dropped_fraction": 0.5, "rebound": True}
+    entry = {"id": "round-7", "state": "completed", "plan": plan, "manifest_sha256": "a" * 64,
+             "candidate": None, "usage": None, "data_filter": note}
+    # ``_project`` reads only its entry, so it needs no constructed action.
+    projected = TrainingAction._project(SimpleNamespace(), entry)
+    assert projected["data_length_filter"] == note
+    assert projected["data_length_filter"]["dropped_over_length"]["count"] == 1
+    # And the Agent sees the same projection, so it can act on the number
+    # instead of being asked to produce it.
+    seen = TrainingAction._agent_view(SimpleNamespace(_project=lambda e: projected), entry)
+    assert seen["data_length_filter"]["dropped_over_length"]["count"] == 1
+
+
+def test_a_job_whose_plan_declared_no_filter_carries_no_such_field(trl_prepared):
+    """Absent, not zero: a job that measured nothing must not claim it dropped nothing."""
+    from types import SimpleNamespace
+
+    from rsiplat.training_action import TrainingAction
+
+    previous, adapter, refs, _ = trl_prepared
+    plan = trl_plan_for(previous, adapter, refs)
+    entry = {"id": "round-8", "state": "completed", "plan": plan, "manifest_sha256": "a" * 64,
+             "candidate": None, "usage": None, "data_filter": None}
+    assert "data_length_filter" not in TrainingAction._project(SimpleNamespace(), entry)

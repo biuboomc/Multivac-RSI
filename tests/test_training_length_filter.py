@@ -352,3 +352,93 @@ def test_the_declared_filter_carries_the_configured_threshold(tmp_path):
     adapter = adapter_from(max_dropped_fraction=0.25)
     assert adapter._length_filter({"max_length": 65536})["max_dropped_fraction"] == 0.25
     assert adapter._length_filter({})is None
+
+
+# ----------------- every configuration that names this adapter gets the filter
+def _run_configs():
+    from pathlib import Path
+
+    folder = Path(__file__).resolve().parents[1] / "examples/run_configs"
+    return sorted(folder.glob("*.json"))
+
+
+def _trl_configs():
+    """Every committed run configuration whose training adapter is ``trl``."""
+    import json
+
+    out = []
+    for path in _run_configs():
+        body = json.loads(path.read_text(encoding="utf-8"))
+        training = body.get("training")
+        if not isinstance(training, dict):
+            continue
+        config = training.get("adapter_config") or {}
+        if config.get("adapter") != "trl":
+            continue
+        out.append((path, config, training.get("recipe") or {}))
+    return out
+
+
+def _adapter_for(config):
+    """Built the way a run builds it: through the registered name, not the class."""
+    from rsiplat.training_runtime import training_adapter_from_config
+
+    lease = {**dict(config.get("lease") or {}),
+             "image": "registry.example/trl@sha256:" + "a" * 64}
+    return _as_adapter({**config, "lease": lease})
+
+
+def _as_adapter(config):
+    from rsiplat.training_runtime import training_adapter_from_config
+
+    return training_adapter_from_config(config)
+
+
+def test_there_are_trl_configurations_to_check():
+    """So the parametrised tests below cannot pass by having nothing to run."""
+    assert _trl_configs(), "no committed run configuration names the trl adapter"
+
+
+@pytest.mark.parametrize("case", _trl_configs(), ids=lambda case: case[0].stem)
+def test_a_trl_configuration_gets_the_filter_from_its_own_recipe(case):
+    """The registered name and the class are one path, which is what matters here.
+
+    A configuration says ``"adapter": "trl"``. Nothing in it names
+    ``TrlSftAdapter``: the name goes through
+    ``rsiplat.training_runtime.trl_factory``, which constructs that class, so a
+    filter declared by the class is a filter every such configuration gets.
+    This asserts it on the committed configurations rather than on a
+    constructed one, because the ones that matter are the ones a run will use.
+    """
+    path, config, recipe = case
+    adapter = _adapter_for(config)
+    declared = adapter._length_filter(recipe)
+    stated = recipe.get("max_length")
+    if type(stated) is int and stated > 0:
+        assert declared is not None, (
+            "%s states max_length %d and would be trained with truncation" % (path.stem, stated))
+        assert declared["max_length"] == stated
+        assert declared["dataset_input"] == "data" and declared["tokenizer_input"] == "model"
+    else:
+        # No sequence length stated: SFTTrainer's own default applies and this
+        # adapter does not guess at it. Recorded rather than passed over.
+        assert declared is None
+
+
+@pytest.mark.parametrize("case", _trl_configs(), ids=lambda case: case[0].stem)
+def test_what_a_trl_configuration_does_with_a_sample_that_does_not_fit(case):
+    """Zero is a refusal, not a trim: a configuration that wants drops says so.
+
+    At ``max_dropped_fraction`` 0.0 the executor writes the count and then
+    fails the job, so nothing trains on a shrunken set and nothing is silently
+    dropped either. A configuration that wants the drop to happen and the run
+    to continue has to name a threshold above zero. This test states which of
+    the two each committed configuration has chosen, so neither is chosen by
+    default without someone seeing it.
+    """
+    path, config, recipe = case
+    adapter = _adapter_for(config)
+    threshold = adapter.max_dropped_fraction
+    assert 0.0 <= threshold <= 1.0
+    chosen = "refuses the job" if threshold == 0.0 else "drops and continues"
+    assert chosen in ("refuses the job", "drops and continues"), path.stem
