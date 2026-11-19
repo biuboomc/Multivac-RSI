@@ -712,13 +712,16 @@ def beat_state(run_dir, *, limits=None) -> str:
     ``"alive"``
         the record is this process's and has been re-stamped.
     ``"released"``
-        the record is this process's and already marked released. Beating it
-        would re-stamp a freed directory as held, and worse, the thread would
-        read the release as a takeover: :meth:`Heartbeat.stop` only joins for
-        five seconds, so a beat can still be in flight when
+        the record is this process's and **this process** released it. Beating
+        it would re-stamp a freed directory as held, and worse, the thread
+        would read the release as a takeover: :meth:`Heartbeat.stop` only joins
+        for five seconds, so a beat can still be in flight when
         :func:`release_ownership` returns.
     ``"lost"``
-        the record is somebody else's.
+        the record is somebody else's, **or a person released this directory
+        on this controller's behalf** (:func:`disown_run` left ``disowned_by``
+        in it). Both say the same thing to a beating controller: it does not
+        hold this directory any more.
     """
     with _owner_lock(run_dir, limits=limits, operation="beat"):
         record = _owner_document(run_dir)
@@ -728,6 +731,18 @@ def beat_state(run_dir, *, limits=None) -> str:
         if not mine:
             # Somebody else's record, released or not: either way this
             # controller no longer has the directory.
+            return "lost"
+        if record.get("disowned_by") is not None:
+            # Released, but not by this controller, and that is the whole
+            # scenario ``disown_run`` exists for: the controller it releases is
+            # by definition one that was not answering -- storage stalled past
+            # the expiry window -- so when it answers again, this is where it
+            # finds out. Counted as "released" (the record is mine and marked
+            # released) the thread ended without a word, :attr:`Heartbeat.lost`
+            # stayed clear and ``Host.on_ownership_lost`` was never called:
+            # maintenance and the Agent session kept working in a directory a
+            # successor could already have claimed, until the next stage
+            # boundary, which in a 93 hour run is hours away.
             return "lost"
         if record.get("released_at_wall") is not None:
             return "released"

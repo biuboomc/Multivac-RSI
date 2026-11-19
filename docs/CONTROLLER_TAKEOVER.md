@@ -103,10 +103,19 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   （维护线程据此停掉）；`boot_id` 这一次读失败时它**抛异常**，让调用方下一拍再试。
   原先一次读失败就返回 False，于是心跳永久停掉，还记成"被接管"。
 * **自己交还了也不等于被接管**。`beat_state` 分三种答案：`alive` / `released`（这个进程自己
-  写的记录，已经打上 `released_at_wall`）/ `lost`（记录是别人的，不管它有没有被交还）。
+  写的记录，已经打上 `released_at_wall`）/ `lost`（记录是别人的，或者有人替这个控制器
+  交还了——见下一条）。
   `stop()` 只 `join(5)`，一拍心跳完全可能比它活得久，所以这两件事必须分开：
   照原样beat 下去会把一个已经放开的目录重新盖成"有人握着"，
   而心跳线程会把自己控制器的交还读成别人的接管，往台账里记一次没发生过的接管。
+* **别人替我交还了，等于我失去了目录**。`released` 只指**这个进程自己**交还；
+  记录上带着 `disowned_by`（有人用 `disown` 交还了这个目录）时 `beat_state` 答 `lost`。
+  原先两种都算 `released`，而 `disown` 要救的那个控制器**按定义就是当时不答话的那个**
+  （存储卡顿超过了过期窗口），所以它恢复之后的第一拍，正是它该知道这件事的地方。
+  算成"自己结束了"的话：线程无声退出，`Heartbeat.lost` 不置位，
+  `Host.on_ownership_lost` 一次都不调用——维护线程和 Agent 会话继续在一个
+  successor 可能已经认领的目录里干活，要等到下一个阶段边界才会停，
+  而 93 小时的运行里那是几个小时以后。
 * **跨机不做自动仲裁**：另一台机器的心跳过期什么都不能证明——可能机器死了，也可能只是网络不通。
   所以默认拒绝，要接管必须显式 `force`，而这是这个模块唯一自己做不了的判断，所以它被当作人工决定记进台账。
 * **结束时要交还**（`release_ownership`，记录保留并打上 `released_at_wall`，不删）。
@@ -177,6 +186,9 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   不写之后 observer 继续活着（锁忙不是丢了目录的证据），但要**限频**：
   每次超时都会在所有权台账里留一行 `run_owner_lock_timeout`，而这个写者每 5 秒一拍，
   不限频一个卡住的持锁者能把台账刷满整次运行。所以一次超时之后静默一个 `lock_timeout_s` 再试。
+  **代价说清楚**：这把成本压到"每次尝试一行、尝试之间隔一个上界"，
+  **不是**"同一次故障只报一行"——那一行是在**取锁的地方**写的，observer 这边压不住。
+  （代码里原先的注释写的是后者，而它用来去重的那个字段从来没被读过，现在字段删了、话也改了。）
   observer 的锁上界也来自运行配置（`RuntimeObserver(host, limits=...)`），不是写死的 30 秒。
 * **observer 的两次写入都在所有权锁下决定**（`run_takeover.write_unless_taken_over`）：
   `control/monitor_runtime.json` 每 5 秒整份替换、`monitor_result.json` 收尾整份替换，
@@ -225,6 +237,10 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   现在 `run_result.stage_result` 在锁外面读和落临时文件，锁里只有一个系统调用。
   临时文件名里带随机后缀：**pid 不唯一**——同一个节点上两个 pid 命名空间里都可以有 pid 7，
   前任 `finally` 里的清理会删掉接管者刚落的那份，接管者的 `os.replace` 就失败了。
+  **observer 收尾的那份也一样**：`monitor_result.json` 的临时文件原先是固定的
+  `monitor_result.tmp`，两个同时收尾的控制器那就是同一个文件——被拒的那个在
+  `_discard` 里把另一个刚落的那份删掉，于是运行自己的结论成了那个目录里唯一缺的东西。
+  现在它跟 tick 的文件一样带 observer 自己的 episode（`uuid4`）。
 
 ### 这一层已知的债务
 
@@ -250,13 +266,19 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   而会撞的那些写入现在都在锁下被拒，剩下的（`host.close` 的 ledger 追加、
   episode `outcome.json` 的排他创建）要么可交错要么盖不掉。
   **健康的 teardown 是几秒，远在过期窗口之内，所以这一步只在它要管的那种情况下才起作用。**
-* **`run_control ownership` / `run_control disown`**：给运维的两个入口。
+* **`run_control ownership` / `run_control disown`**：给运维的两个入口，命令行是
+  `python -m rsiplat.inbound ownership <run_id>` 和
+  `python -m rsiplat.inbound disown <run_id> --because "..."`（`--by` 默认当前账号）。
+  只有 Python 接口的救援路径，等于让人在最坏的时刻现写脚本；
+  强制接管那条**没有命令行**（`--force-takeover` 还在本文末尾"还没做的"里面），
+  今天只能 Python 调用，而救证据并不需要它。
   `ownership` 只读，打印判定、心跳年龄、那个进程的 state 和 `wchan`、
   以及 `/proc/locks` 里 `owner.lock` 的持有者和排队者——因为"慢"和"卡死"只有人能分辨。
   `disown`（→ `run_takeover.disown_run`）**只交还目录、不启动任何东西**：
   `claim_ownership(force=True)` 是"拿走目录**并在里面起一个运行**"，
   而救一份证据不需要起任何东西。**会beat 的控制器不许手工交还**
-  （`process_alive` / `heartbeat_fresh` 直接拒，让人去 `stop`）——
+  （`process_alive` / `heartbeat_fresh` 直接拒，让人去 `stop`；命令行把这次拒绝当作
+  正常答案——一个 JSON 对象加非零退出码，不是 traceback）——
   "活着的控制器绝不会被判死"这条不变量对人也成立。
   谁、为什么、当时的判定全写进 owner 记录本身（`disowned_by` / `disowned_because` /
   `disowned_verdict`）而不只写台账：下一个读这个目录的人要能分清

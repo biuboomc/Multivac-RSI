@@ -107,10 +107,9 @@ class RuntimeObserver:
         #: bounded by what the run configured rather than by a constant.
         from rsiplat.run_takeover import DEFAULT_LIMITS
         self.limits = DEFAULT_LIMITS if limits is None else limits
-        #: The kind of failure that stopped ownership being decided, and when to
-        #: try again. Both exist to keep one wedged lock from writing a journal
-        #: row every few seconds for the length of a run.
-        self._undecided = None
+        #: When to try writing again, after ownership could not be decided. It
+        #: keeps one wedged lock holder from costing this writer a journal row
+        #: every few seconds for the length of a run.
         self._undecided_until = 0.0
         #: This run's directory, from which the ownership record is read. Kept
         #: here rather than reached through ``host`` so that writing never
@@ -153,7 +152,6 @@ class RuntimeObserver:
             self._undecided_write(type(error).__name__)
             self._discard(temporary)
             return False
-        self._undecided = None
         if not written:
             self.disown()
             self._discard(temporary)
@@ -166,17 +164,20 @@ class RuntimeObserver:
             pass
 
     def _undecided_write(self, kind: str) -> None:
-        """Note once that ownership could not be decided, and wait before asking again.
+        """Note that ownership could not be decided, and wait before asking again.
 
-        Each attempt that times out costs a row in the ownership journal
-        (``run_owner_lock_timeout``), and this writer ticks every five seconds:
-        unthrottled, one wedged lock holder would fill that journal for the
-        length of the run. One lock bound of quiet between attempts keeps it to
-        a handful of rows, and the kind is kept so the same outage is not
-        announced twice.
+        Each attempt that cannot take the lock costs a row in the ownership
+        journal (``run_owner_lock_timeout``, written where the lock is taken),
+        and this writer ticks every few seconds: unthrottled, one wedged holder
+        would fill that journal for the length of the run. One lock bound of
+        quiet between attempts is what keeps it down, and it is the only thing
+        that does: the cost is one row per attempt, with the attempts a bound
+        apart. This used to say the kind was kept so that "the same outage is
+        not announced twice", and nothing ever read the kind -- so the second
+        row was never suppressed, and could not be from here, because the row
+        is written where the lock is taken rather than here.
         """
         self.write_error = kind
-        self._undecided = kind
         self._undecided_until = time.monotonic() + self.limits.lock_timeout_s
 
     def disown(self) -> None:
@@ -272,7 +273,12 @@ class RuntimeObserver:
             result["agent_session"] = session
         try:
             path = self.path.with_name("monitor_result.json")
-            temporary = path.with_suffix(".tmp")
+            # Staged under this observer's own name, like the tick's file. A
+            # fixed ``monitor_result.tmp`` is one file for two controllers
+            # finishing at once: the one whose replace is refused deletes the
+            # other's staged copy on its way out (``_discard``), and the other's
+            # ``os.replace`` then fails on a file that is no longer there.
+            temporary = path.with_name(path.name + "." + self.episode + ".tmp")
             with temporary.open("w", encoding="utf-8") as stream:
                 os.chmod(temporary, 0o600)
                 json.dump(result, stream, ensure_ascii=False, default=str)

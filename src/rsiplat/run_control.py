@@ -301,6 +301,8 @@ def ownership(site: dict, run_id: str) -> dict:
     prints the verdict, the heartbeat's age, the state and ``wchan`` of the
     recorded process, and -- if an ownership operation is queued -- who holds
     ``control/owner.lock`` and who is waiting behind it.
+
+    From the command line: ``python -m rsiplat.inbound ownership <run_id>``.
     """
     from rsiplat.run_takeover import lock_holders, owner_record, owner_verdict
     run_dir = _run_directory(site, run_id)
@@ -315,8 +317,12 @@ def disown(site: dict, run_id: str, *, because: str, by: str | None = None) -> d
 
     For the state nothing else can resolve: a controller wedged in its own
     teardown still holds the directory, and that directory holds the run's
-    receipts. ``--force-takeover`` would take it by launching a run in it,
-    which is not what rescuing evidence needs.
+    receipts. The other way out, ``run_takeover.claim_ownership(force=True)``,
+    takes the directory *by launching a run in it*, which is not what rescuing
+    evidence needs -- and it has no command line at all: ``--force-takeover``
+    is still on the not-done list in ``docs/CONTROLLER_TAKEOVER.md``, so a
+    forced takeover today is a Python call. This one has a command line:
+    ``python -m rsiplat.inbound disown <run_id> --because "..."``.
 
     Refuses a beating controller (see ``run_takeover.disown_run``); who and why
     are recorded in the ownership record and in the journal.

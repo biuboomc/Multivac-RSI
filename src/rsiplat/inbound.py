@@ -404,7 +404,8 @@ def _read_text(source: str) -> str:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m rsiplat.inbound",
-                                     description="Submit a run config, see its state, fetch its result.")
+                                     description="Submit a run config, see its state, fetch its result, "
+                                                 "or release a directory a wedged controller holds.")
     commands = parser.add_subparsers(dest="command", required=True)
     one = commands.add_parser("submit", help="bind, check and start a caller's run config")
     one.add_argument("--config", required=True, metavar="FILE|-")
@@ -425,6 +426,17 @@ def main(argv=None) -> int:
     four = commands.add_parser("result", help="derive the result file of any run directory (never writes into it)")
     four.add_argument("run_dir", type=Path)
     four.add_argument("--out", type=Path)
+    five = commands.add_parser("ownership", help="who holds a run directory, and what the kernel says "
+                                                "about the process that holds it")
+    five.add_argument("run_id")
+    five.add_argument("--site", type=Path)
+    six = commands.add_parser("disown", help="release a run directory a wedged controller still holds, "
+                                            "without starting anything in it")
+    six.add_argument("run_id")
+    six.add_argument("--because", required=True,
+                     help="why; it goes into the ownership record, not only into the journal")
+    six.add_argument("--by", help="who is doing it (default: this account)")
+    six.add_argument("--site", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "submit":
@@ -449,6 +461,21 @@ def main(argv=None) -> int:
         _site_file, site = run_control.site_profile(args.site)
         if args.command == "status":
             print(json.dumps(status(site, args.run_id)))
+            return 0
+        if args.command == "ownership":
+            print(json.dumps(run_control.ownership(site, args.run_id)))
+            return 0
+        if args.command == "disown":
+            # A refusal is this command's normal answer for a run that is still
+            # beating, so it leaves by the same door as every other answer --
+            # one JSON object and a non-zero code -- not as a traceback.
+            from rsiplat.run_takeover import OwnershipRefused
+            try:
+                print(json.dumps(run_control.disown(site, args.run_id,
+                                                    because=args.because, by=args.by)))
+            except OwnershipRefused as refusal:
+                print(json.dumps({"ok": False, "refused": str(refusal)}))
+                return 1
             return 0
         print(json.dumps(fetch(site, args.run_id, args.destination)))
         return 0
