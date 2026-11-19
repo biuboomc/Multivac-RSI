@@ -469,7 +469,14 @@ class TrainingAction:
                 try:result=adapter.collect(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'],lease=lid,request_id=request_id)
                 finally:capture.compute.release(lid)
             candidate=result.candidate if result.ok else None
-            entry['data_filter']=getattr(result,'data_filter',None)
+            # Read, not getattr with a default: every adapter's train and
+            # collect return a TrainResult, which declares data_filter, so a
+            # missing attribute means the field was renamed or dropped. With a
+            # None default that rename lands in the receipt as "no filter ran",
+            # which is the same shape as the collect_plan defect -- a value
+            # that quietly went away -- and the whole point of this field is
+            # that nobody has to take its absence on trust.
+            entry['data_filter']=result.data_filter
             state='completed' if result.ok else 'failed'
             if not result.ok:self._retain_failure(entry,result)
         except Exception as error:

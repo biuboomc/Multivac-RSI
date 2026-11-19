@@ -226,6 +226,28 @@ def test_the_count_lands_in_the_field_a_run_s_own_files_carry(trl_prepared, tmp_
     assert seen["data_length_filter"]["dropped_over_length"]["count"] == 1
 
 
+def test_the_field_the_receipt_reads_is_one_a_rename_cannot_hide():
+    """``TrainResult.data_filter`` is declared, so losing it is a failure here.
+
+    ``_run`` reads ``result.data_filter`` directly. That is the point: with a
+    ``getattr(..., None)`` a rename would reach the receipt as "no filter ran",
+    which is indistinguishable from an adapter that declares no filter -- and
+    an absence nobody can tell from a legitimate absence is not evidence. This
+    test names the field so the rename shows up in one place with a reason
+    attached, rather than as a quiet None in a job's state.json.
+    """
+    import dataclasses
+
+    from rsiplat.services import TrainResult
+
+    fields = {field.name: field for field in dataclasses.fields(TrainResult)}
+    assert "data_filter" in fields, (
+        "_run reads result.data_filter; renaming it here turns every training "
+        "receipt's drop count into an AttributeError, which is the intended "
+        "failure, but this assertion is where to start reading")
+    assert fields["data_filter"].default is None
+
+
 def test_a_failed_job_carries_the_count_that_explains_it(trl_prepared, tmp_path):
     """The other path the count has to survive: the job that did not finish.
 
