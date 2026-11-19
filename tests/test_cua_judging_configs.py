@@ -56,6 +56,14 @@ def test_promotion_judges_the_paired_gain_above_the_measured_noise(name):
         assert {"paired_scored_gain", "overall_score", "scored_task_rate"} <= ids, name
 
 
+def test_only_the_full_wildclaw_run_repeats_its_final_measurement():
+    """Three repeats are for the reported measurement; a smoke and a gate stay at one."""
+    full = _config("self_openclaw_wildclawbench_full")["task_setup"]["options"]["final"]
+    assert full["repeats"] == 3
+    for name in ("self_openclaw_wildclawbench_smoke", "self_osworld_harness_smoke"):
+        assert "repeats" not in _config(name)["task_setup"]["options"]["final"], name
+
+
 def test_the_wildclaw_bound_covers_every_declared_task_deadline():
     """task_timeout_s below a task's own timeout_seconds turns its result into an error."""
     for name in ("self_openclaw_wildclawbench_smoke", "self_openclaw_wildclawbench_full"):

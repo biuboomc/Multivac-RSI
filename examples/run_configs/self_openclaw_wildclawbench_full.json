@@ -202,7 +202,8 @@
         }
       },
       "final": {
-        "candidates": ["generation_harness", "selected"]
+        "candidates": ["generation_harness", "selected"],
+        "repeats": 3
       },
       "overrides": {
         "budget": {
