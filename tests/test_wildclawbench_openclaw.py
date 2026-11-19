@@ -801,7 +801,12 @@ def test_wildclaw_egress_is_for_the_target_and_the_graders_install_only(tmp_path
     assert "control.test" in target_env and "127.0.0.1" in target_env
     assert "192.0.2.10" not in grade_env  # the checker itself runs without egress
     calls = []
-    runner._exec = lambda name, argv, **options: calls.append(argv)
+
+    def _ok(name, argv, **options):
+        calls.append(argv)
+        return runner_module.CommandResult(0, "", "", False)
+
+    runner._exec = _ok
     runner._install_grader_dependencies("verifier", task, proxy, secrets=())
     assert len(calls) == 1 and calls[0][-1] == "pip install openai Pillow"
     assert "export HTTPS_PROXY=http://192.0.2.10:3128;" in calls[0][2]
@@ -810,6 +815,41 @@ def test_wildclaw_egress_is_for_the_target_and_the_graders_install_only(tmp_path
     calls.clear()
     runner._install_grader_dependencies("verifier", task, proxy, secrets=())
     assert len(calls) == 1 and "PROXY" not in calls[0][2]
+
+
+def test_grader_dependency_install_retries_then_reports_every_attempt(tmp_path, monkeypatch):
+    """The one idempotent, network-bound command in a task is retried; a lasting failure says so."""
+    module = _adapter_module()
+    runner_module = importlib.import_module(module.__package__ + ".runner")
+    monkeypatch.setattr(runner_module, "GRADER_DEPS_BACKOFF_S", (0.0,))
+    runner = runner_module.WildClawOpenClawRunner.__new__(runner_module.WildClawOpenClawRunner)
+    runner.settings = runner_module.RunnerSettings(image="img@sha256:" + "0" * 64,
+                                                   proxy_advertise_host="control.test")
+    proxy = runner_module.ProxyEndpoint("http://127.0.0.1:18790/v1", "k", "m", "s")
+    task = SimpleNamespace(env_names=(), warmup=("pip install requests Pillow",))
+
+    attempts = []
+
+    def flaky(name, argv, **options):
+        attempts.append(argv[-1])
+        if len(attempts) == 1:
+            return runner_module.CommandResult(255, "", "Connection failed: ssh: handshake failed", False)
+        return runner_module.CommandResult(0, "", "", False)
+
+    runner._exec = flaky
+    runner._install_grader_dependencies("verifier", task, proxy, secrets=())
+    assert attempts == ["pip install requests Pillow"] * 2
+
+    refusals = []
+
+    def refuses(name, argv, **options):
+        refusals.append(argv[-1])
+        return runner_module.CommandResult(2, "", "ReadTimeoutError: HTTPSConnectionPool", False)
+
+    runner._exec = refuses
+    with pytest.raises(runner_module.DockerCommandError, match="after 3 attempts"):
+        runner._install_grader_dependencies("verifier", task, proxy, secrets=())
+    assert len(refusals) == runner_module.GRADER_DEPS_ATTEMPTS
 
 
 # ------------------------------------------------------------------ warmup bound
@@ -827,7 +867,12 @@ def test_warmup_bound_is_a_declared_option_used_by_warmups_and_grader_installs(t
     runner = runner_module.WildClawOpenClawRunner.__new__(runner_module.WildClawOpenClawRunner)
     runner.settings = raised
     seen = []
-    runner._exec = lambda name, argv, **options: seen.append(options["timeout_s"])
+
+    def _seen(name, argv, **options):
+        seen.append(options["timeout_s"])
+        return runner_module.CommandResult(0, "", "", False)
+
+    runner._exec = _seen
     proxy = runner_module.ProxyEndpoint("http://127.0.0.1:18790/v1", "k", "m", "s")
     task = SimpleNamespace(env_names=(), warmup=("pip install playwright", "python3 /tmp_workspace/server.py &"))
     runner._run_warmup("target", task, secrets=())

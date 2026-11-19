@@ -47,6 +47,14 @@ _DRIVER_BRIDGE_PATH = "/tmp/.rsi_wildclaw_driver_bridge"
 _DRIVER_RELAY_CONFIG_PATH = "/tmp/.rsi_wildclaw_driver_relay.json"
 _DRIVER_RELAY_LOG_PATH = "/tmp/.rsi_wildclaw_driver_relay.log"
 _MAX_TREE_FILES = 65_536
+#: A verifier's dependency install is the one command in a task that is both
+#: idempotent (pip reinstalling what is already there is a no-op) and reliant
+#: on the egress proxy, so it is the one worth retrying. Two of the six
+#: unscored tasks of runs/v02cua-wildclaw-smoke-20261119a died here: one with
+#: pip's own read timeout mid-download, one with the exec transport dropping
+#: (exit 255) while pip was fetching 53.5 MB of wheels.
+GRADER_DEPS_ATTEMPTS = 3
+GRADER_DEPS_BACKOFF_S = (5.0, 15.0)
 _CONTROLLED_ENV_NAMES = frozenset({"OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "JUDGE_MODEL"})
 
 
@@ -766,9 +774,19 @@ class WildClawOpenClawRunner:
         for command in commands:
             # The proxy is in this command's environment only, never in the
             # task environment file the checker itself runs with.
-            self._exec(name, ["/bin/bash", "-lc", exports + 'export PATH="$HOME/.local/bin:$PATH"; eval "$1"',
-                              "rsi-wildclaw-grader-deps", command],
-                       timeout_s=self.settings.warmup_timeout_s, secrets=secrets)
+            argv = ["/bin/bash", "-lc", exports + 'export PATH="$HOME/.local/bin:$PATH"; eval "$1"',
+                    "rsi-wildclaw-grader-deps", command]
+            for attempt in range(GRADER_DEPS_ATTEMPTS):
+                result = self._exec(name, argv, timeout_s=self.settings.warmup_timeout_s, secrets=secrets,
+                                    check=False)
+                if result.returncode == 0:
+                    break
+                if attempt + 1 >= GRADER_DEPS_ATTEMPTS:
+                    detail = (result.stderr or result.stdout)[-800:]
+                    raise DockerCommandError(
+                        "WildClaw grader dependency install failed after " + str(attempt + 1) + " attempts (exit "
+                        + str(result.returncode) + ("; timed out" if result.timed_out else "") + "): " + detail)
+                time.sleep(GRADER_DEPS_BACKOFF_S[min(attempt, len(GRADER_DEPS_BACKOFF_S) - 1)])
 
     @staticmethod
     def _provider_model(proxy: ProxyEndpoint) -> str:
