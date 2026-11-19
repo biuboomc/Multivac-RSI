@@ -349,7 +349,11 @@ class OsWorldOuterHarnessAdapter:
             # One thing was asked of this profile and it ran out of its own
             # time doing it: a scored zero, like a target task that reaches its
             # own deadline, not an unmeasured round.
-            metrics = {"overall_score": 0.0, "scored_task_rate": 1.0, "agent_error_rate": 0.0,
+            # No target task was measured, so no rate over them can be 1.0:
+            # reporting a full scored rate here would have satisfied the
+            # ``scored_task_rate`` floor that the paired gain depends on, and
+            # a round that measured nothing would have read as comparable.
+            metrics = {"overall_score": 0.0, "scored_task_rate": 0.0, "agent_error_rate": 0.0,
                        "overall_score_gain": 0.0 if reference else -self._baseline_score(),
                        PAIRED_GAIN: 0.0}
         elif reference:
@@ -426,13 +430,13 @@ def register_osworld_outer_evaluation(registry, *, scorer: OsWorldOuterHarnessSc
 
 
 class OsWorldOuterHarnessEvaluation:
+    """Configured plugin for outer DSH-harness self-iteration."""
+
     #: This evaluation's promotion metric pairs the two arms task by task, so
     #: the final protocol measures one reference before the candidate in every
     #: repeat and tells the candidate's measurement which reference round is
     #: its pair.
     paired_reference_required = True
-
-    """Configured plugin for outer DSH-harness self-iteration."""
 
     def __init__(self, *, source: str, inner_seed_source: str, split: str, driver: Mapping[str, object],
                  driver_transport: Mapping[str, object], outer_driver: Mapping[str, object],

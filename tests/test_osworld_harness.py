@@ -1114,7 +1114,7 @@ def test_a_pairing_the_protocol_names_badly_is_refused(tmp_path):
         _score({"receipt_label": "other", "run_dir": str(other)}, "c")
 
 
-def test_an_outer_osworld_builder_that_runs_out_of_its_own_time_is_a_scored_zero(tmp_path):
+def test_an_outer_osworld_builder_that_runs_out_of_its_own_time_scores_zero_and_measures_nothing(tmp_path):
     """The same verdict as the target runner's, so the two cannot disagree."""
     outer = _outer_module()
     runner = _runner_module()
@@ -1144,7 +1144,10 @@ def test_an_outer_osworld_builder_that_runs_out_of_its_own_time_is_a_scored_zero
         "purpose": "reference", "candidate_sha256": "outer-baseline-digest"}}, run_dir=tmp_path / "reference")
     receipt = adapter.score(candidate, {"split": "unit", "execution_context": {
         "purpose": "candidate", "candidate_sha256": "outer-candidate-digest"}}, run_dir=tmp_path / "candidate-eval")
-    assert receipt.metrics["overall_score"] == 0.0 and receipt.metrics["scored_task_rate"] == 1.0
+    # Zero, and no target task measured: a scored_task_rate of 1.0 would have
+    # satisfied the floor the paired gain depends on, so a round that measured
+    # nothing would have read as comparable.
+    assert receipt.metrics["overall_score"] == 0.0 and receipt.metrics["scored_task_rate"] == 0.0
     assert receipt.metrics["overall_score_gain"] == pytest.approx(-0.4)
     assert receipt.metrics["paired_scored_gain"] == 0.0
     assert receipt.metadata["builder_deadline"] == "outer_session_timeout_s"
