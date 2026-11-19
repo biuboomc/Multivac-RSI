@@ -209,6 +209,10 @@ def test_the_monitor_result_carries_the_stop_the_failure_and_the_session(tmp_pat
     observer._thread.start()
     observer.path = tmp_path / "monitor_runtime.json"
     observer._write = lambda **kwargs: None
+    # This observer is hand-built to exercise close()'s report alone, so it has
+    # to carry the state close() reads: an observer that lost the run directory
+    # writes neither of its files (RuntimeObserver.disown).
+    observer._disowned = False
     observer.close(report=report, failed=True, failure_stage="configured_loop")
     result = json.loads((tmp_path / "monitor_result.json").read_text())
     assert result["stop"] == "infrastructure_failure" and result["ok"] is False
