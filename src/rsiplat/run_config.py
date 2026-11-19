@@ -134,6 +134,13 @@ class RunConfig:
     #: an inline lower run's -- already carries it in its options; this is the
     #: record, and what a lower run named by path inherits.
     placement: Mapping = field(default_factory=dict)
+    #: This run's ownership limits (``rsiplat.run_takeover.parse_ownership``):
+    #: how often it beats, how many missed intervals make it takeable, and how
+    #: long any ownership operation waits for the lock. Empty means the
+    #: defaults; nothing here may be a constant in the code, because an
+    #: interval that suits a 93-hour run on a shared filesystem is not the one
+    #: that suits a smoke test.
+    ownership: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -148,7 +155,8 @@ class RunConfig:
         object.__setattr__(self, "child_control", freeze_json(self.child_control))
         if self.source_overlay is not None:
             object.__setattr__(self, "source_overlay", freeze_json(self.source_overlay))
-        for name in ("nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement"):
+        for name in ("nodes", "fork", "storage", "loop", "invocation_levels", "observation",
+                     "placement", "ownership"):
             object.__setattr__(self, name, freeze_json(getattr(self, name)))
 
     @classmethod
@@ -172,7 +180,7 @@ class RunConfig:
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement", "ownership"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         # One placement for every unit the run leases (unit > run > site default):
@@ -313,7 +321,9 @@ class RunConfig:
         if object_store is not None and (object_store == run_dir or object_store.is_relative_to(run_dir)):
             raise ValueError("artifact_object_store must be shared outside a single run_dir")
         from rsiplat.run_nodes import parse_fork, parse_nodes
+        from rsiplat.run_takeover import parse_ownership
         from rsiplat.storage import parse_storage
+        ownership = parse_ownership(raw["ownership"]) if "ownership" in raw else {}
         nodes = parse_nodes(raw["nodes"]) if "nodes" in raw else {}
         fork = parse_fork(raw["fork"], source.parent) if "fork" in raw else {}
         storage = parse_storage(raw["storage"]) if "storage" in raw else {}
@@ -485,7 +495,8 @@ class RunConfig:
                    _names(plugins.get("adapters", []), "plugins.adapters"),
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
                    harness_profile, child_control, overlay, nodes, fork, storage, loop,
-                   invocation_levels, observation=observation, placement=placement)
+                   invocation_levels, observation=observation, placement=placement,
+                   ownership=ownership)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -515,6 +526,8 @@ class RunConfig:
             raw["invocation_levels"] = thaw_json(self.invocation_levels)
         if self.observation:
             raw["observation"] = thaw_json(self.observation)
+        if self.ownership:
+            raw["ownership"] = thaw_json(self.ownership)
         if self.placement:
             raw["placement"] = thaw_json(self.placement)
         return raw
@@ -1215,13 +1228,14 @@ def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
     # allowed to replace that run's ``control/result.json`` on its way out.
     if not _initial_run_dir_available(config) or (config.run_dir / self_iteration.GENERATIONS_DIR).exists():
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
-    claim_ownership(config.run_dir)
+    limits = _ownership_limits(config)
+    claim_ownership(config.run_dir, limits=limits)
     try:
-        heartbeat = start_heartbeat(config.run_dir)
+        heartbeat = start_heartbeat(config.run_dir, limits=limits)
     except BaseException:
         # Claimed but unbeaten is the one state nobody can resolve: the record
         # looks held and never expires on its own.
-        release_ownership(config.run_dir)
+        release_ownership(config.run_dir, limits=limits)
         raise
     try:
         return _run_generations(config, adapter_registry=adapter_registry)
@@ -1234,7 +1248,7 @@ def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
             finally:
                 # Whatever stopping the beat did: the claim goes back, or no
                 # controller can take this chain's directory again.
-                release_ownership(config.run_dir)
+                release_ownership(config.run_dir, limits=limits)
 
 
 def _run_generations(config: RunConfig, *, adapter_registry=None):
@@ -1592,7 +1606,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     # nothing at all -- not even the ``runtime_failure.json`` a failure inside
     # the try would leave in a directory that is not its own.
     from rsiplat.run_takeover import claim_ownership, start_heartbeat
-    claim_ownership(config.run_dir)
+    limits = _ownership_limits(config)
+    claim_ownership(config.run_dir, limits=limits)
     heartbeat = None
     try:
         # Beating from here, not from the Host: everything between the claim and
@@ -1600,7 +1615,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # verifying images -- is time in which this directory is held, and an
         # unbeaten held directory reads as a dead controller to anyone on the
         # same host.
-        heartbeat = start_heartbeat(config.run_dir)
+        heartbeat = start_heartbeat(config.run_dir, limits=limits)
         # Creating the backend is itself a write: a local-process backend makes
         # its unit root inside the run directory. So it happens after the claim,
         # which is why the claim is the last statement before this ``try``.
@@ -2078,7 +2093,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                         pass
                     try:
                         from rsiplat.run_takeover import release_ownership
-                        release_ownership(config.run_dir)
+                        release_ownership(config.run_dir, limits=limits)
                     except Exception:
                         pass
 
@@ -2527,6 +2542,12 @@ def _budget_ended_after_selection(report, finalization):
             and report.get("stop") in BUDGET_STOPS and bool(finalization.get("selected_attempt_id")))
 
 
+def _ownership_limits(config):
+    """This run's ownership limits, from its ``ownership`` section or the defaults."""
+    from rsiplat.run_takeover import OwnershipLimits
+    return OwnershipLimits(**thaw_json(getattr(config, "ownership", None) or {}))
+
+
 def _lost_ownership(heartbeat) -> bool:
     """Whether this run's heartbeat has already found the directory to be somebody else's."""
     return heartbeat is not None and heartbeat.lost.is_set()
@@ -2541,10 +2562,21 @@ def _require_directory(heartbeat, before: str) -> None:
     and the controller went on to build a Host, lease a GPU and run an Agent
     session in a directory a successor was already using.
     """
+    from rsiplat.run_takeover import OwnershipLost
     if _lost_ownership(heartbeat):
-        from rsiplat.run_takeover import OwnershipLost
         raise OwnershipLost("another controller took this run directory over before %s; stopping "
                             "rather than working on in a directory this one no longer owns" % before)
+    if heartbeat is not None and heartbeat.unbeaten_past_takeover:
+        # Not "somebody took it" but "anybody may": nothing has said this run is
+        # alive for longer than the window after which a controller on this host
+        # claims the directory without a force. Carrying on is how two
+        # controllers end up holding one run's cards, and the beat failing for
+        # that long is a filesystem fact, not a hypothesis.
+        raise OwnershipLost("this run's heartbeat has not landed for %.0fs, longer than the window "
+                            "after which another controller on this host may claim the directory "
+                            "without a force; stopping before %s rather than working on in a "
+                            "directory that may already have a successor"
+                            % (heartbeat.unbeaten_s, before))
 
 
 def _record_run_result(config, *, heartbeat=None) -> None:
@@ -2566,13 +2598,26 @@ def _record_run_result(config, *, heartbeat=None) -> None:
     and only while the record on disk is still this process's. A check before
     the write would not do: ``write_result`` is an ``os.replace``, and the gap
     between a check and a replace is all a successor needs.
+
+    Only the ``os.replace`` goes under that lock. Deriving the result reads the
+    ledger, the monitor's result and every report target, and all of it used to
+    happen while the lock was held -- so every beat, claim and release in this
+    directory waited for it, and a slow filesystem turned the summary of a
+    finished run into the thing that stopped its own heartbeat.
     """
     from rsiplat.run_takeover import write_if_owned
     try:
-        from rsiplat.run_result import write_result
-        if write_if_owned(config.run_dir, lambda: write_result(config.run_dir),
-                          what="control/result.json"):
+        from rsiplat.run_result import derive_result, stage_result
+        if not config.run_dir.is_dir():
             return
+        temporary, target = stage_result(config.run_dir, derive_result(config.run_dir))
+        try:
+            if write_if_owned(config.run_dir, lambda: os.replace(temporary, target),
+                              what="control/result.json", limits=_ownership_limits(config)):
+                return
+        finally:
+            # Gone already when the replace happened; left behind when it was declined.
+            temporary.unlink(missing_ok=True)
         print(json.dumps({"result_file": "not written", "reason": "taken over"
                           if _lost_ownership(heartbeat) else "not this controller's directory"}),
               file=sys.stderr)

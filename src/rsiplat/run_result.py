@@ -905,16 +905,32 @@ def derive_result(run: Path) -> dict:
     return result
 
 
+def stage_result(run: Path, result, destination: Path | None = None):
+    """Put the result in a temporary file and say where it belongs. Returns both paths.
+
+    Split out from :func:`write_result` because of what the placement is
+    guarded by. The run's own summary is written under the ownership lock
+    (``run_takeover.write_if_owned``), and that lock held for the whole of
+    ``write_result`` -- which is to say for ``derive_result``, reading the
+    ledger, the monitor's result and every report target -- with every other
+    ownership operation in the directory, every beat and every claim and every
+    release, queued behind it. The critical section is one ``os.replace``; the
+    reading and the staging belong outside it.
+    """
+    run = Path(run)
+    target = Path(destination) if destination is not None else run / RESULT_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(result, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
+    return temporary, target
+
+
 def write_result(run: Path, destination: Path | None = None) -> Path | None:
     """Write the result atomically: into the run's ``control/`` unless told where."""
     run = Path(run)
     if not run.is_dir():
         return None
-    result = derive_result(run)
-    target = Path(destination) if destination is not None else run / RESULT_FILE
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(result, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
+    temporary, target = stage_result(run, derive_result(run), destination)
     os.replace(temporary, target)
     return target
 

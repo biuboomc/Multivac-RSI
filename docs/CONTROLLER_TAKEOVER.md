@@ -36,12 +36,34 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
 |---|---|---|
 | 没有 owner 记录 | False | `no_owner` |
 | 前任自己声明已结束 | False | `released` |
-| **pid 可读**，那个进程**还在** | **True** | `process_alive` |
+| **pid 可读**，进程**还在**，心跳**新鲜** | **True** | `process_alive` |
+| **pid 可读**，进程**还在**，心跳**过期** | **True** | `process_alive_but_unbeaten` |
+| 同上，`force=True` | False | `forced_takeover` |
 | **pid 可读**，那个进程**可证**没了 | False | `process_gone` |
-| 其余，心跳新鲜（≤ 3×30 s） | **True** | `heartbeat_fresh` |
+| 其余，心跳新鲜（≤ 3 个间隔） | **True** | `heartbeat_fresh` |
 | 其余，心跳过期，`host` 相同 | False | `heartbeat_expired` |
 | 其余，心跳过期，`host` 不同 | **True** | `other_host_needs_force` |
 | 同上，`force=True` | False | `forced_takeover` |
+
+**「进程还活着」凭什么判断**——这一条值得单独说，因为它是这张表唯一一处
+「模型和现实不是一回事」（见 [WHAT_A_CHECK_PROVES.md](WHAT_A_CHECK_PROVES.md) 第二节）。
+依据只有一个：`/proc/<pid>/stat` 的 start_ticks 和记录对得上。
+**它只证明这个 pid 没有被复用，不证明任何进展。** 从外面看，这两张图完全一样：
+
+* 一个在驱动 5 小时 Agent 会话、心跳坏掉了的控制器；
+* 一个永久卡住的控制器——没有上界的锁、没有超时的 `Thread.join`、不再回答的 mount。
+
+**进展的唯一证据是这个进程自己写下来的东西**，也就是心跳。所以 `process_alive` 不再压过心跳：
+心跳新鲜才是 `process_alive`；进程在、但三个间隔一拍没落下，是 `process_alive_but_unbeaten`——
+**默认照旧拒绝**（活着的控制器绝不会被判死这条不变量没有动），但**可以 force**。
+原先这里返回的永远是 `process_alive`，于是一个卡在自己 teardown 里的控制器
+会让这个 run 目录**永久没人能认领，而且 `force` 没有这一条路**——
+里面装着那次运行已经产出的收据和证据。
+
+判定里还会带上 `process_condition`（`/proc/<pid>/stat` 的状态字符 +
+`/proc/<pid>/wchan` 的内核符号，比如被文件锁阻塞时的 `locks_lock_inode_wait`），
+给要敲 force 的人当依据。**它是证据，不是判据**：wchan 只是主线程的一次采样，
+健康的控制器也常在 `poll` / `futex_wait`，而主线程卡在 `Thread.join` 上同样是 `futex_wait`。
 
 **"pid 可读"是什么意思**（`_pid_comparable`）：`boot_id` **和** `pid_namespace` 都和本进程相同。
 只有这时 `/proc/<pid>/stat` 里的 start_ticks 才是在说记录里那个进程。
@@ -89,6 +111,29 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   所以默认拒绝，要接管必须显式 `force`，而这是这个模块唯一自己做不了的判断，所以它被当作人工决定记进台账。
 * **结束时要交还**（`release_ownership`，记录保留并打上 `released_at_wall`，不删）。
   不交还的话，同一个进程里的续跑会被自己前一轮留下的记录拦住。
+* **每一个数字都从 `OwnershipLimits` 来，代码里不许有常数**：
+  `heartbeat_interval_s` / `expiry_intervals` / `lock_timeout_s` / `lock_poll_s`，
+  运行配置里一个可选的 `ownership` 段（`parse_ownership`，非法值在加载时就拒）。
+  适合一次 93 小时、30 个评测尝试、跑在共享文件系统上的间隔，不是适合一次冒烟测试的间隔。
+  `heartbeat_interval_s` 和 `expiry_intervals` **都写进 `owner.json`**，
+  于是 `expiry_s(record)` 按**那次运行自己beat 的策略**判过期，而不是按读的人的默认值——
+  这两个字段从第一版起就写在记录里，只是从来没有人读。
+* **所有权锁是有界的**（`_owner_lock`，`LOCK_EX | LOCK_NB` 轮询到 deadline）。
+  `flock(LOCK_EX)` 自己没有「拿不到」这个答案，只有「还没拿到」：
+  一个卡在别处的持有者——而持有者是控制器，它可以卡在一个 `Thread.join` 或一个死 mount 上——
+  会让之后**每一次**所有权操作永久阻塞在 C 层，连信号处理器都跑不到。
+  于是一个卡住的控制器变成「一个谁也认领不了的 run 目录」加「一次交还不回去的 teardown」。
+  超时抛 `OwnershipLockTimeout`（是 `OwnershipRefused` 的子类，意思同样是"什么都没发生"，
+  `main` 现成的那条出口就会打印一行而不是裸 traceback），
+  并且**把等的是谁写进运行自己的文件**：`control/ownership_lock_timeout.json`
+  （排他创建，盖不掉任何东西，包括更早的那一次——更早的那次才是有意思的那次）
+  加台账里一行 `run_owner_lock_timeout`。「等的是谁」来自 `/proc/locks`：
+  内核把同一个 inode 的**持有者**（没有 `->` 的那行）和**每一个被阻塞的等待者**（`->` 那些行）
+  都列出来，所以一个放弃等待的进程能说出它在等谁。
+* **`release_ownership` 超时不做无锁兜底**。无锁写「已交还」在接管者已经认领的情况下
+  会用前任的"released"覆盖掉接管者的认领，那比"目录没人能认领"更坏。
+  所以只记录，回来的路是上面那条 `force`——而那条路存在的前提正是
+  卡在这里的控制器心跳已经停了。
 
 控制器侧的接法（`run_config._run_from_config`）：
 
@@ -143,6 +188,11 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   **在同一把 flock 下先确认磁盘上的记录仍是本进程的，再写**——
   先查后写之间的那个空档，正好够接管者认领。写不下去时往所有权台账里追加一条
   `run_write_declined`（追加写，正是接管者和审计会去看的地方；只记在内存里会随进程一起消失）。
+* 而且**锁里只放那一次 `os.replace`**。`derive_result` 要读 ledger、`monitor_result.json`、
+  每一个 report target，这些原先全在锁里面——于是这个目录里其余所有所有权操作
+  （每一次beat、每一次认领、每一次交还）都排在它后面，一个慢的文件系统能让
+  "给一次已经结束的运行写总结"变成"把自己的心跳拖停"。
+  现在 `run_result.stage_result` 在锁外面读和落临时文件，锁里只有一个系统调用。
 * **代际链的顶层在认领之前先查目录是否为空**。原先先认领再查，于是遇到一个已经有运行的目录时，
   这个控制器已经拥有了它——而拥有它正是现在允许它在抛 `ValueError` 的路上
   换掉那次运行的 `control/result.json` 的条件。
@@ -204,6 +254,16 @@ rsi_id, resolved_sha256, task_id, run_id, recorded_at_wall}`。
 而 `Host.close()` 第一件事就是停掉维护线程，于是整个收尾也没有心跳。
 这两段都远超三个心跳间隔，**同一台机器上的另一个容器可以在这期间不加 force 接管一个活着的运行**。
 
+* **起来不等于能beat**。`start_heartbeat` 在起线程之前先做**一次同步 beat**
+  （`Heartbeat.first_beat`），失败就抛，两个调用点都会把认领交还。
+  原先它只保证"线程起来了"：一个一拍都落不下的心跳（读不到身份、文件系统只读、
+  锁被某个卡住的人占着）对主路径**完全不可见**——`failures` 在内存里，`src` 里没有任何读者——
+  而盘上的戳停在认领那一刻、三个间隔后老化，于是**同机的 successor 不要 force
+  就接管了一个活着、还在干活的运行**，正是这个线程被加进来要防的那件事。
+* **自己的心跳停太久也要在边界上停住**。`Heartbeat.unbeaten_past_takeover`：
+  距上一拍落地超过接管窗口时，`_require_directory` 抛 `OwnershipLost`——
+  措辞和"被接管"分开，因为这里说的是"**任何人都可以**接管了"。
+  继续跑下去才是真正的危险（两个控制器握同一批卡），而心跳失败那么久是文件系统的事实，不是假设。
 * 一拍失败（读不到自己的身份、写不进去）就下一拍再试，**每次中断里每种失败记一次**：
   `failures` 里一条（那是整次运行见过的所有种类），
   **所有权台账里一条** `run_heartbeat_failed`，恢复以后再记一条 `run_heartbeat_recovered`
