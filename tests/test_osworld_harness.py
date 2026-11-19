@@ -891,10 +891,10 @@ def test_the_scorer_gives_each_round_its_own_record_directory(tmp_path, monkeypa
             return [runner.TaskResult("chrome", "unit-task", 0.25, True, 1, 0.1, None)]
 
     @contextmanager
-    def _lease(container_host, unit, *, label="osworld"):
-        yield "compute", "lease", "boxes"
+    def _leases(container_host, unit, *, count=1, label="osworld"):
+        yield [("compute", "lease-" + str(index + 1), "boxes") for index in range(count)]
 
-    monkeypatch.setattr(evaluation, "container_lease", _lease)
+    monkeypatch.setattr(evaluation, "container_leases", _leases)
     monkeypatch.setattr(evaluation, "session_endpoint",
                         lambda *args, **kwargs: nullcontext("endpoint"))
     settings = runner.RunnerSettings(vm_image=VM_IMAGE, env_image=ENV_IMAGE, path_to_vm="/data/vms/Ubuntu.qcow2")

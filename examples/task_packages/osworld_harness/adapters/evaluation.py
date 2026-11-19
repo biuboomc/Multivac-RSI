@@ -7,7 +7,8 @@ scores each candidate on one lease of it (see ``runner.py``).
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 import hashlib
 import json
@@ -21,8 +22,10 @@ from .runner import (
     TARGET_RUNTIME,
     TASK_RECORD_FILE,
     TaskResult,
+    OsWorldRunnerError,
     aggregate_task_results,
     desktop_env_digest,
+    task_record_dirname,
     validate_osworld_harness,
 )
 from .target_serving import ServeSettings, TaskSets, served_target, session_endpoint
@@ -223,6 +226,95 @@ def container_lease(container_host, unit: Mapping[str, object], *, label: str = 
         compute.release(lease)
 
 
+@contextmanager
+def container_leases(container_host, unit: Mapping[str, object], *, count: int,
+                     label: str = "osworld"):
+    """``count`` leases on the container device, every one released whatever happens.
+
+    Plan B: concurrency is more units of the same shape rather than a bigger
+    unit. One task holds one nested VM and one loop container beside it, and
+    the device's CPU and memory bounds are per unit, so N tasks at once is N
+    units -- 8 CPU and 16 GiB each, four at a time in a formal run.
+
+    The leases are requested one after another, so N of them wait N times in
+    the worst case. That is the cost of asking the scheduler for the units
+    separately, and it is paid once a round rather than once a task.
+    """
+    if type(count) is not int or count < 1:
+        raise ValueError("OSWorld concurrency must be a positive integer")
+    with ExitStack() as stack:
+        yield [stack.enter_context(container_lease(container_host, unit,
+                                                   label=label + "-" + str(index + 1)))
+               for index in range(count)]
+
+
+class MergedRunner:
+    """The counters and the timings of several runners, as one round's receipt reads them.
+
+    A round's receipt reports what the round did, not what one of its units
+    did, so the per-runner counters are summed and the per-task timings
+    concatenated. The order of the timings is the order the tasks finished,
+    which is no longer the task set's order -- each entry stands on its own.
+    """
+
+    _COUNTERS = ("records_written", "records_failed", "trajectories_written",
+                 "trajectories_failed", "trajectory_steps")
+
+    def __init__(self, runners):
+        self.timings = [item for runner in runners for item in getattr(runner, "timings", ())]
+        for name in self._COUNTERS:
+            setattr(self, name, sum(int(getattr(runner, name, 0)) for runner in runners))
+
+
+def evaluate_in_parallel(runners, harness_path, tasks, endpoint, *, record_dir=None,
+                         trajectory_root=None):
+    """Every task once, spread over the runners, returned in the task set's own order.
+
+    A share that raises fails the round. That is deliberate: a round missing
+    some of its tasks is not the measurement the protocol describes, and an
+    aggregate over the tasks that happened to finish would be a different
+    quantity wearing the same name.
+    """
+    runners, tasks = list(runners), list(tasks)
+    # Passed only when there is one: an evaluator that exports no trajectory
+    # calls ``evaluate`` exactly as it did before this function existed.
+    extra = {} if trajectory_root is None else {"trajectory_root": trajectory_root}
+    if len(runners) == 1 or len(tasks) <= 1:
+        return runners[0].evaluate(harness_path, tasks, endpoint, record_dir=record_dir, **extra)
+    shares = [tasks[index::len(runners)] for index in range(len(runners))]
+    done: dict[str, object] = {}
+    with ThreadPoolExecutor(max_workers=len(runners)) as pool:
+        futures = [pool.submit(runner.evaluate, harness_path, share, endpoint,
+                               record_dir=record_dir, **extra)
+                   for runner, share in zip(runners, shares) if share]
+        for share, future in zip([share for share in shares if share], futures):
+            for task, result in zip(share, future.result()):
+                done[task_record_dirname(task)] = result
+    missing = [task_record_dirname(task) for task in tasks if task_record_dirname(task) not in done]
+    if missing:
+        raise OsWorldRunnerError("osworld_round_incomplete")
+    return [done[task_record_dirname(task)] for task in tasks]
+
+
+def concurrency_option(value: object, *, transport: Mapping[str, object]) -> int:
+    """How many task units a round runs at once, validated against the transport.
+
+    A ``shared_file`` endpoint is bound to one lease's own Host-shared mount
+    (``session_endpoint``), so a second unit would have no bridge to read. The
+    27B profiles use a TCP endpoint, where one metered endpoint serves every
+    unit.
+    """
+    if value is None:
+        return 1
+    if type(value) is not int or value < 1:
+        raise ValueError("OSWorld concurrency must be a positive integer: how many task units a "
+                         "round runs at once, 1 for one at a time")
+    if value > 1 and dict(transport).get("delivery") == "shared_file":
+        raise ValueError("an OSWorld round with a shared-file endpoint runs one task unit at a "
+                         "time: the bridge is one lease's own mount")
+    return value
+
+
 class OsWorldHarnessScorer:
     """One container-device lease and one scoped target endpoint for one candidate's score.
 
@@ -241,8 +333,11 @@ class OsWorldHarnessScorer:
                  serve: ServeSettings | None = None, served_weights: str | Path | None = None,
                  forbidden_agent_root: str | Path | None = None,
                  runner_factory=OsWorldUnitRunner, container_host=None,
-                 container_unit: Mapping[str, object] | None = None):
+                 container_unit: Mapping[str, object] | None = None,
+                 concurrency: int = 1):
         self.host = host
+        #: How many task units a round runs at once; see ``container_leases``.
+        self.concurrency = concurrency
         self.container_host = container_host
         self.container_unit = dict(container_unit or {})
         self.source_root = Path(source_root).resolve()
@@ -297,13 +392,18 @@ class OsWorldHarnessScorer:
         purpose = "reference" if baseline else "candidate"
         tasks = self.task_sets.of(split)
         with self._target(purpose=purpose, split=split) as (base_url, facts), \
-                container_lease(self.container_host, self.container_unit) as (compute, lease, boxes), \
-                session_endpoint(self.host, self.driver, self.driver_transport, base_url=base_url,
-                                 model=None if self.serve is None else self.serve.served_model,
-                                 purpose=ADAPTER, compute=compute, lease=lease) as endpoint:
-            self.last_serving = {**facts, "purpose": purpose, "split": split} if facts else {}
-            runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
-            return runner.evaluate(candidate, tasks, endpoint, record_dir=Path(run_dir))
+                container_leases(self.container_host, self.container_unit,
+                                 count=self.concurrency) as leases:
+            compute, lease, _ = leases[0]
+            with session_endpoint(self.host, self.driver, self.driver_transport, base_url=base_url,
+                                  model=None if self.serve is None else self.serve.served_model,
+                                  purpose=ADAPTER, compute=compute, lease=lease) as endpoint:
+                self.last_serving = ({**facts, "purpose": purpose, "split": split,
+                                      "concurrency": len(leases)} if facts else {})
+                runners = [self.runner_factory(self.settings, source_root=self.source_root,
+                                               containers=boxes) for _, _, boxes in leases]
+                return evaluate_in_parallel(runners, candidate, tasks, endpoint,
+                                            record_dir=Path(run_dir))
 
 
 class OsWorldHarnessAdapter:
@@ -448,6 +548,7 @@ class OsWorldHarnessEvaluation:
     def __init__(self, *, source: str, split: str, driver: Mapping[str, object],
                  driver_transport: Mapping[str, object], vm_image: str, env_image: str, path_to_vm: str,
                  container_compute: Mapping[str, object], container_unit: Mapping[str, object],
+                 concurrency: int | None = None,
                  task_profiles: Sequence[str] = ("domains_n3_v1",), target_runtime: str = TARGET_RUNTIME,
                  provider_name: str = "docker", screen_width: int = 1920, screen_height: int = 1080,
                  max_steps: int = 15, task_timeout_s: int = 900, model_timeout_s: int = 120,
@@ -455,6 +556,9 @@ class OsWorldHarnessEvaluation:
                  vm_cpus: int = 4, vm_ram_gb: int = 4, vm_mem_gb: int = 6, vm_disk_size_gb: int = 32,
                  vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
                  network: str = "default", relay_port: int = 18790, max_invalid_replies: int | None = None,
+                 temperature: float = 0.0, top_p: float | None = None, top_k: int | None = None,
+                 min_p: float | None = None, presence_penalty: float | None = None,
+                 history_steps: int = 0,
                  egress: Mapping[str, object] | None = None, serve: Mapping[str, object] | None = None,
                  served_model_source: str | None = None, served_model_revision: str | None = None):
         if not isinstance(source, str) or not source or "/" in source:
@@ -465,6 +569,10 @@ class OsWorldHarnessEvaluation:
             raise ValueError("OSWorld evaluator supports only target_runtime=osworld")
         self.source_name, self.split, self.target_runtime = source, split, target_runtime
         self.task_sets = TaskSets.load(task_profiles, gate=split)
+        # Plan B: concurrency is more task units of the same shape. The
+        # transport decides whether more than one is possible at all, so it
+        # is validated here, where both are known.
+        self._concurrency_asked = concurrency
         self.settings, self.driver, self.driver_transport = runner_settings_and_driver(
             driver, driver_transport, vm_image=vm_image, env_image=env_image, path_to_vm=path_to_vm,
             provider_name=provider_name, screen_width=screen_width, screen_height=screen_height,
@@ -472,7 +580,9 @@ class OsWorldHarnessEvaluation:
             model_max_tokens=model_max_tokens, action_pause_s=action_pause_s, enable_proxy=enable_proxy,
             vm_cpus=vm_cpus, vm_ram_gb=vm_ram_gb, vm_mem_gb=vm_mem_gb, vm_disk_size_gb=vm_disk_size_gb,
             vm_ready_timeout_s=vm_ready_timeout_s, env_cpus=env_cpus, env_mem_gb=env_mem_gb, network=network,
-            relay_port=relay_port, max_invalid_replies=max_invalid_replies, egress=egress)
+            relay_port=relay_port, max_invalid_replies=max_invalid_replies,
+            temperature=temperature, top_p=top_p, top_k=top_k, min_p=min_p,
+            presence_penalty=presence_penalty, history_steps=history_steps, egress=egress)
         # A served target: the model is this cluster's, not a vendor's. Both are
         # the same contract to the loop -- one OpenAI-compatible endpoint behind
         # the Host's metered proxy -- so only where it comes from differs.
@@ -516,6 +626,16 @@ class OsWorldHarnessEvaluation:
     def required_candidate_producer():
         """A harness tree, written by the Agent in its own workspace."""
         return "agent"
+
+    @property
+    def concurrency(self) -> int:
+        """How many task units a round runs at once, as this transport allows.
+
+        Read off the validated transport rather than stored at construction,
+        because the degree a ``shared_file`` endpoint allows is one and the
+        transport is built further down this same constructor.
+        """
+        return concurrency_option(self._concurrency_asked, transport=self.driver_transport)
 
     def prepare(self, context):
         # Refused here, before any source, proxy or lease exists.
@@ -584,7 +704,8 @@ class OsWorldHarnessEvaluation:
                                            driver=self.driver, driver_transport=self.driver_transport,
                                            serve=self.serve, served_weights=self.served_weights,
                                            forbidden_agent_root=workspace, container_host=self.container_host,
-                                           container_unit=self.container_unit)
+                                           container_unit=self.container_unit,
+                                           concurrency=self.concurrency)
         register_osworld_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint,
                                     splits=self.task_sets.splits, gate_split=self.task_sets.gate,
                                     baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json")
@@ -609,7 +730,8 @@ class OsWorldHarnessEvaluation:
 
 __all__ = [
     "ADAPTER", "CANDIDATE_KIND", "OsWorldHarnessAdapter", "OsWorldHarnessEvaluation", "OsWorldHarnessScorer",
-    "REQUIRED_DEVICES", "bind_container_host", "container_device_config", "container_lease",
+    "MergedRunner", "REQUIRED_DEVICES", "bind_container_host", "concurrency_option",
+    "container_device_config", "container_lease", "container_leases", "evaluate_in_parallel",
     "create_container_backend", "evaluation_capabilities", "evaluation_fields", "evaluator_fingerprint",
     "pin_runner_images", "register_osworld_evaluation",
     "runner_settings_and_driver", "task_outcome", "task_outcomes", "task_record_count",

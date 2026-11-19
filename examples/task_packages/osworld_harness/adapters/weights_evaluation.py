@@ -73,9 +73,12 @@ from typing import Mapping, Sequence
 import uuid
 
 from .evaluation import (
+    MergedRunner,
     bind_container_host,
+    concurrency_option,
     container_device_config,
-    container_lease,
+    container_leases,
+    evaluate_in_parallel,
     create_container_backend,
     pin_runner_images,
     runner_settings_and_driver,
@@ -316,12 +319,17 @@ class OsWorldWeightsScorer:
                  container_unit: Mapping[str, object] | None = None,
                  trajectory_export: bool = False,
                  agent_trajectory_root: str | Path | None = None,
-                 harness_sha256: str | None = None):
+                 harness_sha256: str | None = None,
+                 concurrency: int = 1):
         if candidate_authorizer is not None and not callable(candidate_authorizer):
             raise ValueError("candidate_authorizer must be callable")
         self.host = host
         self.container_host = container_host
         self.container_unit = dict(container_unit or {})
+        #: How many task units a round runs at once; see ``container_leases``.
+        #: The paired base pass reuses the same units, one after the other, so
+        #: a paired round is two passes and not two sets of leases.
+        self.concurrency = concurrency
         self.source_root = Path(source_root).resolve()
         self.task_sets = task_sets
         self.settings = settings
@@ -511,7 +519,7 @@ class OsWorldWeightsScorer:
                                  "protocol was fingerprinted over " + self.harness_sha256
                                  + " and the harness now digests to " + current)
 
-    def _paired_base_round(self, base_url: str, compute, lease, boxes, tasks, *,
+    def _paired_base_round(self, base_url: str, compute, lease, leases, tasks, *,
                            run_dir: str | Path) -> dict[str, object]:
         """The same task set, again, in this round, against this round's own base card.
 
@@ -530,12 +538,14 @@ class OsWorldWeightsScorer:
         model = self.serve.served_model + BASE_NAME_SUFFIX
         with session_endpoint(self.host, self.driver, self.driver_transport, base_url=base_url,
                               model=model, purpose=ADAPTER, compute=compute, lease=lease) as endpoint:
-            # Its own runner: the counters a receipt reports are the
-            # candidate's, and a shared runner would add this pass to them.
-            runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
-            results = runner.evaluate(self.harness_path, tasks, endpoint,
-                                      record_dir=Path(run_dir) / PAIRED_BASE_DIR,
-                                      trajectory_root=None)
+            # Its own runners: the counters a receipt reports are the
+            # candidate's, and shared runners would add this pass to them. The
+            # units are the candidate pass's own, reused in place.
+            runners = [self.runner_factory(self.settings, source_root=self.source_root,
+                                           containers=boxes) for _, _, boxes in leases]
+            results = evaluate_in_parallel(runners, self.harness_path, tasks, endpoint,
+                                           record_dir=Path(run_dir) / PAIRED_BASE_DIR,
+                                           trajectory_root=None)
         metrics = aggregate_task_results(results)
         return {"served_model": model, "tasks": len(results),
                 "scored_tasks": sum(item.scored for item in results),
@@ -583,17 +593,21 @@ class OsWorldWeightsScorer:
         with served_target(self.host, self.serve, weights, adapter=adapter, label=label,
                            journal_fields={"purpose": "reference" if baseline else "candidate",
                                            "split": split}) as (base_url, facts), \
-                container_lease(self.container_host, self.container_unit, label=label) as (compute, lease, boxes):
+                container_leases(self.container_host, self.container_unit, count=self.concurrency,
+                                 label=label) as leases:
+            compute, lease, _ = leases[0]
             self.last_serving = {**facts, "purpose": "reference" if baseline else "candidate",
-                                 "split": split}
-            runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
+                                 "split": split, "concurrency": len(leases)}
+            runners = [self.runner_factory(self.settings, source_root=self.source_root,
+                                           containers=boxes) for _, _, boxes in leases]
             trajectories = self._trajectory_root(run_dir)
             with session_endpoint(self.host, self.driver, self.driver_transport, base_url=base_url,
                                   model=self.serve.served_model, purpose=ADAPTER,
                                   compute=compute, lease=lease) as endpoint:
-                results = runner.evaluate(self.harness_path, tasks, endpoint, record_dir=Path(run_dir),
-                                          trajectory_root=trajectories)
-            self._after_round(runner, tasks, results=results, split=split,
+                results = evaluate_in_parallel(runners, self.harness_path, tasks, endpoint,
+                                               record_dir=Path(run_dir),
+                                               trajectory_root=trajectories)
+            self._after_round(MergedRunner(runners), tasks, results=results, split=split,
                               trajectories=trajectories,
                               round_id=Path(run_dir).name, weights_form=form,
                               # An adapter is small enough to digest every
@@ -604,7 +618,7 @@ class OsWorldWeightsScorer:
             if pair_base:
                 # After the candidate's pass, so a refused or failed base pass
                 # costs the round its gain and not its score.
-                self.last_paired = self._paired_base_round(base_url, compute, lease, boxes, tasks,
+                self.last_paired = self._paired_base_round(base_url, compute, lease, leases, tasks,
                                                            run_dir=run_dir)
             return results
 
@@ -905,6 +919,7 @@ class OsWorldWeightsEvaluation:
                  driver: Mapping[str, object], driver_transport: Mapping[str, object],
                  serve: Mapping[str, object], vm_image: str, env_image: str, path_to_vm: str,
                  container_compute: Mapping[str, object], container_unit: Mapping[str, object],
+                 concurrency: int | None = None,
                  task_profiles: Sequence[str] = ("domains_n3_v1",), target_runtime: str = TARGET_RUNTIME,
                  provider_name: str = "docker", screen_width: int = 1920, screen_height: int = 1080,
                  max_steps: int = 15, task_timeout_s: int = 900, model_timeout_s: int = 120,
@@ -912,6 +927,9 @@ class OsWorldWeightsEvaluation:
                  vm_cpus: int = 4, vm_ram_gb: int = 4, vm_mem_gb: int = 6, vm_disk_size_gb: int = 32,
                  vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
                  network: str = "default", relay_port: int = 18790, max_invalid_replies: int | None = None,
+                 temperature: float = 0.0, top_p: float | None = None, top_k: int | None = None,
+                 min_p: float | None = None, presence_penalty: float | None = None,
+                 history_steps: int = 0,
                  egress: Mapping[str, object] | None = None, base_revision: str | None = None,
                  trajectory_export: bool = False, agent_trajectory_path: str | None = None,
                  paired_base_rounds: int = 0,
@@ -951,6 +969,10 @@ class OsWorldWeightsEvaluation:
         self.harness_source, self.base_model_option = harness_source, str(base_model)
         self.base_revision = base_revision
         self.task_sets = TaskSets.load(task_profiles, gate=split)
+        # Plan B: concurrency is more task units of the same shape. The
+        # transport decides whether more than one is possible at all, so it
+        # is validated here, where both are known.
+        self._concurrency_asked = concurrency
         self.settings, self.driver, self.driver_transport = runner_settings_and_driver(
             driver, driver_transport, vm_image=vm_image, env_image=env_image, path_to_vm=path_to_vm,
             provider_name=provider_name, screen_width=screen_width, screen_height=screen_height,
@@ -958,7 +980,9 @@ class OsWorldWeightsEvaluation:
             model_max_tokens=model_max_tokens, action_pause_s=action_pause_s, enable_proxy=enable_proxy,
             vm_cpus=vm_cpus, vm_ram_gb=vm_ram_gb, vm_mem_gb=vm_mem_gb, vm_disk_size_gb=vm_disk_size_gb,
             vm_ready_timeout_s=vm_ready_timeout_s, env_cpus=env_cpus, env_mem_gb=env_mem_gb, network=network,
-            relay_port=relay_port, max_invalid_replies=max_invalid_replies, egress=egress)
+            relay_port=relay_port, max_invalid_replies=max_invalid_replies,
+            temperature=temperature, top_p=top_p, top_k=top_k, min_p=min_p,
+            presence_penalty=presence_penalty, history_steps=history_steps, egress=egress)
         if not isinstance(serve, Mapping):
             raise ValueError("OSWorld weights evaluation requires a serve declaration")
         self.serve = ServeSettings(**{"served_model": self.driver["model"], **dict(serve)})
@@ -997,6 +1021,16 @@ class OsWorldWeightsEvaluation:
         """Weights, and the only thing here that may produce them is the run's training service."""
         return "training_service"
 
+    @property
+    def concurrency(self) -> int:
+        """How many task units a round runs at once, as this transport allows.
+
+        Read off the validated transport rather than stored at construction,
+        because the degree a ``shared_file`` endpoint allows is one and the
+        transport is built further down this same constructor.
+        """
+        return concurrency_option(self._concurrency_asked, transport=self.driver_transport)
+
     def prepare(self, context):
         # Refused here, before any source, proxy or lease exists.
         self.container_backend = create_container_backend(self.resolver, self.container_compute)
@@ -1030,6 +1064,10 @@ class OsWorldWeightsEvaluation:
             # covers: two runs that paired different rounds did not measure
             # the same quantity, and their receipts may not be compared.
             "paired_base_rounds": self.paired_base_rounds,
+            # How many task units ran at once. In the protocol because a round
+            # of ten tasks over four units is not the same measurement as ten
+            # over one: the units share the device, the server and the hour.
+            "concurrency": self.concurrency,
             # Which rounds this run accepts as measurements at all.
             "round_validity": self.round_validity.protocol(),
             "driver": {key: self.driver[key] for key in
@@ -1093,7 +1131,8 @@ class OsWorldWeightsEvaluation:
             trajectory_export=self.trajectory_export,
             agent_trajectory_root=(None if self.agent_trajectory_path is None or workspace is None
                                    else Path(workspace) / self.agent_trajectory_path),
-            container_host=self.container_host, container_unit=self.container_unit)
+            container_host=self.container_host, container_unit=self.container_unit,
+            concurrency=self.concurrency)
         register_osworld_weights_evaluation(
             registry, scorer=self.scorer, fingerprint=self.fingerprint,
             splits=self.task_sets.splits, gate_split=self.task_sets.gate,

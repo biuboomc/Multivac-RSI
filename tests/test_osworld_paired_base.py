@@ -349,8 +349,9 @@ def paired_scorer(tmp_path, monkeypatch):
         yield "http://served.invalid/v1", {"served_model": settings.served_model}
 
     @contextlib.contextmanager
-    def lease(host, unit, *, label=None):
-        yield object(), "lease-1", object()
+    def leases(host, unit, *, count=1, label=None):
+        """One task unit per degree of concurrency; this round asks for one."""
+        yield [(object(), "lease-" + str(index + 1), object()) for index in range(count)]
 
     @contextlib.contextmanager
     def endpoint(host, driver, transport, *, base_url=None, model=None, purpose=None,
@@ -359,7 +360,7 @@ def paired_scorer(tmp_path, monkeypatch):
         yield model
 
     monkeypatch.setattr(weights_evaluation, "served_target", served)
-    monkeypatch.setattr(weights_evaluation, "container_lease", lease)
+    monkeypatch.setattr(weights_evaluation, "container_leases", leases)
     monkeypatch.setattr(weights_evaluation, "session_endpoint", endpoint)
 
     task_sets = target_serving.TaskSets({GATE: {"selection": (), "sha256": "a" * 64,
