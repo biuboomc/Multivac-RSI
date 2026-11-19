@@ -349,11 +349,18 @@ def test_adapter_writes_baseline_then_candidate_gain_without_task_level_feedback
                                                                     "candidate_sha256": "baseline-digest"}}
     baseline_receipt = adapter.score(baseline, reference_target, run_dir=tmp_path / "reference")
     assert baseline_receipt.metrics == {"overall_score": 0.4, "scored_task_rate": 1.0,
-                                        "agent_error_rate": 0.0, "overall_score_gain": 0.0}
+                                        "agent_error_rate": 0.0, "overall_score_gain": 0.0,
+                                        "paired_scored_gain": 0.0}
     candidate_target = {"split": "smoke", "execution_context": {"purpose": "candidate",
                                                                     "candidate_sha256": "candidate-digest"}}
     candidate_receipt = adapter.score(candidate, candidate_target, run_dir=tmp_path / "candidate-eval")
     assert candidate_receipt.metrics["overall_score_gain"] == pytest.approx(0.3)
+    # This scorer leaves no per-task records, so the arms have nothing in
+    # common to pair: the gain is 0.0 and the count says why. A round like
+    # this is refused by a scored_task_rate floor, not read as "no change".
+    assert candidate_receipt.metrics["paired_scored_gain"] == 0.0
+    assert candidate_receipt.metadata["paired_scored_tasks"] == 0
+    assert "paired_scored_tasks" not in baseline_receipt.metadata
     assert "task" not in candidate_receipt.metadata
 
 
@@ -1135,3 +1142,38 @@ def test_the_outer_harness_path_reports_a_timed_out_task_as_an_agent_error(tmp_p
     )
     assert receipt.metrics["scored_task_rate"] == 0.5 and receipt.metrics["agent_error_rate"] == 0.5
     assert receipt.metadata["scored_tasks"] == 1 and receipt.metadata["agent_errors"] == 1
+
+
+def test_paired_scored_gain_compares_only_what_both_arms_scored(tmp_path):
+    """The headline averages an unscored task in as 0.0; the paired gain never sees it."""
+    module = _adapter_module()
+
+    def _round(directory, rows):
+        directory.mkdir(parents=True, exist_ok=True)
+        for task_id, score, scored in rows:
+            task = directory / ("task-" + task_id)
+            task.mkdir()
+            (task / module.TASK_RECORD_FILE).write_text(json.dumps({
+                "task_id": task_id, "overall_score": score, "scored": scored}), encoding="utf-8")
+        return directory
+
+    reference = _round(tmp_path / "reference", [("a", 0.2, True), ("b", 0.5, True),
+                                                ("c", 0.0, False), ("d", 1.0, True)])
+    assert module.round_task_scores(reference) == {"a": (0.2, True), "b": (0.5, True),
+                                                   "c": (0.0, False), "d": (1.0, True)}
+
+    def _result(task_id, score, scored):
+        return module.TaskResult(task_id, score, scored, 0, False, None if scored else "container exec failed", 1.0)
+
+    # a and b are the pairing: the candidate gained 0.6 on a and lost 0.1 on b.
+    # c the reference never scored; d the candidate lost to the environment.
+    results = [_result("a", 0.8, True), _result("b", 0.4, True),
+               _result("c", 1.0, True), _result("d", 0.0, False)]
+    gain, paired = module.paired_scored_gain(results, reference)
+    assert paired == 2 and gain == pytest.approx(0.25)  # ((0.8 - 0.2) + (0.4 - 0.5)) / 2
+
+    headline = module.aggregate_task_results(results)
+    assert headline["overall_score"] == pytest.approx(0.55) and headline["scored_task_rate"] == pytest.approx(0.75)
+
+    unmeasured = _round(tmp_path / "unmeasured", [("a", 0.0, False)])
+    assert module.paired_scored_gain([_result("a", 1.0, True)], unmeasured) == (0.0, 0)

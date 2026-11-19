@@ -41,6 +41,44 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+PAIRED_GAIN = "paired_scored_gain"
+
+
+def round_task_scores(round_dir: str | Path) -> dict[str, tuple[float, bool]]:
+    """Each task's score and whether it was scored, from one round's own records."""
+    out: dict[str, tuple[float, bool]] = {}
+    for path in sorted(Path(round_dir).glob("task-*/" + TASK_RECORD_FILE)):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ValueError("OSWorld task record cannot be read: " + path.name) from error
+        task_id, score = record.get("task_id"), record.get("score")
+        if not isinstance(task_id, str) or not task_id or isinstance(score, bool) \
+                or not isinstance(score, (int, float)):
+            raise ValueError("OSWorld task record has no task id and score: " + path.name)
+        out[task_id] = (float(score), bool(record.get("scored")))
+    return out
+
+
+def paired_scored_gain(results: Sequence[TaskResult], reference_dir: str | Path) -> tuple[float, int]:
+    """The mean gain over the tasks **both** arms scored, and how many those are.
+
+    The headline ``overall_score`` averages an unscored task in as its 0.0, so
+    a round that lost tasks to the environment reads as a worse candidate: in
+    runs/v02cua-wildclaw-smoke-20261119a the candidate's headline fell 0.086
+    while its mean over the tasks both arms scored rose 0.084. This pairs the
+    arms first and compares only what both measured. An empty intersection is
+    0.0 -- nothing was compared -- and the round is meant to be refused by a
+    ``scored_task_rate`` floor, not read as "no change".
+    """
+    reference = round_task_scores(reference_dir)
+    both = [(item.score, reference[item.task_id][0]) for item in results
+            if item.scored and reference.get(item.task_id, (0.0, False))[1]]
+    if not both:
+        return 0.0, 0
+    return (sum(candidate for candidate, _ in both) - sum(other for _, other in both)) / len(both), len(both)
+
+
 def task_record_count(run_dir: str | Path) -> int:
     """How many per-task records this round left, counted where they are written.
 
@@ -302,7 +340,8 @@ class OsWorldHarnessAdapter:
         run_dir.mkdir(parents=True, exist_ok=True)
         return run_dir
 
-    def _baseline_score(self) -> float:
+    def _baseline_receipt(self) -> Mapping[str, object]:
+        """The reference round's own receipt, checked to be this protocol's."""
         if self.baseline_receipt_path is None or not self.baseline_receipt_path.is_file():
             raise ValueError("OSWorld candidate evaluation requires a completed baseline receipt")
         baseline = json.loads(self.baseline_receipt_path.read_text(encoding="utf-8"))
@@ -312,10 +351,21 @@ class OsWorldHarnessAdapter:
             expected = self.scorer.candidate_digest(self.scorer.baseline_reference)
             if baseline.get("model_fingerprint") != expected:
                 raise ValueError("OSWorld baseline receipt differs from the bound reference harness")
+        return baseline
+
+    def _baseline_score(self) -> float:
+        baseline = self._baseline_receipt()
         try:
             return float(baseline["metrics"]["overall_score"])
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("OSWorld baseline receipt has no overall_score") from error
+
+    def _baseline_round_dir(self, baseline: Mapping[str, object]) -> Path:
+        """Where the reference round left its per-task records."""
+        artifact = baseline.get("artifact")
+        if not isinstance(artifact, str) or not artifact:
+            raise ValueError("OSWorld baseline receipt does not say where its round is")
+        return Path(artifact).parent
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path):
         from rsiplat.adapters import EvaluationReceipt
@@ -329,7 +379,21 @@ class OsWorldHarnessAdapter:
         candidate_path = Path(candidate)
         results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir)
         metrics = aggregate_task_results(results)
-        metrics["overall_score_gain"] = 0.0 if reference else metrics["overall_score"] - self._baseline_score()
+        paired_tasks = None
+        if reference:
+            metrics["overall_score_gain"] = 0.0
+            # The reference is the arm everything is measured against, so its
+            # own paired gain is zero by construction; promotion subtracts it.
+            metrics[PAIRED_GAIN] = 0.0
+        else:
+            baseline = self._baseline_receipt()
+            try:
+                baseline_score = float(baseline["metrics"]["overall_score"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError("OSWorld baseline receipt has no overall_score") from error
+            metrics["overall_score_gain"] = metrics["overall_score"] - baseline_score
+            metrics[PAIRED_GAIN], paired_tasks = paired_scored_gain(
+                results, self._baseline_round_dir(baseline))
         receipt = EvaluationReceipt(
             self.name, self.fingerprint,
             str(context.get("candidate_sha256") or self.scorer.candidate_digest(candidate_path)), metrics,
@@ -338,6 +402,7 @@ class OsWorldHarnessAdapter:
              "agent_errors": sum(item.error is not None for item in results),
              "task_records": task_record_count(run_dir),
              "purpose": "reference" if reference else "candidate", "split": self.split,
+             **({} if paired_tasks is None else {"paired_scored_tasks": paired_tasks}),
              "outcomes": task_outcomes(results)},
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)
@@ -362,7 +427,7 @@ def register_osworld_evaluation(registry, *, scorer: OsWorldHarnessScorer, finge
                                 baseline_receipt_path: Path) -> str:
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
-    allowed = {"overall_score", "overall_score_gain", "scored_task_rate", "agent_error_rate"}
+    allowed = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate", "agent_error_rate"}
 
     def adapter(target):
         if target.get("adapter") != ADAPTER or target.get("candidate_kind") != CANDIDATE_KIND:

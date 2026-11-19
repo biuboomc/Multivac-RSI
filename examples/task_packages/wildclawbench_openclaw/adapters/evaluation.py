@@ -77,6 +77,47 @@ def task_outcome(result: TaskResult) -> str:
     return outcome_classes.TIMEOUT if result.agent_timed_out else outcome_classes.ERROR
 
 
+PAIRED_GAIN = "paired_scored_gain"
+#: Where one round leaves a task's own record, beside the round's receipt.
+TASK_RECORD_FILE = "result.json"
+
+
+def round_task_scores(round_dir: str | Path) -> dict[str, tuple[float, bool]]:
+    """Each task's score and whether it was scored, from one round's own records."""
+    out: dict[str, tuple[float, bool]] = {}
+    for path in sorted(Path(round_dir).glob("task-*/" + TASK_RECORD_FILE)):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ValueError("WildClaw task record cannot be read: " + path.parent.name) from error
+        task_id, score = record.get("task_id"), record.get("overall_score")
+        if not isinstance(task_id, str) or not task_id or isinstance(score, bool) \
+                or not isinstance(score, (int, float)):
+            raise ValueError("WildClaw task record has no task id and overall_score: " + path.parent.name)
+        out[task_id] = (float(score), bool(record.get("scored")))
+    return out
+
+
+def paired_scored_gain(results: Sequence[TaskResult], reference_dir: str | Path) -> tuple[float, int]:
+    """The mean gain over the tasks **both** arms scored, and how many those are.
+
+    The headline ``overall_score`` averages an unscored task in as its 0.0, so
+    a round that lost tasks to the environment reads as a worse candidate: in
+    runs/v02cua-wildclaw-smoke-20261119a the candidate's headline fell 0.086
+    (6 of 12 tasks scored against the reference's 9) while its mean over the
+    tasks both arms scored rose 0.084. This pairs the arms first and compares
+    only what both measured. An empty intersection is 0.0 -- nothing was
+    compared -- and the round is meant to be refused by a ``scored_task_rate``
+    floor, not read as "no change".
+    """
+    reference = round_task_scores(reference_dir)
+    both = [(item.overall_score, reference[item.task_id][0]) for item in results
+            if item.scored and reference.get(item.task_id, (0.0, False))[1]]
+    if not both:
+        return 0.0, 0
+    return (sum(candidate for candidate, _ in both) - sum(other for _, other in both)) / len(both), len(both)
+
+
 def task_outcomes(results: Sequence[TaskResult]) -> dict[str, object]:
     """The receipt's outcome record: classes per task and ``overall_score`` over the scored ones.
 
@@ -405,7 +446,8 @@ class WildClawBenchAdapter:
         run_dir.mkdir(parents=True, exist_ok=True)
         return run_dir
 
-    def _baseline_score(self) -> float:
+    def _baseline_receipt(self) -> Mapping[str, object]:
+        """The reference round's own receipt, checked to be this protocol's."""
         if self.baseline_receipt_path is None or not self.baseline_receipt_path.is_file():
             raise ValueError("WildClaw candidate evaluation requires a completed baseline receipt")
         baseline = json.loads(self.baseline_receipt_path.read_text(encoding="utf-8"))
@@ -415,11 +457,23 @@ class WildClawBenchAdapter:
             expected = self.scorer.candidate_digest(self.scorer.baseline_reference)
             if baseline.get("model_fingerprint") != expected:
                 raise ValueError("WildClaw baseline receipt differs from the bound reference workspace")
+        return baseline
+
+    def _baseline_score(self) -> float:
+        baseline = self._baseline_receipt()
         try:
             value = float(baseline["metrics"]["overall_score"])
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("WildClaw baseline receipt has no overall_score") from error
         return value
+
+    @staticmethod
+    def _baseline_round_dir(baseline: Mapping[str, object]) -> Path:
+        """Where the reference round left its per-task records."""
+        artifact = baseline.get("artifact")
+        if not isinstance(artifact, str) or not artifact:
+            raise ValueError("WildClaw baseline receipt does not say where its round is")
+        return Path(artifact).parent
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path):
         from rsiplat.adapters import EvaluationReceipt
@@ -433,10 +487,21 @@ class WildClawBenchAdapter:
         candidate_path = Path(candidate)
         results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir)
         metrics = aggregate_task_results(results)
+        paired_tasks = None
         if reference:
             metrics["overall_score_gain"] = 0.0
+            # The reference is the arm everything is measured against, so its
+            # own paired gain is zero by construction; promotion subtracts it.
+            metrics[PAIRED_GAIN] = 0.0
         else:
-            metrics["overall_score_gain"] = metrics["overall_score"] - self._baseline_score()
+            baseline = self._baseline_receipt()
+            try:
+                baseline_score = float(baseline["metrics"]["overall_score"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError("WildClaw baseline receipt has no overall_score") from error
+            metrics["overall_score_gain"] = metrics["overall_score"] - baseline_score
+            metrics[PAIRED_GAIN], paired_tasks = paired_scored_gain(
+                results, self._baseline_round_dir(baseline))
         receipt = EvaluationReceipt(
             self.name,
             self.fingerprint,
@@ -449,6 +514,7 @@ class WildClawBenchAdapter:
                 "agent_errors": sum(result.error is not None for result in results),
                 "purpose": "reference" if reference else "candidate",
                 "split": self.split,
+                **({} if paired_tasks is None else {"paired_scored_tasks": paired_tasks}),
                 "outcomes": task_outcomes(results),
             },
         )
@@ -475,7 +541,7 @@ def register_wildclawbench_evaluation(registry, *, scorer: WildClawBenchScorer, 
     """Register the package-local adapter and its asynchronous backend."""
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
-    allowed_metrics = {"overall_score", "overall_score_gain", "scored_task_rate", "agent_error_rate"}
+    allowed_metrics = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate", "agent_error_rate"}
 
     def adapter(target):
         if target.get("adapter") != ADAPTER:

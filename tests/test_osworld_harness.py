@@ -990,3 +990,42 @@ def test_a_digest_that_is_not_a_digest_leaves_the_reference_in_place():
     assert kept["artifacts"] == {"files": [{"path": "unit-task/My Report.ods", "bytes": 7}],
                                  "count": 1, "bytes": 7, "truncated": False}
     assert parsed["artifacts"]["count"] == 9 and parsed["artifacts"]["truncated"] is True
+
+
+def test_paired_scored_gain_compares_only_what_both_arms_scored(tmp_path):
+    """The headline averages an unscored task in as 0.0; the paired gain never sees it."""
+    evaluation = _adapter_module()
+    runner = _runner_module()
+
+    def _round(directory, rows):
+        directory.mkdir(parents=True, exist_ok=True)
+        for task_id, score, scored in rows:
+            task = directory / ("task-os-" + task_id)
+            task.mkdir()
+            (task / runner.TASK_RECORD_FILE).write_text(json.dumps({
+                "schema_version": runner.TASK_RECORD_SCHEMA, "task_id": task_id, "score": score,
+                "scored": scored, "domain": "os"}), encoding="utf-8")
+        return directory
+
+    reference = _round(tmp_path / "reference", [("a", 0.0, True), ("b", 0.0, True),
+                                                ("c", 0.0, False), ("d", 1.0, True)])
+    assert evaluation.round_task_scores(reference) == {"a": (0.0, True), "b": (0.0, True),
+                                                       "c": (0.0, False), "d": (1.0, True)}
+
+    def _result(task_id, score, scored):
+        return runner.TaskResult(category="os", task_id=task_id, score=score, scored=scored,
+                                 steps=1, elapsed_s=1.0)
+
+    # a: both scored and the candidate won it. b: both scored, both zero.
+    # c: the reference never scored it, so it is outside the pairing however
+    # well the candidate did. d: the candidate lost it to the environment.
+    results = [_result("a", 1.0, True), _result("b", 0.0, True),
+               _result("c", 1.0, True), _result("d", 0.0, False)]
+    gain, paired = evaluation.paired_scored_gain(results, reference)
+    assert paired == 2 and gain == pytest.approx(0.5)  # a and b only: (1.0 + 0.0 - 1.0 - 0.0) / 2
+
+    headline = runner.aggregate_task_results(results)
+    assert headline["overall_score"] == pytest.approx(0.5) and headline["scored_task_rate"] == pytest.approx(0.75)
+
+    empty = _round(tmp_path / "unmeasured", [("a", 0.0, False)])
+    assert evaluation.paired_scored_gain([_result("a", 1.0, True)], empty) == (0.0, 0)
