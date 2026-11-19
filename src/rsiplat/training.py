@@ -374,13 +374,8 @@ def flat(ids):
     return ids
 
 
-#: A plausibility floor for one row's token count. No tokenizer produces fewer
-#: than one token per this many characters of the row's own text -- real
-#: subword vocabularies are an order of magnitude below it -- so a count under
-#: the floor is not a short row, it is a measurement that did not happen.
-#: Deliberately far above any real value: this is here to catch a shape change
-#: in what the tokenizer returns, not to second-guess a tokenizer.
-MAX_CHARS_PER_TOKEN = 64
+#: Used when the tokenizer will not say how long its longest piece is.
+FALLBACK_CHARS_PER_TOKEN = 512
 
 
 def text_chars(value):
@@ -438,6 +433,47 @@ class Measure:
                  "measured: " + type(error).__name__ + ": " + str(error)[:200])
         self.path = path
         self._processor = None
+        self.chars_per_token = self._chars_per_token()
+
+    def _chars_per_token(self):
+        """The most characters one of this tokenizer's tokens can stand for.
+
+        Derived, because the first version of this guessed 64 and was wrong:
+        this checkpoint turns 10000 spaces into 79 tokens, 126.6 characters
+        each, so a row with a long whitespace run -- an indented code block, a
+        padded table, an accessibility tree -- would have been refused as
+        unmeasured. The bound no input can beat is the longest entry in the
+        vocabulary: the alphabet is byte-level, one vocabulary character per
+        input byte, so a piece of N characters covers at most N bytes and
+        therefore at most N characters.
+
+        Doubled, deliberately. The thing this floor catches is a return shape
+        the filter does not read, which produces a count that is both tiny and
+        constant -- two tokens for a row of any size -- so a factor of two
+        costs nothing against it, while a bound that sits exactly on the worst
+        real case fails a real job the first time a tokenizer reports its
+        vocabulary a little differently.
+        """
+        pieces = []
+        for source in ("get_vocab", "get_added_vocab"):
+            try:
+                pieces.extend(getattr(self.tokenizer, source)())
+            except Exception:
+                continue
+        # A special token can be the longest entry of all, and an added token
+        # is in the vocabulary a run actually tokenizes with, so a bound drawn
+        # from the base vocabulary alone would be one this tokenizer can beat.
+        try:
+            pieces.extend(str(token) for token in (self.tokenizer.all_special_tokens or ()))
+        except Exception:
+            pass
+        try:
+            longest = max(len(str(piece)) for piece in pieces)
+        except ValueError:
+            return FALLBACK_CHARS_PER_TOKEN
+        if not longest or longest < 1:
+            return FALLBACK_CHARS_PER_TOKEN
+        return 2 * longest
 
     @property
     def processor(self):
@@ -477,7 +513,7 @@ class Measure:
     def row(self, record, text_field):
         tokens = self._row(record, text_field)
         chars = row_chars(record, text_field)
-        floor = max(1 if chars else 0, -(-chars // MAX_CHARS_PER_TOKEN))
+        floor = max(1 if chars else 0, -(-chars // self.chars_per_token))
         if tokens < floor:
             # Not a short row: a row of this much text cannot tokenize to this
             # few tokens under any vocabulary, so what came back is not a
@@ -487,6 +523,8 @@ class Measure:
             # checked.
             fail("measured " + str(tokens) + " token(s) for a row carrying " + str(chars)
                  + " characters, which is below the floor of " + str(floor)
+                 + " (at most " + str(self.chars_per_token) + " characters a token for this "
+                 "tokenizer)"
                  + "; the tokenizer's return shape is not what this filter reads, so no "
                  "sample has actually been measured")
         return tokens
@@ -559,6 +597,9 @@ def main():
     per_file_fraction = {name: (seen[name] / (seen[name] + len(rows)) if seen[name] + len(rows) else 0.0)
                          for name, rows in per_file.items()}
     body = {"max_length": max_length, "samples": total, "kept": len(kept),
+            # The bound this run measured against, so a reader does not have to
+            # re-derive it from a checkpoint to know what the floor was.
+            "max_chars_per_token": measure.chars_per_token,
             "files": {name: len(rows) for name, rows in sorted(per_file.items())},
             "dropped_per_file": {name: seen[name] for name in sorted(seen) if seen[name]},
             "dropped_fraction_per_file": {name: per_file_fraction[name]

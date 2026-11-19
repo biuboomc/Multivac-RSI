@@ -54,6 +54,17 @@ class _Encoding(dict):
 
 
 class _Tokenizer:
+    # The plausibility floor is drawn from the vocabulary, so a stub has to
+    # have one. Sixteen characters is an ordinary longest piece; the filter
+    # doubles it, so the floor here is one token per 32 characters.
+    def get_vocab(self):
+        return {"a" * 16: 0, "short": 1}
+
+    def get_added_vocab(self):
+        return {}
+
+    all_special_tokens = ("<|endoftext|>",)
+
     def __call__(self, text, add_special_tokens=True):
         return _Encoding({"input_ids": list(range(len(str(text)))),
                           "attention_mask": [1] * len(str(text))})
@@ -900,3 +911,110 @@ def test_a_tokenizer_that_will_not_load_is_a_refusal_and_not_a_traceback(tmp_pat
     assert completed.returncode == 4, completed.stderr
     assert "would not load, so no sample can be measured" in completed.stderr
     assert "Traceback" not in completed.stderr
+
+
+# ----------------------------------- the floor is the tokenizer's, not a guess
+#: A tokenizer that compresses the way a real one does on whitespace: this
+#: checkpoint's own measured worst case was 126.6 characters a token for a run
+#: of spaces, and its longest vocabulary entry is 128 characters.
+STUB_COMPRESSING = """
+class _Tokenizer:
+    def get_vocab(self):
+        return {"x" * 128: 0, "short": 1}
+
+    def get_added_vocab(self):
+        return {}
+
+    all_special_tokens = ()
+
+    def _ids(self, text):
+        # 126 characters a token, just inside the vocabulary's longest piece.
+        return list(range(max(1, -(-len(str(text)) // 126))))
+
+    def __call__(self, text, add_special_tokens=True):
+        ids = self._ids(text)
+        return {"input_ids": ids, "attention_mask": [1] * len(ids)}
+
+    def apply_chat_template(self, messages, tokenize=True, return_dict=True,
+                            add_generation_prompt=False):
+        total = sum(len(str(m.get("content", ""))) for m in messages)
+        ids = self._ids("x" * total)
+        return {"input_ids": ids, "attention_mask": [1] * len(ids)}
+
+
+class AutoTokenizer:
+    @staticmethod
+    def from_pretrained(path):
+        return _Tokenizer()
+
+
+class AutoProcessor:
+    @staticmethod
+    def from_pretrained(path):
+        raise RuntimeError("no image rows here")
+"""
+
+
+def test_a_row_a_real_tokenizer_compresses_hard_is_not_refused(tmp_path):
+    """The defect the first version of this floor had, measured not argued.
+
+    It assumed no tokenizer beats 64 characters a token. The checkpoint these
+    runs use turns 10000 spaces into 79 tokens -- 126.6 characters each -- so a
+    row holding a long whitespace run, which is an indented code block or a
+    padded table or an accessibility-tree dump, was refused as "not measured"
+    on data that was entirely correct. The bound is now the longest entry in
+    the tokenizer's own vocabulary, doubled.
+    """
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "transformers.py").write_text(STUB_COMPRESSING, encoding="utf-8")
+    dataset = tmp_path / "data"
+    dataset.mkdir()
+    # 10000 characters at 126 a token is 80 tokens. The old constant put the
+    # floor at 157 and refused it; the derived bound puts it at 40.
+    (dataset / "train.jsonl").write_text(
+        json.dumps({"text": " " * 10000}) + "\n", encoding="utf-8")
+    note = tmp_path / "note.json"
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.0}
+    completed = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(tmp_path / "filtered"), str(note), str(tmp_path / "model")],
+        capture_output=True, text=True, env={"PYTHONPATH": str(stub), "PATH": "/usr/bin:/bin"})
+    assert completed.returncode == 0, completed.stderr
+    body = json.loads(note.read_text(encoding="utf-8"))
+    assert body["samples"] == 1 and body["dropped_over_length"]["count"] == 0
+    # Doubled longest vocabulary entry, drawn from the tokenizer rather than
+    # written here: 128 * 2.
+    assert body["max_chars_per_token"] == 256
+    # And the floor it implies is one the measured count clears.
+    assert body["longest_sample_tokens"] >= -(-10000 // 256)
+
+
+def test_the_receipt_records_the_bound_the_floor_used(tmp_path):
+    """So a reader does not have to re-derive it from a checkpoint."""
+    _, body, _ = run_filter(tmp_path, [{"text": "a" * 10}], max_length=4096)
+    # The ordinary stub's longest piece is 16 characters.
+    assert body["max_chars_per_token"] == 32
+
+
+def test_the_bound_is_drawn_from_added_and_special_tokens_too(tmp_path):
+    """A special token can be the longest entry in the vocabulary a run uses."""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "transformers.py").write_text(STUB.replace(
+        'all_special_tokens = ("<|endoftext|>",)',
+        'all_special_tokens = ("<|" + "e" * 60 + "|>",)'), encoding="utf-8")
+    dataset = tmp_path / "data"
+    dataset.mkdir()
+    (dataset / "train.jsonl").write_text(json.dumps({"text": "a" * 10}) + "\n", encoding="utf-8")
+    note = tmp_path / "note.json"
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.0}
+    completed = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(tmp_path / "filtered"), str(note), str(tmp_path / "model")],
+        capture_output=True, text=True, env={"PYTHONPATH": str(stub), "PATH": "/usr/bin:/bin"})
+    assert completed.returncode == 0, completed.stderr
+    # 64 characters of special token, doubled, beats the 16-character piece.
+    assert json.loads(note.read_text(encoding="utf-8"))["max_chars_per_token"] == 128
