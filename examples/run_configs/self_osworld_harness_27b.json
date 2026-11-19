@@ -193,6 +193,7 @@
             "mem_gb": 16
           },
           "max_steps": 15,
+          "max_invalid_replies": 5,
           "task_timeout_s": 900,
           "model_timeout_s": 300,
           "model_max_tokens": 4096,

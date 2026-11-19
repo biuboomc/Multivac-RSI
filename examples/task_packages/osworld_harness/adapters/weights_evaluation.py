@@ -64,7 +64,7 @@ successes.
 """
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -156,6 +156,105 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     payload = json.dumps({"sources": sources, "protocol": dict(protocol)}, ensure_ascii=False,
                          sort_keys=True, separators=(",", ":")).encode("utf-8")
     return "osworld-weights@sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+@dataclass(frozen=True)
+class RoundValidity:
+    """When a round's own numbers say it measured nothing a decision may read.
+
+    A round can complete and still carry no signal. The desktop units can err,
+    the tasks can run out of their own time before the weights under test have
+    a chance to show, and the target can answer with text the harness cannot
+    read as an action at all. The score such a round produces is not a worse
+    score, it is an absent one, and both things that read a gain -- promotion
+    and the Agent's steering signal -- would be reading noise as a result.
+
+    Each field is a ceiling on the fraction of the round that may be spoiled
+    that way; ``None`` switches that criterion off. The ceilings are part of
+    the protocol a fingerprint covers: two runs that accepted different rounds
+    did not measure the same quantity.
+
+    The defaults are set against a ten-task gate split, where one task is
+    0.1 of the round: two erring tasks or three that time out leave too few
+    measured tasks for a difference of the size this run is looking for, and a
+    fifth of the target's replies being unreadable is already a target that is
+    not answering in the dialect the harness asked for.
+    """
+
+    max_agent_error_rate: float | None = 0.2
+    max_timed_out_rate: float | None = 0.3
+    max_invalid_reply_rate: float | None = 0.2
+
+    FIELDS = ("max_agent_error_rate", "max_timed_out_rate", "max_invalid_reply_rate")
+
+    def __post_init__(self) -> None:
+        for name in self.FIELDS:
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if (type(value) not in (int, float)
+                    or not 0.0 <= float(value) <= 1.0):
+                raise ValueError("OSWorld round_validity " + name
+                                 + " must be null or a fraction from 0 to 1")
+
+    @classmethod
+    def from_option(cls, option: Mapping[str, object] | None) -> "RoundValidity":
+        """The configured ceilings, or the defaults when the run names none."""
+        if option is None:
+            return cls()
+        if not isinstance(option, Mapping):
+            raise ValueError("OSWorld round_validity must be an object")
+        unknown = set(option) - set(cls.FIELDS)
+        if unknown:
+            raise ValueError("OSWorld round_validity has unknown fields: "
+                             + ", ".join(sorted(str(name) for name in unknown)))
+        return cls(**{str(key): value for key, value in option.items()})
+
+    def protocol(self) -> dict[str, object]:
+        return {name: getattr(self, name) for name in self.FIELDS}
+
+    @staticmethod
+    def rates(results: Sequence[TaskResult]) -> dict[str, float]:
+        """What fraction of the round erred, ran out of time, and was unreadable.
+
+        ``invalid_reply_rate`` is over replies rather than over tasks: each
+        step spent one reply the harness could read and each invalid reply one
+        it could not, so the two together are every reply the target was asked
+        for. Over tasks the number would saturate at one as soon as every task
+        had a single slip, which is the opposite of what it is here to detect.
+        """
+        total = len(results)
+        if not total:
+            raise ValueError("OSWorld round validity has no task results")
+        steps = sum(int(item.steps) for item in results)
+        invalid = sum(int(item.invalid_replies) for item in results)
+        replies = steps + invalid
+        return {"agent_error_rate": sum(item.error is not None for item in results) / total,
+                "timed_out_rate": sum(bool(item.timed_out) for item in results) / total,
+                "invalid_reply_rate": (invalid / replies) if replies else 0.0,
+                "replies": float(replies)}
+
+    def verdict(self, results: Sequence[TaskResult]) -> dict[str, object]:
+        """Whether this round may be read, with the numbers it was judged on."""
+        rates = self.rates(results)
+        reasons: list[str] = []
+        for name in self.FIELDS:
+            ceiling = getattr(self, name)
+            measured = name[len("max_"):]
+            if ceiling is None or rates[measured] <= float(ceiling):
+                continue
+            reason = "%s %.3f is over its ceiling %.3f" % (measured, rates[measured], float(ceiling))
+            if measured == "invalid_reply_rate":
+                # This is the shape a target takes when it emits reasoning the
+                # harness cannot read: almost every reply is refused, and the
+                # round scores near zero for a reason that has nothing to do
+                # with the weights under test.
+                reason += (" -- most replies could not be read as an action, which is what a target"
+                           " whose reasoning suppression stopped working looks like; check that the"
+                           " served model still answers with the harness's action dialect")
+            reasons.append(reason)
+        return {"valid": not reasons, "rates": rates, "reasons": reasons,
+                "criteria": self.protocol()}
 
 
 class OsWorldWeightsScorer:
@@ -393,7 +492,8 @@ class OsWorldWeightsAdapter:
 
     def __init__(self, scorer: OsWorldWeightsScorer, *, fingerprint: str, splits: Sequence[str],
                  gate_split: str, baseline_receipt_path: Path | None = None,
-                 paired_base_rounds: int = 0, paired_state_path: Path | None = None):
+                 paired_base_rounds: int = 0, paired_state_path: Path | None = None,
+                 round_validity: RoundValidity | None = None):
         self.scorer = scorer
         self.fingerprint = fingerprint
         self.splits = tuple(splits)
@@ -404,6 +504,8 @@ class OsWorldWeightsAdapter:
         #: whatever this says.
         self.paired_base_rounds = paired_base_rounds
         self.paired_state_path = paired_state_path
+        #: The ceilings that decide whether a round measured anything at all.
+        self.round_validity = round_validity or RoundValidity()
         self._receipt = None
 
     def _paired_state(self) -> dict[str, object]:
@@ -522,9 +624,20 @@ class OsWorldWeightsAdapter:
         results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir, split=split,
                               provenance=context.get("artifact_source"), pair_base=paired)
         metrics = aggregate_task_results(results)
+        # Before any gain: a round whose own numbers say it measured nothing
+        # carries no gain at all. Promotion then has no metric to read and
+        # stops, and the Agent is handed no steering signal -- which is the
+        # point. A score that is low because the units erred or because the
+        # target stopped answering in the harness's dialect is not evidence
+        # about the weights, and acting on it is worse than waiting a round.
+        validity = self.round_validity.verdict(results)
         same_round_base = dict(self.scorer.last_paired)
         steering = None
-        if reference:
+        if not validity["valid"]:
+            gain_basis = ("invalid_round: " + "; ".join(validity["reasons"])
+                          + " -- this round carries no gain, so no promotion may read it and the"
+                            " Agent is given no steering signal")
+        elif reference:
             metrics["overall_score_gain"] = 0.0
         elif paired:
             if "overall_score" not in same_round_base:
@@ -552,10 +665,14 @@ class OsWorldWeightsAdapter:
              "task_records": task_record_count(run_dir),
              "purpose": "reference" if reference else "candidate", "split": split,
              "gain_basis": gain_basis, "serving": dict(self.scorer.last_serving),
+             # Whether this round measured anything a decision may read, and
+             # the rates it was judged on. Present on every round, valid ones
+             # included, so a run's receipts show the criteria that held.
+             "round_validity": validity,
              # Whether this round measured its own base, what that base scored,
              # and whether the gain beside it may decide a promotion.
              "pairing": {"paired": paired, "basis": gain_basis,
-                         "gain_is_promotable": bool(reference or paired),
+                         "gain_is_promotable": bool(validity["valid"] and (reference or paired)),
                          "same_round_base": same_round_base or None,
                          # Present only on a round that used one: which
                          # baseline the steering signal was measured against,
@@ -568,11 +685,12 @@ class OsWorldWeightsAdapter:
         Path(run_dir).mkdir(parents=True, exist_ok=True)
         Path(run_dir, "receipt.json").write_text(json.dumps(asdict(receipt), ensure_ascii=False, indent=2) + "\n",
                                                  encoding="utf-8")
-        if reference and split == self.gate_split and self.baseline_receipt_path is not None:
+        if (reference and validity["valid"] and split == self.gate_split
+                and self.baseline_receipt_path is not None):
             self.baseline_receipt_path.parent.mkdir(parents=True, exist_ok=True)
             self.baseline_receipt_path.write_text(json.dumps(asdict(receipt), ensure_ascii=False, indent=2) + "\n",
                                                    encoding="utf-8")
-        if not reference and split == self.gate_split:
+        if not reference and validity["valid"] and split == self.gate_split:
             # After the receipt is written: a round that failed before this
             # leaves the paired budget where it was. Only a gate round's base
             # joins the mean a later gate round is measured against.
@@ -594,7 +712,8 @@ def register_osworld_weights_evaluation(registry, *, scorer: OsWorldWeightsScore
                                         splits: Sequence[str], gate_split: str,
                                         baseline_receipt_path: Path,
                                         paired_base_rounds: int = 0,
-                                        paired_state_path: Path | None = None) -> str:
+                                        paired_state_path: Path | None = None,
+                                        round_validity: RoundValidity | None = None) -> str:
     from rsiplat.evaluation_backend import ThreadedEvaluationBackend
 
     allowed = {"overall_score", "overall_score_gain", "scored_task_rate", "agent_error_rate"}
@@ -613,7 +732,8 @@ def register_osworld_weights_evaluation(registry, *, scorer: OsWorldWeightsScore
                                      gate_split=gate_split,
                                      baseline_receipt_path=baseline_receipt_path,
                                      paired_base_rounds=paired_base_rounds,
-                                     paired_state_path=paired_state_path)
+                                     paired_state_path=paired_state_path,
+                                     round_validity=round_validity)
 
     def backend(target):
         adapter(target)
@@ -640,7 +760,8 @@ class OsWorldWeightsEvaluation:
                  network: str = "default", relay_port: int = 18790, max_invalid_replies: int | None = None,
                  egress: Mapping[str, object] | None = None, base_revision: str | None = None,
                  trajectory_export: bool = False, agent_trajectory_path: str | None = None,
-                 paired_base_rounds: int = 0):
+                 paired_base_rounds: int = 0,
+                 round_validity: Mapping[str, object] | None = None):
         for name, value in (("source", source), ("split", split), ("harness_source", harness_source)):
             if not isinstance(value, str) or not value:
                 raise ValueError("OSWorld weights evaluation requires " + name)
@@ -652,6 +773,7 @@ class OsWorldWeightsEvaluation:
             raise ValueError("OSWorld paired_base_rounds must be a non-negative integer: how many "
                              "gate rounds measure the base again in their own round, 0 for all")
         self.paired_base_rounds = paired_base_rounds
+        self.round_validity = RoundValidity.from_option(round_validity)
         if type(trajectory_export) is not bool:
             raise ValueError("OSWorld trajectory_export must be a boolean")
         if agent_trajectory_path is not None:
@@ -751,6 +873,8 @@ class OsWorldWeightsEvaluation:
             # covers: two runs that paired different rounds did not measure
             # the same quantity, and their receipts may not be compared.
             "paired_base_rounds": self.paired_base_rounds,
+            # Which rounds this run accepts as measurements at all.
+            "round_validity": self.round_validity.protocol(),
             "driver": {key: self.driver[key] for key in
                        ("kind", "model", "timeout_s", "api_protocol", "output_limit_parameter")},
             "driver_transport": {key: self.driver_transport[key] for key in
@@ -819,7 +943,8 @@ class OsWorldWeightsEvaluation:
             splits=self.task_sets.splits, gate_split=self.task_sets.gate,
             baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json",
             paired_base_rounds=self.paired_base_rounds,
-            paired_state_path=context.host.run_dir / "heval" / "paired_rounds.json")
+            paired_state_path=context.host.run_dir / "heval" / "paired_rounds.json",
+            round_validity=self.round_validity)
 
     def reference_bound(self, reference_id, path):
         if reference_id != REFERENCE_ID or self.scorer is None:

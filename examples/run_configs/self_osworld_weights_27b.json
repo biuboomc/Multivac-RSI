@@ -203,7 +203,13 @@
             "mem_gb": 16
           },
           "max_steps": 15,
+          "max_invalid_replies": 5,
           "task_timeout_s": 900,
+          "round_validity": {
+            "max_agent_error_rate": 0.2,
+            "max_timed_out_rate": 0.3,
+            "max_invalid_reply_rate": 0.2
+          },
           "model_timeout_s": 300,
           "model_max_tokens": 4096,
           "action_pause_s": 1.0,
