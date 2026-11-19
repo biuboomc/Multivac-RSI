@@ -200,7 +200,17 @@ def test_the_result_is_written_into_control_and_read_back(tmp_path):
     assert not (tmp_path / "never-made").exists()
 
 
-def test_the_controller_writes_the_result_when_its_run_ends(tmp_path, monkeypatch):
+def test_a_runs_own_summary_is_written_before_it_lets_its_directory_go(tmp_path, monkeypatch):
+    """``control/result.json`` is the run's own last write, and no longer ``main``'s.
+
+    ``main`` used to write it after ``_run_from_config`` had already released
+    ownership of the directory, and ``write_result`` is an ``os.replace``: a
+    successor controller that had started in between would have had its summary
+    replaced by its predecessor's. So the run writes it in its own ``finally``,
+    while it still holds the directory, and ``main`` writes nothing -- not even
+    on the error paths, where it had been writing into a live run it had just
+    been refused.
+    """
     from rsiplat import run_config
     run = flat_run(tmp_path)
 
@@ -209,7 +219,16 @@ def test_the_controller_writes_the_result_when_its_run_ends(tmp_path, monkeypatc
 
     monkeypatch.setattr(run_config.RunConfig, "load", classmethod(lambda cls, path, overlay=None: Config()))
     monkeypatch.setattr(run_config, "_install_stop_signals", lambda: None)
+
     monkeypatch.setattr(run_config, "run_from_config", lambda config, resume=None: {"ok": True})
+    assert run_config.main([str(tmp_path / "launch.json")]) == 0
+    assert not (run / RESULT_FILE).exists(), "main does not summarise a run it did not hold"
+
+    def run_and_summarise(config, resume=None):
+        run_config._record_run_result(config)  # what the run's own ``finally`` does
+        return {"ok": True}
+
+    monkeypatch.setattr(run_config, "run_from_config", run_and_summarise)
     assert run_config.main([str(tmp_path / "launch.json")]) == 0
     assert json.loads((run / RESULT_FILE).read_text(encoding="utf-8"))["schema_version"] == SCHEMA_VERSION
 
