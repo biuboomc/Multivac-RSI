@@ -1,6 +1,6 @@
 {
   "mode": "fixed",
-  "fixed_ids": ["agent_harness", "osworld_harness_domains_n3_v1"],
+  "fixed_ids": ["agent_harness", "osworld_harness_domains_n3_v1", "osworld_harness_probe5_v1"],
   "target_model": "OSWorld visual target-Agent harness",
   "harness_model": "deepseek-v4.1-flash",
   "target_locked": true,

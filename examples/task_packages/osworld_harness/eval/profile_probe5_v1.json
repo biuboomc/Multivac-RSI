@@ -1,0 +1,53 @@
+{
+  "schema_version": "rsiplat.osworld.task-profile.v1",
+  "profile_id": "probe5_v1",
+  "display_name": "OSWorld five-task probe v1",
+  "selection_scope": "fixed",
+  "selection_rule": "Five tasks drawn unchanged from domains_n3_v1, one from each of five of its ten categories. This is a probe, not a measurement split: five tasks cannot cover ten categories and cannot resolve a harness difference. It exists to check a run end to end cheaply -- in particular the share of model replies that come back usable. Four of the five are the tasks whose invalid_replies ran highest in runs/v02cua-osworld-smoke-20261118a (gimp 12, libreoffice_calc 11-15, vlc 12, multi_apps 6 of at most 15 steps); chrome 12086550 is the control, scored 1.0 in all four rounds of that run.",
+  "upstream": {
+    "repository": "https://github.com/xlang-ai/OSWorld.git",
+    "git_commit": "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"
+  },
+  "coverage": {
+    "task_count": 5,
+    "category_counts": {
+      "chrome": 1,
+      "gimp": 1,
+      "libreoffice_calc": 1,
+      "multi_apps": 1,
+      "vlc": 1
+    }
+  },
+  "selection": [
+    {
+      "category": "chrome",
+      "task_id": "12086550-11c0-466b-b367-1d9e75b3910e",
+      "task_path": "evaluation_examples/examples/chrome/12086550-11c0-466b-b367-1d9e75b3910e.json",
+      "sha256": "d49a951cda03a0d286f7c26a07938ce328ff9940ca18c18a1214d14dfa75d3b0"
+    },
+    {
+      "category": "gimp",
+      "task_id": "5ca86c6f-f317-49d8-b6a7-b527541caae8",
+      "task_path": "evaluation_examples/examples/gimp/5ca86c6f-f317-49d8-b6a7-b527541caae8.json",
+      "sha256": "adb3b34dc4572180fb4079568666ab0d613f8a43b1a1a8a1e417b1f71adbbc0c"
+    },
+    {
+      "category": "libreoffice_calc",
+      "task_id": "035f41ba-6653-43ab-aa63-c86d449d62e5",
+      "task_path": "evaluation_examples/examples/libreoffice_calc/035f41ba-6653-43ab-aa63-c86d449d62e5.json",
+      "sha256": "dfbe8aa7a548e5b7101e098599e8beb43f0ffb115ae65aebe40c270b2f360417"
+    },
+    {
+      "category": "multi_apps",
+      "task_id": "937087b6-f668-4ba6-9110-60682ee33441",
+      "task_path": "evaluation_examples/examples/multi_apps/937087b6-f668-4ba6-9110-60682ee33441.json",
+      "sha256": "4a1eea882532f82653754ec8205b1d237d49fa4a416234a9fd185982566e5974"
+    },
+    {
+      "category": "vlc",
+      "task_id": "7882ed6e-bece-4bf0-bada-c32dc1ddae72",
+      "task_path": "evaluation_examples/examples/vlc/7882ed6e-bece-4bf0-bada-c32dc1ddae72.json",
+      "sha256": "ae1df098258677095ee26ffaa12cca8572c8198c3faf8a2b352eecf9a4e1aaea"
+    }
+  ]
+}
