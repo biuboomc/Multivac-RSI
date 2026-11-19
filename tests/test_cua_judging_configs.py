@@ -15,11 +15,24 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+#: Every shipped CUA run configuration that judges a generation on a final
+#: measurement, inner (the target harness) and outer (the harness that writes
+#: it), with the paired-gain threshold each one is configured with. The outer
+#: variants were left behind twice -- the ordering fix and the metric fix both
+#: landed on the inner pair only -- so they are in the same table now.
 CUA_CONFIGS = {
     "self_osworld_harness_smoke": ("osworld_harness", 0.0834),
     "self_openclaw_wildclawbench_smoke": ("wildclawbench_openclaw", 0.17),
-    "self_openclaw_wildclawbench_full": ("wildclawbench_openclaw", 0.17),
+    "self_openclaw_wildclawbench_full": ("wildclawbench_openclaw", 0.031),
+    "self_outer_osworld_harness_smoke": ("osworld_harness", 0.0834),
+    "self_outer_openclaw_wildclawbench_full": ("wildclawbench_openclaw", 0.053),
 }
+#: The WildClaw target bounds every WildClaw configuration carries, inner and
+#: outer: the largest deadline upstream declares, the same bound on one model
+#: call, and the output budget a 1200 s task needs.
+WILDCLAW_BOUNDS = {"task_timeout_s": 1200, "model_timeout_s": 1200, "model_max_tokens": 32768}
+WILDCLAW_CONFIGS = ("self_openclaw_wildclawbench_smoke", "self_openclaw_wildclawbench_full",
+                    "self_outer_openclaw_wildclawbench_smoke", "self_outer_openclaw_wildclawbench_full")
 
 
 def _config(name):
@@ -46,6 +59,14 @@ def test_promotion_judges_the_paired_gain_above_the_measured_noise(name):
     # k/30 grid), WildClaw 0.0608 and 0.1636 over 6-8 tasks -- a 12-task
     # WildClaw split can show that a run completes, not that a harness is
     # better, and 0.17 says so by refusing anything smaller.
+    #
+    # The 60-task WildClaw profiles do not reuse that 12-task floor. Their
+    # threshold is 2 * sd / sqrt(tasks * repeats), where sd = 0.206 is the
+    # per-task paired standard deviation measured in
+    # runs/v02cua-wildclaw-smoke-20261119a over the six tasks both arms
+    # scored: 0.031 for 60 tasks and three repeats, 0.053 for 60 tasks and
+    # one. Both are estimates from six paired tasks, to be replaced by the
+    # first full run's own reference repeats.
     assert promotion["min_delta"] == pytest.approx(min_delta), name
     # A round that did not measure enough is refused, not read as a loss.
     assert promotion["require"] == [{"metric": "scored_task_rate", "min": 0.75}], name
@@ -64,9 +85,53 @@ def test_only_the_full_wildclaw_run_repeats_its_final_measurement():
         assert "repeats" not in _config(name)["task_setup"]["options"]["final"], name
 
 
-def test_the_wildclaw_bound_covers_every_declared_task_deadline():
-    """task_timeout_s below a task's own timeout_seconds turns its result into an error."""
-    for name in ("self_openclaw_wildclawbench_smoke", "self_openclaw_wildclawbench_full"):
-        options = _config(name)["task_setup"]["options"]["evaluation"]["options"]
-        # 1200 is the largest timeout_seconds upstream WildClawBench declares.
-        assert options["task_timeout_s"] >= 1200, name
+@pytest.mark.parametrize("name", WILDCLAW_CONFIGS)
+def test_every_wildclaw_config_carries_the_same_target_bounds(name):
+    """A bound below a task's own deadline turns its result into an error, inner or outer."""
+    options = _config(name)["task_setup"]["options"]["evaluation"]["options"]
+    # 1200 is the largest timeout_seconds upstream WildClawBench declares, and
+    # model_timeout_s is counted into the deadline the run actually has, so a
+    # 120 s bound would cut every task that declares more.
+    for key, value in WILDCLAW_BOUNDS.items():
+        assert options[key] == value, (name, key)
+    assert options["driver_transport"]["options"]["max_output_tokens"] == 32768, name
+    # The checker's own endpoint is a different model with a different job, and
+    # these are the bounds it was measured with; raising the target's budget
+    # does not raise the judge's.
+    judge = options["judge_driver_transport"]["options"]
+    assert judge["max_output_tokens"] == 8192, name
+    assert judge["fill_output_tokens"] == 4096, name
+    assert judge["min_output_tokens"] == 2048 and judge["image_tokens_per_image"] == 2048, name
+
+
+@pytest.mark.parametrize("name", WILDCLAW_CONFIGS)
+def test_every_wildclaw_lease_can_hold_its_profile(name):
+    """The lease has to outlast the worst case, or it takes the round's tasks with it."""
+    options = _config(name)["task_setup"]["options"]["evaluation"]["options"]
+    unit = options["container_unit"]
+    concurrency = options["concurrency"]
+    # Four units of 8 CPU for a formal profile, one for a smoke; the user set
+    # both. Nothing here runs more than four at once.
+    assert concurrency in (1, 4), name
+    assert unit["cpu"] == (8 if concurrency == 4 else 4) and unit["mem_gb"] == 16, name
+    # The worst case the plugin computes at launch: the per-unit share of the
+    # declared deadlines plus the warmup, the checker and the copies, and the
+    # lease setup. 60 tasks over 4 units need 25,200 s; 12 over 1 need 18,600.
+    needed = {"self_openclaw_wildclawbench_full": 25200, "self_outer_openclaw_wildclawbench_full": 25200,
+              "self_openclaw_wildclawbench_smoke": 18600, "self_outer_openclaw_wildclawbench_smoke": 18600}
+    assert unit["wall_s"] >= needed[name], name
+
+
+def test_the_outer_rounds_judge_the_same_pair_as_the_inner_ones():
+    """An outer round measures a reference arm too, and judges the paired gain."""
+    for name in ("self_outer_osworld_harness_smoke", "self_outer_openclaw_wildclawbench_full"):
+        options = _config(name)["task_setup"]["options"]
+        promotion = _config(name)["self_iteration"]["promotion"]
+        assert options["final"]["candidates"] == ["generation_harness", "selected"], name
+        assert promotion["metric"] == "paired_scored_gain", name
+        assert promotion["require"] == [{"metric": "scored_task_rate", "min": 0.75}], name
+    # The outer smoke promotes whatever it finalizes (mode "always"), so it
+    # declares no comparison at all and no final protocol to pair.
+    smoke = _config("self_outer_openclaw_wildclawbench_smoke")
+    assert smoke["self_iteration"]["promotion"] == {"mode": "always"}
+    assert "final" not in smoke["task_setup"]["options"]

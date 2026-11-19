@@ -192,7 +192,7 @@
         ]
       },
       "references": {"generation_harness": {"from": "source:generation_harness", "as": "harness"}},
-      "final": {"candidates": ["selected", "generation_harness"]},
+      "final": {"candidates": ["generation_harness", "selected"]},
       "overrides": {
         "budget": {"wall_s": 172800, "gpu_s": 0, "lease_count": 24, "max_concurrent_leases": 2, "max_gpu_per_lease": 0, "max_concurrent_gpus": 0},
         "stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 1}
@@ -205,7 +205,9 @@
       "driver": {"base_url": "{site:llm_gateway}", "model": "deepseek-v4.1-flash"},
       "harness": {"path": "../self_iteration/osworld_outer_dsh_gen0", "scope": "outer_rsi_agent", "runtime": "dsh"}
     },
-    "promotion": {"mode": "after_final", "reference": "generation_harness", "metric": "overall_score", "min_delta": 0.0},
+    "promotion": {"mode": "after_final", "reference": "generation_harness",
+                  "metric": "paired_scored_gain", "min_delta": 0.0834,
+                  "require": [{"metric": "scored_task_rate", "min": 0.75}]},
     "generations": 1
   },
   "plugins": {"compute": ["rjob-container = rsiplat.compute.backends.rjob_container:RjobContainerBackend"]}
