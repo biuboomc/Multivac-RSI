@@ -130,6 +130,10 @@ class Compute:
     def put(self, lease, source, target):
         pass
 
+    def wait(self, lease, state, timeout_s):
+        """``wait_compute_ready`` asks for READY; the round now waits itself."""
+        return "READY"
+
     def release(self, lease):
         self.released.append(lease)
 
@@ -297,3 +301,41 @@ def test_an_external_target_keeps_the_credential_its_configuration_names(monkeyp
     """Only a target this round served is reached with this round's key."""
     captured = built_spec(monkeypatch)
     assert captured["spec"].api_key_env == "SOME_HOST_CREDENTIAL"
+
+
+# ------------------------------------------------- the card is always released
+def test_a_card_that_never_becomes_ready_is_still_released(tmp_path, monkeypatch):
+    """The lease id has to exist before anything can fail.
+
+    ``request_deploy`` used to wait inside itself, so a queue timeout, a
+    terminal placement or an interrupt during the wait raised before the id
+    was assigned -- and a job placed afterwards held a card nobody could
+    release for its whole execution timeout, 8 h in this configuration.
+    """
+    import rsiplat.compute.readiness as readiness
+
+    host, _ = served(tmp_path, monkeypatch)
+
+    def never(compute, lease, deadline_s):
+        raise readiness.ResourceReadinessError("configured resource readiness deadline exceeded")
+
+    monkeypatch.setattr(readiness, "wait_compute_ready", never)
+    with pytest.raises(readiness.ResourceReadinessError):
+        with serving.served_target(host, settings(), full_checkpoint(tmp_path / "base")):
+            pass
+    assert host.compute.released == ["lease-1"], "the card outlived the failed wait"
+
+
+def test_the_round_waits_for_the_card_itself(tmp_path, monkeypatch):
+    """Not inside request_deploy: the wait has to be where finally can see it."""
+    import rsiplat.compute.readiness as readiness
+
+    host, _ = served(tmp_path, monkeypatch)
+    seen = []
+    real = readiness.wait_compute_ready
+    monkeypatch.setattr(readiness, "wait_compute_ready",
+                        lambda compute, lease, deadline_s: seen.append((lease, deadline_s))
+                        or real(compute, lease, deadline_s))
+    with serving.served_target(host, settings(), full_checkpoint(tmp_path / "base")):
+        pass
+    assert seen == [("lease-1", settings().queue_timeout_s)]

@@ -334,10 +334,19 @@ def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path
         lora_rank(rank if settings.max_lora_rank is None else settings.max_lora_rank)
     generation = label or ("osworld-target-" + uuid.uuid4().hex[:10])
     compute = host.host_compute()
+    # Requested without waiting, so the lease id exists before anything can
+    # fail, and the wait happens where ``finally`` can release it. With the
+    # wait inside ``request_deploy`` an exception during it -- a queue timeout,
+    # a terminal placement, an interrupt -- lost the id, and a job placed
+    # afterwards would hold a card unclaimed for its whole execution timeout
+    # (8 h here). This is ``container_lease``'s shape: request, then wait.
     lease = host.request_deploy(generation, gpu=settings.gpu, cpu=settings.cpu, mem_gb=settings.mem_gb,
                                image=settings.image, timeout_s=settings.execution_timeout_s,
-                               wait_timeout_s=settings.queue_timeout_s)
+                               wait=False)
     try:
+        from rsiplat.compute.readiness import wait_compute_ready
+
+        wait_compute_ready(compute, lease, settings.queue_timeout_s)
         probe = compute.connect_exec(lease, ["python3", "-c", _GPU_PROBE], timeout_s=120)
         if probe.exit_code != 0 or probe.timed_out:
             raise RuntimeError("the OSWorld serving lease failed its GPU runtime check")
