@@ -11,8 +11,8 @@ Read `.rsi/inventory.json` and call `rsiplat eval task-view`, `rsiplat train des
 base_recipe, mutable_fields and limits. Evaluation problems, answers and trajectories are Host-only.
 
 How the candidate is scored: Harbor's terminus-2 agent sends the conversation to the served pair as
-chat messages rendered with the model's own chat template (thinking enabled, max 4096 new tokens,
-temperature 1.0, top_p 0.95, top_k 20, 64k context). The model must answer each turn with one JSON
+chat messages rendered with the model's own chat template (thinking enabled, max 32768 new tokens,
+temperature 1.0, top_p 0.95, top_k 20, a 131072-token window of which at most 98304 are prompt). The model must answer each turn with one JSON
 object holding "analysis", "plan", "commands" (a list of {"keystrokes", "duration"}) and optionally
 "task_complete": true. The task is solved when /app/answer.txt holds the correct integer. Malformed
 JSON, missing answer files and endless loops all score 0.
@@ -29,10 +29,29 @@ training library reads the directory, not a single file, and loads it as one `tr
 `prompt` with a `completion`, or the column `dataset_text_field` names. Which tokens carry loss is
 the library's own behaviour for the shape you hand it, and there is no per-turn mask: a
 `prompt`/`completion` record puts the loss on the completion, a `messages` record trains over the
-whole rendered conversation. `max_length` is 4096 tokens and a longer record is truncated, so write
-episodes that fit -- a truncated episode loses its ending, which is the part that answers. Write
-terminus-2 style content: the task and the terminal transcript as the prompt, the JSON reply above as
-the completion.
+whole rendered conversation. `max_length` is 40960 tokens: the same window the batch inference serves,
+a prompt plus a completion of up to 32768 tokens, so nothing the model was allowed to generate is cut
+when it is trained on. The training library truncates an over-length record rather than refusing it,
+and a truncated episode loses its ending, which is the part that answers -- so measure each record
+against 40960 before you write it, DROP the ones that do not fit instead of cutting them, and say how
+many you dropped in that attempt's `--rationale`. Write terminus-2 style content: the task and the
+terminal transcript as the prompt, the JSON reply above as the completion.
+
+Generate the data the way the evaluation samples, or you train for a different model than the one
+being scored. Three conditions:
+
+* Keep the thinking. The served model emits `<think>...</think>` and then the JSON reply, and
+  evaluation always has thinking on, so a training target built from the reply alone teaches the model
+  not to think. `rsiplat infer` returns the model's raw text, thinking included -- use that. Your own
+  chat completions do not: the Driver runs a reasoning parser, which moves the thinking into
+  `reasoning_content` and hands you a `content` with the `<think>` block already stripped. If you build
+  a target from a completion of your own, put the reasoning back in front of the reply as the served
+  model wrote it.
+* Render with the same template. Both sides use the base's own chat template from `self/base`, with a
+  generation prompt appended and no `enable_thinking` override, which is what the evaluation's proxy
+  does.
+* Sample as the evaluation samples. `rsiplat infer`'s sampling is already the evaluation's
+  (temperature 1.0, top_p 0.95, top_k 20, 32768 new tokens) and is not yours to change.
 
 The LoRA shape is fixed in this run (rank 8 over `q_proj,k_proj,v_proj,o_proj,in_proj_qkv,in_proj_z,out_proj`
 -- every one of the 64 layers, the 48 linear-attention ones included), because it decides whether the
