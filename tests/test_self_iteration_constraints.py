@@ -99,3 +99,84 @@ def test_a_constraint_the_final_protocol_did_not_measure_is_an_error_not_a_pass(
 def test_invalid_directions_and_constraints_are_refused(tmp_path, promotion, message):
     with pytest.raises(ValueError, match=message):
         _section(tmp_path, **promotion)
+
+
+# ------------------------------------------------------- required floors (require)
+def test_an_arm_below_a_required_floor_blocks_promotion_and_is_not_called_a_loss(tmp_path):
+    """A round that measured too little is not a worse candidate, and does not read as one."""
+    section = _section(tmp_path, metric="paired_scored_gain", min_delta=0.0,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    record = _promote(tmp_path, section, {"paired_scored_gain": 0.15, "scored_task_rate": 0.5},
+                      {"paired_scored_gain": 0.0, "scored_task_rate": 0.9})
+    assert record["promoted"] is False and record["gain"] == pytest.approx(0.15)
+    assert record["reason"] == "arm below required floor: selected scored_task_rate 0.5 below 0.75"
+    assert "did not exceed" not in record["reason"]
+    assert record["require"] == [{"metric": "scored_task_rate", "min": 0.75, "selected_value": 0.5,
+                                  "reference_value": 0.9, "held": False}]
+
+
+def test_the_reference_arm_is_held_to_the_same_floor(tmp_path):
+    """A reference round nobody could measure cannot certify a candidate either."""
+    section = _section(tmp_path, metric="paired_scored_gain", min_delta=0.0,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    record = _promote(tmp_path, section, {"paired_scored_gain": 0.2, "scored_task_rate": 1.0},
+                      {"paired_scored_gain": 0.0, "scored_task_rate": 0.25})
+    assert record["promoted"] is False
+    assert record["reason"] == "arm below required floor: generation_harness scored_task_rate 0.25 below 0.75"
+    assert record["require"][0]["held"] is False
+
+
+def test_both_arms_above_their_floors_promote_as_before(tmp_path):
+    section = _section(tmp_path, metric="paired_scored_gain", min_delta=0.0834,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    record = _promote(tmp_path, section, {"paired_scored_gain": 0.15, "scored_task_rate": 0.8},
+                      {"paired_scored_gain": 0.0, "scored_task_rate": 0.9})
+    assert record["promoted"] is True and record["reason"] == "selected candidate exceeded the reference"
+    assert record["require"][0]["held"] is True
+
+
+def test_a_floor_blocks_an_always_promotion_too(tmp_path):
+    _harness(tmp_path / "harness0")
+    section = self_iteration.parse_section(
+        {"subject": "harness", "initial": {"model": _model(tmp_path / "model"), "harness": "harness0"},
+         "promotion": {"mode": "always", "reference": "generation_harness", "metric": "accuracy",
+                       "require": [{"metric": "scored_task_rate", "min": 0.75}]}}, tmp_path)
+    record = _promote(tmp_path, section, {"accuracy": 0.9, "scored_task_rate": 0.5},
+                      {"accuracy": 0.8, "scored_task_rate": 0.9})
+    assert record["promoted"] is False and record["reason"].startswith("arm below required floor")
+
+
+def test_a_run_without_require_records_nothing_new(tmp_path):
+    section = _section(tmp_path, metric="accuracy", min_delta=0.0)
+    record = _promote(tmp_path, section, {"accuracy": 0.9}, {"accuracy": 0.8})
+    assert record["promoted"] is True and "require" not in record and "require" not in section["promotion"]
+
+
+def test_a_required_metric_missing_from_an_arm_is_a_configuration_error(tmp_path):
+    section = _section(tmp_path, metric="accuracy", min_delta=0.0,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    with pytest.raises(ValueError, match="required metric scored_task_rate"):
+        _promote(tmp_path, section, {"accuracy": 0.9}, {"accuracy": 0.8})
+
+
+@pytest.mark.parametrize("require,message", [
+    ({}, "must be a non-empty list"),
+    ([], "must be a non-empty list"),
+    (["scored_task_rate"], "must be an object"),
+    ([{"metric": "scored_task_rate", "min": 0.75, "max": 1}], "unknown fields: max"),
+    ([{"metric": "", "min": 0.75}], "must name a distinct metric"),
+    ([{"metric": "a", "min": 0.75}, {"metric": "a", "min": 0.5}], "must name a distinct metric"),
+    ([{"metric": "a", "min": True}], "min must be a number"),
+    ([{"metric": "a", "min": "0.75"}], "min must be a number"),
+])
+def test_a_malformed_floor_is_refused(tmp_path, require, message):
+    with pytest.raises(ValueError, match=message):
+        _section(tmp_path, metric="accuracy", min_delta=0.0, require=require)
+
+
+def test_a_floor_needs_the_reference_label(tmp_path):
+    _harness(tmp_path / "harness0")
+    raw = {"subject": "harness", "initial": {"model": _model(tmp_path / "model"), "harness": "harness0"},
+           "promotion": {"mode": "always", "require": [{"metric": "scored_task_rate", "min": 0.75}]}}
+    with pytest.raises(ValueError, match="needs the reference label"):
+        self_iteration.parse_section(raw, tmp_path)

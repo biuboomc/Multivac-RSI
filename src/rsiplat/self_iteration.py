@@ -141,6 +141,10 @@ def _fields(value, allowed, label):
         raise ValueError(label + " has unknown fields: " + ", ".join(sorted(unknown)))
 
 
+def _number(value) -> str:
+    return format(value, ".6g")
+
+
 def _identity(path):
     from rsiplat.artifacts import path_identity
     return path_identity(path)["sha256"]
@@ -301,6 +305,34 @@ def _inherited_harness(value) -> dict | None:
     return {"path": harness["path"], "sha256": harness["sha256"], "scope": scope, "runtime": runtime}
 
 
+def _floors(raw) -> list:
+    """Validate ``promotion.require``: absolute floors every arm must clear.
+
+    A constraint asks how much worse than the reference the candidate may be;
+    a floor asks whether a round measured enough to compare at all. A round
+    where half the tasks never got a score is not a worse candidate, and
+    reading its mean as one is the error this guards: both arms must clear
+    every floor or nothing is promoted, whatever the gain says.
+    """
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("self_iteration.promotion.require must be a non-empty list")
+    out, seen = [], set()
+    for item in raw:
+        label = "self_iteration.promotion.require[%d]" % len(out)
+        if not isinstance(item, Mapping):
+            raise ValueError(label + " must be an object")
+        _fields(item, ("metric", "min"), label)
+        metric = item.get("metric")
+        if not isinstance(metric, str) or not metric.strip() or metric in seen:
+            raise ValueError(label + ".metric must name a distinct metric")
+        floor = item.get("min")
+        if isinstance(floor, bool) or not isinstance(floor, (int, float)):
+            raise ValueError(label + ".min must be a number")
+        seen.add(metric)
+        out.append({"metric": metric, "min": floor})
+    return out
+
+
 def _constraints(raw) -> list:
     """Validate ``promotion.constraints``: metrics the selected candidate may not lose on."""
     if not isinstance(raw, list):
@@ -382,7 +414,7 @@ def parse_section(raw, config_dir: Path) -> dict:
     if parent is not None and (not isinstance(parent, str) or not parent.strip()):
         raise ValueError("self_iteration.parent must name a parent run directory")
     promotion = _object(section.get("promotion", {"mode": "never"}), "self_iteration.promotion")
-    _fields(promotion, ("mode", "reference", "metric", "min_delta", "direction", "constraints"),
+    _fields(promotion, ("mode", "reference", "metric", "min_delta", "direction", "constraints", "require"),
             "self_iteration.promotion")
     if promotion.get("mode") not in PROMOTION_MODES:
         raise ValueError("self_iteration.promotion.mode must be never, after_final or always")
@@ -392,6 +424,10 @@ def parse_section(raw, config_dir: Path) -> dict:
         raise ValueError("self_iteration.promotion direction and constraints compare against a reference metric")
     if "constraints" in promotion:
         promotion["constraints"] = _constraints(promotion["constraints"])
+    if "require" in promotion:
+        promotion["require"] = _floors(promotion["require"])
+        if not isinstance(promotion.get("reference"), str):
+            raise ValueError("self_iteration.promotion.require needs the reference label to read both arms")
     if promotion["mode"] == "after_final":
         if not isinstance(promotion.get("reference"), str) or not isinstance(promotion.get("metric"), str):
             raise ValueError("after_final promotion requires a reference label and metric")
@@ -845,6 +881,21 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
                                                   "reference_value": reference_value, "held": held})
                     if not held:
                         broken.append(constraint["metric"])
+        below = []
+        if policy.get("require"):
+            # ``reference`` is validated present whenever require is, with or
+            # without a comparison metric, so a floor can read both arms.
+            floors_reference = policy["reference"]
+            metrics = finalization.get("metrics") or {}
+            record["require"] = []
+            for floor in policy["require"]:
+                selected_value, reference_value = _pair(metrics, floor["metric"], floors_reference,
+                                                        kind="required metric")
+                arms = (("selected", selected_value), (floors_reference, reference_value))
+                failed = [(arm, value) for arm, value in arms if value < floor["min"]]
+                record["require"].append({**floor, "selected_value": selected_value,
+                                          "reference_value": reference_value, "held": not failed})
+                below.extend((arm, floor["metric"], value, floor["min"]) for arm, value in failed)
         kept = finalization.get("selected_reference_id")
         if kept is not None:
             # The Agent kept a reference: no candidate improved on it, so there
@@ -853,6 +904,13 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
             # model, which validate_adapter refuses) as a new generation.
             record["selected_reference_id"] = kept
             record["reason"] = "the selection is the reference %s: no improvement to promote" % kept
+        elif below:
+            # Not a worse candidate: a round that did not measure enough to be
+            # compared. The wording stays apart from the min_delta verdict so a
+            # reader never takes an unmeasured round for a measured loss.
+            record["reason"] = "arm below required floor: " + "; ".join(
+                "%s %s %s below %s" % (arm, metric, _number(value), _number(floor))
+                for arm, metric, value, floor in below)
         elif broken:
             record["reason"] = "selected candidate breaks the declared constraint on " + ", ".join(broken)
         elif policy["mode"] == "always" or exceeded:
@@ -921,13 +979,13 @@ def _adapter_provenance(host, state: Mapping, provenance: Mapping | None) -> dic
     return record
 
 
-def _pair(metrics: Mapping, name: str, reference: str):
+def _pair(metrics: Mapping, name: str, reference: str, *, kind: str = "promotion metric"):
     """The selected candidate's and the reference's value of ``name`` on the final protocol."""
     candidate_value = (metrics.get("selected") or {}).get(name)
     reference_value = (metrics.get(reference) or {}).get(name)
     if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
                for value in (candidate_value, reference_value)):
-        raise ValueError("final protocol lacks the promotion metric %s for selected and reference" % name)
+        raise ValueError("final protocol lacks the %s %s for selected and reference" % (kind, name))
     return candidate_value, reference_value
 
 

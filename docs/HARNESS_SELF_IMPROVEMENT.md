@@ -195,6 +195,15 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
   无论主指标增益多大；`promotion.json` 逐条记录取值与是否满足。例：安全任务以
   `safe_pass_count` 为主指标，约束 `violation_count` 不得增加。final 未测到约束指标时报错，
   不当作满足。
+* `promotion.require`：这一轮**够不够资格比**的绝对下限，`[{"metric", "min"}]`。
+  约束问的是"候选比参考差多少"，下限问的是"这一轮测到的东西够不够拿来比"：
+  `selected` 与 `reference` **两臂**都必须达到每个下限，任一臂不足即不晋升，
+  `reason` 用 `arm below required floor: <臂> <指标> <取值> below <下限>`，
+  与 `did not exceed` 区分开——没测够的一轮不是"更差的候选"，不能当作一次失败的比较来读。
+  `promotion.json` 的 `require` 逐条记录两臂取值与是否满足。例：CUA 评测要求
+  `scored_task_rate >= 0.75`，否则半数题没拿到分数的一轮会把它的均值当成能力读。
+  声明了 `require` 就必须同时声明 `reference`（下限要读两臂）；final 未测到该指标时报错。
+  不声明 `require` 时行为与过去完全一致。
 
 运行时记录：`control/self_iteration/lineage.json`（本代、父代、深度）、
 `promotion.json`（决定与理由）；轨迹日志含 `self_iteration_generation`、
