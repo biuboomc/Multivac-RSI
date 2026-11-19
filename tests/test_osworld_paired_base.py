@@ -150,8 +150,11 @@ def test_a_later_gate_round_is_a_steering_signal_and_not_a_paired_difference(tmp
     assert pairing["gain_is_promotable"] is False
     assert pairing["basis"].startswith("steering_signal")
     assert pairing["same_round_base"] is None
-    # The stored baseline, as before: 1/3 - 0.1.
-    assert receipt.metrics["overall_score_gain"] == pytest.approx(1 / 3 - 0.1)
+    # The mean of the two bases this run measured (both 0.0), not the stored
+    # baseline receipt's 0.1: three measurements of the base on this split beat
+    # one taken before the run started, and the signal keeps one scale.
+    assert pairing["steering_baseline"] == {"kind": "mean_of_paired_bases", "n": 2, "value": 0.0}
+    assert receipt.metrics["overall_score_gain"] == pytest.approx(1 / 3)
     assert [call["pair_base"] for call in scorer.calls] == [True, True, False]
 
 
@@ -288,11 +291,16 @@ def test_a_round_that_failed_leaves_the_paired_budget_where_it_was(tmp_path):
 
 
 def test_an_unreadable_count_pairs_the_round(tmp_path):
-    """The conservative answer costs a pass; the other one drops a measurement."""
+    """The conservative answer costs a pass; the other one drops a measurement.
+
+    Both halves of it: the round is paired, and the base it measures is the
+    first entry of a state file that starts again from nothing.
+    """
     (tmp_path / "paired_rounds.json").write_text("{not json", encoding="utf-8")
-    scorer = FakeScorer(candidate_scores=[1.0], base_scores=[0.0])
+    scorer = FakeScorer(candidate_scores=[1.0], base_scores=[0.25])
     one = adapter(tmp_path, scorer=scorer, paired_base_rounds=1)
     assert score(one, tmp_path, split=GATE).metadata["pairing"]["paired"] is True
+    assert json.loads((tmp_path / "paired_rounds.json").read_text())["paired_bases"] == [0.25]
 
 
 def test_without_a_state_path_every_gate_round_pairs(tmp_path):
@@ -458,3 +466,90 @@ def test_the_fingerprint_covers_how_the_gain_was_measured():
     protocol = {"target_runtime": "osworld", "splits": {}, "serve": {}}
     assert (weights_evaluation.evaluator_fingerprint({**protocol, "paired_base_rounds": 3})
             != weights_evaluation.evaluator_fingerprint({**protocol, "paired_base_rounds": 0}))
+
+
+# ------------------------------- what a later gate round is measured against
+class VaryingBase(FakeScorer):
+    """A different same-round base each paired round, so a mean is visible."""
+
+    def __init__(self, *, candidate_scores, bases):
+        super().__init__(candidate_scores=candidate_scores, base_scores=[0.0])
+        self.bases = list(bases)
+
+    def __call__(self, candidate, **kwargs):
+        self.calls.append({"split": kwargs["split"], "baseline": kwargs["baseline"],
+                           "pair_base": kwargs["pair_base"]})
+        self.last_paired = {}
+        if kwargs["pair_base"]:
+            score = self.bases.pop(0)
+            self.last_paired = {"served_model": "osworld-target-base", "tasks": 1,
+                                "scored_tasks": 1, "agent_errors": 0, "overall_score": score}
+        return results(*self.candidate_scores)
+
+
+def test_a_later_gate_round_is_measured_against_the_mean_of_the_paired_bases(tmp_path):
+    """Three measurements of the base on this split, not one taken before the run."""
+    scorer = VaryingBase(candidate_scores=[1.0], bases=[0.2, 0.4, 0.6])
+    one = adapter(tmp_path, scorer=scorer, paired_base_rounds=3,
+                  baseline=stored_baseline(tmp_path, 0.9))
+    for index in range(3):
+        score(one, tmp_path, split=GATE, round_name="r%d" % index)
+    receipt = score(one, tmp_path, split=GATE, round_name="r3")
+    steering = receipt.metadata["pairing"]["steering_baseline"]
+    assert steering["kind"] == "mean_of_paired_bases"
+    assert steering["n"] == 3
+    assert steering["value"] == pytest.approx(0.4)
+    # 1.0 - mean(0.2, 0.4, 0.6); the stored baseline's 0.9 is deliberately
+    # wrong, so reading it instead could not pass by luck.
+    assert receipt.metrics["overall_score_gain"] == pytest.approx(0.6)
+    assert "mean_of_paired_bases over 3 measurements" in receipt.metadata["gain_basis"]
+
+
+def test_a_missing_base_makes_the_mean_over_the_rounds_that_have_one(tmp_path):
+    """A run resumed from a state file that recorded fewer bases than rounds.
+
+    The mean is over what was measured, and ``n`` says how many that was,
+    rather than silently averaging in a round that left nothing.
+    """
+    (tmp_path / "paired_rounds.json").write_text(json.dumps(
+        {"gate_rounds": 3, "paired_base_rounds": 3, "paired_bases": [0.2, 0.4]}), encoding="utf-8")
+    scorer = FakeScorer(candidate_scores=[1.0], base_scores=[0.0])
+    one = adapter(tmp_path, scorer=scorer, paired_base_rounds=3,
+                  baseline=stored_baseline(tmp_path, 0.9))
+    receipt = score(one, tmp_path, split=GATE, round_name="r3")
+    steering = receipt.metadata["pairing"]["steering_baseline"]
+    assert steering == {"kind": "mean_of_paired_bases", "n": 2, "value": pytest.approx(0.3)}
+    assert receipt.metrics["overall_score_gain"] == pytest.approx(0.7)
+    assert "over 2 measurements" in receipt.metadata["gain_basis"]
+
+
+def test_with_no_paired_base_at_all_it_falls_back_and_says_so(tmp_path):
+    """A run resumed from before the bases were recorded has none to average."""
+    (tmp_path / "paired_rounds.json").write_text(json.dumps(
+        {"gate_rounds": 3, "paired_base_rounds": 3}), encoding="utf-8")
+    scorer = FakeScorer(candidate_scores=[1.0], base_scores=[0.0])
+    one = adapter(tmp_path, scorer=scorer, paired_base_rounds=3,
+                  baseline=stored_baseline(tmp_path, 0.25))
+    receipt = score(one, tmp_path, split=GATE, round_name="r3")
+    steering = receipt.metadata["pairing"]["steering_baseline"]
+    assert steering == {"kind": "pre_agent_baseline_receipt", "n": 0, "value": pytest.approx(0.25)}
+    assert receipt.metrics["overall_score_gain"] == pytest.approx(0.75)
+    assert "pre_agent_baseline_receipt over 0 measurements" in receipt.metadata["gain_basis"]
+    # The count is kept: a resume must not pair the first rounds over again.
+    assert receipt.metadata["pairing"]["paired"] is False
+
+
+def test_a_held_out_base_does_not_join_the_gate_rounds_mean(tmp_path):
+    """The two splits are different task sets; their means are different quantities."""
+    scorer = VaryingBase(candidate_scores=[1.0], bases=[0.2, 0.9, 0.4])
+    one = adapter(tmp_path, scorer=scorer, paired_base_rounds=2,
+                  baseline=stored_baseline(tmp_path, 0.9))
+    score(one, tmp_path, split=GATE, round_name="g0")          # gate base 0.2
+    score(one, tmp_path, split=HELD_OUT, round_name="final")   # held-out base 0.9
+    score(one, tmp_path, split=GATE, round_name="g1")          # gate base 0.4
+    receipt = score(one, tmp_path, split=GATE, round_name="g2")
+    steering = receipt.metadata["pairing"]["steering_baseline"]
+    assert steering["n"] == 2, "a held-out base was pooled into the gate rounds' mean"
+    assert steering["value"] == pytest.approx(0.3)
+    assert json.loads((tmp_path / "paired_rounds.json").read_text())["paired_bases"] == [0.2, 0.4]
+    assert json.loads((tmp_path / "paired_rounds.json").read_text())["gate_rounds"] == 3

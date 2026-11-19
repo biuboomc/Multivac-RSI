@@ -40,9 +40,16 @@ drift inside what it called a gain.
 
 Pairing costs a second pass over the task set and no second card. A
 configuration that cannot afford it on every attempt sets ``paired_base_rounds``
-to pair the first N gate rounds only; a later gate round then falls back to the
-stored baseline receipt and its gain is marked a **steering signal** -- it is
-there for the Agent to turn on, and promotion does not read it. The final and
+to pair the first N gate rounds only. A later gate round's gain is then a
+difference from the **mean of the same-round bases this run already measured**,
+and is marked a **steering signal** -- it is there for the Agent to turn on,
+and promotion does not read it. The mean is used rather than the pre-Agent
+reference round for two reasons: three measurements of the base on this split
+estimate "the base, now" better than one taken before the run started, and the
+signal then stays on one scale instead of changing basis the moment the paired
+budget runs out. Only when this run measured no base of its own does the signal
+fall back to that pre-Agent receipt, and the receipt says which it used and
+over how many measurements. The final and
 repeat arms are always paired, because that is where promotion is decided, and
 an arm that could not be paired carries no gain at all rather than one
 promotion might mistake for a paired difference.
@@ -398,30 +405,59 @@ class OsWorldWeightsAdapter:
         self.paired_state_path = paired_state_path
         self._receipt = None
 
-    def _gate_rounds_scored(self) -> int:
-        """How many gate rounds this run has already scored, across restarts.
+    def _paired_state(self) -> dict[str, object]:
+        """What earlier gate rounds of this run recorded, across restarts.
 
-        On disk rather than in memory: a resumed controller starts a new
-        process, and a counter that reset there would pair the first rounds
+        How many gate rounds were scored, and every same-round base they
+        measured. On disk rather than in memory: a resumed controller starts a
+        new process, and a counter that reset there would pair the first rounds
         again and call them the first rounds.
-        """
-        if self.paired_state_path is None or not self.paired_state_path.is_file():
-            return 0
-        try:
-            scored = json.loads(self.paired_state_path.read_text(encoding="utf-8"))["gate_rounds"]
-            return max(0, int(scored))
-        except (OSError, ValueError, TypeError, KeyError):
-            # An unreadable counter reads as zero, which pairs this round: the
-            # conservative answer costs a pass and never drops a pairing.
-            return 0
 
-    def _record_gate_round(self, scored: int) -> None:
+        Only the gate split's bases are kept here. A held-out round measures a
+        different task set, so pooling its base into the gate's mean would be
+        averaging two different quantities.
+        """
+        empty = {"gate_rounds": 0, "paired_bases": []}
+        if self.paired_state_path is None or not self.paired_state_path.is_file():
+            return empty
+        try:
+            stored = json.loads(self.paired_state_path.read_text(encoding="utf-8"))
+            # ``paired_bases`` may be absent: a run that started before this
+            # file recorded them keeps its count and has no bases to average.
+            return {"gate_rounds": max(0, int(stored["gate_rounds"])),
+                    "paired_bases": [float(value) for value in stored.get("paired_bases") or ()]}
+        except (OSError, ValueError, TypeError, KeyError):
+            # An unreadable counter reads as empty, which pairs this round: the
+            # conservative answer costs a pass and never drops a pairing.
+            return empty
+
+    def _record_gate_round(self, state: Mapping[str, object], *,
+                           paired_base: float | None) -> None:
         if self.paired_state_path is None:
             return
+        bases = [float(value) for value in state["paired_bases"]]
+        if paired_base is not None:
+            bases.append(float(paired_base))
         self.paired_state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.paired_state_path.write_text(
-            json.dumps({"gate_rounds": scored + 1, "paired_base_rounds": self.paired_base_rounds}) + "\n",
-            encoding="utf-8")
+        self.paired_state_path.write_text(json.dumps({
+            "gate_rounds": int(state["gate_rounds"]) + 1,
+            "paired_base_rounds": self.paired_base_rounds,
+            "paired_bases": bases}) + "\n", encoding="utf-8")
+
+    def _steering_baseline(self, state: Mapping[str, object]) -> dict[str, object]:
+        """What a later gate round's gain is a difference from, and how it was arrived at.
+
+        The mean of the same-round bases this run already measured. If a
+        recorded round left no base the mean is over the rounds that have one,
+        and ``n`` says how many that was; with none at all it falls back to the
+        pre-Agent reference receipt, which ``kind`` says. Either way the gain
+        beside it is a steering signal and not a paired difference.
+        """
+        bases = [float(value) for value in state["paired_bases"]]
+        if bases:
+            return {"kind": "mean_of_paired_bases", "n": len(bases),
+                    "value": sum(bases) / len(bases)}
+        return {"kind": "pre_agent_baseline_receipt", "n": 0, "value": self._baseline_score()}
 
     def _pairing(self, *, split: str, reference: bool, form: str, scored: int) -> tuple[bool, str]:
         """Whether this round measures the base again in its own round, and why.
@@ -443,8 +479,8 @@ class OsWorldWeightsAdapter:
         if scored < self.paired_base_rounds:
             return True, ("paired_same_round_base: gate round %d of the first %d, whose spread is "
                           "this run's own noise measurement" % (scored + 1, self.paired_base_rounds))
-        return False, ("steering_signal: compared with the baseline receipt measured in an earlier "
-                       "round, not with a same-round base; promotion does not read it")
+        # ``score`` completes this once it knows which baseline was available.
+        return False, "steering_signal"
 
     def prepare(self, target: Mapping[str, object], *, run_dir: Path) -> Path:
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -479,12 +515,14 @@ class OsWorldWeightsAdapter:
         reference = context.get("purpose") == "reference"
         candidate_path = Path(candidate)
         form, _ = weights_form(candidate_path)
-        scored = self._gate_rounds_scored()
+        state = self._paired_state()
+        scored = int(state["gate_rounds"])
         paired, gain_basis = self._pairing(split=split, reference=reference, form=form, scored=scored)
         results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir, split=split,
                               provenance=context.get("artifact_source"), pair_base=paired)
         metrics = aggregate_task_results(results)
         same_round_base = dict(self.scorer.last_paired)
+        steering = None
         if reference:
             metrics["overall_score_gain"] = 0.0
         elif paired:
@@ -493,9 +531,13 @@ class OsWorldWeightsAdapter:
             metrics["overall_score_gain"] = (metrics["overall_score"]
                                              - float(same_round_base["overall_score"]))
         elif split == self.gate_split and form != "full":
-            # The steering signal: a difference from an earlier round's
-            # baseline, carried so the Agent has something to turn on.
-            metrics["overall_score_gain"] = metrics["overall_score"] - self._baseline_score()
+            # The steering signal: a difference from the bases this run already
+            # measured, carried so the Agent has something to turn on.
+            steering = self._steering_baseline(state)
+            metrics["overall_score_gain"] = metrics["overall_score"] - float(steering["value"])
+            gain_basis = ("steering_signal: %s over %d measurement%s, not a same-round base; "
+                          "promotion does not read it"
+                          % (steering["kind"], steering["n"], "" if steering["n"] == 1 else "s"))
         # Anything else carries no gain at all. A receipt that declares the
         # metric is then refused, which is the point: promotion must stop
         # rather than fall back to a comparison across rounds.
@@ -513,7 +555,11 @@ class OsWorldWeightsAdapter:
              # and whether the gain beside it may decide a promotion.
              "pairing": {"paired": paired, "basis": gain_basis,
                          "gain_is_promotable": bool(reference or paired),
-                         "same_round_base": same_round_base or None},
+                         "same_round_base": same_round_base or None,
+                         # Present only on a round that used one: which
+                         # baseline the steering signal was measured against,
+                         # and over how many same-round bases.
+                         "steering_baseline": steering},
              # Counts and the seal's verdict; never a prompt, a reply or a task name.
              "trajectories": dict(self.scorer.last_trajectories),
              "outcomes": task_outcomes(results)},
@@ -527,8 +573,11 @@ class OsWorldWeightsAdapter:
                                                    encoding="utf-8")
         if not reference and split == self.gate_split:
             # After the receipt is written: a round that failed before this
-            # leaves the paired budget where it was.
-            self._record_gate_round(scored)
+            # leaves the paired budget where it was. Only a gate round's base
+            # joins the mean a later gate round is measured against.
+            self._record_gate_round(state, paired_base=(
+                float(same_round_base["overall_score"])
+                if paired and "overall_score" in same_round_base else None))
         self._receipt = receipt
         return receipt
 
