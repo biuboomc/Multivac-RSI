@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 import uuid
 
 _TURN_TIMEOUT = re.compile(r"timed out after ([0-9]+(?:\.[0-9]+)?) seconds")
@@ -98,10 +99,19 @@ def structure_replacement_count(report) -> int | None:
 
 
 class RuntimeObserver:
-    def __init__(self, host, *, interval_s=5):
+    def __init__(self, host, *, interval_s=5, limits=None):
         if interval_s <= 0:
             raise ValueError("monitor interval must be positive")
         self.host, self.interval = host, interval_s
+        #: This run's ownership limits, so the lock this observer takes is
+        #: bounded by what the run configured rather than by a constant.
+        from rsiplat.run_takeover import DEFAULT_LIMITS
+        self.limits = DEFAULT_LIMITS if limits is None else limits
+        #: The kind of failure that stopped ownership being decided, and when to
+        #: try again. Both exist to keep one wedged lock from writing a journal
+        #: row every few seconds for the length of a run.
+        self._undecided = None
+        self._undecided_until = 0.0
         #: This run's directory, from which the ownership record is read. Kept
         #: here rather than reached through ``host`` so that writing never
         #: depends on more of the Host than observing already does.
@@ -126,25 +136,48 @@ class RuntimeObserver:
         whether or not anything told it to. That is the one mechanism that
         does not depend on a callback having been registered in time.
 
-        If the lock itself cannot be taken the write goes ahead: observation is
-        best-effort and never authoritative, and a run silently losing its own
-        outcome file would be the worse of the two faults.
+        **A lock it could not take is not permission to write.** This used to
+        replace the file anyway, on the grounds that observation is best-effort
+        -- which is the one thing it must not do here: an
+        ``OwnershipLockTimeout`` is precisely the case where a successor may
+        already own this directory, so writing then is writing into somebody
+        else's run without having checked. The write is skipped instead, and
+        the observer keeps going, because a busy lock is not evidence that this
+        run lost anything.
         """
         from rsiplat.run_takeover import write_unless_taken_over
         try:
             written = write_unless_taken_over(self.run_dir, lambda: os.replace(temporary, path),
-                                              what="control/" + path.name)
+                                              what="control/" + path.name, limits=self.limits)
         except Exception as error:  # noqa: BLE001 - see the docstring
-            self.write_error = type(error).__name__
-            os.replace(temporary, path)
-            return True
+            self._undecided_write(type(error).__name__)
+            self._discard(temporary)
+            return False
+        self._undecided = None
         if not written:
             self.disown()
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
+            self._discard(temporary)
         return written
+
+    def _discard(self, temporary) -> None:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+
+    def _undecided_write(self, kind: str) -> None:
+        """Note once that ownership could not be decided, and wait before asking again.
+
+        Each attempt that times out costs a row in the ownership journal
+        (``run_owner_lock_timeout``), and this writer ticks every five seconds:
+        unthrottled, one wedged lock holder would fill that journal for the
+        length of the run. One lock bound of quiet between attempts keeps it to
+        a handful of rows, and the kind is kept so the same outage is not
+        announced twice.
+        """
+        self.write_error = kind
+        self._undecided = kind
+        self._undecided_until = time.monotonic() + self.limits.lock_timeout_s
 
     def disown(self) -> None:
         """Stop writing: this run directory belongs to another controller now.
@@ -164,7 +197,7 @@ class RuntimeObserver:
         self._stop.set()
 
     def _write(self, **fields):
-        if self._disowned:
+        if self._disowned or time.monotonic() < self._undecided_until:
             return
         body = {"schema_version": "rsiplat.monitor.runtime.v1", "pid": os.getpid(),
                 "episode": self.episode, "observed_at": datetime.now(timezone.utc).isoformat(),

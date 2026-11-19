@@ -114,6 +114,14 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
 * **每一个数字都从 `OwnershipLimits` 来，代码里不许有常数**：
   `heartbeat_interval_s` / `expiry_intervals` / `lock_timeout_s` / `lock_poll_s`，
   运行配置里一个可选的 `ownership` 段（`parse_ownership`，非法值在加载时就拒）。
+  **校验不只是"正数"**，因为几个看着无害的数会把整层关掉：
+  非有限值（`inf` / `nan`）和超过 `threading.TIMEOUT_MAX` 的秒数要拒——
+  `Event.wait` 在那之后抛 `OverflowError`，心跳线程静默退出，于是beat、丢失检测、
+  自检查全都没了，而记录看着永远有人握着；`lock_timeout_s` 取 `1e12` 等于回到无上界等待。
+  `expiry_intervals` 至少 2：取 1 的话一次正常抖动就过期，而一拍心跳是一个同时在驱动
+  Agent 会话的进程往共享文件系统写一次。还要交叉检查
+  `lock_timeout_s < heartbeat_interval_s × expiry_intervals`：
+  等锁等得比"自己变得可被接管"还久，这个等待会活过它要去操作的那个认领。
   适合一次 93 小时、30 个评测尝试、跑在共享文件系统上的间隔，不是适合一次冒烟测试的间隔。
   `heartbeat_interval_s` 和 `expiry_intervals` **都写进 `owner.json`**，
   于是 `expiry_s(record)` 按**那次运行自己beat 的策略**判过期，而不是按读的人的默认值——
@@ -163,6 +171,13 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   `control/monitor_runtime.json`，一直到整个 Agent 会话结束——正好是加 `disown` 要修的那个故障。
   现在 `Host.on_ownership_lost` 自己负责两件事：停维护线程、`disown` 绑着的那个 observer。
   一个回调，注册一次，没有窗口。
+* **拿不到锁不等于可以写。** observer 的两次写入遇到 `OwnershipLockTimeout` 时
+  **不写**——那恰恰是"successor 可能已经拥有这个目录"的情形，照写等于不检查归属就写进别人的运行。
+  原先那一版在任何异常下都照写（理由是"观测是 best-effort"），这是唯一不能这么办的地方。
+  不写之后 observer 继续活着（锁忙不是丢了目录的证据），但要**限频**：
+  每次超时都会在所有权台账里留一行 `run_owner_lock_timeout`，而这个写者每 5 秒一拍，
+  不限频一个卡住的持锁者能把台账刷满整次运行。所以一次超时之后静默一个 `lock_timeout_s` 再试。
+  observer 的锁上界也来自运行配置（`RuntimeObserver(host, limits=...)`），不是写死的 30 秒。
 * **observer 的两次写入都在所有权锁下决定**（`run_takeover.write_unless_taken_over`）：
   `control/monitor_runtime.json` 每 5 秒整份替换、`monitor_result.json` 收尾整份替换，
   **先查 `_disowned` 再 `os.replace` 是两步**，心跳落在那个间隙里仍然会往接管者目录里放一个文件。
@@ -208,9 +223,44 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   （每一次beat、每一次认领、每一次交还）都排在它后面，一个慢的文件系统能让
   "给一次已经结束的运行写总结"变成"把自己的心跳拖停"。
   现在 `run_result.stage_result` 在锁外面读和落临时文件，锁里只有一个系统调用。
+  临时文件名里带随机后缀：**pid 不唯一**——同一个节点上两个 pid 命名空间里都可以有 pid 7，
+  前任 `finally` 里的清理会删掉接管者刚落的那份，接管者的 `os.replace` 就失败了。
+
+### 这一层已知的债务
+
+* **同 hostname、不同 pid 命名空间**：心跳过期之后**不要 force 就能接管**
+  （判定走的是"心跳过期 + 同 host"那条），而那个前任可能还活着、还在写。
+  这是存量风险，不是这几轮引入的；hostname 由部署固定、同镜像的每个 pod 都一样，
+  所以今天没有任何可读的 id 能把"同机另一个 pod"和"本机重启后的自己"分开（见上文判定表那一节）。
+  缓解只有两条现成的：拆除写入在锁下被拒，以及 teardown 一开始就停beat 让记录如实过期；
+  真正的解法需要一个比 hostname 更细的"同一个控制器部署"标识，这一层拿不到。
+* `host.close` / `setup.close` / episode 的 `outcome.json` 仍然不过所有权检查
+  （现在挡住的是 `result.json`、`runtime_failure.json`、两个 monitor 文件）。
 * **代际链的顶层在认领之前先查目录是否为空**。原先先认领再查，于是遇到一个已经有运行的目录时，
   这个控制器已经拥有了它——而拥有它正是现在允许它在抛 `ValueError` 的路上
   换掉那次运行的 `control/result.json` 的条件。
+* **`heartbeat.stop()` 在整个 teardown 的最前面，第一句。** 心跳的意义是
+  "这个运行**还在干活**的时候别让 successor 进来"；走到 teardown，活已经干完了，
+  剩下的拆除写入**由所有权锁保护，不再由心跳保护**（`write_if_owned` /
+  `write_unless_taken_over`）。继续beat 下去，一个卡在 join 里出不来的 teardown
+  （评测设备、死 mount）会把记录一直刷新，而判定把"新鲜记录 + 活着的 pid"读成"干活中的控制器"——
+  那个 run 目录就**永远没人能认领**，里面的收据跟着一起锁死。
+  停在这里，记录只是过期，successor 走同机那条普通路就能接管。
+  代价说清楚：teardown 期间 successor 可能在前任还在 drain 的时候启动；
+  而会撞的那些写入现在都在锁下被拒，剩下的（`host.close` 的 ledger 追加、
+  episode `outcome.json` 的排他创建）要么可交错要么盖不掉。
+  **健康的 teardown 是几秒，远在过期窗口之内，所以这一步只在它要管的那种情况下才起作用。**
+* **`run_control ownership` / `run_control disown`**：给运维的两个入口。
+  `ownership` 只读，打印判定、心跳年龄、那个进程的 state 和 `wchan`、
+  以及 `/proc/locks` 里 `owner.lock` 的持有者和排队者——因为"慢"和"卡死"只有人能分辨。
+  `disown`（→ `run_takeover.disown_run`）**只交还目录、不启动任何东西**：
+  `claim_ownership(force=True)` 是"拿走目录**并在里面起一个运行**"，
+  而救一份证据不需要起任何东西。**会beat 的控制器不许手工交还**
+  （`process_alive` / `heartbeat_fresh` 直接拒，让人去 `stop`）——
+  "活着的控制器绝不会被判死"这条不变量对人也成立。
+  谁、为什么、当时的判定全写进 owner 记录本身（`disowned_by` / `disowned_because` /
+  `disowned_verdict`）而不只写台账：下一个读这个目录的人要能分清
+  "控制器自己结束了"和"有人把它交还了"，而只有记录跟着运行走。
 * `release_ownership` 在整个 `finally` 链的**最后，而且在自己的 `finally` 里**：
   目录要等到所有还会往里写的拆除动作（service、setup、monitor 的 close，episode 的 `outcome.json`）
   都做完才算放开，而且**其中任何一个抛异常也要放开**——不放开的话，下一个控制器会被一份
@@ -276,10 +326,13 @@ rsi_id, resolved_sha256, task_id, run_id, recorded_at_wall}`。
   锁被某个卡住的人占着）对主路径**完全不可见**——`failures` 在内存里，`src` 里没有任何读者——
   而盘上的戳停在认领那一刻、三个间隔后老化，于是**同机的 successor 不要 force
   就接管了一个活着、还在干活的运行**，正是这个线程被加进来要防的那件事。
-* **自己的心跳停太久也要在边界上停住**。`Heartbeat.unbeaten_past_takeover`：
-  距上一拍落地超过接管窗口时，`_require_directory` 抛 `OwnershipLost`——
-  措辞和"被接管"分开，因为这里说的是"**任何人都可以**接管了"。
-  继续跑下去才是真正的危险（两个控制器握同一批卡），而心跳失败那么久是文件系统的事实，不是假设。
+* **自己的心跳停太久，是去看一眼的理由，不是停下来的理由。**
+  `Heartbeat.unbeaten_past_takeover` 只负责提问，回答它的是
+  `another_owner(run_dir)`——**盘上确实有别人写的记录**才抛 `OwnershipLost`。
+  只按时钟停是更坏的一种失败：GPFS 抖动 90 秒，一个跑了 93 小时、没人跟它抢的运行会自杀；
+  而且同一个 pid 命名空间里，这种情况下接管者本来也拿不走目录（判定把这个控制器读成活的）。
+  `another_owner` 只在一个方向上说话：没有记录 / 记录是自己写的 / 记录读不出来，全是 False——
+  这三种都不是"目录被拿走了"的证据。
 * 一拍失败（读不到自己的身份、写不进去）就下一拍再试，**每次中断里每种失败记一次**：
   `failures` 里一条（那是整次运行见过的所有种类），
   **所有权台账里一条** `run_heartbeat_failed`，恢复以后再记一条 `run_heartbeat_recovered`

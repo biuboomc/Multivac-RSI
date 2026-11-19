@@ -282,6 +282,51 @@ def stop(site: dict, run_id: str, *, wait_s: float = 0.0, via: str = "command li
             "note": "the controller unwinds through cleanup; a second signal would be fatal"}
 
 
+def _run_directory(site: dict, run_id: str) -> Path:
+    root = site.get("runs_root")
+    if not root or not RUN_ID.fullmatch(run_id):
+        raise ControlError(f"{run_id} is not a run id this site records")
+    run_dir = Path(root) / run_id
+    if not (run_dir / "control").is_dir():
+        raise ControlError(f"{run_id} has no control directory, so it has no ownership record")
+    return run_dir
+
+
+def ownership(site: dict, run_id: str) -> dict:
+    """What this run's ownership record says, and the kernel's words for its controller.
+
+    Read-only, and it exists because of what the verdict cannot decide by
+    itself: a live pid with an expired heartbeat is either a controller doing
+    something slow or one wedged for good, and only a person can tell. So this
+    prints the verdict, the heartbeat's age, the state and ``wchan`` of the
+    recorded process, and -- if an ownership operation is queued -- who holds
+    ``control/owner.lock`` and who is waiting behind it.
+    """
+    from rsiplat.run_takeover import lock_holders, owner_record, owner_verdict
+    run_dir = _run_directory(site, run_id)
+    verdict = owner_verdict(run_dir)
+    return {"run_id": run_id, "run_dir": str(run_dir), "record": owner_record(run_dir),
+            "verdict": verdict, "lock": lock_holders(run_dir),
+            "disownable": verdict["reason"] not in ("process_alive", "heartbeat_fresh")}
+
+
+def disown(site: dict, run_id: str, *, because: str, by: str | None = None) -> dict:
+    """Release a run directory on a person's word, without starting anything in it.
+
+    For the state nothing else can resolve: a controller wedged in its own
+    teardown still holds the directory, and that directory holds the run's
+    receipts. ``--force-takeover`` would take it by launching a run in it,
+    which is not what rescuing evidence needs.
+
+    Refuses a beating controller (see ``run_takeover.disown_run``); who and why
+    are recorded in the ownership record and in the journal.
+    """
+    from rsiplat.run_takeover import disown_run
+    run_dir = _run_directory(site, run_id)
+    released = disown_run(run_dir, by=by or operator(), because=because)
+    return {"run_id": run_id, "run_dir": str(run_dir), "released": released}
+
+
 def clone(site_path: Path, site: dict, run_id: str, new_run_id: str, *,
           check_only: bool = False, repo: Path | None = None) -> dict:
     """Launch again from what an earlier run was launched with."""
@@ -302,5 +347,6 @@ def clone(site_path: Path, site: dict, run_id: str, new_run_id: str, *,
                   check_only=check_only, repo=repo)
 
 
-__all__ = ["ControlError", "clone", "controller", "examples", "fragments", "launch",
-           "launch_inputs", "operator", "plan_launch", "record_stop", "site_profile", "stop"]
+__all__ = ["ControlError", "clone", "controller", "disown", "examples", "fragments", "launch",
+           "launch_inputs", "operator", "ownership", "plan_launch", "record_stop",
+           "site_profile", "stop"]

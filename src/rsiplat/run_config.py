@@ -1240,6 +1240,14 @@ def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
     try:
         return _run_generations(config, adapter_registry=adapter_registry)
     finally:
+        # Before the summary, for the reason given in ``_run_from_config``'s
+        # ``finally``: a beat that outlives the work keeps a wedged teardown
+        # looking like a working controller, and that is the one state nobody
+        # can take over.
+        try:
+            heartbeat.stop()
+        except Exception:  # noqa: BLE001 - the claim still has to go back
+            pass
         try:
             _record_run_result(config, heartbeat=heartbeat)
         finally:
@@ -1684,7 +1692,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         host.start_maintenance()
         _require_directory(heartbeat, "this run's maintenance started")
         from rsiplat.monitoring.runtime import RuntimeObserver
-        monitor_observer = RuntimeObserver(host)
+        monitor_observer = RuntimeObserver(host, limits=limits)
         # Bound before the heartbeat has anything to tell, and before the
         # observer's first write: the announcement happens exactly once, to
         # whatever is registered at that moment, so there is one callback here
@@ -1993,6 +2001,23 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     pass
         raise
     finally:
+        # First of all, before anything that can wedge: stop saying this
+        # controller is alive. The beat exists to keep a successor off a
+        # directory while the run is still *working*, and by here the work is
+        # over -- what remains are teardown writes, and those are guarded by the
+        # ownership lock rather than by the beat. Left beating, a teardown stuck
+        # in a join it cannot leave (an evaluation device, a dead mount) kept the
+        # record fresh for ever, and the verdict reads a fresh record over a live
+        # pid as a working controller: that run directory could then never be
+        # claimed by anybody, with its receipts inside it. Stopped here, the
+        # record simply expires, and a successor takes it over by the ordinary
+        # same-host path. A healthy teardown is seconds, far inside the expiry
+        # window, so this changes nothing except in the case it is for.
+        try:
+            if heartbeat is not None:
+                heartbeat.stop()
+        except Exception:  # noqa: BLE001 - its own try: see release_ownership below
+            pass
         try:
             if failed and host is not None and episode is None and not _lost_ownership(heartbeat):
                 # Initial runs need the same value-free diagnostics as recovery
@@ -2085,6 +2110,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     # Left unreleased, the next controller is refused by a
                     # record whose process is gone.
                     try:
+                        # Already stopped at the top of this ``finally``; this
+                        # is the belt for a run that never got that far.
                         if heartbeat is not None:
                             heartbeat.stop()
                     except Exception:
@@ -2578,16 +2605,20 @@ def _require_directory(heartbeat, before: str) -> None:
         raise OwnershipLost("another controller took this run directory over before %s; stopping "
                             "rather than working on in a directory this one no longer owns" % before)
     if heartbeat is not None and heartbeat.unbeaten_past_takeover:
-        # Not "somebody took it" but "anybody may": nothing has said this run is
-        # alive for longer than the window after which a controller on this host
-        # claims the directory without a force. Carrying on is how two
-        # controllers end up holding one run's cards, and the beat failing for
-        # that long is a filesystem fact, not a hypothesis.
-        raise OwnershipLost("this run's heartbeat has not landed for %.0fs, longer than the window "
-                            "after which another controller on this host may claim the directory "
-                            "without a force; stopping before %s rather than working on in a "
-                            "directory that may already have a successor"
-                            % (heartbeat.unbeaten_s, before))
+        # A stale beat is a reason to look, never a reason to stop. This used to
+        # raise on the clock alone, and that is a worse failure than the one it
+        # was guarding: a filesystem unwell for ninety seconds would have killed
+        # a 93-hour run that nothing was competing for -- and in the same pid
+        # namespace a successor could not have taken the directory anyway, since
+        # the verdict reads this controller as alive. So the staleness only
+        # prompts the one question that can answer itself: is somebody else's
+        # claim actually on disk?
+        from rsiplat.run_takeover import another_owner
+        if another_owner(heartbeat.run_dir):
+            raise OwnershipLost("this run's heartbeat has not landed for %.0fs and another "
+                                "controller's claim is now on disk; stopping before %s rather "
+                                "than working on in a directory this one no longer owns"
+                                % (heartbeat.unbeaten_s, before))
 
 
 def _record_run_result(config, *, heartbeat=None) -> None:

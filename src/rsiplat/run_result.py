@@ -48,6 +48,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from pathlib import Path
 
 from rsiplat import outcome_classes
@@ -920,7 +921,11 @@ def stage_result(run: Path, result, destination: Path | None = None):
     run = Path(run)
     target = Path(destination) if destination is not None else run / RESULT_FILE
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    # A pid is not unique: two controllers in different pid namespaces on one
+    # node can both be pid 7, and the predecessor's ``finally`` would then
+    # delete the successor's staged file -- whose ``os.replace`` fails. The
+    # random half makes the name this process's alone.
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:12]}.tmp")
     temporary.write_text(json.dumps(result, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
     return temporary, target
 

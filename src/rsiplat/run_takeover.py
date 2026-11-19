@@ -112,12 +112,38 @@ class OwnershipLimits:
     lock_poll_s: float = LOCK_POLL_S
 
     def __post_init__(self):
+        import math
+        import threading
         for name in ("heartbeat_interval_s", "expiry_intervals", "lock_timeout_s", "lock_poll_s"):
             value = getattr(self, name)
-            if type(value) not in (int, float) or not value > 0:
-                raise ValueError("ownership %s must be a positive number" % name)
+            if type(value) not in (int, float) or not value > 0 or not math.isfinite(value):
+                raise ValueError("ownership %s must be a positive finite number" % name)
+            # A number nobody can wait for is not a long wait, it is a broken
+            # one: ``Event.wait`` raises OverflowError past this, which killed
+            # the heartbeat thread silently -- no beats, no lost detection, no
+            # self-check, and a record that looks held for ever. ``inf`` is the
+            # same thing with a friendlier spelling.
+            if name != "expiry_intervals" and value > threading.TIMEOUT_MAX:
+                raise ValueError("ownership %s cannot exceed threading.TIMEOUT_MAX (%r)"
+                                 % (name, threading.TIMEOUT_MAX))
+        if self.expiry_intervals < 2:
+            # One interval means a single late beat expires the run, and a beat
+            # is a write to a shared filesystem from a process that is also
+            # driving an Agent session. Two is the minimum at which the
+            # expiry means "several beats in a row did not land".
+            raise ValueError("ownership expiry_intervals must be at least 2")
         if self.lock_poll_s > self.lock_timeout_s:
             raise ValueError("ownership lock_poll_s cannot exceed lock_timeout_s")
+        if self.lock_timeout_s >= self.heartbeat_interval_s * self.expiry_intervals:
+            # Waiting for the lock longer than the window after which this run
+            # becomes takeable means waiting past the point where somebody else
+            # may own the directory -- the wait would outlive the claim it is
+            # waiting to act on. A run that wants a short interval has to say
+            # what its lock bound is as well.
+            raise ValueError("ownership lock_timeout_s (%r) must be shorter than "
+                             "heartbeat_interval_s x expiry_intervals (%r)"
+                             % (self.lock_timeout_s,
+                                self.heartbeat_interval_s * self.expiry_intervals))
 
 
 #: What a run that says nothing about ownership gets.
@@ -638,6 +664,25 @@ def claim_ownership(run_dir, *, force: bool = False, limits=None) -> dict:
         return record
 
 
+def another_owner(run_dir) -> bool:
+    """True only when the record on disk was provably written by a different process.
+
+    Deliberately one-sided. No record, a record this process wrote, a record
+    nobody can read: all False, because none of them is evidence that this
+    directory has been taken away. Only "somebody else's claim is on disk" is.
+
+    This is what a controller asks when its own beats have stopped landing.
+    Staleness on its own says nothing about who owns the directory -- the
+    filesystem being unwell for two minutes is not a takeover, and a run that
+    stopped itself on the clock alone would be a 93-hour run killed by a GPFS
+    wobble. So the stale beat is the prompt to look, and the look decides.
+    """
+    record = owner_record(run_dir)
+    if record is None:
+        return False
+    return _written_by_this_process(record) is False
+
+
 def owns(run_dir) -> bool:
     """True when the record on disk is this very process -- and provably so."""
     return _is_this_process(owner_record(run_dir)) is True
@@ -780,6 +825,54 @@ def release_ownership(run_dir, *, limits=None) -> bool:
         _write_owner(run_dir, record)
         _append_history(run_dir, {"event": "run_owner_released", "released": record})
         return True
+
+
+def disown_run(run_dir, *, by: str, because: str, limits=None) -> dict:
+    """Mark this run directory as nobody's, on a person's word, and record whose.
+
+    Not a takeover: nothing is launched and no claim is made. This is the way
+    back from the one state the automatic rules cannot resolve -- a controller
+    whose main thread is wedged somewhere it will not return from, holding a
+    directory whose receipts somebody needs. ``claim_ownership(force=True)``
+    gets the directory *and starts a run in it*; there is no reason to start
+    anything in order to rescue evidence, so this is the entry point that does
+    only the releasing.
+
+    A **beating** controller is never released this way. If its heartbeat is
+    fresh, or its own pid is alive and beating, the run is working and the
+    thing to do is stop it (``run_control.stop``) -- the invariant that a live
+    controller is never taken away holds for people too, not only for code.
+
+    Who and why go into the record itself (``disowned_by``,
+    ``disowned_because``), not only into the journal: the next reader of that
+    directory has to be able to tell a controller that finished from one a
+    person released, and only the record travels with the run.
+    """
+    if not isinstance(by, str) or not by.strip():
+        raise ValueError("a forced release has to name who is doing it")
+    if not isinstance(because, str) or not because.strip():
+        raise ValueError("a forced release has to say why; it is a human decision on record")
+    with _owner_lock(run_dir, limits=limits, operation="disown"):
+        record = _owner_document(run_dir)
+        if record.get("released_at_wall") is not None:
+            return record  # already nobody's; saying so twice records nothing new
+        verdict = owner_verdict(run_dir)
+        if verdict["reason"] in ("process_alive", "heartbeat_fresh"):
+            raise OwnershipRefused(
+                "this run is beating (%s, heartbeat %ss old); a working controller is not "
+                "released by hand -- stop the run instead"
+                % (verdict["reason"], verdict.get("heartbeat_age_s")))
+        released = {**record, "released_at_wall": now_wall(), "disowned_by": by.strip(),
+                    "disowned_because": because.strip(),
+                    "disowned_verdict": verdict["reason"]}
+        _write_owner(run_dir, released)
+        _append_history(run_dir, {"event": "run_owner_disowned", "by": by.strip(),
+                                  "because": because.strip(), "released": released,
+                                  "verdict": {key: verdict[key] for key
+                                              in ("reason", "heartbeat_age_s", "same_host",
+                                                  "pid_comparable", "process_condition")
+                                              if key in verdict}})
+        return released
 
 
 class OwnershipLost(RuntimeError):
@@ -1042,7 +1135,7 @@ __all__ = ["HEARTBEAT_EXPIRY_INTERVALS", "HEARTBEAT_INTERVAL_S", "HISTORY_FILE",
            "write_if_owned", "write_unless_taken_over", "process_condition",
            "OwnershipLimits", "OwnershipLockTimeout",
            "DEFAULT_LIMITS", "LOCK_TIMEOUT_FILE", "LOCK_TIMEOUT_S", "LOCK_POLL_S",
-           "lock_holders", "parse_ownership",
+           "lock_holders", "parse_ownership", "another_owner", "disown_run",
            "claim_ownership", "expiry_s", "machine_id", "now_wall", "only_ownership_records",
            "owner_record", "owner_verdict", "owns", "pid_namespace", "process_start_ticks",
            "reclaim_open_leases", "release_ownership"]
