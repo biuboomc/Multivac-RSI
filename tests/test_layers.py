@@ -1353,7 +1353,8 @@ def test_each_boundary_is_one_lap_of_the_declared_cycle(tmp_path):
     coordinator.commit("# base v1 written by the layer")
     deadline = time.monotonic() + 5
     laps = coordinator.root / "laps.jsonl"
-    while time.monotonic() < deadline and not laps.is_file():
+    # The writer opens the file before its line is flushed: wait for a whole line, not the file.
+    while time.monotonic() < deadline and not (laps.is_file() and laps.read_text().endswith("\n")):
         time.sleep(0.02)
     lap, = [json.loads(line) for line in laps.read_text().splitlines()]
     assert [(row["step"], row["operation"]) for row in lap["steps"]] == [
