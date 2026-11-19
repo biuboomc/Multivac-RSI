@@ -81,7 +81,13 @@ NAMES = sorted(UPSTREAM)
 UPSTREAM_COMMIT = "ff377f3b92966383d262c957740f797bec5a6add"
 UPSTREAM_REPOSITORY = "https://github.com/MasterAI-EAM/ai-scientists-last-exam"
 #: Found rather than listed, so a fifth AISLE package cannot arrive unpinned.
-AISLE_PACKAGES = sorted(p for p in PACKAGES.glob("aisle_*") if p.is_dir())
+AISLE_FOUND = sorted(p for p in PACKAGES.glob("aisle_*") if p.is_dir())
+#: A draft package carries no ``task_spec.json`` yet -- ``docs/TASK_PACKAGE_FORMAT.md``
+#: exempts ``package_kind: "draft"`` from the format -- so the figures below have
+#: nothing to check against. Each draft is named here instead, so one cannot sit
+#: unnoticed, and the moment it declares itself a task it has to join ``UPSTREAM``.
+AISLE_DRAFTS = {"aisle_color_4targets_closedloop"}
+AISLE_PACKAGES = [p for p in AISLE_FOUND if p.name not in AISLE_DRAFTS]
 WITH_A_STACK = [name for name in NAMES if UPSTREAM[name]["packages"]]
 STDLIB_ONLY = [name for name in NAMES if not UPSTREAM[name]["packages"]]
 
@@ -227,9 +233,15 @@ def test_the_pinned_figures_cover_every_aisle_package():
 
     Discovered by glob, so adding a fifth AISLE package fails here until its
     upstream task path, packages, deadline and action limit are written down.
+    A package still under construction says so in its manifest and is listed in
+    ``AISLE_DRAFTS``; promoting it to a task brings it back to this table.
     """
     assert len(AISLE_PACKAGES) >= 4
     assert {path.name for path in AISLE_PACKAGES} == set(UPSTREAM)
+    kinds = {path.name: json.loads((path / "manifest.json").read_text(encoding="utf-8"))["package_kind"]
+             for path in AISLE_FOUND}
+    assert {name for name, kind in kinds.items() if kind == "draft"} == AISLE_DRAFTS, (
+        "a draft AISLE package is unlisted above, or a listed one is no longer a draft")
 
 
 @pytest.mark.parametrize("name", NAMES)
