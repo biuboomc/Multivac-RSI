@@ -11,8 +11,12 @@ from rsiplat.task_setups.configured import ConfiguredTaskSetup
 from test_configured_task_setup import _options, _package, plugin  # noqa: F401  (fixture)
 
 
-def _run(tmp_path, final):
+def _run(tmp_path, final, *, evaluator=None):
     config, package = _package(tmp_path)
+    if evaluator is not None:
+        # The fixture evaluator scores a constant; a test about what pairs with
+        # what needs a different number per measurement.
+        (tmp_path / "evaluate.py").write_text(evaluator, encoding="utf-8")
     options = _options(tmp_path)
     options["final"] = final
     setup = ConfiguredTaskSetup(**options)

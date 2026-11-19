@@ -820,8 +820,12 @@ def receipts(run: Path) -> list:
         for marker in sorted(root.glob("*/" + SAME_CANDIDATE_FILE)):
             same = _load(marker)
             first = same.get("same_candidate_as") if isinstance(same, dict) else None
+            at = same.get("receipt_dir") if isinstance(same, dict) else None
+            # The directory that measurement wrote, which with ``final.repeats``
+            # is ``label.repeat-k`` rather than the bare label.
+            where = at if isinstance(at, str) and at and "/" not in at else first
             label = marker.parent.name
-            measured = next((row for row in out if row["final"] and row["where"] == f"{base}/{first}"), None)
+            measured = next((row for row in out if row["final"] and row["where"] == f"{base}/{where}"), None)
             if not isinstance(first, str) or measured is None:
                 continue
             out.append({**measured, "label": label, "same_candidate_as": first,

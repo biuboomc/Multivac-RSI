@@ -545,6 +545,11 @@ def plugin_opening_brief(plugin, context, package_brief: str, parts: list) -> li
     return list(hook(context, package_brief, list(parts))) if callable(hook) else parts
 
 
+def _receipt_label(label: str, repeat: int) -> str:
+    """Where one measurement of ``label`` leaves its receipt (``DesignatedCandidate.receipt_label``)."""
+    return label if repeat == 1 else "%s.repeat-%d" % (label, repeat)
+
+
 def _mean_metrics(rounds) -> dict:
     """One scalar per metric over repeated measurements of one label.
 
@@ -727,6 +732,12 @@ class ConfiguredTaskSetup:
             candidates = self.final_config.get("candidates", ["selected"])
             if not candidates or any(label != "selected" and label not in self.references_config for label in candidates):
                 raise ValueError("final.candidates must name selected or declared references")
+            if any(".repeat-" in str(label) for label in candidates):
+                # ``label.repeat-k`` is where repeat k of ``label`` keeps its
+                # receipt, so a label spelled that way would share a directory
+                # with another label's measurement.
+                raise ValueError("final.candidates labels cannot contain '.repeat-': that is where a "
+                                 "repeated measurement of another label keeps its receipt")
         self.evaluation_config = dict(evaluation)
         self._plugin = None
         if not needs_package_root(evaluation["plugin"]):
@@ -1793,13 +1804,32 @@ class ConfiguredTaskSetup:
             monitor=Monitor(journal=host.trajectory_journal(), rules=self.broker.monitor.rules))
         self._stamp_observation(final)
         repeats = int(self.final_config.get("repeats", 1))
+        candidates = list(self.final_config.get("candidates", ["selected"]))
+        try:
+            paired_reference = self._paired_reference_label(candidates)
+        except ValueError as error:
+            # Refused before anything is measured: a protocol that pairs its
+            # arms item by item and cannot say which measurement pairs with
+            # which would otherwise report a comparison nobody declared.
+            final.close()
+            return {"ok": False, "reason": "fixed final protocol cannot pair its arms",
+                    "error": str(error), **annotations}
         metrics, same_candidate_as, rounds = {}, {}, {}
         try:
-            for label, index in [(name, step) for name in self.final_config.get("candidates", ["selected"])
-                                 for step in range(1, repeats + 1)]:
+            # Repeat-major: repeat 1 measures the reference and then the
+            # candidate, repeat 2 does it again, and so on. Label-major would
+            # run every reference measurement before any candidate one, and
+            # then "the reference" a candidate is paired with could only be
+            # the last of them -- k candidate measurements against one
+            # reference measurement, with the reference's own spread thrown
+            # away.
+            for index, label in [(step, name) for step in range(1, repeats + 1) for name in candidates]:
                 phase = label if repeats == 1 else "%s repeat %d" % (label, index)
                 try:
-                    designated = self._designate(label, target, repeat=index)
+                    designated = self._designate(
+                        label, target, repeat=index,
+                        paired_with=(None if paired_reference is None or label != "selected"
+                                     else _receipt_label(paired_reference, index)))
                     answer = final.submit_attempt(
                         {"kind": designated.kind, "resume": bool(host.resumed)},
                         designated=designated)
@@ -1899,7 +1929,7 @@ class ConfiguredTaskSetup:
             out["practice_carryover"] = found
         return out
 
-    def _designate(self, label, target, *, repeat: int = 1):
+    def _designate(self, label, target, *, repeat: int = 1, paired_with: str | None = None):
         """The designated candidate a final or report session measures under ``label``.
 
         ``selected`` is the Agent's selection. When that selection is a kept
@@ -1938,7 +1968,8 @@ class ConfiguredTaskSetup:
         # what the evaluator fingerprints; a plugin whose digest is the
         # platform's (most of them) declares one identity, not two.
         return DesignatedCandidate(
-            label=label, repeat=repeat, attempt_id=str(identity["attempt_id"] or label),
+            label=label, repeat=repeat, paired_with=paired_with,
+            attempt_id=str(identity["attempt_id"] or label),
             kind=str(identity["kind"] or target.get("candidate_kind") or ""),
             source_path=source, recorded_sha256=str(identity["recorded_sha256"]),
             candidate_sha256=self._digest(source),
@@ -1948,6 +1979,28 @@ class ConfiguredTaskSetup:
             # provenance its trusted handoff recorded; the evaluator
             # re-authorizes it as it did at the gate. A reference has none.
             provenance={} if reference_id is not None else identity.get("provenance") or {})
+
+    def _paired_reference_label(self, candidates) -> str | None:
+        """The reference label a paired evaluation compares ``selected`` against.
+
+        An evaluation whose metric pairs the arms item by item says so
+        (``paired_reference_required`` on the evaluation plugin). It then needs
+        one reference, measured before the candidate in every repeat, because
+        the candidate's measurement reads the reference's own per-item records.
+        Nothing else is refused: an evaluation that needs no pairing keeps
+        every order it ever had, and None means no pairing.
+        """
+        if not getattr(self.plugin, "paired_reference_required", False) or "selected" not in candidates:
+            return None
+        references = [name for name in candidates if name != "selected"]
+        if len(references) != 1:
+            raise ValueError("this evaluation pairs the arms item by item, so final.candidates names "
+                             "exactly one reference beside selected; found "
+                             + (", ".join(references) if references else "none"))
+        if candidates.index(references[0]) > candidates.index("selected"):
+            raise ValueError("this evaluation pairs the arms item by item, so final.candidates measures "
+                             + references[0] + " before selected")
+        return references[0]
 
     def _report_targets(self, host, package):
         """Score the final candidates on each ``final.report_targets`` set, for the record only.

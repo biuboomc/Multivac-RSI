@@ -350,6 +350,14 @@ class DesignatedCandidate:
     #: its own receipt directory and attempt id, so none overwrites or adopts
     #: another. Everything about the candidate is unchanged between them.
     repeat: int = 1
+    #: The receipt label of the measurement this one is compared against, for
+    #: an evaluation whose metric pairs two arms item by item. The protocol
+    #: names it, because only the protocol knows which measurement of the
+    #: reference belongs to this measurement of the candidate: with repeats,
+    #: ``selected`` repeat 2 pairs with the reference's repeat 2, and a file
+    #: the reference rounds overwrite in turn cannot say that. None when the
+    #: evaluation needs no pairing or this is the reference itself.
+    paired_with: str | None = None
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", str(self.label or "")):
@@ -377,6 +385,11 @@ class DesignatedCandidate:
         object.__setattr__(self, "provenance", freeze_json(dict(self.provenance or {})))
         if isinstance(self.repeat, bool) or not isinstance(self.repeat, int) or not 1 <= self.repeat <= 32:
             raise ValueError("a designated candidate's repeat index must be an integer from 1 to 32")
+        if self.paired_with is not None and not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", str(self.paired_with)):
+            raise ValueError("a designated candidate's paired_with must be a safe receipt label")
+        if self.paired_with is not None and self.paired_with == self.receipt_label:
+            raise ValueError("a designated candidate cannot be paired with itself")
 
     @property
     def receipt_label(self) -> str:
@@ -393,7 +406,8 @@ class DesignatedCandidate:
                 "recorded_sha256": self.recorded_sha256,
                 "candidate_sha256": self.candidate_sha256, "purpose": self.purpose,
                 "reference_id": self.reference_id, "provenance": thaw_json(self.provenance),
-                **({"repeat": self.repeat} if self.repeat != 1 else {})}
+                **({"repeat": self.repeat} if self.repeat != 1 else {}),
+                **({"paired_with": self.paired_with} if self.paired_with is not None else {})}
 
 
 @dataclass
@@ -1988,6 +2002,18 @@ class EvalBroker:
         resume = req.get("resume", False)
         if not isinstance(resume, bool):
             raise EvalBrokerError("resume must be boolean", "policy")
+        paired_run_dir = None
+        if designated.paired_with is not None:
+            # An evaluation whose metric pairs the two arms item by item reads
+            # the other arm's own per-item records, so that measurement has to
+            # exist first. Refused here, before the attempt id is claimed and
+            # the call billed, so the label stays free for a protocol that
+            # measures its reference and asks again.
+            paired_run_dir = self._run_root() / designated.paired_with
+            if not paired_run_dir.is_dir():
+                raise EvalBrokerError(
+                    "the %r measurement this candidate is paired with has not been made"
+                    % designated.paired_with, "policy")
         path = designated.source_path
         if not path.exists():
             raise EvalBrokerError(
@@ -2112,6 +2138,13 @@ class EvalBroker:
             # A handed-off artifact keeps the provenance its trusted handoff
             # recorded; the evaluator re-authorizes it as it did at the gate.
             context["artifact_source"] = thaw_json(designated.provenance)
+        if paired_run_dir is not None:
+            # Which measurement this one is compared against, by the directory
+            # that measurement wrote. An evaluation that pairs its arms item by
+            # item reads the other arm's own records from here instead of a
+            # shared file every reference round overwrites.
+            context["paired_reference"] = {"receipt_label": designated.paired_with,
+                                           "run_dir": str(paired_run_dir)}
         target["execution_context"] = context
         try:
             retained = run_dir / "backend_state.json"
@@ -2210,11 +2243,17 @@ class EvalBroker:
                 "the %r final receipt directory already holds evidence; a fresh "
                 "measurement would overwrite a sealed result" % designated.label, "runtime")
         first = str(same["label"])
+        # Where that measurement actually wrote, which is the label's own
+        # directory for a single measurement and ``label.repeat-k`` for repeat
+        # k. Recording the bare label instead sent every reader of repeat k to
+        # repeat 1's receipt -- a different measurement of the same bytes, with
+        # its own number.
+        first_receipt = Path(str(same.get("receipt_dir") or "")).name or first
         record = {"schema": "rsiplat.final.same_candidate.v1", "label": designated.label,
                   "same_candidate_as": first, "attempt_id": same["attempt_id"],
                   "source_attempt_id": designated.attempt_id,
                   "candidate_sha256": designated.candidate_sha256, "recorded_sha256": measured,
-                  "receipt_dir": first}
+                  "receipt_dir": first_receipt}
         run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / SAME_CANDIDATE_FILE).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n",
                                                    encoding="utf-8")
