@@ -1057,6 +1057,14 @@ class RunConfig:
         lengths = self._lengths_the_platform_reads()
         if not lengths:
             return {}
+        from rsiplat.training_launch import parse_sequence_length_floor
+
+        declined = parse_sequence_length_floor(thaw_json(self.training) if self.training else {})
+        if declined is not None:
+            # Recorded, not skipped: the launch report carries that the bound
+            # was not checked and the reason the configuration gave, so an
+            # operator reading it sees the decision rather than an absence.
+            return {"checked": False, "reason": declined["reason"], "declared": lengths}
         try:
             floor = _readiness_floor(self, setup)
             for where, value in sorted(lengths.items()):
@@ -1064,7 +1072,7 @@ class RunConfig:
         except TrainingInputError as error:
             from rsiplat import launch_readiness as readiness
             raise readiness.LaunchRefusal(str(error))
-        return {"floor": floor, "declared": lengths}
+        return {"checked": True, "floor": floor, "declared": lengths}
 
     def _training_adapters(self):
         """Every training library this run permits, built as the run builds them.

@@ -263,9 +263,47 @@ class TrainingRecipePolicy:
         return result
 
 
-#: Where a configuration states the longest episode its evaluation allows.
-#: Read in this order; the first one present is the bound.
-EVALUATION_FLOOR_FIELDS=(('serve','context'),('serve','max_model_len'),('context',),('max_model_len',))
+#: Where a configuration states the longest episode its evaluation allows --
+#: and, for each, the code that passes that number to the server, because a
+#: bound nobody passes is a bound nothing obeys:
+#:
+#: * ``serve.context`` -- the OSWorld harness, ``target_serving.py``'s
+#:   ``--max-model-len``, re-checked against the served model's own card;
+#: * ``proxy.max_context`` -- harbor, ``harbor_weights.py``'s
+#:   ``--max-model-len``. This is the field the AIME lane's runs really use;
+#: * ``context`` / ``max_model_len`` -- a plugin that names it plainly.
+#:
+#: ``candidate_service.server_args`` and ``serve.server_args`` are read too,
+#: because AISLE states its bound as the literal ``--max-model-len`` flag in
+#: that list and the list is handed to vLLM verbatim. A flag is as enforced as
+#: a number can get: it *is* the thing the server is told.
+EVALUATION_FLOOR_FIELDS=(('serve','context'),('proxy','max_context'),('serve','max_model_len'),
+                         ('context',),('max_model_len',))
+#: Argument lists passed to the server as they stand.
+EVALUATION_FLOOR_ARGV=(('candidate_service','server_args'),('serve','server_args'))
+MODEL_LEN_FLAGS=('--max-model-len','--max_model_len')
+
+
+def _argv_model_len(options):
+    """``--max-model-len`` out of an argument list a configuration hands over."""
+    out=[]
+    for path in EVALUATION_FLOOR_ARGV:
+        node=options
+        for key in path:
+            node=node.get(key) if isinstance(node,Mapping) else None
+        if not isinstance(node,(list,tuple)):continue
+        items=[str(item) for item in node]
+        for index,item in enumerate(items):
+            name=item.split('=',1)[0]
+            if name not in MODEL_LEN_FLAGS:continue
+            raw=item.split('=',1)[1] if '=' in item else (items[index+1] if index+1<len(items) else '')
+            try:
+                value=int(str(raw).strip())
+            except ValueError:
+                raise TrainingInputError('.'.join(path)+' passes '+name+' '+repr(raw)
+                                         +', which is not a length')
+            if value>0:out.append(value)
+    return out
 
 
 def evaluation_sequence_floor(options):
@@ -281,17 +319,27 @@ def evaluation_sequence_floor(options):
     if not isinstance(options,Mapping):
         raise TrainingInputError('the evaluation declares no options, so nothing states the '
                                  'longest episode it allows')
+    found=[]
     for path in EVALUATION_FLOOR_FIELDS:
         node=options
         for key in path:
             node=node.get(key) if isinstance(node,Mapping) else None
         if type(node) is int and node>0:
-            return node
+            found.append(node)
+    found.extend(_argv_model_len(options))
+    if found:
+        # The smallest, when a configuration states it in more than one place:
+        # whichever the server is told, an episode longer than the smallest
+        # stated bound is one some part of this evaluation will not accept.
+        return min(found)
     raise TrainingInputError(
         'this evaluation states no context bound, so there is nothing to require the training '
         'sequence length to cover; declare one of '
         +', '.join('.'.join(path) for path in EVALUATION_FLOOR_FIELDS)
-        +' in the evaluation options')
+        +', a --max-model-len in '
+        +' or '.join('.'.join(path) for path in EVALUATION_FLOOR_ARGV)
+        +', or state in writing that this run does not need the bound '
+        '(training.sequence_length_floor {"applies": false, "reason": ...})')
 
 
 def check_training_sequence_length(recipe,*,floor,where=''):

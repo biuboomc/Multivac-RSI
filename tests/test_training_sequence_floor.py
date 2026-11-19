@@ -143,3 +143,120 @@ def test_the_action_refuses_a_floor_that_is_not_a_length(prepared):
                        workroot=host.run_dir, run_dir=host.run_dir / "control/training",
                        journal=host.trajectory_journal(), startup_authority={},
                        sequence_length_floor=0)
+
+
+# --------------------- the bound is read where the server is actually told it
+def test_the_bound_is_read_from_the_field_each_evaluation_enforces():
+    """Four evaluations, four places, each one the number vLLM is handed.
+
+    A canonical field would have been a bound nobody passes. Measured against
+    the code that launches each server:
+
+    * ``serve.context`` -- the OSWorld harness passes it as ``--max-model-len``
+      in ``target_serving.py`` and then checks the served model's own card
+      reports that number;
+    * ``proxy.max_context`` -- harbor passes it as ``--max-model-len`` in
+      ``harbor_weights.py``. This is the field the AIME runs really use, and a
+      ``serve.context`` added to one of those configurations to satisfy this
+      check would have gone unread;
+    * ``candidate_service.server_args`` -- AISLE states it as the literal
+      ``--max-model-len`` flag, and the list is handed to vLLM as it stands.
+    """
+    assert evaluation_sequence_floor({"serve": {"context": 65536}}) == 65536
+    assert evaluation_sequence_floor({"proxy": {"max_context": 131072}}) == 131072
+    assert evaluation_sequence_floor(
+        {"candidate_service": {"server_args": ["--max-model-len", "131072",
+                                               "--gpu-memory-utilization", "0.85"]}}) == 131072
+    assert evaluation_sequence_floor({"serve": {"server_args": ["--max-model-len=8192"]}}) == 8192
+
+
+def test_the_smallest_stated_bound_wins_when_a_configuration_states_several():
+    """Whichever the server is told, an episode past the smallest is refused somewhere."""
+    assert evaluation_sequence_floor(
+        {"serve": {"context": 65536}, "proxy": {"max_context": 131072}}) == 65536
+
+
+def test_a_model_length_flag_that_is_not_a_length_is_refused():
+    with pytest.raises(TrainingInputError, match="is not a length"):
+        evaluation_sequence_floor({"serve": {"server_args": ["--max-model-len", "lots"]}})
+
+
+# ----------------------------------------- declining the bound, in writing
+def test_a_run_may_decline_the_bound_only_in_writing():
+    from rsiplat.training_launch import parse_sequence_length_floor
+
+    assert parse_sequence_length_floor({}) is None
+    declined = parse_sequence_length_floor(
+        {"sequence_length_floor": {"applies": False, "reason": "a library comparison"}})
+    assert declined == {"applies": False, "reason": "a library comparison"}
+
+
+def test_declining_without_a_reason_is_refused():
+    """A run that switches off a check has to say why, where a reader will find it."""
+    from rsiplat.training_launch import parse_sequence_length_floor
+
+    for body in ({"applies": False}, {"applies": False, "reason": ""},
+                 {"applies": False, "reason": "   "}, {"applies": False, "reason": 7},
+                 {"reason": "no applies key"}, "not an object", True):
+        with pytest.raises(ValueError):
+            parse_sequence_length_floor({"sequence_length_floor": body})
+
+
+def test_there_is_no_form_that_supplies_a_number():
+    """The bound belongs to the evaluation, not to the training block.
+
+    A training block able to name its own floor would be naming the thing it is
+    measured against, which is the same shape of mistake as a subject setting
+    its own passing mark.
+    """
+    from rsiplat.training_launch import parse_sequence_length_floor
+
+    for body in ({"applies": True, "reason": "x"}, {"applies": False, "reason": "x", "value": 4096},
+                 {"value": 4096}):
+        with pytest.raises(ValueError):
+            parse_sequence_length_floor({"sequence_length_floor": body})
+
+
+def test_the_agent_cannot_be_given_the_power_to_decline_it():
+    """A mutable pointer into the decline would hand the subject the off switch.
+
+    The bound exists to stop an Agent lowering what it trains on below what it
+    is measured on. An Agent that could write ``sequence_length_floor`` would
+    not need to lower max_length at all -- it would turn off the check instead,
+    and every receipt would still look correct.
+    """
+    from rsiplat.training_launch import parse_sequence_length_floor
+
+    for pointer in ("/sequence_length_floor", "/sequence_length_floor/applies",
+                    "/sequence_length_floor/reason"):
+        with pytest.raises(ValueError, match="cannot be a mutable field"):
+            parse_sequence_length_floor({
+                "sequence_length_floor": {"applies": False, "reason": "x"},
+                "mutable_fields": [pointer]})
+
+
+def test_the_committed_configuration_that_declines_gives_its_reason():
+    """``val_gpqa_two_training_libraries`` is the one that declines, and says why."""
+    import json
+    from pathlib import Path
+
+    from rsiplat.training_launch import parse_sequence_length_floor
+
+    root = Path(__file__).resolve().parents[1] / "examples/run_configs"
+    declining = {}
+    for path in sorted(root.glob("*.json")):
+        body = json.loads(path.read_text(encoding="utf-8"))
+        training = body.get("training")
+        if not isinstance(training, dict):
+            continue
+        out = parse_sequence_length_floor(training)
+        if out is not None:
+            declining[path.stem] = out["reason"]
+    assert set(declining) == {"val_gpqa_two_training_libraries"}, (
+        "a run declining this bound is a decision somebody should see, so the set of them is "
+        "named here: %s" % sorted(declining))
+    reason = declining["val_gpqa_two_training_libraries"]
+    # Not a placeholder: it says what the run is and what the evaluation does.
+    assert "two-library comparison" in reason
+    assert "--max-model-len" in reason
+    assert len(reason) > 120

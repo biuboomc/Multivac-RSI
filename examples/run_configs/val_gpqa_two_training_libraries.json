@@ -138,6 +138,10 @@
     }
   },
   "training": {
+    "sequence_length_floor": {
+      "applies": false,
+      "reason": "a two-library comparison, not a run that serves long episodes: the trl arm trains on CPU (gpu 0, cpu 4) for 10 steps at max_length 512, and what is measured is whether two training libraries produce comparable results on the same data, not whether the resulting weights handle an episode the length of the evaluation context. The GPQA weights evaluation also passes no --max-model-len at all (rsibench_gpqa_weights.py builds its argv through rsiplat/serve.py's build_vllm_serve_argv, which has no such parameter), so the context it allows is whatever the served checkpoint states and no number in this configuration governs it."
+    },
     "adapter_config": {
       "adapter": "llamafactory",
       "version": "0.9.3",
