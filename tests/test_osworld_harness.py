@@ -1112,3 +1112,40 @@ def test_a_pairing_the_protocol_names_badly_is_refused(tmp_path):
         {"evaluator_fingerprint": "someone-else", "metrics": {"overall_score": 0.1}}), encoding="utf-8")
     with pytest.raises(ValueError, match="paired reference receipt was measured under a different protocol"):
         _score({"receipt_label": "other", "run_dir": str(other)}, "c")
+
+
+def test_an_outer_osworld_builder_that_runs_out_of_its_own_time_is_a_scored_zero(tmp_path):
+    """The same verdict as the target runner's, so the two cannot disagree."""
+    outer = _outer_module()
+    runner = _runner_module()
+    baseline, candidate = _target_harness(tmp_path / "baseline"), _target_harness(tmp_path / "candidate")
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "outer-baseline-digest" if Path(path) == baseline else "outer-candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            if baseline:
+                return outer.OuterHarnessScore(
+                    (runner.TaskResult("chrome", "unit-task", 0.4, True, 2, 0.1, None),),
+                    {"status": "ok", "turn_status": "ok",
+                     "generated_harness": {"files": ["AGENTS.md"], "size_bytes": 32}})
+            return outer.OuterHarnessScore(
+                (), {"status": "deadline", "turn_status": "deadline",
+                     "deadline": "outer_session_timeout_s", "session_timeout_s": 7200},
+                builder_deadline=True)
+
+    adapter = outer.OsWorldOuterHarnessAdapter(
+        FakeScorer(), fingerprint="outer-fp", split="unit",
+        baseline_receipt_path=tmp_path / "baseline-receipt.json")
+    adapter.score(baseline, {"split": "unit", "execution_context": {
+        "purpose": "reference", "candidate_sha256": "outer-baseline-digest"}}, run_dir=tmp_path / "reference")
+    receipt = adapter.score(candidate, {"split": "unit", "execution_context": {
+        "purpose": "candidate", "candidate_sha256": "outer-candidate-digest"}}, run_dir=tmp_path / "candidate-eval")
+    assert receipt.metrics["overall_score"] == 0.0 and receipt.metrics["scored_task_rate"] == 1.0
+    assert receipt.metrics["overall_score_gain"] == pytest.approx(-0.4)
+    assert receipt.metrics["paired_scored_gain"] == 0.0
+    assert receipt.metadata["builder_deadline"] == "outer_session_timeout_s"
+    assert outer.OsWorldOuterHarnessEvaluation.paired_reference_required is True

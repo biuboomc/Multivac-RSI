@@ -11,8 +11,18 @@ import time
 import uuid
 from typing import Mapping
 
+from rsiplat.deadline import DEADLINE as DEADLINE_OWN
+from rsiplat.deadline import OK as DEADLINE_OK
+from rsiplat.deadline import deadline_verdict
+
 from .evaluation import (
+    PAIRED_GAIN,
     OsWorldHarnessScorer,
+    baseline_round_dir,
+    bound_reference_digest,
+    checked_reference_receipt,
+    paired_reference_round,
+    paired_scored_gain,
     _safe_source_pin,
     bind_container_host,
     container_device_config,
@@ -114,6 +124,11 @@ class OuterWorkerSettings:
 class OuterHarnessScore:
     results: tuple[TaskResult, ...]
     builder_manifest: Mapping[str, object]
+    #: Set when the outer profile used all the time it declares for its own
+    #: builder session: no target harness was produced, so no task ran, and
+    #: this round's score is the zero that says so. Not an error: the profile
+    #: had its time.
+    builder_deadline: bool = False
 
 
 def _worker_proxy_bypass(environment: Mapping[str, str], host: str) -> dict[str, str]:
@@ -242,7 +257,19 @@ class OsWorldOuterHarnessScorer:
                     "exit_code": result.exit_code, "timed_out": result.timed_out,
                     "elapsed_s": round(time.monotonic() - started, 3), "lease_id": str(lease)}, indent=2) + "\n",
                     encoding="utf-8")
-                if result.exit_code != 0 or result.timed_out:
+                # Whose deadline ended the builder session (``rsiplat.deadline``),
+                # by the same rule the target runner uses: a session that used
+                # all the time the outer profile declares for itself is that
+                # profile's own result, not evaluator infrastructure failing.
+                verdict = deadline_verdict(
+                    timed_out=result.timed_out, failed=result.exit_code != 0 and not result.timed_out,
+                    declared_s=self.worker.session_timeout_s,
+                    effective_s=min(self.worker.session_timeout_s, self.worker.execution_timeout_s))
+                if verdict == DEADLINE_OWN:
+                    return None, {"status": "deadline", "turn_status": "deadline",
+                                  "deadline": "outer_session_timeout_s",
+                                  "session_timeout_s": self.worker.session_timeout_s}
+                if verdict != DEADLINE_OK:
                     raise EvaluationExecutionError("outer OSWorld harness builder failed; Host evidence is retained", kind="provider", retryable=False)
                 artifact = compute.get(lease, worker_root + "/out")
                 output = self.host.artifacts.resolve(artifact)
@@ -270,6 +297,10 @@ class OsWorldOuterHarnessScorer:
         elif self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
         generated, manifest = self._build_inner_harness(candidate, run_dir=Path(run_dir))
+        if generated is None:
+            # The builder used all the time the outer profile declares. There
+            # is no target harness to measure, which is this profile's result.
+            return OuterHarnessScore((), manifest, builder_deadline=True)
         results = self.target_scorer(generated, baseline=False, run_dir=Path(run_dir) / "target_evaluation")
         return OuterHarnessScore(tuple(results), manifest)
 
@@ -286,14 +317,17 @@ class OsWorldOuterHarnessAdapter:
         run_dir.mkdir(parents=True, exist_ok=True)
         return run_dir
 
-    def _baseline_score(self) -> float:
+    def _baseline_receipt(self) -> Mapping[str, object]:
+        """The outer reference round's own receipt, checked to be this protocol's."""
         if self.baseline_receipt_path is None or not self.baseline_receipt_path.is_file():
             raise ValueError("outer OSWorld candidate evaluation requires a completed baseline receipt")
-        baseline = json.loads(self.baseline_receipt_path.read_text(encoding="utf-8"))
-        if baseline.get("evaluator_fingerprint") != self.fingerprint:
-            raise ValueError("outer OSWorld baseline was measured under a different protocol")
-        if self.scorer.baseline_reference is not None and baseline.get("model_fingerprint") != self.scorer.candidate_digest(self.scorer.baseline_reference):
-            raise ValueError("outer OSWorld baseline receipt differs from the bound outer profile")
+        return checked_reference_receipt(
+            json.loads(self.baseline_receipt_path.read_text(encoding="utf-8")),
+            fingerprint=self.fingerprint, what="outer baseline receipt",
+            expected_model=bound_reference_digest(self.scorer))
+
+    def _baseline_score(self) -> float:
+        baseline = self._baseline_receipt()
         try:
             return float(baseline["metrics"]["overall_score"])
         except (KeyError, TypeError, ValueError) as error:
@@ -310,14 +344,38 @@ class OsWorldOuterHarnessAdapter:
         reference = context.get("purpose") == "reference"
         candidate_path = Path(candidate)
         outcome = self.scorer(candidate_path, baseline=reference, run_dir=run_dir)
-        metrics = aggregate_task_results(outcome.results)
-        metrics["overall_score_gain"] = 0.0 if reference else metrics["overall_score"] - self._baseline_score()
+        paired_tasks = None
+        if outcome.builder_deadline:
+            # One thing was asked of this profile and it ran out of its own
+            # time doing it: a scored zero, like a target task that reaches its
+            # own deadline, not an unmeasured round.
+            metrics = {"overall_score": 0.0, "scored_task_rate": 1.0, "agent_error_rate": 0.0,
+                       "overall_score_gain": 0.0 if reference else -self._baseline_score(),
+                       PAIRED_GAIN: 0.0}
+        elif reference:
+            metrics = aggregate_task_results(outcome.results)
+            metrics["overall_score_gain"] = 0.0
+            # The reference is the arm everything is measured against, so its
+            # own paired gain is zero by construction.
+            metrics[PAIRED_GAIN] = 0.0
+        else:
+            metrics = aggregate_task_results(outcome.results)
+            paired = paired_reference_round(context, fingerprint=self.fingerprint,
+                                            expected_model=bound_reference_digest(self.scorer))
+            round_dir, baseline = ((None, self._baseline_receipt()) if paired is None else paired)
+            metrics["overall_score_gain"] = metrics["overall_score"] - float(baseline["metrics"]["overall_score"])
+            metrics[PAIRED_GAIN], paired_tasks = paired_scored_gain(
+                outcome.results,
+                baseline_round_dir(baseline) if round_dir is None else Path(round_dir) / "target_evaluation")
         generated = outcome.builder_manifest.get("generated_harness", {})
         metadata = {"tasks": len(outcome.results), "scored_tasks": sum(item.scored for item in outcome.results),
                     "agent_errors": sum(item.error is not None for item in outcome.results),
                     "task_records": task_record_count(Path(run_dir) / "target_evaluation"),
                     "purpose": "reference" if reference else "candidate", "split": self.split,
-                    "outcomes": task_outcomes(outcome.results),
+                    **({} if paired_tasks is None else {"paired_scored_tasks": paired_tasks}),
+                    **({"builder_deadline": "outer_session_timeout_s"} if outcome.builder_deadline else {}),
+                    "outcomes": (task_outcomes(outcome.results) if outcome.results else
+                                 {"classes": {"outer_harness_build": "scored"}, "scored_mean": 0.0}),
                     "builder": {"status": outcome.builder_manifest.get("status"),
                                 "turn_status": outcome.builder_manifest.get("turn_status"),
                                 "generated_file_count": len(generated.get("files", ())) if isinstance(generated, Mapping) else 0,
@@ -344,7 +402,7 @@ class OsWorldOuterHarnessAdapter:
 def register_osworld_outer_evaluation(registry, *, scorer: OsWorldOuterHarnessScorer, fingerprint: str, split: str,
                                       baseline_receipt_path: Path) -> str:
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
-    allowed = {"overall_score", "overall_score_gain", "scored_task_rate", "agent_error_rate"}
+    allowed = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate", "agent_error_rate"}
 
     def adapter(target):
         if target.get("adapter") != ADAPTER or target.get("candidate_kind") != CANDIDATE_KIND:
@@ -368,6 +426,12 @@ def register_osworld_outer_evaluation(registry, *, scorer: OsWorldOuterHarnessSc
 
 
 class OsWorldOuterHarnessEvaluation:
+    #: This evaluation's promotion metric pairs the two arms task by task, so
+    #: the final protocol measures one reference before the candidate in every
+    #: repeat and tells the candidate's measurement which reference round is
+    #: its pair.
+    paired_reference_required = True
+
     """Configured plugin for outer DSH-harness self-iteration."""
 
     def __init__(self, *, source: str, inner_seed_source: str, split: str, driver: Mapping[str, object],
