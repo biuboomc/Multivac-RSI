@@ -177,6 +177,17 @@ def test_target_harness_contract_and_action_translation_are_closed(tmp_path):
         runner.validate_osworld_harness(harness)
 
 
+def _task_record(round_dir, task_id, score, *, scored=True, domain="chrome"):
+    """One task's record where a round leaves it, so the arms can be paired."""
+    runner = _runner_module()
+    task = Path(round_dir) / ("task-" + task_id)
+    task.mkdir(parents=True, exist_ok=True)
+    (task / runner.TASK_RECORD_FILE).write_text(json.dumps(
+        {"schema_version": runner.TASK_RECORD_SCHEMA, "task_id": task_id, "score": score,
+         "scored": scored, "domain": domain}), encoding="utf-8")
+    return Path(round_dir)
+
+
 def test_inner_adapter_compares_a_reference_without_task_level_feedback(tmp_path):
     evaluation = _adapter_module()
     runner = _runner_module()
@@ -190,6 +201,7 @@ def test_inner_adapter_compares_a_reference_without_task_level_feedback(tmp_path
 
         def __call__(self, path, *, baseline, run_dir):
             score = 0.4 if baseline else 0.7
+            _task_record(run_dir, "unit-task", score)
             return [runner.TaskResult("chrome", "unit-task", score, True, 2, 0.1, None)]
 
     receipt_path = tmp_path / "baseline-receipt.json"
@@ -216,6 +228,7 @@ def test_outer_adapter_hides_builder_response_and_compares_outer_profiles(tmp_pa
 
         def __call__(self, path, *, baseline, run_dir):
             score = 0.25 if baseline else 0.5
+            _task_record(Path(run_dir) / "target_evaluation", "unit-task", score)
             return outer.OuterHarnessScore(
                 (runner.TaskResult("chrome", "unit-task", score, True, 1, 0.1, None),),
                 {"status": "ok", "turn_status": "ok", "generated_harness": {"files": ["AGENTS.md"],
@@ -1112,6 +1125,27 @@ def test_a_pairing_the_protocol_names_badly_is_refused(tmp_path):
         {"evaluator_fingerprint": "someone-else", "metrics": {"overall_score": 0.1}}), encoding="utf-8")
     with pytest.raises(ValueError, match="paired reference receipt was measured under a different protocol"):
         _score({"receipt_label": "other", "run_dir": str(other)}, "c")
+
+
+def test_an_osworld_round_that_shares_no_scored_task_with_its_reference_is_refused(tmp_path):
+    """"Nothing was compared" is not "no change": the reporting path refuses it."""
+    evaluation = _adapter_module()
+    runner = _runner_module()
+    outer = _outer_module()
+    reference = tmp_path / "reference"
+    (reference / "task-a").mkdir(parents=True)
+    (reference / "task-a" / runner.TASK_RECORD_FILE).write_text(json.dumps(
+        {"schema_version": runner.TASK_RECORD_SCHEMA, "task_id": "a", "score": 0.2,
+         "scored": True, "domain": "chrome"}), encoding="utf-8")
+    other = [runner.TaskResult("chrome", "b", 1.0, True, 2, 0.1, None)]
+    # The pure helper still answers (0.0, 0): it is the reporting that refuses.
+    assert evaluation.paired_scored_gain(other, reference) == (0.0, 0)
+    with pytest.raises(ValueError, match="has nothing to compare"):
+        evaluation.checked_paired_scored_gain(other, reference, where="paired comparison")
+    assert evaluation.checked_paired_scored_gain(
+        [runner.TaskResult("chrome", "a", 0.5, True, 2, 0.1, None)], reference,
+        where="paired comparison") == (pytest.approx(0.3), 1)
+    assert outer.checked_paired_scored_gain is evaluation.checked_paired_scored_gain
 
 
 def test_an_outer_round_with_no_named_pairing_still_finds_the_reference_tasks(tmp_path):

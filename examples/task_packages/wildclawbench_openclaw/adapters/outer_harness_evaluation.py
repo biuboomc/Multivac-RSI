@@ -32,7 +32,7 @@ from .evaluation import (
     concurrency_option,
     container_device_config,
     paired_reference_round,
-    paired_scored_gain,
+    checked_paired_scored_gain,
     create_container_backend,
     _load_task_profile,
     _safe_source_pin,
@@ -510,8 +510,9 @@ class WildClawBenchOuterHarnessAdapter:
                 # change", which are different answers to the only question
                 # the Agent is asking.
                 reference_round = baseline_round_dir(baseline) if round_dir is None else Path(round_dir)
-                metrics[PAIRED_GAIN], paired_tasks = paired_scored_gain(
-                    outcome.results, reference_round / "target_evaluation")
+                metrics[PAIRED_GAIN], paired_tasks = checked_paired_scored_gain(
+                    outcome.results, reference_round / "target_evaluation",
+                    where="outer paired comparison")
         generated = outcome.builder_manifest.get("generated_harness", {})
         metadata = {
             "tasks": len(outcome.results),

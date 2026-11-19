@@ -132,6 +132,34 @@ def paired_scored_gain(results: Sequence[TaskResult], reference_dir: str | Path)
         return 0.0, 0
     return (sum(candidate for candidate, _ in both) - sum(other for _, other in both)) / len(both), len(both)
 
+def checked_paired_scored_gain(results, reference_dir, *, where: str):
+    """The paired gain, or a refusal when the two arms share no scored task.
+
+    A 0.0 here cannot be told apart from "no change", and the Agent cannot
+    see the difference anywhere else: ``paired_scored_tasks`` lives in the
+    receipt's metadata, and ``_project_receipt`` projects only ``metrics``, so
+    neither a gate submission nor a ``final.report_targets`` scoring carries
+    it. The ``scored_task_rate`` floor does not cover it either -- it is
+    checked at promotion, over each arm's own rate, so two arms that each
+    scored plenty of tasks and no task in common pass it.
+
+    With the reference records read from the right place, an empty
+    intersection means the comparison could not be made: the reference
+    round's records are missing, or this round scored none of the tasks it
+    scored. Neither is a measured zero, so this refuses with the reason
+    instead of reporting one.
+    """
+    gain, count = paired_scored_gain(results, reference_dir)
+    if count == 0:
+        scored = sum(1 for item in results if item.scored)
+        raise ValueError(
+            "OSWorld " + where + " has nothing to compare: no task was scored by both this round ("
+            + str(scored) + " of " + str(len(results)) + " scored) and the reference round "
+            + Path(reference_dir).name + ". A paired gain of 0.0 would read as "
+            "'no change'; the comparison was not made.")
+    return gain, count
+
+
 
 def task_record_count(run_dir: str | Path) -> int:
     """How many per-task records this round left, counted where they are written.
@@ -446,8 +474,9 @@ class OsWorldHarnessAdapter:
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError("OSWorld baseline receipt has no overall_score") from error
             metrics["overall_score_gain"] = metrics["overall_score"] - baseline_score
-            metrics[PAIRED_GAIN], paired_tasks = paired_scored_gain(
-                results, self._baseline_round_dir(baseline) if round_dir is None else round_dir)
+            metrics[PAIRED_GAIN], paired_tasks = checked_paired_scored_gain(
+                results, self._baseline_round_dir(baseline) if round_dir is None else round_dir,
+                where="paired comparison")
         receipt = EvaluationReceipt(
             self.name, self.fingerprint,
             str(context.get("candidate_sha256") or self.scorer.candidate_digest(candidate_path)), metrics,

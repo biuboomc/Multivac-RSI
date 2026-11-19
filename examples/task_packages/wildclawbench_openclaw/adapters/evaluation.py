@@ -179,6 +179,35 @@ def paired_scored_gain(results: Sequence[TaskResult], reference_dir: str | Path)
     return (sum(candidate for candidate, _ in both) - sum(other for _, other in both)) / len(both), len(both)
 
 
+def checked_paired_scored_gain(results: Sequence[TaskResult], reference_dir: str | Path,
+                               *, where: str) -> tuple[float, int]:
+    """The paired gain, or a refusal when the two arms share no scored task.
+
+    A 0.0 here cannot be told apart from "no change", and the Agent cannot
+    see the difference anywhere else: ``paired_scored_tasks`` lives in the
+    receipt's metadata, and ``_project_receipt`` projects only ``metrics``, so
+    neither a gate submission nor a ``final.report_targets`` scoring carries
+    it. The ``scored_task_rate`` floor does not cover it either -- it is
+    checked at promotion, over each arm's own rate, so two arms that each
+    scored plenty of tasks and no task in common pass it.
+
+    With the reference records read from the right place, an empty
+    intersection means the comparison could not be made: the reference
+    round's records are missing, or this round scored none of the tasks it
+    scored. Neither is a measured zero, so this refuses with the reason
+    instead of reporting one.
+    """
+    gain, count = paired_scored_gain(results, reference_dir)
+    if count == 0:
+        scored = sum(1 for item in results if item.scored)
+        raise ValueError(
+            "WildClaw " + where + " has nothing to compare: no task was scored by both this round ("
+            + str(scored) + " of " + str(len(results)) + " scored) and the reference round "
+            + Path(reference_dir).name + ". A paired gain of 0.0 would read as "
+            "'no change'; the comparison was not made.")
+    return gain, count
+
+
 def task_outcomes(results: Sequence[TaskResult]) -> dict[str, object]:
     """The receipt's outcome record: classes per task and ``overall_score`` over the scored ones.
 
@@ -369,15 +398,27 @@ def task_wall_cost(task, *, settings) -> int:
     Not one warmup bound per task. ``_run_warmup`` applies
     ``warmup_timeout_s`` to **every** warmup line the task declares, and
     ``_install_grader_dependencies`` applies it again to every pip line among
-    them, up to ``GRADER_DEPS_ATTEMPTS`` times with the backoffs between the
-    attempts. The upstream set has tasks with five warmup lines and two pip
-    installs: at the configured bounds that is over half an hour beyond the
-    task's own deadline, where the first model of this counted five minutes.
-    A requirement that models the runner wrongly is the thing it was written
-    to prevent.
+    them -- the same lines, by the same pattern and the same ``&`` exclusion
+    the runner uses -- up to ``GRADER_DEPS_ATTEMPTS`` times with the backoffs
+    between the attempts. The upstream set has tasks with five warmup lines
+    and two pip installs: at the configured bounds that is over half an hour
+    beyond the task's own deadline, where the first model of this counted five
+    minutes. A requirement that models the runner wrongly is the thing it was
+    written to prevent.
+
+    It is an upper bound, not a prediction, and not every part of it is
+    equally tight. The deadlines and the configured bounds are real ceilings
+    the runner enforces. The retried pip line is the loosest: three attempts
+    only happen when every failure is transient, since a settled pip answer
+    or a timeout stops the retry at the first attempt. ``TASK_OVERHEAD_S`` is
+    the one part that is not a ceiling at all -- it is a flat allowance for
+    the workspace copies, which have no bound of their own.
     """
     warmup = tuple(getattr(task, "warmup", ()) or ())
-    pip = [line for line in warmup if PIP_WARMUP.match(line)]
+    # The runner leaves a backgrounded install to the warmup line that started
+    # it, so it is not retried and must not be counted as if it were.
+    pip = [line for line in warmup
+           if PIP_WARMUP.match(line) and not line.rstrip().endswith("&")]
     backoff = sum(GRADER_DEPS_BACKOFF_S[min(index, len(GRADER_DEPS_BACKOFF_S) - 1)]
                   for index in range(GRADER_DEPS_ATTEMPTS - 1))
     return int(min(task.timeout_seconds, settings.task_timeout_s)
@@ -389,13 +430,13 @@ def task_wall_cost(task, *, settings) -> int:
 def lease_wall_requirement(tasks, *, settings, concurrency: int) -> tuple[int, int]:
     """The longest one lease can be busy, and how many tasks that share holds.
 
-    Every bound at its maximum, because the lease has to outlast the worst
-    case: a lease that ends mid-round takes its tasks with it, and a round
-    missing tasks is not the measurement the protocol describes. The full
-    WildClaw set declares 52,860 s of deadlines over 60 tasks and its warmups
-    and checker installs on top, so one lease running them all needs over 20 h
-    -- a 6 h lease loses the round somewhere around its tenth task, with
-    nothing in the configuration saying so beforehand.
+    Each task at its own worst case (``task_wall_cost``), because the lease
+    has to outlast it: a lease that ends mid-round takes its tasks with it,
+    and a round missing tasks is not the measurement the protocol describes.
+    The full WildClaw set declares 52,860 s of deadlines over 60 tasks and 77
+    warmup lines with 28 checker installs among them, so one lease running
+    them all needs over 30 h -- a 6 h lease loses the round somewhere around
+    its ninth task, with nothing in the configuration saying so beforehand.
     """
     cost = [task_wall_cost(task, settings=settings) for task in tasks]
     shares = [cost[index::concurrency] for index in range(concurrency)]
@@ -454,19 +495,19 @@ def concurrency_option(value: object) -> int:
 def assert_round_fits_its_units(unit: Mapping[str, object], concurrency: int) -> None:
     """Refuse a round that would hold more of this cluster than the lane was given.
 
-    Per unit and in total, because both are the user's decision: 8 CPU and
-    16 GiB for one task unit, four units at once, about 32 CPU and 64 GiB for
-    a round. A plugin that reads ``cpu`` and ``mem_gb`` from a configuration
-    and hands them to the scheduler has to be the thing that refuses more.
+    Per unit, which is the half ``concurrency_option`` does not cover: it
+    already refuses more than ``MAX_CONCURRENT_UNITS`` units, and with at most
+    that many units of at most 8 CPU and 16 GiB the round's own total cannot
+    pass 32 CPU or 64 GiB. So the round total needs no check of its own, and
+    the ``concurrency`` check that stood here briefly could not be reached by
+    any caller. A plugin that reads ``cpu`` and ``mem_gb`` from a
+    configuration and hands them to the scheduler has to be the thing that
+    refuses a unit over the lane's share.
     """
-    # Per unit and per round, which is all there is to check: with at most
-    # four units and at most 8 CPU and 16 GiB each, the round's own total
-    # cannot pass 32 CPU or 64 GiB, so a third check of that was a guard no
-    # caller could reach.
     if unit["cpu"] > MAX_UNIT_CPU or unit["mem_gb"] > MAX_UNIT_MEM_GB:
         raise ValueError("WildClaw container_unit is at most %d CPU and %d GiB; this one asks for %s CPU "
                          "and %s GiB" % (MAX_UNIT_CPU, MAX_UNIT_MEM_GB, unit["cpu"], unit["mem_gb"]))
-    if concurrency > MAX_CONCURRENT_UNITS:
+    if concurrency > MAX_CONCURRENT_UNITS:  # pragma: no cover - concurrency_option refused it first
         raise ValueError("WildClaw round is at most %d task units at once" % MAX_CONCURRENT_UNITS)
 
 
@@ -757,8 +798,9 @@ class WildClawBenchAdapter:
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError("WildClaw baseline receipt has no overall_score") from error
             metrics["overall_score_gain"] = metrics["overall_score"] - baseline_score
-            metrics[PAIRED_GAIN], paired_tasks = paired_scored_gain(
-                results, self._baseline_round_dir(baseline) if round_dir is None else round_dir)
+            metrics[PAIRED_GAIN], paired_tasks = checked_paired_scored_gain(
+                results, self._baseline_round_dir(baseline) if round_dir is None else round_dir,
+                where="paired comparison")
         receipt = EvaluationReceipt(
             self.name,
             self.fingerprint,
@@ -1048,7 +1090,7 @@ class WildClawBenchEvaluation:
 
 __all__ = [
     "LEASE_WALL_MARGIN_S", "MAX_CONCURRENT_UNITS", "MAX_UNIT_CPU", "MAX_UNIT_MEM_GB",
-    "assert_round_fits_its_units", "task_wall_cost",
+    "assert_round_fits_its_units", "checked_paired_scored_gain", "task_wall_cost",
     "assert_lease_wall_fits", "baseline_round_dir", "checked_reference_receipt", "concurrency_option",
     "container_lease", "container_leases", "evaluate_in_parallel", "lease_wall_requirement",
     "paired_reference_round",

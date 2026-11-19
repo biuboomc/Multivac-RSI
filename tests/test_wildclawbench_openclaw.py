@@ -352,16 +352,25 @@ def test_adapter_writes_baseline_then_candidate_gain_without_task_level_feedback
     assert baseline_receipt.metrics == {"overall_score": 0.4, "scored_task_rate": 1.0,
                                         "agent_error_rate": 0.0, "overall_score_gain": 0.0,
                                         "paired_scored_gain": 0.0}
+    assert "paired_scored_tasks" not in baseline_receipt.metadata
     candidate_target = {"split": "smoke", "execution_context": {"purpose": "candidate",
                                                                     "candidate_sha256": "candidate-digest"}}
+    # This scorer leaves no per-task records, so the arms have nothing in
+    # common to pair. That is not a measured "no change": it is a comparison
+    # that could not be made, and the Agent has nowhere else to read the
+    # difference, so the evaluation refuses instead of reporting 0.0.
+    with pytest.raises(ValueError, match="has nothing to compare"):
+        adapter.score(candidate, candidate_target, run_dir=tmp_path / "candidate-eval")
+    # With the reference round's records in place the candidate is scored, and
+    # its receipt still carries no task-level feedback.
+    task = tmp_path / "reference/task-task"
+    task.mkdir(parents=True)
+    (task / module.TASK_RECORD_FILE).write_text(json.dumps(
+        {"task_id": "task", "overall_score": 0.4, "scored": True}), encoding="utf-8")
     candidate_receipt = adapter.score(candidate, candidate_target, run_dir=tmp_path / "candidate-eval")
     assert candidate_receipt.metrics["overall_score_gain"] == pytest.approx(0.3)
-    # This scorer leaves no per-task records, so the arms have nothing in
-    # common to pair: the gain is 0.0 and the count says why. A round like
-    # this is refused by a scored_task_rate floor, not read as "no change".
-    assert candidate_receipt.metrics["paired_scored_gain"] == 0.0
-    assert candidate_receipt.metadata["paired_scored_tasks"] == 0
-    assert "paired_scored_tasks" not in baseline_receipt.metadata
+    assert candidate_receipt.metrics["paired_scored_gain"] == pytest.approx(0.3)
+    assert candidate_receipt.metadata["paired_scored_tasks"] == 1
     assert "task" not in candidate_receipt.metadata
 
 
@@ -604,6 +613,87 @@ def test_plugin_prepare_overrides_the_package_default_split(tmp_path):
     assert plugin.prepare(context)["split"] == "requested_profile"
 
 
+def _outer_record(round_dir, task_id, score, *, scored=True):
+    """One target task's record where an outer round leaves it: under ``target_evaluation``."""
+    module = _adapter_module()
+    task = Path(round_dir) / "target_evaluation" / ("task-" + task_id)
+    task.mkdir(parents=True, exist_ok=True)
+    (task / module.TASK_RECORD_FILE).write_text(json.dumps(
+        {"task_id": task_id, "overall_score": score, "scored": scored}), encoding="utf-8")
+    return Path(round_dir)
+
+
+def test_an_outer_round_with_no_named_pairing_still_finds_the_reference_tasks(tmp_path):
+    """The records are one level down, under ``target_evaluation``, not in the round dir.
+
+    Every gate submission is scored through this path -- the gate names no
+    pairing -- and so is every ``final.report_targets`` scoring. Reading the
+    round directory itself found no task records at all, so all of them
+    reported a paired gain over zero tasks.
+    """
+    module = _outer_module()
+    baseline, candidate = _workspace(tmp_path / "baseline"), _workspace(tmp_path / "candidate")
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "outer-baseline-digest" if Path(path) == baseline else "outer-candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            score = 0.4 if baseline else 0.7
+            _outer_record(run_dir, "task", score)
+            return module.OuterHarnessScore(
+                (module.TaskResult("task", score, True, 0, False, None, 1.0),),
+                {"status": "ok", "turn_status": "ok",
+                 "generated_harness": {"files": ["AGENTS.md"], "size_bytes": 32}})
+
+    adapter = module.WildClawBenchOuterHarnessAdapter(
+        FakeScorer(), fingerprint="outer-fp", split="smoke",
+        baseline_receipt_path=tmp_path / "baseline-receipt.json")
+    adapter.score(baseline, {"split": "smoke", "execution_context": {
+        "purpose": "reference", "candidate_sha256": "outer-baseline-digest"}},
+        run_dir=tmp_path / "reference")
+    receipt = adapter.score(candidate, {"split": "smoke", "execution_context": {
+        "purpose": "candidate", "candidate_sha256": "outer-candidate-digest"}},
+        run_dir=tmp_path / "candidate-eval")
+    assert receipt.metrics["paired_scored_gain"] == pytest.approx(0.3)
+    assert receipt.metadata["paired_scored_tasks"] == 1
+
+
+def test_a_round_that_shares_no_scored_task_with_its_reference_is_refused(tmp_path):
+    """"Nothing was compared" is not "no change", and only a refusal says which.
+
+    ``paired_scored_tasks`` is metadata, and ``_project_receipt`` projects
+    only metrics, so neither a gate submission nor a report target carries it;
+    the ``scored_task_rate`` floor is checked at promotion over each arm's own
+    rate, and one configuration (the outer smoke) declares no floor at all. So
+    a 0.0 would have reached the Agent as a measured "no change".
+    """
+    module = _adapter_module()
+    outer = _outer_module()
+
+    def _result(task_id, score, scored):
+        return module.TaskResult(task_id, score, scored, 0, False, None if scored else "exec failed", 1.0)
+
+    reference = tmp_path / "reference"
+    (reference / "task-a").mkdir(parents=True)
+    (reference / "task-a" / module.TASK_RECORD_FILE).write_text(json.dumps(
+        {"task_id": "a", "overall_score": 0.2, "scored": True}), encoding="utf-8")
+    # The pure helper still answers (0.0, 0): it is the reporting that refuses.
+    assert module.paired_scored_gain([_result("b", 1.0, True)], reference) == (0.0, 0)
+    with pytest.raises(ValueError, match="has nothing to compare"):
+        module.checked_paired_scored_gain([_result("b", 1.0, True)], reference, where="paired comparison")
+    # A task the reference scored and this round did not is no comparison either.
+    with pytest.raises(ValueError, match="0 of 1 scored"):
+        module.checked_paired_scored_gain([_result("a", 0.0, False)], reference, where="paired comparison")
+    assert module.checked_paired_scored_gain([_result("a", 0.5, True)], reference,
+                                             where="paired comparison") == (pytest.approx(0.3), 1)
+    # And the outer evaluation uses the same refusal, so a round whose
+    # reference records are missing cannot report a gain of 0.0.
+    assert outer.checked_paired_scored_gain is module.checked_paired_scored_gain
+
+
 def test_outer_harness_adapter_compares_outer_profile_baseline_and_hides_builder_text(tmp_path):
     module = _outer_module()
     baseline, candidate = _workspace(tmp_path / "baseline"), _workspace(tmp_path / "candidate")
@@ -616,6 +706,7 @@ def test_outer_harness_adapter_compares_outer_profile_baseline_and_hides_builder
 
         def __call__(self, path, *, baseline, run_dir):
             score = 0.4 if baseline else 0.7
+            _outer_record(run_dir, "task", score)
             return module.OuterHarnessScore(
                 (module.TaskResult("task", score, True, 0, False, None, 1.0),),
                 {

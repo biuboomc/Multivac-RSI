@@ -22,7 +22,7 @@ from .evaluation import (
     bound_reference_digest,
     checked_reference_receipt,
     paired_reference_round,
-    paired_scored_gain,
+    checked_paired_scored_gain,
     _safe_source_pin,
     bind_container_host,
     container_device_config,
@@ -375,8 +375,9 @@ class OsWorldOuterHarnessAdapter:
             # reported a paired gain of 0.0 over 0 tasks -- "nothing was
             # compared" printed as "no change".
             reference_round = baseline_round_dir(baseline) if round_dir is None else Path(round_dir)
-            metrics[PAIRED_GAIN], paired_tasks = paired_scored_gain(
-                outcome.results, reference_round / "target_evaluation")
+            metrics[PAIRED_GAIN], paired_tasks = checked_paired_scored_gain(
+                outcome.results, reference_round / "target_evaluation",
+                where="outer paired comparison")
         generated = outcome.builder_manifest.get("generated_harness", {})
         metadata = {"tasks": len(outcome.results), "scored_tasks": sum(item.scored for item in outcome.results),
                     "agent_errors": sum(item.error is not None for item in outcome.results),
