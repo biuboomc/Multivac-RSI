@@ -418,7 +418,7 @@
       "per_device_train_batch_size": 1,
       "gradient_accumulation_steps": 8,
       "learning_rate": 0.0001,
-      "max_length": 4096,
+      "max_length": 40960,
       "bf16": true,
       "fp16": false,
       "gradient_checkpointing": true,
@@ -434,7 +434,6 @@
       "/learning_rate",
       "/num_train_epochs",
       "/lora_alpha",
-      "/max_length",
       "/per_device_train_batch_size",
       "/gradient_accumulation_steps"
     ],

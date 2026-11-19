@@ -37,6 +37,36 @@ the prompt a session gets, and the fenced JSON plan you want back. Put them in
 `data/` as `.jsonl`, one JSON object per line, with either a `messages` field or
 `prompt` plus `completion`.
 
+Your data has to be produced under the conditions your candidates are measured
+under; a row that differs from them trains the model away from the evaluation.
+Three things follow, and none of them is yours to change.
+
+Thinking stays in. Evaluated sessions run with thinking on, so a session's reply
+is a reasoning block and then the plan, and a training row keeps that reply in
+its served form: the `<think>...</think>` block as the model's own chat template
+emits it, then the answer. The API you read it through hands you the two apart
+-- the reasoning arrives as `reasoning_content` and the `content` you get back
+has the `<think>` block stripped out -- so a row built from `content` alone
+teaches the model to answer with no thinking at all, while every evaluation of
+it runs with thinking on. Put the two back together.
+
+Same decoding. Generate through this run's own Driver and set no sampling
+parameters of your own. The Driver and the evaluation server both read the
+model's own generation config, so leaving sampling alone is what keeps the data
+and the measurement on one decoding.
+
+Nothing is cut. A training sequence may be up to 40960 tokens: an 8192 token
+allowance for the prompt plus the whole 32768 tokens an evaluated session is
+allowed to produce. So no reply generated under the evaluation's own cap has to
+be shortened to fit. A row that still comes out longer is dropped, not
+shortened -- a plan cut mid-thought trains the model on a sentence it never
+finished. Say how many rows you dropped in the `--rationale` of the attempt
+that job feeds, so the count sits in the run's record beside the score.
+
+`max_length` is fixed at that value and is not in `mutable_fields`: it is the
+alignment with the evaluation, not a knob. What you may change is what
+`rsiplat train describe` lists.
+
 Training: `rsiplat train describe` prints the library, the fixed recipe, the
 fields you may change (`mutable_fields`) and the data roots. One job:
 
