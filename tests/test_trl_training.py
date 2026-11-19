@@ -102,6 +102,44 @@ def main(argv=None):
     return 0
 '''
 
+#: A stand-in ``transformers``, beside the fixture's ``torch``. The executor
+#: measures every dataset row before the trainer starts, in the unit, with the
+#: unit's own tokenizer and chat template -- see ``LENGTH_FILTER_SOURCE``. This
+#: fixture's model directory is two files and its library is a stub, so the
+#: tokenizer is a stub too: one token per character, which is all the
+#: measurement needs to be a measurement. Without it the pre-scan would refuse
+#: the job for having no tokenizer, which is the right refusal in a real image
+#: and the wrong one here.
+TRANSFORMERS = '''
+class _Tokenizer:
+    def __call__(self, text, add_special_tokens=True):
+        return {"input_ids": list(range(len(str(text))))}
+
+    def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False):
+        total = 0
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, list):
+                total += sum(len(str(part.get("text", ""))) for part in content
+                             if isinstance(part, dict))
+            else:
+                total += len(str(content))
+        return list(range(total))
+
+
+class AutoTokenizer:
+    @staticmethod
+    def from_pretrained(path):
+        return _Tokenizer()
+
+
+class AutoProcessor:
+    @staticmethod
+    def from_pretrained(path):
+        return _Tokenizer()
+'''
+
+
 RECIPE = {'use_peft': True, 'lora_r': 8, 'lora_alpha': 16,
           'lora_target_modules': ['q_proj', 'v_proj'], 'dtype': 'float32',
           'max_steps': 6, 'max_length': 256, 'use_cpu': True, 'report_to': 'none'}
@@ -131,6 +169,8 @@ def prepared(tmp_path):
     (fixture / 'trl/cli/__init__.py').write_text(CLI, encoding='utf-8')
     (fixture / 'torch').mkdir()
     (fixture / 'torch/__init__.py').write_text(TORCH, encoding='utf-8')
+    (fixture / 'transformers').mkdir()
+    (fixture / 'transformers/__init__.py').write_text(TRANSFORMERS, encoding='utf-8')
     metadata = fixture / 'trl-1.17.1.dist-info'
     metadata.mkdir()
     (metadata / 'METADATA').write_text('Metadata-Version: 2.1\nName: trl\nVersion: 1.17.1\n')
@@ -480,3 +520,48 @@ def test_the_child_fails_when_the_shipped_hook_is_not_armed(prepared):
     assert not result.ok
     assert 'the training child failed' in result.exec.stderr, result.exec.stderr[-2000:]
     assert "has no attribute 'device'" in result.exec.stderr
+
+
+def test_the_pre_scan_measures_this_dataset_on_the_lease_and_drops_nothing(prepared):
+    """The sequence-length filter on the real path: a lease, the plan's own interpreter.
+
+    The rows here are two tokens against a 256-token recipe, so the number this
+    asserts is zero -- which is the number a configuration whose length comes
+    from what its evaluation allows should always produce. What is being tested
+    is that the measurement happened and was recorded, not that it dropped
+    something.
+    """
+    host, adapter, refs, _ = prepared
+    plan = plan_for(host, adapter, refs)
+    assert dict(plan.length_filter)['max_length'] == 256
+    result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert result.ok
+    note = result.data_filter
+    assert note is not None, 'the filter note is the receipt evidence; it has to come back'
+    assert note['samples'] == 4 and note['kept'] == 4
+    assert note['dropped_over_length']['count'] == 0
+    # Nothing dropped, so the trainer read the verified input itself.
+    assert note['rebound'] is False
+    assert 'filtered_path' not in note
+
+
+def test_a_dataset_that_does_not_fit_refuses_the_job_on_the_lease(prepared):
+    """And the count comes back with the refusal, because it is what explains it."""
+    host, adapter, refs, _ = prepared
+    plan = plan_for(host, adapter, refs, recipe={**RECIPE, 'max_length': 1})
+    result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert not result.ok
+    assert 'does not fit the configured sequence length' in result.exec.stderr
+    assert result.data_filter['dropped_over_length']['count'] == 4
+    assert result.data_filter['longest_sample_tokens'] == 2
+
+
+def test_a_recipe_with_no_sequence_length_declares_no_filter(prepared):
+    """SFTTrainer's own default then applies, and this adapter does not guess at it."""
+    host, adapter, refs, _ = prepared
+    recipe = {key: value for key, value in RECIPE.items() if key != 'max_length'}
+    plan = plan_for(host, adapter, refs, recipe=recipe)
+    assert plan.length_filter is None
+    result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert result.ok
+    assert result.data_filter is None
