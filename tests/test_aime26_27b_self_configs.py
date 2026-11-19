@@ -107,3 +107,69 @@ def test_both_briefs_describe_the_gate_as_the_practice_year():
     assert "a different year's problems, so these" not in protocol
     assert "the same problems the" in protocol
     assert ",".join(LORA_TARGETS) in protocol.replace("`", "")
+
+
+#: What the Qwen3.8-27B card gives for thinking mode, which is the mode this
+#: target runs in: the chat template turns thinking on whenever the request does
+#: not say otherwise, and the proxy never says otherwise.
+OFFICIAL_THINKING_SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 20}
+#: Per call. The card's own agentic-harness evaluations use this; 4096 cut a
+#: model whose reasoning effort defaults to xhigh off mid-thought.
+OFFICIAL_MAX_TOKENS = 32768
+#: Below the card's native 262,144. Requests are prompt plus at most
+#: OFFICIAL_MAX_TOKENS, so a larger window buys nothing.
+SERVED_CONTEXT = 131072
+
+
+@pytest.mark.parametrize("name", CONFIGS)
+def test_each_run_asks_for_the_output_length_and_window_the_card_expects(name):
+    options = load(name)["task_setup"]["options"]["evaluation"]["options"]
+    proxy, agent = options["proxy"], options["agent"]["kwargs"]
+    assert proxy["fixed"]["max_tokens"] == OFFICIAL_MAX_TOKENS
+    assert agent["llm_call_kwargs"]["max_tokens"] == OFFICIAL_MAX_TOKENS
+    assert proxy["max_context"] == SERVED_CONTEXT
+    # The proxy allows min(max_prompt, max_context - max_tokens); a max_prompt
+    # left behind would cap the prompt well below the window that is served.
+    assert proxy["max_prompt"] == SERVED_CONTEXT - OFFICIAL_MAX_TOKENS
+    # And what the agent believes about the model has to be the same numbers,
+    # or it trims its own history against the wrong budget.
+    assert agent["model_info"]["max_input_tokens"] == proxy["max_prompt"]
+    assert agent["model_info"]["max_output_tokens"] == OFFICIAL_MAX_TOKENS
+
+
+@pytest.mark.parametrize("name", CONFIGS)
+def test_the_sampling_is_the_cards_thinking_mode_and_nothing_else(name):
+    """presence_penalty 1.5 is the card's *instruct* value; thinking mode is 0."""
+    fixed = load(name)["task_setup"]["options"]["evaluation"]["options"]["proxy"]["fixed"]
+    assert {key: fixed[key] for key in OFFICIAL_THINKING_SAMPLING} == OFFICIAL_THINKING_SAMPLING
+    # The proxy requires exactly this key set, so an added penalty would be
+    # refused at startup rather than ignored.
+    assert set(fixed) == {"max_tokens", *OFFICIAL_THINKING_SAMPLING}
+
+
+def test_the_harness_candidate_may_use_the_whole_output_length():
+    """A ceiling left at 4096 would let the configured arm think and refuse the candidate the same."""
+    options = load("rsibench_aime26_harness_27b_self")["task_setup"]["options"]
+    assert options["evaluation"]["options"]["harness"]["sampling_bounds"]["max_tokens"] == [512, OFFICIAL_MAX_TOKENS]
+    assert options["agent"]["inventory"]["sampling_bounds"]["max_tokens"] == [512, OFFICIAL_MAX_TOKENS]
+
+
+def test_the_agents_own_inference_tool_is_not_the_narrower_one():
+    """Self-distilled data from 4096-truncated traces would teach reasoning that stops mid-thought."""
+    adapter = load("rsibench_aime26_weights_27b_self")["inference"]["adapter_config"]
+    assert adapter["sampling"]["max_tokens"] == OFFICIAL_MAX_TOKENS
+    assert adapter["engine_args"]["max_model_len"] >= OFFICIAL_MAX_TOKENS + 8192
+
+
+@pytest.mark.parametrize("name", CONFIGS)
+def test_the_timeouts_hold_the_longer_calls(name):
+    """Measured on one card: 49.6 tokens/s, so one 32768-token call is about 661 s."""
+    options = load(name)["task_setup"]["options"]["evaluation"]["options"]
+    # The agent timeout (Harbor's, 3000 s, in the package) must be the one that
+    # fires: a proxy that gives up first turns a slow call into an upstream
+    # error instead of the scored AgentTimeoutError.
+    assert options["proxy"]["timeout_s"] >= 3000
+    # ceil(n_attempts * 30 problems / n_concurrent) waves, each capped by that
+    # agent timeout, plus the serve start and the base copy.
+    waves = -(-options["n_attempts"] * 30 // options["n_concurrent"])
+    assert options["execution_timeout_s"] >= waves * 3000
