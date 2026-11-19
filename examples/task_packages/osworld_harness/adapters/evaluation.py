@@ -115,6 +115,16 @@ def runner_settings_and_driver(driver: Mapping[str, object], driver_transport: M
     from rsiplat.agent_driver import AgentDriverSpec
     from rsiplat.driver_transport import validate_transport
 
+    # The loop sends a body it builds itself, so a per-request template
+    # option in the driver would be read by nothing and would be mistaken for
+    # the suppression that actually lives in ``serve.server_args``. Named
+    # rather than left to the dataclass's own unexpected-keyword error, which
+    # says nothing about where the setting belongs.
+    for name in ("chat_template_kwargs", "extra_body", "default_chat_template_kwargs"):
+        if name in driver:
+            raise ValueError("an OSWorld driver sends a fixed chat-completions body and carries no "
+                             + name + ": a served target's chat template defaults belong in "
+                             "serve.server_args, and an external target's in its own deployment")
     spec = AgentDriverSpec(**dict(driver))
     if spec.kind != "openai_compatible" or spec.api_protocol != "chat_completions":
         raise ValueError("OSWorld visual evaluation requires an OpenAI-compatible chat-completions driver")

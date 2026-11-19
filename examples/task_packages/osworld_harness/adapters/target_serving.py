@@ -88,6 +88,41 @@ def rsiplat_file() -> str:
     return rsiplat.__file__
 
 
+#: The vLLM flag that sets the chat template's defaults for every request.
+CHAT_TEMPLATE_KWARGS_ARG = "--default-chat-template-kwargs"
+
+
+def chat_template_defaults(server_args):
+    """What ``--default-chat-template-kwargs`` says, or ``None`` when it is absent.
+
+    Refuses a value that is not a JSON object: a flag the server would reject,
+    or silently read as something else, is not a suppression this run may
+    assume held.
+    """
+    raw = None
+    values = [str(value) for value in server_args]
+    for index, value in enumerate(values):
+        name, _, inline = value.partition("=")
+        if name != CHAT_TEMPLATE_KWARGS_ARG:
+            continue
+        if inline:
+            raw = inline
+        elif index + 1 < len(values):
+            raw = values[index + 1]
+        else:
+            raise ValueError("OSWorld serve " + CHAT_TEMPLATE_KWARGS_ARG + " has no value")
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError as error:
+        raise ValueError("OSWorld serve " + CHAT_TEMPLATE_KWARGS_ARG
+                         + " must be a JSON object") from error
+    if not isinstance(parsed, dict):
+        raise ValueError("OSWorld serve " + CHAT_TEMPLATE_KWARGS_ARG + " must be a JSON object")
+    return parsed
+
+
 @dataclass(frozen=True)
 class ServeSettings:
     """What it takes to serve one OSWorld target on one lease of its own."""
@@ -144,6 +179,20 @@ class ServeSettings:
         if any(value.split("=", 1)[0] in reserved | {"--api-key"} for value in values):
             raise ValueError("OSWorld serve server_args cannot move the weights, the served name, "
                              "the context bound, the address, the adapter flags or the API key")
+        # Where thinking suppression lives, and the only place it can be
+        # undone. The loop's chat-completions body is fixed
+        # (``unit_loop.request_action`` builds it and takes no extra fields),
+        # so no per-request ``chat_template_kwargs`` reaches this server: this
+        # flag is it. A target that reasons answers with text the harness
+        # cannot read as an action, so the round scores near zero for a reason
+        # that has nothing to do with the weights under test. Refused here
+        # rather than diagnosed a round later -- and
+        # ``RoundValidity.max_invalid_reply_rate`` is the net under it, for a
+        # suppression that stops holding at runtime.
+        defaults = chat_template_defaults(values)
+        if defaults is not None and defaults.get("enable_thinking", False) is not False:
+            raise ValueError("a served OSWorld target may not have its reasoning switched on: the "
+                             "harness reads one action per reply and cannot read a reasoning trace")
         object.__setattr__(self, "server_args", values)
         environment = dict(self.environment)
         if any(not isinstance(key, str) or not isinstance(value, str) for key, value in environment.items()):
