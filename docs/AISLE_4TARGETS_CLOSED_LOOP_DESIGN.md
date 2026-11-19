@@ -1,6 +1,6 @@
 # AISLE color_4targets 闭环版：作为 M6「外部 harness 拆解」的验收用例（设计稿）
 
-日期：2026-11-19。状态：**只出设计，未写插件代码**；已跑 P0 探针（0 卡，结果见 §4.5）。分支 `v02/aisle-closed-loop`，基于主干 `49f26d6c`。**修订 2**：回应协调会话的两轮审查（一审九条、二审八条），逐条对照见 §10；D1–D7 已由用户经协调会话定下（§8）。**修订 3**：补 P0 探针结果（§4.5）以及由此带来的改动，逐条见 §10。**修订 4**：协调会话决定 D4 ② 本轮不做，标为推后（§6、§8）；开始写代码。
+日期：2026-11-19。状态：**只出设计，未写插件代码**；已跑 P0 探针（0 卡，结果见 §4.5）。分支 `v02/aisle-closed-loop`，基于主干 `49f26d6c`。**修订 2**：回应协调会话的两轮审查（一审九条、二审八条），逐条对照见 §10；D1–D7 已由用户经协调会话定下（§8）。**修订 3**：补 P0 探针结果（§4.5）以及由此带来的改动，逐条见 §10。**修订 4**：协调会话决定 D4 ② 本轮不做，标为推后（§6、§8）；开始写代码。**修订 5**：只读容器里的文件怎么放进去，由 P0c 实测定下（§4.6）。
 
 ## 0. 这是什么
 
@@ -106,7 +106,7 @@
 |---|---|---|---|
 | 实例（四个目标、底色、预算） | 包 | `instances/<layout>/input.json`，用上游 `input.json` 的 schema，每个布局一份；布局**沿用开环源目录的同一批**（同一秘密种子，dev/practice/validation/test 分片不变），由新的 `prepare_source.py` 派生到新的源目录，开环源目录只读 | 新文件；数据现成 |
 | `instruction.md` | 包 | `session_brief`：上游 instruction 原文，只替换目标表；`/app/...` 路径**原样保留**——每个会话有自己的容器，`/app` 是这个会话自己的（§4.1） | 新文件；与上游逐行对照 |
-| `color_tool.py` | 包 | 与上游逐字节相同，只读挂到会话容器的 `/app/color_tool.py`；本会话布局的 `input.json` 只读挂到 `/app/input.json`。地址和上游一样走环境变量：上游 compose 设 `COLOR_SIM_URL=http://simulator:8000`（`docker-compose.yaml` 的 `main.environment`），我们设 `COLOR_SIM_URL=http://127.0.0.1:8000`（§4.1 第 2 步） | 只读挂载用现成的 `compute.container.run`（`src/rsiplat/compute/containers.py:167-196`）；环境变量能否传进 DSH 的 shell 工具子进程由 P0 实测 |
+| `color_tool.py` | 包 | 与上游逐字节相同，经 stdin 写到会话容器的 `/app/color_tool.py`；本会话布局的 `input.json` 写到 `/app/input.json`（§4.6）。地址和上游一样走环境变量：上游 compose 设 `COLOR_SIM_URL=http://simulator:8000`（`docker-compose.yaml` 的 `main.environment`），我们也设 `COLOR_SIM_URL=http://simulator:8000`，模拟器容器加 `add_hosts`（§4.1 第 1、2 步，§4.5 第 2 项） | 文件经 `exec` 的 stdin 写入（§4.6）；环境变量能传进 DSH 的 shell 工具子进程，P0 已实测（§4.5 第 4 项） |
 | `server.py`（账本、校验、预算、封存） | 包 | `service/server.py`：上游的账本、校验、预算、封存逻辑逐行保留，另有三处改动：<br>① LightGBM 换成开环包已验证的 stdlib 树转储；<br>② `colour.delta_E` 换成 stdlib CIEDE2000，落在上游判官 1e-6 的审计容差内；<br>③ **传输层加固**：请求行与请求头的读超时（handler 级 `timeout = 10`，上游只在读请求体前才设超时：`server.py:371`），以及同时在途连接数上限（超出的连接立即关闭） | 新文件。①②的原因：模拟器容器用现成的 `{site:agent_runner_image}`，里面没有 numpy/lightgbm，而推新镜像目前搁置。③的原因见 §4.3。三处都列为 V2 已知偏差，预算与账本语义不变 |
 | 预测器的身份 | 包 | 两个 digest **分开记**：<br>• `asset_sha256` = 上游 LightGBM joblib（`a52a7bb3…24819`），与上游 `input.json` 一致；<br>• `dump_sha256` = 我们实际加载的树转储（`cb858ea2…ad742`，开环 `development_records/02_SOURCE_PREPARED.md:20`）。<br>包准备时产出等价性证明 `equivalence.json`：joblib 与转储对同一批配方（上游公开的 102 条观测，加上覆盖整个单纯形的网格与随机配方）逐样本预测，记录最大差值与配方表的 digest，要求 ≤ 1e-9 | **缺**：等价性证明是新产物（开环只核过 102 条公开观测）。服务启动时核对 `dump_sha256`，不再拿 `asset_sha256` 自证 |
 | 模拟器的运行位置与隔离 | **平台（现有能力）** + 插件 | rjob-container 设备上的**嵌套容器对**：每个会话一个模拟器容器 `sim-<s>`（拥有网络命名空间，`network: none`）和一个会话容器 `agent-<s>`（`network: container:sim-<s>`）。文件系统、PID、网络都由容器隔离；资源边界见 §4.1 第 1–2 步 | 现成：`compute.container.*` 支持加入兄弟容器的网络命名空间（`containers.py:47-54`），嵌套 daemon 研究代码碰不到（`rjob_container.py:36-45`）。OSWorld 包用的是同一种「一个容器加入另一个的网络命名空间」结构（`osworld_harness/adapters/runner.py:10-24`、`:719`）。**缺（平台 P-H，现在是必需）**：`run_argv` 没有 `read_only_rootfs`、`tmpfs`（带大小）、`cap_drop`、`no_new_privileges`、`user` 这几个参数（§4.3 防写满磁盘要用前两个） |
@@ -119,7 +119,7 @@
 | Agent 的反馈 | 配置（+ 平台现有通道） | **已定（D3 ①）**：逐任务反馈，不给逐板账本。各个量怎么到 Agent 手里，见 §4.4 | 逐布局的 ΔE **带不了**，承诺已经改写 |
 | 参考解与 BO 基线 | 包 + 插件 | oracle 重放和上游 `bo.py` 都只用标准库（`bo.py:21-28`），直接在**会话容器里**当作「会话」运行，读同一个 `COLOR_SIM_URL`（`bo.py:30`）。它们是闭环版的匹配参考求解器，也是 V4-M 不经模型的闭环门槛 | 新；由插件的 `references` 子命令起容器对 |
 | 会话执行器 | 插件 | 会话容器里跑会话 worker，配置里**只放本会话这一题**。本轮只跑 DSH，沿用现有 worker。按配置选引擎这一泛化随 D4 ② 推后（§6）。泛化时要改的地方：`dsh_harness_worker.py:72` 写死了 `DshHarness`；而 `ClaudeCodeHarness` 已经注册（`src/rsiplat/runner/engines.py:1759`，`engine_id = "claude-code"`），runner 镜像的 `full` target 也已经带了 `/opt/harness/bin/claude` 和 `node`（`docker/agent-runner/Dockerfile` 的 `FROM base AS full` 段） | 本轮不改；它是 D4 ② 的主要工作，已推后 |
-| harness（AGENTS.md、skills） | 配置 | `self_iteration.initial.harness` 沿用开环用的 `aisle_harness_gen0`，保证开环和闭环的 gen0 相同；在会话容器里只读挂载 | 现有 |
+| harness（AGENTS.md、skills） | 配置 | `self_iteration.initial.harness` 沿用开环用的 `aisle_harness_gen0`，保证开环和闭环的 gen0 相同；经 stdin 写进会话容器（§4.6） | 现有 |
 | Agent 的尝试次数 | 配置 | `stop: {mode: attempts, min_attempts: 30, max_attempts: 30}`；包的 `extra.iteration_stop` 声明 30 | 现有 |
 | 外部入口 | 平台 | `python -m rsiplat.inbound submit|status|fetch|result` | **已在主干**：`v02/e-inbound` 的 86 个提交按补丁等价全部进了主干（`git cherry` 全是 `-`），主干的 `inbound.py` 还比分支多一处后续修改 |
 | 结果文件 | 平台 | `control/result.json`（`rsiplat.run_result.v1`） | 现有；建议加一个可选块 `measurement`：每个会话的用板数、被接受/被拒板数、409 次数、账本 sha256、责任归属、基础设施重试次数（**平台**，小改，P3） |
@@ -149,22 +149,30 @@
 
 **方案 N：一个会话的完整流程**（插件 `checked-ledger-harness` 用 `LeaseContainers` 驱动，全部走 `compute.container.*`）：
 1. **起模拟器容器** `sim-<s>`。镜像 `{site:agent_runner_image}`，`network: none`，配置如下：
-   - **资源边界**：1 CPU，内存 2 GB（`mem_gb` 只收整数；P0 量到空闲 36 MiB，2 GB 是余量），`pids_limit: 128`，`read_only_rootfs`；
-   - **账本位置**：账本目录 `/data` 是一个 16 MB 的 tmpfs，上游账本 ≤ 2 MB；
-   - **拷入的文件**：`service/server.py`、树转储、本会话布局的 `input.json`；
-   - **封存令牌**：Host 侧新生成的封存令牌写到 `/control/token`（0600）。
+   - **网络**：`add_hosts: simulator → 127.0.0.1`（加在拥有网络命名空间的这个容器上）。
+   - **资源边界**：1 CPU，内存 2 GB（`mem_gb` 只收整数；P0 量到空闲 36 MiB，2 GB 是余量），`pids_limit: 128`，`read_only_rootfs`，`nofile` 4096；
+   - **身份**：`user: 65534:65534`，`cap_drop: [ALL]`，`no_new_privileges`（P0c 实测 `CapEff` 为 0、`NoNewPrivs` 为 1）；
+   - **tmpfs**（都是 `noexec`，`mode: 1777`；非 root 用户写 `0700` 的 tmpfs 会被拒，见 §4.6）：
+     - `/opt/svc`，32 MB，放服务文件；
+     - `/data`，16 MB，放账本（上游账本 ≤ 2 MB）；
+     - `/control`，1 MB，放封存令牌；
+     - `/tmp`，16 MB；
+   - **启动命令**：容器一起来先等 `/control/ready` 这个标记文件，出现后才 `exec` 服务。所以服务在文件放齐之前不会启动，也不会因为缺文件退出；
+   - **放文件**（§4.6 选定做法 (a)）：Host 经 `compute.container.exec` 的 stdin，逐个把 `service/server.py`、传输层加固的启动脚本、树转储、本会话布局的 `input.json` 写进 `/opt/svc`（`sh -c 'cat > <path>'`）；
+   - **封存令牌**：Host 侧用 `secrets.token_hex(32)` 新生成，同样经 stdin 在 `umask 077` 下写到 `/control/token`，然后 `touch /control/ready`。上游 `server.py` 只认 64 位十六进制、且不能被组或其他用户访问的令牌文件（`server.py:403-406`）；
    - 等 `/health` 就绪。
 2. **起会话容器** `agent-<s>`。同一个镜像，`network: container:sim-<s>`，配置如下：
    - **CPU**：2 CPU，同上游 `task.toml:40-41`；
    - **内存**：2 GB 给进程（同上游 2048 MB），外加 1 GB tmpfs 作为工作目录，合计内存上限 3 GB；
    - **其他资源边界**：`pids_limit: 512`，`read_only_rootfs`；可写的只有定额 tmpfs（工作目录、`/tmp`）和本会话的 relay 桥目录。会话写满的只能是自己的 tmpfs，碰不到单元的盘，也碰不到 `sim-<s>` 的账本。
-   - **只读挂载**：`/app/color_tool.py`、`/app/input.json`、候选 harness、平台运行时。
-   - **环境变量**：`COLOR_SIM_URL=http://127.0.0.1:8000`。
+   - **会话的输入文件**：`/app/color_tool.py`、`/app/input.json` 和候选 harness 也经 `compute.container.exec` 的 stdin 写进会话自己的 tmpfs（`/app` 4 MB；harness 目录打成 tar 再 base64 编码，进容器后解开）。平台运行时不用放：runner 镜像里已经装了 agent-runner wheel。
+   - **唯一的 bind mount** 是本会话的 relay 桥目录（shared-file relay 本来就要求，读写）。
+   - **环境变量**：`COLOR_SIM_URL=http://simulator:8000`，`simulator` 由模拟器容器的 `add_hosts` 解析到 `127.0.0.1`；`DSH_PERMISSION_MODE=danger-full-access`（§4.5 第 4 项）。
    - **启动顺序**：模拟器先起，并且拥有网络命名空间，所以会话代码运行之前端口已被服务占住。
 3. 在 `agent-<s>` 里先起模型 relay（`127.0.0.1:R`），再起会话 worker，配置里只有这一题。`egress_watch` 在 `sim-<s>` 里采样两者共享的网络命名空间。
 4. 会话自己结束，或者到 3600 s 时插件执行 `docker stop agent-<s>`。所有会话进程随之结束，tmpfs 随容器释放。取回会话轨迹后删除 `agent-<s>`。
-5. **判官容器** `verify-<s>`：`network: container:sim-<s>`，拷入上游 `tests/` 和同一个封存令牌，执行 `python -I score.py --seal-url http://127.0.0.1:8000/seal --seal-token-file <token>`。这正是上游 Harbor 的路径（`score.py:324-345`、`:352-353`），结果里必须有 `ledger_sealed: true`。判分代码从不进入模拟器容器或会话容器。
-6. 封存后取回账本，起**重放容器** `replay-<s>`（`network: none`）。拷入 Host 上包副本里的树转储和刚取回的账本，核对 `dump_sha256` 后逐孔重放（§4.3）。删除 `verify-<s>`、`replay-<s>`、`sim-<s>`。
+5. **判官容器** `verify-<s>`：`network: container:sim-<s>`。它不跑不可信代码，根文件系统可写，所以可以用 `compute.container.copy_in`（`docker cp`）拷入上游 `tests/`；封存令牌仍经 stdin 写入。然后执行 `python -I score.py --seal-url http://127.0.0.1:8000/seal --seal-token-file <token>`。这正是上游 Harbor 的路径（`score.py:324-345`、`:352-353`），结果里必须有 `ledger_sealed: true`。判分代码从不进入模拟器容器或会话容器。
+6. 封存后取回账本，起**重放容器** `replay-<s>`（`network: none`，根文件系统可写，同样用 `copy_in`）。拷入 Host 上包副本里的树转储和刚取回的账本，核对 `dump_sha256` 后逐孔重放（§4.3）。删除 `verify-<s>`、`replay-<s>`、`sim-<s>`。
 7. 单元回到空闲，接下一个会话。单元在整次评测内复用，容器每个会话新建。
 
 **泄露与破坏路径**（一审意见 5、二审意见 1）：
@@ -317,6 +325,66 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
   - `no_new_privileges`；
   - `user`。
 - 工作量从 1 人日改为 **1.5 人日**。
+
+### 4.6 只读容器里的文件怎么放进去（P0c，2026-11-19）
+
+**问题**（协调会话审 P-H 时提出）：第 1 步给 `sim` 设了 `read_only_rootfs`，原稿却说要「拷入」文件。Moby 在只读根文件系统上拒绝 `docker cp`，而 tmpfs 里的路径 `docker cp` 既看不见也写不进。
+
+**探针**：
+- 两个单元：run11 跑原始 docker 层和能力层；run12 只重跑能力层。都是 0 卡、4 CPU，排除节点 2167，用完释放，`rjob get` 显示 STOPPED。
+- run11 的能力层没跑通：探针脚本给的占位令牌不是 64 位十六进制，上游 `server.py` 启动时就退出了（`:403-404`）。这是探针的错，改成真令牌后在 run12 重跑。
+
+**原始 docker 层**（run11）：
+
+| 做法 | 结果 |
+|---|---|
+| 运行中的只读容器，`docker cp` 到根文件系统路径 | 拒绝：`container rootfs is marked read-only` |
+| 运行中的只读容器，`docker cp` 到 tmpfs 路径 | 同样拒绝，容器里也看不到这个文件 |
+| (b) `docker create --read-only` 之后、`start` 之前 `docker cp` | 根文件系统路径被拒；tmpfs 路径报 `Could not find the file /control` |
+| (b) 不设只读先建容器，cp 完再改只读 | cp 能成功，但 `docker update` 没有 `--read-only`（报 `unknown flag`），**改不回只读** |
+| 用户 65534 写 `mode=0700` 的 tmpfs | **拒绝**（tmpfs 归 root） |
+| 用户 65534 写 `mode=1777` 的 tmpfs | 可以 |
+| 用户 65534 写 `uid=65534,gid=65534,mode=0700` 的 tmpfs | 可以（docker 会把这两个选项原样传下去；P-H 目前不提供） |
+| root、`cap_drop: ALL` 写 `mode=0700` 的 tmpfs | 可以（属主就是 root，不需要 `DAC_OVERRIDE`） |
+| 用户 65534 经只读 bind mount 读 root 属主、0664 的文件 | 可以读，写入被拒 |
+
+**能力层**（run12，全部经 `compute.container.run/exec/remove`，用的是 P-H 的新参数）：
+
+| 变体 | 结果 |
+|---|---|
+| A1：root、`cap_drop: ALL`、tmpfs `0700`、文件全经 stdin | 通过 |
+| A2：用户 65534、tmpfs `1777`、文件全经 stdin | 通过 |
+| C：用户 65534、服务文件经只读 bind mount、令牌经 stdin | 通过 |
+
+三种变体都做到了：
+- 5 个服务文件和令牌都写进去了；
+- 服务起来后，会话容器里 `color_tool.py health` 返回 `ready`；
+- 会话容器里看不到 `/control` 和 `/opt/svc`；
+- 在 `sim` 里实测，P-H 的参数在真实 daemon 上都生效了：
+  - `nofile` 为 4096；
+  - `CapEff` 为 0；
+  - `NoNewPrivs` 为 1；
+  - 根文件系统只读；
+  - `--user` 生效。
+
+P-H 时留到 V3 的四个参数（`--ulimit`、`--user`、`--cap-drop`、`--security-opt`），这次已经在真实 daemon 上过了。
+
+**选 (a)：全部经 `exec` 的 stdin 写进 tmpfs。**`sim` 用 A2：用户 65534，tmpfs `1777`。
+- **为什么不选 (b)**：只读改不回来。另一种写法是先建只读容器、`start` 之前拷，但这条路实测被拒。
+- **为什么不选 (c)**：bind mount 的源必须是单元上的路径。插件能让文件出现在单元上的办法只有两种：
+  - backend 的 `host_data_dirs`：GPFS 目录，同一 backend 的**每个**单元都会挂上，调度器的挂载本身不是只读的，只靠文件权限保护（`rjob_container.py:28-33`）；
+  - 本会话的 relay 桥目录。
+
+  树转储是要藏起来的模型。为它开一个所有单元都挂的目录，等于扩大暴露面；而 2.2 MB 经 stdin 完全够用，不需要这样做。
+- **和「不用 bind mount」原则的关系**：
+  - 原则收窄为：要藏起来的东西（树转储、封存令牌、判分代码）**永远不经 bind mount**；
+  - 会话容器的输入（`color_tool.py`、布局 `input.json`、harness）本来就对 Agent 公开，但也改成经 stdin，这样两个容器用同一种做法；
+  - 唯一保留的 bind mount 是 relay 桥目录：shared-file relay 本身就要求，而且它是 Host 当作不可信对端的读写目录（`driver_file_bridge.py:1-20`）。
+- **为什么用 1777，不用 root**：两种都可行。选非 root，是想让服务进程即使被利用，也是没有 capability 的 nobody。`1777` 只放宽到容器里的其他 uid，而这个容器里只有服务一个进程。如果以后要 `0700`，只需给 P-H 的 `tmpfs` 加 `uid`/`gid` 两个选项，docker 已经支持。本轮不加。
+- **代价**：
+  - 服务启动命令要先等 `/control/ready`，这个等待写在包的启动脚本里；
+  - 树转储算进 `sim` 的内存（2.2 MB），可以忽略；
+  - `exec` 的 `input_text` 在能力描述里标了 `x-scp-sensitive`，执行记录只留摘要，令牌不会落进记录。
 
 ## 5. 验收标准：什么算「拆解成功」
 
@@ -477,4 +545,14 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 | 发现 | 修改 | 位置 |
 |---|---|---|
 | 协调会话决定 D4 ② 本轮不做 | 标为推后，写清理由和重启条件；worker 泛化、查询串修正、V4-F 一并移出本轮 | §5、§6、§8 |
+
+### 修订 5（只读容器里的文件，P0c）
+
+| 发现 | 修改 | 位置 |
+|---|---|---|
+| 只读根文件系统拒绝 `docker cp`，tmpfs 路径 `docker cp` 看不见也写不进；`docker update` 改不了只读 | 改为 (a)：`sim` 和会话容器的文件都经 `exec` 的 stdin 写进 tmpfs；`verify`、`replay` 根文件系统可写，仍用 `copy_in` | §4.1、§4.6 |
+| 非 root 写不了 `0700` 的 tmpfs | `sim` 以 65534 运行，tmpfs `1777`；root 加 `0700`、tmpfs 加 `uid`/`gid` 两条路也都实测可行 | §4.1、§4.6 |
+| 上游服务只认 64 位十六进制、`0600` 的令牌 | Host 用 `token_hex(32)` 生成，`umask 077` 写入；服务启动命令等 `/control/ready` | §4.1 |
+| bind mount 只能来自 `host_data_dirs`（每个单元都挂）或 relay 桥目录 | 要藏的东西永不经 bind mount；唯一的 bind mount 是 relay 桥目录 | §4.6 |
+| P-H 留到 V3 的四个参数 | 已在真实 daemon 上验证 | §4.6 |
 
