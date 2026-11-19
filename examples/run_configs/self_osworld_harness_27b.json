@@ -188,9 +188,10 @@
           },
           "container_unit": {
             "image": "{site:container_device_image}",
-            "cpu": 4,
+            "cpu": 8,
             "mem_gb": 16
           },
+          "concurrency": 4,
           "max_steps": 50,
           "max_invalid_replies": 12,
           "task_timeout_s": 3600,
