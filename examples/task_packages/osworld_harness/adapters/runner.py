@@ -447,6 +447,13 @@ def parse_task(source_root: str | Path, entry: Mapping[str, str]) -> TaskSpec:
 EGRESS_SETUP_TYPE = "download"
 
 
+def host_of(url_or_host: str) -> str:
+    """The host part of a URL, read the way the proxy environment reads it."""
+    from rsiplat.compute.egress import host_of as _host_of
+
+    return _host_of(url_or_host)
+
+
 def tasks_needing_egress(tasks: Sequence[TaskSpec]) -> tuple[str, ...]:
     """The selected tasks whose upstream setup downloads something."""
     return tuple(task.task_id for task in tasks if EGRESS_SETUP_TYPE in task.setup_kinds)
@@ -475,6 +482,37 @@ def assert_egress_for_tasks(tasks: Sequence[TaskSpec], egress, *, split: str) ->
             "no egress: each of them would hang for its setup bound and fail. Configure egress "
             "({\"proxy\": URL, \"no_proxy\": [...]}) or select a profile of tasks that need none")
     return len(needs)
+
+
+def assert_model_endpoint_direct(egress, base_url: str, *, bypass=()) -> str:
+    """Refuse an endpoint whose traffic would leave through the egress proxy; the host kept direct.
+
+    The loop container is given the site's proxy for one reason: a task's own
+    setup downloads its files from the internet. The model is not that. Its
+    traffic is this evaluation's measurement -- every prompt and every reply --
+    and sending it through a shared HTTP proxy would put it through a hop
+    nobody in this configuration chose, change its latency, and, when the
+    endpoint is a managed server on a lease, usually not arrive at all.
+
+    ``egress`` keeps loopback and every private and carrier-grade range direct
+    by default, which is where a managed server on this cluster lives, and the
+    caller adds the endpoint itself to ``bypass``. This asserts the result
+    rather than trusting it: an endpoint on a public address with a bypass list
+    that does not reach it is refused here, before the first task, instead of
+    being discovered as a round of timeouts.
+    """
+    if egress is None:
+        return host_of(base_url)
+    host = host_of(base_url)
+    # The declared list plus what the caller keeps direct, matched by the same
+    # exact / suffix / CIDR rule the environment's NO_PROXY is read with.
+    effective = type(egress)(proxy=egress.proxy, no_proxy=egress.bypass(bypass))
+    if not effective.covers(host):
+        raise ValueError(
+            "the OSWorld loop container has declared egress, and its model endpoint " + host
+            + " is not kept off that proxy: the model's own traffic would go through it. Add the "
+            "endpoint's host to the evaluator's egress no_proxy")
+    return host
 
 
 def task_input_manifest(tasks: Sequence[TaskSpec]) -> dict[str, object]:
@@ -847,6 +885,11 @@ class OsWorldUnitRunner:
         # model relay is on its loopback (always direct) or, over TCP, at the
         # endpoint's host, which is kept off the egress proxy.
         bypass = (endpoint.base_url,) if endpoint is not None and endpoint.transport != "shared_file" else ()
+        if endpoint is not None:
+            # What the loop will actually open, which for a shared_file
+            # endpoint is the relay on its own loopback.
+            assert_model_endpoint_direct(settings.egress, str(self._model(endpoint)["base_url"]),
+                                         bypass=bypass)
         with self.containers.lease(name, settings.env_image, cpus=settings.env_cpus, mem_gb=settings.env_mem_gb,
                                    network=settings.network, mounts=mounts, secrets=secrets,
                                    egress=settings.egress, egress_bypass=bypass):
