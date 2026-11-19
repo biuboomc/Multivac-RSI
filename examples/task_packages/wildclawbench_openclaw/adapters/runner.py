@@ -482,11 +482,16 @@ def _safe_tree_manifest(root: str | Path, *, max_bytes: int, label: str) -> dict
             directories.append(relative)
             continue
         if len(files) >= _MAX_TREE_FILES:
-            raise ValueError(label + " exceeds its file-count limit")
+            raise ValueError(label + " exceeds its file-count limit of " + str(_MAX_TREE_FILES)
+                             + " at " + relative)
         size = item.stat().st_size
         total += size
         if total > max_bytes:
-            raise ValueError(label + " exceeds its byte limit")
+            # Name the size and the file that tripped it: a bare "exceeds its
+            # byte limit" leaves no way to tell an oversized workspace from a
+            # limit set too low, and the manifest is not written on this path.
+            raise ValueError(label + " exceeds its byte limit of " + str(max_bytes) + " bytes: "
+                             + str(total) + " bytes at " + relative + " (" + str(size) + " bytes)")
         files[relative] = {
             "sha256": file_sha256(item),
             "size": size,
