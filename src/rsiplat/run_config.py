@@ -937,6 +937,10 @@ class RunConfig:
                 gate_kind, produced, str(evaluation),
                 producer=readiness.declared_candidate_producer(evaluation_label, plugin),
                 plugin_leases=plugin_leases, agent_gpu_roles=_agent_gpu_roles(package, setup)))
+        # The Agent's own override of /max_length is checked again where it is
+        # applied (rsiplat.training.prepare_training_request), because that
+        # path does not come through here.
+        run("training_sequence_length", lambda: self._check_training_sequence_length(setup))
         run("gpu", lambda: self._gpu_demand(package, training_adapters, factories or {},
                                             plugin_leases=plugin_leases, parallel=parallel,
                                             agentless=agentless))
@@ -987,6 +991,80 @@ class RunConfig:
                                            # As in _gpu_demand: the deploy handover is keyed by
                                            # the rsi_id only a self-iteration run sets.
                                            rsi_identity=bool(self.self_iteration))
+
+    def _evaluation_options(self, setup):
+        body = dict(getattr(setup, "evaluation_config", {}) or {}) if setup is not None else {}
+        options = body.get("options")
+        return options if isinstance(options, Mapping) else {}
+
+    def training_sequence_floor(self, setup):
+        """The bound this run's training length has to cover, or None.
+
+        None only when this run trains through no adapter whose sequence length
+        the platform can read -- which is every adapter that declares a length
+        filter, currently trl. For the others the length lives under a key in
+        that library's own vocabulary (llamafactory's ``cutoff_len``), which
+        ``docs/DELIVERY_STATE.md`` records as the adapter's obligation rather
+        than something the platform guesses at. Stated scope, not a skip.
+        """
+        from rsiplat.training import evaluation_sequence_floor
+
+        if not self.training or not self._lengths_the_platform_reads():
+            return None
+        return evaluation_sequence_floor(self._evaluation_options(setup))
+
+    def _lengths_the_platform_reads(self):
+        """Every permitted training recipe whose sequence length is readable here."""
+        out = {}
+        for name, adapter in (self._training_adapters() if self.training else {}).items():
+            declare = getattr(adapter, "_length_filter", None)
+            if declare is None:
+                continue
+            for where, recipe in self._training_recipes(name):
+                try:
+                    declared = declare(recipe)
+                except Exception:
+                    # A configuration error of its own; the adapter's own
+                    # checks report it, and this one does not mask it.
+                    continue
+                if declared and isinstance(declared, Mapping) and "max_length" in declared:
+                    out[where] = int(declared["max_length"])
+        return out
+
+    def _training_recipes(self, adapter_name):
+        """``(where, recipe)`` for every path through one named adapter."""
+        body = thaw_json(self.training) if self.training else {}
+        default = body.get("adapter_config") or {}
+        base = body.get("recipe") or {}
+        out = []
+        if default.get("adapter") == adapter_name:
+            out.append(("training.recipe", base))
+        for index, entry in enumerate(body.get("alternative_adapters") or []):
+            if not isinstance(entry, Mapping):
+                continue
+            configured = entry.get("adapter_config") if "adapter_config" in entry else entry
+            if not isinstance(configured, Mapping) or configured.get("adapter") != adapter_name:
+                continue
+            recipe = entry.get("recipe")
+            out.append(("training.alternative_adapters[%d].recipe" % index,
+                        recipe if isinstance(recipe, Mapping) else base))
+        return out
+
+    def _check_training_sequence_length(self, setup):
+        """Every readable training length covers what the evaluation allows."""
+        from rsiplat.training import TrainingInputError, check_training_sequence_length
+
+        lengths = self._lengths_the_platform_reads()
+        if not lengths:
+            return {}
+        try:
+            floor = _readiness_floor(self, setup)
+            for where, value in sorted(lengths.items()):
+                check_training_sequence_length({"max_length": value}, floor=floor, where=where)
+        except TrainingInputError as error:
+            from rsiplat import launch_readiness as readiness
+            raise readiness.LaunchRefusal(str(error))
+        return {"floor": floor, "declared": lengths}
 
     def _training_adapters(self):
         """Every training library this run permits, built as the run builds them.
@@ -1094,6 +1172,13 @@ class RunConfig:
         if setup is None:
             return None
         return setup.evaluation_capability_check(package, prepared=False)
+
+
+def _readiness_floor(config, setup):
+    """One resolution, used by the launch check and by the bind sites."""
+    from rsiplat.training import evaluation_sequence_floor
+
+    return evaluation_sequence_floor(config._evaluation_options(setup))
 
 
 def _agent_gpu_roles(package, setup=None) -> list[str]:
@@ -1721,7 +1806,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 raise ValueError("local_process setup must prepare the Host workspace")
             if config.training:
                 from rsiplat.training_launch import bind_configured_training
-                bind_configured_training(host,thaw_json(config.training),registry)
+                bind_configured_training(host,thaw_json(config.training),registry,
+                    sequence_length_floor=config.training_sequence_floor(setup))
             if config.inference:
                 from rsiplat.inference_launch import bind_configured_inference
                 bind_configured_inference(host,thaw_json(config.inference),registry)
@@ -1778,6 +1864,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 if config.training:
                     from rsiplat.training_launch import bind_configured_training
                     bind_configured_training(host,thaw_json(config.training),registry,
+                        sequence_length_floor=config.training_sequence_floor(setup),
                         restore_running=resume is not None and resume.research_recovery=='tracked')
                 if config.inference:
                     from rsiplat.inference_launch import bind_configured_inference

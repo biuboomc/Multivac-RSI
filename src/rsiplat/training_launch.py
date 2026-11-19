@@ -133,7 +133,8 @@ def configured_training_adapters(configuration,registry):
     return adapters
 
 
-def bind_configured_training(host,configuration,registry,*,restore_running=False):
+def bind_configured_training(host,configuration,registry,*,restore_running=False,
+                             sequence_length_floor=None):
     adapters=configured_training_adapters(configuration,registry)
     policies=configured_training_policies(configuration)
     default=configuration['adapter_config']['adapter']
@@ -151,7 +152,7 @@ def bind_configured_training(host,configuration,registry,*,restore_running=False
         startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
         restore_running=restore_running,recovery_host=host if restore_running else None,
         fixed_inputs=fixed,failure_feedback=configuration.get('failure_feedback','code'),
-        held_out_guard=HeldOutGuard.load(host.run_dir),
+        held_out_guard=HeldOutGuard.load(host.run_dir),sequence_length_floor=sequence_length_floor,
         **{name:configuration[name] for name in ('data_roots','max_parallel','max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes','max_terminal_bytes')})
     host.bind_training_action(action)
     action.bind_evaluator(broker)

@@ -38,7 +38,11 @@ class TrainingAction:
                  data_roots=('data',),fixed_inputs=None,max_data_bytes=268435456,
                  max_request_bytes=65536,max_parallel=1,allow_model_evolution=False,max_manifest_bytes=4194304,
                  max_terminal_bytes=8388608,restore_terminal=False,ledger=None,restore_running=False,recovery_host=None,
-                 failure_feedback='code',held_out_guard=None):
+                 failure_feedback='code',held_out_guard=None,sequence_length_floor=None):
+        if sequence_length_floor is not None and (type(sequence_length_floor) is not int
+                                                  or sequence_length_floor<=0):
+            raise ValueError('training sequence length floor must be a positive integer')
+        self.sequence_length_floor=sequence_length_floor
         if type(restore_terminal) is not bool:raise ValueError('terminal restore selection must be boolean')
         if type(restore_running) is not bool or restore_running and (ledger is None or recovery_host is None):
             raise ValueError('running restoration requires the original Host and ledger')
@@ -424,6 +428,7 @@ class TrainingAction:
                 return self._project(existing)
             try:
                 plan=prepare_training_request(adapter,policy=policy,changes=body.get('changes',{}),
+                                              sequence_length_floor=self.sequence_length_floor,
                     model=model,data=data,artifacts=self.artifacts)
             except TrainingInputError as error:
                 raise TaskActionError('training data or recipe does not satisfy the adapter input contract: '+str(error)) from None

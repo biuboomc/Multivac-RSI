@@ -263,10 +263,79 @@ class TrainingRecipePolicy:
         return result
 
 
-def prepare_training_request(adapter,*,policy,changes,model,data,artifacts):
+#: Where a configuration states the longest episode its evaluation allows.
+#: Read in this order; the first one present is the bound.
+EVALUATION_FLOOR_FIELDS=(('serve','context'),('serve','max_model_len'),('context',),('max_model_len',))
+
+
+def evaluation_sequence_floor(options):
+    """The longest episode this evaluation allows, from its own configuration.
+
+    Raised rather than defaulted when nothing declares it. A training length
+    that does not cover the evaluation's own episodes drops the long ones --
+    and the long ones are the hard ones -- so a run that cannot say what its
+    evaluation allows cannot say whether its training covers it. Silently
+    skipping the check there would leave a guard that does nothing on exactly
+    the configurations nobody checked.
+    """
+    if not isinstance(options,Mapping):
+        raise TrainingInputError('the evaluation declares no options, so nothing states the '
+                                 'longest episode it allows')
+    for path in EVALUATION_FLOOR_FIELDS:
+        node=options
+        for key in path:
+            node=node.get(key) if isinstance(node,Mapping) else None
+        if type(node) is int and node>0:
+            return node
+    raise TrainingInputError(
+        'this evaluation states no context bound, so there is nothing to require the training '
+        'sequence length to cover; declare one of '
+        +', '.join('.'.join(path) for path in EVALUATION_FLOOR_FIELDS)
+        +' in the evaluation options')
+
+
+def check_training_sequence_length(recipe,*,floor,where=''):
+    """``max_length`` has to cover the whole episode the evaluation allows.
+
+    A lower bound, not a target. The Agent may raise its own sequence length
+    and the filter then measures against the number it raised it to, which is
+    correct -- nothing is truncated at the length that will be used. Lowering
+    it is the problem: an episode the evaluation allows then does not fit, the
+    filter drops it, and under a nonzero drop threshold the run trains on
+    whatever is left. The samples that go are the longest ones, which are the
+    hard ones, so a subject that can lower this bound can quietly remove the
+    part of its own measurement it does least well on. The count in the receipt
+    records that it happened; it does not stop it happening.
+    """
+    if type(floor) is not int or floor<=0:
+        raise TrainingInputError('the training sequence length floor must be a positive integer')
+    value=recipe.get('max_length') if isinstance(recipe,Mapping) else None
+    if type(value) is not int or value<=0:
+        raise TrainingInputError(
+            (where+': ' if where else '')+'max_length has to be a positive integer to be '
+            'compared with the '+str(floor)+' tokens this evaluation allows')
+    if value<floor:
+        raise TrainingInputError(
+            (where+': ' if where else '')+'max_length '+str(value)+' is below the '+str(floor)
+            +' tokens this evaluation allows in one episode, so every episode longer than '
+            +str(value)+' would be dropped before training -- the longest episodes, which are '
+            'the hard ones. Training length is a floor the evaluation sets: raise it, or lower '
+            'what the evaluation allows')
+    return value
+
+
+def prepare_training_request(adapter,*,policy,changes,model,data,artifacts,sequence_length_floor=None):
     """Compile Agent changes against startup authority, not a replacement recipe."""
     if not isinstance(policy,TrainingRecipePolicy):raise TypeError('training requires a typed recipe policy')
-    plan=adapter.prepare(model=model,data=data,recipe=policy.apply(changes),artifacts=artifacts)
+    recipe=policy.apply(changes)
+    if sequence_length_floor is not None and 'max_length' in recipe:
+        # The same function the launch check calls. This path is the one an
+        # Agent's own change takes -- mutable_fields is applied here, at
+        # submission time, and never passes through the launch check -- so
+        # without this the bound held only for the value the run started with.
+        check_training_sequence_length(recipe,floor=sequence_length_floor,
+                                       where='the requested recipe')
+    plan=adapter.prepare(model=model,data=data,recipe=recipe,artifacts=artifacts)
     if not isinstance(plan,TrainingPlan):raise TypeError('training adapter must return a typed plan')
     capabilities=adapter.capabilities()
     if not isinstance(capabilities,TrainingCapabilities) or plan.adapter!=capabilities.name or plan.algorithm not in capabilities.algorithms:
