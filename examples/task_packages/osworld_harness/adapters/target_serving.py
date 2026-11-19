@@ -139,6 +139,24 @@ class ServeSettings:
     ready_timeout_s: int = 7200
     queue_timeout_s: int = 172800
     execution_timeout_s: int = 28800
+    #: Whether the served target reasons before it answers.
+    #:
+    #: The harness reads one action per reply, so a target that emits a
+    #: reasoning trace is refused every step and the round scores near zero for
+    #: a reason that has nothing to do with the weights. But the Qwen3.8-27B
+    #: card has thinking on by default and reports its OSWorld-Verified number
+    #: without stating a setting, so which of the two a run measures is a
+    #: question about the model and not a safety rail: it is declared here, the
+    #: flag is generated from it, and both answers are expressible.
+    #:
+    #: ``None`` says nothing and emits no flag, which is right for a target
+    #: that has no thinking mode. A hybrid-reasoning model served that way gets
+    #: its own default, and what that produces shows up as the invalid-reply
+    #: rate (``RoundValidity``).
+    #:
+    #: Thinking needs room: the trace is output tokens, so an arm with it on
+    #: wants a larger per-step ``model_max_tokens`` and a larger ``context``.
+    thinking: bool | None = None
     max_lora_rank: int | None = None
     #: Serve the base alone with vLLM's LoRA runtime switched on anyway.
     #:
@@ -176,23 +194,13 @@ class ServeSettings:
         # ``--host`` is already in the platform's RESERVED_SERVER_ARGS, so the
         # bind address cannot be moved from a configuration. ``--api-key`` is
         # not, and it is the one flag that would put a secret in argv.
-        if any(value.split("=", 1)[0] in reserved | {"--api-key"} for value in values):
+        if any(value.split("=", 1)[0] in reserved | {"--api-key", CHAT_TEMPLATE_KWARGS_ARG}
+               for value in values):
             raise ValueError("OSWorld serve server_args cannot move the weights, the served name, "
-                             "the context bound, the address, the adapter flags or the API key")
-        # Where thinking suppression lives, and the only place it can be
-        # undone. The loop's chat-completions body is fixed
-        # (``unit_loop.request_action`` builds it and takes no extra fields),
-        # so no per-request ``chat_template_kwargs`` reaches this server: this
-        # flag is it. A target that reasons answers with text the harness
-        # cannot read as an action, so the round scores near zero for a reason
-        # that has nothing to do with the weights under test. Refused here
-        # rather than diagnosed a round later -- and
-        # ``RoundValidity.max_invalid_reply_rate`` is the net under it, for a
-        # suppression that stops holding at runtime.
-        defaults = chat_template_defaults(values)
-        if defaults is not None and defaults.get("enable_thinking", False) is not False:
-            raise ValueError("a served OSWorld target may not have its reasoning switched on: the "
-                             "harness reads one action per reply and cannot read a reasoning trace")
+                             "the context bound, the address, the adapter flags, the API key or "
+                             "the chat template defaults")
+        if self.thinking is not None and type(self.thinking) is not bool:
+            raise ValueError("OSWorld serve thinking must be true, false or null")
         object.__setattr__(self, "server_args", values)
         environment = dict(self.environment)
         if any(not isinstance(key, str) or not isinstance(value, str) for key, value in environment.items()):
@@ -225,6 +233,7 @@ class ServeSettings:
         return {"image": self.image, "context": self.context, "module": self.module,
                 "served_model": self.served_model, "server_args": list(self.server_args),
                 "gpu": self.gpu, "max_lora_rank": self.max_lora_rank,
+                "thinking": self.thinking,
                 "symmetric_lora": self.symmetric_lora}
 
 
@@ -278,8 +287,16 @@ def serve_argv(settings: ServeSettings, *, weights: str, adapter: str | None,
 
     name = settings.served_model
     base_name = name if adapter is None else name + BASE_NAME_SUFFIX
+    # Generated, not configured: the loop's chat-completions body is fixed
+    # (``unit_loop.request_action`` builds it and takes no extra fields), so no
+    # per-request ``chat_template_kwargs`` reaches this server and this flag is
+    # the only place the target's reasoning is decided. One declared option
+    # cannot contradict itself the way a hand-written flag beside it could.
+    thinking = ([CHAT_TEMPLATE_KWARGS_ARG,
+                 json.dumps({"enable_thinking": bool(settings.thinking)}, separators=(",", ":"))]
+                if settings.thinking is not None else [])
     extra = ["--max-model-len", str(settings.context), "--served-model-name", base_name,
-             *settings.server_args]
+             *thinking, *settings.server_args]
     if adapter is None and settings.symmetric_lora:
         # The LoRA runtime is switched on with nothing loaded into it, at the
         # rank the adapter arm will ask for, so the two arms differ in the

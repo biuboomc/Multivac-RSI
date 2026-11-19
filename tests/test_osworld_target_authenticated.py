@@ -60,7 +60,7 @@ def test_a_configuration_cannot_route_the_key_through_the_command_line():
 
 
 def test_a_configuration_cannot_put_a_key_in_the_servers_arguments():
-    with pytest.raises(ValueError, match="or the API key"):
+    with pytest.raises(ValueError, match="the API key"):
         settings(server_args=["--api-key", "sk-whatever"])
 
 

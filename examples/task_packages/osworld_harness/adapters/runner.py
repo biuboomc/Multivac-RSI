@@ -149,6 +149,32 @@ class RunnerSettings:
     env_mem_gb: int = 4
     network: str = "default"
     relay_port: int = 18790
+    #: Per-request sampling, which this loop used to hard-code: temperature 0
+    #: and no top_p, so a run could not say what it sampled and could not be
+    #: compared with a published number. Upstream OSWorld's ``run.py`` uses
+    #: temperature 1.0 with top_p 0.9; the Qwen3.8-27B card asks for 0.7/0.80
+    #: with top_k 20 and presence_penalty 1.5 without thinking, and 1.0/0.95
+    #: with top_k 20 and no penalty with thinking. None leaves the field out of
+    #: the request, which is the server's own default.
+    #:
+    #: Greedy (temperature 0) is still a legitimate choice for a paired n=1
+    #: comparison -- it removes sampling noise from a difference measured once
+    #: -- but it is a deviation from every published setting and has to be
+    #: stated rather than inherited from a constant in the loop.
+    temperature: float = 0.0
+    top_p: float | None = None
+    top_k: int | None = None
+    min_p: float | None = None
+    presence_penalty: float | None = None
+    #: How many earlier (screenshot, reply) pairs travel with the current
+    #: screenshot, as upstream's ``max_trajectory_length`` (3 by default there).
+    #: 0 is what this loop did: one screenshot and a list of recent action
+    #: kinds, which tells the target what it pressed but not what it saw.
+    #:
+    #: Each pair is one more image in the request, so the server's
+    #: ``--limit-mm-per-prompt image`` must allow ``history_steps + 1`` and the
+    #: context has to hold them.
+    history_steps: int = 0
     #: Unparseable or disallowed model replies a task tolerates before it ends.
     #: ``None`` is upstream OSWorld's behaviour: each such reply spends one of
     #: ``max_steps`` and the model is asked again, with no other cap. ``0`` ends
@@ -184,6 +210,28 @@ class RunnerSettings:
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError("OSWorld " + name + " must be a positive integer")
+        if isinstance(self.temperature, bool) or not isinstance(self.temperature, (int, float)):
+            raise ValueError("OSWorld temperature must be a number")
+        if not 0.0 <= float(self.temperature) <= 2.0:
+            raise ValueError("OSWorld temperature must be between 0 and 2")
+        for name, lower, upper in (("top_p", 0.0, 1.0), ("min_p", 0.0, 1.0),
+                                   ("presence_penalty", -2.0, 2.0)):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("OSWorld " + name + " must be null or a number")
+            if not lower <= float(value) <= upper:
+                raise ValueError("OSWorld " + name + " must be between %g and %g" % (lower, upper))
+        if self.top_p is not None and float(self.top_p) <= 0.0:
+            raise ValueError("OSWorld top_p must be above 0")
+        if self.top_k is not None and (type(self.top_k) is not int or self.top_k < 1):
+            raise ValueError("OSWorld top_k must be null or a positive integer")
+        if type(self.history_steps) is not int or self.history_steps < 0:
+            raise ValueError("OSWorld history_steps must be a non-negative integer")
+        if self.history_steps >= self.max_steps:
+            raise ValueError("OSWorld history_steps must be fewer than max_steps: a request cannot "
+                             "carry more earlier steps than the task is allowed to take")
         for name in ("action_pause_s", "env_cpus"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
@@ -201,6 +249,17 @@ class RunnerSettings:
             raise ValueError("OSWorld max_invalid_replies must be null or an integer from 0 to max_steps")
         if not isinstance(self.enable_proxy, bool) or self.enable_proxy:
             raise ValueError("the pinned OSWorld profile excludes proxy tasks: enable_proxy must be false")
+
+    def sampling(self) -> dict[str, object]:
+        """The sampling fields one request carries; an unset one is left out."""
+        values: dict[str, object] = {"temperature": float(self.temperature)}
+        for name in ("top_p", "min_p", "presence_penalty"):
+            value = getattr(self, name)
+            if value is not None:
+                values[name] = float(value)
+        if self.top_k is not None:
+            values["top_k"] = int(self.top_k)
+        return values
 
     def protocol(self) -> dict[str, object]:
         """Every setting, with egress described but its address left out of fingerprints and receipts."""
@@ -765,6 +824,7 @@ class OsWorldUnitRunner:
                 "action_pause_s": settings.action_pause_s, "model_max_tokens": settings.model_max_tokens,
                 "vm_ready_timeout_s": settings.vm_ready_timeout_s,
                 "max_invalid_replies": settings.max_invalid_replies,
+                "sampling": settings.sampling(), "history_steps": settings.history_steps,
                 "screenshot_limits": {"max_bytes": MAX_INLINE_IMAGE_BYTES},
                 "guest_proxy": settings.guest_proxy_environment(),
                 "model": self._model(endpoint) if endpoint is not None else None,

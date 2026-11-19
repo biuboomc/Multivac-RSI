@@ -33,6 +33,7 @@ container path.
 from __future__ import annotations
 
 import base64
+import collections
 import hashlib
 import json
 from pathlib import Path
@@ -313,25 +314,51 @@ class TrajectoryWriter:
         return {"steps": self.steps, "bytes": self.bytes, "truncated": self.truncated}
 
 
+def _image_url(screenshot: bytes) -> dict[str, object]:
+    return {"type": "image_url",
+            "image_url": {"url": "data:image/png;base64,"
+                                 + base64.b64encode(screenshot).decode("ascii"), "detail": "high"}}
+
+
 def request_action(model: Mapping[str, object], *, harness: str, instruction: str, screenshot: bytes,
                    recent_actions: Sequence[str], max_tokens: int, width: int, height: int,
-                   timeout_s: float, trajectory: "TrajectoryWriter | None" = None) -> list[tuple[str, str]]:
+                   timeout_s: float, sampling: Mapping[str, object] | None = None,
+                   past=None,
+                   trajectory: "TrajectoryWriter | None" = None) -> list[tuple[str, str]]:
     """Ask the target model for the next actions through the evaluator's loopback endpoint.
 
     Every action is validated before any runs, so an invalid one spends the
     step without half-executing the reply.
+
+    ``past`` is the bounded deque of earlier (screenshot, reply) pairs, which
+    this function reads to build the request and then appends this step to --
+    the loop owns its length through the deque's ``maxlen``, so a zero-length
+    one keeps no history and the request looks exactly as it did before this
+    option existed. Each pair becomes a user turn holding that screenshot and
+    the assistant turn that answered it; the instruction is not repeated in
+    them, since it is in the final turn where the target is being asked, so the
+    cost of history is one image per pair.
+
+    The reply is appended whether or not it parses, which is upstream's
+    behaviour: the target sees what it actually said.
+
+    ``sampling`` is the request's sampling fields. Absent, it is greedy, which
+    is what this loop used to hard-code.
     """
-    image = "data:image/png;base64," + base64.b64encode(screenshot).decode("ascii")
     history = ", ".join(recent_actions[-6:]) if recent_actions else "none"
+    messages: list[dict[str, object]] = [{"role": "system", "content": system_prompt(harness)}]
+    for index, (past_shot, past_reply) in enumerate(past or (), start=1):
+        messages.append({"role": "user", "content": [
+            {"type": "text", "text": "Screenshot before earlier step " + str(index) + ":"},
+            _image_url(past_shot)]})
+        messages.append({"role": "assistant", "content": past_reply})
+    messages.append({"role": "user", "content": [
+        {"type": "text", "text": "Task instruction:\n" + instruction + "\nRecent action kinds: " + history},
+        _image_url(screenshot)]})
     payload = {
-        "model": model["model"], "max_tokens": max_tokens, "temperature": 0,
-        "messages": [
-            {"role": "system", "content": system_prompt(harness)},
-            {"role": "user", "content": [
-                {"type": "text", "text": "Task instruction:\n" + instruction + "\nRecent action kinds: " + history},
-                {"type": "image_url", "image_url": {"url": image, "detail": "high"}},
-            ]},
-        ],
+        "model": model["model"], "max_tokens": max_tokens,
+        **dict(sampling or {"temperature": 0}),
+        "messages": messages,
     }
     request = Request(str(model["base_url"]).rstrip("/") + "/chat/completions",
                       data=json.dumps(payload).encode("utf-8"),
@@ -346,6 +373,11 @@ def request_action(model: Mapping[str, object], *, harness: str, instruction: st
             raise ValueError("content is not text")
     except (HTTPError, URLError, OSError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
         raise ModelRequestFailure("model_request_failed") from error
+    if past is not None:
+        # Before parsing, for the same reason the trajectory is written here:
+        # what the target said is what the next request should show it, legal
+        # action or not. The deque's maxlen does the trimming.
+        past.append((screenshot, text))
     if trajectory is not None:
         # Before parsing: a reply that yields no legal action is a step a
         # weights run wants in its data, and ``extract_actions`` can raise.
@@ -538,6 +570,10 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
             raise LoopError("task_setup_failed") from error
         timings["reset_s"] = round(time.monotonic() - started, 3)
         first = True
+        # Upstream's ``max_trajectory_length``: the request carries this many
+        # earlier screenshots and the replies that answered them. maxlen does
+        # the trimming, and 0 keeps none -- the behaviour before the option.
+        past = collections.deque(maxlen=max(0, int(request.get("history_steps") or 0)))
         try:
             for index in range(max_steps if scripted is None else len(scripted)):
                 if time.monotonic() >= deadline:
@@ -561,6 +597,7 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
                             screenshot=bytes(screenshot), recent_actions=actions,
                             max_tokens=int(request["model_max_tokens"]), width=width, height=height,
                             timeout_s=min(float(model["timeout_s"]), max(1.0, deadline - time.monotonic())),
+                            sampling=request.get("sampling"), past=past,
                             trajectory=trajectory)
                     except ModelResponseInvalid:
                         # Upstream: no action, the step is spent, ask again.
