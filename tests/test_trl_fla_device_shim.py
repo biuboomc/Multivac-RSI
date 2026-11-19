@@ -24,10 +24,32 @@ These tests run the shim rather than reading it, so they hold the behaviour and
 not a spelling. Delete the shim when the image carries fla newer than 0.4.1 with
 that binding fixed, or a torch that defines ``torch.cpu.device`` again.
 """
+import os
 import sys
 import types
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def cold_shim_trigger():
+    """Each test starts with the shim unarmed, and the process is left as it was.
+
+    These tests run the training program in *this* interpreter, and the program
+    arms the shim by setting an environment variable. Without this the variable
+    outlives the test: the next one is no longer testing a cold start, and
+    whatever runs after this module in the same process inherits it. The
+    mutation happens inside ``exec``, so it is saved and restored here rather
+    than through ``monkeypatch.setenv``.
+    """
+    trigger = "RSI_TRL_FLA_SHIM"
+    saved = os.environ.pop(trigger, None)
+    try:
+        yield
+    finally:
+        os.environ.pop(trigger, None)
+        if saved is not None:
+            os.environ[trigger] = saved
 
 from rsiplat.training_runtime import training_adapter_from_config
 

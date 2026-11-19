@@ -348,3 +348,28 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 - `rsiplat-storage reclaim` 从未 `--apply` 过。
 - 另外 5 个能 push 的 checkout 没装 pre-push 钩子，它们的 HEAD 仍带 358–612 个含站点值的文件；
   装法 `cd <checkout> && scripts/install_git_hooks.sh`（见[部署指南](DEPLOYMENT_GUIDE.md) §3.1）。
+
+## 五、2026-11-19 改了训练引导程序：改动之前保留的训练计划读不回来
+
+`TrainingPlan.executor_sha256` 是 `TRAINING_BOOTSTRAP` 全文的 sha256（`src/rsiplat/training.py`）。
+那段引导程序是**框架无关的一份**，每个训练适配器的单元跑的都是它。所以对它的任何一次改动——
+无论多小、无论是为哪个适配器改的——都会改掉这个摘要，而 `TrainingPlan.from_dict` 会用
+`retained training executor differs` 拒绝**改动之前**保留下来的每一份计划。
+
+这是设计如此：摘要存在的理由就是「一份计划不会在它没被核对过的程序下被重放」。这里记下它的
+后果，因为后果是操作性的而不是理论性的。
+
+- **这次改的是什么**：把引导程序里的 `expand` 拆成 `expand` 和 `expand_env`，让「在字符串内部
+  替换路径绑定」只发生在环境变量值上（PYTHONPATH 要把平台目录放在配置自己的值前面）。别处恢复
+  成「整个值相等才替换」——recipe 的提示模板里 `{output}` 是一个花括号字段而不是路径，命令元素
+  可能是程序正文或 JSON。
+- **影响范围**：所有适配器，不只 trl——`trl`、`ms_swift`、`python_method`、`self_lora`、
+  `pinned_program` 的保留计划一样读不回来；活着的作业和终态作业一样；两条 research_recovery
+  路径一样。
+- **不受影响**：从自己的 launch snapshot 恢复的运行。快照里是那一刻的引导程序，摘要自洽。
+- **为什么不能只给 trl 单开一份**：那会让「每个适配器的单元跑同一个被核对过的程序」这件事不再
+  成立，而这正是这个摘要能说明问题的前提。
+- **操作上怎么办**：这次改动之后，不要用改动之前保留的计划 resume；重新提交一份请求，或者从那条
+  运行自己的 launch snapshot 起。
+- `tests/test_training_bootstrap_identity.py` 把这几句话钉住：摘要就是引导程序本身、旧摘要被
+  拒绝、拒绝与适配器无关、匹配的摘要能来回读、以及本文确实写了这件事。

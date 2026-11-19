@@ -118,10 +118,17 @@ _TRITON_COMPAT = Path(__file__).parents[1] / 'runtime_compat' / 'triton_cache.py
 #: ``accelerate`` starts, which is where the training really happens. See its
 #: own docstring for the measurement that made this necessary.
 _FLA_COMPAT = Path(__file__).parents[1] / 'runtime_compat' / 'fla_device.py'
-#: One directory on ``PYTHONPATH`` carries both compat modules, because the
-#: training bootstrap's binding expansion replaces a whole env value or
-#: nothing: ``'{input:a}:{input:b}'`` is not a binding and is refused
-#: (``rsiplat.training`` ``expand``). So there is one input, always shipped.
+#: One directory on ``PYTHONPATH`` carries both compat modules, and it ships on
+#: every run rather than only when the Triton cache manager is not native: the
+#: fla shim in it has nothing to do with the cache manager, and the process it
+#: has to reach is the one ``accelerate`` starts.
+#:
+#: One input rather than two because the two modules are one ``sitecustomize``
+#: and one cache manager, and a stable input list is easier to read in a plan.
+#: Two would now work: the training bootstrap substitutes bindings inside an
+#: env value (``rsiplat.training`` ``expand_env``), so ``'{input:a}:{input:b}'``
+#: expands. It does not do that anywhere else, which is why this is the only
+#: place a binding stands beside other text.
 _COMPAT_INPUT = 'compat'
 
 #: SFTTrainer's own accepted row shapes. ``dataset_text_field`` renames the
@@ -255,6 +262,13 @@ class TrlSftAdapter:
         # The compat input ships unconditionally, because the fla shim in it has
         # nothing to do with the Triton cache manager: it is on PYTHONPATH so
         # that its ``sitecustomize`` runs in the process accelerate starts.
+        #
+        # So every run of this adapter now sets PYTHONPATH, including the ones
+        # that used to leave it alone. The bootstrap updates a copy of the
+        # unit's environment, so this *replaces* a PYTHONPATH the image set for
+        # itself rather than adding to it. An image that needs its own entries
+        # has to say so in the configuration's env, which is then kept behind
+        # ours.
         configured = str(thaw_json(self.env).get('PYTHONPATH') or '').strip()
         # Ours first: the sitecustomize in it has to be the one ``site`` finds,
         # and it chains to whatever other one is further along the path.

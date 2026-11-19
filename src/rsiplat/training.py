@@ -262,21 +262,30 @@ for name in plan['json_inputs']:bindings['{config:'+name+'}']=str(root/'config'/
 def expand(value):
     if isinstance(value,str):
         if value in bindings:return bindings[value]
-        for token,bound in bindings.items():
-            if token in value:value=value.replace(token,bound)
-        # Every binding this unit has is now substituted, so anything left is a
-        # name that does not exist -- a typo in a configuration, which used to
-        # be caught only when it was the whole value.
-        if '{input:' in value or '{config:' in value:raise RuntimeError('unknown training path binding')
+        if value.startswith(('{input:','{config:')):raise RuntimeError('unknown training path binding')
         return value
     if isinstance(value,list):return [expand(v) for v in value]
     if isinstance(value,dict):return {k:expand(v) for k,v in value.items()}
     return value
+# Environment values are the one place a binding stands beside other text:
+# PYTHONPATH is a list, and a platform directory has to go in front of whatever
+# the configuration put there. Nowhere else, because everywhere else the text
+# is not ours: a recipe's prompt template may hold {output} as a brace field
+# rather than a path -- an llamafactory template joins instruction, input and
+# output as brace fields -- and a command element may be program text or JSON
+# with braces in it. Those must come through untouched.
+def expand_env(value):
+    text=str(value)
+    if text in bindings:return bindings[text]
+    for token,bound in bindings.items():
+        if token in text:text=text.replace(token,bound)
+    if text.startswith(('{input:','{config:')):raise RuntimeError('unknown training path binding')
+    return text
 (root/'config').mkdir(exist_ok=True)
 for name in plan['json_inputs']:
     value=json.loads(input_path(name).read_text(encoding='utf-8'))
     (root/'config'/(name+'.json')).write_text(json.dumps(expand(value),ensure_ascii=False,allow_nan=False),encoding='utf-8')
-env=os.environ.copy();env.update(expand(plan['env']));env['PYTHONDONTWRITEBYTECODE']='1'
+env=os.environ.copy();env.update({k:expand_env(v) for k,v in plan['env'].items()});env['PYTHONDONTWRITEBYTECODE']='1'
 probe='import json,sys;from importlib.metadata import version;print(json.dumps({name:version(name) for name in json.loads(sys.argv[1])}))'
 def versions():
     result=subprocess.run([plan['python'],'-c',probe,json.dumps(list(plan['dependencies']))],cwd=root,env=env,capture_output=True,text=True,check=False)
