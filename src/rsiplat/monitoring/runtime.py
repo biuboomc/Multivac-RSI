@@ -102,13 +102,49 @@ class RuntimeObserver:
         if interval_s <= 0:
             raise ValueError("monitor interval must be positive")
         self.host, self.interval = host, interval_s
-        self.path = Path(host.run_dir) / "control/monitor_runtime.json"
+        #: This run's directory, from which the ownership record is read. Kept
+        #: here rather than reached through ``host`` so that writing never
+        #: depends on more of the Host than observing already does.
+        self.run_dir = Path(host.run_dir)
+        self.path = self.run_dir / "control/monitor_runtime.json"
         self.episode = uuid.uuid4().hex
         self.phase = "running"
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="rsi-monitor", daemon=True)
         self.write_error = None
         self._disowned = False
+
+    def _replace_if_ours(self, temporary, path) -> bool:
+        """Put ``temporary`` in place of ``path``, unless the directory is somebody else's.
+
+        Under the ownership lock (``run_takeover.write_unless_taken_over``),
+        not after a check: both of this observer's files are replaced whole,
+        and between reading "the record is still mine" and the ``os.replace``
+        a successor can claim the directory.
+
+        An observer that is refused here disowns itself, so the tick stops
+        whether or not anything told it to. That is the one mechanism that
+        does not depend on a callback having been registered in time.
+
+        If the lock itself cannot be taken the write goes ahead: observation is
+        best-effort and never authoritative, and a run silently losing its own
+        outcome file would be the worse of the two faults.
+        """
+        from rsiplat.run_takeover import write_unless_taken_over
+        try:
+            written = write_unless_taken_over(self.run_dir, lambda: os.replace(temporary, path),
+                                              what="control/" + path.name)
+        except Exception as error:  # noqa: BLE001 - see the docstring
+            self.write_error = type(error).__name__
+            os.replace(temporary, path)
+            return True
+        if not written:
+            self.disown()
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+        return written
 
     def disown(self) -> None:
         """Stop writing: this run directory belongs to another controller now.
@@ -144,7 +180,7 @@ class RuntimeObserver:
             with temporary.open("w", encoding="utf-8") as stream:
                 os.chmod(temporary, 0o600)
                 json.dump(body, stream, ensure_ascii=False, allow_nan=False)
-            os.replace(temporary, self.path)
+            self._replace_if_ours(temporary, self.path)
         except OSError as error:
             self.write_error = type(error).__name__
 
@@ -207,6 +243,8 @@ class RuntimeObserver:
             with temporary.open("w", encoding="utf-8") as stream:
                 os.chmod(temporary, 0o600)
                 json.dump(result, stream, ensure_ascii=False, default=str)
-            os.replace(temporary, path)
+            # The run's outcome, and the file ``inbound`` and ``run_result``
+            # read as the run's outcome. Under the lock like the tick's.
+            self._replace_if_ours(temporary, path)
         except OSError as error:
             self.write_error = type(error).__name__

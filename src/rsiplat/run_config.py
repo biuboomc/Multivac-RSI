@@ -1641,6 +1641,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             configure_compute(resolver)
         if setup.evaluation_binding == "worker_ready" and config.transport != "compute_worker":
             raise ValueError("worker_ready task setup requires compute_worker transport")
+        # Inside the long window, not at the end of it. Preparing a package
+        # unpacks it and a resume copies weights into the run directory -- tens
+        # of minutes, and the single most expensive thing a controller does
+        # before it has a Host. Asked only once, after all of it, this check let
+        # a controller taken over at the start of a 40-minute copy write the
+        # whole 40 minutes into the successor's directory before stopping.
+        _require_directory(heartbeat, "this run's task package was prepared")
         if resume is not None:
             for name in ('restore_agent','restore_worker'):
                 if not callable(getattr(setup,name,None)):
@@ -1649,6 +1656,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             package=restore_package(package,config.run_dir) if callable(restore_package) else setup.prepare_package(package)
         else:
             package = setup.prepare_package(package)
+        _require_directory(heartbeat, "this run's framework images were verified")
         if config.framework_images:
             from rsiplat.framework_images import verify_run_images
             verify_run_images(thaw_json(config.framework_images), training=thaw_json(config.training),
@@ -1674,30 +1682,24 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # there is a Host, start the tick that sweeps its leases for timeouts,
         # and give the heartbeat something to tell if ownership is ever lost.
         host.start_maintenance()
+        _require_directory(heartbeat, "this run's maintenance started")
+        from rsiplat.monitoring.runtime import RuntimeObserver
+        monitor_observer = RuntimeObserver(host)
+        # Bound before the heartbeat has anything to tell, and before the
+        # observer's first write: the announcement happens exactly once, to
+        # whatever is registered at that moment, so there is one callback here
+        # and it stops both things -- the sweep and the observation. Two
+        # callbacks could not work: the second registration was a no-op
+        # whenever the first had already fired, and the observer then kept
+        # replacing control/monitor_runtime.json in the successor's directory
+        # every five seconds for the rest of the session.
+        host.bind_runtime_observer(monitor_observer)
+        monitor_observer.start()
         # ``notify``, not an assignment: if the beat has already found the
         # directory gone its thread has ended, and an assignment would register
         # the callback on a thread that will never read it again.
         heartbeat.notify(host.on_ownership_lost)
-        _require_directory(heartbeat, "this run's maintenance started")
-        from rsiplat.monitoring.runtime import RuntimeObserver
-        monitor_observer = RuntimeObserver(host).start()
-
-        def _directory_taken_over():
-            """Everything that must stop touching a directory this run has lost."""
-            try:
-                host.on_ownership_lost()
-            finally:
-                # ``control/monitor_runtime.json`` is replaced whole every five
-                # seconds and ``monitor_result.json`` on the way out. An
-                # observer left running writes both over a successor's -- the
-                # ticks for as long as this controller takes to reach its next
-                # stage boundary, which inside an Agent session is hours.
-                monitor_observer.disown()
-
-        # Registered again now that there is an observer to stop as well: the
-        # first registration covered the window before it existed, and if it
-        # had already fired we would not be here (``_require_directory``).
-        heartbeat.notify(_directory_taken_over)
+        _require_directory(heartbeat, "this run's observation started")
         host.run_config = config
         if fork is not None:
             from rsiplat.run_nodes import begin_fork
@@ -2047,12 +2049,12 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     finally:
                         if monitor_observer is not None:
                             import sys
-                            if _lost_ownership(heartbeat):
-                                # The window the callback cannot cover: the
-                                # heartbeat announces once, and an announcement
-                                # made before this observer existed stopped the
-                                # maintenance thread but not these two writes.
-                                monitor_observer.disown()
+                            # No check for a lost directory here: this close
+                            # writes the run's result, and whether that write
+                            # happens is decided inside it, under the ownership
+                            # lock. Checking here and writing there is two
+                            # steps, and a declined write leaves a journal row
+                            # rather than nothing.
                             monitor_observer.close(report=report, failed=failed or sys.exc_info()[0] is not None,
                                                    failure_stage=failure_stage)
                 if episode is not None:
@@ -2561,6 +2563,15 @@ def _require_directory(heartbeat, before: str) -> None:
     happened to notice. Without this the thread set ``lost``, nothing read it,
     and the controller went on to build a Host, lease a GPU and run an Agent
     session in a directory a successor was already using.
+
+    What a boundary cannot do is interrupt the step after it. Preparing a
+    package or copying a resume's weights can run for tens of minutes, and a
+    takeover a minute into one is not noticed until it returns: nothing is
+    *continued* in the successor's directory, but what that step had already
+    written is in it. Stopping mid-step would have to be the step's own doing,
+    and those steps are task-setup plugin code. The boundaries are therefore
+    placed so that no two of them have more than one expensive step between
+    them, which bounds that exposure rather than removing it.
     """
     from rsiplat.run_takeover import OwnershipLost
     if _lost_ownership(heartbeat):

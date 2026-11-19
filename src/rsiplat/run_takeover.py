@@ -690,6 +690,43 @@ def beat_state(run_dir, *, limits=None) -> str:
         return "alive"
 
 
+def write_unless_taken_over(run_dir, write, *, what: str, limits=None) -> bool:
+    """Perform ``write`` under the ownership lock unless the directory is somebody else's.
+
+    The looser half of :func:`write_if_owned`, for a writer that runs for the
+    whole length of a run rather than once on the way out. It refuses only the
+    case that is certain -- a record on disk that another process wrote -- and
+    writes into a directory nobody has claimed, because not every writer runs
+    under a claim (a Host built straight from a task package, a child run's
+    directory) and observation falling silent on those would be a worse fault
+    than the one this prevents.
+
+    Under the lock for the same reason as ``write_if_owned``: a check followed
+    by a write is two steps. ``RuntimeObserver`` replaces both of its files
+    whole, and the gap between "the record is still mine" and ``os.replace``
+    is all a successor needs to claim the directory.
+
+    A record nobody can read decides nothing -- it does not prove the
+    directory is anyone else's -- so the write goes ahead and the reader is
+    left to find out from its next beat.
+    """
+    with _owner_lock(run_dir, limits=limits, operation="write " + what):
+        try:
+            record = _owner_document(run_dir)
+            taken = record is not None and _written_by_this_process(record) is False
+        except (OSError, ValueError):
+            taken = False
+        if not taken:
+            write()
+            return True
+    try:
+        _append_history(run_dir, {"event": "run_write_declined", "what": what,
+                                  "by_pid": os.getpid()})
+    except OSError:
+        pass
+    return False
+
+
 def write_if_owned(run_dir, write, *, what: str, limits=None) -> bool:
     """Perform ``write`` under the ownership lock, and only while this run is still ours.
 
@@ -1002,7 +1039,8 @@ def reclaim_open_leases(run_dir, backend) -> list[str]:
 __all__ = ["HEARTBEAT_EXPIRY_INTERVALS", "HEARTBEAT_INTERVAL_S", "HISTORY_FILE", "LOCK_FILE", "OWNER_FILE",
            "OWNERSHIP_NAMES", "RECLAIM_CAPABILITY", "SCHEMA", "Heartbeat", "OwnershipLost",
            "OwnershipRefused", "start_heartbeat", "beat", "beat_state", "boot_id",
-           "write_if_owned", "process_condition", "OwnershipLimits", "OwnershipLockTimeout",
+           "write_if_owned", "write_unless_taken_over", "process_condition",
+           "OwnershipLimits", "OwnershipLockTimeout",
            "DEFAULT_LIMITS", "LOCK_TIMEOUT_FILE", "LOCK_TIMEOUT_S", "LOCK_POLL_S",
            "lock_holders", "parse_ownership",
            "claim_ownership", "expiry_s", "machine_id", "now_wall", "only_ownership_records",

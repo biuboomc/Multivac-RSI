@@ -151,24 +151,39 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   所以"这个 run 目录还是空的"这件事得理解成"除了这份认领之外是空的"——
   `run_authority.bind_run_authority` 的"必须是新目录"和 `_initial_run_dir_available`
   都按 `only_ownership_records` 放过它（只有认领、没有配置也没有账，就不算一次运行）。
-* Host 建好之后 `start_maintenance()`，紧接着 `heartbeat.notify(host.on_ownership_lost)`——
+* Host 建好之后 `start_maintenance()`，然后建 `RuntimeObserver`、**绑到 Host 上**
+  （`bind_runtime_observer`）、`start()`，最后 `heartbeat.notify(host.on_ownership_lost)`。
   **用 `notify` 而不是赋值 `on_lost`**：如果心跳在这之前就已经发现目录没了，它那个线程已经结束，
-  赋值等于把回调注册在一个再也不会去读它的线程上。`notify` 在"已经丢了"的情况下当场调一次，
-  而且保证只调一次（哪个线程先同时拿到这两件事就由它调）。
-  `RuntimeObserver` 起来之后**再 notify 一次**，换成一个连它一起停掉的回调
-  （`_directory_taken_over`）：那两个文件都是整份替换
-  （`control/monitor_runtime.json` 每 5 秒一次、`monitor_result.json` 收尾一次），
-  不能等到下一个阶段边界才停——Agent 会话里那是几个小时。
-  收尾处再查一次 `lost` 作为兜底：通告只发一次，发生在 observer 还不存在的那一刻的那次，
-  停掉了维护线程却停不了这两次写入。
+  赋值等于把回调注册在一个再也不会去读它的线程上。`notify` 在"已经丢了"的情况下当场调一次。
+* **只能有一个回调，而且 observer 要在注册之前就绑好**。`_announce` 一辈子只发一次
+  （`_announced`），所以"先注册 `host.on_ownership_lost`，等 observer 建好再 notify 第二个"
+  是错的：如果通告正好落在这两次 notify 之间（中间那行就是 `RuntimeObserver(host).start()`），
+  第一个回调先触发、`_announced` 置 True，第二次 `notify` 返回 False，
+  `disown()` **永远不会被调用**，于是 observer 在接管者的目录里每 5 秒继续重写
+  `control/monitor_runtime.json`，一直到整个 Agent 会话结束——正好是加 `disown` 要修的那个故障。
+  现在 `Host.on_ownership_lost` 自己负责两件事：停维护线程、`disown` 绑着的那个 observer。
+  一个回调，注册一次，没有窗口。
+* **observer 的两次写入都在所有权锁下决定**（`run_takeover.write_unless_taken_over`）：
+  `control/monitor_runtime.json` 每 5 秒整份替换、`monitor_result.json` 收尾整份替换，
+  **先查 `_disowned` 再 `os.replace` 是两步**，心跳落在那个间隙里仍然会往接管者目录里放一个文件。
+  和 `write_if_owned` 的区别只有一条：**没有任何所有权记录的目录照写**
+  （不是每个写入者都在认领之下——直接从任务包建的 Host、子运行的目录——
+  让观测在这些情形里哑掉是更坏的错），只拒绝"盘上的记录确实是别人写的"这一种确定情形。
+  被拒的 observer **自己 disown**，于是 tick 不依赖任何回调是否来得及注册就会停。
+  收尾处不再先查 `lost` 再 `close`：写不写由 `close` 自己在锁下决定，被拒还会留一行
+  `run_write_declined`，比什么都不留强。
 * **失去目录要在阶段边界上停住**（`_require_directory` → `run_takeover.OwnershipLost`）。
   发现是心跳线程的事，动作是主路径的事：原先线程置上 `lost` 就结束，而 `src` 里没有任何地方读它，
-  于是被接管的控制器照样接着建 Host、租卡、起 Agent 会话。现在四个边界各查一次——
-  **建 Host 之前**、维护起来之后、写启动记录之前、起 Agent 会话和 worker 租约之前。
-  建 Host 之前那一道是最要紧的一道：认领到建 Host 之间（准备任务包、续跑拷权重、`verify_run_images`）
-  正是这个心跳线程存在的理由，长达几分钟到几小时，而 Host 一建就会绑 authority、
-  重写 `task_spec.json`、打开那个目录的 ledger。原先第一道查在 `start_maintenance()` 之后，
-  也就是建完之后。
+  于是被接管的控制器照样接着建 Host、租卡、起 Agent 会话。现在七个边界各查一次：
+  **准备任务包之前**、**verify_run_images 之前**、**建 Host 之前**、
+  维护起来之后、观测起来之后、写启动记录之前、起 Agent 会话和 worker 租约之前。
+  原先第一道查在 `start_maintenance()` 之后，也就是整个长窗口都跑完之后。
+* **边界管不了它后面那一步的中途**，这一点要说实话。准备任务包、续跑拷权重可以跑几十分钟，
+  在第 1 分钟被接管，要到这一步返回才会被发现：接管者的目录里**不会被继续写**，
+  但这一步已经写进去的东西就在里面了。要在中途停，得由那一步自己做，而那是任务 setup 插件的代码。
+  所以边界的摆法是**任意相邻两道之间不超过一个昂贵步骤**——把暴露面限住，不是消掉。
+  （另外：心跳健康的运行不会被无 force 接管，所以走到这一步需要的前提是
+  一次强制接管，或者心跳本身已经在失败。）
   丢了目录时 `runtime_failure.json` 也不写：那会把一份诊断落进别人的目录。
 * `OwnershipLost` 在 `main` 里也要有个结构化的出口
   （`{"ok": false, "stop": "ownership_lost"}`，退出码 1）。它是 `RuntimeError`，
@@ -204,7 +219,8 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   `heartbeat.stop()` 一抛就把交还一起吞掉，记录永远停在"有人握着"。
   （`Heartbeat.stop()` 自己也不再对一个没起来的线程 `join`——那会抛 `RuntimeError`。）
   放早了，接管者可能在前任还在写的时候启动，而前任的 `monitor_result.json` 会盖在接管者的结果上。
-  **已经失去目录的时候，这两个 monitor 文件干脆一个都不写**（`RuntimeObserver.disown`）。
+  **已经失去目录的时候，这两个 monitor 文件一个都不写**（`RuntimeObserver.disown`，
+  以及锁下的 `write_unless_taken_over`）。
   其余的拆除写入（`host.close`、`setup.close`、episode 的 `outcome.json`）还没有过所有权检查。
 
 ### 2. 在册租约（`rsiplat.compute.held_leases`）
