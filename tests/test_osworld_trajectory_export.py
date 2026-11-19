@@ -177,21 +177,22 @@ class FakeTask:
         self.task_id, self.category = task_id, category
 
 
-class FakeTaskSets:
-    def __init__(self, mapping):
-        self.mapping = mapping
+def task_sets(mapping=None, *, gate="practice_n1_v1"):
+    """A real :class:`TaskSets`, with its task lists put in rather than parsed.
 
-    @property
-    def splits(self):
-        return tuple(self.mapping)
-
-    def of(self, split):
-        return tuple(self.mapping[split])
-
-
-def task_sets():
-    return FakeTaskSets({"practice_n1_v1": [FakeTask("prac-1")],
-                         "domains_n3_v1": [FakeTask("held-1"), FakeTask("held-2")]})
+    It used to be a fake with ``splits`` and ``of`` and nothing else. That is
+    how ``_after_round`` came to read ``self.gate_split`` -- an attribute the
+    scorer never had, only the adapter -- without a single test noticing: the
+    fake had no gate either, so the line was never reached with a real object.
+    The constructor does no I/O, so there is no reason to stand in for it.
+    """
+    mapping = mapping or {"practice_n1_v1": (FakeTask("prac-1"),),
+                          "domains_n3_v1": (FakeTask("held-1"), FakeTask("held-2"))}
+    sets = target_serving.TaskSets(
+        {split: {"selection": (), "sha256": "a" * 64, "upstream_commit": "b" * 40}
+         for split in mapping}, gate=gate)
+    sets.tasks = {split: tuple(tasks) for split, tasks in mapping.items()}
+    return sets
 
 
 def test_only_the_split_a_run_scores_its_attempts_on_may_be_published():
@@ -470,8 +471,8 @@ class NoHost:
 
 
 def round_scorer(tmp_path, *, export, agent_root=None, workspace=None):
-    sets = FakeTaskSets({"practice_n1_v1": [FakeTask("prac-1")],
-                         "domains_n3_v1": [FakeTask("held-1")]})
+    sets = task_sets({"practice_n1_v1": (FakeTask("prac-1"),),
+                      "domains_n3_v1": (FakeTask("held-1"),)})
     harness = tmp_path / "harness"
     harness.mkdir(parents=True, exist_ok=True)
     (harness / "AGENTS.md").write_text("Observe before acting.\n", encoding="utf-8")
@@ -485,7 +486,6 @@ def round_scorer(tmp_path, *, export, agent_root=None, workspace=None):
         driver={"model": "osworld-target"}, driver_transport={}, harness_path=harness,
         base_model=base, trajectory_export=export, agent_trajectory_root=agent_root,
         forbidden_agent_root=workspace)
-    one.gate_split = "practice_n1_v1"
     return one
 
 
@@ -606,3 +606,28 @@ def test_which_code_path_served_the_target_is_in_the_protocol():
     assert symmetric_settings().protocol()["symmetric_lora"] is True
     assert symmetric_settings(symmetric_lora=False, max_lora_rank=None
                               ).protocol()["symmetric_lora"] is False
+
+
+def test_a_round_reads_its_gate_split_off_the_task_sets_it_was_bound_with(tmp_path):
+    """The defect this file missed: ``_after_round`` is reached, not stubbed.
+
+    ``_after_round`` read ``self.gate_split``, which only the adapter has. The
+    line runs in every round -- the pre-Agent baseline included -- so every
+    round would have raised AttributeError after the candidate had been scored
+    and before its receipt was written. The tests set the attribute by hand, or
+    stubbed the method, which is why nothing said so.
+    """
+    workspace = tmp_path / "workspace"
+    one = round_scorer(tmp_path, export=True, agent_root=workspace / "data" / "trajectories",
+                       workspace=workspace)
+    assert not hasattr(one, "gate_split"), "the scorer must not grow one of its own"
+    trajectories = tmp_path / "run" / "trajectories"
+    clean_export(trajectories / "task-os-prac-1" / "trajectory", steps=2)
+    # No stubbing: the real method, the real TaskSets, both splits.
+    one._after_round(CountingRunner(), [FakeTask("prac-1")], split="practice_n1_v1",
+                     trajectories=trajectories)
+    assert one.last_trajectories["published_tasks"] == 1
+    assert one.last_trajectories["seal"]["checked"] is True
+    one._after_round(CountingRunner(), [FakeTask("held-1")], split="domains_n3_v1",
+                     trajectories=trajectories)
+    assert "published_tasks" not in one.last_trajectories

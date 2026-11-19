@@ -274,20 +274,21 @@ class OsWorldWeightsScorer:
             facts.update({"written": int(getattr(runner, "trajectories_written", 0)),
                           "failed": int(getattr(runner, "trajectories_failed", 0)),
                           "steps": int(getattr(runner, "trajectory_steps", 0))})
+        gate = self.task_sets.gate
         if (trajectories is not None and self.agent_trajectory_root is not None
-                and publishable(split, gate=self.gate_split)):
+                and publishable(split, gate=gate)):
             published = 0
             for task in tasks:
                 source = trajectories / task_record_dirname(task) / TRAJECTORY_DIRNAME
                 if not source.is_dir():
                     continue
                 publish(source, self.agent_trajectory_root / task_record_dirname(task),
-                        split=split, gate=self.gate_split,
+                        split=split, gate=gate,
                         agent_root=self.forbidden_agent_root or self.agent_trajectory_root)
                 published += 1
             facts["published_tasks"] = published
         facts["seal"] = assert_sealed(self.forbidden_agent_root, self.task_sets,
-                                      gate=self.gate_split)
+                                      gate=gate)
         self.last_trajectories = facts
 
     def _assert_inputs_unchanged(self, split: str) -> None:
