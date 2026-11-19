@@ -902,8 +902,21 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
                                           **({"checked_repeats": checked} if checked > 1 else {})})
                 below.extend((arm, floor["metric"], value, floor["min"], position)
                              for arm, position, value in failed)
+        if policy.get("require"):
+            # The floors are what say whether this round measured enough to be
+            # compared at all, so their verdict is a field, not only wording in
+            # a sentence: a reader (and the next generation's decision) can see
+            # an invalid round without parsing ``reason``.
+            record["round_valid"] = not below
+            if below:
+                record["invalid_reason"] = _floor_text(below)
         kept = finalization.get("selected_reference_id")
-        if kept is not None:
+        # Both arms below a floor is not "the Agent kept the reference": the
+        # round did not measure either arm well enough to say that. The kept
+        # reference is a result, an invalid round is not, so the invalid round
+        # is what the reason reports.
+        both_arms_below = len({arm for arm, _metric, _value, _floor, _position in below}) > 1
+        if kept is not None and not both_arms_below:
             # The Agent kept a reference: no candidate improved on it, so there
             # is nothing new to promote under any mode. ``always`` would
             # otherwise store the reference (for an adapter chain, the base
@@ -914,10 +927,10 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
             # Not a worse candidate: a round that did not measure enough to be
             # compared. The wording stays apart from the min_delta verdict so a
             # reader never takes an unmeasured round for a measured loss.
-            record["reason"] = "arm below required floor: " + "; ".join(
-                "%s %s %s below %s%s" % (arm, metric, _number(value), _number(floor),
-                                         "" if position is None else " (repeat %d)" % position)
-                for arm, metric, value, floor, position in below)
+            record["reason"] = _floor_text(below)
+            if kept is not None:
+                # Kept, and not comparable: both facts stay on the record.
+                record["selected_reference_id"] = kept
         elif broken:
             record["reason"] = "selected candidate breaks the declared constraint on " + ", ".join(broken)
         elif policy["mode"] == "always" or exceeded:
@@ -952,6 +965,7 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
     os.replace(temporary, path)
     host.trajectory_journal().append("self_iteration_promotion", generation_id=record["generation_id"],
         subject=record["subject"], promoted=record["promoted"], reason=record["reason"],
+        round_valid=record.get("round_valid"), invalid_reason=record.get("invalid_reason"),
         gain=record.get("gain"), artifact_sha256=(record.get("artifact") or {}).get("sha256"),
         adapter_rank=(record.get("adapter") or {}).get("rank"),
         base_revision=(record.get("provenance") or {}).get("base_revision"),
@@ -984,6 +998,14 @@ def _adapter_provenance(host, state: Mapping, provenance: Mapping | None) -> dic
                             "recipe_policy_sha256", "training_library")})
             record["trained_from_adapter"] = found.get("adapter_input")
     return record
+
+
+def _floor_text(below) -> str:
+    """Why a round is not comparable: which arm, which metric, which floor."""
+    return "arm below required floor: " + "; ".join(
+        "%s %s %s below %s%s" % (arm, metric, _number(value), _number(floor),
+                                 "" if position is None else " (repeat %d)" % position)
+        for arm, metric, value, floor, position in below)
 
 
 def _arm_repeats(finalization: Mapping, metrics: Mapping, label: str, name: str) -> list:

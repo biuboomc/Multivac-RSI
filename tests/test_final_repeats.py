@@ -174,12 +174,19 @@ def test_the_mean_and_the_spread_over_repeats(tmp_path):
     assert spread["score"] == {"mean": pytest.approx(0.5), "min": 0.2, "max": 0.8,
                                "range": pytest.approx(0.6), "n": 3}
 
-    # A metric only some repeats report is averaged over the repeats that have
-    # it, and a value no mean applies to is carried, not invented.
+    # A metric only some repeats report has no mean: averaging the repeats
+    # that report it would compare a different set of measurements from the
+    # metric beside it, and nothing in the result would say so.
     mixed = [{"score": 1.0, "note": "a"}, {"score": 0.0}]
-    assert configured._mean_metrics(mixed) == {"score": pytest.approx(0.5), "note": "a"}
+    with pytest.raises(ValueError, match="'note' was reported by 1 of 2 repeats, not by repeat 2"):
+        configured._mean_metrics(mixed)
+    # The spread is beside the mean, so it reads what numbers there are.
     assert "note" not in configured._metric_spread(mixed)
     assert configured._metric_spread(mixed)["score"]["n"] == 2
+    # A value no mean applies to is carried, not invented, when every repeat
+    # reports it.
+    assert configured._mean_metrics([{"score": 1.0, "note": "a"}, {"score": 0.0, "note": "b"}]) == {
+        "score": pytest.approx(0.5), "note": "a"}
     assert configured._mean_metrics([{"score": 0.4}]) == {"score": 0.4}
 
 

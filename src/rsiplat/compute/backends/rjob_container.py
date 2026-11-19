@@ -81,9 +81,21 @@ _TRANSPORT_STDERR = re.compile(
     r"|Connection refused|No route to host|Broken pipe")
 
 
+#: Lines the archiver itself wrote. ``tar: ...: Broken pipe`` and
+#: ``gzip: stdout: Connection reset by peer`` are the unit's own tool saying
+#: its peer went away, which is also what a full disk or a vanished file looks
+#: like at that end of the pipe -- not evidence that the transport failed. When
+#: the transport is what died, ssh's own 255 or one of its own diagnostics says
+#: so in the same stream, and that is what decides the retry.
+_UNIT_STDERR = re.compile(r"^\s*(?:tar|bsdtar|gzip|gtar):")
+
+
 def _transport_failure(result) -> bool:
     """Whether a staging result failed in the transport rather than in the unit."""
-    return result.exit_code == _SSH_TRANSPORT_EXIT or bool(_TRANSPORT_STDERR.search(result.stderr or ""))
+    if result.exit_code == _SSH_TRANSPORT_EXIT:
+        return True
+    return any(_TRANSPORT_STDERR.search(line) for line in (result.stderr or "").splitlines()
+               if not _UNIT_STDERR.match(line))
 
 
 #: Started only when ``docker version`` cannot reach a daemon, with the site's

@@ -326,6 +326,26 @@ def test_staging_retries_a_dead_transport_but_not_a_unit_failure(identity, tmp_p
     assert len(outs) == rjob_container.STAGING_ATTEMPTS
     assert (back / "payload/answer.txt").read_text() == "private\n"
 
+    # The archiver's own "Broken pipe" is not transport evidence: a file that
+    # vanished under tar reads exactly like this, and retrying it three times
+    # only delays the report.
+    archiver = []
+
+    def archiver_failure(h, argv, timeout_s, *, input_path=None, output_path=None):
+        archiver.append(list(argv))
+        return ExecResult(2, "", "tar: payload/answer.txt: File removed before we read it\n"
+                                 "tar: write error: Broken pipe\n", 0)
+
+    backend.run_trusted_io = archiver_failure
+    with pytest.raises(BackendError, match="Broken pipe"):
+        backend._trusted_put("h", str(source), "/var/lib/rsi-docker/staging/abc/payload")
+    assert len(archiver) == 1
+    # The same message with ssh's own line in it is still retried.
+    assert rjob_container._transport_failure(
+        ExecResult(2, "", "tar: write error: Broken pipe\nClient_loop: send disconnect: "
+                          "Connection reset by peer\n", 0)) is True
+    assert rjob_container._transport_failure(ExecResult(255, "", "", 0)) is True
+
 
 def test_a_nested_container_without_a_command_sleeps_no_longer_than_its_unit(identity, tmp_path):
     """Placeholders must be finite, nested ones included."""

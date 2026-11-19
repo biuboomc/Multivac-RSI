@@ -554,14 +554,23 @@ def _mean_metrics(rounds) -> dict:
     """One scalar per metric over repeated measurements of one label.
 
     Selection, promotion and ``promotion.require`` read one number per metric,
-    and with ``final.repeats`` that number is the mean of the repeats. A metric
-    only some repeats report is averaged over the repeats that report it; a
-    non-numeric value is carried from the first repeat that has it, because a
-    mean of it would be an invention.
+    and with ``final.repeats`` that number is the mean of the repeats. Every
+    repeat has to report the metric: a mean over the repeats that happen to
+    report it is a number from a different set of measurements than the one
+    beside it, and nothing in the result would say so. A non-numeric value is
+    carried from the repeats (they all have it), because a mean of it would be
+    an invention.
     """
     out: dict = {}
     for name in dict.fromkeys(name for row in rounds for name in row):
-        values = [row[name] for row in rounds if name in row]
+        missing = [index for index, row in enumerate(rounds, 1) if name not in row]
+        if missing:
+            raise ValueError(
+                "%r was reported by %d of %d repeats, not by repeat %s; a mean over only the "
+                "repeats that report a metric compares a different set of measurements"
+                % (name, len(rounds) - len(missing), len(rounds),
+                   ", ".join(str(index) for index in missing)))
+        values = [row[name] for row in rounds]
         numbers = [float(value) for value in values
                    if isinstance(value, (int, float)) and not isinstance(value, bool)]
         out[name] = sum(numbers) / len(numbers) if len(numbers) == len(values) and numbers else values[0]
@@ -1855,7 +1864,17 @@ class ConfiguredTaskSetup:
                 rounds.setdefault(label, []).append(dict(answer["metrics"]))
                 # What selection, promotion and require read stays one scalar
                 # per metric per label: with repeats it is the mean over them.
-                metrics[label] = _mean_metrics(rounds[label])
+                try:
+                    metrics[label] = _mean_metrics(rounds[label])
+                except ValueError as error:
+                    # The repeats did not measure the same thing, so there is
+                    # no mean to report. Refused with what was measured, like
+                    # every other incomplete protocol here.
+                    return {"ok": False, "reason": "fixed final protocol repeats measured different metrics",
+                            "phase": phase, "error": str(error),
+                            "measured_repeats": {key: [dict(row) for row in rows]
+                                                 for key, rows in rounds.items()},
+                            **annotations}
                 if answer.get("same_candidate_as"):
                     # Evaluated once: this label's numbers are the earlier label's receipt.
                     same_candidate_as[label] = str(answer["same_candidate_as"])

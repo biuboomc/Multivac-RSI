@@ -255,3 +255,86 @@ def test_a_floor_needs_the_reference_label(tmp_path):
            "promotion": {"mode": "always", "require": [{"metric": "scored_task_rate", "min": 0.75}]}}
     with pytest.raises(ValueError, match="needs the reference label"):
         self_iteration.parse_section(raw, tmp_path)
+
+
+# --------------------------------------------------------------------------
+# whether the round measured enough to be compared at all
+# --------------------------------------------------------------------------
+def test_a_failed_floor_is_a_field_on_the_record_not_only_a_sentence(tmp_path):
+    section = _section(tmp_path, metric="paired_scored_gain", min_delta=0.0,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    record = _promote(tmp_path, section,
+                      {"paired_scored_gain": 0.2, "scored_task_rate": 0.5},
+                      {"paired_scored_gain": 0.0, "scored_task_rate": 1.0})
+    assert record["promoted"] is False
+    assert record["round_valid"] is False
+    assert record["invalid_reason"] == record["reason"]
+    assert "selected scored_task_rate 0.5 below 0.75" in record["invalid_reason"]
+    # A round that holds every floor says so too, so a reader never has to
+    # tell "valid" from "no floors declared" by the absence of a field.
+    held = _promote(tmp_path / "held", section,
+                    {"paired_scored_gain": 0.2, "scored_task_rate": 0.9},
+                    {"paired_scored_gain": 0.0, "scored_task_rate": 1.0})
+    assert held["round_valid"] is True and "invalid_reason" not in held
+    assert held["promoted"] is True
+
+
+def test_without_floors_the_record_says_nothing_about_validity(tmp_path):
+    section = _section(tmp_path, metric="accuracy", min_delta=0.0)
+    record = _promote(tmp_path, section, {"accuracy": 0.6}, {"accuracy": 0.5})
+    assert record["promoted"] is True
+    for key in ("round_valid", "invalid_reason"):
+        assert key not in record
+
+
+def test_both_arms_below_a_floor_outranks_the_kept_reference(tmp_path):
+    """A round that measured neither arm is not "the Agent kept the reference"."""
+    section = _section(tmp_path, metric="paired_scored_gain", min_delta=0.0,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    state = self_iteration.resolve_generation(section)
+    host = _host(tmp_path / "run")
+    self_iteration.begin(host, section, state)
+    candidate = _harness(tmp_path / "candidate", "Plan in one jump, then refine.")
+    record = self_iteration.promote(host, section, state, {
+        "ok": True, "selected_attempt_id": "round-2", "selected_reference_id": "generation_harness",
+        "metrics": {"selected": {"paired_scored_gain": 0.0, "scored_task_rate": 0.4},
+                    "generation_harness": {"paired_scored_gain": 0.0, "scored_task_rate": 0.3}}}, candidate)
+    assert record["promoted"] is False and record["round_valid"] is False
+    assert record["reason"] == record["invalid_reason"]
+    assert "selected scored_task_rate 0.4 below 0.75" in record["reason"]
+    assert "generation_harness scored_task_rate 0.3 below 0.75" in record["reason"]
+    # The kept reference is still on the record; it is not the headline.
+    assert record["selected_reference_id"] == "generation_harness"
+
+
+def test_one_arm_below_a_floor_still_reports_the_kept_reference(tmp_path):
+    """With the reference measured and the candidate not, the kept reference is the result."""
+    section = _section(tmp_path, metric="paired_scored_gain", min_delta=0.0,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    state = self_iteration.resolve_generation(section)
+    host = _host(tmp_path / "run")
+    self_iteration.begin(host, section, state)
+    candidate = _harness(tmp_path / "candidate", "Plan in one jump, then refine.")
+    record = self_iteration.promote(host, section, state, {
+        "ok": True, "selected_attempt_id": "round-2", "selected_reference_id": "generation_harness",
+        "metrics": {"selected": {"paired_scored_gain": 0.0, "scored_task_rate": 0.4},
+                    "generation_harness": {"paired_scored_gain": 0.0, "scored_task_rate": 1.0}}}, candidate)
+    assert record["promoted"] is False and record["round_valid"] is False
+    assert "no improvement to promote" in record["reason"]
+    # and the floor it failed is still readable, in its own field.
+    assert "selected scored_task_rate 0.4 below 0.75" in record["invalid_reason"]
+
+
+def test_the_journal_carries_the_rounds_validity(tmp_path):
+    section = _section(tmp_path, metric="paired_scored_gain", min_delta=0.0,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    state = self_iteration.resolve_generation(section)
+    host = _host(tmp_path / "run")
+    self_iteration.begin(host, section, state)
+    candidate = _harness(tmp_path / "candidate", "Plan in one jump, then refine.")
+    self_iteration.promote(host, section, state, {"ok": True, "selected_attempt_id": "round-2",
+        "metrics": {"selected": {"paired_scored_gain": 0.2, "scored_task_rate": 0.5},
+                    "generation_harness": {"paired_scored_gain": 0.0, "scored_task_rate": 1.0}}}, candidate)
+    fields, = [fields for event, fields in host.journal.events if event == "self_iteration_promotion"]
+    assert fields["round_valid"] is False
+    assert "scored_task_rate 0.5 below 0.75" in fields["invalid_reason"]
