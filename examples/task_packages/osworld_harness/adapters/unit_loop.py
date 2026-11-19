@@ -34,10 +34,12 @@ from __future__ import annotations
 
 import base64
 import collections
+import contextlib
 import hashlib
 import json
 from pathlib import Path
 import re
+import signal
 import sys
 import time
 from typing import Mapping, Sequence
@@ -507,6 +509,42 @@ def _shell_quote(value: str) -> str:
     return "'" + str(value).replace("'", "'\"'\"'") + "'"
 
 
+class _SetupTimeout(Exception):
+    """The task's own setup ran past the task's deadline."""
+
+
+@contextlib.contextmanager
+def _bounded(seconds: float):
+    """Bound one blocking call by the task's remaining time.
+
+    Measured on 2026-11-19: an OSWorld task whose ``reset`` hangs -- upstream
+    setup that downloads, opens an application, or waits on a guest service --
+    ran 1600 s before failing, with ``task_timeout_s`` at 900. The deadline was
+    only read in the step loop, so nothing between attaching to the VM and the
+    first screenshot was bounded by it; what finally ended the task was the
+    Host's exec bound, ``vm_ready_timeout_s + task_timeout_s + 600``. Thirty
+    such tasks in one arm is most of a day spent on nothing.
+
+    ``SIGALRM`` rather than a thread, because the call being bounded is deep in
+    upstream's own code and there is nothing to cancel: this loop is a
+    standalone script in its own container, on its main thread, and the process
+    ends with the task.
+    """
+    remaining = max(1, int(seconds))
+    previous = signal.getsignal(signal.SIGALRM)
+
+    def fire(signum, frame):
+        raise _SetupTimeout()
+
+    signal.signal(signal.SIGALRM, fire)
+    signal.alarm(remaining)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def _score(environment) -> float:
     raw = environment.evaluate()
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
@@ -565,7 +603,13 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
         if guest_proxy:
             timings["guest_egress_status"] = configure_guest_proxy(environment, guest_proxy)
         try:
-            observation = environment.reset(task)
+            with _bounded(deadline - time.monotonic()):
+                observation = environment.reset(task)
+        except _SetupTimeout as error:
+            # Its own category: a setup that ran out of time is a different
+            # fact about the task from a setup that raised, and a round reading
+            # error rates should be able to tell them apart.
+            raise LoopError("task_setup_timeout") from error
         except Exception as error:
             raise LoopError("task_setup_failed") from error
         timings["reset_s"] = round(time.monotonic() - started, 3)
