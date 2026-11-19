@@ -124,7 +124,11 @@ def die_with_the_controller(parent_pid=None, interval_s=5.0, grace_s=60.0):
     except ValueError:  # not the main thread; the watchdog still applies
         pass
     if parent_pid and os.getppid() != parent:
+        # Does not return in a real runner. The return is for a caller that has
+        # replaced it: without one, such a caller would be left holding a
+        # watchdog thread whose next tick kills its own process group.
         end_this_process_group(grace_s=0.0)
+        return None
 
     def watch():
         while True:

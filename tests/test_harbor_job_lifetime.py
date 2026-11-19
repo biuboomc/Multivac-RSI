@@ -67,16 +67,40 @@ def test_the_stop_gives_the_job_a_bounded_chance_to_come_down_by_itself(monkeypa
     assert Task.cancelled
 
 
+def test_a_watchdog_is_started_when_the_controller_is_still_there(monkeypatch):
+    """The ordinary case: a daemon thread, and no stop.
+
+    The thread is a stub on purpose. A real one would outlive this test, and
+    this test runner is itself reparented when the shell that launched it
+    exits -- at which point a live watchdog would kill the whole run.
+    """
+    from types import SimpleNamespace
+    ended, started = [], []
+
+    class Thread:
+        def __init__(self, target=None, name=None, daemon=None):
+            started.append((name, daemon))
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(job_runner, "end_this_process_group", lambda **kwargs: ended.append(kwargs))
+    monkeypatch.setattr(job_runner.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(job_runner, "threading", SimpleNamespace(Thread=Thread))
+    job_runner.die_with_the_controller(parent_pid=os.getppid(), interval_s=3600)
+    assert ended == [] and started == [("parent-watchdog", True)]
+
+
 def test_a_controller_already_gone_is_noticed_on_the_first_comparison(monkeypatch):
     """With the pid given, not read from getppid, a reparented runner does not watch init forever."""
     ended = []
     monkeypatch.setattr(job_runner, "end_this_process_group", lambda **kwargs: ended.append(kwargs))
     monkeypatch.setattr(job_runner.signal, "signal", lambda *args: None)
     thread = job_runner.die_with_the_controller(parent_pid=os.getppid() + 100000, interval_s=60)
-    # The first call is the one before the watchdog even starts. (In a real
-    # runner it does not return, so the watchdog's own calls never happen.)
-    assert ended[0] == {"grace_s": 0.0}
-    assert thread.daemon
+    assert ended == [{"grace_s": 0.0}]
+    # And no watchdog was left behind. It would have ticked after this test put
+    # the real function back, and killed the whole test run's process group.
+    assert thread is None
 
 
 RUNNER = """
