@@ -208,6 +208,18 @@ def _is_this_process(record) -> bool | None:
     """
     if record is None or record.get("released_at_wall"):
         return False
+    return _written_by_this_process(record)
+
+
+def _written_by_this_process(record) -> bool | None:
+    """Whether this very process wrote the record -- released or not.
+
+    :func:`_is_this_process` answers "do I hold this directory", and a released
+    record is held by nobody, so it answers False. The heartbeat needs the other
+    question as well: a record this process released is this controller
+    finishing, while a record somebody else released is still a directory this
+    controller lost.
+    """
     here_boot, here_namespace = boot_id(), pid_namespace()
     if here_boot is None or here_namespace is None:
         return None
@@ -393,8 +405,10 @@ def beat(run_dir) -> bool:
     """Say this controller is still here. False when it no longer owns the run.
 
     False is a fact the caller has to act on: another controller has taken the
-    directory over, so this one must stop touching its leases. It is returned
-    only when the record on disk really is somebody else's.
+    directory over, so this one must stop touching its leases -- or this
+    controller has already released the directory itself, which
+    :func:`beat_state` tells apart and the heartbeat thread acts on
+    differently.
 
     Anything that cannot be read **raises** instead -- this process's own boot
     id or pid namespace, or the record itself. One failed read used to come back
@@ -402,15 +416,66 @@ def beat(run_dir) -> bool:
     that had not happened; a caller that cannot tell has to try again on the
     next tick.
     """
+    return beat_state(run_dir) == "alive"
+
+
+def beat_state(run_dir) -> str:
+    """One beat, and which of the three things it found.
+
+    ``"alive"``
+        the record is this process's and has been re-stamped.
+    ``"released"``
+        the record is this process's and already marked released. Beating it
+        would re-stamp a freed directory as held, and worse, the thread would
+        read the release as a takeover: :meth:`Heartbeat.stop` only joins for
+        five seconds, so a beat can still be in flight when
+        :func:`release_ownership` returns.
+    ``"lost"``
+        the record is somebody else's.
+    """
     with _owner_lock(run_dir):
         record = _owner_document(run_dir)
-        mine = _is_this_process(record)
+        mine = _written_by_this_process(record)
         if mine is None:
             raise OSError("cannot read this process's own identity; ownership is undecidable")
         if not mine:
-            return False
+            # Somebody else's record, released or not: either way this
+            # controller no longer has the directory.
+            return "lost"
+        if record.get("released_at_wall") is not None:
+            return "released"
         _write_owner(run_dir, {**record, "heartbeat_at_wall": now_wall()})
-        return True
+        return "alive"
+
+
+def write_if_owned(run_dir, write, *, what: str) -> bool:
+    """Perform ``write`` under the ownership lock, and only while this run is still ours.
+
+    Returns whether it was performed. The lock is the point: a check and the
+    write it guards have to be one step, or the window between them is exactly
+    long enough for a successor to claim the directory.
+
+    This exists for the writes a controller performs on its way out, after a
+    long session in which its heartbeat may have expired and somebody may have
+    taken the run over -- ``control/result.json`` above all, which
+    ``rsiplat.run_result.write_result`` puts in place with an ``os.replace``
+    and would therefore replace a live successor's summary with a dead
+    predecessor's.
+
+    A declined write is appended to the ownership journal rather than dropped:
+    the journal is append-only and is where a successor and an auditor look, so
+    one line there is the only record that somebody else tried to write here.
+    """
+    with _owner_lock(run_dir):
+        if owns(run_dir):
+            write()
+            return True
+    try:
+        _append_history(run_dir, {"event": "run_write_declined", "what": what,
+                                  "by_pid": os.getpid()})
+    except OSError:
+        pass
+    return False
 
 
 def release_ownership(run_dir) -> bool:
@@ -430,6 +495,15 @@ def release_ownership(run_dir) -> bool:
         return True
 
 
+class OwnershipLost(RuntimeError):
+    """This controller no longer owns the run directory it is working in.
+
+    Raised at a stage boundary, not from the heartbeat thread: the point is to
+    stop the main path before it builds a Host, leases a GPU or starts an Agent
+    session in a directory that now belongs to somebody else.
+    """
+
+
 class Heartbeat:
     """Says a controller is alive, for exactly as long as it holds the directory.
 
@@ -447,10 +521,20 @@ class Heartbeat:
     one: a sweep that skips a busy lease is still a sweep that can block on a
     backend, and nothing it does may be able to starve the beat.
 
-    A beat that fails is retried on the next tick (one note per kind of
-    failure, in :attr:`failures`). A beat that comes back False means the
-    directory is somebody else's now: the thread sets :attr:`lost`, calls
-    :attr:`on_lost` if the controller set one, and stops.
+    A beat that fails is retried on the next tick: the kind of failure goes
+    into :attr:`failures` and one note into the ownership journal, once per
+    kind, and a note says so again when beats start working. A beat that finds
+    the record is somebody else's sets :attr:`lost`, announces it once and
+    stops; a beat that finds this controller's own released record stops
+    without announcing anything, because that is this controller finishing.
+
+    Ownership lost before the controller has anything to tell is not dropped:
+    :meth:`notify` calls the callback at once when :attr:`lost` is already set,
+    and the controller also asks :attr:`lost` at each stage boundary. The
+    attribute on its own was not enough -- the thread that found the directory
+    gone had already ended, so a callback registered afterwards was registered
+    on nothing and the controller went on to build a Host, lease a GPU and
+    start an Agent in a directory that was not its own.
     """
 
     def __init__(self, run_dir, *, interval_s: float | None = None):
@@ -461,15 +545,51 @@ class Heartbeat:
             raise ValueError("heartbeat interval must be positive")
         self.lost = threading.Event()
         self.failures: list[str] = []
-        #: Called once, from this thread, if ownership is lost. The controller
-        #: sets it when it has a Host to tell (``Host.on_ownership_lost``).
+        #: Called once, from whichever thread first holds both facts, if
+        #: ownership is lost. Set it through :meth:`notify`, which also covers
+        #: the case where it was lost before there was anything to tell.
         self.on_lost = None
+        self._announced = False
+        self._notify_lock = threading.RLock()
+        self._failing = False
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._tick, name="rsiplat-heartbeat", daemon=True)
 
     def start(self) -> "Heartbeat":
         self._thread.start()
         return self
+
+    def notify(self, on_lost) -> bool:
+        """Register what to call if ownership is lost; call it now if it already is.
+
+        Returns whether it was called. A controller has nothing to tell until
+        it has a Host, and the window before that is exactly the one this
+        thread was added to cover -- so by the time the callback arrives the
+        thread may already have found the directory gone and ended.
+        """
+        with self._notify_lock:
+            self.on_lost = on_lost
+        return self._announce()
+
+    def _announce(self) -> bool:
+        """Call ``on_lost`` exactly once, from whichever thread first has both facts."""
+        with self._notify_lock:
+            if self._announced or self.on_lost is None or not self.lost.is_set():
+                return False
+            self._announced = True
+            callback = self.on_lost
+        try:
+            callback()
+        except Exception:  # noqa: BLE001 - saying so must not be what stops the run
+            pass
+        return True
+
+    def _note(self, event: str, **data) -> None:
+        """One line in the ownership journal. In memory it dies with the process."""
+        try:
+            _append_history(self.run_dir, {"event": event, **data})
+        except Exception:  # noqa: BLE001 - a note is never worth the thread
+            pass
 
     def stop(self) -> None:
         self._stop.set()
@@ -478,19 +598,25 @@ class Heartbeat:
     def _tick(self) -> None:
         while not self._stop.wait(self.interval_s):
             try:
-                if beat(self.run_dir):
-                    continue
+                state = beat_state(self.run_dir)
             except Exception as error:  # noqa: BLE001 - one unreadable file is not a lost run
                 kind = type(error).__name__
+                self._failing = True
                 if kind not in self.failures:
                     self.failures.append(kind)
+                    self._note("run_heartbeat_failed", error_type=kind)
                 continue
+            if state == "alive":
+                if self._failing:
+                    self._failing = False
+                    self._note("run_heartbeat_recovered", after=list(self.failures))
+                continue
+            if state == "released" or self._stop.is_set():
+                # This controller is the one finishing. Saying it was taken over
+                # would put a takeover that never happened in the journal.
+                return
             self.lost.set()
-            if self.on_lost is not None:
-                try:
-                    self.on_lost()
-                except Exception:  # noqa: BLE001 - the thread still has to stop cleanly
-                    pass
+            self._announce()
             return
 
 
@@ -556,8 +682,9 @@ def reclaim_open_leases(run_dir, backend) -> list[str]:
 
 
 __all__ = ["HEARTBEAT_EXPIRY_INTERVALS", "HEARTBEAT_INTERVAL_S", "HISTORY_FILE", "LOCK_FILE", "OWNER_FILE",
-           "OWNERSHIP_NAMES", "RECLAIM_CAPABILITY", "SCHEMA", "Heartbeat", "OwnershipRefused",
-           "start_heartbeat", "beat", "boot_id",
+           "OWNERSHIP_NAMES", "RECLAIM_CAPABILITY", "SCHEMA", "Heartbeat", "OwnershipLost",
+           "OwnershipRefused", "start_heartbeat", "beat", "beat_state", "boot_id",
+           "write_if_owned",
            "claim_ownership", "expiry_s", "machine_id", "now_wall", "only_ownership_records",
            "owner_record", "owner_verdict", "owns", "pid_namespace", "process_start_ticks",
            "reclaim_open_leases", "release_ownership"]

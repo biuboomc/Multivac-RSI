@@ -80,6 +80,11 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
 * **读不到自己的身份不等于失去所有权**。`beat` 只在磁盘上的记录**确实是别人的**时候返回 False
   （维护线程据此停掉）；`boot_id` 这一次读失败时它**抛异常**，让调用方下一拍再试。
   原先一次读失败就返回 False，于是心跳永久停掉，还记成"被接管"。
+* **自己交还了也不等于被接管**。`beat_state` 分三种答案：`alive` / `released`（这个进程自己
+  写的记录，已经打上 `released_at_wall`）/ `lost`（记录是别人的，不管它有没有被交还）。
+  `stop()` 只 `join(5)`，一拍心跳完全可能比它活得久，所以这两件事必须分开：
+  照原样beat 下去会把一个已经放开的目录重新盖成"有人握着"，
+  而心跳线程会把自己控制器的交还读成别人的接管，往台账里记一次没发生过的接管。
 * **跨机不做自动仲裁**：另一台机器的心跳过期什么都不能证明——可能机器死了，也可能只是网络不通。
   所以默认拒绝，要接管必须显式 `force`，而这是这个模块唯一自己做不了的判断，所以它被当作人工决定记进台账。
 * **结束时要交还**（`release_ownership`，记录保留并打上 `released_at_wall`，不删）。
@@ -101,14 +106,32 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   所以"这个 run 目录还是空的"这件事得理解成"除了这份认领之外是空的"——
   `run_authority.bind_run_authority` 的"必须是新目录"和 `_initial_run_dir_available`
   都按 `only_ownership_records` 放过它（只有认领、没有配置也没有账，就不算一次运行）。
-* Host 建好之后 `start_maintenance()`。
+* Host 建好之后 `start_maintenance()`，紧接着 `heartbeat.notify(host.on_ownership_lost)`——
+  **用 `notify` 而不是赋值 `on_lost`**：如果心跳在这之前就已经发现目录没了，它那个线程已经结束，
+  赋值等于把回调注册在一个再也不会去读它的线程上。`notify` 在"已经丢了"的情况下当场调一次，
+  而且保证只调一次（哪个线程先同时拿到这两件事就由它调）。
+* **失去目录要在阶段边界上停住**（`_require_directory` → `run_takeover.OwnershipLost`）。
+  发现是心跳线程的事，动作是主路径的事：原先线程置上 `lost` 就结束，而 `src` 里没有任何地方读它，
+  于是被接管的控制器照样接着建 Host、租卡、起 Agent 会话。现在三个边界各查一次——
+  维护起来之后、写启动记录之前、起 Agent 会话和 worker 租约之前。
+  丢了目录时 `runtime_failure.json` 也不写：那会把一份诊断落进别人的目录。
 * 认领之后**立刻** `start_heartbeat`（见第 3 节），`release_ownership` 之前才停。
+  `start_heartbeat` 本身抛异常时要把认领**交还**：认领了却不beat 是唯一没人能收拾的状态——
+  记录看着像有人握着，而且永远不会自己过期。
 * **代际链的顶层目录也要认领**（`_run_owned_chain`）。原先只有 `generations/gen<k>` 各自认领，
   而 `control/self_iteration/chain.json` 和链自己的 `control/result.json` 在顶层——
   对一条正在跑的链再启动一次或 `--resume`，`main` 的异常处理会把这两个文件换掉。
 * **`control/result.json` 由运行自己在释放之前写**（`_run_from_config` / `_run_owned_chain` 的 `finally`），
   `main` 不再写它。`write_result` 是 `os.replace`，释放之后写就可能盖在接管者的结果上，
   而靠次序挡不住——`_run_from_config` 不是唯一调用方。
+* 而且**"在自己的 `finally` 里"不等于"还握着目录"**：Agent 会话几个小时，中途心跳停了三个间隔
+  就已经有接管者了。所以这次写入走 `run_takeover.write_if_owned`：
+  **在同一把 flock 下先确认磁盘上的记录仍是本进程的，再写**——
+  先查后写之间的那个空档，正好够接管者认领。写不下去时往所有权台账里追加一条
+  `run_write_declined`（追加写，正是接管者和审计会去看的地方；只记在内存里会随进程一起消失）。
+* **代际链的顶层在认领之前先查目录是否为空**。原先先认领再查，于是遇到一个已经有运行的目录时，
+  这个控制器已经拥有了它——而拥有它正是现在允许它在抛 `ValueError` 的路上
+  换掉那次运行的 `control/result.json` 的条件。
 * `release_ownership` 在整个 `finally` 链的**最后，而且在自己的 `finally` 里**：
   目录要等到所有还会往里写的拆除动作（service、setup、monitor 的 close，episode 的 `outcome.json`）
   都做完才算放开，而且**其中任何一个抛异常也要放开**——不放开的话，下一个控制器会被一份
@@ -162,7 +185,10 @@ rsi_id, resolved_sha256, task_id, run_id, recorded_at_wall}`。
 而 `Host.close()` 第一件事就是停掉维护线程，于是整个收尾也没有心跳。
 这两段都远超三个心跳间隔，**同一台机器上的另一个容器可以在这期间不加 force 接管一个活着的运行**。
 
-* 一拍失败（读不到自己的身份、写不进去）就下一拍再试，每种失败只在 `failures` 里记一次；
+* 一拍失败（读不到自己的身份、写不进去）就下一拍再试，每种失败只记一次：
+  `failures` 里一条，**所有权台账里一条** `run_heartbeat_failed`，
+  恢复以后再记一条 `run_heartbeat_recovered`。只记在内存里的话，
+  "心跳其实一直在失败"这件事会随着那个报不出来的进程一起消失；
 * 心跳返回 False（记录确实是别人的了）才 `lost` 置位、调一次 `on_lost`
   （控制器把它接到 `Host.on_ownership_lost`：记一条 ledger note 并停掉维护线程）然后结束——
   被接管的控制器不该再去动那些租约。

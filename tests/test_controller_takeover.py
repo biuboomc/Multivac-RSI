@@ -778,13 +778,172 @@ def test_a_chain_holds_its_own_top_level_directory(tmp_path, monkeypatch):
 
     monkeypatch.setattr(run_config, "_run_generations", generations)
     monkeypatch.setattr(run_config, "_record_run_result",
-                        lambda given: seen.__setitem__("while_summarising",
-                                                       run_takeover.owner_record(given.run_dir)))
+                        lambda given, **kw: seen.__setitem__("while_summarising",
+                                                             run_takeover.owner_record(given.run_dir)))
 
     assert run_config._run_owned_chain(config)["ok"] is True
     assert seen["while_running"]["pid"] == os.getpid(), "the chain's own directory is held"
     assert seen["while_summarising"].get("released_at_wall") is None, "and still held while summarised"
     assert run_takeover.owner_record(config.run_dir)["released_at_wall"], "then given back"
+
+
+def test_a_chain_does_not_claim_a_directory_that_already_holds_a_run(tmp_path):
+    """The claim came before the check that the directory was empty.
+
+    Claimed first, the chain owns a previous run's directory -- and owning it is
+    exactly what now permits replacing that run's ``control/result.json`` on the
+    way out of the ``ValueError``.
+    """
+    from types import SimpleNamespace
+    from rsiplat import run_config, run_takeover
+    run_dir = tmp_path / "chain"
+    (run_dir / "control").mkdir(parents=True)
+    (run_dir / "control" / "result.json").write_text('{"whose": "the previous run"}', encoding="utf-8")
+    config = SimpleNamespace(run_dir=run_dir, source_path=None,
+                             self_iteration={"section": {"generations": 2}})
+    before = _tree(run_dir)
+
+    with pytest.raises(ValueError, match="not empty"):
+        run_config._run_owned_chain(config)
+
+    assert _tree(run_dir) == before, "not even an ownership record"
+    assert run_takeover.owner_record(run_dir) is None
+
+
+def test_a_summary_is_not_written_into_a_directory_that_was_taken_over(tmp_path):
+    """The window a long Agent session opens, and the write that landed in it.
+
+    A controller whose heartbeat stopped for three intervals during a session
+    has a successor by the time it reaches its own ``finally``. ``write_result``
+    is an ``os.replace``, so what it writes there is not an extra file -- it is
+    the successor's summary, gone. Ending in one's own ``finally`` is not proof
+    of still holding the directory; the record under the lock is.
+    """
+    from types import SimpleNamespace
+    from rsiplat import run_config, run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    mine = run_takeover.claim_ownership(run_dir)
+    # The successor: a record this process provably did not write, and fresh.
+    (run_dir / run_takeover.OWNER_FILE).write_text(
+        json.dumps({**mine, "pid_namespace": "pid:[4026539123]",
+                    "heartbeat_at_wall": run_takeover.now_wall()}), encoding="utf-8")
+    theirs = run_dir / "control" / "result.json"
+    theirs.write_text('{"whose": "the successor"}', encoding="utf-8")
+
+    run_config._record_run_result(SimpleNamespace(run_dir=run_dir))
+
+    assert json.loads(theirs.read_text(encoding="utf-8")) == {"whose": "the successor"}
+    journal = [json.loads(line) for line in
+               (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert [row for row in journal if row["event"] == "run_write_declined"], (
+        "and the attempt is in the ownership journal, which is where a successor "
+        "and an auditor look; in memory it would die with the process")
+
+
+def test_a_run_that_lost_its_directory_stops_at_the_next_stage_boundary(tmp_path):
+    """Finding out is the thread's job; stopping is the main path's.
+
+    The beat set ``lost`` and ended, and nothing in ``src`` ever read it. A
+    controller that had been taken over therefore went on to build a Host, lease
+    a GPU and start an Agent session in a directory that was not its own.
+    """
+    from rsiplat import run_config, run_takeover
+    heartbeat = run_takeover.Heartbeat(tmp_path, interval_s=60)  # never started
+    run_config._require_directory(heartbeat, "the Agent session started")
+    heartbeat.lost.set()
+    with pytest.raises(run_takeover.OwnershipLost, match="took this run directory over"):
+        run_config._require_directory(heartbeat, "the Agent session started")
+
+
+def test_a_takeover_before_there_is_a_host_still_reaches_the_controller(tmp_path):
+    """``notify`` is not an assignment, because the thread may already have ended.
+
+    The window this thread exists for -- claim, prepare the package, copy
+    weights, verify images, build the Host -- is precisely the window in which
+    there is no Host to tell. The thread finds the directory gone, sets ``lost``
+    and ends; a callback assigned after that was assigned to nobody.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    mine = run_takeover.claim_ownership(run_dir)
+    heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
+    told = []
+    try:
+        (run_dir / run_takeover.OWNER_FILE).write_text(
+            json.dumps({**mine, "pid_namespace": "pid:[4026539123]"}), encoding="utf-8")
+        deadline = time.time() + 5
+        while time.time() < deadline and not heartbeat.lost.is_set():
+            time.sleep(0.1)
+        assert heartbeat.lost.is_set(), "the thread found out, and ended"
+        assert heartbeat.notify(lambda: told.append("stop")) is True
+        assert told == ["stop"], "the controller is told although the thread is gone"
+        assert heartbeat.notify(lambda: told.append("again")) is False
+        assert told == ["stop"], "and told exactly once"
+    finally:
+        heartbeat.stop()
+
+
+def test_a_beat_still_in_flight_at_release_does_not_invent_a_takeover(tmp_path):
+    """``stop`` joins for five seconds, so a beat can outlive it.
+
+    Beating a released record would re-stamp a freed directory as held, and the
+    thread would read its own controller's release as somebody else's takeover
+    -- putting a takeover that never happened in the journal.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    run_takeover.claim_ownership(run_dir)
+    assert run_takeover.release_ownership(run_dir) is True
+    stamped = run_takeover.owner_record(run_dir)["heartbeat_at_wall"]
+
+    assert run_takeover.beat_state(run_dir) == "released"
+    assert run_takeover.beat(run_dir) is False
+    assert run_takeover.owner_record(run_dir)["heartbeat_at_wall"] == stamped, (
+        "a released record is not re-stamped as held")
+
+    told = []
+    heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
+    heartbeat.notify(lambda: told.append("lost"))
+    try:
+        time.sleep(0.8)
+        assert not heartbeat.lost.is_set() and told == [], "its own release is not a takeover"
+    finally:
+        heartbeat.stop()
+
+
+def test_a_heartbeat_that_could_not_write_says_so_on_disk_and_again_when_it_recovers(
+        tmp_path, monkeypatch):
+    """A failure kept in memory dies with the process that could not report it."""
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    run_takeover.claim_ownership(run_dir)
+    real, broken = run_takeover.pid_namespace, {"on": True}
+    monkeypatch.setattr(run_takeover, "pid_namespace",
+                        lambda: None if broken["on"] else real())
+    heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
+
+    def events():
+        return [json.loads(line)["event"] for line in
+                (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+
+    try:
+        deadline = time.time() + 5
+        while time.time() < deadline and "run_heartbeat_failed" not in events():
+            time.sleep(0.1)
+        assert heartbeat.failures == ["OSError"] and not heartbeat.lost.is_set()
+        broken["on"] = False
+        deadline = time.time() + 5
+        while time.time() < deadline and "run_heartbeat_recovered" not in events():
+            time.sleep(0.1)
+        seen = events()
+        assert "run_heartbeat_recovered" in seen, seen
+        assert seen.count("run_heartbeat_failed") == 1, "one line per kind, not per tick"
+    finally:
+        heartbeat.stop()
 
 
 def test_a_controller_refused_through_the_cli_writes_nothing_at_all(tmp_path):

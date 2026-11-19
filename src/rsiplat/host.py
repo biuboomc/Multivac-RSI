@@ -844,7 +844,7 @@ class Host:
         return killed
 
     def start_maintenance(self, interval_s: float | None = None) -> None:
-        """Sweep expired leases and beat this run's heartbeat, without being asked.
+        """Sweep expired leases without being asked. This thread does not beat.
 
         ``PolicyGateway.sweep`` ends a lease past its timeout and releases an
         idle GPU, but it only ever ran as a side effect of someone calling
@@ -852,16 +852,14 @@ class Host:
         the platform. A controller that is waiting on a long Agent session asks
         the gateway nothing for hours, and a controller that has died asks it
         nothing ever -- which left the backend's placeholder lifetime as the
-        only thing that freed a GPU. The same tick writes the heartbeat
-        :mod:`rsiplat.run_takeover` reads, so "this controller is alive" and
-        "this controller is still minding its leases" are one fact.
+        only thing that freed a GPU.
 
-        This thread **only sweeps**. The heartbeat is a thread of the
-        controller's own (``rsiplat.run_takeover.start_heartbeat``), started
-        when the run directory is claimed and stopped when it is released:
-        this one starts only once the Host exists and is stopped first of all
-        by :meth:`close`, so it cannot cover startup or teardown, and a sweep
-        must never be able to starve a beat.
+        The heartbeat is a thread of the controller's own
+        (``rsiplat.run_takeover.start_heartbeat``), started when the run
+        directory is claimed and stopped when it is released. This one starts
+        only once the Host exists and is stopped first of all by :meth:`close`,
+        so it could never cover startup or teardown -- and a sweep that blocks
+        on a backend must never be able to starve a beat.
 
         The sweep asks for timeouts only:
 

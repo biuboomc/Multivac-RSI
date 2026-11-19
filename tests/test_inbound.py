@@ -224,8 +224,24 @@ def test_a_runs_own_summary_is_written_before_it_lets_its_directory_go(tmp_path,
     assert run_config.main([str(tmp_path / "launch.json")]) == 0
     assert not (run / RESULT_FILE).exists(), "main does not summarise a run it did not hold"
 
+    def summarise_unheld(config, resume=None):
+        run_config._record_run_result(config)  # the directory was never claimed
+        return {"ok": True}
+
+    monkeypatch.setattr(run_config, "run_from_config", summarise_unheld)
+    assert run_config.main([str(tmp_path / "launch.json")]) == 0
+    assert not (run / RESULT_FILE).exists(), "nor does a run that does not hold the directory"
+
     def run_and_summarise(config, resume=None):
-        run_config._record_run_result(config)  # what the run's own ``finally`` does
+        # What the run's own ``finally`` does, in the state it does it in: the
+        # directory claimed. The summary goes in under the ownership lock and
+        # only while the record on disk is still this process's.
+        from rsiplat.run_takeover import claim_ownership, release_ownership
+        claim_ownership(config.run_dir)
+        try:
+            run_config._record_run_result(config)
+        finally:
+            release_ownership(config.run_dir)
         return {"ok": True}
 
     monkeypatch.setattr(run_config, "run_from_config", run_and_summarise)

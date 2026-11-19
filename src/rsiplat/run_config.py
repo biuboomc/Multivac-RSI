@@ -1207,14 +1207,27 @@ def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
     launch or a ``--resume`` against a live chain therefore walked in and
     replaced both.
     """
+    from rsiplat import self_iteration
     from rsiplat.run_takeover import claim_ownership, release_ownership, start_heartbeat
+    # Before the claim, not after it: claiming writes into the directory, and a
+    # directory that already holds a previous run must be left exactly as it
+    # was. Claimed first, this controller would then own it -- and so would be
+    # allowed to replace that run's ``control/result.json`` on its way out.
+    if not _initial_run_dir_available(config) or (config.run_dir / self_iteration.GENERATIONS_DIR).exists():
+        raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     claim_ownership(config.run_dir)
-    heartbeat = start_heartbeat(config.run_dir)
+    try:
+        heartbeat = start_heartbeat(config.run_dir)
+    except BaseException:
+        # Claimed but unbeaten is the one state nobody can resolve: the record
+        # looks held and never expires on its own.
+        release_ownership(config.run_dir)
+        raise
     try:
         return _run_generations(config, adapter_registry=adapter_registry)
     finally:
         try:
-            _record_run_result(config)
+            _record_run_result(config, heartbeat=heartbeat)
         finally:
             heartbeat.stop()
             release_ownership(config.run_dir)
@@ -1240,6 +1253,9 @@ def _run_generations(config: RunConfig, *, adapter_registry=None):
     from rsiplat import self_iteration
     if config.source_path is None:
         raise ValueError("a generation chain reloads its run config file")
+    # The same check ran here before the chain's own directory was claimed; it
+    # now runs in ``_run_owned_chain``, before the claim. Kept here too, because
+    # this function may only ever start a chain in an empty directory.
     if not _initial_run_dir_available(config) or (config.run_dir / self_iteration.GENERATIONS_DIR).exists():
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     section = config.self_iteration["section"]
@@ -1626,7 +1642,11 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # there is a Host, start the tick that sweeps its leases for timeouts,
         # and give the heartbeat something to tell if ownership is ever lost.
         host.start_maintenance()
-        heartbeat.on_lost = host.on_ownership_lost
+        # ``notify``, not an assignment: if the beat has already found the
+        # directory gone its thread has ended, and an assignment would register
+        # the callback on a thread that will never read it again.
+        heartbeat.notify(host.on_ownership_lost)
+        _require_directory(heartbeat, "this run's maintenance started")
         from rsiplat.monitoring.runtime import RuntimeObserver
         monitor_observer = RuntimeObserver(host).start()
         host.run_config = config
@@ -1648,6 +1668,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     host.bind_layer_action(BaseLayerAction(host.layer_link, host))
             child_control = ChildControlServer(host, thaw_json(config.child_control),
                                                workdir=config.worker.get("workdir", "/workspace")).start()
+        _require_directory(heartbeat, "the startup record was written")
         path = config.run_dir / "control" / "run_config.json"
         # Creation is exclusive. RunIntent remains the task authority; this
         # captures startup choices and is not represented as a hard ACL.
@@ -1675,6 +1696,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 research_recovery=resume.research_recovery)
         if not stage.is_dir():
             raise ValueError("task setup must provide an Agent staging directory")
+        _require_directory(heartbeat, "the Agent session and its worker lease started")
         spec = AgentProcessSpec.from_mapping(thaw_json(config.agent))
         # A stack host (stack.host: platform) has no Agent: its main path is
         # the plugin's, and nothing below starts a session or a worker lease.
@@ -1921,7 +1943,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         raise
     finally:
         try:
-            if failed and host is not None and episode is None:
+            if failed and host is not None and episode is None and not _lost_ownership(heartbeat):
                 # Initial runs need the same value-free diagnostics as recovery
                 # episodes. Exception messages can contain credentials or data.
                 diagnostic = {
@@ -1994,7 +2016,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 # could land on a successor's, and no ordering in ``main`` can
                 # fix that, since ``_run_from_config`` is not its only caller.
                 try:
-                    _record_run_result(config)
+                    _record_run_result(config, heartbeat=heartbeat)
                 finally:
                     try:
                         # Last of all, and whatever went wrong above: this
@@ -2458,7 +2480,27 @@ def _budget_ended_after_selection(report, finalization):
             and report.get("stop") in BUDGET_STOPS and bool(finalization.get("selected_attempt_id")))
 
 
-def _record_run_result(config) -> None:
+def _lost_ownership(heartbeat) -> bool:
+    """Whether this run's heartbeat has already found the directory to be somebody else's."""
+    return heartbeat is not None and heartbeat.lost.is_set()
+
+
+def _require_directory(heartbeat, before: str) -> None:
+    """Stop here if this controller has lost its run directory.
+
+    The heartbeat thread finds this out; acting on it is the main path's job,
+    and it has to be done at a boundary rather than wherever the thread
+    happened to notice. Without this the thread set ``lost``, nothing read it,
+    and the controller went on to build a Host, lease a GPU and run an Agent
+    session in a directory a successor was already using.
+    """
+    if _lost_ownership(heartbeat):
+        from rsiplat.run_takeover import OwnershipLost
+        raise OwnershipLost("another controller took this run directory over before %s; stopping "
+                            "rather than working on in a directory this one no longer owns" % before)
+
+
+def _record_run_result(config, *, heartbeat=None) -> None:
     """Write ``control/result.json`` once the run has ended (``rsiplat.run_result``).
 
     Derived only from what the run already recorded, and best-effort: a run's
@@ -2468,10 +2510,25 @@ def _record_run_result(config) -> None:
     never from ``main`` afterwards. ``write_result`` replaces the file, and a
     controller that had already let the directory go (or had been refused it)
     would be replacing a live run's summary.
+
+    Ending inside one's own ``finally`` is not proof of still owning the
+    directory, though: an Agent session is hours long, and a controller whose
+    heartbeat stopped for three intervals in the middle of it has a successor
+    by the time it gets here. So the write goes through
+    ``run_takeover.write_if_owned``, which performs it under the ownership lock
+    and only while the record on disk is still this process's. A check before
+    the write would not do: ``write_result`` is an ``os.replace``, and the gap
+    between a check and a replace is all a successor needs.
     """
+    from rsiplat.run_takeover import write_if_owned
     try:
         from rsiplat.run_result import write_result
-        write_result(config.run_dir)
+        if write_if_owned(config.run_dir, lambda: write_result(config.run_dir),
+                          what="control/result.json"):
+            return
+        print(json.dumps({"result_file": "not written", "reason": "taken over"
+                          if _lost_ownership(heartbeat) else "not this controller's directory"}),
+              file=sys.stderr)
     except Exception as error:  # noqa: BLE001 - the summary must never fail the run
         print(json.dumps({"result_file": "not written", "error_type": type(error).__name__}),
               file=sys.stderr)
