@@ -545,6 +545,42 @@ def plugin_opening_brief(plugin, context, package_brief: str, parts: list) -> li
     return list(hook(context, package_brief, list(parts))) if callable(hook) else parts
 
 
+def _mean_metrics(rounds) -> dict:
+    """One scalar per metric over repeated measurements of one label.
+
+    Selection, promotion and ``promotion.require`` read one number per metric,
+    and with ``final.repeats`` that number is the mean of the repeats. A metric
+    only some repeats report is averaged over the repeats that report it; a
+    non-numeric value is carried from the first repeat that has it, because a
+    mean of it would be an invention.
+    """
+    out: dict = {}
+    for name in dict.fromkeys(name for row in rounds for name in row):
+        values = [row[name] for row in rounds if name in row]
+        numbers = [float(value) for value in values
+                   if isinstance(value, (int, float)) and not isinstance(value, bool)]
+        out[name] = sum(numbers) / len(numbers) if len(numbers) == len(values) and numbers else values[0]
+    return out
+
+
+def _metric_spread(rounds) -> dict:
+    """What the repeats of one label did, per metric: mean, range and count.
+
+    Beside the mean, never inside it. A reader that only sees the mean cannot
+    tell a harness difference from evaluator noise, which is the reason to
+    repeat a measurement at all.
+    """
+    out: dict = {}
+    for name in dict.fromkeys(name for row in rounds for name in row):
+        numbers = [float(row[name]) for row in rounds if isinstance(row.get(name), (int, float))
+                   and not isinstance(row.get(name), bool)]
+        if not numbers:
+            continue
+        out[name] = {"mean": sum(numbers) / len(numbers), "min": min(numbers),
+                     "max": max(numbers), "range": max(numbers) - min(numbers), "n": len(numbers)}
+    return out
+
+
 class ConfiguredTaskSetup:
     evaluation_binding = "worker_ready"
     finalization_phases = ("final",)
@@ -614,8 +650,12 @@ class ConfiguredTaskSetup:
         from rsiplat.eval_levels import load_invocation_level
         self.invocation_levels = tuple(load_invocation_level(row)
                                        for row in tuple(invocation_levels or ()))
-        self.final_config = (_keys(dict(final), ("candidates", "target", "report", "report_targets"), "final")
+        self.final_config = (_keys(dict(final), ("candidates", "target", "report", "report_targets",
+                                                 "repeats"), "final")
                              if final is not None else None)
+        repeats = (self.final_config or {}).get("repeats", 1)
+        if isinstance(repeats, bool) or not isinstance(repeats, int) or not 1 <= repeats <= 32:
+            raise ValueError("final.repeats must be an integer from 1 to 32")
         # Further held-out sets measured on the same final candidates and
         # reported beside the final metrics, never in them: what selection and
         # promotion read is ``metrics``, so a report target cannot steer either.
@@ -1752,11 +1792,14 @@ class ConfiguredTaskSetup:
             evaluation_backend=self._session_backend(evaluation_backend_from_config, target),
             monitor=Monitor(journal=host.trajectory_journal(), rules=self.broker.monitor.rules))
         self._stamp_observation(final)
-        metrics, same_candidate_as = {}, {}
+        repeats = int(self.final_config.get("repeats", 1))
+        metrics, same_candidate_as, rounds = {}, {}, {}
         try:
-            for label in self.final_config.get("candidates", ["selected"]):
+            for label, index in [(name, step) for name in self.final_config.get("candidates", ["selected"])
+                                 for step in range(1, repeats + 1)]:
+                phase = label if repeats == 1 else "%s repeat %d" % (label, index)
                 try:
-                    designated = self._designate(label, target)
+                    designated = self._designate(label, target, repeat=index)
                     answer = final.submit_attempt(
                         {"kind": designated.kind, "resume": bool(host.resumed)},
                         designated=designated)
@@ -1769,13 +1812,20 @@ class ConfiguredTaskSetup:
                     # discarded the completed measurement with it, so the run
                     # reported no number at all. This still reports ok False
                     # and selects nothing: an incomplete protocol is not a
-                    # result.
+                    # result. A missing repeat is the same: k-1 measurements
+                    # are not the protocol that was declared.
                     failure = {"ok": False, "reason": "fixed final evaluation failed",
-                               "phase": label, "error": str(error)}
+                               "phase": phase, "error": str(error)}
                     if metrics:
                         failure["measured"] = {key: dict(value) for key, value in metrics.items()}
+                    if repeats != 1 and rounds:
+                        failure["measured_repeats"] = {key: [dict(row) for row in rows]
+                                                       for key, rows in rounds.items()}
                     return {**failure, **annotations}
-                metrics[label] = dict(answer["metrics"])
+                rounds.setdefault(label, []).append(dict(answer["metrics"]))
+                # What selection, promotion and require read stays one scalar
+                # per metric per label: with repeats it is the mean over them.
+                metrics[label] = _mean_metrics(rounds[label])
                 if answer.get("same_candidate_as"):
                     # Evaluated once: this label's numbers are the earlier label's receipt.
                     same_candidate_as[label] = str(answer["same_candidate_as"])
@@ -1783,6 +1833,10 @@ class ConfiguredTaskSetup:
             final.close()
         reported = self._report_targets(host, package)
         return {**result, "metrics": metrics, **annotations,
+                **({"repeats": repeats,
+                    "metric_repeats": {label: [dict(row) for row in rows] for label, rows in rounds.items()},
+                    "metric_spread": {label: _metric_spread(rows) for label, rows in rounds.items()}}
+                   if repeats != 1 else {}),
                 **({"same_candidate_as": same_candidate_as} if same_candidate_as else {}),
                 **({"report_metrics": reported} if reported else {}),
                 **thaw_json(self.final_config.get("report", {}))}
@@ -1845,7 +1899,7 @@ class ConfiguredTaskSetup:
             out["practice_carryover"] = found
         return out
 
-    def _designate(self, label, target):
+    def _designate(self, label, target, *, repeat: int = 1):
         """The designated candidate a final or report session measures under ``label``.
 
         ``selected`` is the Agent's selection. When that selection is a kept
@@ -1884,7 +1938,7 @@ class ConfiguredTaskSetup:
         # what the evaluator fingerprints; a plugin whose digest is the
         # platform's (most of them) declares one identity, not two.
         return DesignatedCandidate(
-            label=label, attempt_id=str(identity["attempt_id"] or label),
+            label=label, repeat=repeat, attempt_id=str(identity["attempt_id"] or label),
             kind=str(identity["kind"] or target.get("candidate_kind") or ""),
             source_path=source, recorded_sha256=str(identity["recorded_sha256"]),
             candidate_sha256=self._digest(source),

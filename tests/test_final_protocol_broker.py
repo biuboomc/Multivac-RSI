@@ -385,9 +385,9 @@ def test_the_evaluator_identity_may_differ_from_the_recorded_one(tmp_path):
 # --------------------------------------------------------------------------
 # one candidate under two labels is evaluated once
 # --------------------------------------------------------------------------
-def _reference(path, digest, label="generation_harness"):
+def _reference(path, digest, label="generation_harness", **extra):
     return DesignatedCandidate(label=label, attempt_id=label, kind=KIND, source_path=path,
-                               recorded_sha256=digest, purpose="reference", reference_id=label)
+                               recorded_sha256=digest, purpose="reference", reference_id=label, **extra)
 
 
 def test_a_second_label_with_the_same_bytes_reuses_the_first_receipt(tmp_path):
@@ -474,3 +474,60 @@ def test_result_and_receipt_readers_show_both_labels_as_one_measurement(tmp_path
     assert rows["generation_harness"]["same_candidate_as"] == "selected"
     assert rows["generation_harness"]["metrics"] == {"score": 0.5}
     assert "same candidate as selected" in rows["generation_harness"]["where"]
+
+
+# --------------------------------------------------------------------------
+# repeated measurements of one label (final.repeats)
+# --------------------------------------------------------------------------
+def test_repeats_of_one_label_are_distinct_sealed_measurements(tmp_path):
+    """Three repeats are three receipts, three attempts and three billed calls."""
+    path, digest = _candidate(tmp_path)
+    final = _session(tmp_path)
+    try:
+        answers = [final.submit_attempt({"kind": KIND}, designated=_designated(path, digest, repeat=index))
+                   for index in (1, 2, 3)]
+        status = final.iteration_status()
+    finally:
+        final.close()
+    assert all(answer["accepted"] and answer["status"] == "completed" for answer in answers)
+    # Not adopted from one another: the same-candidate rule is about two
+    # labels naming one measurement, not one label measured again on purpose.
+    assert not any("same_candidate_as" in answer for answer in answers)
+    assert len({answer["attempt_id"] for answer in answers}) == 3
+    assert (status["billed_calls"], status["completed_attempts"]) == (3, 3)
+    # The first repeat keeps the directory every previous run wrote.
+    root = tmp_path / "run/final_evaluation"
+    assert sorted(item.name for item in root.iterdir()) == [
+        "selected", "selected.repeat-2", "selected.repeat-3"]
+    for label in ("selected", "selected.repeat-2", "selected.repeat-3"):
+        assert _retained_receipt(tmp_path, label)["model_fingerprint"] == digest
+
+
+def test_two_labels_at_one_repeat_index_are_still_one_measurement(tmp_path):
+    """Repeats multiply the measurements; they do not undo the same-candidate rule."""
+    path, digest = _candidate(tmp_path)
+    final = _session(tmp_path)
+    try:
+        first = final.submit_attempt({"kind": KIND}, designated=_designated(path, digest, repeat=2))
+        second = final.submit_attempt({"kind": KIND}, designated=_reference(path, digest, repeat=2))
+        status = final.iteration_status()
+    finally:
+        final.close()
+    assert "same_candidate_as" not in first
+    assert second["same_candidate_as"] == "selected" and second["metrics"] == first["metrics"]
+    # One measurement, so one billed call, and the adopting label leaves a marker.
+    assert status["billed_calls"] == 1
+    assert (tmp_path / "run/final_evaluation/generation_harness.repeat-2").is_dir()
+
+
+def test_a_repeat_index_outside_its_range_is_refused(tmp_path):
+    path, digest = _candidate(tmp_path)
+    for bad in (0, -1, 33, True, 1.0, "2"):
+        with pytest.raises(ValueError, match="repeat index"):
+            _designated(path, digest, repeat=bad)
+    # The default is the only measurement, and it says nothing extra about itself.
+    assert _designated(path, digest).repeat == 1
+    assert _designated(path, digest).receipt_label == "selected"
+    assert "repeat" not in _designated(path, digest).identity()
+    assert _designated(path, digest, repeat=4).receipt_label == "selected.repeat-4"
+    assert _designated(path, digest, repeat=4).identity()["repeat"] == 4

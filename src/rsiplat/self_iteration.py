@@ -891,11 +891,17 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
             for floor in policy["require"]:
                 selected_value, reference_value = _pair(metrics, floor["metric"], floors_reference,
                                                         kind="required metric")
-                arms = (("selected", selected_value), (floors_reference, reference_value))
-                failed = [(arm, value) for arm, value in arms if value < floor["min"]]
+                failed, checked = [], 0
+                for arm in ("selected", floors_reference):
+                    rounds = _arm_repeats(finalization, metrics, arm, floor["metric"])
+                    checked = max(checked, len(rounds))
+                    failed.extend((arm, position, value) for position, value in rounds
+                                  if value < floor["min"])
                 record["require"].append({**floor, "selected_value": selected_value,
-                                          "reference_value": reference_value, "held": not failed})
-                below.extend((arm, floor["metric"], value, floor["min"]) for arm, value in failed)
+                                          "reference_value": reference_value, "held": not failed,
+                                          **({"checked_repeats": checked} if checked > 1 else {})})
+                below.extend((arm, floor["metric"], value, floor["min"], position)
+                             for arm, position, value in failed)
         kept = finalization.get("selected_reference_id")
         if kept is not None:
             # The Agent kept a reference: no candidate improved on it, so there
@@ -909,8 +915,9 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
             # compared. The wording stays apart from the min_delta verdict so a
             # reader never takes an unmeasured round for a measured loss.
             record["reason"] = "arm below required floor: " + "; ".join(
-                "%s %s %s below %s" % (arm, metric, _number(value), _number(floor))
-                for arm, metric, value, floor in below)
+                "%s %s %s below %s%s" % (arm, metric, _number(value), _number(floor),
+                                         "" if position is None else " (repeat %d)" % position)
+                for arm, metric, value, floor, position in below)
         elif broken:
             record["reason"] = "selected candidate breaks the declared constraint on " + ", ".join(broken)
         elif policy["mode"] == "always" or exceeded:
@@ -977,6 +984,31 @@ def _adapter_provenance(host, state: Mapping, provenance: Mapping | None) -> dic
                             "recipe_policy_sha256", "training_library")})
             record["trained_from_adapter"] = found.get("adapter_input")
     return record
+
+
+def _arm_repeats(finalization: Mapping, metrics: Mapping, label: str, name: str) -> list:
+    """One arm's values of ``name``: every repeat when the protocol repeated, else the one value.
+
+    ``final.repeats`` measures a label k times and hands promotion the mean,
+    which is right for a gain. A floor is not an average: a repeat that did not
+    measure enough did not measure enough, however well the others went, so a
+    floor is checked against every repeat. The entries are ``(index, value)``
+    with ``index`` None when there is only one measurement.
+    """
+    rows = (finalization.get("metric_repeats") or {}).get(label)
+    if isinstance(rows, list) and rows:
+        out = []
+        for position, row in enumerate(rows, start=1):
+            value = (row or {}).get(name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("final protocol repeat %d of %r lacks the required metric %s"
+                                 % (position, label, name))
+            out.append((position, float(value)))
+        return out
+    value = (metrics.get(label) or {}).get(name)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("final protocol lacks the required metric %s for %s" % (name, label))
+    return [(None, float(value))]
 
 
 def _pair(metrics: Mapping, name: str, reference: str, *, kind: str = "promotion metric"):

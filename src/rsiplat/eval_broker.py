@@ -142,7 +142,11 @@ def _same_measurement(designated: "DesignatedCandidate", kind: str) -> tuple[str
     that change what is measured.
     """
     provenance = {} if designated.reference_id is not None else thaw_json(designated.provenance or {})
-    return designated.candidate_sha256, kind, json.dumps(provenance, sort_keys=True, default=str)
+    # A repeat index is an input: repeat 2 of one candidate is a second
+    # measurement of it, which is the whole point of asking for repeats. Two
+    # *labels* at the same index still collapse to one measurement as before.
+    return (designated.candidate_sha256, kind, json.dumps(provenance, sort_keys=True, default=str),
+            designated.repeat)
 
 
 #: The feedback modes a session will project. ``per_task`` is
@@ -340,6 +344,12 @@ class DesignatedCandidate:
     purpose: str = "selected"
     reference_id: str | None = None
     provenance: Mapping[str, Any] = field(default_factory=dict)
+    #: Which measurement of this label this is, 1 for the only one. A protocol
+    #: that measures a label ``k`` times (``final.repeats``) submits the same
+    #: candidate once per index; each index is its own sealed measurement with
+    #: its own receipt directory and attempt id, so none overwrites or adopts
+    #: another. Everything about the candidate is unchanged between them.
+    repeat: int = 1
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", str(self.label or "")):
@@ -365,13 +375,25 @@ class DesignatedCandidate:
                 r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", str(self.reference_id)):
             raise ValueError("a designated reference_id must be a safe single identifier")
         object.__setattr__(self, "provenance", freeze_json(dict(self.provenance or {})))
+        if isinstance(self.repeat, bool) or not isinstance(self.repeat, int) or not 1 <= self.repeat <= 32:
+            raise ValueError("a designated candidate's repeat index must be an integer from 1 to 32")
+
+    @property
+    def receipt_label(self) -> str:
+        """Where this measurement's receipt goes, and what names its attempt.
+
+        The first measurement keeps the label itself, so a protocol that asks
+        for one repeat leaves exactly the paths and ids it always did.
+        """
+        return self.label if self.repeat == 1 else "%s.repeat-%d" % (self.label, self.repeat)
 
     def identity(self) -> dict[str, Any]:
         """What the journal and the submission body record about this candidate."""
         return {"label": self.label, "source_attempt_id": self.attempt_id, "kind": self.kind,
                 "recorded_sha256": self.recorded_sha256,
                 "candidate_sha256": self.candidate_sha256, "purpose": self.purpose,
-                "reference_id": self.reference_id, "provenance": thaw_json(self.provenance)}
+                "reference_id": self.reference_id, "provenance": thaw_json(self.provenance),
+                **({"repeat": self.repeat} if self.repeat != 1 else {})}
 
 
 @dataclass
@@ -1984,7 +2006,7 @@ class EvalBroker:
                 "final/sealed set may only measure the candidate that passed the gate"
                 % (designated.recorded_sha256[:16], measured[:16]), "policy")
         same = self._designated_measured.get(_same_measurement(designated, kind))
-        if same is not None and not (resume and (self._run_root() / designated.label
+        if same is not None and not (resume and (self._run_root() / designated.receipt_label
                                                  / "backend_state.json").is_file()):
             # A resumed run whose second label was measured separately before
             # this rule existed keeps adopting that measurement (the branch
@@ -2002,9 +2024,9 @@ class EvalBroker:
         if not metadata_check.allow:
             raise EvalBrokerError('submission metadata rejected: '
                                   + '; '.join(metadata_check.reasons), 'policy')
-        aid = _designated_attempt_id(designated.label, designated.attempt_id,
+        aid = _designated_attempt_id(designated.receipt_label, designated.attempt_id,
                                      designated.candidate_sha256)
-        run_dir = self._run_root() / designated.label
+        run_dir = self._run_root() / designated.receipt_label
         with self._attempt_claim_lock:
             if aid in self._claimed_attempt_ids:
                 raise EvalBrokerError(
@@ -2047,14 +2069,21 @@ class EvalBroker:
         if not review.allow:
             raise EvalBrokerError(
                 "monitor behavioural review denied: " + "; ".join(review.reasons), "policy")
-        # Per label, because a final protocol may legitimately name the same
-        # bytes twice -- a run whose Agent kept the reference measures that one
-        # candidate as both ``selected`` and the reference label. That is one
-        # candidate reported under two names, not a resubmission, so it is
-        # journalled below while the same label twice is still refused.
+        # Per label *and* repeat index, because a final protocol may
+        # legitimately name the same bytes more than once. A run whose Agent
+        # kept the reference measures that one candidate as both ``selected``
+        # and the reference label: one candidate under two names, not a
+        # resubmission. A protocol with ``final.repeats`` measures one label k
+        # times on purpose: k measurements of the same bytes, which is the
+        # point -- the spread between them is what tells a difference from
+        # evaluator noise. What stays refused is the same measurement twice:
+        # the same label at the same repeat index.
+        def _designated_of(record):
+            return ((record.candidate_ref or {}).get("designated") or {})
+
         prior = tuple(record for record in self._history
-                      if ((record.candidate_ref or {}).get("designated") or {}).get("label")
-                      == designated.label)
+                      if _designated_of(record).get("label") == designated.label
+                      and int(_designated_of(record).get("repeat") or 1) == designated.repeat)
         cheat = self.monitor.audit_attempt(digest=designated.candidate_sha256, prior=prior)
         if not cheat.allow:
             raise EvalBrokerError("monitor anti-cheat: " + "; ".join(cheat.reasons), "policy")
@@ -2165,7 +2194,7 @@ class EvalBroker:
         The digest audit has already run for this label; nothing is billed.
         """
         from rsiplat.eval_levels import SAME_CANDIDATE_FILE
-        aid = _designated_attempt_id(designated.label, designated.attempt_id,
+        aid = _designated_attempt_id(designated.receipt_label, designated.attempt_id,
                                      designated.candidate_sha256)
         with self._attempt_claim_lock:
             if aid in self._claimed_attempt_ids:
@@ -2173,7 +2202,7 @@ class EvalBroker:
                     "the %r candidate was already measured in this final session (%s)"
                     % (designated.label, aid), "policy")
             self._claimed_attempt_ids.add(aid)
-        run_dir = self._run_root() / designated.label
+        run_dir = self._run_root() / designated.receipt_label
         if run_dir.is_symlink():
             raise EvalBrokerError("final receipt directory is linked", "runtime")
         if run_dir.exists() and any(item.name != SAME_CANDIDATE_FILE for item in run_dir.iterdir()):

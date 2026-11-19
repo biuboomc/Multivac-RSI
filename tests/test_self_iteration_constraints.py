@@ -152,6 +152,81 @@ def test_a_run_without_require_records_nothing_new(tmp_path):
     assert record["promoted"] is True and "require" not in record and "require" not in section["promotion"]
 
 
+def _promote_repeats(tmp_path, section, selected, reference, repeats):
+    """Promote on a final protocol that measured each label several times."""
+    state = self_iteration.resolve_generation(section)
+    host = _host(tmp_path / "run")
+    self_iteration.begin(host, section, state)
+    candidate = _harness(tmp_path / "candidate", "Plan in one jump, then refine.")
+    return self_iteration.promote(host, section, state, {
+        "ok": True, "selected_attempt_id": "round-2", "repeats": len(repeats["selected"]),
+        "metrics": {"selected": selected, "generation_harness": reference},
+        "metric_repeats": repeats}, candidate)
+
+
+def test_a_floor_is_checked_against_every_repeat_not_their_mean(tmp_path):
+    """A repeat that did not measure enough did not, however well the others went."""
+    section = _section(tmp_path, metric="paired_scored_gain", min_delta=0.0,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    # The mean clears the floor -- (1.0 + 1.0 + 0.5) / 3 = 0.8333 -- and the
+    # third repeat does not, which is the case a mean cannot express.
+    record = _promote_repeats(
+        tmp_path, section,
+        {"paired_scored_gain": 0.2, "scored_task_rate": 0.8333333333333334},
+        {"paired_scored_gain": 0.0, "scored_task_rate": 1.0},
+        {"selected": [{"paired_scored_gain": 0.2, "scored_task_rate": 1.0},
+                      {"paired_scored_gain": 0.2, "scored_task_rate": 1.0},
+                      {"paired_scored_gain": 0.2, "scored_task_rate": 0.5}],
+         "generation_harness": [{"paired_scored_gain": 0.0, "scored_task_rate": 1.0}] * 3})
+    assert record["promoted"] is False
+    assert record["reason"] == ("arm below required floor: selected scored_task_rate 0.5 "
+                               "below 0.75 (repeat 3)")
+    assert record["require"][0]["held"] is False and record["require"][0]["checked_repeats"] == 3
+    # The recorded values stay the means, which is what the gain is judged on.
+    assert record["require"][0]["selected_value"] == pytest.approx(0.8333333333333334)
+
+
+def test_every_repeat_above_the_floor_promotes_on_the_mean_gain(tmp_path):
+    section = _section(tmp_path, metric="paired_scored_gain", min_delta=0.1,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    record = _promote_repeats(
+        tmp_path, section,
+        {"paired_scored_gain": 0.2, "scored_task_rate": 0.9},
+        {"paired_scored_gain": 0.0, "scored_task_rate": 0.9},
+        {"selected": [{"paired_scored_gain": 0.3, "scored_task_rate": 0.8},
+                      {"paired_scored_gain": 0.1, "scored_task_rate": 1.0}],
+         "generation_harness": [{"paired_scored_gain": 0.0, "scored_task_rate": 0.9}] * 2})
+    assert record["promoted"] is True and record["gain"] == pytest.approx(0.2)
+    assert record["require"][0]["held"] is True and record["require"][0]["checked_repeats"] == 2
+
+
+def test_a_reference_repeat_below_the_floor_also_blocks(tmp_path):
+    section = _section(tmp_path, metric="paired_scored_gain", min_delta=0.0,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    record = _promote_repeats(
+        tmp_path, section,
+        {"paired_scored_gain": 0.5, "scored_task_rate": 1.0},
+        {"paired_scored_gain": 0.0, "scored_task_rate": 0.875},
+        {"selected": [{"paired_scored_gain": 0.5, "scored_task_rate": 1.0}] * 2,
+         "generation_harness": [{"paired_scored_gain": 0.0, "scored_task_rate": 1.0},
+                                {"paired_scored_gain": 0.0, "scored_task_rate": 0.75 - 1e-9}]})
+    assert record["promoted"] is False
+    assert "generation_harness scored_task_rate" in record["reason"] and "(repeat 2)" in record["reason"]
+
+
+def test_a_required_metric_missing_from_one_repeat_is_a_configuration_error(tmp_path):
+    section = _section(tmp_path, metric="paired_scored_gain", min_delta=0.0,
+                       require=[{"metric": "scored_task_rate", "min": 0.75}])
+    with pytest.raises(ValueError, match="repeat 2 of 'selected' lacks the required metric"):
+        _promote_repeats(
+            tmp_path, section,
+            {"paired_scored_gain": 0.2, "scored_task_rate": 0.9},
+            {"paired_scored_gain": 0.0, "scored_task_rate": 0.9},
+            {"selected": [{"paired_scored_gain": 0.2, "scored_task_rate": 0.9},
+                          {"paired_scored_gain": 0.2}],
+             "generation_harness": [{"paired_scored_gain": 0.0, "scored_task_rate": 0.9}] * 2})
+
+
 def test_a_required_metric_missing_from_an_arm_is_a_configuration_error(tmp_path):
     section = _section(tmp_path, metric="accuracy", min_delta=0.0,
                        require=[{"metric": "scored_task_rate", "min": 0.75}])
