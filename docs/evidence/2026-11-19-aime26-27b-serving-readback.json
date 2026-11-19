@@ -1,0 +1,68 @@
+{
+  "schema_version": "rsiplat.serving_readback_receipt.v1",
+  "read_back_at": "2026-11-19T10:16+08:00",
+  "purpose": "exercise the AIME26 27B self-iteration serving path end to end before the first formal run: the staged Triton cache manager, the unified LoRA target set, the text-only declaration, the candidate's binding, and the token proxy's access key. No scoring.",
+  "code": {
+    "head": "2d8f36ae",
+    "branch": "v02/aime-weights-27b",
+    "configs": [
+      "examples/run_configs/rsibench_aime26_weights_27b_self.json",
+      "examples/run_configs/rsibench_aime26_harness_27b_self.json"
+    ]
+  },
+  "lease": {
+    "gpu": "1 x H200 (143771 MiB) from {site:gpu_pool_charged_group}, the site's excluded node excluded",
+    "allocated_s": 287,
+    "terminal_state": "SUCCEED (the script exited by itself; rjob stop answered 'current phase is Succeeded')",
+    "gpu_power_per_minute_w": [130.25, 126.33, 215.79, 171.04, 126.18],
+    "gpu_memory_per_minute_mib": [0, 52089, 57223, 79991, 129747],
+    "after_teardown": "130.43 W, 0 MiB"
+  },
+  "versions": {
+    "image": "{site:gpu_vllm_qwen3_5_lora}",
+    "vllm": "0.32.0",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.19.0",
+    "peft": "absent"
+  },
+  "settled": {
+    "lora_on_linear_attention_layers": {
+      "what": "the unified target set is served, not just the attention projections the 2026-11-16 image receipt covered",
+      "modules": "q_proj,k_proj,v_proj,o_proj on the sixteen full-attention language-model layers (3,7,...,63) and in_proj_qkv,in_proj_z,out_proj on the other forty-eight, which are linear-attention (GatedDeltaNet) layers",
+      "count": "208 modules, 19.79M trainable parameters, rank 8, a 37 MiB adapter",
+      "result": "/v1/models listed candidate-base and candidate, and candidate answered a completion (70 prompt tokens, 34 completion tokens)",
+      "why_it_was_open": "partial LoRA on a Qwen3.5/3.6 GatedDeltaNet crashed in expand_packed_lora from vLLM v0.21.0 to v0.24.0 (issue #47639, fix #47640 in v0.29.0); the 2026-11-16 receipt proved the argv with a LoRA over q_proj,k_proj,v_proj only, which does not reach those layers"
+    },
+    "text_only_declaration": {
+      "flag": "--language-model-only is in this image's server --help and is accepted in the real argv",
+      "note": "the trunk lane had read the flag in the 4B image's vLLM 0.20.2; this is the 27B serving image, a different one"
+    },
+    "staged_triton_cache_manager": {
+      "what": "triton_cache.py is put in the lease as one standalone file and named without a package prefix (TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager, PYTHONPATH=/job/compat)",
+      "result": "it imports with no platform package in the image, and 1049 files were written under the worker-local Triton cache, so the staged manager is the one in use"
+    },
+    "candidate_is_not_reachable_from_the_cluster": {
+      "binding": "with proxy_placement=serving_lease the server binds 127.0.0.1",
+      "from_the_worker_s_own_routable_address": "no answer on :8000",
+      "from_the_control_host": "Connection refused on :8000",
+      "readiness": "observed inside the lease (LeaseLoopbackProbe), ready after 42 polls at --max-model-len 65536"
+    },
+    "proxy_access_key": {
+      "from_the_control_host": "GET :8123/v1/models HTTP 200 (open by design: the health check gates the job before the runner says anything); POST with no key HTTP 401; POST with a wrong key HTTP 401",
+      "on_the_worker": "the key is in neither the proxy's environ, its argv, nor any file in the proxy's directory; a keyed completion answered HTTP 200 and the proxy's request record carries no key"
+    },
+    "litellm_key_fallback": {
+      "measured": "a stub OpenAI-compatible server recording the Authorization header it is given, against the pinned litellm in the Harbor venv",
+      "openai/<name>": "an absent api_key falls back to OPENAI_API_KEY",
+      "hosted_vllm/<name>": "falls back to HOSTED_VLLM_API_KEY",
+      "api_key=\"EMPTY\"": "the placeholder is sent, so a configured placeholder must be removed for the fallback to apply",
+      "api_key=\"os.environ/NAME\"": "that literal string is sent as the bearer token; the indirection is litellm's Router, not completion()",
+      "consequence": "the job runner sets OPENAI_API_KEY in its own process and removes api_key from the agent's llm_kwargs, so nothing Harbor serializes carries the key; a model name whose provider would read another variable is refused when the configuration is built"
+    }
+  },
+  "not_settled_here": [
+    "no score: this served the path, it did not measure the model",
+    "the adapter was built from the checkpoint's safetensors headers with zero lora_B, so it is behaviourally the base; what a trained adapter does is a question for the run",
+    "the weights variant still waits for the trl+peft fla shim to land on trunk"
+  ]
+}
