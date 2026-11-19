@@ -292,10 +292,39 @@ def _ask_health(port) -> bytes:
         asking.close()
 
 
+def _stderr_until(relay, needle: str, *, deadline_s: float = 30.0) -> str:
+    """What the relay has said so far, once it has said ``needle``.
+
+    The relay answers a refusal before it logs it (``refuse()`` sends the 503,
+    then counts and prints), so when the answer arrives the log line is not out
+    yet. Terminating into that gap drops it, which is a race in the test and not
+    in the relay -- answering first is the right order. Reading with a deadline
+    is the same discipline as waiting for the 503 itself: it fails at the
+    deadline rather than hanging, and it never asserts on a line that was simply
+    still in flight.
+    """
+    stream = relay.stderr
+    os.set_blocking(stream.fileno(), False)
+    said, end = b"", time.monotonic() + deadline_s
+    try:
+        while needle.encode() not in said and time.monotonic() < end:
+            try:
+                chunk = stream.read()
+            except BlockingIOError:
+                chunk = None
+            if chunk:
+                said += chunk
+            else:
+                time.sleep(0.01)
+    finally:
+        os.set_blocking(stream.fileno(), True)
+    return said.decode(errors="replace")
+
+
 def test_over_the_connection_limit_the_relay_says_so(tmp_path):
     """A connection dropped in silence cannot be told from a crashed relay."""
     relay, port, _ = _relay(tmp_path, max_connections=2, read_deadline_s=30.0)
-    stalled = []
+    stalled, logged = [], ""
     try:
         for _ in range(2):
             held = socket.create_connection(("127.0.0.1", port), timeout=5)
@@ -316,12 +345,13 @@ def test_over_the_connection_limit_the_relay_says_so(tmp_path):
                 break
             assert answer.startswith(b"HTTP/1.1 200"), answer[:80]
             time.sleep(0.05)
+        logged = _stderr_until(relay, "limit of 2")
     finally:
         for held in stalled:
             held.close()
         relay.terminate()
         relay.wait(timeout=5)
-        logged = relay.stderr.read().decode(errors="replace")
+        logged += relay.stderr.read().decode(errors="replace")
     assert answer.startswith(b"HTTP/1.1 503"), answer[:80]
     assert b"Retry-After: 1" in answer and b"relay_busy" in answer
     assert "refused" in logged and "limit of 2" in logged
