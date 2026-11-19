@@ -138,3 +138,130 @@ def test_the_shim_is_part_of_the_plan_a_run_validates():
     assert program.index("import torch") < program.index("from trl.cli")
     tampered = tuple("" if part is program else part for part in one.command)
     assert tampered != one.command
+
+
+# ------------------------------- the module shipped into every interpreter
+import contextlib
+
+
+@contextlib.contextmanager
+def stand_in_torch():
+    """What a real interpreter would hand the hook's ``import torch``.
+
+    ``torch.cuda.device`` present, ``torch.cpu.device`` absent: the torch 2.10
+    state the hook exists for, observed in the training image on 2026-11-19.
+    """
+    cpu = types.ModuleType("torch.cpu")
+    cuda = types.ModuleType("torch.cuda")
+    cuda.device = object()
+    fake = types.ModuleType("torch")
+    fake.cpu, fake.cuda = cpu, cuda
+    saved = sys.modules.get("torch")
+    sys.modules["torch"] = fake
+    try:
+        yield cpu
+    finally:
+        if saved is None:
+            sys.modules.pop("torch", None)
+        else:
+            sys.modules["torch"] = saved
+
+import importlib.util
+import os
+
+
+def _fla_module(tmp_path, name="sitecustomize_under_test"):
+    """Load the shipped hook under another name, so importing it runs nothing."""
+    import pathlib
+
+    import rsiplat
+
+    source = pathlib.Path(rsiplat.__file__).parent / "runtime_compat" / "fla_device.py"
+    target = tmp_path / "hook" / "sitecustomize.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(source.read_bytes())
+    spec = importlib.util.spec_from_file_location(name, target)
+    module = importlib.util.module_from_spec(spec)
+    # Its top-level chain()/shim() run on exec; both are no-ops here because
+    # nothing else is on sys.path for chain() and the trigger is not set.
+    spec.loader.exec_module(module)
+    return module, target
+
+
+def test_the_hook_does_nothing_unless_the_program_armed_it(tmp_path, monkeypatch):
+    """It runs in every interpreter in the unit, including a one-line probe.
+
+    Importing the real torch there costs about nine seconds, so the hook asks
+    first whether this process is a training one.
+    """
+    module, _ = _fla_module(tmp_path)
+    monkeypatch.delenv(module.TRIGGER, raising=False)
+    with stand_in_torch() as cpu:
+        assert module.shim() is False
+        assert not hasattr(cpu, "device"), "it patched a process that is not training"
+
+
+def test_the_hook_patches_when_the_program_armed_it(tmp_path, monkeypatch):
+    module, _ = _fla_module(tmp_path)
+    monkeypatch.setenv(module.TRIGGER, "1")
+    with stand_in_torch() as cpu:
+        assert module.shim() is True
+        assert cpu.device is sys.modules["torch"].cuda.device
+
+
+def test_the_hook_leaves_an_existing_device_alone(tmp_path, monkeypatch):
+    module, _ = _fla_module(tmp_path)
+    monkeypatch.setenv(module.TRIGGER, "1")
+    sentinel = object()
+    with stand_in_torch() as cpu:
+        cpu.device = sentinel
+        assert module.shim() is False
+        assert cpu.device is sentinel
+
+
+def test_the_hook_does_not_take_sitecustomize_away_from_the_image(tmp_path):
+    """The training image carries its own; ours shadows it on PYTHONPATH.
+
+    Observed in the image on 2026-11-19: /usr/lib/python3.12/sitecustomize.py.
+    Without chaining, that one would simply stop running for the whole run.
+    """
+    module, ours = _fla_module(tmp_path)
+    image = tmp_path / "image"
+    image.mkdir()
+    (image / "sitecustomize.py").write_text(
+        "(__import__('pathlib').Path(%r)).write_text('yes')" % str(tmp_path / "image-ran"),
+        encoding="utf-8")
+    saved = list(sys.path)
+    sys.path[:] = [str(ours.parent), str(image)]
+    try:
+        found = module.chain()
+    finally:
+        sys.path[:] = saved
+        sys.modules.pop("sitecustomize", None)
+    assert found == str(image / "sitecustomize.py")
+    assert (tmp_path / "image-ran").read_text() == "yes"
+
+
+def test_chaining_survives_the_images_module_failing(tmp_path):
+    """Its failure is not ours to turn into a failed training."""
+    module, ours = _fla_module(tmp_path)
+    image = tmp_path / "image"
+    image.mkdir()
+    (image / "sitecustomize.py").write_text("raise RuntimeError('image hook')", encoding="utf-8")
+    saved = list(sys.path)
+    sys.path[:] = [str(ours.parent), str(image)]
+    try:
+        assert module.chain() == str(image / "sitecustomize.py")
+    finally:
+        sys.path[:] = saved
+        sys.modules.pop("sitecustomize", None)
+
+
+def test_chaining_reports_nothing_when_there_is_nothing_to_chain(tmp_path):
+    module, ours = _fla_module(tmp_path)
+    saved = list(sys.path)
+    sys.path[:] = [str(ours.parent)]
+    try:
+        assert module.chain() is None
+    finally:
+        sys.path[:] = saved

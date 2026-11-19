@@ -22,7 +22,45 @@ from rsiplat.training import TrainingInputError, TrainingRecipePolicy, prepare_t
 from rsiplat.training_runtime import training_adapter_from_config
 
 
-CLI = '''import json,pathlib,sys
+#: A stand-in ``torch``, on the fixture's ``PYTHONPATH`` ahead of site-packages.
+#:
+#: The program imports torch to apply its fla compatibility shim, and these
+#: tests run the program for real in a unit. Importing the actual torch cost
+#: 8.7s per test here (the file ran 160s) and fails outright on a machine that
+#: has no torch, while the program and fla between them reach exactly two
+#: names in it. So the fixture supplies those two: ``torch.cuda.device``,
+#: which the shim copies, and ``torch.cpu`` *without* ``device``, which is the
+#: torch 2.10 state the shim exists for.
+TORCH = '''"""Only what the program's shim and fla's call touch."""
+import sys
+import types
+
+cpu = types.ModuleType('torch.cpu')
+cuda = types.ModuleType('torch.cuda')
+
+
+class _Device:
+    """``torch.cuda.device``: a context manager over a device index."""
+
+    def __init__(self, index=None):
+        self.index = index
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception):
+        return False
+
+
+cuda.device = _Device
+# Deliberately absent from ``cpu``: that is the removal the shim answers.
+sys.modules['torch.cpu'] = cpu
+sys.modules['torch.cuda'] = cuda
+__version__ = '2.10.0+test-stand-in'
+'''
+
+CLI = '''import json,os,pathlib,subprocess,sys,tempfile
+import torch
 
 
 def main(argv=None):
@@ -42,6 +80,18 @@ def main(argv=None):
     rows=sorted(dataset.glob('*.jsonl'))
     assert rows,'the data directory has to hold the data files'
     assert json.loads(rows[0].read_text().splitlines()[0])['messages']
+    # What flash-linear-attention 0.4.1 does on every backward pass through a
+    # gated-delta-rule layer. Without the program's shim this is the
+    # AttributeError the 27B training died with, so every test in this file
+    # now also says the shim reached this process.
+    torch.cpu.device(0)
+    # And this is where TRL really trains: accelerate's simple_launcher runs
+    # the training script in another interpreter, which the calling process's
+    # own patch cannot reach. The child makes the same fla call.
+    child=pathlib.Path(tempfile.mkdtemp())/'training_script.py'
+    child.write_text('import torch'+chr(10)+'torch.cpu.device(0)'+chr(10))
+    done=subprocess.run([sys.executable,str(child)],capture_output=True,text=True)
+    assert done.returncode==0,'the training child failed: '+done.stderr[-800:]
     output=pathlib.Path(recipe['output_dir']);output.mkdir(parents=True,exist_ok=True)
     if recipe.get('use_peft'):
         (output/'adapter_config.json').write_text(json.dumps({'peft_type':'LORA','r':recipe['lora_r']}))
@@ -79,6 +129,8 @@ def prepared(tmp_path):
     (fixture / 'trl/cli').mkdir(parents=True)
     (fixture / 'trl/__init__.py').write_text('')
     (fixture / 'trl/cli/__init__.py').write_text(CLI, encoding='utf-8')
+    (fixture / 'torch').mkdir()
+    (fixture / 'torch/__init__.py').write_text(TORCH, encoding='utf-8')
     metadata = fixture / 'trl-1.17.1.dist-info'
     metadata.mkdir()
     (metadata / 'METADATA').write_text('Metadata-Version: 2.1\nName: trl\nVersion: 1.17.1\n')
@@ -314,3 +366,117 @@ def test_a_failing_subcommand_is_not_reported_as_success(prepared):
     plan = plan_for(host, adapter, refs)
     result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
     assert not result.ok and result.exec.exit_code == 3
+
+
+def test_the_program_shims_fla_before_trl_runs(prepared):
+    """End to end, in a unit, through the program the plan really carries.
+
+    The fixture's cli calls ``torch.cpu.device(0)`` -- fla's own call -- and
+    the fixture's torch does not define it. So this passes only if the
+    program's shim ran in that process before TRL was imported.
+    """
+    host, adapter, refs, _ = prepared
+    plan = plan_for(host, adapter, refs)
+    result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert result.ok, result.exec.stderr[-2000:]
+
+
+def test_without_the_shim_that_call_dies_the_way_the_27b_training_did(prepared):
+    """The defect, reproduced through the same path, with the shim taken out.
+
+    A configuration may bind its own ``command``; this one is the program
+    without its prelude. It fails with the AttributeError that ended the first
+    Qwen3.8-27B training run on its first backward pass, which is what says
+    the test above is measuring the shim and not something else.
+    """
+    host, _, refs, _ = prepared
+    shimless = training_adapter_from_config({
+        'adapter': 'trl', 'version': '1.17.1',
+        'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
+        'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft'],
+        'command': ['/usr/bin/python3', '-c',
+                    "import sys\nfrom trl.cli import main\nsys.exit(main(['sft','--config',sys.argv[1]]))",
+                    '{config:recipe}']})
+    plan = plan_for(host, shimless, refs)
+    result = shimless.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert not result.ok
+    assert "has no attribute 'device'" in result.exec.stderr, result.exec.stderr[-2000:]
+
+
+def test_the_shim_reaches_the_process_accelerate_would_have_started(prepared):
+    """The defect the review found, and the fix, without a card.
+
+    TRL 1.17.1 does not train in the process that calls ``trl.cli.main``:
+    ``TrainingCommand.run`` hands the script to ``accelerate``'s
+    ``simple_launcher``, which is ``subprocess.Popen``. The fixture's cli now
+    starts such a child and makes fla's call in it, so this passes only if the
+    ``sitecustomize`` the plan ships reached that child -- the program's own
+    prelude cannot.
+    """
+    host, adapter, refs, _ = prepared
+    plan = plan_for(host, adapter, refs)
+    assert plan.env['PYTHONPATH'].startswith('{input:compat}'), plan.env['PYTHONPATH']
+    assert 'compat' in plan.inputs
+    result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert result.ok, result.exec.stderr[-2000:]
+
+
+def test_the_compat_input_ships_even_with_the_native_cache_manager(prepared):
+    """The fla shim has nothing to do with the Triton cache manager.
+
+    It used to travel in an input that only shipped when the cache manager was
+    not native, which is why the shim was written into the program instead --
+    and the program is the wrong process.
+    """
+    host, _, refs, _ = prepared
+    native = training_adapter_from_config({
+        'adapter': 'trl', 'version': '1.17.1', 'triton_cache_manager': 'native',
+        'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
+        'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft']})
+    plan = plan_for(host, native, refs)
+    assert 'compat' in plan.inputs
+    assert 'TRITON_CACHE_MANAGER' not in plan.env
+    result = native.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert result.ok, result.exec.stderr[-2000:]
+
+
+def test_a_configured_pythonpath_is_kept_behind_the_compat_directory(prepared):
+    """Overwriting it would take the fixture's own fake TRL off the path.
+
+    The compat directory goes first, because its ``sitecustomize`` has to be
+    the one ``site`` finds; whatever the configuration asked for follows.
+    """
+    host, adapter, refs, _ = prepared
+    plan = plan_for(host, adapter, refs)
+    assert plan.env['PYTHONPATH'] == '{input:compat}:{input:fixture}'
+
+
+def test_the_child_fails_when_the_shipped_hook_is_not_armed(prepared):
+    """What says the test above measures the hook and not something else.
+
+    This program patches its own process exactly as the real one does, then
+    clears the trigger before handing over. The parent's fla call therefore
+    succeeds and the child's does not -- which is the defect the review found,
+    isolated to the one process it lives in.
+    """
+    host, _, refs, _ = prepared
+    program = chr(10).join([
+        "import os,sys",
+        "import torch",
+        "_cpu = getattr(torch, 'cpu', None)",
+        "if _cpu is not None and not hasattr(_cpu, 'device'):",
+        "    _cpu.device = torch.cuda.device",
+        "os.environ.pop('RSI_TRL_FLA_SHIM', None)",
+        "from trl.cli import main",
+        "sys.exit(main(['sft','--config',sys.argv[1]]))",
+    ])
+    disarmed = training_adapter_from_config({
+        'adapter': 'trl', 'version': '1.17.1',
+        'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
+        'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft'],
+        'command': ['/usr/bin/python3', '-c', program, '{config:recipe}']})
+    plan = plan_for(host, disarmed, refs)
+    result = disarmed.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert not result.ok
+    assert 'the training child failed' in result.exec.stderr, result.exec.stderr[-2000:]
+    assert "has no attribute 'device'" in result.exec.stderr

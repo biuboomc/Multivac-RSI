@@ -113,6 +113,16 @@ _OFFLINE = {'HF_HUB_OFFLINE': '1'}
 #: triton/runtime/cache.py -- after the dataset has loaded and the model is on
 #: the device, with the progress bar at 0/6. That is what the trl smoke hit.
 _TRITON_COMPAT = Path(__file__).parents[1] / 'runtime_compat' / 'triton_cache.py'
+#: Shipped as ``sitecustomize.py`` in the compat input, so that it runs at the
+#: start of every interpreter inside the unit -- including the one
+#: ``accelerate`` starts, which is where the training really happens. See its
+#: own docstring for the measurement that made this necessary.
+_FLA_COMPAT = Path(__file__).parents[1] / 'runtime_compat' / 'fla_device.py'
+#: One directory on ``PYTHONPATH`` carries both compat modules, because the
+#: training bootstrap's binding expansion replaces a whole env value or
+#: nothing: ``'{input:a}:{input:b}'`` is not a binding and is refused
+#: (``rsiplat.training`` ``expand``). So there is one input, always shipped.
+_COMPAT_INPUT = 'compat'
 
 #: SFTTrainer's own accepted row shapes. ``dataset_text_field`` renames the
 #: last one, so the recipe's value is read rather than assumed.
@@ -122,7 +132,21 @@ _COMPLETION = ('completion',)
 #: ``__main__``, so ``python -m trl.cli`` cannot run it, and ``main`` returns
 #: the subcommand's status rather than raising, so it has to be propagated.
 #:
-#: The program opens with one compatibility shim. flash-linear-attention 0.4.1
+#: The program opens with one compatibility shim, and arms the one that runs
+#: in the process that actually trains.
+#:
+#: ``trl sft`` does not train here. Read off TRL 1.17.1's own source in the
+#: training image on 2026-11-19: ``trl.cli.main`` dispatches to
+#: ``TrainingCommand.run``, which calls
+#: ``cli.accelerate_launcher.launch_training_script`` ->  accelerate's
+#: ``launch_command`` -> ``simple_launcher``, and that is
+#: ``subprocess.Popen(cmd, env=current_env)``. So the prelude below patches
+#: *this* process, and ``RSI_TRL_FLA_SHIM`` tells the ``sitecustomize`` shipped
+#: in the compat input to patch the child, which is the one whose backward pass
+#: would otherwise die. Both are idempotent and both leave an existing
+#: ``torch.cpu.device`` alone.
+#:
+#: flash-linear-attention 0.4.1
 #: binds ``device_torch_lib = getattr(torch, device)`` *before* its own
 #: ``device = 'cuda' if device == 'cpu' else device`` correction runs, so that
 #: attribute stays ``torch.cpu``; its ``custom_device_ctx`` then calls
@@ -144,7 +168,9 @@ _COMPLETION = ('completion',)
 #:
 #: Delete the shim once the image carries fla newer than 0.4.1 with that
 #: binding fixed, or a torch that defines ``torch.cpu.device`` again.
-_RUN = '''import sys
+_RUN = '''import os
+import sys
+os.environ['RSI_TRL_FLA_SHIM'] = '1'
 import torch
 _cpu = getattr(torch, 'cpu', None)
 if _cpu is not None and not hasattr(_cpu, 'device'):
@@ -226,18 +252,25 @@ class TrlSftAdapter:
 
     @property
     def plan_env(self):
-        if self.triton_cache_manager == 'native':
-            return self.env
-        # Same mechanism as the pinned-program adapter: the compat module
-        # travels as a frozen input and publishes every Triton cache artifact
-        # in one directory, so no rename crosses a directory boundary.
-        return freeze_json({**thaw_json(self.env),'PYTHONPATH':'{input:triton_compat}',
-                            'TRITON_CACHE_MANAGER':'triton_same_directory:SameDirectoryFileCacheManager'})
+        # The compat input ships unconditionally, because the fla shim in it has
+        # nothing to do with the Triton cache manager: it is on PYTHONPATH so
+        # that its ``sitecustomize`` runs in the process accelerate starts.
+        configured = str(thaw_json(self.env).get('PYTHONPATH') or '').strip()
+        # Ours first: the sitecustomize in it has to be the one ``site`` finds,
+        # and it chains to whatever other one is further along the path.
+        compat = '{input:'+_COMPAT_INPUT+'}'
+        environment = {**thaw_json(self.env),
+                       'PYTHONPATH':compat if not configured else compat+':'+configured}
+        if self.triton_cache_manager != 'native':
+            # Same mechanism as the pinned-program adapter: the compat module
+            # travels as a frozen input and publishes every Triton cache artifact
+            # in one directory, so no rename crosses a directory boundary.
+            environment['TRITON_CACHE_MANAGER'] = 'triton_same_directory:SameDirectoryFileCacheManager'
+        return freeze_json(environment)
 
     @property
     def input_names(self):
-        return {'model','data','recipe',
-                *(() if self.triton_cache_manager == 'native' else ('triton_compat',))}
+        return {'model','data','recipe',_COMPAT_INPUT}
 
     def capabilities(self):
         # `trl sft` only. TRL's DPO, GRPO, KTO, RLOO and reward trainers are
@@ -300,12 +333,16 @@ class TrlSftAdapter:
         document=json.dumps(prepared,ensure_ascii=False,allow_nan=False)
         ref=artifacts.add_text(document,'trl_recipe.json')
         inputs={'model':model,'data':data,'recipe':ref}
-        if self.triton_cache_manager != 'native':
-            with tempfile.TemporaryDirectory() as staging:
-                compat=Path(staging)/'triton_compat'
-                compat.mkdir()
+        with tempfile.TemporaryDirectory() as staging:
+            compat=Path(staging)/_COMPAT_INPUT
+            compat.mkdir()
+            # ``site`` imports this by name at the start of every interpreter
+            # in the unit; it chains to the image's own sitecustomize and only
+            # touches torch when the program armed it.
+            (compat/'sitecustomize.py').write_bytes(_FLA_COMPAT.read_bytes())
+            if self.triton_cache_manager != 'native':
                 (compat/'triton_same_directory.py').write_bytes(_TRITON_COMPAT.read_bytes())
-                inputs['triton_compat']=artifacts.add_path(compat,'triton_compat')
+            inputs[_COMPAT_INPUT]=artifacts.add_path(compat,_COMPAT_INPUT)
         return TrainingPlan('trl','sft',inputs,self.command,self.lease,
             json_inputs=('recipe',),python=self.python,env=self.plan_env,dependencies=self.dependencies,
             metadata={'recipe_sha256':ref.sha256,

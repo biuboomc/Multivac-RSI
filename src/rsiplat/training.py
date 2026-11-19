@@ -262,7 +262,12 @@ for name in plan['json_inputs']:bindings['{config:'+name+'}']=str(root/'config'/
 def expand(value):
     if isinstance(value,str):
         if value in bindings:return bindings[value]
-        if value.startswith(('{input:','{config:')):raise RuntimeError('unknown training path binding')
+        for token,bound in bindings.items():
+            if token in value:value=value.replace(token,bound)
+        # Every binding this unit has is now substituted, so anything left is a
+        # name that does not exist -- a typo in a configuration, which used to
+        # be caught only when it was the whole value.
+        if '{input:' in value or '{config:' in value:raise RuntimeError('unknown training path binding')
         return value
     if isinstance(value,list):return [expand(v) for v in value]
     if isinstance(value,dict):return {k:expand(v) for k,v in value.items()}
