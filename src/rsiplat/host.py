@@ -856,14 +856,15 @@ class Host:
         :mod:`rsiplat.run_takeover` reads, so "this controller is alive" and
         "this controller is still minding its leases" are one fact.
 
-        The heartbeat is written **first and on its own**, and the sweep asks for
-        timeouts only:
+        This thread **only sweeps**. The heartbeat is a thread of the
+        controller's own (``rsiplat.run_takeover.start_heartbeat``), started
+        when the run directory is claimed and stopped when it is released:
+        this one starts only once the Host exists and is stopped first of all
+        by :meth:`close`, so it cannot cover startup or teardown, and a sweep
+        must never be able to starve a beat.
 
-        * a sweep that waited on a lease's lock would hold this thread for the
-          whole of an Agent session -- ``exec`` holds that lock for hours -- and
-          the heartbeat behind it would freeze, so a live run would read as
-          dead. ``sweep`` now skips a busy lease, and the beat does not wait for
-          it either way.
+        The sweep asks for timeouts only:
+
         * idle GPU release is left out. ``idle_gpu_release_s`` has never been
           enforced (nothing called ``sweep``), and "idle" is currently the gap
           between ``Session.run`` calls, which does not see a ``connect_exec``
@@ -873,7 +874,7 @@ class Host:
         Idempotent; the thread is a daemon and is stopped by :meth:`close`.
         """
         import threading
-        from rsiplat.run_takeover import HEARTBEAT_INTERVAL_S, beat, owner_record
+        from rsiplat.run_takeover import HEARTBEAT_INTERVAL_S
         if self._maintenance is not None:
             return
         period = float(HEARTBEAT_INTERVAL_S if interval_s is None else interval_s)
@@ -891,19 +892,6 @@ class Host:
         def tick():
             while not stop.wait(period):
                 try:
-                    # None means nobody claimed this directory (a child Host, a
-                    # test): there is no heartbeat to keep, and sweeping is
-                    # still right. A record that is no longer ours means another
-                    # controller has taken the run over, and this one must stop
-                    # touching its leases.
-                    if owner_record(self.run_dir) is not None and not beat(self.run_dir):
-                        note("ownership of this run directory was taken over; maintenance stopped")
-                        return
-                except Exception as error:
-                    if "heartbeat" not in failed:
-                        failed.append("heartbeat")
-                        note("maintenance heartbeat failed", error_type=type(error).__name__)
-                try:
                     self.gateway.sweep(timeouts_only=True)
                 except Exception as error:
                     if "sweep" not in failed:
@@ -914,6 +902,19 @@ class Host:
         thread = threading.Thread(target=tick, name="rsiplat-maintenance", daemon=True)
         self._maintenance = (thread, stop)
         thread.start()
+
+    def on_ownership_lost(self) -> None:
+        """Another controller has taken this run directory over; stop touching its leases.
+
+        Called from the controller's heartbeat thread, which is the only thing
+        watching ownership (``rsiplat.run_takeover.Heartbeat.on_lost``).
+        """
+        try:
+            self.ledger.record(LedgerKind.NOTE, ref="run.maintenance", charged=False,
+                               note="ownership of this run directory was taken over; maintenance stopped")
+        except Exception:  # noqa: BLE001 - saying so must not be what stops it
+            pass
+        self.stop_maintenance()
 
     def stop_maintenance(self) -> None:
         if self._maintenance is None:

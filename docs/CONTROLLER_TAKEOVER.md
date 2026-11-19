@@ -102,14 +102,18 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   `run_authority.bind_run_authority` 的"必须是新目录"和 `_initial_run_dir_available`
   都按 `only_ownership_records` 放过它（只有认领、没有配置也没有账，就不算一次运行）。
 * Host 建好之后 `start_maintenance()`。
+* 认领之后**立刻** `start_heartbeat`（见第 3 节），`release_ownership` 之前才停。
+* **代际链的顶层目录也要认领**（`_run_owned_chain`）。原先只有 `generations/gen<k>` 各自认领，
+  而 `control/self_iteration/chain.json` 和链自己的 `control/result.json` 在顶层——
+  对一条正在跑的链再启动一次或 `--resume`，`main` 的异常处理会把这两个文件换掉。
+* **`control/result.json` 由运行自己在释放之前写**（`_run_from_config` / `_run_owned_chain` 的 `finally`），
+  `main` 不再写它。`write_result` 是 `os.replace`，释放之后写就可能盖在接管者的结果上，
+  而靠次序挡不住——`_run_from_config` 不是唯一调用方。
 * `release_ownership` 在整个 `finally` 链的**最后，而且在自己的 `finally` 里**：
   目录要等到所有还会往里写的拆除动作（service、setup、monitor 的 close，episode 的 `outcome.json`）
   都做完才算放开，而且**其中任何一个抛异常也要放开**——不放开的话，下一个控制器会被一份
   进程已经不在的记录拦住。
   放早了，接管者可能在前任还在写的时候启动，而前任的 `monitor_result.json` 会盖在接管者的结果上。
-* 最后一处写入其实在 `main()` 里，在释放之后：`_record_run_result` 的 `control/result.json`。
-  它改成**先问一次 `owner_verdict`，目录已经属于别人就不写**（只往 stderr 说一句）。
-  次序挡不住这个窗口——`_run_from_config` 不是唯一的调用方——所以挡的是写入本身。
 
 ### 2. 在册租约（`rsiplat.compute.held_leases`）
 
@@ -148,17 +152,28 @@ rsi_id, resolved_sha256, task_id, run_id, recorded_at_wall}`。
 它现在的状态是**未支持（只有 conformance stub）**，不要在正式运行的配置里选 `research_recovery=tracked`。
 见 `docs/RESEARCH_OPERATION_RECOVERY.md`、`docs/TRACKED_COMPUTE_EXECUTIONS.md`。
 
-### 3. 维护 tick（`Host.start_maintenance`）
+### 3. 心跳线程（`run_takeover.start_heartbeat`）与维护 tick（`Host.start_maintenance`）
 
-一个 daemon 线程，默认每 `HEARTBEAT_INTERVAL_S`（30 s）做两件事，**次序和参数都是有意的**：
+**两个线程，职责分开。**
 
-1. **先单独写心跳**。`sweep` 里曾经是 `with live.lock`，而 `exec` 在一条远程命令的整个时长里握着这把锁——
-   Agent 会话就是这样一条命令，几个小时。tick 排在它后面，心跳就会停，活着的运行在下一个来看的
-   控制器眼里就是死的。现在 `sweep` 遇到正忙的租约**跳过而不是等**（和 `state`、`monitor_snapshot` 的做法一致），
-   心跳也不排在 sweep 后面。
-   心跳返回 False（所有权已被别人接管）时，这个线程记一条 ledger note 后**自己停掉**——
-   被接管的控制器不该再去动那些租约。
-2. **`sweep(timeouts_only=True)`**：只管墙钟超时，**不碰空闲放卡**。
+心跳线程在 `claim_ownership` 之后**立刻**起，到 `release_ownership` 之前才停，
+整个认领期间不留空窗。原先心跳挂在 Host 的维护线程上，于是只覆盖中段：
+认领之后到 Host 建好之间（准备任务包、续跑拷权重、`verify_run_images`、建 Host）没有心跳，
+而 `Host.close()` 第一件事就是停掉维护线程，于是整个收尾也没有心跳。
+这两段都远超三个心跳间隔，**同一台机器上的另一个容器可以在这期间不加 force 接管一个活着的运行**。
+
+* 一拍失败（读不到自己的身份、写不进去）就下一拍再试，每种失败只在 `failures` 里记一次；
+* 心跳返回 False（记录确实是别人的了）才 `lost` 置位、调一次 `on_lost`
+  （控制器把它接到 `Host.on_ownership_lost`：记一条 ledger note 并停掉维护线程）然后结束——
+  被接管的控制器不该再去动那些租约。
+
+**心跳绝不能和 sweep 共用线程**：`sweep` 虽然遇到正忙的租约会跳过
+（和 `state`、`monitor_snapshot` 的做法一致），它仍然可能卡在 backend 上，
+而它卡住不能让心跳跟着停。
+
+维护 tick（`Host.start_maintenance`）于是只做一件事：
+
+* **`sweep(timeouts_only=True)`**：只管墙钟超时，**不碰空闲放卡**。
    `idle_gpu_release_s` 在这之前从来没有被执行过（`sweep` 没有调用方），而"空闲"现在是用
    `Session.run` 之间的间隔算的，它看不见正在跑的 `connect_exec` 或 tracked execution：
    一个训练命令跑了 20 分钟的 worker，和一个被遗弃的 worker，在这个指标下一模一样。
@@ -167,8 +182,7 @@ rsi_id, resolved_sha256, task_id, run_id, recorded_at_wall}`。
    等到"空闲"是从知道命令在跑的东西上量出来的，再谈把它交给 tick。
    显式调用方拿到的仍然是完整的 `sweep()`，那条路没有变。
 
-于是"这个控制器还活着"和"这个控制器还在管它的租约超时"是**同一个事实**。
-tick 里任何一步出错，ledger 里记一条（每种步骤只记第一次），不让线程悄悄死掉。
+tick 出错时 ledger 里记一条（只记第一次），不让线程悄悄死掉。
 
 **默认不开**：`Host.create` 不会自己起线程，必须显式 `start_maintenance()`。
 这样测试里那些"自己调 sweep 才应该发生"的断言不受影响，也不会给每个短命 Host 挂一个线程。

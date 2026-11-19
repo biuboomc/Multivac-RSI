@@ -1194,8 +1194,30 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     where = "its last generation, the highest generations/gen<k>"
                 raise ValueError("a generation chain is not resumed; continue it from " + where +
                                  ", as a new run with --parent-run <run_id>/generations/gen<k>")
-            return _run_generations(config, adapter_registry=adapter_registry)
+            return _run_owned_chain(config, adapter_registry=adapter_registry)
         return _run_from_config(config, adapter_registry=adapter_registry, resume=resume)
+
+
+def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
+    """Hold the chain's own directory for as long as the chain runs.
+
+    Every generation claims ``generations/gen<k>``, but the chain's top-level
+    directory -- which holds ``control/self_iteration/chain.json`` and the
+    chain's own ``control/result.json`` -- was claimed by nobody. A second
+    launch or a ``--resume`` against a live chain therefore walked in and
+    replaced both.
+    """
+    from rsiplat.run_takeover import claim_ownership, release_ownership, start_heartbeat
+    claim_ownership(config.run_dir)
+    heartbeat = start_heartbeat(config.run_dir)
+    try:
+        return _run_generations(config, adapter_registry=adapter_registry)
+    finally:
+        try:
+            _record_run_result(config)
+        finally:
+            heartbeat.stop()
+            release_ownership(config.run_dir)
 
 
 def _run_generations(config: RunConfig, *, adapter_registry=None):
@@ -1543,9 +1565,16 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     # one run. Whoever loses this raises before the ``try`` below, so it writes
     # nothing at all -- not even the ``runtime_failure.json`` a failure inside
     # the try would leave in a directory that is not its own.
-    from rsiplat.run_takeover import claim_ownership
+    from rsiplat.run_takeover import claim_ownership, start_heartbeat
     claim_ownership(config.run_dir)
+    heartbeat = None
     try:
+        # Beating from here, not from the Host: everything between the claim and
+        # the Host -- preparing the package, copying weights for a resume,
+        # verifying images -- is time in which this directory is held, and an
+        # unbeaten held directory reads as a dead controller to anyone on the
+        # same host.
+        heartbeat = start_heartbeat(config.run_dir)
         # Creating the backend is itself a write: a local-process backend makes
         # its unit root inside the run directory. So it happens after the claim,
         # which is why the claim is the last statement before this ``try``.
@@ -1593,10 +1622,11 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry,
                                       defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None,
                                       invocation_levels=invocation_levels)
-        # The directory was claimed before any of this was written; now that
-        # there is a Host, start the tick that beats this controller's heartbeat
-        # and sweeps its leases for timeouts.
+        # The directory was claimed and has been beaten ever since; now that
+        # there is a Host, start the tick that sweeps its leases for timeouts,
+        # and give the heartbeat something to tell if ownership is ever lost.
         host.start_maintenance()
+        heartbeat.on_lost = host.on_ownership_lost
         from rsiplat.monitoring.runtime import RuntimeObserver
         monitor_observer = RuntimeObserver(host).start()
         host.run_config = config
@@ -1957,19 +1987,31 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     with (episode/'outcome.json').open('x',encoding='utf-8') as output:
                         json.dump(outcome,output,indent=2);output.write('\n')
             finally:
+                # The run's own summary is the last thing written, and it is
+                # written here rather than in ``main`` so that it happens while
+                # this controller still holds the directory. ``write_result``
+                # replaces ``control/result.json``; written after the release it
+                # could land on a successor's, and no ordering in ``main`` can
+                # fix that, since ``_run_from_config`` is not its only caller.
                 try:
-                    # Last of all, and whatever went wrong above: this directory
-                    # is only free once everything that writes into it has
-                    # finished, and it must be freed even if one of those writes
-                    # raised. Released any earlier, a successor could start while
-                    # this controller was still closing its service, its setup
-                    # and its monitor -- and the monitor's own result would then
-                    # land on top of the successor's. Left unreleased, the next
-                    # controller is refused by a record whose process is gone.
-                    from rsiplat.run_takeover import release_ownership
-                    release_ownership(config.run_dir)
-                except Exception:
-                    pass
+                    _record_run_result(config)
+                finally:
+                    try:
+                        # Last of all, and whatever went wrong above: this
+                        # directory is only free once everything that writes into
+                        # it has finished, and it must be freed even if one of
+                        # those writes raised. Released any earlier, a successor
+                        # could start while this controller was still closing its
+                        # service, its setup and its monitor -- and the monitor's
+                        # own result would then land on top of the successor's.
+                        # Left unreleased, the next controller is refused by a
+                        # record whose process is gone.
+                        if heartbeat is not None:
+                            heartbeat.stop()
+                        from rsiplat.run_takeover import release_ownership
+                        release_ownership(config.run_dir)
+                    except Exception:
+                        pass
 
 
 #: This package's directory, for naming a frame that ``__name__`` cannot name.
@@ -2421,18 +2463,13 @@ def _record_run_result(config) -> None:
 
     Derived only from what the run already recorded, and best-effort: a run's
     outcome is its own records, so failing to summarise them never changes it.
+
+    Called from the run's own ``finally``, while it still owns its directory --
+    never from ``main`` afterwards. ``write_result`` replaces the file, and a
+    controller that had already let the directory go (or had been refused it)
+    would be replacing a live run's summary.
     """
     try:
-        from rsiplat.run_takeover import owner_verdict
-        if owner_verdict(config.run_dir)["owned"]:
-            # Another controller holds this directory now. ``write_result``
-            # replaces ``control/result.json``, so writing a conclusion here
-            # would land on a live run's -- the one case where saying nothing
-            # is the correct summary.
-            print(json.dumps({"result_file": "not written", "reason": "run directory is owned by "
-                                                                      "another controller"}),
-                  file=sys.stderr)
-            return
         from rsiplat.run_result import write_result
         write_result(config.run_dir)
     except Exception as error:  # noqa: BLE001 - the summary must never fail the run
@@ -2490,13 +2527,8 @@ def main(argv=None):
                 report = {"ok": False, "stop": "operator_stop" if requested else "controller_signal",
                           "signal": str(stop), **({"stop_request": requested} if requested else {})}
                 print(json.dumps(report, ensure_ascii=False))
-                _record_run_result(config)
                 _exit_abandoning_workers(130)
                 return 130
-            except BaseException:
-                _record_run_result(config)
-                raise
-            _record_run_result(config)
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report.get("ok") is True else 1
     except (ValueError, KeyError, TypeError, OSError) as error:

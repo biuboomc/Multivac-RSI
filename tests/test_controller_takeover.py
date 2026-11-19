@@ -410,17 +410,18 @@ def test_the_tick_keeps_beating_and_sweeping_while_a_lease_runs_a_long_command(t
     """One lease's lock is held for the whole of a command; everything else goes on.
 
     An Agent session is one such command, hours long. A sweep that waited for
-    that lock would hold the maintenance thread for the same hours: the
-    heartbeat behind it would stop, the run would read as dead to the next
-    controller that looked, and no other lease's timeout would be enforced
-    either. So the sweep skips a busy lease, and the beat never queues behind
-    it.
+    that lock would hold its thread for the same hours and no other lease's
+    timeout would be enforced; and if the beat shared that thread, the run
+    would read as dead to the next controller that looked. So the sweep skips a
+    busy lease, and the beat is not in that thread at all.
     """
     import threading
     from rsiplat import run_takeover
     host = _gpu_host(tmp_path, LongCommandBackend())
+    heartbeat = None
     try:
         run_takeover.claim_ownership(host.run_dir)
+        heartbeat = run_takeover.start_heartbeat(host.run_dir, interval_s=0.2)
         context = host.agent_context()
         busy = context.compute.request(LeaseSpec(role=Role.ENV, image="x", timeout_s=600))
         expiring = context.compute.request(LeaseSpec(role=Role.ENV, image="x", timeout_s=1))
@@ -450,7 +451,10 @@ def test_the_tick_keeps_beating_and_sweeping_while_a_lease_runs_a_long_command(t
         finally:
             runner.join(timeout=60)
         assert result and result[0].ok, "and the command itself was left alone"
+        assert heartbeat.failures == [] and not heartbeat.lost.is_set()
     finally:
+        if heartbeat is not None:
+            heartbeat.stop()
         host.close()
 
 
@@ -651,22 +655,136 @@ def test_an_unreadable_identity_is_not_a_lost_directory(tmp_path, monkeypatch):
     assert run_takeover.owner_record(run_dir).get("released_at_wall") is None
 
 
-def test_the_maintenance_tick_survives_an_identity_it_cannot_read(tmp_path, monkeypatch):
+def test_the_heartbeat_survives_an_identity_it_cannot_read(tmp_path, monkeypatch):
+    """A file it could not read this once is not a run it has lost."""
     from rsiplat import run_takeover
-    host = _gpu_host(tmp_path, FakeGpuBackend())
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    run_takeover.claim_ownership(run_dir)
+    monkeypatch.setattr(run_takeover, "pid_namespace", lambda: None)
+    heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
     try:
-        run_takeover.claim_ownership(host.run_dir)
-        monkeypatch.setattr(run_takeover, "boot_id", lambda: None)
-        host.start_maintenance(interval_s=0.2)
-        time.sleep(1.5)
-        thread, _stop = host._maintenance
-        assert thread.is_alive(), "the heartbeat must keep trying, not stop for good"
-        notes = [entry.note for entry in host.ledger.of_kind(LedgerKind.NOTE)
-                 if entry.ref == "run.maintenance"]
-        assert any("heartbeat failed" in note for note in notes)
-        assert not any("taken over" in note for note in notes), "nothing was taken over"
+        time.sleep(1.2)
+        assert heartbeat.failures == ["OSError"], "retried, and said once that it could not"
+        assert not heartbeat.lost.is_set(), "nothing was taken over"
     finally:
-        host.close()
+        heartbeat.stop()
+
+
+def test_the_heartbeat_covers_the_whole_life_of_a_claim(tmp_path):
+    """The two gaps that lost runs: before the Host exists, and after it closes.
+
+    The Host's maintenance thread starts once the Host is built and is stopped
+    first of all when it closes, so preparing a package, copying weights for a
+    resume, verifying images, and the whole of teardown were unbeaten. Three
+    intervals of that is all another container on this host needs to read the
+    run as dead and take it over without a force.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    claimed = run_takeover.claim_ownership(run_dir)
+    heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
+    try:
+        time.sleep(0.8)  # no Host exists, and none is going to
+        assert run_takeover.owner_record(run_dir)["heartbeat_at_wall"] > claimed["heartbeat_at_wall"]
+        assert run_takeover.owner_verdict(run_dir)["owned"] is True
+    finally:
+        heartbeat.stop()
+
+
+def test_a_heartbeat_that_loses_the_directory_says_so_once_and_stops(tmp_path):
+    """What the Host is told, and the only thing that stops this thread.
+
+    Losing ownership is the one case where a controller must stop touching the
+    run's leases, so the heartbeat tells the Host (``on_ownership_lost``) and
+    ends. Everything else is retried.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    mine = run_takeover.claim_ownership(run_dir)
+    told = []
+    heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
+    heartbeat.on_lost = lambda: told.append(True)
+    try:
+        # Another controller's record, in its own pid namespace: a takeover.
+        (run_dir / run_takeover.OWNER_FILE).write_text(
+            json.dumps({**mine, "pid_namespace": "pid:[4026539123]"}), encoding="utf-8")
+        deadline = time.time() + 5
+        while time.time() < deadline and not heartbeat.lost.is_set():
+            time.sleep(0.1)
+        assert heartbeat.lost.is_set() and told == [True]
+    finally:
+        heartbeat.stop()
+
+
+@pytest.mark.parametrize("age", ["fresh", "expired"])
+def test_a_record_from_another_host_on_this_kernel(tmp_path, monkeypatch, age):
+    """The shape a shared run directory on another node has: same kernel, not this pod.
+
+    Same ``boot_id`` can mean nothing more than "the same node's kernel", and a
+    different hostname means the record was not written where this process is.
+    Fresh, it is a live controller; expired, it is somebody an operator has to
+    account for, not a directory to take.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    mine = run_takeover.claim_ownership(run_dir)
+    (run_dir / run_takeover.OWNER_FILE).write_text(json.dumps(
+        {**mine, "host": "another-control-host", "pid_namespace": "pid:[4026539777]"}),
+        encoding="utf-8")
+    if age == "expired":
+        monkeypatch.setattr(run_takeover, "now_wall",
+                            lambda: time.time() + 10 * run_takeover.HEARTBEAT_INTERVAL_S)
+
+    verdict = run_takeover.owner_verdict(run_dir)
+    assert verdict["previous"]["boot_id"] == run_takeover.boot_id(), "the same node's kernel"
+    assert verdict["pid_comparable"] is False and verdict["same_host"] is False
+    assert verdict["owned"] is True
+    assert verdict["reason"] == ("heartbeat_fresh" if age == "fresh" else "other_host_needs_force")
+    with pytest.raises(run_takeover.OwnershipRefused, match="owns"):
+        run_takeover.claim_ownership(run_dir)
+
+
+def test_an_ownership_record_that_cannot_be_read_is_not_an_empty_one(tmp_path):
+    """Reading a damaged record as "nobody holds this" is how a live run is stolen."""
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    run_takeover.claim_ownership(run_dir)
+    (run_dir / run_takeover.OWNER_FILE).write_text('{"pid": 4, "host"', encoding="utf-8")
+
+    with pytest.raises(run_takeover.OwnershipRefused, match="cannot be read"):
+        run_takeover.claim_ownership(run_dir)
+
+
+def test_a_chain_holds_its_own_top_level_directory(tmp_path, monkeypatch):
+    """Every generation claimed its own directory; the chain's own was claimed by nobody.
+
+    ``control/self_iteration/chain.json`` and the chain's ``control/result.json``
+    live there, so a second launch against a live chain replaced both.
+    """
+    from types import SimpleNamespace
+    from rsiplat import run_config, run_takeover
+    config = SimpleNamespace(run_dir=tmp_path / "chain")
+    (config.run_dir / "control").mkdir(parents=True)
+    seen = {}
+
+    def generations(given, **kw):
+        seen["while_running"] = run_takeover.owner_record(given.run_dir)
+        return {"ok": True, "stop": "max_generations"}
+
+    monkeypatch.setattr(run_config, "_run_generations", generations)
+    monkeypatch.setattr(run_config, "_record_run_result",
+                        lambda given: seen.__setitem__("while_summarising",
+                                                       run_takeover.owner_record(given.run_dir)))
+
+    assert run_config._run_owned_chain(config)["ok"] is True
+    assert seen["while_running"]["pid"] == os.getpid(), "the chain's own directory is held"
+    assert seen["while_summarising"].get("released_at_wall") is None, "and still held while summarised"
+    assert run_takeover.owner_record(config.run_dir)["released_at_wall"], "then given back"
 
 
 def test_a_controller_refused_through_the_cli_writes_nothing_at_all(tmp_path):

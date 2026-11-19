@@ -6,32 +6,41 @@ before anything continues: it must be decidable whether the predecessor is
 really gone, and whatever compute it was holding must be accounted for before a
 successor leases any more.
 
-The ordering of the verdict is the whole of this module, and it is deliberately
-conservative in one direction: **a live controller is never declared dead.**
+The verdict is conservative in one direction: **a live controller is never
+declared dead.** What it can read is less than it looks, because the controller
+runs in a container -- the hostname is fixed by the deployment, ``machine-id``
+is baked into the image, and ``boot_id`` belongs to the node's kernel, so every
+pod of a deployment on one node agrees on all three. The one thing that does
+separate them is the pid namespace.
 
-* **This host, this boot, that process still running** -- owned, whatever the
-  heartbeat says. A heartbeat can be stale because the controller is busy; a
-  running process is not an opinion. (This is why an expired heartbeat alone
-  must never be enough: a second controller that took a live run over would
-  have two processes holding the same GPUs.)
-* **This host, this boot, that process provably gone** -- not owned.
-* **This host, a different boot** -- not owned. The machine rebooted since that
-  record was written, so the process cannot exist; this is the common case
-  after a control-host restart, which is how controllers mostly die here.
-* **This host, no ``/proc``** -- the heartbeat is all there is, so fresh means
-  owned and expired means not.
-* **Another host, fresh heartbeat** -- owned.
-* **Another host, expired heartbeat** -- *still refused*. It proves nothing: the
-  machine may be dead, or the network to it may be. There is no automatic
-  cross-machine arbitration; an operator says so with ``force=True``, and that
-  human decision is recorded like any other.
 * **Released** -- a controller that finished says so, and the directory is free
   again. Without that, a resume in the same process was refused by the record
   its own predecessor left.
+* **A pid this process can read** (same ``boot_id`` *and* same
+  ``pid_namespace``) -- then it is asked about directly: still running means
+  owned whatever the heartbeat says (a heartbeat can be stale because the
+  controller is busy; a running process is not an opinion), and provably gone
+  means not owned.
+* **Anything else** -- the heartbeat alone decides, because nothing else here
+  identifies the writer. Fresh means a live controller and is refused. Expired
+  (three intervals) with the same hostname is a dead controller or a rebooted
+  host, and may be taken over without an operator's word -- that is how a
+  reboot is recovered from, rather than by inferring one from an id. Expired
+  with a *different* hostname is refused: that host may be dead, or the network
+  to it may be, and there is no automatic cross-host arbitration. An operator
+  says so with ``force=True``, and that human decision is recorded like any
+  other.
 
 Claiming, beating and releasing all happen under one ``flock`` on
 ``control/owner.lock``, so two controllers starting at the same moment cannot
 both read "nobody owns this".
+
+The heartbeat is a thread of its own (:class:`Heartbeat`), started the moment a
+directory is claimed and stopped only when it is released. It cannot be the
+Host's maintenance thread: that one starts after the Host is built and stops
+first of all when it closes, which left the whole of startup and the whole of
+teardown unbeaten -- long enough for another container on the same host to take
+a live run over without a force.
 
 Releasing is not resuming: :func:`reclaim_open_leases` accounts for what it
 finds; it only reports a lease as released when the backend confirms the unit
@@ -346,6 +355,16 @@ def claim_ownership(run_dir, *, force: bool = False) -> dict:
         raise OwnershipRefused("cannot read this process's own boot id and pid namespace; "
                                "refusing to claim a run directory it could not prove it holds")
     with _owner_lock(run_dir):
+        if _owner_path(run_dir).exists():
+            try:
+                _owner_document(run_dir)
+            except (OSError, ValueError) as error:
+                # "No record" and "a record this process could not read" are not
+                # the same answer. Only the first means nobody holds the
+                # directory; reading the second as that is how a live run gets
+                # claimed out from under its controller.
+                raise OwnershipRefused("this run directory has an ownership record that cannot be "
+                                       "read (%s); refusing to claim it" % type(error).__name__) from error
         verdict = owner_verdict(run_dir, force=force)
         if verdict["owned"]:
             raise OwnershipRefused("another controller owns this run directory (%s); "
@@ -411,6 +430,75 @@ def release_ownership(run_dir) -> bool:
         return True
 
 
+class Heartbeat:
+    """Says a controller is alive, for exactly as long as it holds the directory.
+
+    Started immediately after :func:`claim_ownership` and stopped immediately
+    before :func:`release_ownership`, so there is no window in which the
+    directory is held but unbeaten. There used to be two, and both are long:
+    preparing the package, copying weights for a resume, verifying images and
+    building the Host all happen before the Host's maintenance thread exists,
+    and ``Host.close`` stops that thread before draining anything. A heartbeat
+    that only covered the middle let another container on the same host take
+    the run over -- without a force, because an expired heartbeat on the same
+    hostname is exactly what a dead controller looks like.
+
+    Sweeping stays in the Host's maintenance thread. The two must not share
+    one: a sweep that skips a busy lease is still a sweep that can block on a
+    backend, and nothing it does may be able to starve the beat.
+
+    A beat that fails is retried on the next tick (one note per kind of
+    failure, in :attr:`failures`). A beat that comes back False means the
+    directory is somebody else's now: the thread sets :attr:`lost`, calls
+    :attr:`on_lost` if the controller set one, and stops.
+    """
+
+    def __init__(self, run_dir, *, interval_s: float | None = None):
+        import threading
+        self.run_dir = Path(run_dir)
+        self.interval_s = float(HEARTBEAT_INTERVAL_S if interval_s is None else interval_s)
+        if self.interval_s <= 0:
+            raise ValueError("heartbeat interval must be positive")
+        self.lost = threading.Event()
+        self.failures: list[str] = []
+        #: Called once, from this thread, if ownership is lost. The controller
+        #: sets it when it has a Host to tell (``Host.on_ownership_lost``).
+        self.on_lost = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._tick, name="rsiplat-heartbeat", daemon=True)
+
+    def start(self) -> "Heartbeat":
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+    def _tick(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            try:
+                if beat(self.run_dir):
+                    continue
+            except Exception as error:  # noqa: BLE001 - one unreadable file is not a lost run
+                kind = type(error).__name__
+                if kind not in self.failures:
+                    self.failures.append(kind)
+                continue
+            self.lost.set()
+            if self.on_lost is not None:
+                try:
+                    self.on_lost()
+                except Exception:  # noqa: BLE001 - the thread still has to stop cleanly
+                    pass
+            return
+
+
+def start_heartbeat(run_dir, *, interval_s: float | None = None) -> Heartbeat:
+    """Start beating for a directory this process has just claimed."""
+    return Heartbeat(run_dir, interval_s=interval_s).start()
+
+
 def _can_reclaim(backend) -> bool:
     """Whether this backend can destroy a unit a previous process provisioned."""
     try:
@@ -468,7 +556,8 @@ def reclaim_open_leases(run_dir, backend) -> list[str]:
 
 
 __all__ = ["HEARTBEAT_EXPIRY_INTERVALS", "HEARTBEAT_INTERVAL_S", "HISTORY_FILE", "LOCK_FILE", "OWNER_FILE",
-           "OWNERSHIP_NAMES", "RECLAIM_CAPABILITY", "SCHEMA", "OwnershipRefused", "beat", "boot_id",
+           "OWNERSHIP_NAMES", "RECLAIM_CAPABILITY", "SCHEMA", "Heartbeat", "OwnershipRefused",
+           "start_heartbeat", "beat", "boot_id",
            "claim_ownership", "expiry_s", "machine_id", "now_wall", "only_ownership_records",
            "owner_record", "owner_verdict", "owns", "pid_namespace", "process_start_ticks",
            "reclaim_open_leases", "release_ownership"]

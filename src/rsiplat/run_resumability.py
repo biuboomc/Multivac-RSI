@@ -161,8 +161,8 @@ def _ownership(run_dir: Path) -> Facet:
     if verdict["owned"]:
         return Facet("ownership", BLOCKED, verdict["reason"],
                      {"heartbeat_age_s": verdict.get("heartbeat_age_s"),
-                      "same_machine": verdict.get("same_machine")})
-    return Facet("ownership", OK, verdict["reason"], {"same_machine": verdict.get("same_machine")})
+                      "same_host": verdict.get("same_host")})
+    return Facet("ownership", OK, verdict["reason"], {"same_host": verdict.get("same_host")})
 
 
 def _authority(run_dir: Path) -> Facet:
