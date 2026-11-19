@@ -507,6 +507,10 @@ def test_a_round_refuses_to_export_into_the_agents_workspace(tmp_path):
         one._trajectory_root(workspace / "run")
 
 
+#: The round directory name the platform gives one candidate's round.
+ROUND = "round-0001-cand"
+
+
 class CountingRunner:
     trajectories_written = 1
     trajectories_failed = 0
@@ -521,7 +525,7 @@ def test_a_held_out_round_publishes_nothing_and_still_certifies_the_seal(tmp_pat
     trajectories = tmp_path / "run" / "trajectories"
     clean_export(trajectories / "task-os-held-1" / "trajectory")
     one._after_round(CountingRunner(), [FakeTask("held-1")], split="domains_n3_v1",
-                     trajectories=trajectories)
+                     trajectories=trajectories, round_id=ROUND)
     assert not published.exists(), "a held-out trajectory was published"
     assert one.last_trajectories["seal"]["checked"] is True
     assert one.last_trajectories["steps"] == 7
@@ -536,9 +540,10 @@ def test_a_practice_round_publishes_and_certifies(tmp_path):
     trajectories = tmp_path / "run" / "trajectories"
     clean_export(trajectories / "task-os-prac-1" / "trajectory", steps=2)
     one._after_round(CountingRunner(), [FakeTask("prac-1")], split="practice_n1_v1",
-                     trajectories=trajectories)
+                     trajectories=trajectories, round_id=ROUND)
     assert one.last_trajectories["published_tasks"] == 1
-    assert (published / "task-os-prac-1" / "step-000.png").is_file()
+    assert one.last_trajectories["round_dir"] == ROUND
+    assert (published / ROUND / "task-os-prac-1" / "step-000.png").is_file()
     assert one.last_trajectories["seal"]["checked"] is True
 
 
@@ -549,7 +554,7 @@ def test_the_seal_is_certified_even_when_nothing_was_exported(tmp_path):
     one = round_scorer(tmp_path, export=False, workspace=workspace)
     with pytest.raises(seal.TrajectorySealError, match="readable by the Agent"):
         one._after_round(CountingRunner(), [FakeTask("held-1")], split="domains_n3_v1",
-                         trajectories=None)
+                         trajectories=None, round_id=ROUND)
 
 
 # ------------------------------------- both arms on one serving code path
@@ -625,9 +630,122 @@ def test_a_round_reads_its_gate_split_off_the_task_sets_it_was_bound_with(tmp_pa
     clean_export(trajectories / "task-os-prac-1" / "trajectory", steps=2)
     # No stubbing: the real method, the real TaskSets, both splits.
     one._after_round(CountingRunner(), [FakeTask("prac-1")], split="practice_n1_v1",
-                     trajectories=trajectories)
+                     trajectories=trajectories, round_id=ROUND)
     assert one.last_trajectories["published_tasks"] == 1
     assert one.last_trajectories["seal"]["checked"] is True
     one._after_round(CountingRunner(), [FakeTask("held-1")], split="domains_n3_v1",
-                     trajectories=trajectories)
+                     trajectories=trajectories, round_id=ROUND)
     assert "published_tasks" not in one.last_trajectories
+
+
+# ------------------------------------- one directory per round, written all at once
+def test_each_round_publishes_into_its_own_directory_with_its_identity(tmp_path):
+    """An Agent reading last attempt's data as this attempt's is the failure here."""
+    import json
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    published = workspace / "data" / "trajectories"
+    one = round_scorer(tmp_path, export=True, agent_root=published, workspace=workspace)
+    for index, steps in ((1, 4), (2, 2)):
+        trajectories = tmp_path / ("run-%d" % index) / "trajectories"
+        clean_export(trajectories / "task-os-prac-1" / "trajectory", steps=steps)
+        one._after_round(CountingRunner(), [FakeTask("prac-1")], split="practice_n1_v1",
+                         trajectories=trajectories, round_id="round-%04d" % index,
+                         weights_form="adapter", candidate_sha256="c" * 64)
+    first = published / "round-0001" / "task-os-prac-1"
+    second = published / "round-0002" / "task-os-prac-1"
+    assert sorted(item.name for item in first.iterdir()) != sorted(
+        item.name for item in second.iterdir()), "the shorter round kept the longer one's steps"
+    # The four-step round's later steps are not in the two-step round.
+    assert not (second / "step-003.png").exists()
+    facts = json.loads((published / "round-0002" / "round.json").read_text(encoding="utf-8"))
+    assert facts["round_dir"] == "round-0002"
+    assert facts["split"] == "practice_n1_v1"
+    assert facts["weights_form"] == "adapter"
+    assert facts["candidate_sha256"] == "c" * 64
+    assert facts["tasks"] == ["task-os-prac-1"]
+
+
+def test_a_second_round_may_not_write_over_the_first(tmp_path):
+    """Two rounds in one directory leave a trajectory that is partly each."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    published = workspace / "data" / "trajectories"
+    one = round_scorer(tmp_path, export=True, agent_root=published, workspace=workspace)
+    trajectories = tmp_path / "run" / "trajectories"
+    clean_export(trajectories / "task-os-prac-1" / "trajectory", steps=2)
+    for _ in range(2):
+        one._after_round(CountingRunner(), [FakeTask("prac-1")], split="practice_n1_v1",
+                         trajectories=trajectories, round_id=ROUND)
+    refused = one.last_trajectories["refused_tasks"]
+    assert one.last_trajectories["published_tasks"] == 0
+    assert [item["task"] for item in refused] == ["task-os-prac-1"]
+    assert "already there" in refused[0]["detail"]
+
+
+def test_one_task_s_refused_export_does_not_cost_the_round(tmp_path):
+    """The round is measured by the time this runs; losing it would cost a card-hour."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    published = workspace / "data" / "trajectories"
+    one = round_scorer(tmp_path, export=True, agent_root=published, workspace=workspace)
+    trajectories = tmp_path / "run" / "trajectories"
+    clean_export(trajectories / "task-os-prac-1" / "trajectory", steps=2)
+    broken = trajectories / "task-os-prac-2" / "trajectory"
+    clean_export(broken, steps=2)
+    (broken / "not-a-member.txt").write_text("x", encoding="utf-8")
+    one._after_round(CountingRunner(), [FakeTask("prac-1"), FakeTask("prac-2")],
+                     split="practice_n1_v1", trajectories=trajectories, round_id=ROUND)
+    assert one.last_trajectories["published_tasks"] == 1
+    assert [item["task"] for item in one.last_trajectories["refused_tasks"]] == ["task-os-prac-2"]
+    assert (published / ROUND / "task-os-prac-1").is_dir()
+    assert not (published / ROUND / "task-os-prac-2").exists()
+    # And nothing of the refused task is left half published.
+    assert sorted(item.name for item in (published / ROUND).iterdir()) == [
+        "round.json", "task-os-prac-1"]
+
+
+def test_a_publication_never_writes_through_a_planted_symlink(tmp_path):
+    """The Agent can create files in its own workspace, which is where these land."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    published = workspace / "data" / "trajectories"
+    one = round_scorer(tmp_path, export=True, agent_root=published, workspace=workspace)
+    trajectories = tmp_path / "run" / "trajectories"
+    clean_export(trajectories / "task-os-prac-1" / "trajectory", steps=2)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (published / ROUND).mkdir(parents=True)
+    (published / ROUND / "task-os-prac-1").symlink_to(elsewhere)
+    one._after_round(CountingRunner(), [FakeTask("prac-1")], split="practice_n1_v1",
+                     trajectories=trajectories, round_id=ROUND)
+    assert one.last_trajectories["published_tasks"] == 0
+    assert [item["task"] for item in one.last_trajectories["refused_tasks"]] == ["task-os-prac-1"]
+    assert list(elsewhere.iterdir()) == [], "a trajectory was written outside the workspace"
+
+
+def test_a_destination_outside_the_workspace_is_not_isolated_per_task(tmp_path):
+    """One task failing is a filesystem; every task failing is a configuration."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    one = round_scorer(tmp_path, export=True, agent_root=tmp_path / "not-the-workspace",
+                       workspace=workspace)
+    trajectories = tmp_path / "run" / "trajectories"
+    clean_export(trajectories / "task-os-prac-1" / "trajectory", steps=2)
+    with pytest.raises(seal.TrajectorySealError, match="belongs under the Agent"):
+        one._after_round(CountingRunner(), [FakeTask("prac-1")], split="practice_n1_v1",
+                         trajectories=trajectories, round_id=ROUND)
+
+
+def test_a_round_name_that_is_not_one_directory_is_refused(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    one = round_scorer(tmp_path, export=True, agent_root=workspace / "data" / "trajectories",
+                       workspace=workspace)
+    trajectories = tmp_path / "run" / "trajectories"
+    clean_export(trajectories / "task-os-prac-1" / "trajectory", steps=2)
+    for name in ("", "..", "a/b"):
+        with pytest.raises(ValueError, match="own round directory name"):
+            one._after_round(CountingRunner(), [FakeTask("prac-1")], split="practice_n1_v1",
+                             trajectories=trajectories, round_id=name)

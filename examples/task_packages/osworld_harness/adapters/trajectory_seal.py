@@ -20,8 +20,11 @@ different name without also failing the export's own validation.
 """
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import shutil
+import tempfile
 from typing import Iterable, Mapping, Sequence
 
 from .runner import TRAJECTORY_MEMBER, task_record_dirname, validate_trajectory_export
@@ -32,6 +35,15 @@ TRAJECTORY_DIRNAME = "trajectory"
 #: A walk larger than this is refused rather than certified: a seal that gave up
 #: half way and said nothing was found would be worse than no seal.
 MAX_SEAL_WALK_ENTRIES = 500_000
+
+#: What a published round directory records about itself, beside the tasks.
+ROUND_FACTS_MEMBER = "round.json"
+
+#: Mode of a published file and directory. The Agent reads these from its own
+#: process, which is not this one and need not be this uid; a staging directory
+#: created at 0700 would arrive unreadable.
+PUBLISHED_FILE_MODE = 0o644
+PUBLISHED_DIR_MODE = 0o755
 
 
 class TrajectorySealError(Exception):
@@ -66,31 +78,104 @@ def assert_outside_agent_tree(destination: str | Path, agent_root: str | Path | 
             "Agent's workspace at %s" % root)
 
 
+def assert_under_agent_tree(destination: str | Path, agent_root: str | Path | None) -> None:
+    """A published copy belongs under the Agent's workspace and nowhere else."""
+    if agent_root is None:
+        return
+    root, target = Path(agent_root).resolve(), Path(destination).resolve()
+    if not (target == root or target.is_relative_to(root)):
+        raise TrajectorySealError(
+            "a published OSWorld trajectory belongs under the Agent's workspace at %s" % root)
+
+
+def _write_member(entry: Path, target: Path) -> None:
+    """Write one member into a file that did not exist a moment ago.
+
+    ``O_EXCL`` and ``O_NOFOLLOW`` together: the destination is inside a staging
+    directory this call has just created, so a name that is already there is
+    not a file to overwrite but something that arrived by another route, and
+    writing through it would write wherever it points. The Agent can create
+    files in its own workspace, which is where these land.
+    """
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         PUBLISHED_FILE_MODE)
+    try:
+        with open(descriptor, "wb", closefd=False) as handle, entry.open("rb") as origin:
+            shutil.copyfileobj(origin, handle)
+    finally:
+        os.close(descriptor)
+    os.chmod(target, PUBLISHED_FILE_MODE)
+
+
 def publish(source: str | Path, destination: str | Path, *, split: str, gate: str,
             agent_root: str | Path | None = None) -> dict[str, object]:
-    """Copy one task's trajectory to where an Agent may read it.
+    """Copy one task's trajectory to where an Agent may read it, all at once.
 
     Refuses any split but the gate one, copies only the files the unit's writer
-    produces, follows no symlink, and validates what arrived.
+    produces, follows no symlink in either direction, and validates what
+    arrived *before* it is visible at the published path: the copy is staged in
+    a sibling directory and moved into place with one ``os.replace``, so an
+    Agent reading the path either does not find it or finds a complete,
+    validated trajectory. There is no half-written state to read, and a
+    destination that already exists is refused rather than merged -- two rounds
+    writing one directory would leave a trajectory that is partly each.
     """
     assert_publishable(split, gate=gate)
     origin, target = Path(source), Path(destination)
-    if agent_root is not None:
-        root = Path(agent_root).resolve()
-        if not (target.resolve() == root or target.resolve().is_relative_to(root)):
-            raise TrajectorySealError(
-                "a published OSWorld trajectory belongs under the Agent's workspace at %s" % root)
+    assert_under_agent_tree(target, agent_root)
     if not origin.is_dir():
         raise TrajectorySealError("there is no trajectory at %s to publish" % origin)
-    target.mkdir(parents=True, exist_ok=True)
-    copied = 0
-    for entry in sorted(origin.iterdir()):
-        if entry.is_symlink() or not entry.is_file() or not TRAJECTORY_MEMBER.match(entry.name):
-            raise TrajectorySealError("refusing to publish %s" % entry.name)
-        shutil.copyfile(entry, target / entry.name)
-        copied += 1
-    facts = validate_trajectory_export(target)
+    if target.is_symlink() or target.exists():
+        raise TrajectorySealError(
+            "a published OSWorld trajectory is written once and %s is already there" % target)
+    parent = target.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix="." + target.name + ".", dir=parent))
+    try:
+        copied = 0
+        for entry in sorted(origin.iterdir()):
+            if entry.is_symlink() or not entry.is_file() or not TRAJECTORY_MEMBER.match(entry.name):
+                raise TrajectorySealError("refusing to publish %s" % entry.name)
+            _write_member(entry, staging / entry.name)
+            copied += 1
+        facts = validate_trajectory_export(staging)
+        os.chmod(staging, PUBLISHED_DIR_MODE)
+        os.replace(staging, target)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     return {**facts, "published_files": copied, "split": str(split)}
+
+
+def publish_round_facts(round_root: str | Path, facts: Mapping[str, object], *,
+                        agent_root: str | Path | None = None) -> Path:
+    """Say which round and which candidate the trajectories in this directory came from.
+
+    Without it the directory is a pile of task trajectories with no round
+    attached, and an Agent reading them cannot tell this attempt's data from
+    the last attempt's -- which is the one distinction that matters when the
+    data is being used to train the next candidate.
+    """
+    root = Path(round_root)
+    assert_under_agent_tree(root, agent_root)
+    root.mkdir(parents=True, exist_ok=True)
+    os.chmod(root, PUBLISHED_DIR_MODE)
+    target = root / ROUND_FACTS_MEMBER
+    if target.is_symlink():
+        raise TrajectorySealError("refusing to write round facts through a symlink at %s" % target)
+    body = json.dumps(dict(facts), ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    staging = target.with_name("." + ROUND_FACTS_MEMBER + ".new")
+    staging.unlink(missing_ok=True)
+    descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         PUBLISHED_FILE_MODE)
+    try:
+        with open(descriptor, "w", encoding="utf-8", closefd=False) as handle:
+            handle.write(body)
+    finally:
+        os.close(descriptor)
+    os.chmod(staging, PUBLISHED_FILE_MODE)
+    os.replace(staging, target)
+    return target
 
 
 def held_out_task_dirnames(task_sets, *, gate: str) -> set[str]:
@@ -134,6 +219,8 @@ def assert_sealed(agent_root: str | Path | None, task_sets, *, gate: str) -> dic
     return {"checked": True, "held_out_tasks": len(forbidden), "entries": seen}
 
 
-__all__ = ["MAX_SEAL_WALK_ENTRIES", "TRAJECTORY_DIRNAME", "TrajectorySealError",
+__all__ = ["MAX_SEAL_WALK_ENTRIES", "PUBLISHED_DIR_MODE", "PUBLISHED_FILE_MODE",
+           "ROUND_FACTS_MEMBER", "TRAJECTORY_DIRNAME", "TrajectorySealError",
            "assert_outside_agent_tree", "assert_publishable", "assert_sealed",
-           "held_out_task_dirnames", "publish", "publishable"]
+           "assert_under_agent_tree", "held_out_task_dirnames", "publish",
+           "publish_round_facts", "publishable"]

@@ -93,8 +93,9 @@ from .runner import (
 )
 from .target_serving import (BASE_NAME_SUFFIX, ServeSettings, TaskSets, served_target,
                               session_endpoint, weights_form)
-from .trajectory_seal import (TRAJECTORY_DIRNAME, assert_outside_agent_tree, assert_sealed,
-                              publish, publishable)
+from .trajectory_seal import (TRAJECTORY_DIRNAME, TrajectorySealError, assert_outside_agent_tree,
+                              assert_sealed, assert_under_agent_tree, publish, publish_round_facts,
+                              publishable)
 
 
 #: The configuration names the fixed target harness by *source* id, in an
@@ -361,8 +362,25 @@ class OsWorldWeightsScorer:
         assert_outside_agent_tree(root, self.forbidden_agent_root)
         return root
 
-    def _after_round(self, runner, tasks, *, split: str, trajectories: Path | None) -> None:
+    def _after_round(self, runner, tasks, *, split: str, trajectories: Path | None,
+                     round_id: str, weights_form: str | None = None,
+                     candidate_sha256: str | None = None) -> None:
         """Publish what this split allows, then certify that nothing else leaked.
+
+        Each round publishes into its own directory, named after the round
+        directory the platform gave this candidate, with a ``round.json``
+        saying which round and which candidate the trajectories came from. One
+        directory per task shared by every round was both unreadable -- an
+        Agent could not tell this attempt's data from the last -- and
+        unsound: a round whose tasks took fewer steps left the previous
+        round's later steps behind, and the mixture validated.
+
+        A task whose trajectory cannot be published costs that task's
+        trajectory and nothing else. The round's score is already measured by
+        the time this runs, and throwing it away because one of ten exports hit
+        a filesystem would be paying a card-hour to lose a measurement. The
+        seal is the exception: if a held-out trajectory is readable by an Agent
+        the run stops, because every later number is then worthless.
 
         ``assert_sealed`` runs whether or not anything was published and whether
         or not the export is on: it is the check that survives a mistake made
@@ -376,16 +394,42 @@ class OsWorldWeightsScorer:
         gate = self.task_sets.gate
         if (trajectories is not None and self.agent_trajectory_root is not None
                 and publishable(split, gate=gate)):
-            published = 0
+            if not round_id or "/" in round_id or round_id in (".", ".."):
+                raise ValueError("an OSWorld round publishes under its own round directory name")
+            round_root = self.agent_trajectory_root / round_id
+            # Once, before any task: a destination outside the Agent's
+            # workspace is a configuration fault and may not be isolated into a
+            # per-task refusal that every task then shares.
+            assert_under_agent_tree(round_root, self.forbidden_agent_root
+                                    or self.agent_trajectory_root)
+            published: list[str] = []
+            refused: list[dict[str, str]] = []
             for task in tasks:
-                source = trajectories / task_record_dirname(task) / TRAJECTORY_DIRNAME
+                name = task_record_dirname(task)
+                source = trajectories / name / TRAJECTORY_DIRNAME
                 if not source.is_dir():
                     continue
-                publish(source, self.agent_trajectory_root / task_record_dirname(task),
-                        split=split, gate=gate,
-                        agent_root=self.forbidden_agent_root or self.agent_trajectory_root)
-                published += 1
-            facts["published_tasks"] = published
+                try:
+                    publish(source, round_root / name, split=split, gate=gate,
+                            agent_root=self.forbidden_agent_root or self.agent_trajectory_root)
+                except (TrajectorySealError, OSError, ValueError) as error:
+                    refused.append({"task": name, "error": type(error).__name__,
+                                    "detail": str(error)[:200]})
+                    continue
+                published.append(name)
+            facts.update({"round_dir": round_id, "published_tasks": len(published),
+                          "refused_tasks": refused})
+            identity = {"round_dir": round_id, "split": split, "weights_form": weights_form,
+                        "candidate_sha256": candidate_sha256, "tasks": published,
+                        "refused_tasks": [item["task"] for item in refused]}
+            try:
+                publish_round_facts(round_root, identity,
+                                    agent_root=self.forbidden_agent_root
+                                    or self.agent_trajectory_root)
+            except (TrajectorySealError, OSError) as error:
+                # The trajectories are already there and usable; what is lost
+                # is the note saying which round they are.
+                facts["round_facts_error"] = type(error).__name__
         facts["seal"] = assert_sealed(self.forbidden_agent_root, self.task_sets,
                                       gate=gate)
         self.last_trajectories = facts
@@ -478,7 +522,13 @@ class OsWorldWeightsScorer:
                                   compute=compute, lease=lease) as endpoint:
                 results = runner.evaluate(self.harness_path, tasks, endpoint, record_dir=Path(run_dir),
                                           trajectory_root=trajectories)
-            self._after_round(runner, tasks, split=split, trajectories=trajectories)
+            self._after_round(runner, tasks, split=split, trajectories=trajectories,
+                              round_id=Path(run_dir).name, weights_form=form,
+                              # An adapter is small enough to digest every
+                              # round; a full checkpoint is 52 GB and is
+                              # identified by the round directory alone.
+                              candidate_sha256=(None if form == "full"
+                                                else self.candidate_digest(candidate)))
             if pair_base:
                 # After the candidate's pass, so a refused or failed base pass
                 # costs the round its gain and not its score.
