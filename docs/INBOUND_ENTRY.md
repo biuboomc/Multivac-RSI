@@ -94,7 +94,7 @@ written, and the run never measures anything new for it.
 
 | field | taken from |
 |---|---|
-| `verdict` | `{ok, stop, failure_type?, child_state?, level}`. For a layer stack this is the **L0** run's `control/monitor_result.json` (`level: "L0"`). `failure_type` is only the error type from `runtime_failure.json`. |
+| `verdict` | `{ok, stop, failure_type?, child_state?, ending?, level}`. For a layer stack this is the **L0** run's `control/monitor_result.json` (`level: "L0"`). `failure_type` is only the error type from `runtime_failure.json`. `ending: agent_stopped_without_candidate` when the Agent stopped its own session (`agent_stop: agent`) and no candidate ever completed -- the run's `stop` says the same since this field exists; an older run says `task_finalization_failed` there and is recognised from `agent_session.completed_attempts: 0`. |
 | `run_verdict` | the top run's own `ok`/`stop` |
 | `candidate` | `{attempt_id, kind, selection_kind, path, is_dir, digest, recorded_digest, digest_verified, weight_hashes?}`. The selected attempt comes from the task finalization, `heval/candidate_selection.json` or `selection_intent.json`. The bytes are in `heval/frozen_candidates/<attempt>/`. `digest` is recomputed with `rsiplat.monitor.payload_digest`, the function the monitor used, and compared with the digest the run recorded. |
 | `candidate_kind` | The **family** of what the run delivered: `harness`, `weights`, `reference`, `strategy` or `unknown`. It is not the kind the gate used. `weights` means the finalization's artifact provenance recorded weights built from the candidate, or the Agent authored a `weights` improvement object. `strategy` is used when no candidate exists but an upper layer selected a change to the algorithm of the layer below it. |
