@@ -45,6 +45,7 @@ import os
 import sys
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -1095,18 +1096,23 @@ def test_a_run_writes_its_result_file_while_it_still_owns_the_directory(tmp_path
         "and the staged file is not left behind")
 
 
-def test_a_takeover_during_the_long_startup_stops_before_a_host_is_built(tmp_path, monkeypatch):
+def test_a_takeover_during_the_long_startup_stops_before_the_expensive_steps(tmp_path, monkeypatch):
     """The window this heartbeat exists for is the window before there is a Host.
 
     Between the claim and the Host a run prepares its package, copies weights
     for a resume and verifies images: minutes to hours. The first boundary
     check used to come after ``start_maintenance()``, which is after the Host
     -- and a Host binds the authority, rewrites ``task_spec.json`` and opens
-    the ledger of whatever directory it is handed.
+    the ledger of whatever directory it is handed. Asked only once at the end
+    of that window it was still too late: a controller taken over at the start
+    of a 40-minute weight copy did all 40 minutes of it in the successor's
+    directory first. So the boundaries are inside the window, and the one that
+    fires here is the one before the package is prepared.
     """
     from rsiplat import run_takeover
     from rsiplat.host import Host
     from rsiplat.run_config import RunConfig, run_from_config
+    from rsiplat.task_setup import DefaultTaskSetup
     from test_run_config import setup_config
 
     path, raw = setup_config(tmp_path)
@@ -1119,10 +1125,13 @@ def test_a_takeover_during_the_long_startup_stops_before_a_host_is_built(tmp_pat
         return heartbeat
 
     monkeypatch.setattr(run_takeover, "start_heartbeat", taken_over)
+    monkeypatch.setattr(DefaultTaskSetup, "prepare_package",
+                        lambda self, package: pytest.fail(
+                            "the expensive step is not run in a directory this controller lost"))
     monkeypatch.setattr(Host, "from_task_package",
                         classmethod(lambda cls, *args, **kw: pytest.fail(
                             "a controller that has lost the directory must not build a Host in it")))
-    with pytest.raises(run_takeover.OwnershipLost, match="before this run's Host was built"):
+    with pytest.raises(run_takeover.OwnershipLost, match="before this run's task package was prepared"):
         run_from_config(config)
     # And it gave the claim back, so the successor is not blocked by this record.
     assert run_takeover.owner_verdict(config.run_dir)["reason"] == "released"
@@ -1347,3 +1356,98 @@ def test_the_ownership_numbers_come_from_the_run_configuration(tmp_path):
     del raw["ownership"]
     path.write_text(json.dumps(raw), encoding="utf-8")
     assert _ownership_limits(RunConfig.load(path)) == OwnershipLimits()
+def test_one_callback_stops_everything_a_lost_directory_must_stop(tmp_path):
+    """Two callbacks could not work, because the announcement happens once.
+
+    ``_announce`` fires at most once, to whatever is registered at that moment.
+    Registering ``host.on_ownership_lost`` first and a second callback once the
+    observer existed meant that an announcement landing between the two -- the
+    line between them starts the observer -- marked itself announced, made the
+    second ``notify`` a no-op, and left ``disown`` never called. The observer
+    then went on replacing ``control/monitor_runtime.json`` in the successor's
+    directory every five seconds for the rest of the session: the fault the
+    observer was taught to stop. So the Host holds the observer and its one
+    callback stops both things.
+    """
+    from rsiplat import run_takeover
+    host = _gpu_host(tmp_path, FakeGpuBackend())
+    try:
+        disowned = []
+        host.bind_runtime_observer(SimpleNamespace(disown=lambda: disowned.append(True)))
+        with pytest.raises(TypeError, match="must provide disown"):
+            host.bind_runtime_observer(object())
+
+        heartbeat = run_takeover.Heartbeat(tmp_path, interval_s=60)  # never started
+        heartbeat.lost.set()
+        assert heartbeat.notify(host.on_ownership_lost) is True, "told although no thread is running"
+        assert disowned == [True], "the one callback stopped the observation too"
+        assert host._maintenance is None, "and the sweep"
+    finally:
+        host.close()
+
+
+def test_an_unclaimed_directory_is_still_written_to_but_somebody_elses_is_not(tmp_path):
+    """``write_unless_taken_over`` is the looser half, and the looseness is deliberate.
+
+    Not every writer runs under a claim -- a Host built straight from a task
+    package, a child run's directory -- and observation falling silent on
+    those would be worse than the fault this prevents. What it refuses is the
+    one certain case: a record another process wrote.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    written = []
+
+    def write():
+        written.append(len(written))
+
+    assert run_takeover.write_unless_taken_over(run_dir, write, what="x") is True, "nobody claimed it"
+    mine = run_takeover.claim_ownership(run_dir)
+    assert run_takeover.write_unless_taken_over(run_dir, write, what="x") is True, "this process holds it"
+    (run_dir / run_takeover.OWNER_FILE).write_text(
+        json.dumps({**mine, "pid_namespace": "pid:[4026539123]"}), encoding="utf-8")
+    assert run_takeover.write_unless_taken_over(run_dir, write, what="control/x.json") is False
+    (run_dir / run_takeover.OWNER_FILE).write_text("{not json", encoding="utf-8")
+    assert run_takeover.write_unless_taken_over(run_dir, write, what="x") is True, (
+        "a record nobody can read does not prove the directory is anyone else's")
+    assert written == [0, 1, 2]
+    rows = [json.loads(line) for line in
+            (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert [row["what"] for row in rows if row["event"] == "run_write_declined"] == ["control/x.json"]
+
+
+def test_the_observer_stops_itself_when_the_record_turns_out_to_be_somebody_elses(tmp_path):
+    """Checking ``_disowned`` and then replacing the file is two steps.
+
+    Both of these files are replaced whole, so a beat landing in the gap
+    between the check and the ``os.replace`` still puts one of them in the
+    successor's directory. The decision is made under the ownership lock
+    instead -- and an observer refused there disowns itself, which is the only
+    mechanism that does not depend on a callback having been registered in
+    time.
+    """
+    from rsiplat import run_takeover
+    from rsiplat.monitoring.runtime import RuntimeObserver
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    mine = run_takeover.claim_ownership(run_dir)
+    host = SimpleNamespace(run_dir=run_dir, monitor_resources=lambda: [],
+                           budget=SimpleNamespace(token_accounting=lambda: {}))
+    observer = RuntimeObserver(host, interval_s=60).start()
+    runtime, result = run_dir / "control/monitor_runtime.json", run_dir / "control/monitor_result.json"
+    try:
+        assert runtime.is_file(), "it writes while the directory is this run's"
+        theirs = json.dumps({**mine, "pid_namespace": "pid:[4026539123]"})
+        (run_dir / run_takeover.OWNER_FILE).write_text(theirs, encoding="utf-8")
+        before = runtime.read_bytes()
+        observer._write()
+        assert runtime.read_bytes() == before, "the successor's file is left alone"
+        assert observer._disowned is True, "and the observer stopped itself, unasked"
+    finally:
+        observer.close(report={"ok": True, "stop": "agent"})
+    assert not result.exists(), "nor is the run's result written into somebody else's directory"
+    rows = [json.loads(line) for line in
+            (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert [row["what"] for row in rows if row["event"] == "run_write_declined"] == [
+        "control/monitor_runtime.json"], "one row, because the tick stopped at the first refusal"
