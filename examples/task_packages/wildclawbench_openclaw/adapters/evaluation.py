@@ -387,8 +387,18 @@ def assert_lease_wall_fits(tasks, *, settings, unit: Mapping[str, object], concu
                settings.warmup_timeout_s, settings.grader_timeout_s, TASK_OVERHEAD_S, LEASE_SETUP_S))
 
 
+#: What one round may hold at once, as the user set it for this lane: four
+#: task units of 8 CPU and 16 GiB each, about 32 CPU in all. The ceiling is
+#: here, not in a test that pins today's value: a configuration asking for
+#: eight units would otherwise be refused by nothing until the cluster
+#: refused it.
+MAX_CONCURRENT_UNITS = 4
+MAX_UNIT_CPU = 8
+MAX_UNIT_MEM_GB = 16
+
+
 def concurrency_option(value: object) -> int:
-    """How many task units a round runs at once, 1 for one at a time.
+    """How many task units a round runs at once, 1 for one at a time, at most four.
 
     Unlike the OSWorld evaluator, a shared-file endpoint is no reason to refuse
     more than one here: each unit gets its own lease, its own Host-shared mount
@@ -400,7 +410,32 @@ def concurrency_option(value: object) -> int:
     if type(value) is not int or value < 1:
         raise ValueError("WildClaw concurrency must be a positive integer: how many task units a "
                          "round runs at once, 1 for one at a time")
+    if value > MAX_CONCURRENT_UNITS:
+        raise ValueError("WildClaw concurrency is at most %d task units at once (%d CPU and %d GiB each, "
+                         "about %d CPU in all)" % (MAX_CONCURRENT_UNITS, MAX_UNIT_CPU, MAX_UNIT_MEM_GB,
+                                                   MAX_CONCURRENT_UNITS * MAX_UNIT_CPU))
     return value
+
+
+def assert_round_fits_its_units(unit: Mapping[str, object], concurrency: int) -> None:
+    """Refuse a round that would hold more of this cluster than the lane was given.
+
+    Per unit and in total, because both are the user's decision: 8 CPU and
+    16 GiB for one task unit, four units at once, about 32 CPU and 64 GiB for
+    a round. A plugin that reads ``cpu`` and ``mem_gb`` from a configuration
+    and hands them to the scheduler has to be the thing that refuses more.
+    """
+    if unit["cpu"] > MAX_UNIT_CPU or unit["mem_gb"] > MAX_UNIT_MEM_GB:
+        raise ValueError("WildClaw container_unit is at most %d CPU and %d GiB; this one asks for %s CPU "
+                         "and %s GiB" % (MAX_UNIT_CPU, MAX_UNIT_MEM_GB, unit["cpu"], unit["mem_gb"]))
+    if concurrency * unit["cpu"] > MAX_CONCURRENT_UNITS * MAX_UNIT_CPU:
+        raise ValueError("WildClaw round of %d units at %s CPU each asks for %s CPU at once, over the %d "
+                         "this lane was given" % (concurrency, unit["cpu"], concurrency * unit["cpu"],
+                                                  MAX_CONCURRENT_UNITS * MAX_UNIT_CPU))
+    if concurrency * unit["mem_gb"] > MAX_CONCURRENT_UNITS * MAX_UNIT_MEM_GB:
+        raise ValueError("WildClaw round of %d units at %s GiB each asks for %s GiB at once, over the %d "
+                         "this lane was given" % (concurrency, unit["mem_gb"], concurrency * unit["mem_gb"],
+                                                  MAX_CONCURRENT_UNITS * MAX_UNIT_MEM_GB))
 
 
 def evaluate_in_parallel(units, candidate, tasks, *, evidence_dir):
@@ -449,18 +484,28 @@ def create_container_backend(resolver, container_compute):
     return backend
 
 
-def bind_container_host(context, backend, unit):
-    """An evaluator Host on the container device, charged to the run's accounting."""
+def bind_container_host(context, backend, unit, *, concurrency: int = 1):
+    """An evaluator Host on the container device, charged to the run's accounting.
+
+    Its own budget has to allow the units a round holds at once. It used to
+    inherit the *run's* ``max_concurrent_leases``, which is 2 in every CUA
+    profile: the third ``container_lease`` of a four-unit round met this
+    Host's own gateway ceiling ("max concurrent leases (2) reached") and the
+    round ended there. The concurrency the round was configured with is what
+    decides it, and ``concurrency_option`` is what bounds that.
+    """
     from dataclasses import replace
 
     from rsiplat.compute.lease import Role
     from rsiplat.host import Host
 
+    at_once = max(1, int(concurrency))
     task = context.package.task_spec
     roles = dict(task.roles)
     roles[Role.WORKER] = replace(roles[Role.WORKER], devices=("container",))
-    task = replace(task, roles=roles, budget=replace(task.budget, lease_count=int(unit["max_leases"]),
-                                                      max_concurrent_leases=max(1, task.budget.max_concurrent_leases)))
+    task = replace(task, roles=roles, budget=replace(
+        task.budget, lease_count=max(int(unit["max_leases"]), at_once),
+        max_concurrent_leases=max(at_once, task.budget.max_concurrent_leases)))
     return Host.create(task, backend, context.host.run_dir / "container_host", accounting_host=context.host)
 
 
@@ -803,6 +848,7 @@ class WildClawBenchEvaluation:
         #: round of four units is not the round of one that measured the
         #: reference, so the fingerprint carries it.
         self.concurrency = concurrency_option(concurrency)
+        assert_round_fits_its_units(self.container_unit, self.concurrency)
         self.resolver = None
         self.container_backend = None
         self.container_host = None
@@ -830,6 +876,17 @@ class WildClawBenchEvaluation:
         self.input_manifest: Mapping[str, object] = {}
         self.fingerprint = ""
         self.scorer: WildClawBenchScorer | None = None
+
+    def required_gpu_leases(self):
+        """The leases one round of this evaluation holds at once, for launch readiness.
+
+        Zero GPUs each, and every one still counts against the run's
+        ``max_concurrent_leases`` (``launch_readiness.check_lease_demand``).
+        Before this, a profile with ``concurrency: 4`` and a run budget of 2
+        passed every launch check and then lost its third unit at run time.
+        """
+        return [{"gpu": 0, "role": "heval", "label": "container task unit %d" % index}
+                for index in range(1, self.concurrency + 1)]
 
     def configure_compute(self, resolver):
         self.resolver = resolver
@@ -925,7 +982,8 @@ class WildClawBenchEvaluation:
     def bind(self, context, registry, workspace):
         if self.source_root is None or not self.fingerprint:
             raise RuntimeError("WildClaw evaluator was not prepared")
-        self.container_host = bind_container_host(context, self.container_backend, self.container_unit)
+        self.container_host = bind_container_host(context, self.container_backend, self.container_unit,
+                                                   concurrency=self.concurrency)
         self.scorer = WildClawBenchScorer(context.host, source_root=self.source_root, tasks=self.tasks,
                                           settings=self.settings, input_manifest=self.input_manifest,
                                           driver=self.driver, driver_transport=self.driver_transport,
@@ -957,6 +1015,7 @@ class WildClawBenchEvaluation:
 
 
 __all__ = [
+    "MAX_CONCURRENT_UNITS", "MAX_UNIT_CPU", "MAX_UNIT_MEM_GB", "assert_round_fits_its_units",
     "assert_lease_wall_fits", "baseline_round_dir", "checked_reference_receipt", "concurrency_option",
     "container_lease", "container_leases", "evaluate_in_parallel", "lease_wall_requirement",
     "paired_reference_round",

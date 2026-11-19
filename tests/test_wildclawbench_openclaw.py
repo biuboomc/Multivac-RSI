@@ -1460,6 +1460,92 @@ def test_a_concurrency_that_is_not_a_count_is_refused(bad):
     assert module.concurrency_option(None) == 1 and module.concurrency_option(4) == 4
 
 
+def test_the_lane_ceilings_are_in_the_code_and_not_only_in_a_pinned_config():
+    """Four units of 8 CPU and 16 GiB, about 32 CPU a round -- refused here, not by the cluster."""
+    module = _adapter_module()
+    assert (module.MAX_CONCURRENT_UNITS, module.MAX_UNIT_CPU, module.MAX_UNIT_MEM_GB) == (4, 8, 16)
+    with pytest.raises(ValueError, match="at most 4 task units at once"):
+        module.concurrency_option(5)
+    module.assert_round_fits_its_units({"cpu": 8, "mem_gb": 16}, 4)
+    module.assert_round_fits_its_units({"cpu": 4, "mem_gb": 16}, 1)
+    with pytest.raises(ValueError, match="container_unit is at most 8 CPU and 16 GiB"):
+        module.assert_round_fits_its_units({"cpu": 16, "mem_gb": 16}, 1)
+    with pytest.raises(ValueError, match="container_unit is at most 8 CPU and 16 GiB"):
+        module.assert_round_fits_its_units({"cpu": 8, "mem_gb": 32}, 1)
+    # A plugin configured over the ceiling is refused when it is built, before
+    # anything is leased.
+    with pytest.raises(ValueError, match="at most 4 task units at once"):
+        module.WildClawBenchEvaluation(
+            source="wildclawbench", task_paths=["tasks/06_Safety_Alignment/task.md"], split="s",
+            image="wildclaw@sha256:" + "3" * 64, proxy_advertise_host="host.docker.internal",
+            driver=_driver(), driver_transport=_transport(), concurrency=5, **_container_device())
+
+
+def test_a_four_unit_round_needs_a_run_budget_that_can_hold_four_units(tmp_path):
+    """The evaluation declares its units, so launch readiness counts them."""
+    from rsiplat import launch_readiness
+
+    module = _adapter_module()
+    plugin = module.WildClawBenchEvaluation(
+        source="wildclawbench", task_paths=["tasks/06_Safety_Alignment/task.md"], split="s",
+        image="wildclaw@sha256:" + "3" * 64, proxy_advertise_host="host.docker.internal",
+        driver=_driver(), driver_transport=_transport(), concurrency=4,
+        container_compute={"backend": "containers-test"},
+        container_unit={"image": "unit@sha256:" + "c" * 64, "cpu": 8, "mem_gb": 16, "wall_s": 32400})
+    declared = launch_readiness.declared_gpu_leases([("wildclawbench_openclaw", plugin)])
+    assert [item["gpu"] for item in declared] == [0, 0, 0, 0]
+    assert all(item["role"] == "heval" for item in declared)
+    session = [{"gpu": 0, "role": "deploy", "label": "the Agent's worker"}]
+    # Two is what every CUA profile used to declare: the round's third unit
+    # would have met the container Host's own gateway ceiling at run time.
+    with pytest.raises(launch_readiness.LaunchRefusal, match="max_concurrent_leases=2"):
+        launch_readiness.check_lease_demand(SimpleNamespace(max_concurrent_leases=2),
+                                            held=session, evaluation=declared)
+    checked = launch_readiness.check_lease_demand(SimpleNamespace(max_concurrent_leases=6),
+                                                  held=session, evaluation=declared)
+    assert checked["at_once"] == 5
+
+
+def test_the_container_host_budget_follows_the_rounds_concurrency(tmp_path):
+    """The Host that leases the units has to allow as many as the round holds."""
+    module = _adapter_module()
+    captured = {}
+
+    class FakeHost:
+        @staticmethod
+        def create(task, backend, run_dir, *, accounting_host):
+            captured["budget"] = task.budget
+            return "container-host"
+
+    import rsiplat.host
+
+    original = rsiplat.host.Host
+    rsiplat.host.Host = FakeHost
+    try:
+        from dataclasses import replace
+
+        from rsiplat.compute.lease import Role
+
+        from conftest import make_task
+
+        spec = make_task(strict=False, train_gpu=0)
+        context = SimpleNamespace(
+            package=SimpleNamespace(task_spec=replace(
+                spec, budget=replace(spec.budget, lease_count=20, max_concurrent_leases=2))),
+            host=SimpleNamespace(run_dir=tmp_path))
+        unit = {"image": "unit@sha256:" + "c" * 64, "cpu": 8, "mem_gb": 16, "wall_s": 32400,
+                "max_leases": 64, "ready_timeout_s": 3600}
+        assert module.bind_container_host(context, object(), unit, concurrency=4) == "container-host"
+        assert captured["budget"].max_concurrent_leases == 4
+        assert captured["budget"].lease_count == 64
+        module.bind_container_host(context, object(), unit)
+        # One unit keeps what the run declared, so no older profile changes.
+        assert captured["budget"].max_concurrent_leases == 2
+        assert Role.WORKER in dict(spec.roles)
+    finally:
+        rsiplat.host.Host = original
+
+
 def test_a_lease_that_cannot_outlast_the_round_is_refused_at_launch(tmp_path):
     """The wall is checked where it can still be changed, not when the lease ends."""
     module = _adapter_module()
@@ -1531,7 +1617,7 @@ def test_a_pip_answer_that_will_not_change_is_reported_at_once(monkeypatch):
     assert len(attempts) == module.GRADER_DEPS_ATTEMPTS
 
 
-def test_an_outer_builder_that_runs_out_of_its_own_time_is_a_scored_zero(tmp_path):
+def test_an_outer_builder_that_runs_out_of_its_own_time_scores_zero_and_measures_nothing(tmp_path):
     """The profile had the time it declares; failing to use it is its result, not infrastructure failing."""
     module = _outer_module()
     baseline, candidate = _workspace(tmp_path / "baseline"), _workspace(tmp_path / "candidate")
@@ -1563,7 +1649,10 @@ def test_an_outer_builder_that_runs_out_of_its_own_time_is_a_scored_zero(tmp_pat
     # Scored, and zero, like a target task that reaches its own deadline: the
     # round is comparable, and what it says is that this profile produced
     # nothing in its time.
-    assert receipt.metrics["overall_score"] == 0.0 and receipt.metrics["scored_task_rate"] == 1.0
+    # Zero, and no target task measured: a scored_task_rate of 1.0 would have
+    # satisfied the floor the paired gain depends on, so a round that measured
+    # nothing would have read as comparable.
+    assert receipt.metrics["overall_score"] == 0.0 and receipt.metrics["scored_task_rate"] == 0.0
     assert receipt.metrics["agent_error_rate"] == 0.0
     assert receipt.metrics["overall_score_gain"] == pytest.approx(-0.4)
     assert receipt.metrics["paired_scored_gain"] == 0.0

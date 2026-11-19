@@ -68,16 +68,26 @@ after that, so the runner reads the gateway's `embedded run timeout` line for
 the session it drives; a subagent's own timeout, logged under that subagent's
 session id, is not the task's.
 
-What that timeout means depends on whose deadline ran out. A task declares its
-own `timeout_seconds`, and running out of it is **that task's result**: the
-record carries `scored: true`, `overall_score: 0.0` and `agent_timed_out:
-true`, the cut-off workspace is not graded, and the task enters
-`overall_score` as a zero it earned. Only when this evaluator's own
-`task_timeout_s` is **shorter** than the declared deadline, and so cut the
-task short, is there no result to record: then the task is an error, `scored:
-false`, counted in `agent_error_rate`, and the message names both bounds. Keep
-`task_timeout_s` at or above the largest `timeout_seconds` in the split (1200
-across the upstream tasks) and no task is ever cut short.
+What that timeout means depends on whose deadline ran out
+(`rsiplat.deadline.deadline_verdict`, which this runner and both outer-harness
+evaluators share). A task declares its own `timeout_seconds`, and running out
+of it is **that task's result**: the record carries `scored: true` and
+`agent_timed_out: true`, and **the workspace the cut-off run left is graded**,
+exactly as upstream grades it -- upstream's OpenClaw runner kills the agent on
+`subprocess.TimeoutExpired` and returns its execution with `error=None`, and
+`grade_the_task` skips the automated checks only when that error is set. A
+hard zero here would be a different measurement under the benchmark's name.
+
+Only when this evaluator's own bounds are **shorter** than the declared
+deadline, and so cut the task short, is there no result to record: then the
+task is an error, `scored: false`, counted in `agent_error_rate`, and the
+message names both bounds. The deadline the run actually had is the smallest
+of the task's own `timeout_seconds`, `task_timeout_s` and `model_timeout_s` --
+the bound the embedded run is configured with -- so keep **both**
+`task_timeout_s` and `model_timeout_s` at or above the largest
+`timeout_seconds` in the split (1200 across the upstream tasks) and no task is
+ever cut short. A run that both exited nonzero and timed out is an error
+alone, never an error and a scored task at once.
 
 Every receipt also carries an `outcomes` record (`rsiplat.outcome_classes`):
 each task's class -- `scored`, `timeout` (`agent_timed_out`) or `error` (any

@@ -813,6 +813,10 @@ class WildClawOpenClawRunner:
     #: A warmup line that installs Python packages. Upstream grades in the
     #: container the agent ran in; this evaluator grades in a fresh verifier,
     #: so the packages a task's checker imports are installed there too.
+    #: The warmup lines this retry covers: the checker's own dependency
+    #: installs, which are idempotent and network-bound. Every other warmup
+    #: line runs once, in ``_run_warmup``, because nothing here knows whether
+    #: running it twice is safe.
     _PIP_WARMUP = re.compile(r"\s*(pip3?|python3? -m pip) install\b")
 
     def _install_grader_dependencies(self, name: str, task: TaskSpec, proxy: ProxyEndpoint, *,
@@ -833,7 +837,12 @@ class WildClawOpenClawRunner:
                 if result.returncode == 0:
                     break
                 output = (result.stderr or "") + "\n" + (result.stdout or "")
-                settled = bool(_PIP_SETTLED.search(output)) and not result.timed_out
+                # Only a transient failure is worth another attempt. A settled
+                # pip answer says the same thing every time, and a command
+                # that ran out of ``warmup_timeout_s`` would cost that bound
+                # again -- three attempts and two backoffs is 3 x 300 s + 20 s
+                # of a round's wall for one task's dependencies.
+                settled = bool(_PIP_SETTLED.search(output)) or result.timed_out
                 if settled or attempt + 1 >= GRADER_DEPS_ATTEMPTS:
                     detail = (result.stderr or result.stdout)[-800:]
                     raise DockerCommandError(

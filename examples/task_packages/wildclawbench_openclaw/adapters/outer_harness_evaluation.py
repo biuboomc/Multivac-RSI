@@ -26,6 +26,7 @@ from .evaluation import (
     bind_container_host,
     PAIRED_GAIN,
     assert_lease_wall_fits,
+    assert_round_fits_its_units,
     baseline_round_dir,
     checked_reference_receipt,
     concurrency_option,
@@ -478,7 +479,11 @@ class WildClawBenchOuterHarnessAdapter:
             # One thing was asked of this profile and it ran out of its own
             # time doing it: a scored zero, like a target task that reaches its
             # own deadline, not an unmeasured round.
-            metrics = {"overall_score": 0.0, "scored_task_rate": 1.0, "agent_error_rate": 0.0,
+            # No target task was measured, so no rate over them can be 1.0:
+            # reporting a full scored rate here would have satisfied the
+            # ``scored_task_rate`` floor that the paired gain depends on, and
+            # a round that measured nothing would have read as comparable.
+            metrics = {"overall_score": 0.0, "scored_task_rate": 0.0, "agent_error_rate": 0.0,
                        "overall_score_gain": 0.0 if reference else -self._baseline_score(),
                        PAIRED_GAIN: 0.0}
         else:
@@ -716,6 +721,7 @@ class WildClawBenchOuterHarnessEvaluation:
         #: scorer this plugin builds; part of the protocol, so the fingerprint
         #: carries it.
         self.concurrency = concurrency_option(concurrency)
+        assert_round_fits_its_units(self.container_unit, self.concurrency)
         self.resolver = self.container_backend = self.container_host = None
         self.target_driver, self.target_driver_transport = target_spec.to_dict(), dict(target_transport)
         self.judge_driver_transport = _judge_transport(judge_driver_transport, target_transport)
@@ -739,6 +745,16 @@ class WildClawBenchOuterHarnessEvaluation:
         self.inner_fingerprint = ""
         self.fingerprint = ""
         self.scorer: WildClawBenchOuterHarnessScorer | None = None
+
+    def required_gpu_leases(self):
+        """The leases one outer round holds at once, for launch readiness.
+
+        The target units, which is the most of them live together: the
+        builder's own worker lease is taken and released before the target
+        round starts, so it never overlaps them.
+        """
+        return [{"gpu": 0, "role": "heval", "label": "container task unit %d" % index}
+                for index in range(1, self.concurrency + 1)]
 
     def configure_compute(self, resolver):
         self.resolver = resolver
@@ -881,7 +897,8 @@ class WildClawBenchOuterHarnessEvaluation:
     def bind(self, context, registry, workspace):
         if self.source_root is None or self.inner_seed is None or not self.fingerprint:
             raise RuntimeError("outer WildClaw evaluator was not prepared")
-        self.container_host = bind_container_host(context, self.container_backend, self.container_unit)
+        self.container_host = bind_container_host(context, self.container_backend, self.container_unit,
+                                                   concurrency=self.concurrency)
         self.scorer = WildClawBenchOuterHarnessScorer(
             context.host,
             source_root=self.source_root,
