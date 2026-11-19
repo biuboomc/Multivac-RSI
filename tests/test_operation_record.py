@@ -1,4 +1,5 @@
 """Committed records bind real CPU commands and verify sealed terminal receipts."""
+import time
 from types import SimpleNamespace
 import pytest
 from conftest import make_task
@@ -9,6 +10,24 @@ from rsiplat.service_receipts import ReceiptCapture
 from rsiplat.service_execution import ServiceExecutionPolicy
 from rsiplat.compute.lease import Role,LeaseSpec
 from conformance.test_tracked_execution_conformance import TrackingBackend
+
+
+def ready_lease(host, capture, *, role=Role.TRAIN, timeout_s=30):
+    """A READY lease whose wall clock is not what the test is measuring.
+
+    ``PolicyGateway._enforce_timeout`` runs on every gateway call and compares
+    ``ready_deadline`` -- READY plus the spec's ``timeout_s`` -- against
+    ``time.monotonic()``, transitioning the lease to TIMEOUT once it is past.
+    These tests are about evidence, not about a lease expiring, and on a loaded
+    machine they took longer than the 30 s they declared: the next gateway call
+    then failed with "lease ... is TIMEOUT, not READY" instead of reaching the
+    refusal under test (observed on ``rejects_tampering[command]``). The
+    deadline is pushed a day out, so nothing here races the clock.
+    """
+    lease = capture.compute.request(LeaseSpec(role, 'cpu', timeout_s, gpu=0))
+    capture.compute.wait(lease, 'READY', 30)  # a failsafe, not a measurement
+    host.gateway._live[lease].ready_deadline = time.monotonic() + 86400
+    return lease
 
 
 @pytest.fixture
@@ -28,7 +47,7 @@ def operation(tmp_path):
 def test_recorded_operation_verifies_fresh_terminal_and_original_resource(operation,state):
     host,backend,evidence,record,capture=operation
     assert evidence.active_snapshot('one',artifacts=host.artifacts)['state']['state']=='running'
-    lease=capture.compute.request(LeaseSpec(Role.TRAIN,'cpu',30,gpu=0));capture.compute.wait(lease,'READY',2)
+    lease=ready_lease(host,capture)
     result=ServiceExecutionPolicy('tracked',.01).execute(capture.compute,lease,['python3','-c',"print('protocol command')"],10)
     assert result.ok and backend.starts==1
     capture.compute.release(lease)
@@ -54,7 +73,7 @@ def test_record_cannot_replace_authority_or_implicitly_repeat(operation):
 
 def test_live_resource_cannot_be_sealed_as_terminal(operation):
     host,_,evidence,record,capture=operation
-    lease=capture.compute.request(LeaseSpec(Role.TRAIN,'cpu',30,gpu=0));capture.compute.wait(lease,'READY',2)
+    lease=ready_lease(host,capture)
     with pytest.raises(ValueError,match='without release receipts'):record.finish(capture,state='completed')
     assert evidence.active_snapshot('one',artifacts=host.artifacts)['state']['state']=='running'
     capture.compute.release(lease)
@@ -64,8 +83,7 @@ def test_live_resource_cannot_be_sealed_as_terminal(operation):
 
 def test_collected_output_survives_release_before_terminal_commit(operation):
     host,backend,evidence,record,capture=operation
-    lease=capture.compute.request(LeaseSpec(Role.TRAIN,'cpu',30,gpu=0))
-    capture.compute.wait(lease,'READY',2)
+    lease=ready_lease(host,capture)
     result=ServiceExecutionPolicy('tracked',.01).execute(capture.compute,lease,['python3','-c',"print('original')"],10)
     output=host.artifacts.add_text('collected weights fixture','output.txt')
     record.record_collection(capture,lease_id=lease,request_id='service-command',
@@ -89,7 +107,7 @@ def test_collected_output_survives_release_before_terminal_commit(operation):
 def test_collected_checkpoint_rejects_tampering(operation,tamper):
     import json
     host,_,evidence,record,capture=operation
-    lease=capture.compute.request(LeaseSpec(Role.TRAIN,'cpu',30,gpu=0));capture.compute.wait(lease,'READY',2)
+    lease=ready_lease(host,capture)
     ServiceExecutionPolicy('tracked',.01).execute(capture.compute,lease,['python3','-c','pass'],10)
     output=host.artifacts.add_text('original','output.txt')
     record.record_collection(capture,lease_id=lease,request_id='service-command',payload={},outputs=[output])
@@ -107,7 +125,7 @@ def test_collected_checkpoint_rejects_tampering(operation,tamper):
 @pytest.mark.parametrize('state',['completed','failed'])
 def test_sealed_terminal_repairs_interrupted_state_without_new_execution(operation,monkeypatch,state):
     host,backend,evidence,record,capture=operation
-    lease=capture.compute.request(LeaseSpec(Role.TRAIN,'cpu',30,gpu=0));capture.compute.wait(lease,'READY',2)
+    lease=ready_lease(host,capture)
     ServiceExecutionPolicy('tracked',.01).execute(capture.compute,lease,['python3','-c','pass'],10)
     capture.compute.release(lease)
     output=host.artifacts.add_text('output','output.txt')

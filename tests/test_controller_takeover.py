@@ -686,8 +686,17 @@ def test_the_heartbeat_covers_the_whole_life_of_a_claim(tmp_path):
     claimed = run_takeover.claim_ownership(run_dir)
     heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
     try:
-        time.sleep(0.8)  # no Host exists, and none is going to
-        assert run_takeover.owner_record(run_dir)["heartbeat_at_wall"] > claimed["heartbeat_at_wall"]
+        # Waited for, not slept through: the claim is beaten while no Host
+        # exists and none is going to, and on a loaded machine a 0.8 s sleep is
+        # not enough of a 0.2 s interval to be sure of a beat (seen failing
+        # with the two stamps equal at load 15).
+        def beaten():
+            return run_takeover.owner_record(run_dir)["heartbeat_at_wall"] > claimed["heartbeat_at_wall"]
+
+        deadline = time.time() + 30  # a failsafe, not a measurement
+        while time.time() < deadline and not beaten():
+            time.sleep(0.05)
+        assert beaten(), "the claim is beaten with no Host anywhere in sight"
         assert run_takeover.owner_verdict(run_dir)["owned"] is True
     finally:
         heartbeat.stop()
@@ -942,6 +951,21 @@ def test_a_heartbeat_that_could_not_write_says_so_on_disk_and_again_when_it_reco
         seen = events()
         assert "run_heartbeat_recovered" in seen, seen
         assert seen.count("run_heartbeat_failed") == 1, "one line per kind, not per tick"
+
+        # And the same kind failing again is a second outage, not the same one.
+        # Throttled per kind for the whole run, this wrote a second
+        # ``recovered`` with no ``failed`` before it: a recovery from nothing.
+        broken["on"] = True
+        deadline = time.time() + 5
+        while time.time() < deadline and events().count("run_heartbeat_failed") < 2:
+            time.sleep(0.1)
+        broken["on"] = False
+        deadline = time.time() + 5
+        while time.time() < deadline and events().count("run_heartbeat_recovered") < 2:
+            time.sleep(0.1)
+        seen = events()
+        assert seen.count("run_heartbeat_failed") == 2, seen
+        assert seen.count("run_heartbeat_recovered") == 2, seen
     finally:
         heartbeat.stop()
 
@@ -978,3 +1002,141 @@ def test_a_controller_refused_through_the_cli_writes_nothing_at_all(tmp_path):
     assert done.returncode != 0, done.stdout + done.stderr
     assert _tree(run_dir) == before, "a refused controller may not write, not even its own refusal"
     assert "owns this run directory" in done.stdout + done.stderr
+
+
+def test_a_run_writes_its_result_file_while_it_still_owns_the_directory(tmp_path, monkeypatch):
+    """The write ``main`` used to do, on the path that really does it.
+
+    ``write_result`` is an ``os.replace``. Done after the release -- or by a
+    controller whose heartbeat had stopped for three intervals somewhere in the
+    middle of a multi-hour Agent session -- it lands on a successor's summary.
+    So the run writes it itself, in its own ``finally``, through
+    ``write_if_owned``: under the ownership lock, and only while the record on
+    disk is still this process's. What was tested was that nobody else writes
+    it; that the run itself still does was not.
+    """
+    from rsiplat import run_result, run_takeover
+    from rsiplat.run_config import RunConfig, run_from_config
+    from rsiplat.run_result import RESULT_FILE
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    config = RunConfig.load(path)
+    monkeypatch.setattr("rsiplat.run_config.run_agent_process",
+                        lambda host, spec: {"ok": True, "stop": "agent"})
+
+    seen = {}
+    write_result = run_result.write_result
+
+    def observed(run_dir, *args, **kw):
+        seen["owner"] = run_takeover.owner_record(run_dir)
+        return write_result(run_dir, *args, **kw)
+
+    monkeypatch.setattr(run_result, "write_result", observed)
+    assert run_from_config(config)["ok"] is True
+
+    assert (config.run_dir / RESULT_FILE).is_file(), "the run wrote its own summary"
+    assert seen["owner"] is not None and seen["owner"]["pid"] == os.getpid(), (
+        "and it was this process's record on disk at that moment")
+    assert seen["owner"].get("released_at_wall") is None, "which had not been released yet"
+
+    history = [json.loads(line) for line in
+               (config.run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert [row for row in history if row["event"] == "run_write_declined"] == [], (
+        "nothing declined the write")
+    assert [row["event"] for row in history][-1] == "run_owner_released", (
+        "the directory was let go after the write, not before it")
+
+
+def test_a_takeover_during_the_long_startup_stops_before_a_host_is_built(tmp_path, monkeypatch):
+    """The window this heartbeat exists for is the window before there is a Host.
+
+    Between the claim and the Host a run prepares its package, copies weights
+    for a resume and verifies images: minutes to hours. The first boundary
+    check used to come after ``start_maintenance()``, which is after the Host
+    -- and a Host binds the authority, rewrites ``task_spec.json`` and opens
+    the ledger of whatever directory it is handed.
+    """
+    from rsiplat import run_takeover
+    from rsiplat.host import Host
+    from rsiplat.run_config import RunConfig, run_from_config
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    config = RunConfig.load(path)
+
+    def taken_over(run_dir, **kw):
+        heartbeat = run_takeover.Heartbeat(run_dir, interval_s=60)  # never started
+        heartbeat.lost.set()  # as if a beat had already found the record to be somebody else's
+        return heartbeat
+
+    monkeypatch.setattr(run_takeover, "start_heartbeat", taken_over)
+    monkeypatch.setattr(Host, "from_task_package",
+                        classmethod(lambda cls, *args, **kw: pytest.fail(
+                            "a controller that has lost the directory must not build a Host in it")))
+    with pytest.raises(run_takeover.OwnershipLost, match="before this run's Host was built"):
+        run_from_config(config)
+    # And it gave the claim back, so the successor is not blocked by this record.
+    assert run_takeover.owner_verdict(config.run_dir)["reason"] == "released"
+
+
+def test_a_controller_that_lost_its_directory_reports_a_stop_not_a_traceback(
+        tmp_path, monkeypatch, capsys):
+    """``OwnershipLost`` is a ``RuntimeError``, so nothing in ``main`` caught it.
+
+    Not ``(ValueError, KeyError, TypeError, OSError)``, not the
+    ``OwnershipRefused`` clause: a controller taken over mid-run ended in a
+    bare traceback on stderr and an exit code nothing could read. And its own
+    ``result.json`` has already been declined by ``write_if_owned``, so this
+    line is the only report of the run there is going to be.
+    """
+    from rsiplat import run_config
+    from rsiplat.run_takeover import OwnershipLost
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    def lost(config, resume=None):
+        raise OwnershipLost("another controller took this run directory over before "
+                            "the Agent session and its worker lease started")
+
+    monkeypatch.setattr(run_config, "run_from_config", lost)
+    assert run_config.main([str(path)]) == 1
+    printed = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert printed["ok"] is False and printed["stop"] == "ownership_lost"
+    assert "took this run directory over" in printed["error"]
+    assert not (tmp_path / raw["run_dir"] / "control" / "result.json").exists()
+
+
+def test_a_disowned_monitor_writes_neither_of_its_files(tmp_path):
+    """Both of the observer's files are replaced whole, so both land on a successor.
+
+    ``control/monitor_runtime.json`` every five seconds for as long as the old
+    controller takes to notice -- inside an Agent session, hours -- and
+    ``monitor_result.json`` on the way out, which is the file ``inbound`` and
+    ``run_result`` read as the run's outcome.
+    """
+    from types import SimpleNamespace
+    from rsiplat.monitoring.runtime import RuntimeObserver
+
+    host = SimpleNamespace(run_dir=tmp_path, monitor_resources=lambda: [],
+                           budget=SimpleNamespace(token_accounting=lambda: {}))
+    observer = RuntimeObserver(host, interval_s=0.05).start()
+    runtime = tmp_path / "control" / "monitor_runtime.json"
+    result = tmp_path / "control" / "monitor_result.json"
+    deadline = time.time() + 5
+    while time.time() < deadline and not runtime.is_file():
+        time.sleep(0.05)
+    assert runtime.is_file(), "it writes while the directory is this run's"
+
+    observer.disown()
+    observer._thread.join(5)
+    assert not observer._thread.is_alive(), "the tick stops with the directory"
+    runtime.unlink()  # from here on, anything in control/ is the successor's
+
+    observer.close(report={"ok": True, "stop": "agent"})
+    assert not runtime.exists() and not result.exists(), (
+        "a controller that lost the directory writes neither file into it")
