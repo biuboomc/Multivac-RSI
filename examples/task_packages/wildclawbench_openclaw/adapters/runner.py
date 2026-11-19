@@ -141,9 +141,12 @@ class RunnerSettings:
     # part of the evaluator protocol. The effective value is still bounded by
     # the selected task's overall deadline.
     model_timeout_s: int = 120
-    # Do not let an inherited image catalog turn an otherwise short OpenClaw
-    # turn into a 32k-token upstream request.  This is written into the custom
-    # provider model entry and is also part of the frozen evaluator protocol.
+    # Written into the custom provider model entry and part of the frozen
+    # evaluator protocol, so an inherited image catalog cannot decide it. The
+    # default is deliberately small; upstream WildClawBench sets no cap, so a
+    # profile that wants the model's own ceiling states it (the shipped ones
+    # ask for 32768, which deepseek-v4.1-flash answers: 26406 completion
+    # tokens in one reply, finishing on "stop" rather than "length").
     model_max_tokens: int = 8192
     grader_timeout_s: int = 180
     #: Bound on each foreground warmup command and on the verifier's grader

@@ -53,9 +53,14 @@ disables only that unresolved optional tool so recent OpenClaw versions can
 start. Browser and direct network tools remain available to tasks.
 
 The runner also sets OpenClaw's independent per-model-response deadline via
-`model_timeout_s` (120 seconds in the smoke profile). This is distinct from a
-task's total deadline: the image otherwise defaults that target-Agent deadline to 30
-seconds, which can prematurely fail a healthy remote-model request.
+`model_timeout_s`. This is distinct from a task's total deadline: the image
+otherwise defaults that target-Agent deadline to 30 seconds, which can
+prematurely fail a healthy remote-model request. Upstream WildClawBench sets
+no per-response deadline of its own, so the shipped profiles set this to the
+task bound and let `min(task timeout_seconds, task_timeout_s,
+model_timeout_s)` leave each task its own deadline; the earlier 120 seconds
+was this adapter's own number, not an upstream one, and a slow but healthy
+response inside a 1200-second task had no reason to be cut at 120.
 
 A task's own OpenClaw run can also hit the `openclaw agent --timeout` deadline
 (a task's `timeout_seconds`, bounded by `task_timeout_s`). The CLI still exits 0
