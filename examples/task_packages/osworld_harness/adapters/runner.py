@@ -299,6 +299,11 @@ class TaskResult:
     artifacts: Mapping[str, object] | None = None
     #: The task ran out of its own time, in the unit or at the Host's exec bound.
     timed_out: bool = False
+    #: The server's own token counts: the largest prompt any step of this task
+    #: sent and the completion tokens it all produced. Empty when the endpoint
+    #: reported no usage. With screenshot history in every request this is how
+    #: the context a setting really needs is known rather than estimated.
+    tokens: Mapping[str, int] = field(default_factory=dict)
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -522,6 +527,20 @@ def _action_kinds(value: object) -> dict[str, int]:
             if isinstance(key, str) and _ACTION_KIND.fullmatch(key) and type(item) is int and item >= 0}
 
 
+def _token_tally(value: object) -> dict[str, int]:
+    """The server's own token counts for one task, kept only where well formed.
+
+    Attribution rather than score: a tally the loop could not produce -- an
+    endpoint that reports no usage, an older loop -- is empty, and never ends a
+    task the way an unreadable score does.
+    """
+    if not isinstance(value, dict):
+        return {}
+    return {key: item for key, item in sorted(value.items())
+            if key in ("prompt_tokens_peak", "completion_tokens_total")
+            and type(item) is int and item >= 0}
+
+
 def _artifact_reference(value: object) -> str | None:
     """A cached file's relative path as the unit named it, or ``None``.
 
@@ -586,11 +605,13 @@ def parse_loop_result(stdout: str) -> dict[str, object]:
     invalid = value.get("invalid_replies", 0)
     if type(invalid) is not int or invalid < 0:
         raise OsWorldRunnerError("loop_result_invalid")
+    tokens = _token_tally(value.get("tokens"))
     facts = value.get("screenshot_invalid")
     if facts is not None:
         facts = _screenshot_facts(facts)
     timings = value.get("timings") if isinstance(value.get("timings"), dict) else {}
     return {"score": float(score), "scored": scored, "steps": steps, "invalid_replies": invalid,
+            "tokens": tokens,
             "error": error[:80] if isinstance(error, str) else None, "screenshot_invalid": facts,
             "action_kinds": _action_kinds(value.get("action_kinds")),
             "artifacts": _artifact_manifest(value.get("artifacts")),
@@ -658,6 +679,7 @@ def task_record(result: TaskResult, *, timings: Mapping[str, float] | None = Non
         "score": result.score, "scored": result.scored, "error": result.error, "timed_out": result.timed_out,
         "steps": result.steps, "action_kinds": dict(result.action_kinds or {}),
         "invalid_replies": result.invalid_replies, "elapsed_s": result.elapsed_s,
+        "tokens": dict(result.tokens or {}),
         "timings": {str(key): float(item) for key, item in dict(timings or {}).items()},
         "screenshot_invalid": dict(result.screenshot_invalid) if result.screenshot_invalid else None,
         "artifacts": dict(result.artifacts) if result.artifacts else _empty_artifacts(),
@@ -810,6 +832,7 @@ class OsWorldUnitRunner:
         secrets = _secrets(endpoint)
         timings: dict[str, float] = {}
         steps, score, scored, error, invalid = 0, 0.0, False, None, 0
+        tokens: Mapping[str, int] = {}
         shot = None
         trajectory: Mapping[str, object] | None = None
         kinds: Mapping[str, int] = {}
@@ -848,6 +871,7 @@ class OsWorldUnitRunner:
                 parsed = parse_loop_result(result.stdout)
                 steps, score, scored, error = parsed["steps"], parsed["score"], parsed["scored"], parsed["error"]
                 invalid = parsed["invalid_replies"]
+                tokens = parsed["tokens"]
                 shot = parsed["screenshot_invalid"]
                 kinds, artifacts = parsed["action_kinds"], parsed["artifacts"]
                 timed_out = timed_out or error == "task_timeout"
@@ -886,7 +910,8 @@ class OsWorldUnitRunner:
                 self.trajectory_steps += int(trajectory.get("steps") or 0)
         outcome = TaskResult(category=task.category, task_id=task.task_id, score=score, scored=scored, steps=steps,
                              elapsed_s=timings["task_s"], error=error, invalid_replies=invalid,
-                             screenshot_invalid=shot, action_kinds=kinds, artifacts=artifacts, timed_out=timed_out)
+                             screenshot_invalid=shot, action_kinds=kinds, artifacts=artifacts,
+                             timed_out=timed_out, tokens=tokens)
         if record_dir is not None:
             written = write_task_record(record_dir, task_record(outcome, timings=timings))
             self.records_written += int(written)

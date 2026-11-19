@@ -822,6 +822,13 @@ class OsWorldWeightsAdapter:
             {"tasks": len(results), "scored_tasks": sum(item.scored for item in results),
              "agent_errors": sum(item.error is not None for item in results),
              "timed_out_tasks": sum(item.timed_out for item in results),
+             # The largest prompt any step of the round sent, and the
+             # completion tokens the round produced. Whether a setting's
+             # context fits one card is answered here.
+             "tokens": {"prompt_tokens_peak": max((int((item.tokens or {}).get("prompt_tokens_peak", 0))
+                                                   for item in results), default=0),
+                        "completion_tokens_total": sum(int((item.tokens or {}).get(
+                            "completion_tokens_total", 0)) for item in results)},
              "task_records": task_record_count(run_dir),
              "purpose": "reference" if reference else "candidate", "split": split,
              "gain_basis": gain_basis, "serving": dict(self.scorer.last_serving),

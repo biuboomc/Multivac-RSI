@@ -445,7 +445,10 @@ def test_the_unit_loop_attaches_to_the_sibling_vm_and_reports_structure_only():
                       "artifacts": {"files": [], "count": 0, "bytes": 0, "truncated": False},
                       # A loop that was not asked for a trajectory reports none; one that
                       # was reports counts only, never a prompt or a reply.
-                      "trajectory": {}}
+                      "trajectory": {},
+                      # An endpoint that reported no usage leaves the tally empty; it
+                      # is attribution and never ends a task.
+                      "tokens": {}}
     assert runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
         {"score": 0, "scored": True, "steps": 1, "invalid_replies": 3, "error": None}))["invalid_replies"] == 3
     with pytest.raises(runner.OsWorldRunnerError, match="loop_result_invalid"):

@@ -325,7 +325,7 @@ def _image_url(screenshot: bytes) -> dict[str, object]:
 def request_action(model: Mapping[str, object], *, harness: str, instruction: str, screenshot: bytes,
                    recent_actions: Sequence[str], max_tokens: int, width: int, height: int,
                    timeout_s: float, sampling: Mapping[str, object] | None = None,
-                   past=None,
+                   past=None, tally: dict | None = None,
                    trajectory: "TrajectoryWriter | None" = None) -> list[tuple[str, str]]:
     """Ask the target model for the next actions through the evaluator's loopback endpoint.
 
@@ -346,6 +346,12 @@ def request_action(model: Mapping[str, object], *, harness: str, instruction: st
 
     ``sampling`` is the request's sampling fields. Absent, it is greedy, which
     is what this loop used to hard-code.
+
+    ``tally`` collects the server's own token counts: the largest prompt any
+    step of this task sent and the completion tokens it all produced. With
+    three screenshots of history in every request, whether the context fits is
+    a measured quantity rather than an estimate, and it is the first thing to
+    look at when a round of a context-hungry arm fails.
     """
     history = ", ".join(recent_actions[-6:]) if recent_actions else "none"
     messages: list[dict[str, object]] = [{"role": "system", "content": system_prompt(harness)}]
@@ -370,6 +376,15 @@ def request_action(model: Mapping[str, object], *, harness: str, instruction: st
         # The endpoint is loopback or the evaluator's own proxy: never an inherited HTTP proxy.
         with build_opener(ProxyHandler({})).open(request, timeout=timeout_s) as response:
             value = json.loads(response.read().decode("utf-8"))
+        if tally is not None:
+            usage = value.get("usage")
+            if isinstance(usage, Mapping):
+                for name, key in (("prompt_tokens_peak", "prompt_tokens"),
+                                  ("completion_tokens_total", "completion_tokens")):
+                    seen = usage.get(key)
+                    if type(seen) is int and seen >= 0:
+                        tally[name] = (max(tally.get(name, 0), seen) if name.endswith("peak")
+                                       else tally.get(name, 0) + seen)
         text = value["choices"][0]["message"]["content"]
         if not isinstance(text, str):
             raise ValueError("content is not text")
@@ -566,8 +581,11 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
         raise LoopError("request_needs_model_or_script")
     timings: dict[str, float] = {}
     result: dict[str, object] = {"score": 0.0, "scored": False, "steps": 0, "invalid_replies": 0, "error": None,
-                                 "timings": timings, "action_kinds": {}, "artifacts": None}
+                                 "timings": timings, "action_kinds": {}, "artifacts": None,
+                                 "tokens": {}}
     actions: list[str] = []
+    #: The server's own token counts for this task, reported with the result.
+    tokens: dict[str, int] = {}
     invalid_limit = request.get("max_invalid_replies")
     limits = request.get("screenshot_limits") or {}
     trajectory = (TrajectoryWriter(request["trajectory_dir"],
@@ -641,7 +659,7 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
                             screenshot=bytes(screenshot), recent_actions=actions,
                             max_tokens=int(request["model_max_tokens"]), width=width, height=height,
                             timeout_s=min(float(model["timeout_s"]), max(1.0, deadline - time.monotonic())),
-                            sampling=request.get("sampling"), past=past,
+                            sampling=request.get("sampling"), past=past, tally=tokens,
                             trajectory=trajectory)
                     except ModelResponseInvalid:
                         # Upstream: no action, the step is spent, ask again.
@@ -663,6 +681,9 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
                 if done or result["error"] is not None:
                     break
             timings["actions_s"] = round(time.monotonic() - started, 3)
+            result["tokens"] = dict(tokens)
+            result["tokens"] = dict(tokens)
+            result["tokens"] = dict(tokens)
             if result["error"] is None:
                 result["score"], result["scored"] = _score(environment), True
         except ModelRequestFailure as failure:
