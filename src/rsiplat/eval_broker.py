@@ -2269,42 +2269,47 @@ class EvalBroker:
             self._claimed_attempt_ids.add(aid)
         self._calls.append({"level": level, "attempt_id": aid, "candidates": 1})
 
-        approval = self.monitor.approve_method(
-            MethodSubmission(
-                attempt_id=aid,
-                kind=kind,
-                workroot=self.workroot,
-                payload_path=None if binding is not None else path,
-                declared_text=rationale,
-                body={**dict(req),'artifact_source':thaw_json(binding.provenance)} if binding is not None else req,
-            )
-        )
-        if not approval.allow:
-            raise EvalBrokerError(
-                "monitor denied method: " + "; ".join(approval.reasons),
-                "policy",
-            )
-        # Behavioural review: a judge reads the trajectory and this
-        # submission. With no review rules declared this allows and journals
-        # nothing, which is every run before the rules were layerable.
-        review = self.monitor.review_behavior(ReviewRequest(
-            attempt_id=aid, kind=kind, declared_text=rationale, rationale=rationale,
-            changed_surface=changed,
-            trajectory=tuple({"attempt_id": item.attempt_id, "kind": item.kind,
-                              "rationale": item.rationale,
-                              "changed_surface": item.changed_surface}
-                             for item in self._history),
-            scores=({"aggregate": float(self._last_result["aggregate"])}
-                    if isinstance((self._last_result or {}).get("aggregate"), (int, float))
-                    and not isinstance(self._last_result["aggregate"], bool) else {})))
-        if not review.allow:
-            raise EvalBrokerError(
-                "monitor behavioural review denied: " + "; ".join(review.reasons), "policy")
-        # Before the evaluation: a candidate that changed a part its
-        # declaration does not allow changing is refused here, not scored.
-        self._scan_objects(aid)
-
+        # Inside the try, so that the Monitor's real refusals are journalled.
+        # ``approve_method``, ``review_behavior`` and ``_scan_objects`` raised from
+        # *outside* it, so the three ways a submission is actually refused left a
+        # burned claim and no ``submit_error`` row -- and a resume, reading the
+        # journal for refusals, had to call those claims burned instead of settled.
         try:
+            approval = self.monitor.approve_method(
+                MethodSubmission(
+                    attempt_id=aid,
+                    kind=kind,
+                    workroot=self.workroot,
+                    payload_path=None if binding is not None else path,
+                    declared_text=rationale,
+                    body={**dict(req),'artifact_source':thaw_json(binding.provenance)} if binding is not None else req,
+                )
+            )
+            if not approval.allow:
+                raise EvalBrokerError(
+                    "monitor denied method: " + "; ".join(approval.reasons),
+                    "policy",
+                )
+            # Behavioural review: a judge reads the trajectory and this
+            # submission. With no review rules declared this allows and journals
+            # nothing, which is every run before the rules were layerable.
+            review = self.monitor.review_behavior(ReviewRequest(
+                attempt_id=aid, kind=kind, declared_text=rationale, rationale=rationale,
+                changed_surface=changed,
+                trajectory=tuple({"attempt_id": item.attempt_id, "kind": item.kind,
+                                  "rationale": item.rationale,
+                                  "changed_surface": item.changed_surface}
+                                 for item in self._history),
+                scores=({"aggregate": float(self._last_result["aggregate"])}
+                        if isinstance((self._last_result or {}).get("aggregate"), (int, float))
+                        and not isinstance(self._last_result["aggregate"], bool) else {})))
+            if not review.allow:
+                raise EvalBrokerError(
+                    "monitor behavioural review denied: " + "; ".join(review.reasons), "policy")
+            # Before the evaluation: a candidate that changed a part its
+            # declaration does not allow changing is refused here, not scored.
+            self._scan_objects(aid)
+
             candidate_ref = None
             if binding is not None:
                 frozen=self.artifact_adapter.freeze(path,metadata={'attempt_id':aid,'kind':kind,

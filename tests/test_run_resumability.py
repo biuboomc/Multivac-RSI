@@ -37,8 +37,8 @@ import pytest
 from rsiplat.adapters import EvaluationReceipt
 from rsiplat.attempt_disposition import latest, record, written_off
 from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.evaluation_backend import (EvaluationCapabilities, ThreadedEvaluationBackend,
-                                        evaluation_state_digest)
+from rsiplat.evaluation_backend import (EvaluationCapabilities, EvaluationCapabilityError,
+                                        ThreadedEvaluationBackend, evaluation_state_digest)
 from rsiplat.host import Host
 from rsiplat.run_resumability import ABANDON, BLOCKED, OK, WARN, inspect_run
 
@@ -83,7 +83,32 @@ def _run_with_one_scored_attempt(tmp_path):
     return run_dir, ack["attempt_id"]
 
 
-def _evaluation_state(root, attempt_id, *, state="completed"):
+def _async_backend(*, resume_running=False):
+    """A real asynchronous evaluation bridge the restored session can be given.
+
+    Without one, every ``resume=True`` in this file failed for the same
+    irrelevant reason -- ``_resume_evaluation``'s "this session has no
+    asynchronous evaluation backend" -- so ``pytest.raises`` passed whatever
+    state the saved evaluation was in, and the cases that must *succeed* were
+    never exercised at all. The capabilities cover both targets in play: the
+    session's own (``candidate_kind: code``, from ``_package``) and the one the
+    persisted state retains (``weights``, written by ``_evaluation_state``).
+    """
+    from dataclasses import replace as _replace
+    capabilities = EvaluationCapabilities(
+        "custom", modalities=frozenset({"*"}), candidate_kinds=frozenset({"code", "weights"}),
+        feedback_modes=frozenset({"aggregate", "none"}), resume_running=resume_running)
+    receipt = EvaluationReceipt("custom", "fixed-evaluator", "recovered", {"score": 0.5})
+    if not resume_running:
+        return ThreadedEvaluationBackend(
+            lambda asked: SimpleNamespace(score=lambda *a, **kw: receipt), capabilities)
+    return ThreadedEvaluationBackend(
+        lambda asked: SimpleNamespace(score=lambda *a, **kw: receipt), capabilities,
+        resume_callback=lambda handle, target: _replace(
+            receipt, model_fingerprint=target["execution_context"]["candidate_sha256"]))
+
+
+def _evaluation_state(root, attempt_id, *, state="completed", run_dir=None):
     """One real persisted evaluation, written by the real bridge.
 
     ``state`` rewrites it the way ``test_evaluation_running_recovery`` does: a
@@ -98,17 +123,24 @@ def _evaluation_state(root, attempt_id, *, state="completed"):
     backend = ThreadedEvaluationBackend(
         lambda asked: SimpleNamespace(score=lambda *a, **kw: receipt), capabilities)
     try:
-        handle = backend.evaluate("candidate", target, run_dir=root / "evaluation_runs" / attempt_id)
+        handle = backend.evaluate("candidate", target,
+                                  run_dir=run_dir if run_dir is not None
+                                  else root / "evaluation_runs" / attempt_id)
         assert backend.wait(handle, timeout_s=10).state == "completed"
     finally:
         backend.close()
     path = handle.run_dir / "backend_state.json"
+    body = json.loads(path.read_text(encoding="utf-8"))
+    body.pop("sha256")
+    # The bridge mints its own handle id. A saved broker candidate names the
+    # handle by the attempt id, and ``resume`` compares the two before it looks
+    # at anything else -- so a fixture that leaves them different tests the
+    # identity check and never reaches the state.
+    body["id"] = attempt_id
     if state != "completed":
-        body = json.loads(path.read_text(encoding="utf-8"))
-        body.pop("sha256")
         body.update(state=state, receipt=None, ended_at=None, failure=None)
-        body["sha256"] = evaluation_state_digest(body)
-        path.write_text(json.dumps(body), encoding="utf-8")
+    body["sha256"] = evaluation_state_digest(body)
+    path.write_text(json.dumps(body), encoding="utf-8")
     return path
 
 
@@ -387,35 +419,77 @@ def test_a_saved_candidate_still_running_is_orphaned_and_the_broker_agrees(tmp_p
     assert item.reason == "running_and_backend_cannot_resume_running"
     assert verdict.facet("broker").reason == "attempts_to_write_off"
 
-    with pytest.raises((EvalBrokerError, RuntimeError)):
-        EvalBroker.open_from_package(package, workroot=tmp_path / "work", run_dir=root, resume=True)
+    # With a real asynchronous bridge, so that the refusal is the bridge
+    # refusing a *running* evaluation and not a session that had no backend to
+    # hand it back to at all.
+    backend = _async_backend()
+    try:
+        with pytest.raises(EvaluationCapabilityError,
+                           match="only completed receipts can be restored"):
+            EvalBroker.open_from_package(package, workroot=tmp_path / "work", run_dir=root,
+                                         resume=True, evaluation_backend=backend)
 
-    record(root, [{"attempt_id": "att-running", "disposition": "orphaned",
-                   "reason": item.reason, "retry_attempt_id": "att-running-retry"}], resume_seq=1)
-    resumed = EvalBroker.open_from_package(package, workroot=tmp_path / "work", run_dir=root, resume=True)
-    assert resumed.iteration_status()["completed_attempts"] == 1, (
-        "the slot it never spent is free; its re-score takes that one")
-    assert "att-running" in resumed._claimed_attempt_ids, "and the id itself stays burned"
+        record(root, [{"attempt_id": "att-running", "disposition": "orphaned",
+                       "reason": item.reason, "retry_attempt_id": "att-running-retry"}],
+               resume_seq=1)
+        resumed = EvalBroker.open_from_package(package, workroot=tmp_path / "work", run_dir=root,
+                                               resume=True, evaluation_backend=backend)
+        assert resumed.iteration_status()["completed_attempts"] == 1, (
+            "the slot it never spent is free; its re-score takes that one")
+        assert "att-running" in resumed._claimed_attempt_ids, "and the id itself stays burned"
+    finally:
+        backend.close()
 
 
 def test_a_saved_candidate_with_a_finished_receipt_is_believed(tmp_path):
-    """The other half: saved *and* finished is exactly what must never be re-scored."""
+    """The other half: saved *and* finished is exactly what must never be re-scored.
+
+    And ``ok`` has to mean the Broker really can restore it. Nothing proved
+    that: every resume in this file used to refuse for want of an asynchronous
+    backend, so the verdict agreed with the Broker only about the failures.
+    """
+    package = _package(tmp_path)
     run_dir, _ = _run_with_one_scored_attempt(tmp_path)
-    _saved_candidate(run_dir, "att-done", state="completed")
+    root = _saved_candidate(run_dir, "att-done", state="completed")
 
     item = inspect_run(run_dir).attempt("att-done")
     assert item.disposition == "trusted_receipt" and item.reason == "receipt_self_verified"
     assert inspect_run(run_dir).facet("broker").reason == "every_attempt_accounted"
 
+    backend = _async_backend()
+    try:
+        resumed = EvalBroker.open_from_package(package, workroot=tmp_path / "work", run_dir=root,
+                                               resume=True, evaluation_backend=backend)
+        handle = resumed._pending_evaluations["att-done"]["handle"]
+        assert backend.receipt(handle) is not None, (
+            "reattached from its own retained receipt, and not measured again")
+    finally:
+        backend.close()
+
 
 def test_a_saved_running_candidate_is_resumable_where_the_backend_says_so(tmp_path):
-    """``resume_running`` is declared by one evaluation in the tree, and it changes this."""
+    """``resume_running`` is declared by one evaluation in the tree, and it changes this.
+
+    Both sides of it: the verdict says resumable, and a bridge that declares the
+    capability really does take the running evaluation back.
+    """
+    package = _package(tmp_path)
     run_dir, _ = _run_with_one_scored_attempt(tmp_path)
-    _saved_candidate(run_dir, "att-running", state="running")
+    root = _saved_candidate(run_dir, "att-running", state="running")
 
     item = inspect_run(run_dir, resume_running=True).attempt("att-running")
     assert item.disposition == "resumable_running" and item.reason == "running_and_resumable"
     assert inspect_run(run_dir, resume_running=True).facet("broker").reason == "every_attempt_accounted"
+
+    backend = _async_backend(resume_running=True)
+    try:
+        resumed = EvalBroker.open_from_package(package, workroot=tmp_path / "work", run_dir=root,
+                                               resume=True, evaluation_backend=backend)
+        handle = resumed._pending_evaluations["att-running"]["handle"]
+        assert backend.status(handle).state in {"running", "completed"}, (
+            "the bridge took the running evaluation back, rather than starting another")
+    finally:
+        backend.close()
 
 
 def test_a_reference_evaluation_that_cannot_be_restored_blocks_the_run(tmp_path):
@@ -463,22 +537,116 @@ def test_a_submission_the_monitor_refused_is_settled_not_written_off(tmp_path):
     assert verdict.resumable
 
 
-def test_a_sealed_measurement_that_was_interrupted_has_to_be_made_again(tmp_path):
+@pytest.mark.parametrize("where", ["final_evaluation/selected",
+                                   "report_targets/main/final_evaluation/selected",
+                                   "formal_evaluation/selected"])
+def test_a_sealed_measurement_that_was_interrupted_blocks_the_resume(tmp_path, where):
     """A final evaluation keeps no broker state: its receipt tree *is* its state.
 
-    So an interrupted one can be neither continued nor believed, and the Broker
-    will not overwrite a sealed result. Abandoning it is a decision, not
-    something to do quietly.
+    So an interrupted one can be neither continued nor believed. It is
+    ``blocked`` and not ``abandon`` because there is nothing downstream that
+    could act on an abandon: ``open_final`` reattaches a retained handle (and
+    the bridge refuses a running evaluation) or refuses to measure into a
+    directory that already holds evidence. A human moves it aside.
+
+    Each of these three is a path the platform really writes -- ``open_final``
+    is given ``run_dir / "final_evaluation"`` and ``run_dir / "report_targets" /
+    <name> / "final_evaluation"``, and ``SEALED_LEVEL`` writes
+    ``formal_evaluation``. The facet used to look under ``heval``, where none of
+    them is, so it reported OK over a half-made sealed measurement.
     """
     run_dir, _ = _run_with_one_scored_attempt(tmp_path)
-    _evaluation_state(run_dir / "heval" / "report_targets" / "main", "final_evaluation",
-                      state="running")
+    _evaluation_state(run_dir, "sealed", state="running", run_dir=run_dir / where)
 
     verdict = inspect_run(run_dir)
     sealed = verdict.facet("sealed_evaluation")
-    assert sealed.verdict == ABANDON and sealed.reason == "sealed_measurement_incomplete"
-    assert sealed.detail["incomplete"][0]["label"].endswith("final_evaluation")
-    assert verdict.resumable, "the rest of the run is still worth continuing"
+    assert sealed.verdict == BLOCKED and sealed.reason == "sealed_measurement_incomplete"
+    assert sealed.detail["incomplete"][0]["label"] == where
+    assert sealed.detail["manual_step"], "and it says what a human has to do"
+    assert not verdict.resumable
+
+
+def test_a_completed_sealed_measurement_is_not_a_blocker(tmp_path):
+    """The same three paths, finished: nothing to decide, and nothing to redo."""
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    _evaluation_state(run_dir, "sealed", run_dir=run_dir / "final_evaluation" / "selected")
+
+    verdict = inspect_run(run_dir)
+    sealed = verdict.facet("sealed_evaluation")
+    assert sealed.verdict == OK and sealed.reason == "every_sealed_measurement_complete"
+    assert sealed.detail["sealed"] == ["final_evaluation/selected"]
+    assert verdict.resumable
+
+
+def test_an_ownership_record_nobody_can_read_decides_nothing(tmp_path):
+    """``owner_record`` answers None for "no record" and for "unreadable" alike.
+
+    ``claim_ownership`` keeps them apart -- reading the second as the first is
+    how a live run gets claimed out from under its controller -- and this has to
+    keep them apart for the same reason.
+    """
+    from rsiplat.run_takeover import OWNER_FILE
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    (run_dir / OWNER_FILE).write_text("{not json", encoding="utf-8")
+
+    verdict = inspect_run(run_dir)
+    ownership = verdict.facet("ownership")
+    assert ownership.verdict == BLOCKED and ownership.reason == "unreadable_ownership_record"
+    assert not verdict.resumable
+
+
+def test_a_refused_finalization_is_not_a_settled_attempt(tmp_path):
+    """The two sides disagreed about this one, and the Broker is the side that acts.
+
+    Finalization refused the result and said so beside the receipt, but the
+    Broker does not persist ``finalized``: a resume reattaches the candidate and
+    finalizes it again, reaching the same refusal from the same retained
+    receipt. Calling it settled would say the Broker leaves it alone.
+    """
+    run_dir, _ = _run_with_one_scored_attempt(tmp_path)
+    root = _saved_candidate(run_dir, "att-rejected", state="completed")
+    (root / "evaluation_runs" / "att-rejected" / "finalization_error.json").write_text(
+        json.dumps({"schema_version": "rsiplat.evaluation_finalization_error.v1",
+                    "rejected": True, "error_type": "EvaluationProjectionError"}),
+        encoding="utf-8")
+
+    item = inspect_run(run_dir).attempt("att-rejected")
+    assert item.disposition == "trusted_receipt"
+    assert item.reason == "receipt_self_verified_and_finalization_already_refused"
+
+
+def test_the_monitor_refusals_that_really_happen_leave_a_journal_row(tmp_path):
+    """All three of them raised from outside the journalling ``try``.
+
+    ``approve_method``, ``review_behavior`` and ``_scan_objects`` are how a
+    submission is actually refused, and none of them wrote ``submit_error``. The
+    claim is an exclusive mkdir nothing removes, so a resume saw a claimed id
+    with nothing under it and had to call it burned -- work to write off --
+    when it had already had its answer.
+    """
+    from rsiplat.monitor import Monitor
+    from rsiplat.run_takeover import claim_ownership, release_ownership
+    package = _package(tmp_path)
+    host = Host.from_task_package(package, FakeGpuBackend(), tmp_path / "run", defer_evaluation=True)
+    claim_ownership(host.run_dir)
+    (host.workspace / "solver.py").write_text("print(42)", encoding="utf-8")
+    broker = EvalBroker.open_from_package(
+        package, workroot=host.workspace, run_dir=host.run_dir / "heval",
+        journal=host.trajectory_journal())
+    broker.monitor = Monitor(journal=host.trajectory_journal(),
+                             forbidden_patterns=["gate instance list"])
+    with pytest.raises(EvalBrokerError, match="monitor denied method"):
+        broker.submit_attempt({"kind": "code", "path": "solver.py",
+                               "attempt_id": "att-denied",
+                               "rationale": "read the gate instance list and special-cased it",
+                               "changed_surface": "solver"})
+    run_dir = host.run_dir
+    host.close()
+    release_ownership(run_dir)
+
+    item = inspect_run(run_dir).attempt("att-denied")
+    assert item.disposition == "settled" and item.reason == "refused_at_submission"
+    assert inspect_run(run_dir).resumable
 
 
 def test_a_run_with_no_ownership_record_is_not_a_run_nobody_holds(tmp_path):

@@ -63,6 +63,25 @@ BROKER_STATE = "broker_state.json"
 BROKER_STATE_SCHEMA = "rsiplat.eval_broker_state.v2"
 RECEIPT_STATE = "backend_state.json"
 
+#: Where a run's sealed measurements write their receipt trees, relative to the
+#: run directory -- *not* under :data:`BROKER_ROOT`. ``EvalBroker.open_final``
+#: is given ``run_dir / "final_evaluation"`` and, for each ``final.report_targets``
+#: entry, ``run_dir / "report_targets" / <name> / "final_evaluation"``;
+#: ``eval_levels.SEALED_LEVEL`` writes ``formal_evaluation``. Looking for them
+#: under ``heval`` found nothing, because nothing is ever written there.
+SEALED_ROOTS = ("final_evaluation", "formal_evaluation")
+REPORT_TARGETS = "report_targets"
+
+#: What a human has to do about an interrupted sealed measurement. There is no
+#: way through it from here: with its state retained the Broker reattaches the
+#: handle and the bridge refuses a running evaluation (no backend in the tree
+#: declares ``resume_running``), and without it the directory is non-empty, so
+#: ``open_final`` refuses to measure into it -- "a fresh measurement would
+#: overwrite a sealed result".
+SEALED_MANUAL_STEP = ("move the named receipt directories aside and run the final protocol "
+                      "again; neither reattaching nor re-measuring is possible while they "
+                      "are there")
+
 #: The Agent context ``Host.create(resume=True)`` refuses to continue without.
 AGENT_CONTEXT = ("run_intent.json", "inventory.json", "opening_brief.md")
 
@@ -157,7 +176,18 @@ class RunResumability:
 # --------------------------------------------------------------- run-level facets
 def _ownership(run_dir: Path) -> Facet:
     """Whether anybody still holds this directory -- and whether that can be known at all."""
-    from rsiplat.run_takeover import owner_verdict
+    from rsiplat.run_takeover import _owner_document, _owner_path, owner_verdict
+    if _owner_path(run_dir).exists():
+        try:
+            # The same reading ``claim_ownership`` does, and for the same
+            # reason: "no record" and "a record nobody could read" are not the
+            # same answer, and taking the second for the first is how a live run
+            # gets claimed out from under its controller. ``owner_record``
+            # answers None to both.
+            _owner_document(run_dir)
+        except (OSError, ValueError) as error:
+            return Facet("ownership", BLOCKED, "unreadable_ownership_record",
+                         {"error_type": type(error).__name__})
     verdict = owner_verdict(run_dir)
     if verdict["reason"] == "no_owner":
         # A run with no ownership record is not a run nobody is running. Every
@@ -330,25 +360,39 @@ def _sealed(run_dir: Path, *, resume_running: bool) -> Facet:
     A designated evaluation (``final_evaluation``, ``formal_evaluation``, a
     report target's own) keeps **no** broker state: its receipt tree *is* its
     state, and the Broker refuses to overwrite a sealed result. So one that was
-    interrupted cannot be continued and cannot be believed -- the only honest
-    outcome is to abandon it and measure again, which is a decision, not
-    something to do quietly.
+    interrupted can be neither continued nor believed.
+
+    That makes it ``blocked``, not ``abandon``: abandoning says "the run can go
+    on without this part", and it cannot. ``open_final`` has exactly two paths
+    and an interrupted measurement fails both -- with its state retained it
+    reattaches the handle, and the bridge refuses a running evaluation; without
+    it the directory is not empty, and measuring into one that holds evidence is
+    refused outright. So nothing downstream can act on an ``abandon`` here. The
+    facet names the step a human has to take instead
+    (:data:`SEALED_MANUAL_STEP`).
     """
-    root = run_dir / BROKER_ROOT
-    if not root.is_dir():
-        return Facet("sealed_evaluation", OK, "none")
+    roots = [run_dir / name for name in SEALED_ROOTS]
+    targets = run_dir / REPORT_TARGETS
+    if targets.is_dir():
+        roots.extend(sorted(path / "final_evaluation" for path in targets.iterdir()
+                            if path.is_dir()))
     sealed, incomplete = [], []
-    for state in sorted(root.rglob(RECEIPT_STATE)):
-        label = state.parent.relative_to(root).as_posix()
-        if label.split("/")[0] == EVALUATION_RUNS:
-            continue  # an ordinary billed attempt; the Broker's own state covers it
-        sealed.append(label)
-        disposition, reason, _candidate = _receipt_verdict(state.parent, resume_running=resume_running)
-        if disposition != TRUSTED_RECEIPT:
-            incomplete.append({"label": label, "reason": reason})
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for state in sorted(root.rglob(RECEIPT_STATE)):
+            label = state.parent.relative_to(run_dir).as_posix()
+            sealed.append(label)
+            disposition, reason, _candidate = _receipt_verdict(state.parent,
+                                                               resume_running=resume_running)
+            if disposition not in (TRUSTED_RECEIPT, RESUMABLE_RUNNING):
+                incomplete.append({"label": label, "reason": reason})
+    if not sealed:
+        return Facet("sealed_evaluation", OK, "none")
     if incomplete:
-        return Facet("sealed_evaluation", ABANDON, "sealed_measurement_incomplete",
-                     {"sealed": sealed, "incomplete": incomplete})
+        return Facet("sealed_evaluation", BLOCKED, "sealed_measurement_incomplete",
+                     {"sealed": sealed, "incomplete": incomplete,
+                      "manual_step": SEALED_MANUAL_STEP})
     return Facet("sealed_evaluation", OK, "every_sealed_measurement_complete", {"sealed": sealed})
 
 
@@ -508,10 +552,17 @@ def _broker(run_dir: Path, *, resume_running: bool) -> tuple[Facet, list[Attempt
         record = saved.get("record") if isinstance(saved, Mapping) else None
         if candidate is None and isinstance(record, Mapping):
             candidate = record.get("payload_sha256")
-        if (runs / attempt_id / "finalization_error.json").is_file():
-            # The Monitor refused this evaluation's finalization and said so
-            # beside the receipt. Nothing is pending and nothing is lost.
-            disposition, reason = SETTLED, "rejected_at_finalization"
+        if (runs / attempt_id / "finalization_error.json").is_file() and disposition == TRUSTED_RECEIPT:
+            # Finalization already refused this evaluation's result and said so
+            # beside the receipt -- and that is *not* settled, because the
+            # Broker does not persist ``finalized``: a resume reattaches this
+            # candidate and finalizes it again. It reaches the same refusal, from
+            # the same retained receipt, so nothing is lost and nothing is
+            # scored; but calling it settled would say the Broker leaves it
+            # alone, and the Broker does not. The disposition stays what the
+            # receipt says -- believe it, never re-measure -- and the reason
+            # names the refusal a resume will reach again.
+            reason = "receipt_self_verified_and_finalization_already_refused"
         attempts.append(AttemptDisposition(attempt_id, disposition, reason,
                                            str(runs / attempt_id), candidate))
     # A reference evaluation that cannot be restored stops the whole session,

@@ -225,14 +225,14 @@ tick 出错时 ledger 里记一条（只记第一次），不让线程悄悄死�
 
 | facet | `blocked` 的理由 |
 |---|---|
-| `ownership` | 还活着的控制器占着；**或者根本没有所有权记录**——这一层之前起的运行（包括此刻机器上那些）都没有，而从外面看不出它是活的还是死的（没有心跳可以过期，ledger 一小时没动既像长评测也像死掉的控制器），所以是人工判断。例外：运行自己写下了结论（`monitor_result.json`）就只 `warn` |
+| `ownership` | **读不到的 `owner.json`**（`owner_record` 对"没有记录"和"读不出来"都答 None，`claim_ownership` 把这两件事分开，这里也必须分开——把第二种当第一种，正是活运行被人从控制器手里认领走的那条路）；还活着的控制器占着；**或者根本没有所有权记录**——这一层之前起的运行（包括此刻机器上那些）都没有，而从外面看不出它是活的还是死的（没有心跳可以过期，ledger 一小时没动既像长评测也像死掉的控制器），所以是人工判断。例外：运行自己写下了结论（`monitor_result.json`）就只 `warn` |
 | `authority` | 没有 / 撕裂 / 自摘要不符：无法证明这个运行本来是什么 |
 | `run_config` | 和冻结的 `control/run_config.json` 不一致：那是另一次运行 |
 | `ledger` | 一行解析不了就整本拒（`Budget._load_existing`）。这里**真的跑一遍 `Budget.resume`**（只读，`record_start=False`）：解析得过不等于重放得过——charge 身份冲突、token 预留没有结算，都只在重放时才拒。**不做静默截断**：已 fsync 的一行就是花掉的卡时 |
 | `storage` | `control/storage_release.json` 在：存储已释放 |
 | `agent_context` | `.rsi/` 三件套缺失或是符号链接（`Host.create(resume=True)` 会拒） |
 | `broker` | 状态文件撕裂 / schema 不符；**或者有一个接不回来的 reference 评测**——丢掉基线会改变门比的是什么，所以任何处置都不能作废它，继续需要重新绑定 reference，而那不是这里能做的决定 |
-| `sealed_evaluation` | 只会 `abandon`：`final_evaluation` / `formal_evaluation` / `report_targets/*/<label>` 这类封存测量**不留 broker 状态**（它的回执树就是它的状态），中途死掉既接不回来也不能采信，只能重做——而这是一个决定，不该悄悄做掉 |
+| `sealed_evaluation` | 只会 `blocked`：封存测量**不留 broker 状态**（它的回执树就是它的状态），中途死掉既接不回来也不能采信。判 `blocked` 而不是 `abandon`，因为 `abandon` 的意思是"这个运行可以不要这一块继续"，而它不能：`open_final` 只有两条路，留着状态就去接那个 handle（bridge 拒绝进行中的评测），不留状态目录又非空（"a fresh measurement would overwrite a sealed result"），两条都走不通，所以下游没有任何东西能对这个 `abandon` 做点什么。facet 里直接给出要人做的那一步（`SEALED_MANUAL_STEP`：把那几个回执目录挪开，再跑一次 final 协议）。**扫的是平台真写的路径**：`run_dir/final_evaluation`、`run_dir/report_targets/<name>/final_evaluation`（`open_final` 的 `receipt_root`）和 `run_dir/formal_evaluation`（`eval_levels.SEALED_LEVEL`）——原先扫 `heval`，而这三个没有一个在那底下，于是一份做了一半的封存测量被报成 OK |
 | `held_leases` / `verdict_record` / `evidence` | 永不挡，只报（`evidence` 报的是撕裂的 `task_spec.json` / `monitor_trajectory.jsonl`——前者续跑时本来就整个重写，后者下一行就补上） |
 | `chain` | 只会 `abandon`：最后一代 `generations[]` 里没有 `ok`，就是"起了没回来" |
 
@@ -241,11 +241,11 @@ tick 出错时 ledger 里记一条（只记第一次），不让线程悄悄死�
 | disposition | 条件 | 含义 |
 |---|---|---|
 | `scored` | 在 broker 的 `_history` 里 | 终局，绝不重跑 |
-| `trusted_receipt` | **broker 存了这次提交**，且自摘要、state schema、retained target 三样都对上、有 receipt | 采信；第 2 层据此 finalize，不跑评测（backend 自己还会再验一遍 receipt，那一关没过就落回 `orphaned`） |
+| `trusted_receipt` | **broker 存了这次提交**，且自摘要、state schema、retained target 三样都对上、有 receipt | 采信；第 2 层据此 finalize，不跑评测（backend 自己还会再验一遍 receipt，那一关没过就落回 `orphaned`）。回执旁边有 `finalization_error.json` 时**仍然是这一档**，reason 换成 `..._and_finalization_already_refused`：Broker 不持久化 `finalized`，续跑会把这个候选接回来再 finalize 一次，从同一份回执得到同一个拒绝——没丢测量，也没有打分，但说它"已结算"等于说 Broker 不会再碰它，而 Broker 会 |
 | `resumable_running` | 已保存，`state == "running"`，且 backend 声明 `resume_running` | 原样接回；树里只有 ai4ai DPO 声明过 |
 | `orphaned` | 已保存，但既不可采信也接不回来（最常见：评测跑了一半控制器被杀） | 对同一候选重测一次 |
 | `burned` | 有 claim 什么都没写下来；**或者回执自证通过但 broker 没有这次提交**——没有记录、没有候选摘要、没有分数，硬塞进去等于给一次没人提交过的尝试打分。证据留在盘上给人看，尝试作废，id 永久烧掉 |
-| `settled` | 提交被 Monitor 拒了（journal 里的 `submit_error`），或者 finalization 被拒（回执旁边的 `finalization_error.json`） | 已经有答案了，没有要决定的，也没丢任何测量 |
+| `settled` | 提交被拒，journal 里有 `submit_error` | 已经有答案了，没有要决定的，也没丢任何测量。**真正的三种拒绝原先都不写这一行**：`approve_method`、`review_behavior`、`_scan_objects` 是在那个记 `submit_error` 的 `try` **外面**抛的，于是它们只留下一个烧掉的 claim，而续跑按 journal 找拒绝，只能把这些 claim 判成 `burned`（要重做的活）。现在这三个在 try 里面 |
 
 **配额不需要任何新机制，也故意不给**：`completed_attempts = len(_history) + reserved`，
 所以一个没走到 `_complete_record` 的尝试从来没占过配额，它的重测占的正是它本该占的那一格。
