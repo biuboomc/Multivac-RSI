@@ -937,6 +937,9 @@ class RunConfig:
         # so neither the Agent's worker lease nor a managed Driver is held.
         agentless = getattr(plugin, "agentless", False) is True
         run("environment", lambda: readiness.check_environment(required, environ))
+        # Where an image that was never pushed can be, before anything is
+        # built or leased (``rsiplat.image_assembly``).
+        run("framework_images", lambda: _framework_image_readiness(self, factories, environ, providers))
         gate_kind = None
         if (setup is not None and callable(getattr(setup, "gate_target", None))
                 and getattr(plugin, "selection_free", False) is not True):
@@ -1011,7 +1014,13 @@ class RunConfig:
         from rsiplat.training_launch import configured_training_adapters
         registry = default_evaluation_registry()
         registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", self.adapter_plugins, self.package))
-        return configured_training_adapters(thaw_json(self.training), registry)
+        from rsiplat.image_assembly import pending_section
+        # A configuration whose lease image is an assemble block has no version
+        # yet: resolution fills it in before a launch builds these adapters for
+        # real (``_run_from_config``). A static check still has to add up the
+        # leases, so it reads the unresolved ones as pending values, which name
+        # nothing a daemon holds.
+        return configured_training_adapters(pending_section(thaw_json(self.training)), registry)
 
     def _effective_budget(self, package):
         """The run's budget after its ``overrides.budget``, and the fields the package declares a ceiling."""
@@ -1107,6 +1116,18 @@ class RunConfig:
         if setup is None:
             return None
         return setup.evaluation_capability_check(package, prepared=False)
+
+
+def _framework_image_readiness(config, factories, environ, providers=()):
+    """Whether this run's unpushed images could be where its work would run.
+
+    Configuration only: it refuses before anything is resolved or built, and a
+    pre-launch check reports it without touching a daemon. The daemon's own
+    identity is compared once a receipt exists, which is still before the first
+    lease (``image_assembly.verify_unpushed_daemon``).
+    """
+    from rsiplat.image_assembly import check_image_endpoints
+    return check_image_endpoints(config, factories=None, environ=environ, providers=providers)
 
 
 def _agent_gpu_roles(package, setup=None) -> list[str]:
@@ -1553,9 +1574,6 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     launch_factories = config._launch_factories()
     registry = adapter_registry if adapter_registry is not None else default_evaluation_registry()
     registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", config.adapter_plugins, config.package))
-    if resume is not None:
-        from rsiplat.research_recovery import preflight_research
-        preflight_research(config,registry,recover_running=resume.research_recovery=='tracked')
     factories = {}
     for entry in _selected_entries("rsiplat.backends", config.compute_plugins, config.package):
         factory = entry.load()
@@ -1568,6 +1586,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         setup = validate_setup(launch_factories["task_setup"](**thaw_json(config.task_setup_options)))
         if config.child_control:
             setup.budget_carved_by_parent = True
+    # Checked here so a task setup that declares a research service it has not
+    # been given refuses before the run directory exists at all, and checked
+    # again after assembling (below) because the configured setup keeps the
+    # configuration it is handed. Both calls are wanted: this one owns the
+    # refusal, that one owns what the setup goes on holding. It is a read of
+    # the configuration either way -- the required names must be present, and
+    # the setup's own validator sees them -- so running it twice costs a second
+    # read and nothing else.
     validate_research_bindings(setup,config)
     observation_plan, observation_checked = config.observation_preflight(package)
     bind_observation = getattr(setup, "bind_observation", None)
@@ -1584,10 +1610,6 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     fork = None
     if (config.fork or config.nodes.get("record")) and not callable(getattr(setup, "before_agent", None)):
         raise ValueError("selected task setup has no startup node to record or start from")
-    if config.fork and resume is None:
-        # A run resumed later already adopted its node; only a new run checks it.
-        from rsiplat.run_nodes import open_fork
-        fork = open_fork(config)
     host = None
     service = None
     episode = None
@@ -1624,6 +1646,44 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # unbeaten held directory reads as a dead controller to anyone on the
         # same host.
         heartbeat = start_heartbeat(config.run_dir, limits=limits)
+        # Assembling comes after the claim and the first beat, and before any
+        # lease. It writes a wheelhouse and a receipt into the run directory --
+        # the measured one was 70 MB of wheels for a 1.8 GB image -- so before
+        # the claim it would have written into a directory this controller does
+        # not hold yet, and the controller that lost the race would have
+        # written after all. It is minutes of work, so it also has to be inside
+        # the beat: an unbeaten held directory reads as a dead controller.
+        from rsiplat.image_assembly import assemble_run_images, has_image_assembly
+        if has_image_assembly(config):
+            # Once, before any lease: what "latest" meant is resolved, built on
+            # the daemon this run's backend drives, probed and smoked, and from
+            # here on the configuration holds one concrete image and one
+            # concrete version per library -- exactly what a prebuilt run holds.
+            config, _ = assemble_run_images(config)
+        # These three read what resolution fills in, so they stay after it. The
+        # rest of the launch checks above read only the package, the plugin
+        # selections and their options, so they still run before the claim and
+        # a configuration error there still leaves the directory untouched.
+        #   * research_recovery.preflight_research -- reads config.training and
+        #     config.inference (research_recovery.py:29).
+        #   * task_setup.validate_research_bindings -- hands the whole
+        #     configuration to the task setup's own validator, and the
+        #     configured one keeps config.training and config.framework_images
+        #     on itself for the rest of the run
+        #     (task_setups/configured.py:727-730). Also run before the claim,
+        #     where it owns the refusal; this call is what makes the setup hold
+        #     the resolved configuration rather than the placeholder.
+        #   * run_nodes.open_fork -- hashes config.to_dict() and compares it
+        #     with the identity the source run recorded (run_nodes.py:320-324),
+        #     which is written from the resolved configuration below.
+        if resume is not None:
+            from rsiplat.research_recovery import preflight_research
+            preflight_research(config,registry,recover_running=resume.research_recovery=='tracked')
+        validate_research_bindings(setup,config)
+        if config.fork and resume is None:
+            # A run resumed later already adopted its node; only a new run checks it.
+            from rsiplat.run_nodes import open_fork
+            fork = open_fork(config)
         # Creating the backend is itself a write: a local-process backend makes
         # its unit root inside the run directory. So it happens after the claim,
         # which is why the claim is the last statement before this ``try``.
@@ -1669,6 +1729,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             from rsiplat.framework_images import verify_run_images
             verify_run_images(thaw_json(config.framework_images), training=thaw_json(config.training),
                               inference=thaw_json(config.inference), evaluation=package.host.evaluation_config)
+            from rsiplat.image_assembly import run_docker_argv, verify_unpushed_daemon
+            receipt = thaw_json(config.framework_images)
+            from rsiplat.image_assembly import unpushed_receipt_entries
+            if unpushed_receipt_entries(receipt):
+                # An endpoint string cannot tell one daemon from another behind
+                # the same socket: a resumed run on another machine keeps the
+                # endpoint and loses the image. Still before the first lease.
+                verify_unpushed_daemon(receipt, docker_command=run_docker_argv(config))
         if package.host.evaluation_config and package.host.evaluation_config.final_targets and (
                 'final' not in getattr(setup,'finalization_phases',()) or not callable(getattr(setup,'finalize',None))):
             raise ValueError('final evaluation targets require a selected finalization plugin')

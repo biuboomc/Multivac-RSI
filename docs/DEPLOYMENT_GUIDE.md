@@ -112,8 +112,26 @@ chmod 600 ~/.config/rsiplat/site.json
 `registry`、`user_images`、`project_images`（镜像仓库前缀）、`brainbox_project`、
 `gpu_base`（解析框架镜像与 adapter 冒烟用的 GPU 基础镜像）、`cpu_namespace` 与
 `cpu_charged_group`（CPU 共享池的命名空间与计费组）、`gpu_pool_charged_group`（评测
-GPU 池的计费组）。新配置需要新的站点值时，在本地站点配置和 `example.json`（填假值）里
-同时加上这个名字，`tests/test_site_values_stay_local.py` 会检查这两边不脱节。
+GPU 池的计费组）、`pypi_index_url` / `pypi_extra_index_urls` / `pypi_trusted_hosts`
+（运行时组装框架镜像时解析「latest」用的包索引；两个复数名字是**空格分隔的单个字符串**，
+因为 `values` 只收字符串，而空格分隔正是 pip 命令行的吃法）。新配置需要新的站点值时，
+在本地站点配置和 `example.json`（填假值）里同时加上这个名字，
+`tests/test_site_values_stay_local.py` 会检查这两边不脱节。
+
+**加法的站点配置一律进 `values`，不要加顶层字段。** 这两种加法的代价差一个数量级：
+
+* `values` 是开放映射：名字不用在代码里登记，只有配置里的 `{site:NAME}` 会去取它，所以随时可以加。
+  但它**不是不校验**——`load_site` 要求每个条目的名字是 lower_snake_case、**值是非空字符串**、且不与档案自己的字段同名。所以**没有「空值」这一说**：一个部署没有 extra index，就不要写那个键，而不是写成 `""`（会被整份拒绝）。被跟踪的配置片段因此只引用必需的那一个键，可选的留给需要它的部署自己加。
+* 顶层字段进 `SITE_FIELDS` 白名单，能被校验、能设成必填——代价是一次 flag day。
+
+删字段也是一次 flag day，方向相反：代码里不再认识的顶层键，留在共享档案里会让**整份档案**被拒。所以把一个值从顶层搬进 `values` 要在同一个动作里删掉旧键。
+
+为什么是 flag day：每个运行抱着**自己启动时的那份代码**（`git archive HEAD` 快照挂在
+`PYTHONPATH` 上，不是 venv），而站点档案只有一份、是共享的。往共享档案里加一个顶层字段，
+所有还在跑的、代码里没有这个字段的运行，`load_site` 会因为「未知字段」拒掉**整份档案**
+——不是忽略那个字段，是整份拒绝。所以顶层字段只留给**必须被校验或必须必填**的那几个，
+并且要排在没有运行在跑的时候加；其他一切加法都进 `values`，一份 checkout 改代码和共享
+档案加值可以各走各的，中间没有谁被拒绝的窗口。`load_site` 拒绝未知字段时会直接指这一条。
 
 **完成标准**：
 

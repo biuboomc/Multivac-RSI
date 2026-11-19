@@ -204,7 +204,16 @@ def where_to_put_one(environ: Mapping | None = None) -> str:
 def load_site(path: str | Path) -> dict:
     site = json.loads(Path(path).read_text(encoding="utf-8"))
     if site.get("schema_version") != SITE_SCHEMA or not set(site) <= SITE_FIELDS:
-        raise ValueError(f"site profile must be {SITE_SCHEMA} with known fields only")
+        # A run holds the code it was launched with (a ``git archive HEAD``
+        # snapshot on PYTHONPATH), so a top-level field this checkout does not
+        # know refuses the whole profile for every run still holding older
+        # code. ``values`` is an open mapping and is where a new deployment
+        # value goes; a top-level field is for the few that have to be
+        # validated or required here, and adding one is a flag day.
+        raise ValueError(f"site profile must be {SITE_SCHEMA} with known fields only "
+                         f"(unknown: {', '.join(sorted(set(site) - SITE_FIELDS)) or 'none'}). "
+                         "A deployment value that is only read through {site:NAME} belongs in "
+                         "values, which takes any lower_snake_case name and needs no change here")
     for name in REQUIRED_FIELDS:
         if not isinstance(site.get(name), str) or not site[name]:
             raise ValueError(f"site profile requires {name}")

@@ -1,0 +1,71 @@
+{
+  "subject": "One real run of the assembling path's build, probe, smoke, push and digest readback against this deployment's own private repository.",
+  "date": "2026-11-19",
+  "code": "src/rsiplat/image_assembly.py at v02/local-image-assembly 693dafd3",
+  "what_was_substituted": "the networked pip resolution only. Resolving 'latest' against the site index is a download and was on hold, so the wheelhouse was a single dependency-free wheel assembled locally from its own metadata ('evidence' 0.0.1) instead of a resolved one. Every other step is the real code path, called as a launch calls it.",
+  "repository": "the site profile's values.user_images; its value is not recorded here",
+  "steps": [
+    {
+      "step": "hash-complete lock",
+      "how": "framework_images.lock_wheelhouse over the wheelhouse",
+      "result": "evidence==0.0.1 with its sha256; one line"
+    },
+    {
+      "step": "daemon identity",
+      "how": "LocalImageAssembler.daemon()",
+      "result": "id 6ec57297-9d4b-4e94-9ff4-5cfc80471498, data root on the data volume, server 26.1.3"
+    },
+    {
+      "step": "assembly key",
+      "how": "AssembleImageSpec.key(lock sha256)",
+      "result": "5aa1da574191d3f33abaf07d0f867109784312f43ce416415fcf683a2600bdb4"
+    },
+    {
+      "step": "disk gate",
+      "how": "LocalImageAssembler.check_disk; statvfs on the daemon's data root",
+      "result": "checked true; 30305841152 bytes free, 2147486000 required (784 bytes of wheels at 3.0x, keeping 2 GiB free as this spec asked)"
+    },
+    {
+      "step": "built offline",
+      "how": "docker build --network=none --pull=false from the generated Dockerfile",
+      "result": "local image id sha256:8a6362a1d7f8c4498db5bfc0602b3e9c6ade6cd3f1b439d6db6da093090b49d3; labelled with the assembly key, the lock sha256 and the base image"
+    },
+    {
+      "step": "probe of the built image",
+      "how": "LocalImageAssembler.probe_versions; importlib.metadata inside the image",
+      "result": "versions match the resolved set"
+    },
+    {
+      "step": "functional smoke",
+      "how": "the configured command, the task's own file mounted read-only at /opt/rsiplat/smoke, --network=none",
+      "result": "exit 0"
+    },
+    {
+      "step": "push",
+      "how": "LocalImageAssembler.push; the registry is asked for the tag first (docker manifest inspect), then docker tag and docker push",
+      "result": "tag rsiplat-train-evidence-20261119-5aa1da574191 (role, adapter, UTC date, first twelve of the assembly key); the tag did not exist beforehand"
+    },
+    {
+      "step": "digest readback",
+      "how": "docker image inspect --format {{json .RepoDigests}}, keeping only a digest under the push repository",
+      "result": "sha256:4a9dd2d9da236c3cf3bf58ef893955438df6e59ebe1aec9a0dc0082ea392e087 -- this is what a lease names, never the tag"
+    },
+    {
+      "step": "probe of the pushed digest",
+      "how": "probe_versions against <repository>@sha256:4a9dd2d9...",
+      "result": "versions match; what a worker would pull answers the same as what was built"
+    },
+    {
+      "step": "a second push to the same tag",
+      "how": "push called again with the same spec and key",
+      "result": "refused: 'the registry already holds <repository>:rsiplat-train-evidence-20261119-5aa1da574191 and nothing here moves a tag that exists'. Nothing was uploaded"
+    }
+  ],
+  "leftovers_for_a_human_to_decide_on": [
+    "local image rsiplat-assembled:train-evidence-5aa1da574191 -- its bytes are in the registry under the digest above, so the local copy is a copy (the inventory marks it pushed_as)",
+    "local image rsiplat-assembled:train-evidence-a0ad0eb41294 -- a first attempt whose handmade wheel came out as UNKNOWN-0.0.0; never pushed",
+    "the pushed tag itself, in values.user_images: a 127 MB python:3.12-slim with one tiny package, kept as the evidence this report rests on",
+    "<scratch>/claude-rsi-e8dc/tmp/evidence: the wheelhouse, lock and smoke file"
+  ],
+  "conclusion": "Build, probe, smoke, push, readback and the refusal to move an existing tag all work against the real registry. The lease image is the registry digest, and the digest was probed after the push rather than trusted. What has not been exercised end to end is the one networked step, resolving 'latest' against the site's package index."
+}
