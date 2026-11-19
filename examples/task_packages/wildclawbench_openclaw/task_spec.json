@@ -9,8 +9,8 @@
     "wall_s": 172800,
     "gpu_s": 0,
     "llm_tokens": null,
-    "lease_count": 20,
-    "max_concurrent_leases": 2,
+    "lease_count": 48,
+    "max_concurrent_leases": 6,
     "max_gpu_per_lease": 0,
     "max_concurrent_gpus": 0
   },
