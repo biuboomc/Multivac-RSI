@@ -365,6 +365,32 @@ class OsWorldWeightsScorer:
         self.last_serving: dict[str, object] = {}
         #: This round's own base measurement, when the round was paired.
         self.last_paired: dict[str, object] = {}
+        #: The same three facts, kept per round directory as well as in the
+        #: ``last_*`` slots above. One scorer serves every round of a run, and
+        #: the slots are single: two rounds in flight at once -- two final arms,
+        #: say -- would each read whichever round wrote last, and a receipt
+        #: would carry another round's lease and another round's form. The
+        #: ``last_*`` names stay because they are what a single-round reader
+        #: expects, but a receipt is built from ``facts_for``.
+        self._round_facts: dict[str, dict[str, object]] = {}
+
+    @staticmethod
+    def _round_key(run_dir) -> str:
+        return str(Path(run_dir))
+
+    def _note_round(self, run_dir, name: str, value) -> None:
+        self._round_facts.setdefault(self._round_key(run_dir), {})[name] = dict(value or {})
+
+    def facts_for(self, run_dir, name: str) -> dict:
+        """What *this* round recorded under ``name``, not what the last one did."""
+        facts = self._round_facts.get(self._round_key(run_dir)) or {}
+        value = facts.get(name)
+        if value is None:
+            # A round that recorded nothing under this name: an unpaired round
+            # has no same-round base, and a round that exported nothing has no
+            # trajectories. Empty, not the previous round's.
+            return {}
+        return dict(value)
 
     def candidate_digest(self, path: str | Path) -> str:
         from rsiplat.monitor import payload_digest
@@ -525,6 +551,8 @@ class OsWorldWeightsScorer:
         facts["seal"] = assert_sealed(self.forbidden_agent_root, self.task_sets,
                                       gate=gate)
         self.last_trajectories = facts
+        self._note_round(trajectories.parent if trajectories is not None else run_dir,
+                         "trajectories", facts)
 
     def _assert_inputs_unchanged(self, split: str) -> None:
         self.task_sets.assert_unchanged(self.source_root, split)
@@ -585,7 +613,14 @@ class OsWorldWeightsScorer:
         reference is the Host-bound base checkpoint and has no provenance.
         """
         candidate = Path(candidate).resolve()
-        self.candidate_digest(candidate)
+        # The form check is cheap -- it reads the directory's shape -- and the
+        # digest is not: payload_digest reads every byte, and the baseline here
+        # is a 52 GB base checkpoint. Through the memo for that one, which is
+        # what the memo was added for; it was being walked around by this very
+        # line, so every pristine_model round paid minutes of card time to
+        # recompute a digest it already had.
+        weights_form(candidate)
+        (self.base_digest if baseline else self.candidate_digest)(candidate)
         if baseline:
             if self.baseline_reference is None or candidate != self.baseline_reference.resolve():
                 raise ValueError("baseline must be the Host-bound OSWorld base-model reference")
@@ -613,6 +648,7 @@ class OsWorldWeightsScorer:
             raise ValueError("a paired same-round base needs an adapter candidate; a full-weights "
                              "arm is the base itself")
         self.last_paired = {}
+        self._note_round(run_dir, "paired", {})
         with served_target(self.host, self.serve, weights, adapter=adapter, label=label,
                            journal_fields={"purpose": "reference" if baseline else "candidate",
                                            "split": split}) as (base_url, facts), \
@@ -621,6 +657,7 @@ class OsWorldWeightsScorer:
             compute, lease, _ = leases[0]
             self.last_serving = {**facts, "purpose": "reference" if baseline else "candidate",
                                  "split": split, "concurrency": len(leases)}
+            self._note_round(run_dir, "serving", self.last_serving)
             runners = [self.runner_factory(self.settings, source_root=self.source_root,
                                            containers=boxes) for _, _, boxes in leases]
             trajectories = self._trajectory_root(run_dir)
@@ -643,6 +680,7 @@ class OsWorldWeightsScorer:
                 # costs the round its gain and not its score.
                 self.last_paired = self._paired_base_round(base_url, compute, lease, leases, tasks,
                                                            run_dir=run_dir)
+                self._note_round(run_dir, "paired", self.last_paired)
             return results
 
 
@@ -814,7 +852,7 @@ class OsWorldWeightsAdapter:
         # target stopped answering in the harness's dialect is not evidence
         # about the weights, and acting on it is worse than waiting a round.
         validity = self.round_validity.verdict(results)
-        same_round_base = dict(self.scorer.last_paired)
+        same_round_base = self.scorer.facts_for(run_dir, "paired")
         steering = None
         if not validity["valid"]:
             gain_basis = ("invalid_round: " + "; ".join(validity["reasons"])
@@ -854,7 +892,7 @@ class OsWorldWeightsAdapter:
                             "completion_tokens_total", 0)) for item in results)},
              "task_records": task_record_count(run_dir),
              "purpose": "reference" if reference else "candidate", "split": split,
-             "gain_basis": gain_basis, "serving": dict(self.scorer.last_serving),
+             "gain_basis": gain_basis, "serving": self.scorer.facts_for(run_dir, "serving"),
              # Whether this round measured anything a decision may read, and
              # the rates it was judged on. Present on every round, valid ones
              # included, so a run's receipts show the criteria that held.
@@ -869,7 +907,7 @@ class OsWorldWeightsAdapter:
                          # and over how many same-round bases.
                          "steering_baseline": steering},
              # Counts and the seal's verdict; never a prompt, a reply or a task name.
-             "trajectories": dict(self.scorer.last_trajectories),
+             "trajectories": self.scorer.facts_for(run_dir, "trajectories"),
              "outcomes": task_outcomes(results)},
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)

@@ -78,6 +78,10 @@ class FakeScorer:
         self.last_paired = {}
         self.calls = []
 
+    def facts_for(self, run_dir, name):
+        """One round at a time in this fake, so its slots are that round's facts."""
+        return dict(getattr(self, "last_" + name, None) or {})
+
     def __call__(self, candidate, *, baseline, run_dir, split, provenance=None, pair_base=False):
         self.calls.append({"split": split, "baseline": baseline, "pair_base": pair_base})
         self.last_paired = {}

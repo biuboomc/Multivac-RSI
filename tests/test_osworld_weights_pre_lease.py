@@ -137,8 +137,11 @@ def test_a_narrower_adapter_than_the_slot_is_allowed(tmp_path):
 
 
 def scorer(tmp_path, *, authorizer=None, base=None, host=None):
+    # ``upstream_git_commit`` is the key ``TaskSets.upstream_commit`` reads;
+    # the other spelling sat here unread, so a test that asked for it would
+    # have raised KeyError rather than failing on the value.
     task_sets = target_serving.TaskSets({"gate": {"selection": (), "sha256": "a" * 64,
-                                                  "upstream_commit": "b" * 40}}, gate="gate")
+                                                  "upstream_git_commit": "b" * 40}}, gate="gate")
     harness = tmp_path / "harness"
     harness.mkdir(parents=True, exist_ok=True)
     (harness / "AGENTS.md").write_text("Observe before acting.\n", encoding="utf-8")
@@ -255,3 +258,54 @@ def test_a_base_checkpoint_is_digested_once_a_run(tmp_path):
     (one.base_model / "model-00001-of-00001.safetensors").write_bytes(b"weights changed")
     third = one.base_digest(one.base_model)
     assert len(reads) == 2 and third != first
+
+
+def test_the_baseline_arm_digests_the_base_through_the_memo(tmp_path):
+    """Through ``__call__``, which is where the memo was being walked around.
+
+    ``base_digest`` memoises because payload_digest reads every byte and a real
+    base checkpoint is 52 GB. ``__call__`` called ``candidate_digest`` directly
+    on whatever it was given, so every pristine_model round recomputed it --
+    the test above could not see that, because it calls ``base_digest`` itself
+    and never goes through the round.
+    """
+    one = scorer(tmp_path)
+    reads: list[Path] = []
+    real = one.candidate_digest
+
+    def counting(path):
+        reads.append(Path(path))
+        return real(path)
+
+    one.candidate_digest = counting
+    one.baseline_reference = one.base_model
+    one._assert_inputs_unchanged = lambda split: None
+    one.task_sets.of = lambda split: ()
+    for _ in range(3):
+        # Stops where a reference arm needs a container device, which is after
+        # the digest this test counts.
+        with pytest.raises(RuntimeError, match="no container device bound"):
+            one(one.base_model, baseline=True, run_dir=tmp_path / "run", split="gate")
+    assert len(reads) == 1, "the base was digested once per round, not once per run"
+
+
+def test_a_candidate_arm_is_still_digested_every_round(tmp_path):
+    """An adapter is small, and its digest is what identifies that round's candidate."""
+    one = scorer(tmp_path, authorizer=lambda provenance, path: None)
+    reads: list[Path] = []
+    real = one.candidate_digest
+
+    def counting(path):
+        reads.append(Path(path))
+        return real(path)
+
+    one.candidate_digest = counting
+    one.baseline_reference = one.base_model
+    one._assert_inputs_unchanged = lambda split: None
+    one.task_sets.of = lambda split: ()
+    candidate = adapter_dir(tmp_path / "candidate", rank=8)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="no container device bound"):
+            one(candidate, baseline=False, run_dir=tmp_path / "run", split="gate",
+                provenance={"job": "round-1"})
+    assert len(reads) == 2

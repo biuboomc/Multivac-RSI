@@ -318,6 +318,24 @@ def serve_argv(settings: ServeSettings, *, weights: str, adapter: str | None,
                                "TRITON_CACHE_MANAGER": TRITON_CACHE_MANAGER}), *argv]
 
 
+class _NotServingYet(Exception):
+    """The server answered, and listed something other than the target asked for.
+
+    Its own type, so the readiness loop can keep retrying it -- an adapter can
+    register a moment after the base -- while still being able to say, if the
+    deadline passes, that the server answered rather than that it never did.
+    """
+
+
+def served_models(models: object) -> list[dict]:
+    """What the listing actually offers, small enough to put in a failure message."""
+    rows = models.get("data") if isinstance(models, Mapping) else None
+    if not isinstance(rows, list):
+        return []
+    return [{"id": row.get("id"), "max_model_len": row.get("max_model_len")}
+            for row in rows if isinstance(row, Mapping)][:8]
+
+
 def endpoint_serves(models: object, *, name: str, adapter: bool, context: int) -> bool:
     """Whether this ``/v1/models`` listing shows the target that was asked for."""
     rows = models.get("data") if isinstance(models, Mapping) else None
@@ -455,17 +473,34 @@ def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path
         with proxy_bypass(public):
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             deadline = time.monotonic() + settings.ready_timeout_s
+            # A server that is up but listing something else is still retried,
+            # because a LoRA can appear a moment after the base does. What is
+            # not acceptable is reporting it as "never answered": the listing
+            # is kept, and if the deadline passes it is what the failure says.
+            # Before this, a configuration whose served name or context
+            # disagreed with the server polled for the whole ready_timeout_s --
+            # two hours of eight cards -- and then blamed readiness.
+            mismatch = None
             while True:
                 try:
                     models = json.load(opener.open(authorized(url + "/models", key), timeout=10))
                     if not endpoint_serves(models, name=settings.served_model,
                                            adapter=served_adapter is not None, context=settings.context):
-                        raise ValueError("unexpected OSWorld target model metadata")
+                        mismatch = served_models(models)
+                        raise _NotServingYet(mismatch)
                     break
-                except (OSError, ValueError):
+                except (OSError, ValueError, _NotServingYet):
                     if host.serve_process_alive(lease, port=settings.port) is False:
                         raise RuntimeError("the OSWorld target server exited during startup")
                     if time.monotonic() >= deadline:
+                        if mismatch is not None:
+                            raise RuntimeError(
+                                "the OSWorld target server answered but never listed the target "
+                                "this evaluation asked for: it wanted " + settings.served_model
+                                + (" over " + settings.served_model + BASE_NAME_SUFFIX
+                                   if served_adapter is not None else "")
+                                + " at max_model_len " + str(settings.context)
+                                + ", and the server listed " + repr(mismatch))
                         raise TimeoutError("the OSWorld target server did not become ready")
                     time.sleep(POLL_S)
             if not refuses_anonymous(opener, url + "/models"):
