@@ -120,6 +120,13 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def harness_digest(path: str | Path) -> str:
+    """The digest of the fixed target harness, the way the protocol records it."""
+    from rsiplat.monitor import payload_digest
+
+    return payload_digest(kind="agent_harness", answers={}, path=Path(path))
+
+
 def evaluation_capabilities():
     """The capabilities of the backend :func:`register_osworld_weights_evaluation` registers.
 
@@ -269,7 +276,8 @@ class OsWorldWeightsScorer:
                  runner_factory=OsWorldUnitRunner, container_host=None,
                  container_unit: Mapping[str, object] | None = None,
                  trajectory_export: bool = False,
-                 agent_trajectory_root: str | Path | None = None):
+                 agent_trajectory_root: str | Path | None = None,
+                 harness_sha256: str | None = None):
         if candidate_authorizer is not None and not callable(candidate_authorizer):
             raise ValueError("candidate_authorizer must be callable")
         self.host = host
@@ -282,6 +290,11 @@ class OsWorldWeightsScorer:
         self.driver = dict(driver)
         self.driver_transport = dict(driver_transport)
         self.harness_path = Path(harness_path).resolve()
+        #: The digest the protocol was fingerprinted over. A weights run holds
+        #: the harness fixed and varies the weights, so the harness is the one
+        #: input whose change would make every number in the run a measurement
+        #: of something else -- and no receipt would say so.
+        self.harness_sha256 = harness_sha256
         self.base_model = Path(base_model).resolve()
         self.candidate_authorizer = candidate_authorizer
         self.forbidden_agent_root = Path(forbidden_agent_root).resolve() if forbidden_agent_root is not None else None
@@ -437,8 +450,18 @@ class OsWorldWeightsScorer:
     def _assert_inputs_unchanged(self, split: str) -> None:
         self.task_sets.assert_unchanged(self.source_root, split)
         # The harness is the constant of a weights run: a round that measured a
-        # different one measured the wrong thing.
+        # different one measured the wrong thing. Shape first, then identity --
+        # ``validate_osworld_harness`` says it is a harness, and the digest
+        # says it is *this* run's harness, the one the fingerprint was taken
+        # over at ``prepare``. Checked every round rather than once, because
+        # the rounds are hours apart and nothing else would notice.
         validate_osworld_harness(self.harness_path)
+        if self.harness_sha256 is not None:
+            current = harness_digest(self.harness_path)
+            if current != self.harness_sha256:
+                raise ValueError("the fixed OSWorld target harness changed during this run: the "
+                                 "protocol was fingerprinted over " + self.harness_sha256
+                                 + " and the harness now digests to " + current)
 
     def _paired_base_round(self, base_url: str, compute, lease, boxes, tasks, *,
                            run_dir: str | Path) -> dict[str, object]:
@@ -873,6 +896,8 @@ class OsWorldWeightsEvaluation:
         self.container_host = None
         self.source_root: Path | None = None
         self.harness_path: Path | None = None
+        #: Set by ``prepare``: the digest the fingerprint was taken over.
+        self.harness_sha256: str | None = None
         self.base_model: Path | None = None
         self.desktop_env_sha256 = ""
         self.fingerprint = ""
@@ -916,6 +941,7 @@ class OsWorldWeightsEvaluation:
             raise ValueError("OSWorld weights evaluation needs the generation's base checkpoint directory")
         self.task_sets.parse(source)
         self.source_root, self.harness_path, self.base_model = source, harness, base
+        self.harness_sha256 = self._harness_digest(harness)
         self.desktop_env_sha256 = desktop_env_digest(source)
         evaluation = context.package.host.run_intent.evaluation
         pins = context.source_pins.get(self.source_name) or {}
@@ -925,7 +951,7 @@ class OsWorldWeightsEvaluation:
             "runner": self.settings.protocol(), "desktop_env_sha256": self.desktop_env_sha256,
             # The harness is fixed for every round of a weights run, so it is
             # part of the protocol, not of the candidate.
-            "fixed_harness_sha256": self._harness_digest(harness),
+            "fixed_harness_sha256": self.harness_sha256,
             "serve": self.serve.protocol(), "base_revision": self.base_revision,
             # How the gain is measured is part of the protocol a fingerprint
             # covers: two runs that paired different rounds did not measure
@@ -957,9 +983,7 @@ class OsWorldWeightsEvaluation:
 
     @staticmethod
     def _harness_digest(path: Path) -> str:
-        from rsiplat.monitor import payload_digest
-
-        return payload_digest(kind="agent_harness", answers={}, path=Path(path))
+        return harness_digest(path)
 
     def freeze(self, context):
         if self.source_root is None or self.harness_path is None:
@@ -968,7 +992,7 @@ class OsWorldWeightsEvaluation:
         (private / "osworld_weights_protocol.json").write_text(json.dumps({
             "fingerprint": self.fingerprint, "splits": self.task_sets.protocol(),
             "serve": self.serve.protocol(),
-            "fixed_harness_sha256": self._harness_digest(self.harness_path),
+            "fixed_harness_sha256": self.harness_sha256,
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return {"candidate_kind": CANDIDATE_KIND, "generation_reference": REFERENCE_ID,
                 "target_runtime": self.target_runtime, "fixed_harness": True,
@@ -991,6 +1015,7 @@ class OsWorldWeightsEvaluation:
             context.host, source_root=self.source_root, task_sets=self.task_sets, settings=self.settings,
             serve=self.serve, driver=self.driver, driver_transport=self.driver_transport,
             harness_path=self.harness_path, base_model=self.base_model, candidate_authorizer=authorize,
+            harness_sha256=self.harness_sha256,
             forbidden_agent_root=workspace,
             trajectory_export=self.trajectory_export,
             agent_trajectory_root=(None if self.agent_trajectory_path is None or workspace is None
