@@ -45,8 +45,11 @@ import os
 import sys
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
+
+import rsiplat
 
 from rsiplat.budget import LedgerKind
 from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
@@ -212,18 +215,17 @@ def test_a_lease_past_its_timeout_ends_without_anyone_asking(tmp_path):
 
 # ---- who owns the run directory ---------------------------------------------
 def test_a_live_run_refuses_a_second_controller(tmp_path):
-    from rsiplat.run_takeover import claim_ownership, owner_verdict
+    from rsiplat.run_takeover import OwnershipRefused, claim_ownership, owner_verdict
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     owner = claim_ownership(run_dir)
-    assert owner["pid"] and owner["host"]
+    assert owner["pid"] and owner["host"] and owner["boot_id"] and owner["pid_namespace"]
     verdict = owner_verdict(run_dir)
     assert verdict["owned"] is True
-    # Where the process can be observed, that is the reason; the heartbeat is
-    # the fallback, not the first thing asked.
-    from rsiplat.run_takeover import process_start_ticks
-    assert verdict["reason"] == ("process_alive" if process_start_ticks() is not None else "heartbeat_fresh")
-    with pytest.raises(ValueError, match="owns"):
+    # The recorded pid is this process, in this boot and this pid namespace, so
+    # it can be asked about directly; the heartbeat is the fallback.
+    assert verdict["reason"] == "process_alive" and verdict["pid_comparable"] is True
+    with pytest.raises(OwnershipRefused, match="owns"):
         claim_ownership(run_dir)
 
 
@@ -271,44 +273,43 @@ def test_an_expired_heartbeat_does_not_condemn_a_controller_that_is_still_runnin
     verdict = run_takeover.owner_verdict(run_dir)
     assert verdict["heartbeat_age_s"] > run_takeover.expiry_s(), "the heartbeat is long expired"
     assert verdict["owned"] is True and verdict["reason"] == "process_alive"
-    with pytest.raises(ValueError, match="owns"):
+    with pytest.raises(run_takeover.OwnershipRefused, match="owns"):
         run_takeover.claim_ownership(run_dir)
 
 
-def test_a_run_can_be_taken_over_after_the_control_host_reboots(tmp_path):
-    """How a controller mostly dies here: the control machine goes down.
+def test_a_run_can_be_taken_over_after_the_control_host_reboots(tmp_path, monkeypatch):
+    """How a controller mostly dies here: the machine under it goes down.
 
-    Nothing of that process survives a reboot, so there is nothing to ask and
-    nothing for an operator to force: a record from a previous boot of this
-    same machine is simply not an owner. The pid in the record is left alive on
-    purpose -- a pid from a previous boot that exists now is a different
-    process, and the boot id has to be read before liveness, not after.
+    A reboot is not read off an id -- no id available here can tell this
+    container from the next one. It is read off the heartbeat: nothing has
+    beaten since the machine went down, and the hostname is the same logical
+    host, so it can be taken over without an operator's word.
     """
     from rsiplat import run_takeover
-    if run_takeover.boot_id() is None:
-        pytest.skip("this host does not publish a boot id")
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     first = run_takeover.claim_ownership(run_dir)
     (run_dir / run_takeover.OWNER_FILE).write_text(
         json.dumps({**first, "boot_id": "11111111-1111-4111-8111-111111111111"}), encoding="utf-8")
+    monkeypatch.setattr(run_takeover, "now_wall",
+                        lambda: time.time() + 10 * run_takeover.HEARTBEAT_INTERVAL_S)
 
     verdict = run_takeover.owner_verdict(run_dir)
-    assert verdict["owned"] is False and verdict["reason"] == "machine_rebooted"
+    assert verdict["pid_comparable"] is False and verdict["same_host"] is True
+    assert verdict["owned"] is False and verdict["reason"] == "heartbeat_expired"
     second = run_takeover.claim_ownership(run_dir)
     assert second["boot_id"] == run_takeover.boot_id()
     history = [json.loads(line) for line in
                (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
-    assert history[-1]["verdict"]["reason"] == "machine_rebooted"
+    assert history[-1]["verdict"]["reason"] == "heartbeat_expired"
 
 
 def test_where_process_identity_cannot_be_read_the_heartbeat_is_all_there_is(tmp_path, monkeypatch):
     """The fallback, which is the only place the clock decides on its own.
 
-    A record claimed where ``/proc`` could not be read carries no process
-    identity, so there is nothing to outrank the heartbeat. An expired one is
-    then taken at its word -- which is why the record says whether it has that
-    identity rather than leaving a reader to guess.
+    A record with no process identity has nothing to outrank the heartbeat, so
+    an expired one is taken at its word -- which is why the record says whether
+    it has that identity rather than leaving a reader to guess.
     """
     from rsiplat import run_takeover
     run_dir = tmp_path / "run"
@@ -324,26 +325,26 @@ def test_where_process_identity_cannot_be_read_the_heartbeat_is_all_there_is(tmp
     run_takeover.claim_ownership(run_dir)
 
 
-def test_another_machines_expired_heartbeat_needs_an_operators_word(tmp_path, monkeypatch):
+def test_another_hosts_expired_heartbeat_needs_an_operators_word(tmp_path, monkeypatch):
     """An expired heartbeat from a host this process cannot see proves nothing.
 
-    The machine may be dead, or the network to it may be. There is no automatic
-    cross-machine arbitration: an operator says so, and that decision is
-    recorded like any other.
+    That host may be dead, or the network to it may be. There is no automatic
+    cross-host arbitration: an operator says so, and that decision is recorded
+    like any other.
     """
     from rsiplat import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
     elsewhere = {**run_takeover.owner_record(run_dir), "host": "another-control-host",
-                 "boot_id": "another-boot", "machine_id": "another-machine"}
+                 "boot_id": "another-boot", "pid_namespace": "pid:[4026539999]"}
     (run_dir / run_takeover.OWNER_FILE).write_text(json.dumps(elsewhere), encoding="utf-8")
     monkeypatch.setattr(run_takeover, "now_wall",
                         lambda: time.time() + 10 * run_takeover.HEARTBEAT_INTERVAL_S)
 
     verdict = run_takeover.owner_verdict(run_dir)
-    assert verdict["owned"] is True and verdict["reason"] == "other_machine_needs_force"
-    with pytest.raises(ValueError, match="owns"):
+    assert verdict["owned"] is True and verdict["reason"] == "other_host_needs_force"
+    with pytest.raises(run_takeover.OwnershipRefused, match="owns"):
         run_takeover.claim_ownership(run_dir)
 
     forced = run_takeover.owner_verdict(run_dir, force=True)
@@ -351,8 +352,58 @@ def test_another_machines_expired_heartbeat_needs_an_operators_word(tmp_path, mo
     run_takeover.claim_ownership(run_dir, force=True)
     history = [json.loads(line) for line in
                (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
-    assert history[-1]["verdict"] == {"reason": "forced_takeover", "same_machine": False, "forced": True}
+    assert history[-1]["verdict"] == {"reason": "forced_takeover", "same_host": False,
+                                      "pid_comparable": False, "forced": True}
     assert history[-1]["previous"]["host"] == "another-control-host"
+
+
+def test_another_pod_on_this_node_is_not_this_process(tmp_path):
+    """The shape this platform actually runs in, and the one that nearly lost a run.
+
+    ``h-dev-new`` is a cri-containerd container: its hostname is fixed by the
+    deployment, ``/etc/machine-id`` is baked into the image (so every container
+    from it carries the same one), and ``boot_id`` belongs to the node's kernel
+    (so every pod on that node shares it). None of the three identifies a pod.
+
+    What does is the pid namespace: another pod's controller pid is not in this
+    one, so reading its ``/proc`` entry answers about a different process or
+    about nothing at all -- and "nothing at all" read as "that controller is
+    gone", which took over a live run with no operator's word.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    mine = run_takeover.claim_ownership(run_dir)
+    # Same node, same image, same deployment -- a different container.
+    neighbour = {**mine, "pid": 2, "pid_start_ticks": "4242", "pid_namespace": "pid:[4026539876]"}
+    (run_dir / run_takeover.OWNER_FILE).write_text(json.dumps(neighbour), encoding="utf-8")
+
+    verdict = run_takeover.owner_verdict(run_dir)
+    assert verdict["pid_comparable"] is False, "a pid from another namespace is not ours to read"
+    assert verdict["same_host"] is True and verdict["owned"] is True
+    assert verdict["reason"] == "heartbeat_fresh", "only its heartbeat can speak for it"
+    with pytest.raises(run_takeover.OwnershipRefused, match="owns"):
+        run_takeover.claim_ownership(run_dir)
+
+
+def test_a_record_with_this_hostname_and_another_boot_still_needs_a_dead_heartbeat(tmp_path):
+    """Same image, same hostname, another node: the heartbeat decides, not the ids.
+
+    ``machine_id`` is kept in the record, but it is not asked: two containers
+    from one image carry the same one, so believing it meant believing a live
+    controller on another node was this machine after a reboot.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    mine = run_takeover.claim_ownership(run_dir)
+    elsewhere = {**mine, "boot_id": "33333333-3333-4333-8333-333333333333",
+                 "pid_namespace": "pid:[4026531836]"}
+    (run_dir / run_takeover.OWNER_FILE).write_text(json.dumps(elsewhere), encoding="utf-8")
+
+    verdict = run_takeover.owner_verdict(run_dir)
+    assert verdict["owned"] is True and verdict["reason"] == "heartbeat_fresh"
+    assert verdict["previous"]["machine_id"] == mine["machine_id"], "recorded, and not consulted"
 
 
 def test_the_tick_keeps_beating_and_sweeping_while_a_lease_runs_a_long_command(tmp_path):
@@ -510,7 +561,8 @@ def test_a_refused_controller_has_not_touched_the_run_directory(tmp_path):
     run_takeover.claim_ownership(config.run_dir)  # a live controller owns it
     before = _tree(config.run_dir)
 
-    with pytest.raises(ValueError, match="owns this run directory"):
+    from rsiplat.run_takeover import OwnershipRefused
+    with pytest.raises(OwnershipRefused, match="owns this run directory"):
         run_from_config(config)
     assert _tree(config.run_dir) == before
 
@@ -530,12 +582,15 @@ def test_two_controllers_starting_together_cannot_both_claim_one_directory(tmp_p
     (run_dir / "control").mkdir(parents=True)
     ready, claimed, refused = threading.Barrier(8), [], []
 
+    errors = []
+
     def race():
         ready.wait(timeout=10)
         try:
             claimed.append(run_takeover.claim_ownership(run_dir))
         except ValueError as error:
             refused.append(str(error))
+            errors.append(error)
 
     threads = [threading.Thread(target=race) for _ in range(8)]
     for thread in threads:
@@ -544,6 +599,7 @@ def test_two_controllers_starting_together_cannot_both_claim_one_directory(tmp_p
         thread.join(timeout=30)
 
     assert len(claimed) == 1 and len(refused) == 7, "exactly one controller may hold a run directory"
+    assert all(isinstance(error, run_takeover.OwnershipRefused) for error in errors)
     assert all("owns this run directory" in message for message in refused)
     history = [json.loads(line) for line in
                (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
@@ -559,7 +615,7 @@ def test_the_claim_comes_before_the_first_write_not_after_the_host(tmp_path, mon
     directory holding nothing but an ownership claim is not a run.
     """
     from rsiplat.run_authority import RunAuthority, RunAuthorityError, bind_run_authority
-    from rsiplat.run_takeover import claim_ownership, only_ownership_records
+    from rsiplat.run_takeover import OwnershipRefused, claim_ownership, only_ownership_records
     from conftest import make_task
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -571,31 +627,6 @@ def test_the_claim_comes_before_the_first_write_not_after_the_host(tmp_path, mon
     assert not only_ownership_records(run_dir / "control"), "but the authority beside it is"
     with pytest.raises(RunAuthorityError, match="new run directory"):
         bind_run_authority(run_dir, authority)
-
-
-def test_a_record_from_another_pod_with_this_hostname_is_not_this_machine(tmp_path):
-    """Hostname is not a machine, and getting that wrong takes over a live run.
-
-    Pods sharing a run directory over GPFS can carry the same hostname. Such a
-    record has a different boot id, which read as "this machine rebooted" --
-    takeover without an operator's word, while the other pod was still running.
-    """
-    from rsiplat import run_takeover
-    if run_takeover.machine_id() is None:
-        pytest.skip("this host publishes no machine id")
-    run_dir = tmp_path / "run"
-    (run_dir / "control").mkdir(parents=True)
-    first = run_takeover.claim_ownership(run_dir)
-    assert first["machine_id"] == run_takeover.machine_id()
-    (run_dir / run_takeover.OWNER_FILE).write_text(json.dumps(
-        {**first, "boot_id": "22222222-2222-4222-8222-222222222222",
-         "machine_id": "a-different-pod"}), encoding="utf-8")
-
-    verdict = run_takeover.owner_verdict(run_dir)
-    assert verdict["same_machine"] is False and verdict["same_boot"] is False
-    assert verdict["owned"] is True and verdict["reason"] == "heartbeat_fresh"
-    with pytest.raises(ValueError, match="owns"):
-        run_takeover.claim_ownership(run_dir)
 
 
 def test_an_unreadable_identity_is_not_a_lost_directory(tmp_path, monkeypatch):
@@ -612,7 +643,7 @@ def test_an_unreadable_identity_is_not_a_lost_directory(tmp_path, monkeypatch):
     run_takeover.claim_ownership(run_dir)
     assert run_takeover.beat(run_dir) is True
 
-    monkeypatch.setattr(run_takeover, "boot_id", lambda: None)
+    monkeypatch.setattr(run_takeover, "pid_namespace", lambda: None)
     assert run_takeover.owns(run_dir) is False, "it cannot prove ownership either"
     with pytest.raises(OSError, match="undecidable"):
         run_takeover.beat(run_dir)
@@ -636,3 +667,37 @@ def test_the_maintenance_tick_survives_an_identity_it_cannot_read(tmp_path, monk
         assert not any("taken over" in note for note in notes), "nothing was taken over"
     finally:
         host.close()
+
+
+def test_a_controller_refused_through_the_cli_writes_nothing_at_all(tmp_path):
+    """The whole point of refusing early, and the half of it that was missed.
+
+    A refused controller started the way controllers are really started --
+    ``python -m rsiplat.run_config`` -- raised out of ``run_from_config`` into
+    ``main``'s ``except BaseException``, which calls ``_record_run_result`` and
+    ``os.replace``s ``control/result.json`` *of the live run it was refused
+    from*. Refusing to touch a directory has to include the error path that
+    reports the refusal.
+
+    The owner here is this pytest process: same boot, same pid namespace, alive,
+    which is exactly what the subprocess has to read and respect.
+    """
+    import subprocess
+    from rsiplat.run_takeover import claim_ownership
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    run_dir = tmp_path / raw["run_dir"]
+    (run_dir / "control").mkdir(parents=True)
+    claim_ownership(run_dir)
+    before = _tree(run_dir)
+
+    source = str(Path(rsiplat.__file__).resolve().parents[1])
+    done = subprocess.run([sys.executable, "-m", "rsiplat.run_config", str(path)],
+                          capture_output=True, text=True, timeout=300,
+                          env={**os.environ, "PYTHONPATH": source,
+                               "TMPDIR": os.environ.get("TMPDIR", "/tmp")})
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert _tree(run_dir) == before, "a refused controller may not write, not even its own refusal"
+    assert "owns this run directory" in done.stdout + done.stderr

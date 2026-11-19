@@ -17,8 +17,15 @@
 
 ### 1. 运行所有权凭证 + 心跳（`rsiplat.run_takeover`）
 
-`control/owner.json`：`{pid, host, boot_id, pid_start_ticks, started_at_wall, heartbeat_at_wall,
-heartbeat_interval_s, released_at_wall?}`，原子写（写 tmp → fsync → replace）。
+`control/owner.json`：`{pid, host, boot_id, pid_namespace, pid_start_ticks, machine_id,
+started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
+原子写（写 tmp → fsync → replace）。
+
+字段里只有三样参与判定：**`boot_id` + `pid_namespace`**（决定那个 pid 能不能读）、
+**`pid_start_ticks`**（决定那个 pid 是不是还是同一个进程）、**心跳时间**。
+`host` 只决定一件事：心跳过期时接管要不要 `force`。
+**`machine_id` 只记录、不判定**——见下。
+`boot_id` 或 `pid_namespace` 读不到时**拒绝认领**（记成 None 会让自己之后读成"别人的"，心跳在自己的记录上停掉）。
 认领、心跳、释放**全都在 `control/owner.lock` 的一把 flock 下**做，所以"先判定再写"是一步，
 两个同时启动的控制器不会都读到"没人占"。
 `control/resume_history.jsonl` 是追加写的台账，每次认领、每次接管、每次回收租约各一行。
@@ -29,23 +36,35 @@ heartbeat_interval_s, released_at_wall?}`，原子写（写 tmp → fsync → re
 |---|---|---|
 | 没有 owner 记录 | False | `no_owner` |
 | 前任自己声明已结束 | False | `released` |
-| **同一次 boot**，那个进程**还在** | **True** | `process_alive` |
-| **同一次 boot**，那个进程**可证**没了 | False | `process_gone` |
-| 同一次 boot、记录里没有进程身份，心跳新鲜 | True | `heartbeat_fresh` |
-| 同一次 boot、记录里没有进程身份，心跳过期 | False | `heartbeat_expired` |
-| **同一台机器**但不是这次 boot（重启过） | False | `machine_rebooted` |
-| 判不定是不是本机，心跳新鲜 | True | `heartbeat_fresh` |
-| 判不定是不是本机，心跳过期 | **True** | `other_machine_needs_force` |
+| **pid 可读**，那个进程**还在** | **True** | `process_alive` |
+| **pid 可读**，那个进程**可证**没了 | False | `process_gone` |
+| 其余，心跳新鲜（≤ 3×30 s） | **True** | `heartbeat_fresh` |
+| 其余，心跳过期，`host` 相同 | False | `heartbeat_expired` |
+| 其余，心跳过期，`host` 不同 | **True** | `other_host_needs_force` |
 | 同上，`force=True` | False | `forced_takeover` |
 
-**怎么算"同一台机器"**（`_same_boot` / `_same_machine`）：
+**"pid 可读"是什么意思**（`_pid_comparable`）：`boot_id` **和** `pid_namespace` 都和本进程相同。
+只有这时 `/proc/<pid>/stat` 里的 start_ticks 才是在说记录里那个进程。
 
-* **同一次 boot** = `boot_id` 完全相等。它是每次 boot 一个随机 UUID，相等就意味着同机同 boot，
-  这也是这个模块唯一会去问"那个 pid 还在不在"的前提。
-* **同一台机器** = `boot_id` 不同，但 `/etc/machine-id`（退回 `/var/lib/dbus/machine-id`）**和** hostname 都相等。
-* **hostname 相等不算同机**：共享 GPFS 运行目录的同名 pod，记录的 `boot_id` 和本机不同，
-  只按 hostname 判就成了"机器重启过"——那是在另一个 pod 还在跑的时候无条件接管。
-  读不到 machine-id 就按"不是本机"处理：拒绝，除非 force。
+这条规则是实测出来的，不是推出来的。控制器跑在 cri-containerd 容器里（h-dev-new 就是），于是：
+
+* **hostname 是部署固定的**（这里是 `chenguanxu`），同一部署的每个 pod 都一样；
+* **`/etc/machine-id` 烤在镜像里**，同一镜像起的所有容器完全相同；
+* **`boot_id` 是节点内核的**，同一节点上所有 pod 共享。
+
+所以这三样**没有一个能识别一个 pod**。能识别的是 pid 命名空间
+（`readlink /proc/self/ns/pid` 的 `pid:[<inode>]`）：
+同节点另一个 pod 里的控制器 pid 不在本命名空间里，去读它的 `/proc` 要么读到另一个进程、
+要么什么都读不到——而"什么都读不到"被当成"那个控制器没了"，就是**无 force 接管一个活着的运行**。
+（真实测过：只按 boot_id 判时 `owned=False`，加上命名空间后 `owned=True`。）
+
+**其余一切只看心跳**，因为没有别的东西可信：
+
+* 心跳新鲜就是有人在跑，拒绝；
+* 心跳过期（3 个间隔没写）且 `host` 相同，就是"控制器死了"或"机器重启了"——**重启续跑靠的是这个，
+  不靠 machine-id**，直接接管，不要 force；
+* `host` 不同则要 force：那台机器可能死了，也可能只是网络不通，**跨机不做自动仲裁**，
+  而这是这个模块唯一自己做不了的判断，所以它被当作人工决定记进台账。
 
 几条值得单独说的：
 
@@ -54,8 +73,10 @@ heartbeat_interval_s, released_at_wall?}`，原子写（写 tmp → fsync → re
   所以"进程还在"压过时钟——时钟只在读不到进程身份时才自己说话。
 * 进程身份不看命令行，看 **`boot_id` + `/proc/<pid>/stat` 的 start_ticks**
   （和 `rsiplat.driver_services.process_identity` 给部署进程做指纹用的是同一套字段）。
-* **boot / machine 的判定要在活性之前**：上一次 boot 的 pid 现在存在，那也是另一个进程。
-  控制机重启是这里控制器最常见的死法，重启后必须能直接接管，不该还要人工 force。
+* **重启后必须能直接接管**（控制机重启是这里控制器最常见的死法），而它走的是
+  "心跳过期 + 同 hostname"那条路：重启之后没有任何东西再写过心跳，而 hostname 没变。
+  判定里没有 `machine_rebooted` 这种理由了——没有任何可读的 id 能把这个容器和下一个区分开，
+  所以不拿 id 去推"重启过"。
 * **读不到自己的身份不等于失去所有权**。`beat` 只在磁盘上的记录**确实是别人的**时候返回 False
   （维护线程据此停掉）；`boot_id` 这一次读失败时它**抛异常**，让调用方下一拍再试。
   原先一次读失败就返回 False，于是心跳永久停掉，还记成"被接管"。
@@ -67,6 +88,9 @@ heartbeat_interval_s, released_at_wall?}`，原子写（写 tmp → fsync → re
 控制器侧的接法（`run_config._run_from_config`）：
 
 * `claim_ownership(config.run_dir)` 是**第一次写入之前的最后一句**，也是整个 `try` 之前的最后一句。
+  被拒时抛的是专用异常 `OwnershipRefused`，它的全部意思就是"什么都没发生"：
+  `run_config.main` 在那个会 `os.replace` 掉 `control/result.json` 的 `except BaseException` **之前**
+  先接住它，打印一行就退出——否则被拒的控制器会把别人活运行的 `result.json` 覆盖掉（实测过）。
   判定和认领是**一把 flock 下的一步**：只读的检查不够——相隔几秒的两个控制器
   （人工加 cron，或者两个计划中的幂等 `--resume-run`）会都读到"没人活着"，
   然后都去绑自己的 authority、重写 `task_spec.json`、往同一个运行的 ledger 里追加。
@@ -78,9 +102,14 @@ heartbeat_interval_s, released_at_wall?}`，原子写（写 tmp → fsync → re
   `run_authority.bind_run_authority` 的"必须是新目录"和 `_initial_run_dir_available`
   都按 `only_ownership_records` 放过它（只有认领、没有配置也没有账，就不算一次运行）。
 * Host 建好之后 `start_maintenance()`。
-* `release_ownership` 在整个 `finally` 链的**最后**：目录要等到所有还会往里写的拆除动作
-  （service、setup、monitor 的 close，episode 的 `outcome.json`）都做完才算放开。
+* `release_ownership` 在整个 `finally` 链的**最后，而且在自己的 `finally` 里**：
+  目录要等到所有还会往里写的拆除动作（service、setup、monitor 的 close，episode 的 `outcome.json`）
+  都做完才算放开，而且**其中任何一个抛异常也要放开**——不放开的话，下一个控制器会被一份
+  进程已经不在的记录拦住。
   放早了，接管者可能在前任还在写的时候启动，而前任的 `monitor_result.json` 会盖在接管者的结果上。
+* 最后一处写入其实在 `main()` 里，在释放之后：`_record_run_result` 的 `control/result.json`。
+  它改成**先问一次 `owner_verdict`，目录已经属于别人就不写**（只往 stderr 说一句）。
+  次序挡不住这个窗口——`_run_from_config` 不是唯一的调用方——所以挡的是写入本身。
 
 ### 2. 在册租约（`rsiplat.compute.held_leases`）
 

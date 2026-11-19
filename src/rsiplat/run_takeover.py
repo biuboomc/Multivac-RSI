@@ -74,6 +74,18 @@ OWNERSHIP_NAMES = frozenset({Path(OWNER_FILE).name, Path(LOCK_FILE).name, Path(H
 RECLAIM_CAPABILITY = "reclaims_foreign_units"
 
 
+class OwnershipRefused(ValueError):
+    """This controller may not have this run directory -- and has written nothing to it.
+
+    Its own type, because the one thing every caller has to know is that
+    nothing happened: a controller refused here has not bound an authority, not
+    rewritten ``task_spec.json``, not appended to a ledger, and must not write
+    its refusal either. ``rsiplat.run_config.main`` catches it before the
+    handler that would otherwise ``os.replace`` ``control/result.json`` of the
+    live run it was refused from.
+    """
+
+
 def now_wall() -> float:
     """The wall clock, as one function so a test can move it."""
     return time.time()
@@ -97,14 +109,14 @@ def boot_id() -> str | None:
 
 
 def machine_id() -> str | None:
-    """This machine, by something that does not change when a host is renamed.
+    """Recorded for a reader, and deliberately **not** used to decide anything.
 
-    A hostname is not a machine. Pods that share a run directory over GPFS can
-    be given the same one, and a record written by a *different* pod would then
-    read as this machine with a different boot id -- that is, as a reboot, which
-    is takeover without an operator's word. So the machine is asked for its own
-    id, and where that cannot be read the answer is "not this machine", which
-    refuses rather than takes over.
+    It looked like the answer to "is this the same machine", and it is not. On
+    this platform the controller runs in a cri-containerd container and
+    ``/etc/machine-id`` is baked into the image: every container started from
+    that image carries the same one, so it cannot tell this controller from a
+    neighbouring pod's. It stays in the record because an operator reading two
+    records side by side is glad of it.
     """
     for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
         try:
@@ -135,41 +147,62 @@ def process_start_ticks(pid=None) -> str | None:
     return fields[19]
 
 
-def _same_boot(record) -> bool:
-    """This machine, this boot: the only state in which a recorded pid means anything."""
-    here = boot_id()
-    return bool(here) and record.get("boot_id") == here
+def pid_namespace() -> str | None:
+    """This process's pid namespace, as ``pid:[<inode>]``.
 
-
-def _same_machine(record) -> bool:
-    """This machine, whatever boot it is on now.
-
-    An exact ``boot_id`` match settles it. Otherwise both the machine's own id
-    and its hostname have to agree -- and an unreadable machine id is not an
-    agreement, so a record this module cannot place is treated as another
-    machine's.
+    This is what makes a recorded pid readable or meaningless, and nothing else
+    available here does. ``/proc/<pid>/stat`` is read through the mount this
+    process sees: a controller in a neighbouring pod on the same node shares
+    this kernel's ``boot_id`` and the image's ``machine-id``, but its pid is not
+    in this namespace, so reading its ``/proc`` entry answers about a different
+    process or about nothing at all -- and "nothing at all" read as "that
+    controller is gone", which took over a live run without anyone's word.
     """
-    if _same_boot(record):
-        return True
-    here = machine_id()
-    return bool(here) and record.get("machine_id") == here and record.get("host") == socket.gethostname()
+    try:
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return None
+
+
+def _pid_comparable(record) -> bool:
+    """Whether the recorded pid is a pid this process can ask about.
+
+    Only inside one kernel boot *and* one pid namespace. Neither alone is
+    enough: ``boot_id`` belongs to the node's kernel and is shared by every pod
+    on it.
+    """
+    here_boot, here_namespace = boot_id(), pid_namespace()
+    return bool(here_boot) and bool(here_namespace) and (
+        record.get("boot_id") == here_boot and record.get("pid_namespace") == here_namespace)
+
+
+def _same_host(record) -> bool:
+    """The same logical host by name, which is all that survives a reboot.
+
+    It is not an identity -- the hostname is fixed by the deployment and every
+    pod from the same image carries it -- and it decides exactly one thing:
+    whether an *expired* heartbeat may be taken over without an operator's
+    word. Expiry is what says the old controller is gone; the hostname only
+    says the takeover is happening where the run was.
+    """
+    return record.get("host") == socket.gethostname()
 
 
 def _is_this_process(record) -> bool | None:
     """True when this very process holds the record, False when somebody else does.
 
-    ``None`` means it cannot be told: the boot id could not be read this time,
-    so the recorded pid proves nothing. The caller has to keep that apart from
-    False -- a controller that has lost the directory must stop touching its
-    leases, while a controller that merely could not read one file must try
-    again.
+    ``None`` means it cannot be told: this process's own boot id or pid
+    namespace could not be read, so the recorded pid proves nothing. The caller
+    has to keep that apart from False -- a controller that has lost the
+    directory must stop touching its leases, while a controller that merely
+    could not read one file must try again.
     """
     if record is None or record.get("released_at_wall"):
         return False
-    here = boot_id()
-    if here is None and record.get("boot_id") is not None:
+    here_boot, here_namespace = boot_id(), pid_namespace()
+    if here_boot is None or here_namespace is None:
         return None
-    if record.get("boot_id") != here:
+    if record.get("boot_id") != here_boot or record.get("pid_namespace") != here_namespace:
         return False
     return record.get("pid") == os.getpid()
 
@@ -196,6 +229,20 @@ def owner_record(run_dir) -> dict | None:
     except (OSError, ValueError):
         return None
     return body if isinstance(body, dict) and body.get("pid") else None
+
+
+def _owner_document(run_dir) -> dict:
+    """The ownership record, raising rather than guessing.
+
+    :func:`owner_record` answers ``None`` both for "nobody has claimed this" and
+    for "that file could not be read this once", and :func:`beat` cannot afford
+    to lose the difference: the first means this controller has lost the
+    directory, the second means it should try again on the next tick.
+    """
+    body = json.loads(_owner_path(run_dir).read_text(encoding="utf-8"))
+    if not isinstance(body, dict) or not body.get("pid"):
+        raise ValueError("ownership record carries no claim")
+    return body
 
 
 @contextlib.contextmanager
@@ -225,12 +272,12 @@ def owner_verdict(run_dir, *, force: bool = False) -> dict:
     if record is None:
         return {"owned": False, "reason": "no_owner", "previous": None, "forced": False}
     age = max(0.0, now_wall() - float(record.get("heartbeat_at_wall") or 0.0))
-    same_boot, same_machine = _same_boot(record), _same_machine(record)
-    base = {"previous": record, "heartbeat_age_s": round(age, 3), "same_machine": same_machine,
-            "same_boot": same_boot, "forced": False}
+    comparable, same_host = _pid_comparable(record), _same_host(record)
+    base = {"previous": record, "heartbeat_age_s": round(age, 3),
+            "pid_comparable": comparable, "same_host": same_host, "forced": False}
     if record.get("released_at_wall"):
         return {**base, "owned": False, "reason": "released"}
-    if same_boot:
+    if comparable:
         gone = _process_gone(record)
         if gone is False:
             # Running, whatever the heartbeat says. A busy controller is not a dead one.
@@ -238,16 +285,20 @@ def owner_verdict(run_dir, *, force: bool = False) -> dict:
         if gone is True:
             return {**base, "owned": False, "reason": "process_gone"}
         # No process identity in the record: the heartbeat is all there is.
-    elif same_machine:
-        # This machine, but not this boot: that process cannot exist.
-        return {**base, "owned": False, "reason": "machine_rebooted"}
+    # Everything else is decided by the heartbeat alone, because nothing else
+    # here can be trusted to identify the writer: another pod on this node
+    # shares the kernel's boot id and the image's machine id, and a rebooted
+    # host comes back with the same hostname. A fresh heartbeat is therefore a
+    # live controller until proven otherwise.
     if age <= expiry_s():
         return {**base, "owned": True, "reason": "heartbeat_fresh"}
-    if same_boot:
+    if same_host:
+        # Nothing has beaten for three intervals and this is where the run was:
+        # that is what a reboot or a killed controller looks like from here.
         return {**base, "owned": False, "reason": "heartbeat_expired"}
     if force:
         return {**base, "owned": False, "reason": "forced_takeover", "forced": True}
-    return {**base, "owned": True, "reason": "other_machine_needs_force"}
+    return {**base, "owned": True, "reason": "other_host_needs_force"}
 
 
 def only_ownership_records(control_dir) -> bool:
@@ -287,19 +338,28 @@ def claim_ownership(run_dir, *, force: bool = False) -> dict:
     appended to ``control/resume_history.jsonl`` -- including an operator's
     ``force``, which is the one decision this module cannot make itself.
     """
+    here_boot, here_namespace = boot_id(), pid_namespace()
+    if here_boot is None or here_namespace is None:
+        # Recording None for either would make every later read of this record
+        # say "that is not my process", and the heartbeat would stop on its own
+        # claim. A controller that cannot name itself does not take a run.
+        raise OwnershipRefused("cannot read this process's own boot id and pid namespace; "
+                               "refusing to claim a run directory it could not prove it holds")
     with _owner_lock(run_dir):
         verdict = owner_verdict(run_dir, force=force)
         if verdict["owned"]:
-            raise ValueError("another controller owns this run directory (%s); its heartbeat is %s s old"
-                             % (verdict["reason"], verdict.get("heartbeat_age_s")))
+            raise OwnershipRefused("another controller owns this run directory (%s); "
+                                   "its heartbeat is %s s old"
+                                   % (verdict["reason"], verdict.get("heartbeat_age_s")))
         record = {"schema_version": SCHEMA, "pid": os.getpid(), "host": socket.gethostname(),
-                  "boot_id": boot_id(), "machine_id": machine_id(),
-                  "pid_start_ticks": process_start_ticks(),
+                  "boot_id": here_boot, "pid_namespace": here_namespace,
+                  "machine_id": machine_id(), "pid_start_ticks": process_start_ticks(),
                   "started_at_wall": now_wall(), "heartbeat_at_wall": now_wall(),
                   "heartbeat_interval_s": HEARTBEAT_INTERVAL_S}
         _write_owner(run_dir, record)
         _append_history(run_dir, {"event": "run_owner_claimed", "previous": verdict.get("previous"),
-                                  "verdict": {key: verdict[key] for key in ("reason", "same_machine", "forced")
+                                  "verdict": {key: verdict[key] for key
+                                              in ("reason", "same_host", "pid_comparable", "forced")
                                               if key in verdict},
                                   "claimed": record})
         return record
@@ -317,16 +377,17 @@ def beat(run_dir) -> bool:
     directory over, so this one must stop touching its leases. It is returned
     only when the record on disk really is somebody else's.
 
-    An identity that cannot be read **raises** instead. One failed read of
-    ``/proc/sys/kernel/random/boot_id`` used to come back as "not mine", which
-    stopped the heartbeat for good and recorded a takeover that had not
-    happened; a caller that cannot tell has to try again on the next tick.
+    Anything that cannot be read **raises** instead -- this process's own boot
+    id or pid namespace, or the record itself. One failed read used to come back
+    as "not mine", which stopped the heartbeat for good and recorded a takeover
+    that had not happened; a caller that cannot tell has to try again on the
+    next tick.
     """
     with _owner_lock(run_dir):
-        record = owner_record(run_dir)
+        record = _owner_document(run_dir)
         mine = _is_this_process(record)
         if mine is None:
-            raise OSError("cannot read this machine's boot identity; ownership is undecidable")
+            raise OSError("cannot read this process's own identity; ownership is undecidable")
         if not mine:
             return False
         _write_owner(run_dir, {**record, "heartbeat_at_wall": now_wall()})
@@ -407,6 +468,7 @@ def reclaim_open_leases(run_dir, backend) -> list[str]:
 
 
 __all__ = ["HEARTBEAT_EXPIRY_INTERVALS", "HEARTBEAT_INTERVAL_S", "HISTORY_FILE", "LOCK_FILE", "OWNER_FILE",
-           "OWNERSHIP_NAMES", "RECLAIM_CAPABILITY", "SCHEMA", "beat", "boot_id", "claim_ownership",
-           "expiry_s", "machine_id", "now_wall", "only_ownership_records", "owner_record", "owner_verdict",
-           "owns", "process_start_ticks", "reclaim_open_leases", "release_ownership"]
+           "OWNERSHIP_NAMES", "RECLAIM_CAPABILITY", "SCHEMA", "OwnershipRefused", "beat", "boot_id",
+           "claim_ownership", "expiry_s", "machine_id", "now_wall", "only_ownership_records",
+           "owner_record", "owner_verdict", "owns", "pid_namespace", "process_start_ticks",
+           "reclaim_open_leases", "release_ownership"]

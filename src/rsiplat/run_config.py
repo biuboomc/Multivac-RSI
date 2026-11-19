@@ -1937,35 +1937,39 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 host.close()
         finally:
             try:
-                if service is not None:
-                    service.close(host)
+                try:
+                    if service is not None:
+                        service.close(host)
+                finally:
+                    try:
+                        setup.close(host)
+                    finally:
+                        if monitor_observer is not None:
+                            import sys
+                            monitor_observer.close(report=report, failed=failed or sys.exc_info()[0] is not None,
+                                                   failure_stage=failure_stage)
+                if episode is not None:
+                    ready=(episode/'agent_lease_ready.json').is_file()
+                    outcome={'terminal':True,'phase':'failed_before_worker_ready' if failed and not ready else 'runtime_entered' if ready else 'finished',
+                        'controller_pid':os.getpid(),'error_type':failure_type,'worker_ready':ready,
+                        'failure_frames':failure_frames,'http_status':failure_status,
+                        'failure_stage':failure_stage,**failure_detail,**failure_message}
+                    with (episode/'outcome.json').open('x',encoding='utf-8') as output:
+                        json.dump(outcome,output,indent=2);output.write('\n')
             finally:
                 try:
-                    setup.close(host)
-                finally:
-                    if monitor_observer is not None:
-                        import sys
-                        monitor_observer.close(report=report, failed=failed or sys.exc_info()[0] is not None,
-                                               failure_stage=failure_stage)
-            if episode is not None:
-                ready=(episode/'agent_lease_ready.json').is_file()
-                outcome={'terminal':True,'phase':'failed_before_worker_ready' if failed and not ready else 'runtime_entered' if ready else 'finished',
-                    'controller_pid':os.getpid(),'error_type':failure_type,'worker_ready':ready,
-                    'failure_frames':failure_frames,'http_status':failure_status,
-                    'failure_stage':failure_stage,**failure_detail,**failure_message}
-                with (episode/'outcome.json').open('x',encoding='utf-8') as output:
-                    json.dump(outcome,output,indent=2);output.write('\n')
-            try:
-                # Last of all, because this directory is only free once
-                # everything that writes into it has finished. Released any
-                # earlier, a successor could start while this controller was
-                # still closing its service, its setup and its monitor -- and
-                # the monitor's own result would then land on top of the
-                # successor's.
-                from rsiplat.run_takeover import release_ownership
-                release_ownership(config.run_dir)
-            except Exception:
-                pass
+                    # Last of all, and whatever went wrong above: this directory
+                    # is only free once everything that writes into it has
+                    # finished, and it must be freed even if one of those writes
+                    # raised. Released any earlier, a successor could start while
+                    # this controller was still closing its service, its setup
+                    # and its monitor -- and the monitor's own result would then
+                    # land on top of the successor's. Left unreleased, the next
+                    # controller is refused by a record whose process is gone.
+                    from rsiplat.run_takeover import release_ownership
+                    release_ownership(config.run_dir)
+                except Exception:
+                    pass
 
 
 #: This package's directory, for naming a frame that ``__name__`` cannot name.
@@ -2419,6 +2423,16 @@ def _record_run_result(config) -> None:
     outcome is its own records, so failing to summarise them never changes it.
     """
     try:
+        from rsiplat.run_takeover import owner_verdict
+        if owner_verdict(config.run_dir)["owned"]:
+            # Another controller holds this directory now. ``write_result``
+            # replaces ``control/result.json``, so writing a conclusion here
+            # would land on a live run's -- the one case where saying nothing
+            # is the correct summary.
+            print(json.dumps({"result_file": "not written", "reason": "run directory is owned by "
+                                                                      "another controller"}),
+                  file=sys.stderr)
+            return
         from rsiplat.run_result import write_result
         write_result(config.run_dir)
     except Exception as error:  # noqa: BLE001 - the summary must never fail the run
@@ -2460,8 +2474,17 @@ def main(argv=None):
             report.update(findings)
         else:
             _install_stop_signals()
+            from rsiplat.run_takeover import OwnershipRefused as _OwnershipRefused
             try:
                 report = run_from_config(config,resume=resume)
+            except _OwnershipRefused as refused:
+                # Nothing of this controller's reached that directory and
+                # nothing may: the run in it is somebody else's, and even
+                # ``control/result.json`` would be replaced on a live run. The
+                # refusal is reported here and nowhere else.
+                print(json.dumps({"ok": False, "stop": "ownership_refused", "error": str(refused)},
+                                 ensure_ascii=False))
+                return 1
             except ControllerStop as stop:
                 requested = _stop_request(config.run_dir)
                 report = {"ok": False, "stop": "operator_stop" if requested else "controller_signal",
