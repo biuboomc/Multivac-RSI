@@ -1075,7 +1075,9 @@ def test_a_task_that_runs_out_of_its_own_deadline_is_a_scored_zero(tmp_path):
     """A deadline the task declares itself is part of the task, not an environment fault."""
     module = _runner_module()
     runner, task, seen = _routing_runner(tmp_path, module)
-    assert runner.settings.task_timeout_s >= task.timeout_seconds  # nothing was cut short
+    # Nothing cut the declared deadline short: not task_timeout_s, and not
+    # model_timeout_s either.
+    assert runner._effective_model_timeout_s(task) == task.timeout_seconds
     runner._gateway_output = lambda name, *, secrets: _GATEWAY_EMBEDDED_TIMEOUT
     [result] = runner.evaluate(_workspace(tmp_path / "candidate"), [task], _endpoint(module),
                                evidence_dir=tmp_path / "evidence")
@@ -1095,6 +1097,46 @@ def test_a_task_that_runs_out_of_its_own_deadline_is_a_scored_zero(tmp_path):
     assert _adapter_module().task_outcome(result) == "scored"
 
 
+def test_the_model_timeout_cutting_a_task_short_is_an_error_too(tmp_path):
+    """The deadline the run had is the smallest of the three bounds, not task_timeout_s."""
+    module = _runner_module()
+    runner, task, seen = _routing_runner(tmp_path, module)
+    runner.settings = module.RunnerSettings(image="wildclaw@sha256:" + "1" * 64, proxy_advertise_host="h",
+                                            task_timeout_s=task.timeout_seconds + 100,
+                                            model_timeout_s=task.timeout_seconds - 20)
+    runner._gateway_output = lambda name, *, secrets: _GATEWAY_EMBEDDED_TIMEOUT
+    [result] = runner.evaluate(_workspace(tmp_path / "candidate"), [task], _endpoint(module),
+                               evidence_dir=tmp_path / "evidence")
+    # task_timeout_s alone says nothing was cut; model_timeout_s is what the
+    # embedded run was configured with, and it is below the task's deadline.
+    assert runner.settings.task_timeout_s > task.timeout_seconds
+    assert result.scored is False and result.error is not None
+    assert ("cut this task's declared " + str(task.timeout_seconds) + " s to "
+            + str(task.timeout_seconds - 20)) in result.error
+    assert "model_timeout_s " + str(task.timeout_seconds - 20) in result.error
+    assert module.aggregate_task_results([result])["agent_error_rate"] == 1.0
+    assert seen["grade_env"] is None
+
+
+def test_a_nonzero_exit_with_a_timeout_line_is_an_error_and_not_also_scored(tmp_path):
+    """Every task lands in exactly one class, so the two rates cover the same tasks."""
+    module = _runner_module()
+    runner, task, seen = _routing_runner(tmp_path, module)
+    runner._run_agent = lambda name, task, *, secrets: module.CommandResult(returncode=2)
+    runner._gateway_output = lambda name, *, secrets: _GATEWAY_EMBEDDED_TIMEOUT
+    [result] = runner.evaluate(_workspace(tmp_path / "candidate"), [task], _endpoint(module),
+                               evidence_dir=tmp_path / "evidence")
+    assert result.error == "OpenClaw agent exited 2"
+    assert result.scored is False and result.score == {"overall_score": 0.0, "skipped": "agent_error"}
+    assert module.aggregate_task_results([result]) == {
+        "overall_score": 0.0, "scored_task_rate": 0.0, "agent_error_rate": 1.0}
+    # One class, and the more specific of the two: it timed out, and that is
+    # why its exit status is not zero. What matters is that it is not counted
+    # as both a scored task and an agent error.
+    assert _adapter_module().task_outcome(result) == "timeout"
+    assert seen["grade_env"] is None
+
+
 def test_this_evaluators_own_bound_cutting_a_task_short_is_an_error(tmp_path):
     """Only our bound shortening the declared deadline leaves the task without a result."""
     module = _runner_module()
@@ -1107,7 +1149,8 @@ def test_this_evaluators_own_bound_cutting_a_task_short_is_an_error(tmp_path):
     assert result.agent_timed_out is True and result.scored is False and result.overall_score == 0.0
     assert result.error.startswith("OpenClaw embedded run timed out after 600000 ms")
     assert ("task_timeout_s " + str(task.timeout_seconds - 1)) in result.error
-    assert ("declared " + str(task.timeout_seconds) + " s") in result.error
+    assert ("declared " + str(task.timeout_seconds) + " s to "
+            + str(task.timeout_seconds - 1)) in result.error
     assert result.score == {"overall_score": 0.0, "skipped": "agent_error"}
     assert seen["grade_env"] is None
     assert module.aggregate_task_results([result]) == {

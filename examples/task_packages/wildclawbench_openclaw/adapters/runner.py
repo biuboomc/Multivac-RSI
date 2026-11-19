@@ -1124,21 +1124,40 @@ class WildClawOpenClawRunner:
                     timed_out = agent_result.timed_out or embedded_timeout_ms is not None
                     # A task declares its own deadline (``timeout_seconds``).
                     # Running out of that deadline is this task's result, not a
-                    # fault of the environment; only this evaluator's own bound
+                    # fault of the environment; only this evaluator's own bounds
                     # cutting the declared deadline short is a failure to
                     # measure, and then the task has no result at all.
-                    truncated = self.settings.task_timeout_s < task.timeout_seconds
+                    #
+                    # The deadline the run actually had is
+                    # ``_effective_model_timeout_s``: the task's own, this
+                    # evaluator's ``task_timeout_s`` and its ``model_timeout_s``,
+                    # whichever is smallest -- the same number the embedded run
+                    # is configured with. Comparing only ``task_timeout_s``
+                    # read a cut by ``model_timeout_s`` (120 s by default,
+                    # against tasks that declare 300-900 s) as the task's own
+                    # deadline, so a task this evaluator never gave time to
+                    # entered the metric as a real zero.
+                    effective = self._effective_model_timeout_s(task)
+                    truncated = effective < task.timeout_seconds
                     if agent_result.returncode != 0 and not agent_result.timed_out:
                         error = "OpenClaw agent exited " + str(agent_result.returncode)
                     elif timed_out and truncated:
                         error = (("OpenClaw agent timed out" if agent_result.timed_out
                                   else "OpenClaw embedded run timed out after " + str(embedded_timeout_ms) + " ms")
-                                 + ": task_timeout_s " + str(self.settings.task_timeout_s)
-                                 + " cut this task's declared " + str(task.timeout_seconds) + " s short")
-                    if timed_out and not truncated:
+                                 + ": this evaluator's bounds cut this task's declared "
+                                 + str(task.timeout_seconds) + " s to " + str(effective)
+                                 + " s (task_timeout_s " + str(self.settings.task_timeout_s)
+                                 + ", model_timeout_s " + str(self.settings.model_timeout_s) + ")")
+                    if timed_out and not truncated and error is None:
                         # Scored, and zero: the task ran out of the time it
                         # itself allows. ``timed_out`` still says why, so the
                         # outcome classes can hold it apart from a finished run.
+                        #
+                        # ``error is None`` is what keeps a task in exactly one
+                        # class: a run that both exited nonzero and left an
+                        # embedded-timeout line used to be counted as an agent
+                        # error *and* as a scored zero, so the two rates did
+                        # not add up over the same tasks.
                         overall, scored, score = 0.0, True, {"overall_score": 0.0, "deadline": "task_timeout"}
                     elif error is None or self.settings.grade_on_agent_error:
                         verifier_workspace = apply_workspace_delta(task.workspace, target_output, delta,
