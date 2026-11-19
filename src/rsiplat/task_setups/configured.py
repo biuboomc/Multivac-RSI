@@ -203,7 +203,8 @@ DEFAULT_HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure")
 #: The run stop the controller gives an infrastructure ending
 #: (``run_config.INFRASTRUCTURE_FAILURE_STOP``).
 INFRASTRUCTURE_STOP = "infrastructure_failure"
-from rsiplat.monitoring.runtime import AGENT_STOPPED_WITHOUT_CANDIDATE  # noqa: E402 -- beside the other stops
+from rsiplat.monitoring.runtime import (  # noqa: E402 -- beside the other stops
+    AGENT_STOPPED_NO_ATTEMPT_COMPLETED, AGENT_STOPPED_WITHOUT_CANDIDATE, AGENT_STOPPED_WITHOUT_SELECTING)
 #: The run's stop when a session-time hand-over was measured: distinct from
 #: ``selected`` (the Agent chose) and from ``loop_wall_deadline``.
 SESSION_HANDOVER_STOP = "session_handover"
@@ -1416,6 +1417,39 @@ class ConfiguredTaskSetup:
             return None
         return dict(self.broker.selected_identity().get("provenance") or {})
 
+    def _agent_stop_ending(self, report) -> dict | None:
+        """The ending of a session the Agent stopped without a selection, or None when the counts are unknown."""
+        completed = self._completed_attempts(report)
+        if completed is None:
+            return None
+        if completed > 0:
+            return {"ending": AGENT_STOPPED_WITHOUT_SELECTING, "completed_attempts": completed,
+                    "reason": ("the Agent stopped its own session without selecting any of its %d completed "
+                               "attempts" % completed)}
+        submitted = self._submitted_attempts()
+        if submitted is None:
+            return None
+        if submitted == 0:
+            return {"ending": AGENT_STOPPED_WITHOUT_CANDIDATE, "completed_attempts": 0, "submitted_attempts": 0,
+                    "reason": ("the Agent stopped its own session without submitting a candidate: nothing was "
+                               "measured, so there is nothing to select or hand over")}
+        return {"ending": AGENT_STOPPED_NO_ATTEMPT_COMPLETED, "completed_attempts": 0,
+                "submitted_attempts": submitted,
+                "reason": ("the Agent stopped its own session after submitting %d candidates, none of which "
+                           "completed an evaluation (each was refused or failed): nothing was measured"
+                           % submitted)}
+
+    def _submitted_attempts(self) -> int | None:
+        """How many attempt ids the Agent's submissions claimed, refused and failed ones included; None if unknown."""
+        status = getattr(self.broker, "iteration_status", None)
+        if not callable(status):
+            return None
+        try:
+            count = (status() or {}).get("submitted_attempts")
+        except Exception:  # noqa: BLE001 -- a count, never a reason to fail finalization
+            return None
+        return count if isinstance(count, int) and not isinstance(count, bool) else None
+
     def _completed_attempts(self, report) -> int | None:
         """How many candidates completed: the session's own count, else the gate's; None when neither says."""
         count = report.get("completed_attempts")
@@ -1626,16 +1660,15 @@ class ConfiguredTaskSetup:
                         else self._hand_over_on_budget(host, report) if budget_ended
                         else self._hand_over_on_session_time(host, report) if session_time
                         else self._fall_back_to_best_scored(host, report))
-            # The Agent ended its own session and never completed a candidate:
-            # an ending of its own, said as such (``AGENT_STOPPED_WITHOUT_CANDIDATE``).
-            zero = (fallback is None and not (infrastructure or deadline or budget_ended or session_time)
-                    and report.get("stop") == "agent" and self._completed_attempts(report) == 0)
-            if zero:
-                return {"ok": False,
-                        "reason": ("the Agent stopped its own session without submitting a candidate: "
-                                   "no attempt completed, so there is nothing to select or hand over"),
-                        "ending": AGENT_STOPPED_WITHOUT_CANDIDATE, "completed_attempts": 0,
-                        **self.scored_so_far()}
+            # The Agent ended its own session and nothing was selected: which of
+            # the three Agent-stop endings it was, decided here and only here
+            # (``rsiplat.monitoring.runtime.AGENT_STOP_ENDINGS``). A run another
+            # trigger ended is that trigger's, whatever the session wrote.
+            if fallback is None and not (infrastructure or deadline or budget_ended or session_time) \
+                    and report.get("stop") == "agent":
+                ending = self._agent_stop_ending(report)
+                if ending is not None:
+                    return {"ok": False, **ending, **self.scored_so_far()}
             if fallback is None:
                 # Nothing measured, so nothing to hand over -- and the run says
                 # so instead of designating. Designating an unmeasured

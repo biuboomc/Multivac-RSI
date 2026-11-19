@@ -237,11 +237,11 @@ def _verdict(run: Path, paths: _Paths) -> dict:
             out["agent_stop"] = monitor["agent_stop"]
         if monitor.get("failure_stage") is not None:
             out["failure_stage"] = monitor["failure_stage"]
-        from rsiplat.monitoring.runtime import AGENT_STOPPED_WITHOUT_CANDIDATE, stopped_without_candidate
-        if stopped_without_candidate(monitor):
-            # The Agent ended its own session and no candidate completed; a run
-            # recorded before the stop existed says ``task_finalization_failed``.
-            out["ending"] = AGENT_STOPPED_WITHOUT_CANDIDATE
+        from rsiplat.monitoring.runtime import recorded_ending
+        ending = recorded_ending(monitor)
+        if ending is not None:
+            # As finalization recorded it; never inferred here.
+            out["ending"] = ending
     else:
         out.update(ok=None, stop=None)
     failure = paths.load(run / "control" / "runtime_failure.json")

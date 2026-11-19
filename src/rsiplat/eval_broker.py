@@ -2951,6 +2951,11 @@ class EvalBroker:
                 # so it survives a resume the way that tree does.
                 "billed_calls": billed,
                 "unbilled_calls": sum(self._calls_made(level) for level in self.levels),
+                # Every attempt id a submission claimed -- refused and failed
+                # ones too, restored with the claims on a resume -- less the
+                # Host's references: what the Agent submitted, completed or not.
+                "submitted_attempts": sum(1 for aid in self._claimed_attempt_ids
+                                          if not re.fullmatch(r"ref-[0-9a-f]{32}", aid)),
                 "selected_attempt_id": self.selected_attempt_id,
                 "iteration_stop": self.iteration_stop.to_dict(),
                 "target_attempt_id": self._target_attempt_id,

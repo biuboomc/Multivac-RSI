@@ -9,32 +9,49 @@ import uuid
 
 _TURN_TIMEOUT = re.compile(r"timed out after ([0-9]+(?:\.[0-9]+)?) seconds")
 
-#: The run's stop when the Agent ended its own session (``stop: agent``) and
-#: no candidate of it ever completed: nothing measured, nothing to select or
-#: hand over. Before it had a name of its own the run read
-#: ``task_finalization_failed`` -- as if a final protocol had broken -- and
-#: only ``completed_attempts: 0`` deep in the session record said what
-#: happened (aisle-pka-harness-20261119a gen0: three turns, 13 M tokens, the
-#: Agent solved a task instance itself and wrote ``stop``).
+#: How a run ended when the Agent stopped its own session (``stop: agent``)
+#: and left no selection. Each is the run's ``stop`` and the finalization's
+#: ``ending``; before they had names the run read ``task_finalization_failed``,
+#: the stop of a final protocol that broke. Exactly one applies, decided once by
+#: the task setup's finalization, which alone holds the facts (which trigger
+#: ended the run, what the gate claimed and completed); a reader takes the
+#: recorded name and never infers one (:func:`recorded_ending`).
+#:
+#: ``agent_stopped_without_candidate``: it submitted nothing at all
+#: (aisle-pka-harness-20261119a gen0: three turns, 13 M tokens, the Agent
+#: solved a task instance itself and wrote ``stop``).
 AGENT_STOPPED_WITHOUT_CANDIDATE = "agent_stopped_without_candidate"
+#: ``agent_stopped_no_attempt_completed``: it submitted, and every submission
+#: was refused or failed in evaluation -- the evaluation chain, not an Agent
+#: that produced nothing.
+AGENT_STOPPED_NO_ATTEMPT_COMPLETED = "agent_stopped_no_attempt_completed"
+#: ``agent_stopped_without_selecting``: attempts completed and none was selected.
+AGENT_STOPPED_WITHOUT_SELECTING = "agent_stopped_without_selecting"
+#: Each ending as the console says it.
+AGENT_STOP_ENDINGS = {
+    AGENT_STOPPED_WITHOUT_CANDIDATE: "the agent stopped its own session without submitting a candidate",
+    AGENT_STOPPED_NO_ATTEMPT_COMPLETED: ("the agent stopped its own session after submitting candidates of "
+                                         "which none completed an evaluation"),
+    AGENT_STOPPED_WITHOUT_SELECTING: ("the agent stopped its own session without selecting any of its "
+                                      "completed attempts"),
+}
 
 
-def stopped_without_candidate(record) -> bool:
-    """Whether a run record (``monitor_result.json``) ended that way, for runs before the stop existed too.
+def recorded_ending(record) -> str | None:
+    """The Agent-stop ending a run record (``monitor_result.json``) names, or None.
 
-    Read from the run's own stop when it has it, else from what it kept of the
-    session: the Agent's own stop and zero completed attempts.
+    Its ``stop``, else its finalization's ``ending``. Nothing is inferred from
+    the session's counts: a run recorded before these names existed keeps the
+    stop it recorded, since only finalization knew whether a deadline or a
+    refused submission was what ended it.
     """
     if not isinstance(record, dict):
-        return False
-    if record.get("stop") == AGENT_STOPPED_WITHOUT_CANDIDATE:
-        return True
-    session = record.get("agent_session") if isinstance(record.get("agent_session"), dict) else {}
+        return None
+    if record.get("stop") in AGENT_STOP_ENDINGS:
+        return record["stop"]
     finalization = record.get("task_finalization") if isinstance(record.get("task_finalization"), dict) else {}
-    agent_stop = record.get("agent_stop") or session.get("agent_stop")
-    attempts = session.get("completed_attempts")
-    return (record.get("ok") is False and agent_stop == "agent" and attempts == 0
-            and not finalization.get("ok"))
+    ending = finalization.get("ending")
+    return ending if ending in AGENT_STOP_ENDINGS else None
 
 
 def agent_session_record(report):

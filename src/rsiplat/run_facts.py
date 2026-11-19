@@ -463,10 +463,10 @@ def verdict(run: Path, monitor: dict | None = None) -> dict:
     elif stop == "controller_signal":
         reasons.append("the controller was signalled; no console recorded who stopped it")
     agent_stop = monitor.get("agent_stop")
-    from rsiplat.monitoring.runtime import stopped_without_candidate
-    if stopped_without_candidate(monitor):
-        # Before the run stop had a name (``task_finalization_failed``) too.
-        reasons.append("the agent stopped its own session without submitting a candidate")
+    from rsiplat.monitoring.runtime import AGENT_STOP_ENDINGS, recorded_ending
+    ending = recorded_ending(monitor)
+    if ending is not None:
+        reasons.append(AGENT_STOP_ENDINGS[ending])
     elif stop == "task_finalization_failed":
         reasons.append("the final evaluation did not complete"
                        + (f" after the agent stopped with {agent_stop}" if agent_stop else ""))
