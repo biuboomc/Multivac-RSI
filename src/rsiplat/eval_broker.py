@@ -397,6 +397,10 @@ class EvalBroker:
     _started_at_wall: float = field(default_factory=time.time, repr=False)
     _history: list[SubmitRecord] = field(default_factory=list, repr=False)
     _claimed_attempt_ids: set[str] = field(default_factory=set, repr=False)
+    #: How each submission that raised ended: ``refused`` before its evaluation
+    #: launched (the Monitor, anti-cheat, the gate's policy), ``failed`` at or
+    #: after the launch. Persisted, so a resume still tells the two apart.
+    _submission_outcomes: dict[str, str] = field(default_factory=dict, repr=False)
     #: :func:`_same_measurement` key -> the answer of the final measurement that
     #: label got, so a second label naming the same bytes reuses it.
     _designated_measured: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict, repr=False)
@@ -1108,6 +1112,7 @@ class EvalBroker:
                            "run_dir": str(entry["handle"].run_dir)}}
                 for aid, entry in self._pending_evaluations.items() if not entry.get("reference_id")
                 and not any(record.attempt_id == aid for record in self._history)},
+            "submission_outcomes": dict(self._submission_outcomes),
             "retired_reference_attempts": sorted(self._retired_reference_attempts | {
                 aid for aid, entry in self._pending_evaluations.items() if entry.get("reference_id")
                 and self._reference_attempts.get(entry["reference_id"]) != aid}),
@@ -1284,6 +1289,10 @@ class EvalBroker:
             self._reference_candidates = references
             self._reference_attempts = reference_attempts
             self._retired_reference_attempts = set(retired)
+            outcomes = raw.get("submission_outcomes")
+            self._submission_outcomes = {
+                aid: cause for aid, cause in outcomes.items()
+                if isinstance(aid, str) and cause in ("refused", "failed")} if isinstance(outcomes, dict) else {}
             for aid, (handle, rid, digest) in handles.items():
                 # The bridge explicitly refuses a running resume. Never start
                 # another evaluation just because the observer restarted.
@@ -2291,6 +2300,7 @@ class EvalBroker:
                     raise EvalBrokerError("duplicate attempt_id; every submission needs a new attempt_id", "policy") from exc
             self._claimed_attempt_ids.add(aid)
         self._calls.append({"level": level, "attempt_id": aid, "candidates": 1})
+        launched = False  # whether an error below is the evaluation's (failed) or a refusal
 
         # Inside the try, so that the Monitor's real refusals are journalled.
         # ``approve_method``, ``review_behavior`` and ``_scan_objects`` raised from
@@ -2385,6 +2395,7 @@ class EvalBroker:
                     # Only the trusted handoff supplies producer provenance;
                     # arbitrary Agent metadata cannot become execution authority.
                     target['execution_context']['artifact_source']=thaw_json(binding.provenance)
+                launched = True
                 handle = self.evaluation_backend.evaluate(frozen_path if frozen_path is not None else dict(answers), target, run_dir=self._evaluation_run_dir(aid))
                 self._validate_handle(aid, handle)
                 self._pending_evaluations[aid] = {"record": record, "handle": handle, "finalized": False, "error": None}
@@ -2406,10 +2417,17 @@ class EvalBroker:
                             "retained by Host", detail=infrastructure)
                     raise EvalBrokerError("evaluation failed; evaluator diagnostics retained by Host", "runtime")
                 return {"attempt_id": aid, "accepted": True, "status": state["status"], "evaluation_handle": handle.agent_projection()}
+            launched = True
             dataset_scores = self._score_all(aid, answers, candidate_sha256=digest,
                                              requester=requester, path=frozen_path)
             self._complete_record(record, dataset_scores)
         except EvalBrokerError as exc:
+            cause = "failed" if launched else "refused"
+            self._submission_outcomes[aid] = cause
+            try:
+                self._persist_state()
+            except OSError:
+                pass  # the journal row below still says it
             self.monitor.note_gate(
                 "submit_error",
                 ok=False,
@@ -2417,6 +2435,7 @@ class EvalBroker:
                 kind=kind,
                 path=str(rel) if rel else None,
                 error=str(exc),
+                cause=cause,
             )
             raise
         return {"attempt_id": aid, "accepted": True}
@@ -2951,15 +2970,50 @@ class EvalBroker:
                 # so it survives a resume the way that tree does.
                 "billed_calls": billed,
                 "unbilled_calls": sum(self._calls_made(level) for level in self.levels),
-                # Every attempt id a submission claimed -- refused and failed
-                # ones too, restored with the claims on a resume -- less the
-                # Host's references: what the Agent submitted, completed or not.
-                "submitted_attempts": sum(1 for aid in self._claimed_attempt_ids
-                                          if not re.fullmatch(r"ref-[0-9a-f]{32}", aid)),
+                "submissions": self.submission_counts(),
                 "selected_attempt_id": self.selected_attempt_id,
                 "iteration_stop": self.iteration_stop.to_dict(),
                 "target_attempt_id": self._target_attempt_id,
                 'evaluations':[self.attempt_status({'attempt_id':aid}) for aid in tuple(self._pending_evaluations)]}
+
+    def submission_counts(self) -> dict[str, int]:
+        """What became of every candidate submitted in this session, counted live.
+
+        ``submitted`` is every attempt id a submission claimed, read from the
+        claim directories on disk as well as this process's set -- a resume
+        restores the set only from saved evaluations, and a refused submission
+        leaves nothing but its claim -- less the Host's references. Each is
+        then exactly one of: ``completed`` (scored, in the history),
+        ``running`` (its evaluation still going), ``failed`` (its evaluation
+        failed or its receipt was rejected), ``refused`` (refused before its
+        evaluation launched: the Monitor, anti-cheat, the gate's policy), or
+        ``unaccounted`` (claimed, and no record says what became of it).
+        """
+        reference = re.compile(r"ref-[0-9a-f]{32}")
+        claimed = set(self._claimed_attempt_ids)
+        if self._state_path is not None:
+            claims = self._state_path.parent / "attempt_claims"
+            try:
+                claimed |= {path.name for path in claims.iterdir() if path.is_dir()}
+            except OSError:
+                pass
+        claimed = {aid for aid in claimed if not reference.fullmatch(aid)}
+        completed = {record.attempt_id for record in self._history} & claimed
+        running, failed = set(), set()
+        for aid, entry in self._pending_evaluations.items():
+            if aid not in claimed or aid in completed or entry.get("reference_id"):
+                continue
+            if entry.get("error") or entry.get("rejected"):
+                failed.add(aid)
+            elif not entry.get("finalized"):
+                running.add(aid)
+        refused = set()
+        for aid, cause in self._submission_outcomes.items():
+            if aid in claimed and aid not in completed | running | failed:
+                (failed if cause == "failed" else refused).add(aid)
+        accounted = completed | running | failed | refused
+        return {"submitted": len(claimed), "completed": len(completed), "running": len(running),
+                "failed": len(failed), "refused": len(refused), "unaccounted": len(claimed - accounted)}
 
     def _publish_iteration_status(self, *, feedback_read: bool) -> None:
         if self.final_protocol:

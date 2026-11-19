@@ -1455,7 +1455,7 @@ def _finalized_report(report, finalization):
     if finalization["ok"] is False:
         from rsiplat.monitoring.runtime import AGENT_STOP_ENDINGS
         ending = finalization.get("ending")
-        stop = ending if ending in AGENT_STOP_ENDINGS else "task_finalization_failed"
+        stop = ending if isinstance(ending, str) and ending in AGENT_STOP_ENDINGS else "task_finalization_failed"
         return {**report, "ok": False, "agent_stop": report.get("stop"), "stop": stop}
     if _deadline_handover_completed(report, finalization):
         return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "loop_wall_deadline"}

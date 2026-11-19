@@ -203,6 +203,11 @@ DEFAULT_HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure")
 #: The run stop the controller gives an infrastructure ending
 #: (``run_config.INFRASTRUCTURE_FAILURE_STOP``).
 INFRASTRUCTURE_STOP = "infrastructure_failure"
+#: ``fallback.trigger`` when ``unselected_fallback: best_scored`` designated the
+#: gate's best for an Agent that stopped without selecting -- the Host chose.
+#: Runs before 2026-11-19 recorded ``agent_stopped_without_selecting``, which
+#: is now the ending of the opposite case: nothing was designated.
+UNSELECTED_FALLBACK_TRIGGER = "unselected_fallback"
 from rsiplat.monitoring.runtime import (  # noqa: E402 -- beside the other stops
     AGENT_STOPPED_NO_ATTEMPT_COMPLETED, AGENT_STOPPED_WITHOUT_CANDIDATE, AGENT_STOPPED_WITHOUT_SELECTING)
 #: The run's stop when a session-time hand-over was measured: distinct from
@@ -475,6 +480,19 @@ def _tighten_only_budget(packaged, overrides, ceilings):
             "never raise it -- " + "; ".join(refused)
             + ". Raising one is a change to the task package (its task_spec budget, or "
               "extra.budget_ceilings to make that field a template rather than a ceiling)")
+
+
+def _agent_stopped(report) -> bool:
+    """Whether the Agent ended its own session.
+
+    ``stop: agent``, or the runner's ``selection_missing`` laid over it: the
+    own loop reports an Agent that stopped with completed attempts and no
+    selection as ``selection_missing`` (no ``session_stop``), and the runner
+    rewrites an Agent stop without a selection to it, keeping ``session_stop:
+    agent``.
+    """
+    stop = report.get("stop")
+    return stop == "agent" or (stop == "selection_missing" and report.get("session_stop") in (None, "agent"))
 
 
 def _loop_wall_deadline(report):
@@ -1418,52 +1436,52 @@ class ConfiguredTaskSetup:
         return dict(self.broker.selected_identity().get("provenance") or {})
 
     def _agent_stop_ending(self, report) -> dict | None:
-        """The ending of a session the Agent stopped without a selection, or None when the counts are unknown."""
-        completed = self._completed_attempts(report)
-        if completed is None:
+        """The ending of a session the Agent stopped without a selection, or None when the gate cannot count.
+
+        Counted by the gate, live, at finalization (``EvalBroker.submission_counts``):
+        not the session report's ``completed_attempts``, which is the Agent
+        side's snapshot when its session ended -- an evaluation still running
+        then may have completed since -- and a number the measured side
+        supplied. Submissions still being evaluated now are said separately.
+        """
+        counts = self._submission_counts()
+        if counts is None:
             return None
+        completed, submitted = counts["completed"], counts["submitted"]
+        running = (" (%d more still being evaluated when the run finalized)" % counts["running"]
+                   if counts["running"] else "")
         if completed > 0:
             return {"ending": AGENT_STOPPED_WITHOUT_SELECTING, "completed_attempts": completed,
+                    "submissions": counts,
                     "reason": ("the Agent stopped its own session without selecting any of its %d completed "
-                               "attempts" % completed)}
-        submitted = self._submitted_attempts()
-        if submitted is None:
-            return None
+                               "attempts%s" % (completed, running))}
         if submitted == 0:
-            return {"ending": AGENT_STOPPED_WITHOUT_CANDIDATE, "completed_attempts": 0, "submitted_attempts": 0,
+            return {"ending": AGENT_STOPPED_WITHOUT_CANDIDATE, "completed_attempts": 0, "submissions": counts,
                     "reason": ("the Agent stopped its own session without submitting a candidate: nothing was "
                                "measured, so there is nothing to select or hand over")}
-        return {"ending": AGENT_STOPPED_NO_ATTEMPT_COMPLETED, "completed_attempts": 0,
-                "submitted_attempts": submitted,
+        parts = [text % counts[key] for key, text in (
+            ("refused", "%d refused before evaluation (the Monitor, anti-cheat or the gate's policy)"),
+            ("failed", "%d failed in evaluation"),
+            ("running", "%d still being evaluated when the run finalized"),
+            ("unaccounted", "%d with no record of what became of them")) if counts[key]]
+        return {"ending": AGENT_STOPPED_NO_ATTEMPT_COMPLETED, "completed_attempts": 0, "submissions": counts,
                 "reason": ("the Agent stopped its own session after submitting %d candidates, none of which "
-                           "completed an evaluation (each was refused or failed): nothing was measured"
-                           % submitted)}
+                           "completed: %s" % (submitted, "; ".join(parts)))}
 
-    def _submitted_attempts(self) -> int | None:
-        """How many attempt ids the Agent's submissions claimed, refused and failed ones included; None if unknown."""
+    def _submission_counts(self) -> dict | None:
+        """The gate's :meth:`EvalBroker.submission_counts`, live; None when it has none."""
         status = getattr(self.broker, "iteration_status", None)
         if not callable(status):
             return None
         try:
-            count = (status() or {}).get("submitted_attempts")
+            counts = (status() or {}).get("submissions")
         except Exception:  # noqa: BLE001 -- a count, never a reason to fail finalization
             return None
-        return count if isinstance(count, int) and not isinstance(count, bool) else None
-
-    def _completed_attempts(self, report) -> int | None:
-        """How many candidates completed: the session's own count, else the gate's; None when neither says."""
-        count = report.get("completed_attempts")
-        if isinstance(count, int) and not isinstance(count, bool):
-            return count
-        status = getattr(self.broker, "iteration_status", None)
-        if callable(status):
-            try:
-                count = (status() or {}).get("completed_attempts")
-            except Exception:  # noqa: BLE001 -- a count, never a reason to fail finalization
-                return None
-            if isinstance(count, int) and not isinstance(count, bool):
-                return count
-        return None
+        keys = ("submitted", "completed", "running", "failed", "refused", "unaccounted")
+        if not isinstance(counts, Mapping) or not all(
+                isinstance(counts.get(key), int) and not isinstance(counts.get(key), bool) for key in keys):
+            return None
+        return {key: counts[key] for key in keys}
 
     def scored_so_far(self) -> dict:
         """What this run has already measured, for a report that has no selection.
@@ -1530,7 +1548,7 @@ class ConfiguredTaskSetup:
             return None
         return self._designate_best_scored(
             host, events="unselected_fallback",
-            trigger="agent_stopped_without_selecting",
+            trigger=UNSELECTED_FALLBACK_TRIGGER,
             agent_stop=report.get("stop"))
 
     def _hand_over_on_deadline(self, host, report):
@@ -1665,7 +1683,7 @@ class ConfiguredTaskSetup:
             # (``rsiplat.monitoring.runtime.AGENT_STOP_ENDINGS``). A run another
             # trigger ended is that trigger's, whatever the session wrote.
             if fallback is None and not (infrastructure or deadline or budget_ended or session_time) \
-                    and report.get("stop") == "agent":
+                    and _agent_stopped(report):
                 ending = self._agent_stop_ending(report)
                 if ending is not None:
                     return {"ok": False, **ending, **self.scored_so_far()}

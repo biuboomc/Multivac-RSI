@@ -21,9 +21,11 @@ _TURN_TIMEOUT = re.compile(r"timed out after ([0-9]+(?:\.[0-9]+)?) seconds")
 #: (aisle-pka-harness-20261119a gen0: three turns, 13 M tokens, the Agent
 #: solved a task instance itself and wrote ``stop``).
 AGENT_STOPPED_WITHOUT_CANDIDATE = "agent_stopped_without_candidate"
-#: ``agent_stopped_no_attempt_completed``: it submitted, and every submission
-#: was refused or failed in evaluation -- the evaluation chain, not an Agent
-#: that produced nothing.
+#: ``agent_stopped_no_attempt_completed``: it submitted, and none completed.
+#: Not by itself "the evaluation chain broke": the finalization's
+#: ``submissions`` counts say how many were refused before evaluation (the
+#: Monitor, anti-cheat, the gate's policy -- the Agent's own doing), failed in
+#: evaluation, or were still running, and its reason says the same.
 AGENT_STOPPED_NO_ATTEMPT_COMPLETED = "agent_stopped_no_attempt_completed"
 #: ``agent_stopped_without_selecting``: attempts completed and none was selected.
 AGENT_STOPPED_WITHOUT_SELECTING = "agent_stopped_without_selecting"
@@ -47,11 +49,12 @@ def recorded_ending(record) -> str | None:
     """
     if not isinstance(record, dict):
         return None
-    if record.get("stop") in AGENT_STOP_ENDINGS:
-        return record["stop"]
+    stop = record.get("stop")
+    if isinstance(stop, str) and stop in AGENT_STOP_ENDINGS:
+        return stop
     finalization = record.get("task_finalization") if isinstance(record.get("task_finalization"), dict) else {}
     ending = finalization.get("ending")
-    return ending if ending in AGENT_STOP_ENDINGS else None
+    return ending if isinstance(ending, str) and ending in AGENT_STOP_ENDINGS else None
 
 
 def agent_session_record(report):

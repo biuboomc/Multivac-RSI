@@ -1569,7 +1569,7 @@ def test_a_configured_fallback_designates_the_best_attempt_and_still_measures_it
     # And the candidate is marked as designated, not chosen.
     assert report["selected_by"] == "host_fallback"
     assert report["fallback"] == {"select": "best_scored",
-                                  "trigger": "agent_stopped_without_selecting",
+                                  "trigger": "unselected_fallback",
                                   "agent_stop": "transport_error",
                                   "gate_score": 1.1656666328980632, "gate_metric": "mean_lut_ratio",
                                   "gate_split": "validation", "scored_attempts": 4,
