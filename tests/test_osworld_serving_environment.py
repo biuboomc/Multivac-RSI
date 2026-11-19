@@ -72,11 +72,32 @@ def test_the_cache_manager_module_exists_where_the_plugin_will_ship_it_from():
     assert serving.TRITON_CACHE_MANAGER.startswith("triton_same_directory:")
 
 
-def test_the_compat_module_is_put_before_the_server_is_launched():
-    """Ordering claim, read off the function rather than run on a lease."""
-    import inspect
+def test_the_compat_module_is_put_before_the_server_is_launched(tmp_path, monkeypatch):
+    """Ordering claim, run rather than read.
 
-    source = inspect.getsource(serving.served_target)
-    put_at = source.index("TRITON_COMPAT_TARGET")
-    launch_at = source.index("launch_model_service")
-    assert put_at < launch_at, "the cache manager must be in the lease before vLLM starts"
+    This asserted that one string appears before another in the function's
+    source, which holds whichever order the operations run in -- move the put
+    into a branch, or name it in a comment above, and the assertion still
+    passes. So it runs ``served_target`` against the fake lease and reads the
+    order of the operations it actually performed.
+    """
+    import sys
+    from pathlib import Path as _Path
+
+    sys.path.insert(0, str(_Path(__file__).resolve().parent))
+    from test_osworld_target_authenticated import CONTEXT, full_checkpoint, served
+
+    monkeypatch.setattr(serving, "POLL_S", 0)
+    host, _ = served(tmp_path, monkeypatch)
+    # The compat module ships on every round -- it is not a configured option.
+    # The context has to be the one the fake server lists, or the readiness
+    # loop would (correctly) keep asking until its deadline.
+    with serving.served_target(host, settings(context=CONTEXT, ready_timeout_s=5),
+                               full_checkpoint(tmp_path / "base")):
+        pass
+    puts = [index for index, (kind, value) in enumerate(host.events)
+            if kind == "put" and value == serving.TRITON_COMPAT_TARGET]
+    launches = [index for index, (kind, _) in enumerate(host.events) if kind == "launch"]
+    assert puts, "the cache manager was never put into the lease"
+    assert launches, "the server was never launched"
+    assert puts[0] < launches[0], "the cache manager must be in the lease before vLLM starts"

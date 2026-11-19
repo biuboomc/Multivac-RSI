@@ -119,8 +119,13 @@ def test_an_unreachable_server_is_not_a_refusal():
 
 # ------------------------------------------------------------- a whole round
 class Compute:
-    def __init__(self):
+    def __init__(self, events=None):
         self.released = []
+        #: One ordered log shared with the Host, so a test can assert that one
+        #: operation happened before another instead of reading the source and
+        #: asserting that one string appears before another -- which passes
+        #: whichever order the operations actually run in.
+        self.events = events if events is not None else []
 
     def connect_exec(self, lease, argv, timeout_s=None):
         if argv[:2] == ["python3", "-c"] and "socket" in argv[2]:
@@ -128,7 +133,7 @@ class Compute:
         return SimpleNamespace(exit_code=0, timed_out=False, stdout=json.dumps({"ok": True}))
 
     def put(self, lease, source, target):
-        pass
+        self.events.append(("put", str(target)))
 
     def wait(self, lease, state, timeout_s):
         """``wait_compute_ready`` asks for READY; the round now waits itself."""
@@ -142,7 +147,8 @@ class Host:
     """Enough Host to run ``served_target`` without a card."""
 
     def __init__(self):
-        self.compute = Compute()
+        self.events = []
+        self.compute = Compute(self.events)
         self.launched = []
         self.journal = []
 
@@ -156,6 +162,7 @@ class Host:
                              environment=None):
         self.launched.append({"argv": list(argv), "environment": dict(environment or {}),
                               "port": port, "public_host": public_host})
+        self.events.append(("launch", str(port)))
         return "http://%s:%d" % (public_host, port)
 
     def serve_process_alive(self, lease, *, port):
@@ -339,3 +346,70 @@ def test_the_round_waits_for_the_card_itself(tmp_path, monkeypatch):
     with serving.served_target(host, settings(), full_checkpoint(tmp_path / "base")):
         pass
     assert seen == [("lease-1", settings().queue_timeout_s)]
+
+
+def test_a_server_listing_the_wrong_target_is_reported_as_that_and_not_as_silence(tmp_path, monkeypatch):
+    """A mismatch costs the whole ready_timeout_s, so it must at least say what it was.
+
+    ``endpoint_serves`` raised ValueError and the readiness loop caught
+    ValueError, so a configuration whose served name or context disagreed with
+    the server polled for the full ready_timeout_s -- 7200 s of eight cards in
+    the 27B configurations -- and then reported that the server "did not become
+    ready". It had answered every time.
+    """
+    monkeypatch.setattr(serving, "POLL_S", 0)
+    host, _ = served(tmp_path, monkeypatch,
+                     payload={"data": [{"id": "some-other-model", "max_model_len": CONTEXT}]})
+    with pytest.raises(RuntimeError) as error:
+        with serving.served_target(host, settings(ready_timeout_s=1),
+                                   full_checkpoint(tmp_path / "base")):
+            pass
+    message = str(error.value)
+    assert "never listed the target this evaluation asked for" in message
+    assert "osworld-target" in message, 'what it wanted'
+    assert "some-other-model" in message, 'what the server had'
+    assert not isinstance(error.value, TimeoutError)
+
+
+def test_a_context_that_disagrees_is_the_same_kind_of_mismatch(tmp_path, monkeypatch):
+    """The served name can match while the window does not, which is still the wrong target."""
+    monkeypatch.setattr(serving, "POLL_S", 0)
+    host, _ = served(tmp_path, monkeypatch,
+                     payload={"data": [{"id": "osworld-target", "max_model_len": CONTEXT // 2}]})
+    with pytest.raises(RuntimeError) as error:
+        with serving.served_target(host, settings(ready_timeout_s=1),
+                                   full_checkpoint(tmp_path / "base")):
+            pass
+    assert str(CONTEXT) in str(error.value) and str(CONTEXT // 2) in str(error.value)
+
+
+def test_a_target_that_appears_late_is_still_waited_for(tmp_path, monkeypatch):
+    """The retry is the point: a LoRA can register a moment after the base does."""
+    monkeypatch.setattr(serving, "POLL_S", 0)
+    host = Host()
+    answers = [{"data": [{"id": "osworld-target", "max_model_len": CONTEXT // 2}]},
+               {"data": [{"id": "osworld-target", "max_model_len": CONTEXT}]}]
+
+    class LateOpener:
+        def open(self, request, timeout=None):
+            import io
+
+            if request.get_header("Authorization") is None:
+                raise urllib.error.HTTPError(request.full_url, 401, "no", None, None)
+            body = answers[0] if len(answers) > 1 else answers[0]
+            if len(answers) > 1:
+                answers.pop(0)
+            return io.BytesIO(json.dumps(body).encode("utf-8"))
+
+    monkeypatch.setattr(serving.urllib.request, "build_opener", lambda *a, **k: LateOpener())
+    monkeypatch.delenv(serving.TARGET_KEY_ENV, raising=False)
+    with serving.served_target(host, settings(ready_timeout_s=30),
+                               full_checkpoint(tmp_path / "base")) as (url, _):
+        assert url.endswith("/v1")
+
+
+def test_the_listing_in_a_failure_is_bounded(tmp_path, monkeypatch):
+    """A server with hundreds of models must not put all of them in one message."""
+    rows = [{"id": "m%d" % index, "max_model_len": CONTEXT} for index in range(50)]
+    assert len(serving.served_models({"data": rows})) == 8
+    assert serving.served_models("not a listing") == []

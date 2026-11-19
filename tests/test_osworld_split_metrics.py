@@ -87,17 +87,24 @@ def test_no_osworld_target_demands_a_gain_its_own_split_cannot_produce(case):
     prepared = _prepared(evaluation_options, evaluation_options.get("metrics") or ())
     targets = run_targets(prepared, final_config=options.get("final"),
                           probe_config=options.get("probe"))
+    # Counted, because every assertion below is inside the loop and behind a
+    # ``continue``: a configuration that lost its held-out targets altogether
+    # would have passed this test by having nothing to check.
+    seen = 0
     for role, target in targets:
         demanded = {str(metric.get("id")) for metric in target.get("metrics", ())
                     if isinstance(metric, dict)}
         if str(target.get("split") or "") == gate:
             continue
+        seen += 1
         if not paired:
             assert GAIN not in demanded, (
                 "%s target %r scores split %r, where this run measures no base of its own, so "
                 "the evaluator reports no %s there and the receipt validator will refuse the arm"
                 % (path.stem, role, target.get("split"), GAIN))
         assert demanded, "%s target %r declares no metric at all" % (path.stem, role)
+    if len(evaluation_options.get("task_profiles") or ()) > 1:
+        assert seen, "%s declares more than one split and no target on any but its gate" % path.stem
 
 
 @pytest.mark.parametrize("case", _osworld_configs(), ids=lambda case: case[0].stem)
