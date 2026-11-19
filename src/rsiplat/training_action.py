@@ -342,6 +342,10 @@ class TrainingAction:
         result['manifest_sha256']=entry['manifest_sha256']
         if entry.get('terminal_sha256') is not None:result['terminal_sha256']=entry['terminal_sha256']
         if entry.get('candidate') is not None:result['candidate']=entry['candidate'].to_dict()
+        # How much of the Agent's dataset did not fit the trainer's sequence
+        # length. Zero is the number this run expects, and a nonzero one is a
+        # fact about the submitted data that no other field carries.
+        if entry.get('data_filter') is not None:result['data_length_filter']=entry['data_filter']
         result['usage']=entry.get('usage')
         result['resource_receipts']=entry.get('resource_receipts',[])
         result['compute_bindings']=entry.get('compute_bindings',[])
@@ -458,6 +462,7 @@ class TrainingAction:
                 try:result=adapter.collect(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'],lease=lid,request_id=request_id)
                 finally:capture.compute.release(lid)
             candidate=result.candidate if result.ok else None
+            entry['data_filter']=getattr(result,'data_filter',None)
             state='completed' if result.ok else 'failed'
             if not result.ok:self._retain_failure(entry,result)
         except Exception as error:

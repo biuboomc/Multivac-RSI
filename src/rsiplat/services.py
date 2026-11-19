@@ -65,6 +65,11 @@ class TrainResult:
     exec: ExecResult
     receipt: LeaseReceipt | None
     log_tail: str
+    #: What the plan's sequence-length filter recorded in the unit, when the
+    #: plan declared one: how many samples did not fit the trainer's sequence
+    #: length and were dropped rather than truncated. ``None`` when no filter
+    #: ran, which is every adapter that does not declare one.
+    data_filter: Mapping[str,object] | None = None
 
     @property
     def ok(self) -> bool:
@@ -155,6 +160,7 @@ class TrainService:
             if self._plan_preparation is not None:self._plan_preparation(plan=plan,lease=lease,compute=self._compute)
             result=self._execution.execute(self._compute,lease,[plan.python,'-c',TRAINING_BOOTSTRAP,root+'/request.json'],
                                       timeout_s=plan.lease.timeout_s,env=dict(plan.env))
+            data_filter=self._length_filter_note(plan,lease)
             if self._execution_observer is not None:self._execution_observer(plan=plan,lease=lease,result=result)
             candidate=self._collect_plan_output(plan,lease,result,parent)
             if self._collection_observer is not None:
@@ -162,7 +168,23 @@ class TrainService:
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:
             receipt=self._compute.release(lease)
-        return TrainResult(candidate,result,receipt,tail)
+        return TrainResult(candidate,result,receipt,tail,data_filter)
+
+    def _length_filter_note(self,plan,lease):
+        """What the plan's sequence-length filter recorded, or None.
+
+        Fetched whether or not the training command succeeded, because the case
+        the count explains best is the job that stopped early because too much
+        of the dataset did not fit. It is evidence about the Agent's data and
+        never decides the job, so a note that cannot be read leaves the receipt
+        without it rather than failing a run that trained.
+        """
+        if not getattr(plan,'length_filter',None):return None
+        from rsiplat.training import _FILTER_NOTE
+        try:
+            body=json.loads(self._artifacts.resolve(self._compute.get(lease,_FILTER_NOTE)).read_text(encoding='utf-8'))
+        except Exception:return None
+        return body if isinstance(body,Mapping) else None
 
     def _collect_plan_output(self,plan,lease,result,parent):
         if not result.ok:return None
@@ -196,6 +218,7 @@ class TrainService:
             candidate=self._collect_plan_output(plan,lease,result,parent)
             if self._collection_observer is not None:
                 self._collection_observer(plan=plan,lease=lease,result=result,candidate=candidate)
+            data_filter=self._length_filter_note(plan,lease)
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:receipt=self._compute.release(lease)
         return TrainResult(candidate,result,receipt,tail)

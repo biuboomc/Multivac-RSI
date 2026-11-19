@@ -71,6 +71,16 @@ class TrainingPlan:
     input_paths: Mapping[str,str] = field(default_factory=dict)
     output_path: str = '/job/training/output'
     output_type: str = 'directory'
+    #: Optional. When present, the bootstrap measures every dataset row with
+    #: the unit's own tokenizer and chat template before the trainer starts,
+    #: drops the rows that do not fit the trainer's sequence length -- rather
+    #: than letting it truncate them, which removes the end of a sequence --
+    #: and records the count. Absent, nothing is measured and nothing changes,
+    #: which is every adapter that does not declare it.
+    #:
+    #: ``{'dataset_input': name, 'tokenizer_input': name, 'max_length': int,
+    #: 'text_field': str, 'max_dropped_fraction': float}``.
+    length_filter: Mapping[str,object] | None = None
     executor_sha256: str = field(init=False)
 
     def __post_init__(self):
@@ -102,7 +112,8 @@ class TrainingPlan:
             raise ValueError('training output type must be directory or file')
         paths=[_training_path(self.input_paths.get(name,'/job/training/inputs/'+name)) for name in self.inputs]
         paths.append(_training_path(self.output_path))
-        reserved=[PurePosixPath('/job/training/request.json'),PurePosixPath('/job/training/config')]
+        reserved=[PurePosixPath('/job/training/request.json'),PurePosixPath('/job/training/config'),
+                  PurePosixPath(_FILTERED_DIR),PurePosixPath(_FILTER_NOTE)]
         def overlaps(first,second):return first==second or first in second.parents or second in first.parents
         if (any(overlaps(first,second) for index,first in enumerate(paths) for second in paths[index+1:])
             or any(overlaps(path,guard) for path in paths for guard in reserved)):
@@ -123,6 +134,21 @@ class TrainingPlan:
         object.__setattr__(self,'json_inputs',tuple(self.json_inputs))
         if not isinstance(self.metadata,Mapping):raise ValueError('training metadata must be an object')
         object.__setattr__(self,'metadata',freeze_json(self.metadata))
+        if self.length_filter is not None:
+            spec=self.length_filter
+            if not isinstance(spec,Mapping) or set(spec)-_FILTER_FIELDS or not _FILTER_REQUIRED<=set(spec):
+                raise ValueError('training length_filter takes '+', '.join(sorted(_FILTER_FIELDS)))
+            for name in ('dataset_input','tokenizer_input'):
+                if spec[name] not in self.inputs or not self.inputs[spec[name]].is_dir:
+                    raise ValueError('training length_filter must name declared directory inputs')
+            if type(spec['max_length']) is not int or spec['max_length']<=0:
+                raise ValueError('training length_filter max_length must be a positive integer')
+            fraction=spec.get('max_dropped_fraction',0.0)
+            if type(fraction) not in (int,float) or not math.isfinite(fraction) or not 0.0<=fraction<=1.0:
+                raise ValueError('training length_filter max_dropped_fraction is a fraction')
+            if 'text_field' in spec and (not isinstance(spec['text_field'],str) or not spec['text_field'].strip()):
+                raise ValueError('training length_filter text_field must be a column name')
+            object.__setattr__(self,'length_filter',freeze_json(spec))
         object.__setattr__(self,'executor_sha256',hashlib.sha256(TRAINING_BOOTSTRAP.encode()).hexdigest())
         json.dumps(self.to_dict(),allow_nan=False)
 
@@ -139,7 +165,8 @@ class TrainingPlan:
             'inputs':{key:asdict(value) for key,value in self.inputs.items()},'command':list(self.command),'lease':lease,'json_inputs':list(self.json_inputs),
             'python':self.python,'env':thaw_json(self.env),'dependencies':thaw_json(self.dependencies),
             'metadata':thaw_json(self.metadata),'output_subdir':self.output_subdir,'executor_sha256':self.executor_sha256,
-            'input_paths':thaw_json(self.input_paths),'output_path':self.output_path,'output_type':self.output_type}
+            'input_paths':thaw_json(self.input_paths),'output_path':self.output_path,'output_type':self.output_type,
+            'length_filter':thaw_json(self.length_filter) if self.length_filter is not None else None}
 
     @property
     def sha256(self):
@@ -148,14 +175,20 @@ class TrainingPlan:
     @classmethod
     def from_dict(cls,value):
         required={'schema_version','adapter','algorithm','inputs','command','lease','json_inputs','python','env','dependencies','metadata','output_subdir','executor_sha256','input_paths','output_path','output_type'}
-        if not isinstance(value,Mapping) or set(value)!=required or value['schema_version']!='rsiplat.training_plan.v3':
+        # ``length_filter`` is optional in a retained plan rather than
+        # required: a plan written before it existed is still a plan of this
+        # shape, and it is already refused one line further down by its
+        # executor digest, which is the one reason that needs explaining.
+        if (not isinstance(value,Mapping) or set(value)-{'length_filter'}!=required
+                or value['schema_version']!='rsiplat.training_plan.v3'):
             raise ValueError('retained training plan schema differs')
         lease=dict(value['lease']);lease['role']=Role(lease['role'])
         plan=cls(adapter=value['adapter'],algorithm=value['algorithm'],
             inputs={name:ArtifactRef(**ref) for name,ref in value['inputs'].items()},command=tuple(value['command']),
             lease=LeaseSpec(**lease),json_inputs=tuple(value['json_inputs']),python=value['python'],env=value['env'],
             dependencies=value['dependencies'],metadata=value['metadata'],output_subdir=value['output_subdir'],
-            input_paths=value['input_paths'],output_path=value['output_path'],output_type=value['output_type'])
+            input_paths=value['input_paths'],output_path=value['output_path'],output_type=value['output_type'],
+            length_filter=value.get('length_filter'))
         if plan.executor_sha256!=value['executor_sha256']:raise ValueError('retained training executor differs')
         return plan
 
@@ -229,9 +262,218 @@ def prepare_training_request(adapter,*,policy,changes,model,data,artifacts):
                                  'requested_model_sha256':model.sha256,'requested_data_sha256':data.sha256})
 
 
+#: Where the filter writes, inside the unit. Reserved against plan inputs so
+#: no adapter can bind an input over them.
+_FILTERED_DIR='/job/training/filtered'
+_FILTER_NOTE='/job/training/length_filter.json'
+#: ``TrainingPlan.length_filter``'s accepted keys.
+_FILTER_REQUIRED=frozenset({'dataset_input','tokenizer_input','max_length'})
+_FILTER_FIELDS=_FILTER_REQUIRED|{'text_field','max_dropped_fraction'}
+
+#: The sequence-length filter, as a program rather than as more of the
+#: bootstrap: it has to import transformers, load a tokenizer and sometimes an
+#: image processor, and that does not belong in the compact executor every
+#: adapter shares. It is embedded into the bootstrap below as a JSON-encoded
+#: literal, so the escaping is the encoder's business and not a reader's, and
+#: it runs in the unit under the plan's own interpreter.
+LENGTH_FILTER_SOURCE='''"""Drop the training samples that do not fit the recipe's sequence length.
+
+This runs inside the training unit, with the unit's own tokenizer, chat
+template and image processor, because that is the only place where "how long is
+this sample" has an answer. The number depends on the checkpoint's tokenizer,
+on the chat template the trainer applies, and -- for a sample carrying images
+-- on the image processor: one 1920x1080 screenshot of a desktop trajectory is
+some thousands of tokens on its own.
+
+A trainer handed a sample longer than its sequence length truncates it, and
+truncation removes the end of the sequence, which is the part being learned.
+Nothing reports it: the loss on a truncated prefix looks like a loss. So a
+sample that does not fit is dropped and counted here instead, and the count,
+the longest sample seen and which rows went are written to a note the job's
+receipt carries.
+
+The dataset input is never modified. When nothing is dropped the trainer reads
+the verified input itself; only when something is dropped is a filtered copy
+written, and the note says so, so the bootstrap can rebind the dataset path to
+it. Rows are removed whole -- never edited, never reordered.
+
+Measured as the trainer measures it, by row shape, so the three shapes here are
+the three SFTTrainer accepts: a messages row, a prompt-and-completion row, and
+a plain-text row under the column dataset_text_field names.
+"""
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+SUFFIXES = (".jsonl", ".json")
+
+
+def fail(message):
+    sys.stderr.write("length filter: " + message + chr(10))
+    raise SystemExit(3)
+
+
+def records(path):
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".jsonl":
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+    body = json.loads(text)
+    return body if isinstance(body, list) else [body]
+
+
+def flat(ids):
+    """One row's ids, whatever nesting the tokenizer or processor returned."""
+    while isinstance(ids, (list, tuple)) and ids and isinstance(ids[0], (list, tuple)):
+        ids = ids[0]
+    if not isinstance(ids, (list, tuple)):
+        ids = list(ids)
+    return ids
+
+
+def carries_image(messages):
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and (str(part.get("type") or "").startswith("image")
+                                               or "image" in part or "image_url" in part):
+                    return True
+    return False
+
+
+class Measure:
+    """The token count the trainer will see, by the row's own shape."""
+
+    def __init__(self, path):
+        try:
+            from transformers import AutoProcessor, AutoTokenizer
+        except Exception as error:
+            fail("transformers is not importable in this unit: " + str(error)[:200])
+        self._auto_processor = AutoProcessor
+        self.tokenizer = AutoTokenizer.from_pretrained(path)
+        self.path = path
+        self._processor = None
+
+    @property
+    def processor(self):
+        if self._processor is None:
+            # Only loaded when a row actually carries an image: a text-only
+            # dataset must not need a vision processor to be measurable.
+            self._processor = self._auto_processor.from_pretrained(self.path)
+        return self._processor
+
+    def text(self, value):
+        return len(flat(self.tokenizer(str(value), add_special_tokens=True)["input_ids"]))
+
+    def conversation(self, messages):
+        if carries_image(messages):
+            # The processor expands each image into its own token span; a count
+            # taken without it would be short by thousands of tokens per
+            # screenshot, which is the whole reason this file exists.
+            out = self.processor.apply_chat_template(
+                messages, tokenize=True, return_dict=True, add_generation_prompt=False)
+            return len(flat(out["input_ids"]))
+        return len(flat(self.tokenizer.apply_chat_template(
+            messages, tokenize=True, add_generation_prompt=False)))
+
+    def row(self, record, text_field):
+        if "messages" in record:
+            return self.conversation(record["messages"])
+        if "prompt" in record and "completion" in record:
+            prompt, completion = record["prompt"], record["completion"]
+            if isinstance(prompt, list) or isinstance(completion, list):
+                turns = list(prompt if isinstance(prompt, list) else [prompt])
+                turns += list(completion if isinstance(completion, list) else [completion])
+                return self.conversation(turns)
+            return self.text(prompt) + self.text(completion)
+        if text_field in record:
+            return self.text(record[text_field])
+        fail("a dataset row satisfies none of the shapes the trainer accepts")
+
+
+def main():
+    if len(sys.argv) != 6:
+        fail("argv is spec, dataset, filtered, note, tokenizer")
+    spec = json.loads(sys.argv[1])
+    dataset, filtered, note = Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+    tokenizer_path = sys.argv[5]
+    max_length = int(spec["max_length"])
+    text_field = str(spec.get("text_field") or "text")
+    threshold = float(spec.get("max_dropped_fraction") or 0.0)
+    if max_length <= 0:
+        fail("max_length must be positive")
+    if not 0.0 <= threshold <= 1.0:
+        fail("max_dropped_fraction is a fraction between 0 and 1")
+
+    files = sorted(path for path in dataset.rglob("*")
+                   if path.is_file() and path.suffix in SUFFIXES)
+    if not files:
+        fail("the dataset directory holds no " + " or ".join(SUFFIXES) + " file")
+
+    measure = Measure(tokenizer_path)
+    kept, dropped, longest = [], [], 0
+    for path in files:
+        for index, record in enumerate(records(path)):
+            if not isinstance(record, dict):
+                fail("a dataset row is not a JSON object")
+            length = measure.row(record, text_field)
+            longest = max(longest, length)
+            if length > max_length:
+                dropped.append({"file": path.name, "row": index, "tokens": length})
+            else:
+                kept.append(record)
+
+    total = len(kept) + len(dropped)
+    if not total:
+        fail("the dataset holds no rows")
+    fraction = len(dropped) / total
+    body = {"max_length": max_length, "samples": total, "kept": len(kept),
+            "longest_sample_tokens": longest, "max_dropped_fraction": threshold,
+            "dropped_over_length": {"count": len(dropped), "fraction": fraction,
+                                    # Enough to find them, bounded so a wholly
+                                    # over-length dataset cannot fill a receipt.
+                                    "rows": dropped[:64],
+                                    "longest_dropped_tokens": max((item["tokens"] for item in dropped),
+                                                                  default=0)},
+            "rebound": bool(dropped)}
+    if dropped:
+        filtered.mkdir(parents=True, exist_ok=True)
+        target = filtered / "data.jsonl"
+        payload = chr(10).join(json.dumps(record, ensure_ascii=False, allow_nan=False)
+                               for record in kept) + chr(10)
+        target.write_text(payload, encoding="utf-8")
+        body["filtered_path"] = str(target)
+        body["filtered_sha256"] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    note.write_text(json.dumps(body, ensure_ascii=False, allow_nan=False, indent=1),
+                    encoding="utf-8")
+
+    if fraction > threshold:
+        # Written first, then refused: the count is what explains the refusal,
+        # and a job that trained on a silently shrunken set would report a
+        # number nobody could compare with anything.
+        fail("dropped " + str(len(dropped)) + " of " + str(total) + " samples for being longer than "
+             + str(max_length) + " tokens (longest " + str(longest) + "), above the configured "
+             "max_dropped_fraction " + str(threshold) + ". Raise the recipe's sequence length or "
+             "build samples that fit it; the trainer would have truncated these, and truncation "
+             "removes the end of the sequence")
+    if not kept:
+        fail("every sample was dropped")
+
+
+main()
+'''
+
+
 # The bootstrap is framework-independent. It checks artifact identities, binds
 # logical paths inside the unit and launches one configured training command.
-TRAINING_BOOTSTRAP='''import hashlib,json,os,pathlib,re,subprocess,sys
+#
+# ``filter_source`` is the one placeholder: the real program is substituted in
+# below, which is also what ``executor_sha256`` ends up covering.
+_BOOTSTRAP_TEMPLATE='''import hashlib,json,os,pathlib,re,subprocess,sys
+filter_source=''
 request=pathlib.Path(sys.argv[1]).resolve();root=request.parent
 plan=json.loads(request.read_text(encoding='utf-8'))
 if plan.get('schema_version')!='rsiplat.training_plan.v3':raise RuntimeError('training plan schema differs')
@@ -281,11 +523,24 @@ def expand_env(value):
         if token in text:text=text.replace(token,bound)
     if text.startswith(('{input:','{config:')):raise RuntimeError('unknown training path binding')
     return text
+env=os.environ.copy();env.update({k:expand_env(v) for k,v in plan['env'].items()});env['PYTHONDONTWRITEBYTECODE']='1'
+# Before the recipe is written, because the recipe is what names the dataset:
+# a filter that dropped rows leaves the kept ones in its own directory and the
+# dataset binding points there instead. Nothing is dropped and nothing is
+# rebound unless the plan asked for this.
+spec=plan.get('length_filter')
+if spec:
+    data='{input:'+spec['dataset_input']+'}';model='{input:'+spec['tokenizer_input']+'}'
+    kept=str(bound_path('/job/training/filtered'));note=bound_path('/job/training/length_filter.json')
+    scan=subprocess.run([plan['python'],'-c',filter_source,json.dumps(spec),bindings[data],kept,str(note),bindings[model]],
+                        cwd=root,env=env,capture_output=True,text=True,check=False)
+    sys.stderr.write(scan.stderr[-8192:])
+    if scan.returncode:raise RuntimeError('training data does not fit the configured sequence length')
+    if json.loads(note.read_text(encoding='utf-8')).get('rebound'):bindings[data]=kept
 (root/'config').mkdir(exist_ok=True)
 for name in plan['json_inputs']:
     value=json.loads(input_path(name).read_text(encoding='utf-8'))
     (root/'config'/(name+'.json')).write_text(json.dumps(expand(value),ensure_ascii=False,allow_nan=False),encoding='utf-8')
-env=os.environ.copy();env.update({k:expand_env(v) for k,v in plan['env'].items()});env['PYTHONDONTWRITEBYTECODE']='1'
 probe='import json,sys;from importlib.metadata import version;print(json.dumps({name:version(name) for name in json.loads(sys.argv[1])}))'
 def versions():
     result=subprocess.run([plan['python'],'-c',probe,json.dumps(list(plan['dependencies']))],cwd=root,env=env,capture_output=True,text=True,check=False)
@@ -298,3 +553,7 @@ if result.returncode:sys.exit(result.returncode)
 verify()
 if versions()!=observed:raise RuntimeError('training dependency version changed')
 '''
+
+#: The executor as it actually runs, with the filter program embedded. This is
+#: what ``TrainingPlan.executor_sha256`` is the digest of.
+TRAINING_BOOTSTRAP=_BOOTSTRAP_TEMPLATE.replace("filter_source=''",'filter_source='+json.dumps(LENGTH_FILTER_SOURCE),1)

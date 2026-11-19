@@ -349,7 +349,7 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 - 另外 5 个能 push 的 checkout 没装 pre-push 钩子，它们的 HEAD 仍带 358–612 个含站点值的文件；
   装法 `cd <checkout> && scripts/install_git_hooks.sh`（见[部署指南](DEPLOYMENT_GUIDE.md) §3.1）。
 
-## 五、2026-11-19 改了训练引导程序：改动之前保留的训练计划读不回来
+## 五、2026-11-19 改了训练引导程序（一次，两个原因）：改动之前保留的训练计划读不回来
 
 `TrainingPlan.executor_sha256` 是 `TRAINING_BOOTSTRAP` 全文的 sha256（`src/rsiplat/training.py`）。
 那段引导程序是**框架无关的一份**，每个训练适配器的单元跑的都是它。所以对它的任何一次改动——
@@ -359,10 +359,21 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 这是设计如此：摘要存在的理由就是「一份计划不会在它没被核对过的程序下被重放」。这里记下它的
 后果，因为后果是操作性的而不是理论性的。
 
-- **这次改的是什么**：把引导程序里的 `expand` 拆成 `expand` 和 `expand_env`，让「在字符串内部
-  替换路径绑定」只发生在环境变量值上（PYTHONPATH 要把平台目录放在配置自己的值前面）。别处恢复
-  成「整个值相等才替换」——recipe 的提示模板里 `{output}` 是一个花括号字段而不是路径，命令元素
-  可能是程序正文或 JSON。
+- **这次改的是什么（两件，同一次）**：
+  1. 把引导程序里的 `expand` 拆成 `expand` 和 `expand_env`，让「在字符串内部替换路径绑定」只
+     发生在环境变量值上（PYTHONPATH 要把平台目录放在配置自己的值前面）。别处恢复成「整个值相等
+     才替换」——recipe 的提示模板里 `{output}` 是一个花括号字段而不是路径，命令元素可能是程序
+     正文或 JSON。
+  2. 加了**序列长度预扫**：计划可以声明 `length_filter`，引导程序就在训练命令之前、用单元自己的
+     tokenizer 和 chat template（带图的样本还要用图像处理器）量每一行的 token 数，把放不进
+     `max_length` 的行**丢掉并计数**，而不是让 trainer 去截断。截断砍掉的是序列末尾，也就是要学
+     的那部分，而且截断前缀上的 loss 看起来就是 loss——没有任何东西会报出来。丢弃比例超过
+     `max_dropped_fraction`（默认 0.0）时作业**显式失败**，而不是在一个悄悄缩小了的数据集上训练。
+     计数写进作业的 `state.json`（`data_length_filter`），`LENGTH_FILTER_SOURCE` 以 JSON 字面量
+     嵌进引导程序，所以摘要盖的就是真正跑的那份程序。
+  这两件事**合在一次改动里**，是故意的：摘要移动一次就会拒掉所有保留计划，移动两次就是拒两遍。
+  促成第 2 件的具体事实是 OSWorld 权重那条链的 recipe 里 `max_length` 是 4096，而一张
+  1920×1080 截图单独就是 2042 token、一步要发四张。
 - **影响范围**：所有适配器，不只 trl——`trl`、`ms_swift`、`python_method`、`self_lora`、
   `pinned_program` 的保留计划一样读不回来；活着的作业和终态作业一样；两条 research_recovery
   路径一样。
@@ -371,5 +382,11 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
   成立，而这正是这个摘要能说明问题的前提。
 - **操作上怎么办**：这次改动之后，不要用改动之前保留的计划 resume；重新提交一份请求，或者从那条
   运行自己的 launch snapshot 起。
+- **`length_filter` 本身是可选的**：`TrainingPlan.from_dict` 把它当可选键读（改动之前保留的
+  计划在形状上仍然是这个形状），所以拒绝那些计划的理由只有一个——executor 摘要，而不是两个。
+  没有声明它的适配器什么都不会多跑。
 - `tests/test_training_bootstrap_identity.py` 把这几句话钉住：摘要就是引导程序本身、旧摘要被
   拒绝、拒绝与适配器无关、匹配的摘要能来回读、以及本文确实写了这件事。
+  `tests/test_training_length_filter.py` 用一个桩 `transformers`（图像一张记 2042 token，就是
+  实测值）跑**真的那份**预扫程序：丢弃、计数、阈值失败、以及多轮和带图样本是按 trainer 看到的
+  样子量的。

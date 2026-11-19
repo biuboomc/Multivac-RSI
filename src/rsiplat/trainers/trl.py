@@ -237,10 +237,20 @@ class TrlSftAdapter:
     command: tuple[str,...] | None = None
     env: Mapping[str,str] = field(default_factory=dict)
     triton_cache_manager: str = 'native'
+    #: How much of the dataset may be dropped for not fitting the recipe's
+    #: ``max_length`` before the job refuses to train. Zero -- any drop at all
+    #: is a refusal -- because a recipe whose sequence length is derived from
+    #: what the evaluation allows should have nothing to drop, so a drop is a
+    #: fact about the submitted data rather than routine trimming.
+    max_dropped_fraction: float = 0.0
 
     def __post_init__(self):
         if self.triton_cache_manager not in ('native','same_directory'):
             raise ValueError('triton_cache_manager must be native or same_directory')
+        if (type(self.max_dropped_fraction) not in (int,float)
+                or not 0.0<=float(self.max_dropped_fraction)<=1.0):
+            raise ValueError('max_dropped_fraction is a fraction between 0 and 1')
+        object.__setattr__(self,'max_dropped_fraction',float(self.max_dropped_fraction))
         if not isinstance(self.version,str) or not self.version.strip():raise ValueError('TRL version must be pinned')
         if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.TRAIN:raise ValueError('TRL requires a TRAIN resource request')
         pins=dict(self.dependencies)
@@ -318,6 +328,21 @@ class TrlSftAdapter:
     def _output_is_full_model(self,recipe):
         return not bool(recipe.get('use_peft'))
 
+    def _length_filter(self,recipe):
+        """The sequence-length filter this recipe implies, or None.
+
+        A recipe with no ``max_length`` states no sequence length, and there is
+        then nothing to measure a sample against: SFTTrainer's own default
+        applies and this adapter does not guess at it. A recipe that does state
+        one gets every row measured with the unit's tokenizer and chat template
+        before the trainer starts.
+        """
+        value=recipe.get('max_length')
+        if type(value) is not int or value<=0:return None
+        return {'dataset_input':'data','tokenizer_input':'model','max_length':value,
+                'text_field':self._text_field(recipe),
+                'max_dropped_fraction':self.max_dropped_fraction}
+
     def prepare(self,*,model: ArtifactRef,data: ArtifactRef,recipe: Mapping[str,object],artifacts):
         if not isinstance(model,ArtifactRef) or not model.is_dir:
             raise ValueError('TRL requires a model directory artifact')
@@ -359,6 +384,7 @@ class TrlSftAdapter:
             inputs[_COMPAT_INPUT]=artifacts.add_path(compat,_COMPAT_INPUT)
         return TrainingPlan('trl','sft',inputs,self.command,self.lease,
             json_inputs=('recipe',),python=self.python,env=self.plan_env,dependencies=self.dependencies,
+            length_filter=self._length_filter(prepared),
             metadata={'recipe_sha256':ref.sha256,
                       'output_format':'hf-full-model' if self._output_is_full_model(prepared) else 'peft-adapter'})
 
@@ -385,6 +411,8 @@ class TrlSftAdapter:
             raise ValueError('training recipe managed paths or flags were rebound')
         if set(body)&set(_REFUSED) or 'env' in body:
             raise ValueError('training recipe reintroduced a refused field')
+        if thaw_json(plan.length_filter) != self._length_filter(body):
+            raise ValueError('training sequence-length filter differs from the selected environment')
         if plan.metadata.get('output_format')!=('hf-full-model' if self._output_is_full_model(body) else 'peft-adapter'):
             raise ValueError('training recipe PEFT selection differs from the declared output format')
 
