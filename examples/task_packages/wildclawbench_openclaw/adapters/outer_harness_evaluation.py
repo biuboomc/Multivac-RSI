@@ -499,9 +499,19 @@ class WildClawBenchOuterHarnessAdapter:
                 round_dir, baseline = ((None, self._baseline_receipt()) if paired is None else paired)
                 metrics["overall_score_gain"] = metrics["overall_score"] - float(
                     baseline["metrics"]["overall_score"])
+                # An outer round keeps its target tasks' records one level
+                # down, under ``target_evaluation``, whichever way the
+                # reference round was named: the receipt's own directory
+                # (``baseline_round_dir``) when the protocol named no pairing,
+                # and the named round otherwise. Reading the round directory
+                # itself found no task records at all, so every gate
+                # submission and every report target reported a paired gain of
+                # 0.0 over 0 tasks -- "nothing was compared" printed as "no
+                # change", which are different answers to the only question
+                # the Agent is asking.
+                reference_round = baseline_round_dir(baseline) if round_dir is None else Path(round_dir)
                 metrics[PAIRED_GAIN], paired_tasks = paired_scored_gain(
-                    outcome.results,
-                    baseline_round_dir(baseline) if round_dir is None else Path(round_dir) / "target_evaluation")
+                    outcome.results, reference_round / "target_evaluation")
         generated = outcome.builder_manifest.get("generated_harness", {})
         metadata = {
             "tasks": len(outcome.results),

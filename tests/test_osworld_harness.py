@@ -1114,6 +1114,54 @@ def test_a_pairing_the_protocol_names_badly_is_refused(tmp_path):
         _score({"receipt_label": "other", "run_dir": str(other)}, "c")
 
 
+def test_an_outer_round_with_no_named_pairing_still_finds_the_reference_tasks(tmp_path):
+    """The records are one level down, under ``target_evaluation``, not in the round dir.
+
+    Every gate submission is scored through this path -- the gate names no
+    pairing -- and so is every ``final.report_targets`` scoring. Reading the
+    round directory itself found no task records at all, so all of them
+    reported ``paired_scored_gain: 0.0`` over ``paired_scored_tasks: 0``:
+    "nothing was compared" printed as "no change", two different answers to
+    the only question the Agent is asking.
+    """
+    outer = _outer_module()
+    runner = _runner_module()
+    baseline, candidate = _target_harness(tmp_path / "baseline"), _target_harness(tmp_path / "candidate")
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "outer-baseline-digest" if Path(path) == baseline else "outer-candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            score = 0.4 if baseline else 0.7
+            # The real outer scorer runs the target tasks one level down,
+            # under ``<round>/target_evaluation``, and each task's record
+            # lands there.
+            task = Path(run_dir) / "target_evaluation" / "task-chrome"
+            task.mkdir(parents=True, exist_ok=True)
+            (task / runner.TASK_RECORD_FILE).write_text(json.dumps({
+                "schema_version": runner.TASK_RECORD_SCHEMA, "task_id": "unit-task", "score": score,
+                "scored": True, "domain": "chrome"}), encoding="utf-8")
+            return outer.OuterHarnessScore(
+                (runner.TaskResult("chrome", "unit-task", score, True, 2, 0.1, None),),
+                {"status": "ok", "turn_status": "ok",
+                 "generated_harness": {"files": ["AGENTS.md"], "size_bytes": 32}})
+
+    adapter = outer.OsWorldOuterHarnessAdapter(
+        FakeScorer(), fingerprint="outer-fp", split="unit",
+        baseline_receipt_path=tmp_path / "baseline-receipt.json")
+    adapter.score(baseline, {"split": "unit", "execution_context": {
+        "purpose": "reference", "candidate_sha256": "outer-baseline-digest"}},
+        run_dir=tmp_path / "reference")
+    receipt = adapter.score(candidate, {"split": "unit", "execution_context": {
+        "purpose": "candidate", "candidate_sha256": "outer-candidate-digest"}},
+        run_dir=tmp_path / "candidate-eval")
+    assert receipt.metrics["paired_scored_gain"] == pytest.approx(0.3)
+    assert receipt.metadata["paired_scored_tasks"] == 1
+
+
 def test_an_outer_osworld_builder_that_runs_out_of_its_own_time_scores_zero_and_measures_nothing(tmp_path):
     """The same verdict as the target runner's, so the two cannot disagree."""
     outer = _outer_module()
