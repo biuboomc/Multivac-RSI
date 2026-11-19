@@ -456,15 +456,20 @@ class EvalBroker:
     #: Host-side report on each candidate, called with ``attempt_id``,
     #: ``path`` (the frozen candidate), ``run_root``, ``previous`` and
     #: ``previous_label`` (the candidate before it, or the baseline
-    #: reference); what it returns is the Agent's feedback under
-    #: ``practice_carryover``. A report, never a refusal: it changes no score,
-    #: and a scan that raises is recorded and the round completes. It runs on
-    #: its own thread from the moment the candidate is frozen, beside the
-    #: evaluation and outside ``_evaluation_result_lock``; the round waits
-    #: for it at most ``candidate_scan_wait`` seconds when it completes, and
-    #: says ``not_scanned`` (still running) past that. None (every session
-    #: before it, and the final protocol) scans nothing. The configured task
-    #: setup binds :func:`rsiplat.practice_carryover.round_scanner`.
+    #: reference) and ``values_disclosed`` (whether the target's feedback
+    #: shows the measured figure: :meth:`_measured_values_disclosed`). It
+    #: returns ``publish`` -- a callable that records the scan and returns the
+    #: Agent's feedback under ``practice_carryover`` -- or that feedback
+    #: itself. A report, never a refusal: it changes no score, and a scan that
+    #: raises is recorded and the round completes. It runs on its own thread
+    #: from the moment the evaluation launched, beside it and outside
+    #: ``_evaluation_result_lock``; ``publish`` is called only when the round
+    #: completes, so a failed or refused round records nothing. The round waits
+    #: for the scan at most ``candidate_scan_wait`` seconds and says
+    #: ``not_scanned`` (still running) past that; the scan then publishes when
+    #: it finishes. None (every session before it, and the final protocol)
+    #: scans nothing. The configured task setup binds
+    #: :func:`rsiplat.practice_carryover.round_scanner`.
     candidate_scan: Any = None
     candidate_scan_wait: float = 2.0
     _candidate_scans: dict = field(default_factory=dict, repr=False)
@@ -2373,7 +2378,6 @@ class EvalBroker:
                 candidate_ref=candidate_ref,
                 payload_path=(None if rel is None else str(rel)),
             )
-            self._start_candidate_scan(record)
             if self.evaluation_backend is not None:
                 target = thaw_json(self.evaluation_target)
                 target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest, "purpose": "candidate", "requester": requester.value}
@@ -2386,6 +2390,8 @@ class EvalBroker:
                 self._pending_evaluations[aid] = {"record": record, "handle": handle, "finalized": False, "error": None}
                 self._persist_state()
                 self.monitor.note_gate("eval_started", ok=True, attempt_id=aid, evaluation_handle=handle.id, digest=digest[:16])
+                # Launched: scan beside it. A round refused before this point is never scanned.
+                self._start_candidate_scan(record)
                 if not asynchronous:
                     self._observe_evaluation(self._pending_evaluations[aid], self.evaluation_backend.wait(handle))
                 state = self.attempt_status({"attempt_id": aid})
@@ -2441,32 +2447,56 @@ class EvalBroker:
             rid = baseline.get("reference_id") if isinstance(baseline, Mapping) else None
             if rid and rid in self._reference_candidates:
                 previous, label = Path(self._reference_candidates[rid][0]), "reference " + str(rid)
-        holder: dict[str, Any] = {"done": threading.Event(), "result": None}
+        holder: dict[str, Any] = {"computed": threading.Event(), "lock": threading.Lock(), "wanted": False,
+                                  "publish": None, "result": None}
         aid, run_root = record.attempt_id, self._run_root()
+        disclosed = self._measured_values_disclosed()
 
         def run() -> None:
             try:
-                holder["result"] = scan(attempt_id=aid, path=Path(str(frozen)), run_root=run_root,
-                                        previous=previous, previous_label=label)
+                scanned = scan(attempt_id=aid, path=Path(str(frozen)), run_root=run_root,
+                               previous=previous, previous_label=label, values_disclosed=disclosed)
+                publish = scanned if callable(scanned) else (lambda: scanned)
             except Exception as error:  # noqa: BLE001 -- a report that failed must not take the round with it
-                self.monitor.note_gate("practice_carryover_scan", ok=False, label="gate", attempt_id=aid,
-                                       status="error", error="%s: %s" % (type(error).__name__, error))
-                from rsiplat.practice_carryover import AGENT_NOTE_ERROR
-                holder["result"] = {"status": "error", "note": AGENT_NOTE_ERROR, "report_only": True}
-            finally:
-                holder["done"].set()
+                reason = "%s: %s" % (type(error).__name__, error)
+
+                def publish():
+                    self.monitor.note_gate("practice_carryover_scan", ok=False, label="gate", attempt_id=aid,
+                                           status="error", error=reason)
+                    from rsiplat.practice_carryover import AGENT_NOTE_ERROR
+                    return {"status": "error", "note": AGENT_NOTE_ERROR, "report_only": True}
+            with holder["lock"]:
+                holder["publish"] = publish
+                go = holder["wanted"]
+            holder["computed"].set()
+            if go:
+                # The round completed while this scan ran: it records itself now.
+                self._publish_scan(holder, aid)
 
         self._candidate_scans[aid] = holder
         threading.Thread(target=run, name="practice-carryover-" + aid, daemon=True).start()
         return holder
 
+    def _publish_scan(self, holder: dict[str, Any], aid: str) -> dict[str, Any]:
+        try:
+            holder["result"] = holder["publish"]()
+        except Exception as error:  # noqa: BLE001 -- recording a report must not take the round with it
+            self.monitor.note_gate("practice_carryover_scan", ok=False, label="gate", attempt_id=aid,
+                                   status="error", error="%s: %s" % (type(error).__name__, error))
+            from rsiplat.practice_carryover import AGENT_NOTE_ERROR
+            holder["result"] = {"status": "error", "note": AGENT_NOTE_ERROR, "report_only": True}
+        return holder["result"]
+
     def _scan_candidate(self, record: SubmitRecord) -> dict[str, Any] | None:
         """The Agent's feedback from ``record``'s scan, waiting for it ``candidate_scan_wait`` s at most.
 
-        A round restored after a restart has no scan running; it starts one
+        Called when the round completes, which is what lets the scan record
+        itself: before this, it has only computed. A round with no scan running
+        -- one scored synchronously, or restored after a restart -- starts one
         here (the scan answers from its report when one was already written).
-        A scan still running past the wait is ``not_scanned`` in the feedback;
-        it writes its report and journal row when it finishes.
+        A scan still running past the wait is ``not_scanned`` in the feedback
+        and records itself when it finishes. Exactly one of this call and the
+        scan's own thread records it.
         """
         holder = self._candidate_scans.pop(record.attempt_id, None)
         if holder is None:
@@ -2474,10 +2504,14 @@ class EvalBroker:
             self._candidate_scans.pop(record.attempt_id, None)
         if holder is None:
             return None
-        if not holder["done"].wait(max(0.0, float(self.candidate_scan_wait))):
+        holder["computed"].wait(max(0.0, float(self.candidate_scan_wait)))
+        with holder["lock"]:
+            holder["wanted"] = True
+            ready = holder["publish"] is not None
+        if not ready:
             from rsiplat.practice_carryover import SCAN_PENDING
             return {"status": "not_scanned", "report_only": True, "reason": SCAN_PENDING}
-        return holder["result"]
+        return self._publish_scan(holder, record.attempt_id)
 
     def _stamp_observation(self, attempt_id: str, run_dir: Path) -> dict[str, Any]:
         """Write the observation digest beside one evaluation's receipt; the journal fields."""

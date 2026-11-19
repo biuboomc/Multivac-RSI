@@ -1327,7 +1327,9 @@ class ConfiguredTaskSetup:
         # practice instances, and its feedback says so -- a report, never a
         # refusal (``rsiplat.practice_carryover.round_scanner``).
         from rsiplat import practice_carryover
-        held_out = self.final_config is not None or getattr(self.plugin, "final", None) is not None
+        # A plugin's own final is held-out only when it says so: AAR's re-reads
+        # the gate's own receipt, ai4ai's retrains and scores on the formal split.
+        held_out = self.final_config is not None or getattr(self.plugin, "final_on_held_out", False) is True
         self.broker.candidate_scan = practice_carryover.round_scanner(host.run_dir,
                                                                       journal=host.trajectory_journal(),
                                                                       held_out=held_out)
