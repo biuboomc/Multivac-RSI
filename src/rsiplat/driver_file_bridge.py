@@ -41,6 +41,18 @@ from rsiplat.driver_service import DriverServiceUnavailable
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 _MAX_ENVELOPE_BYTES = 32 << 20
 _MAX_RESPONSE_BYTES = 64 << 20
+#: What one bridge directory may hold at once, whoever wrote it (requests,
+#: claims, unread responses and anything else), and how many requests the Host
+#: serves at once. The directory sits on shared storage with no quota of its
+#: own, so the Host counts it every poll and stops at the first breach.
+_MAX_BRIDGE_FILES = 64
+_MAX_BRIDGE_BYTES = 256 << 20
+_MAX_IN_FLIGHT = 8
+_SUBDIRECTORIES = ("requests", "claims", "responses")
+
+
+class BridgeLimitExceeded(RuntimeError):
+    """The consumer side filled the bridge directory past its limits; the bridge stopped serving."""
 
 
 def _json_object(raw: bytes) -> dict[str, object]:
@@ -215,33 +227,58 @@ class SharedFileDriverBridge:
     The mounted directory is attacker-writable, so it is treated exactly like
     an untrusted network peer: names, file types, sizes, token, operation and
     request bytes are checked before forwarding anything upstream.
+
+    The directory has no quota of its own. Every poll the bridge counts it
+    first: more than ``max_files`` entries, more than ``max_bytes`` in all, a
+    request file larger than an envelope may be, or any directory below the
+    three it made is a breach. The bridge then stops serving for good, records
+    the breach in :attr:`limit_breach` and calls ``on_limit`` once; whoever
+    runs the consumer decides what the breach costs it. At most
+    ``max_in_flight`` requests are served at once; the rest wait unclaimed.
+
+    ``private`` makes the directories ``0700``: only the bridge's own uid (the
+    Host's) may enter them, so a consumer that runs its relay as that uid and
+    its untrusted process as another keeps that process out of the directory
+    altogether. The default stays ``0777`` for consumers that cannot.
     """
 
     def __init__(self, driver, *, api_key: str, scope_id: str, root_parent: str | Path,
                  max_body_bytes: int = 16 << 20, poll_s: float = 0.02,
                  on_failure: Callable[..., None] | None = None,
-                 on_rejection: Callable[..., None] | None = None):
+                 on_rejection: Callable[..., None] | None = None,
+                 on_limit: Callable[..., None] | None = None,
+                 max_files: int = _MAX_BRIDGE_FILES, max_bytes: int = _MAX_BRIDGE_BYTES,
+                 max_in_flight: int = _MAX_IN_FLIGHT, private: bool = False):
         if not api_key or not scope_id:
             raise ValueError("shared driver bridge requires a scoped credential and scope")
         if type(max_body_bytes) is not int or not 1 <= max_body_bytes <= _MAX_ENVELOPE_BYTES:
             raise ValueError("shared driver bridge body limit is invalid")
         if not isinstance(poll_s, (int, float)) or poll_s <= 0:
             raise ValueError("shared driver bridge poll interval is invalid")
+        for name, value, low in (("files", max_files, 1), ("bytes", max_bytes, _MAX_ENVELOPE_BYTES),
+                                 ("in-flight", max_in_flight, 1)):
+            if type(value) is not int or value < low:
+                raise ValueError("shared driver bridge %s limit is invalid" % name)
+        if type(private) is not bool:
+            raise ValueError("shared driver bridge private flag must be a boolean")
         parent = Path(root_parent)
         if not parent.is_absolute() or parent.is_symlink() or not parent.is_dir():
             raise ValueError("shared driver bridge root parent must be an existing absolute directory")
         self.driver = driver
         self.api_key, self.scope_id = api_key, scope_id
         self.max_body_bytes, self.poll_s = max_body_bytes, float(poll_s)
-        self.on_failure, self.on_rejection = on_failure, on_rejection
+        self.on_failure, self.on_rejection, self.on_limit = on_failure, on_rejection, on_limit
+        self.max_files, self.max_bytes, self.max_in_flight = max_files, max_bytes, max_in_flight
+        self.limit_breach: dict[str, object] | None = None
+        mode = 0o700 if private else 0o777
         self.root = Path(tempfile.mkdtemp(prefix="rsiplat-driver-", dir=parent))
         self.requests = self.root / "requests"
         self.claims = self.root / "claims"
         self.responses = self.root / "responses"
         for directory in (self.requests, self.claims, self.responses):
-            directory.mkdir(mode=0o777)
-            directory.chmod(0o777)
-        self.root.chmod(0o777)
+            directory.mkdir(mode=mode)
+            directory.chmod(mode)
+        self.root.chmod(mode)
         self._closed = Event()
         self._thread: Thread | None = None
         self._workers: set[Thread] = set()
@@ -374,16 +411,59 @@ class SharedFileDriverBridge:
         with suppress(Exception):
             self._write_response(request_id, result)
 
+    def _census(self) -> dict[str, object] | None:
+        """The first breach of the directory's limits, or None; stops counting at the first one."""
+        files = size = 0
+        for directory in (self.root, self.requests, self.claims, self.responses):
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if directory == self.root and entry.name in _SUBDIRECTORIES:
+                        continue
+                    where = directory.name if directory != self.root else "."
+                    if entry.is_dir(follow_symlinks=False):
+                        return {"reason": "unexpected_directory", "where": where}
+                    files += 1
+                    entry_size = entry.stat(follow_symlinks=False).st_size
+                    size += entry_size
+                    if directory == self.requests and entry_size > _MAX_ENVELOPE_BYTES:
+                        return {"reason": "request_file_limit", "bytes": entry_size, "limit": _MAX_ENVELOPE_BYTES}
+                    if files > self.max_files:
+                        return {"reason": "file_count_limit", "files": files, "limit": self.max_files}
+                    if size > self.max_bytes:
+                        return {"reason": "byte_limit", "bytes": size, "limit": self.max_bytes}
+        return None
+
+    def _breach(self, breach: dict[str, object]) -> None:
+        self.limit_breach = breach
+        if self.on_limit is not None:
+            with suppress(Exception):
+                self.on_limit(**breach)
+
     def _serve(self) -> None:
         while not self._closed.is_set():
             try:
+                breach = self._census()
+                if breach is not None:
+                    self._breach(breach)
+                    break
                 entries = tuple(self.requests.iterdir())
             except OSError:
                 break
+            self._workers = {worker for worker in self._workers if worker.is_alive()}
             for path in entries:
+                if len(self._workers) >= self.max_in_flight:
+                    break
                 request_id = path.stem
                 if path.suffix != ".json" or not _REQUEST_ID.fullmatch(request_id):
                     continue
+                try:
+                    size = path.lstat().st_size
+                except OSError:
+                    continue
+                if size > _MAX_ENVELOPE_BYTES:
+                    # It may have arrived after the census; an oversized request is a breach either way.
+                    breach = {"reason": "request_file_limit", "bytes": size, "limit": _MAX_ENVELOPE_BYTES}
+                    break
                 claimed = self.claims / path.name
                 try:
                     os.replace(path, claimed)
@@ -392,6 +472,9 @@ class SharedFileDriverBridge:
                 worker = Thread(target=self._handle, args=(request_id, claimed), daemon=True)
                 self._workers.add(worker)
                 worker.start()
+            if breach is not None:
+                self._breach(breach)
+                break
             self._workers = {worker for worker in self._workers if worker.is_alive()}
             self._closed.wait(self.poll_s)
 

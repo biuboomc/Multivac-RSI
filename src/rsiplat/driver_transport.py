@@ -182,7 +182,7 @@ class BudgetedEndpoint:
 
 @contextmanager
 def budgeted_endpoint(host,driver_spec,transport,*,shared_root=None,consumer_shared_root=None,purpose='evaluator',
-                      on_failure=None,on_rejection=None):
+                      on_failure=None,on_rejection=None,on_limit=None,private_bridge=False):
     """One short-lived scoped endpoint on the Host's budgeted proxy, for any task.
 
     ``transport`` is a configured ``budgeted_proxy`` transport. With
@@ -190,7 +190,10 @@ def budgeted_endpoint(host,driver_spec,transport,*,shared_root=None,consumer_sha
     directory the consumer also sees -- for a compute lease, its
     ``host_mount_path`` -- and ``consumer_shared_root``, the same directory
     as the consumer names it (``agent_mount_path``). The bridge lives in a fresh
-    random child of it and is removed with the endpoint.
+    random child of it and is removed with the endpoint. ``on_limit`` hears
+    once when the consumer side fills the bridge directory past its limits
+    (the bridge has then stopped serving); ``private_bridge`` makes the
+    directory enterable only by the Host's uid (``SharedFileDriverBridge``).
     """
     from rsiplat.driver_file_bridge import SharedFileDriverBridge
     config=validate_transport(transport)
@@ -206,6 +209,9 @@ def budgeted_endpoint(host,driver_spec,transport,*,shared_root=None,consumer_sha
     def rejection(**fields):
         if on_rejection is not None:on_rejection(**fields)
         if journal is not None:journal.append('driver_request_rejected',purpose=purpose,**fields)
+    def limit(**fields):
+        if on_limit is not None:on_limit(**fields)
+        if journal is not None:journal.append('driver_bridge_limit',purpose=purpose,**fields)
     with configured_model_client(host,driver_spec,config,purpose=purpose) as client:
         proxy=DriverStreamProxy(client,host=config.get('listen_host','0.0.0.0'),port=config.get('port',0),
                                 on_failure=failure)
@@ -217,7 +223,8 @@ def budgeted_endpoint(host,driver_spec,transport,*,shared_root=None,consumer_sha
             consumer_root=None
             if delivery=='shared_file':
                 bridge=SharedFileDriverBridge(client,api_key=proxy.api_key,scope_id=proxy.scope_id,root_parent=shared_root,
-                                              on_failure=failure,on_rejection=rejection).start()
+                                              on_failure=failure,on_rejection=rejection,on_limit=limit,
+                                              private=private_bridge).start()
                 consumer_root=(str(bridge.root) if consumer_shared_root is None
                                else str(consumer_shared_root).rstrip('/')+'/'+bridge.root.name)
             yield BudgetedEndpoint('http://'+name+':'+str(proxy.server.server_port)+'/v1',proxy.api_key,driver_spec.model,
