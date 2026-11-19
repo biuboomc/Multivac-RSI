@@ -740,7 +740,11 @@ def test_a_second_round_may_not_write_over_the_first(tmp_path):
     refused = one.last_trajectories["refused_tasks"]
     assert one.last_trajectories["published_tasks"] == 0
     assert [item["task"] for item in refused] == ["task-os-prac-1"]
-    assert "already there" in refused[0]["detail"]
+    # The detail is deliberately truncated, so what is asserted is its start
+    # and the task it is about -- not its tail, which a long enough tmp path
+    # (a --basetemp under /data/claude-rsi-e8dc, for instance) cuts off.
+    assert refused[0]["detail"].startswith("a published OSWorld trajectory is written once")
+    assert "task-os-prac-1" in refused[0]["detail"]
 
 
 def test_one_task_s_refused_export_does_not_cost_the_round(tmp_path):
