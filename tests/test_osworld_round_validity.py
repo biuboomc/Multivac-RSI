@@ -224,8 +224,9 @@ def test_a_later_steering_signal_is_taken_from_measured_rounds_only(tmp_path):
     score(one, tmp_path, round_name="good")
     score(one, tmp_path, round_name="spoiled")
     receipt = score(one, tmp_path, round_name="steering")
-    assert receipt.metadata["pairing"]["steering_baseline"] == {
-        "kind": "mean_of_paired_bases", "n": 1, "value": 0.2}
+    baseline = dict(receipt.metadata["pairing"]["steering_baseline"])
+    baseline.pop("drift")
+    assert baseline == {"kind": "mean_of_paired_bases", "n": 1, "value": 0.2}
 
 
 def test_an_invalid_reference_round_writes_no_baseline_for_the_run_to_trust(tmp_path):

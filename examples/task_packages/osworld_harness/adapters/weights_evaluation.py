@@ -115,6 +115,22 @@ MODALITY = "vision"
 #: reach, so the receipt's record count stays the candidate's own.
 PAIRED_BASE_DIR = "paired-base"
 
+#: How far the mean of this run's same-round bases may sit from the pre-Agent
+#: reference round before the steering signal is marked as drifting.
+#:
+#: One arm's binomial sd at a base success rate around 0.2 over the ten-task
+#: gate split is sqrt(0.2 * 0.8 / 10) = 0.126, so 2 sigma is 0.25; 0.30 rounds
+#: that up, which is the same shape of bound as the ``-base`` equivalence
+#: criterion and is deliberately loose -- on ten tasks nothing tighter can be
+#: told from noise.
+#:
+#: Nothing is gated on the flag. The steering signal is still carried, because
+#: the Agent needs something to turn on, and a base that has moved is a fact
+#: about the cluster that belongs in the receipt rather than a reason to stop a
+#: run. What it buys is that a run whose gains stopped meaning the same thing
+#: says so in its own receipts instead of being reconstructed afterwards.
+BASE_DRIFT_THRESHOLD = 0.30
+
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -631,9 +647,33 @@ class OsWorldWeightsAdapter:
         """
         bases = [float(value) for value in state["paired_bases"]]
         if bases:
-            return {"kind": "mean_of_paired_bases", "n": len(bases),
-                    "value": sum(bases) / len(bases)}
-        return {"kind": "pre_agent_baseline_receipt", "n": 0, "value": self._baseline_score()}
+            mean = sum(bases) / len(bases)
+            return {"kind": "mean_of_paired_bases", "n": len(bases), "value": mean,
+                    "drift": self._drift(mean)}
+        # Measured against the pre-Agent round itself, so there is no distance
+        # to report: the baseline and the reference are the same number.
+        return {"kind": "pre_agent_baseline_receipt", "n": 0, "value": self._baseline_score(),
+                "drift": None}
+
+    def _drift(self, mean: float) -> dict[str, object]:
+        """How far this run's own bases have moved from the round that started it.
+
+        The pre-Agent reference round is the only measurement taken before the
+        Agent touched anything. If the mean of the same-round bases has moved
+        away from it by more than the gate split's own noise, then something
+        other than the weights is moving -- the images, the cluster, the
+        desktop -- and a steering signal measured against that mean is not the
+        same quantity the first rounds reported. Recorded, not acted on.
+        """
+        try:
+            reference = self._baseline_score()
+        except ValueError as error:
+            # A run with no readable reference receipt still has a usable
+            # steering signal; what it has no answer for is this question.
+            return {"checked": False, "reason": str(error)[:160]}
+        distance = abs(mean - reference)
+        return {"checked": True, "pre_agent_baseline": reference, "distance": distance,
+                "threshold": BASE_DRIFT_THRESHOLD, "drifted": distance > BASE_DRIFT_THRESHOLD}
 
     def _pairing(self, *, split: str, reference: bool, form: str, scored: int) -> tuple[bool, str]:
         """Whether this round measures the base again in its own round, and why.

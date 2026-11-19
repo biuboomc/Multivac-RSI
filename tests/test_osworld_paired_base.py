@@ -153,7 +153,9 @@ def test_a_later_gate_round_is_a_steering_signal_and_not_a_paired_difference(tmp
     # The mean of the two bases this run measured (both 0.0), not the stored
     # baseline receipt's 0.1: three measurements of the base on this split beat
     # one taken before the run started, and the signal keeps one scale.
-    assert pairing["steering_baseline"] == {"kind": "mean_of_paired_bases", "n": 2, "value": 0.0}
+    baseline = dict(pairing["steering_baseline"])
+    assert baseline.pop("drift") is not None, "a run with a reference receipt reports the distance"
+    assert baseline == {"kind": "mean_of_paired_bases", "n": 2, "value": 0.0}
     assert receipt.metrics["overall_score_gain"] == pytest.approx(1 / 3)
     assert [call["pair_base"] for call in scorer.calls] == [True, True, False]
 
@@ -518,7 +520,11 @@ def test_a_missing_base_makes_the_mean_over_the_rounds_that_have_one(tmp_path):
                   baseline=stored_baseline(tmp_path, 0.9))
     receipt = score(one, tmp_path, split=GATE, round_name="r3")
     steering = receipt.metadata["pairing"]["steering_baseline"]
+    drift = steering.pop("drift")
     assert steering == {"kind": "mean_of_paired_bases", "n": 2, "value": pytest.approx(0.3)}
+    # The stored baseline is 0.9 and the mean is 0.3: 0.6 apart, which is past
+    # the threshold, so this run's bases have moved and the receipt says so.
+    assert drift["drifted"] is True and drift["pre_agent_baseline"] == pytest.approx(0.9)
     assert receipt.metrics["overall_score_gain"] == pytest.approx(0.7)
     assert "over 2 measurements" in receipt.metadata["gain_basis"]
 
@@ -532,7 +538,8 @@ def test_with_no_paired_base_at_all_it_falls_back_and_says_so(tmp_path):
                   baseline=stored_baseline(tmp_path, 0.25))
     receipt = score(one, tmp_path, split=GATE, round_name="r3")
     steering = receipt.metadata["pairing"]["steering_baseline"]
-    assert steering == {"kind": "pre_agent_baseline_receipt", "n": 0, "value": pytest.approx(0.25)}
+    assert steering == {"kind": "pre_agent_baseline_receipt", "n": 0,
+                        "value": pytest.approx(0.25), "drift": None}
     assert receipt.metrics["overall_score_gain"] == pytest.approx(0.75)
     assert "pre_agent_baseline_receipt over 0 measurements" in receipt.metadata["gain_basis"]
     # The count is kept: a resume must not pair the first rounds over again.
@@ -551,5 +558,75 @@ def test_a_held_out_base_does_not_join_the_gate_rounds_mean(tmp_path):
     steering = receipt.metadata["pairing"]["steering_baseline"]
     assert steering["n"] == 2, "a held-out base was pooled into the gate rounds' mean"
     assert steering["value"] == pytest.approx(0.3)
+    assert steering["drift"]["checked"] is True
     assert json.loads((tmp_path / "paired_rounds.json").read_text())["paired_bases"] == [0.2, 0.4]
     assert json.loads((tmp_path / "paired_rounds.json").read_text())["gate_rounds"] == 3
+
+
+# ------------------------------------- whether this run's own base has moved
+def test_a_base_that_stayed_put_is_not_flagged(tmp_path):
+    """The flag has to be quiet when nothing moved, or it says nothing when it fires."""
+    scorer = VaryingBase(candidate_scores=[1.0], bases=[0.20, 0.24, 0.22])
+    one = adapter(tmp_path, scorer=scorer, paired_base_rounds=3,
+                  baseline=stored_baseline(tmp_path, 0.20))
+    for index in range(3):
+        score(one, tmp_path, split=GATE, round_name="r%d" % index)
+    receipt = score(one, tmp_path, split=GATE, round_name="r3")
+    drift = receipt.metadata["pairing"]["steering_baseline"]["drift"]
+    assert drift["drifted"] is False
+    # mean(0.20, 0.24, 0.22) = 0.22, against a pre-Agent 0.20.
+    assert drift["distance"] == pytest.approx(0.02)
+    assert drift["threshold"] == weights_evaluation.BASE_DRIFT_THRESHOLD
+
+
+def test_the_threshold_is_the_gate_splits_own_noise(tmp_path):
+    """Comfortably under the threshold is not drift; comfortably over it is.
+
+    Ten tasks at a base rate near 0.2 have a one-arm sd of 0.126, so two sigma
+    is 0.25 and the threshold rounds that up: a distance smaller than that is
+    inside what this split cannot tell from noise. The exact boundary is not
+    asserted, and nothing should depend on it -- a distance is a float measured
+    from two means, and which side of an equal comparison it lands on is not a
+    fact about the run.
+    """
+    threshold = weights_evaluation.BASE_DRIFT_THRESHOLD
+    for distance, drifted in ((threshold - 0.05, False), (threshold + 0.05, True)):
+        room = tmp_path / ("at-%s" % drifted)
+        room.mkdir()
+        scorer = VaryingBase(candidate_scores=[1.0], bases=[0.5 + distance])
+        one = adapter(room, scorer=scorer, paired_base_rounds=1,
+                      baseline=stored_baseline(room, 0.5))
+        score(one, room, split=GATE, round_name="r0")
+        receipt = score(one, room, split=GATE, round_name="r1")
+        drift = receipt.metadata["pairing"]["steering_baseline"]["drift"]
+        assert drift["drifted"] is drifted, "distance %.3f" % distance
+
+
+def test_a_run_with_no_readable_reference_receipt_still_steers(tmp_path):
+    """The distance is unanswerable; the signal is not, and the run goes on."""
+    (tmp_path / "paired_rounds.json").write_text(json.dumps(
+        {"gate_rounds": 1, "paired_base_rounds": 1, "paired_bases": [0.3]}), encoding="utf-8")
+    scorer = FakeScorer(candidate_scores=[1.0], base_scores=[0.0])
+    missing = tmp_path / "no-such-baseline.json"
+    one = adapter(tmp_path, scorer=scorer, paired_base_rounds=1, baseline=missing)
+    receipt = score(one, tmp_path, split=GATE, round_name="r1")
+    drift = receipt.metadata["pairing"]["steering_baseline"]["drift"]
+    assert drift["checked"] is False and "baseline receipt" in drift["reason"]
+    assert receipt.metrics["overall_score_gain"] == pytest.approx(0.7)
+
+
+def test_nothing_is_gated_on_the_flag(tmp_path):
+    """A drifting base still steers: the Agent needs something to turn on.
+
+    The flag is a fact about the cluster in the receipt, not a stop. A run that
+    halted on it would halt on the one thing the Agent cannot do anything
+    about.
+    """
+    scorer = VaryingBase(candidate_scores=[1.0], bases=[0.9])
+    one = adapter(tmp_path, scorer=scorer, paired_base_rounds=1,
+                  baseline=stored_baseline(tmp_path, 0.1))
+    score(one, tmp_path, split=GATE, round_name="r0")
+    receipt = score(one, tmp_path, split=GATE, round_name="r1")
+    assert receipt.metadata["pairing"]["steering_baseline"]["drift"]["drifted"] is True
+    assert "overall_score_gain" in receipt.metrics
+    assert receipt.metadata["pairing"]["gain_is_promotable"] is False
