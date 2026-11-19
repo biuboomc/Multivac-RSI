@@ -364,10 +364,15 @@ def load_task_package(path: str | Path) -> TaskPackage:
         raise TaskPackageError(
             f"manifest.package_kind {named!r} is not one of {', '.join(sorted(PACKAGE_KINDS))}"
         )
-    if kind == "draft":
+    if kind == "draft" and not manifest.get("task_spec"):
+        # ``draft`` means the eight-file format is not required yet
+        # (docs/TASK_PACKAGE_FORMAT.md), and two shipped drafts are launched by
+        # example configurations, so the kind alone cannot refuse a run. A draft
+        # that has not even named a task spec has nothing to launch, and saying
+        # that it is still being built beats a missing-field error.
         raise TaskPackageError(
-            f"{manifest.get('package_id') or root.name} is a draft package: it is still being built, "
-            "so it cannot be launched"
+            f"{manifest.get('package_id') or root.name} is a draft package with no task_spec: "
+            "it is still being built, so it cannot be launched"
         )
 
     task_rel = manifest.get("task_spec")

@@ -92,9 +92,16 @@ def test_a_draft_package_cannot_be_launched():
 
     drafts = [p for p in packages() if kind(p) == "draft"]
     assert drafts, "a draft package is what this is about; the kinds above list them"
-    for package in drafts:
+    unfinished = [p for p in drafts if not manifest(p).get("task_spec")]
+    assert unfinished, "a draft with no task_spec is the case this is about"
+    for package in unfinished:
         with pytest.raises(TaskPackageError, match="draft"):
             load_task_package(package)
+    # The other drafts only lack the format: shipped example configurations run
+    # them, so the kind alone must not refuse a run.
+    for package in drafts:
+        if manifest(package).get("task_spec"):
+            assert load_task_package(package).task_spec is not None
 
 
 def test_the_kind_is_read_as_a_kind_not_as_a_string(tmp_path):
