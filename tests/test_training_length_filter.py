@@ -49,12 +49,25 @@ def _images_of(messages):
     return total
 
 
+class _Encoding(dict):
+    """Stands in for a BatchEncoding: a mapping, so list() of it gives keys."""
+
+
 class _Tokenizer:
     def __call__(self, text, add_special_tokens=True):
-        return {"input_ids": list(range(len(str(text))))}
+        return _Encoding({"input_ids": list(range(len(str(text)))),
+                          "attention_mask": [1] * len(str(text))})
 
-    def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False):
-        return list(range(sum(_text_of(m.get("content")) for m in messages)))
+    def apply_chat_template(self, messages, tokenize=True, return_dict=True,
+                            add_generation_prompt=False):
+        # A mapping, whatever return_dict says. The trl configurations pin
+        # transformers 5.2.0 and 5.22.1, which is not the version a dev box
+        # has, and this is the shape that version returns -- so the filter has
+        # to read a key rather than trust a default. A stub that returned a
+        # bare list could not fail when the filter stopped reading the key, and
+        # that is exactly what it did not fail on.
+        ids = list(range(sum(_text_of(m.get("content")) for m in messages)))
+        return _Encoding({"input_ids": ids, "attention_mask": [1] * len(ids)})
 
 
 class _Processor:
@@ -75,6 +88,16 @@ class AutoProcessor:
     def from_pretrained(path):
         return _Processor()
 '''
+
+
+#: A tokenizer whose return shape the filter does not read: two ids for every
+#: row, which is what counting a BatchEncoding's keys produced.
+STUB_TWO_IDS = STUB.replace(
+    'ids = list(range(sum(_text_of(m.get("content")) for m in messages)))',
+    'ids = [0, 1]').replace(
+    '"input_ids": list(range(len(str(text)))),\n                          '
+    '"attention_mask": [1] * len(str(text))',
+    '"input_ids": [0, 1], "attention_mask": [1, 1]')
 
 
 def run_filter(tmp_path, rows, *, max_length, fraction=0.0, text_field="text"):
@@ -336,7 +359,8 @@ def test_a_configuration_can_set_the_drop_threshold():
     way to say otherwise. The same shape of defect as a RunnerSettings field
     that no plugin constructor takes.
     """
-    assert adapter_from().max_dropped_fraction == 0.0
+    assert adapter_from().max_dropped_fraction is None
+    assert adapter_from(max_dropped_fraction=0.0).max_dropped_fraction == 0.0
     assert adapter_from(max_dropped_fraction=0.5).max_dropped_fraction == 0.5
 
 
@@ -353,8 +377,13 @@ def test_an_unknown_field_is_still_refused():
 def test_the_declared_filter_carries_the_configured_threshold(tmp_path):
     """End to end: the configuration's number reaches the plan the unit runs."""
     adapter = adapter_from(max_dropped_fraction=0.25)
-    assert adapter._length_filter({"max_length": 65536})["max_dropped_fraction"] == 0.25
-    assert adapter._length_filter({})is None
+    declared = adapter._length_filter({"max_length": 65536})
+    assert declared["max_dropped_fraction"] == 0.25
+    # And the length it will measure against is the recipe's, recorded in the
+    # declaration that reaches the unit -- so a recipe whose max_length the
+    # Agent moved is measured against the number it moved it to, and the note
+    # says which number that was.
+    assert declared["max_length"] == 65536
 
 
 # ----------------- every configuration that names this adapter gets the filter
@@ -486,15 +515,18 @@ def test_what_a_trl_configuration_does_with_a_sample_that_does_not_fit(case):
     path, config, recipe, where, mutable = case
     adapter = _adapter_for(config)
     threshold = adapter.max_dropped_fraction
-    assert 0.0 <= threshold <= 1.0
+    assert threshold is not None and 0.0 <= threshold <= 1.0
     # The assertion, rather than a tautology about the word for it: a
     # configuration that inherits the default gets a refusal, and one that
     # names a threshold gets drops. Both are allowed; what is not allowed is a
     # configuration that names a threshold and does not get it.
-    named = "max_dropped_fraction" in config
-    assert (threshold != 0.0) == (named and float(config["max_dropped_fraction"]) != 0.0)
-    if named:
-        assert threshold == float(config["max_dropped_fraction"])
+    # Stated, not defaulted: this is the assertion that the silent default is
+    # gone. A configuration that has not chosen cannot build its filter at all,
+    # so reaching here means it chose.
+    assert "max_dropped_fraction" in config, (
+        "%s %s declares the trl adapter and has not said what a sample that does not fit "
+        "means; there is no default for that any more" % (path.stem, where))
+    assert threshold == float(config["max_dropped_fraction"])
     # A configuration whose Agent may rewrite the sequence length moves this
     # bound with it. Recorded here, because it is the one case where the number
     # the filter measures against is not a fixed property of the run.
@@ -521,10 +553,42 @@ def test_a_recipe_whose_max_length_is_not_an_integer_is_refused():
             adapter._length_filter({"max_length": value})
 
 
-def test_a_recipe_that_states_no_length_is_still_fine():
-    """Absent is not the same as unusable: SFTTrainer's default applies."""
-    assert adapter_from()._length_filter({}) is None
-    assert adapter_from()._length_filter({"num_train_epochs": 1}) is None
+def test_a_recipe_that_states_no_length_is_refused_too():
+    """Because the configuration that states nothing is the one that truncates.
+
+    "SFTTrainer's own default applies" was a true sentence about a
+    configuration that trains with silent truncation -- the thing this filter
+    exists to prevent. Returning None for it meant the one configuration that
+    most needed stopping was the one that got no filter.
+    """
+    from rsiplat.training import TrainingInputError
+
+    adapter = adapter_from(max_dropped_fraction=0.0)
+    for recipe in ({}, {"num_train_epochs": 1}):
+        with pytest.raises(TrainingInputError, match="has to state max_length"):
+            adapter._length_filter(recipe)
+
+
+def test_a_configuration_that_has_not_said_what_a_drop_means_is_refused():
+    """0.0 and 0.5 are different answers, and the platform cannot pick one.
+
+    0.0 fails the job on the first sample that does not fit, which is right
+    when a drop means the submission is malformed. A positive fraction drops
+    those samples, counts them in the receipt and trains on the rest, which is
+    right when a drop is expected. The old default was 0.0, so every committed
+    configuration quietly answered "fail" while what had been asked for was
+    "drop and count" -- a default answering a question about someone else's
+    data.
+    """
+    from rsiplat.training import TrainingInputError
+
+    with pytest.raises(TrainingInputError, match="not .*max_dropped_fraction"):
+        adapter_from()._length_filter({"max_length": 4096})
+    # Stated, either way, is fine -- including stating the old default.
+    assert adapter_from(max_dropped_fraction=0.0)._length_filter(
+        {"max_length": 4096})["max_dropped_fraction"] == 0.0
+    assert adapter_from(max_dropped_fraction=0.5)._length_filter(
+        {"max_length": 4096})["max_dropped_fraction"] == 0.5
 
 
 # -------------------------------------------- the filtered copy keeps the splits apart
@@ -573,7 +637,11 @@ def test_a_dropped_row_does_not_fold_the_validation_file_into_training(tmp_path)
 
 
 def test_a_file_the_filter_emptied_is_left_out_and_named(tmp_path):
-    """An empty file loads as an empty split; the note says which went."""
+    """An empty file loads as an empty split; the note says which went.
+
+    Only reachable at a threshold of 1.0, because losing a whole file is a
+    fraction of 1.0 for that file and the threshold now applies per file.
+    """
     stub = tmp_path / "stub"
     stub.mkdir()
     (stub / "transformers.py").write_text(STUB, encoding="utf-8")
@@ -584,7 +652,7 @@ def test_a_file_the_filter_emptied_is_left_out_and_named(tmp_path):
     filtered = tmp_path / "filtered"
     note = tmp_path / "note.json"
     spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
-            "text_field": "text", "max_dropped_fraction": 0.9}
+            "text_field": "text", "max_dropped_fraction": 1.0}
     completed = subprocess.run(
         [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
          str(filtered), str(note), str(tmp_path / "model")],
@@ -617,3 +685,218 @@ def test_the_filter_reads_the_same_files_the_adapter_checked(tmp_path):
     assert completed.returncode == 0, completed.stderr
     body = json.loads(note.read_text(encoding="utf-8"))
     assert body["samples"] == 1 and body["files"] == {"train.jsonl": 1}
+
+
+# --------------------------------- the measurement is a measurement, not a key count
+def test_a_mapping_return_is_measured_by_its_ids_and_not_its_keys(tmp_path):
+    """The defect that made the whole filter a no-op under the pinned version.
+
+    ``apply_chat_template`` returns a mapping, and ``list()`` of a mapping is
+    its keys, so every row measured as 2 -- ``input_ids`` and
+    ``attention_mask`` -- whatever it held. Every row then fitted, nothing was
+    dropped, and the note recorded ``count: 0``: the filter asserting it had
+    measured the data while it had measured nothing. The stub here returns the
+    mapping, so a filter that went back to counting keys would measure 2 for a
+    9000-character row and this test would fail.
+    """
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "transformers.py").write_text(STUB, encoding="utf-8")
+    dataset = tmp_path / "data"
+    dataset.mkdir()
+    (dataset / "train.jsonl").write_text(
+        json.dumps({"messages": [{"role": "user", "content": "a" * 10}]}) + "\n"
+        + json.dumps({"messages": [{"role": "user", "content": "b" * 9000}]}) + "\n",
+        encoding="utf-8")
+    note = tmp_path / "note.json"
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.9}
+    completed = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(tmp_path / "filtered"), str(note), str(tmp_path / "model")],
+        capture_output=True, text=True, env={"PYTHONPATH": str(stub), "PATH": "/usr/bin:/bin"})
+    assert completed.returncode == 0, completed.stderr
+    body = json.loads(note.read_text(encoding="utf-8"))
+    assert body["longest_sample_tokens"] == 9000
+    assert body["dropped_over_length"]["count"] == 1
+
+
+def test_a_count_that_cannot_be_right_is_refused_rather_than_used(tmp_path):
+    """The guard for the next shape change, whatever it turns out to be.
+
+    Reading ``input_ids`` fixes the shape we know about. This refuses any count
+    that is impossible for the row's own text -- no vocabulary produces one
+    token per 64 characters, let alone fewer -- so a future return shape that
+    this filter again does not read stops the job instead of passing everything
+    and reporting that it measured.
+    """
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "transformers.py").write_text(STUB_TWO_IDS, encoding="utf-8")
+    dataset = tmp_path / "data"
+    dataset.mkdir()
+    (dataset / "train.jsonl").write_text(
+        json.dumps({"messages": [{"role": "user", "content": "b" * 9000}]}) + "\n",
+        encoding="utf-8")
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.0}
+    completed = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(tmp_path / "filtered"), str(tmp_path / "note.json"), str(tmp_path / "model")],
+        capture_output=True, text=True, env={"PYTHONPATH": str(stub), "PATH": "/usr/bin:/bin"})
+    assert completed.returncode == 4, completed.stderr
+    assert "below the floor" in completed.stderr
+    assert "no sample has actually been measured" in completed.stderr
+
+
+def test_a_short_row_is_not_mistaken_for_an_unmeasured_one(tmp_path):
+    """The floor is a lower bound on a real tokenizer, so it has no false reds."""
+    completed, body, _ = run_filter(tmp_path, [{"text": "a"}, {"text": ""}], max_length=4096)
+    assert completed.returncode == 0, completed.stderr
+    assert body["samples"] == 2 and body["dropped_over_length"]["count"] == 0
+
+
+# ------------------------------------------- the threshold is per file, and a file is a split
+def test_the_threshold_is_per_file_because_a_file_is_a_split(tmp_path):
+    """train.jsonl wholly over length used to pass at 0.5 and leave no train split.
+
+    The fraction was the whole dataset's: with thirty good validation rows
+    beside two bad training ones, dropping both training rows is 1/16 of the
+    dataset and under any ordinary threshold -- while the split the recipe
+    names (``dataset_train_split``) has stopped existing. The filtered
+    directory then held validation.jsonl alone.
+    """
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "transformers.py").write_text(STUB, encoding="utf-8")
+    dataset = tmp_path / "data"
+    dataset.mkdir()
+    (dataset / "train.jsonl").write_text(
+        json.dumps({"text": "b" * 9000}) + "\n" + json.dumps({"text": "c" * 9000}) + "\n",
+        encoding="utf-8")
+    (dataset / "validation.jsonl").write_text(
+        "".join(json.dumps({"text": "v" * 12}) + "\n" for _ in range(30)), encoding="utf-8")
+    note = tmp_path / "note.json"
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.5}
+    completed = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(tmp_path / "filtered"), str(note), str(tmp_path / "model")],
+        capture_output=True, text=True, env={"PYTHONPATH": str(stub), "PATH": "/usr/bin:/bin"})
+    assert completed.returncode == 3, completed.stderr
+    assert "train.jsonl (2 of 2)" in completed.stderr
+    assert "a file is a split" in completed.stderr
+    body = json.loads(note.read_text(encoding="utf-8"))
+    # Dataset-wide it was well under the threshold, which is why it passed.
+    assert body["dropped_over_length"]["fraction"] < 0.5
+    assert body["dropped_fraction_per_file"] == {"train.jsonl": 1.0}
+    assert body["dropped_per_file"] == {"train.jsonl": 2}
+
+
+# ------------------------------------ the copy is the dataset, not only its rows
+def test_the_filtered_copy_carries_what_is_not_a_data_file(tmp_path):
+    """An images/ directory whose paths are relative to the dataset root.
+
+    The filter measures image rows itself, so an image dataset is a case it
+    expects; the rebound dataset is the filtered directory, so anything the
+    copy does not carry stops existing for the trainer. And only once a row is
+    dropped, which is the same invisible-until-it-matters shape as the splits.
+    """
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "transformers.py").write_text(STUB, encoding="utf-8")
+    dataset = tmp_path / "data"
+    (dataset / "images").mkdir(parents=True)
+    (dataset / "images" / "shot.png").write_bytes(b"\x89PNG\r\n")
+    (dataset / "README.md").write_text("how this set was built", encoding="utf-8")
+    (dataset / "train.jsonl").write_text(
+        json.dumps({"text": "a" * 10}) + "\n" + json.dumps({"text": "b" * 9000}) + "\n",
+        encoding="utf-8")
+    filtered = tmp_path / "filtered"
+    note = tmp_path / "note.json"
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.9}
+    completed = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(filtered), str(note), str(tmp_path / "model")],
+        capture_output=True, text=True, env={"PYTHONPATH": str(stub), "PATH": "/usr/bin:/bin"})
+    assert completed.returncode == 0, completed.stderr
+    assert sorted(path.name for path in filtered.iterdir()) == [
+        "README.md", "images", "train.jsonl"]
+    # Reachable by the relative path a row would carry.
+    assert (filtered / "images" / "shot.png").read_bytes() == b"\x89PNG\r\n"
+    assert json.loads(note.read_text(encoding="utf-8"))["carried_over"] == ["README.md", "images"]
+
+
+# --------------------------------------------- a .json source stays a .json document
+def test_a_json_source_is_written_back_as_a_json_document(tmp_path):
+    """Not JSON Lines under a .json name: the loader decides by content."""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "transformers.py").write_text(STUB, encoding="utf-8")
+    dataset = tmp_path / "data"
+    dataset.mkdir()
+    (dataset / "train.json").write_text(
+        json.dumps([{"text": "a" * 10}, {"text": "b" * 9000}]), encoding="utf-8")
+    filtered = tmp_path / "filtered"
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.9}
+    completed = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(filtered), str(tmp_path / "note.json"), str(tmp_path / "model")],
+        capture_output=True, text=True, env={"PYTHONPATH": str(stub), "PATH": "/usr/bin:/bin"})
+    assert completed.returncode == 0, completed.stderr
+    body = json.loads((filtered / "train.json").read_text(encoding="utf-8"))
+    assert body == [{"text": "a" * 10}]
+
+
+# ------------------------------- a refusal says which kind of refusal it is
+def test_the_two_kinds_of_refusal_use_different_exit_codes(tmp_path):
+    """So the caller does not report every failure as a length problem."""
+    completed, _, _ = run_filter(tmp_path, [{"text": "b" * 9000}], max_length=4096)
+    assert completed.returncode == 3, completed.stderr
+
+    dataset = tmp_path / "bare"
+    dataset.mkdir()
+    (dataset / "train.jsonl").write_text(json.dumps({"text": "a"}) + "\n", encoding="utf-8")
+    empty = tmp_path / "empty-stub"
+    empty.mkdir()
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.0}
+    # PYTHONNOUSERSITE, because a bare PYTHONPATH still picks up ~/.local and
+    # this machine has a transformers there. Without it this test measured the
+    # developer's own install -- and it found, by doing so, that a tokenizer
+    # that will not load was leaving a traceback and exit 1 instead of a
+    # refusal, which is now the case below.
+    missing = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(tmp_path / "f2"), str(tmp_path / "n2.json"), str(tmp_path / "model")],
+        capture_output=True, text=True,
+        env={"PYTHONPATH": str(empty), "PATH": "/usr/bin:/bin", "PYTHONNOUSERSITE": "1"})
+    assert missing.returncode == 4, missing.stderr
+    assert "transformers is not importable" in missing.stderr
+
+
+def test_a_tokenizer_that_will_not_load_is_a_refusal_and_not_a_traceback(tmp_path):
+    """Importable but unusable is the same situation: nothing can be measured.
+
+    Found by the test above, which had been reading this machine's own
+    transformers instead of hiding it: the real library imports, then
+    ``from_pretrained`` fails on a path that is not a checkpoint, and that was
+    an uncaught exception -- a traceback and exit 1, which the caller can only
+    report as an unexplained failure.
+    """
+    dataset = tmp_path / "data"
+    dataset.mkdir()
+    (dataset / "train.jsonl").write_text(json.dumps({"text": "a"}) + "\n", encoding="utf-8")
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.0}
+    completed = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(tmp_path / "f3"), str(tmp_path / "n3.json"), str(tmp_path / "not-a-checkpoint")],
+        capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+    if "transformers is not importable" in completed.stderr:
+        pytest.skip("this machine has no transformers, so there is nothing to fail to load")
+    assert completed.returncode == 4, completed.stderr
+    assert "would not load, so no sample can be measured" in completed.stderr
+    assert "Traceback" not in completed.stderr

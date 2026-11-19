@@ -155,7 +155,9 @@ class TrainingPlan:
                     raise ValueError('training length_filter must name declared directory inputs')
             if type(spec['max_length']) is not int or spec['max_length']<=0:
                 raise ValueError('training length_filter max_length must be a positive integer')
-            fraction=spec.get('max_dropped_fraction',0.0)
+            fraction=spec.get('max_dropped_fraction')
+            if fraction is None:
+                raise ValueError('training length_filter must state max_dropped_fraction')
             if type(fraction) not in (int,float) or not math.isfinite(fraction) or not 0.0<=fraction<=1.0:
                 raise ValueError('training length_filter max_dropped_fraction is a fraction')
             if 'text_field' in spec and (not isinstance(spec['text_field'],str) or not spec['text_field'].strip()):
@@ -330,9 +332,17 @@ from pathlib import Path
 SUFFIXES = (".jsonl", ".json")
 
 
-def fail(message):
+#: Exit 3 is "the data does not fit the configured length" -- the one refusal
+#: that is about the data rather than about this program's ability to measure
+#: it. Everything else exits 4, so the caller can say which happened instead of
+#: reporting every failure as a length problem.
+EXIT_DOES_NOT_FIT = 3
+EXIT_CANNOT_MEASURE = 4
+
+
+def fail(message, code=EXIT_CANNOT_MEASURE):
     sys.stderr.write("length filter: " + message + chr(10))
-    raise SystemExit(3)
+    raise SystemExit(code)
 
 
 def records(path):
@@ -344,12 +354,56 @@ def records(path):
 
 
 def flat(ids):
-    """One row's ids, whatever nesting the tokenizer or processor returned."""
+    """One row's ids, whatever nesting the tokenizer or processor returned.
+
+    A mapping is refused rather than flattened. ``list()`` of a mapping is its
+    *keys*, so a BatchEncoding handed to this function used to measure as 2 --
+    ``input_ids`` and ``attention_mask`` -- for a row of any length at all.
+    Every row then fitted, nothing was dropped, and the note said so: the
+    filter reported that it had measured the data while it had measured
+    nothing. The caller has to name the key it wants; there is no sensible
+    default for "the ids" of a mapping that also carries a mask.
+    """
+    if hasattr(ids, "keys"):
+        fail("the tokenizer returned a mapping where ids were expected, so the caller did "
+             "not name a key; this is a bug in the filter, not in the data")
     while isinstance(ids, (list, tuple)) and ids and isinstance(ids[0], (list, tuple)):
         ids = ids[0]
     if not isinstance(ids, (list, tuple)):
         ids = list(ids)
     return ids
+
+
+#: A plausibility floor for one row's token count. No tokenizer produces fewer
+#: than one token per this many characters of the row's own text -- real
+#: subword vocabularies are an order of magnitude below it -- so a count under
+#: the floor is not a short row, it is a measurement that did not happen.
+#: Deliberately far above any real value: this is here to catch a shape change
+#: in what the tokenizer returns, not to second-guess a tokenizer.
+MAX_CHARS_PER_TOKEN = 64
+
+
+def text_chars(value):
+    """Roughly how much text a content value holds, for the floor below."""
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, dict):
+        return sum(text_chars(part) for key, part in value.items()
+                   if key in ("text", "content", "value") and isinstance(part, (str, list, dict)))
+    if isinstance(value, (list, tuple)):
+        return sum(text_chars(part) for part in value)
+    return 0
+
+
+def row_chars(record, text_field):
+    """The row's own character count, by the same shapes ``Measure.row`` reads."""
+    if "messages" in record:
+        return text_chars(record["messages"])
+    if "prompt" in record and "completion" in record:
+        return text_chars(record["prompt"]) + text_chars(record["completion"])
+    if text_field in record:
+        return text_chars(record[text_field])
+    return 0
 
 
 def carries_image(messages):
@@ -374,7 +428,14 @@ class Measure:
         except Exception as error:
             fail("transformers is not importable in this unit: " + str(error)[:200])
         self._auto_processor = AutoProcessor
-        self.tokenizer = AutoTokenizer.from_pretrained(path)
+        try:
+            self.tokenizer = AutoTokenizer.from_pretrained(path)
+        except Exception as error:
+            # Importable but unusable is the same situation as not importable:
+            # nothing can be measured. Uncaught, this left a traceback and exit
+            # 1, which the caller could only report as an unexplained failure.
+            fail("the tokenizer at " + str(path) + " would not load, so no sample can be "
+                 "measured: " + type(error).__name__ + ": " + str(error)[:200])
         self.path = path
         self._processor = None
 
@@ -383,7 +444,12 @@ class Measure:
         if self._processor is None:
             # Only loaded when a row actually carries an image: a text-only
             # dataset must not need a vision processor to be measurable.
-            self._processor = self._auto_processor.from_pretrained(self.path)
+            try:
+                self._processor = self._auto_processor.from_pretrained(self.path)
+            except Exception as error:
+                fail("a dataset row carries an image and the processor at " + str(self.path)
+                     + " would not load, so that row cannot be measured: "
+                     + type(error).__name__ + ": " + str(error)[:200])
         return self._processor
 
     def text(self, value):
@@ -397,10 +463,35 @@ class Measure:
             out = self.processor.apply_chat_template(
                 messages, tokenize=True, return_dict=True, add_generation_prompt=False)
             return len(flat(out["input_ids"]))
-        return len(flat(self.tokenizer.apply_chat_template(
-            messages, tokenize=True, add_generation_prompt=False)))
+        # ``return_dict=True`` so the shape is this program's choice and not
+        # the installed version's default. transformers 4 returns a bare list
+        # of ids from ``apply_chat_template``; asking for the mapping and
+        # naming ``input_ids`` reads the same under either, and under anything
+        # later that changes the default again. The image branch above has
+        # always done this; the text branch did not, which is where the counts
+        # came from.
+        out = self.tokenizer.apply_chat_template(
+            messages, tokenize=True, return_dict=True, add_generation_prompt=False)
+        return len(flat(out["input_ids"]))
 
     def row(self, record, text_field):
+        tokens = self._row(record, text_field)
+        chars = row_chars(record, text_field)
+        floor = max(1 if chars else 0, -(-chars // MAX_CHARS_PER_TOKEN))
+        if tokens < floor:
+            # Not a short row: a row of this much text cannot tokenize to this
+            # few tokens under any vocabulary, so what came back is not a
+            # count. Refused rather than used, because a filter that measures
+            # wrongly and says it measured is worse than no filter: every row
+            # fits, nothing is dropped, and the receipt asserts the data was
+            # checked.
+            fail("measured " + str(tokens) + " token(s) for a row carrying " + str(chars)
+                 + " characters, which is below the floor of " + str(floor)
+                 + "; the tokenizer's return shape is not what this filter reads, so no "
+                 "sample has actually been measured")
+        return tokens
+
+    def _row(self, record, text_field):
         if "messages" in record:
             return self.conversation(record["messages"])
         if "prompt" in record and "completion" in record:
@@ -459,8 +550,20 @@ def main():
     if not total:
         fail("the dataset holds no rows")
     fraction = len(dropped) / total
+    # Per file as well as overall, because a file is a split: with
+    # train.jsonl wholly over length and validation.jsonl untouched, the
+    # dataset-wide fraction stays under the threshold while the train split
+    # the recipe names stops existing. A threshold an operator set to mean
+    # "this much of my data may go" cannot mean "all of one split may go".
+    seen = {name: sum(1 for item in dropped if item["file"] == name) for name in per_file}
+    per_file_fraction = {name: (seen[name] / (seen[name] + len(rows)) if seen[name] + len(rows) else 0.0)
+                         for name, rows in per_file.items()}
     body = {"max_length": max_length, "samples": total, "kept": len(kept),
             "files": {name: len(rows) for name, rows in sorted(per_file.items())},
+            "dropped_per_file": {name: seen[name] for name in sorted(seen) if seen[name]},
+            "dropped_fraction_per_file": {name: per_file_fraction[name]
+                                          for name in sorted(per_file_fraction)
+                                          if per_file_fraction[name]},
             "longest_sample_tokens": longest, "max_dropped_fraction": threshold,
             "dropped_over_length": {"count": len(dropped), "fraction": fraction,
                                     # Enough to find them, bounded so a wholly
@@ -474,7 +577,7 @@ def main():
             "rebound": False}
     if dropped:
         filtered.mkdir(parents=True, exist_ok=True)
-        written, digest = {}, hashlib.sha256()
+        written, digest, carried = {}, hashlib.sha256(), []
         for name, rows in sorted(per_file.items()):
             if not rows:
                 # An empty file would load as an empty split; leaving it out
@@ -483,12 +586,40 @@ def main():
             # One file in, one file out, same name: the split structure is the
             # dataset's, not this filter's to rearrange.
             target = filtered / pathlib.Path(name).name
-            payload = chr(10).join(json.dumps(record, ensure_ascii=False, allow_nan=False)
-                                   for record in rows) + chr(10)
+            if target.suffix == ".json":
+                # Read as a document, written back as one. Writing JSON Lines
+                # under a .json name changes what the file is while keeping its
+                # name, which is the same class of mistake as concatenating the
+                # splits: the loader decides by content and nobody said so.
+                payload = json.dumps(rows, ensure_ascii=False, allow_nan=False, indent=1) + chr(10)
+            else:
+                payload = chr(10).join(json.dumps(record, ensure_ascii=False, allow_nan=False)
+                                       for record in rows) + chr(10)
             target.write_text(payload, encoding="utf-8")
             written[name] = len(rows)
             digest.update(name.encode("utf-8"))
             digest.update(payload.encode("utf-8"))
+        for entry in sorted(dataset.iterdir()):
+            if entry.name in per_file:
+                continue
+            # Everything the dataset holds besides the files this filter
+            # rewrote: an images/ directory whose paths are relative to the
+            # dataset root, a README, a loading script. The rebound dataset is
+            # this directory, so anything not carried across simply stops
+            # existing for the trainer -- and only once something is dropped,
+            # which is the same invisible-until-it-matters shape as the splits.
+            # Linked rather than copied: an image set can be large, and the
+            # trainer reads it from the same unit.
+            link = filtered / entry.name
+            if link.exists() or link.is_symlink():
+                continue
+            try:
+                link.symlink_to(entry.resolve())
+            except OSError as error:
+                fail("cannot carry " + entry.name + " into the filtered dataset: " + str(error)[:120])
+            carried.append(entry.name)
+        if carried:
+            body["carried_over"] = sorted(carried)
         body["emptied_files"] = sorted(name for name, rows in per_file.items() if not rows)
         if written:
             # Only now is there something to train on. Nothing is failed here:
@@ -501,17 +632,22 @@ def main():
     note.write_text(json.dumps(body, ensure_ascii=False, allow_nan=False, indent=1),
                     encoding="utf-8")
 
-    if fraction > threshold:
+    over = sorted(name for name, value in per_file_fraction.items() if value > threshold)
+    if fraction > threshold or over:
         # Written first, then refused: the count is what explains the refusal,
         # and a job that trained on a silently shrunken set would report a
         # number nobody could compare with anything.
+        detail = ("" if not over else
+                  ". Per file, over the threshold in " + ", ".join(
+                      name + " (" + str(seen[name]) + " of " + str(seen[name] + len(per_file[name]))
+                      + ")" for name in over) + ", and a file is a split")
         fail("dropped " + str(len(dropped)) + " of " + str(total) + " samples for being longer than "
              + str(max_length) + " tokens (longest " + str(longest) + "), above the configured "
-             "max_dropped_fraction " + str(threshold) + ". Raise the recipe's sequence length or "
-             "build samples that fit it; the trainer would have truncated these, and truncation "
-             "removes the end of the sequence")
+             "max_dropped_fraction " + str(threshold) + detail + ". Raise the recipe's sequence "
+             "length or build samples that fit it; the trainer would have truncated these, and "
+             "truncation removes the end of the sequence", EXIT_DOES_NOT_FIT)
     if not kept:
-        fail("every sample was dropped")
+        fail("every sample was dropped", EXIT_DOES_NOT_FIT)
 
 
 main()
@@ -593,7 +729,19 @@ if spec:
     scan=subprocess.run([plan['python'],'-c',filter_source,json.dumps(spec),bindings[data],kept,str(note),bindings[model]],
                         cwd=root,env=env,capture_output=True,text=True,check=False)
     sys.stderr.write(scan.stderr[-8192:])
-    if scan.returncode:raise RuntimeError('training data does not fit the configured sequence length')
+    if scan.returncode:
+        # Exit 3 is the filter saying the data does not fit; anything else is
+        # the filter saying it could not measure the data -- transformers
+        # missing from the unit, a row of no recognised shape, a tokenizer
+        # whose return shape this program does not read. Reporting both as a
+        # length problem sent the reader looking at their sequence length for a
+        # failure that had nothing to do with it.
+        detail=[line for line in scan.stderr.strip().splitlines() if line.strip()]
+        detail=detail[-1][:400] if detail else 'no detail on stderr'
+        if scan.returncode==3:
+            raise RuntimeError('training data does not fit the configured sequence length: '+detail)
+        raise RuntimeError('the training data could not be measured against the configured '
+                           'sequence length, so nothing was checked: '+detail)
     if json.loads(note.read_text(encoding='utf-8')).get('rebound'):
         # A directory, and the filter writes one file into it per file it read,
         # under the same name. That is not tidiness: ``datasets.load_dataset``

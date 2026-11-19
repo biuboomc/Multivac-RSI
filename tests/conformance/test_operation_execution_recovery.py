@@ -1,5 +1,6 @@
 """Original CPU execution collection after a new Host; no real ML library proof."""
 from dataclasses import replace
+from types import SimpleNamespace
 import json,sys
 import pytest
 from conftest import make_task
@@ -10,7 +11,7 @@ from rsiplat.host import Host
 from rsiplat.operation_evidence import OperationEvidence
 from rsiplat.operation_execution_recovery import OperationExecutionRecovery
 from rsiplat.compute.lease import LeaseSpec,Role,LeaseRejected
-from rsiplat.training import TRAINING_BOOTSTRAP
+from rsiplat.training import TRAINING_BOOTSTRAP,prepare_training_request
 from rsiplat.compute.backend import BackendObservationError
 from rsiplat.compute.execution import ExecutionObservation
 from rsiplat.service_execution import ServiceExecutionFailed,ServiceExecutionCancelled
@@ -288,9 +289,15 @@ def test_a_failed_job_carries_the_count_that_explains_it(trl_prepared, tmp_path)
     assert written["failure"]["code"] == "training_failed"
     assert written["data_length_filter"]["dropped_over_length"]["count"] == 4
     assert written["data_length_filter"]["kept"] == 0
-    # Sealed, not merely written beside the seal.
     assert sealed["job_id"] == "round-9"
-    assert sealed["body"]["data_length_filter"] == note
+    # Not "both carry the count": the same body, field for field. Checking one
+    # field in each copy leaves every other field free to differ between what
+    # the seal covers and what the file says, and a receipt whose sealed body
+    # is not the body on disk is not evidence of anything. The only difference
+    # the writer is allowed is terminal_sha256, which cannot be inside the
+    # body it is the digest of.
+    assert written == {**sealed["body"], "terminal_sha256": "c" * 64}
+    assert "terminal_sha256" not in sealed["body"]
     assert written["terminal_sha256"] == "c" * 64
 
 
@@ -305,3 +312,71 @@ def test_a_job_whose_plan_declared_no_filter_carries_no_such_field(trl_prepared)
     entry = {"id": "round-8", "state": "completed", "plan": plan, "manifest_sha256": "a" * 64,
              "candidate": None, "usage": None, "data_filter": None}
     assert "data_length_filter" not in TrainingAction._project(SimpleNamespace(), entry)
+
+
+def test_a_restored_job_carries_the_count_its_state_file_still_holds(trl_prepared, tmp_path):
+    """The restore path, executed. It had no test anywhere before this one.
+
+    ``validate_retained_snapshots`` rebuilds the in-memory job table from the
+    sealed terminal snapshots after a controller restart. ``_project`` writes
+    ``data_length_filter`` only when the entry carries it, so a restore that
+    dropped the field would make ``train.status`` report no filter for a job
+    whose state.json still holds one -- and the next ``_persist`` would then
+    write that absence back over it. The field would be gone, from a file that
+    had it, with nothing failing.
+    """
+    from rsiplat.training_action import TrainingAction
+    from rsiplat.training import TrainingRecipePolicy
+    from test_trl_training import RECIPE
+
+    previous, adapter, refs, _ = trl_prepared
+    policy = TrainingRecipePolicy(base_recipe=RECIPE, mutable_fields=("/max_steps",))
+    plan = prepare_training_request(adapter, policy=policy, changes={},
+                                    model=refs["model"], data=refs["data"],
+                                    artifacts=previous.artifacts)
+    note = {"max_length": 256, "samples": 4, "kept": 3,
+            "dropped_over_length": {"count": 1, "fraction": 0.25, "rows": [],
+                                    "longest_dropped_tokens": 900},
+            "longest_sample_tokens": 900, "max_dropped_fraction": 0.5, "rebound": True}
+    state = {"job_id": "round-11", "state": "failed", "plan_sha256": plan.sha256,
+             "manifest_sha256": "a" * 64, "terminal_sha256": "b" * 64, "candidate": None,
+             "usage": None, "resource_receipts": [], "compute_bindings": [],
+             "data_length_filter": note}
+    snapshot = {"state": state, "terminal": {"outputs": []},
+                "manifest": {"binding_sha256": "d" * 64,
+                             "payload": {"plan": plan.to_dict(), "parent": None,
+                                         "request": {}}}}
+
+    restored = TrainingAction.validate_retained_snapshots(
+        [snapshot], adapter=adapter, policy=policy, allow_model_evolution=False)
+    entry = restored["round-11"]
+    assert entry["data_filter"] == note
+    # And therefore the projection a status call returns carries it, which is
+    # the thing an operator and the Agent actually read.
+    projected = TrainingAction._project(SimpleNamespace(), entry)
+    assert projected["data_length_filter"]["dropped_over_length"]["count"] == 1
+
+
+def test_a_restored_job_that_never_had_a_count_still_has_none(trl_prepared):
+    """Absent stays absent: a restore must not invent a filter that never ran."""
+    from rsiplat.training_action import TrainingAction
+    from rsiplat.training import TrainingRecipePolicy
+    from test_trl_training import RECIPE
+
+    previous, adapter, refs, _ = trl_prepared
+    policy = TrainingRecipePolicy(base_recipe=RECIPE, mutable_fields=("/max_steps",))
+    plan = prepare_training_request(adapter, policy=policy, changes={},
+                                    model=refs["model"], data=refs["data"],
+                                    artifacts=previous.artifacts)
+    state = {"job_id": "round-12", "state": "failed", "plan_sha256": plan.sha256,
+             "manifest_sha256": "a" * 64, "terminal_sha256": "b" * 64, "candidate": None,
+             "usage": None, "resource_receipts": [], "compute_bindings": []}
+    snapshot = {"state": state, "terminal": {"outputs": []},
+                "manifest": {"binding_sha256": "d" * 64,
+                             "payload": {"plan": plan.to_dict(), "parent": None,
+                                         "request": {}}}}
+    restored = TrainingAction.validate_retained_snapshots(
+        [snapshot], adapter=adapter, policy=policy, allow_model_evolution=False)
+    assert restored["round-12"]["data_filter"] is None
+    assert "data_length_filter" not in TrainingAction._project(
+        SimpleNamespace(), restored["round-12"])

@@ -242,15 +242,20 @@ class TrlSftAdapter:
     #: is a refusal -- because a recipe whose sequence length is derived from
     #: what the evaluation allows should have nothing to drop, so a drop is a
     #: fact about the submitted data rather than routine trimming.
-    max_dropped_fraction: float = 0.0
+    #: What a sample that does not fit the sequence length means for the
+    #: job: ``0.0`` refuses it, anything higher drops that fraction and
+    #: continues. ``None`` is "the configuration has not said", which is
+    #: refused rather than resolved -- see ``_length_filter``.
+    max_dropped_fraction: float | None = None
 
     def __post_init__(self):
         if self.triton_cache_manager not in ('native','same_directory'):
             raise ValueError('triton_cache_manager must be native or same_directory')
-        if (type(self.max_dropped_fraction) not in (int,float)
-                or not 0.0<=float(self.max_dropped_fraction)<=1.0):
-            raise ValueError('max_dropped_fraction is a fraction between 0 and 1')
-        object.__setattr__(self,'max_dropped_fraction',float(self.max_dropped_fraction))
+        if self.max_dropped_fraction is not None:
+            if (type(self.max_dropped_fraction) not in (int,float)
+                    or not 0.0<=float(self.max_dropped_fraction)<=1.0):
+                raise ValueError('max_dropped_fraction is a fraction between 0 and 1')
+            object.__setattr__(self,'max_dropped_fraction',float(self.max_dropped_fraction))
         if not isinstance(self.version,str) or not self.version.strip():raise ValueError('TRL version must be pinned')
         if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.TRAIN:raise ValueError('TRL requires a TRAIN resource request')
         pins=dict(self.dependencies)
@@ -338,9 +343,16 @@ class TrlSftAdapter:
         before the trainer starts.
         """
         if 'max_length' not in recipe:
-            # No sequence length stated: SFTTrainer's own default applies and
-            # this adapter does not guess at it.
-            return None
+            # Refused, not defaulted. "SFTTrainer's own default applies" is a
+            # true sentence about a configuration that trains with silent
+            # truncation, which is the thing this filter exists to prevent --
+            # so a recipe that leaves the length to the library is the one
+            # configuration that most needs to be stopped, not the one that
+            # needs no filter. Every committed trl path states it already.
+            raise TrainingInputError(
+                'a trl recipe has to state max_length: without it SFTTrainer truncates at its '
+                'own default, truncation removes the end of the sequence, which is the part '
+                'being learned, and nothing in the run reports it')
         value=recipe['max_length']
         if type(value) is not int or value<=0:
             # Stated but unusable. 65536.0 is a number in JSON and not a
@@ -352,6 +364,22 @@ class TrlSftAdapter:
                 'max_length states this recipe\'s sequence length, so it must be a positive '
                 'integer; ' + repr(value) + ' leaves the trainer truncating at its own default '
                 'with nothing measuring the samples against it')
+        if self.max_dropped_fraction is None:
+            # The two answers are not interchangeable and the platform cannot
+            # pick between them. 0.0 fails the job on the first sample that
+            # does not fit: right when a drop means the submission is
+            # malformed. A positive fraction drops those samples, counts them
+            # in the receipt and trains on the rest: right when a drop is
+            # expected and the remainder is still the dataset. Defaulting to
+            # either one answers a question about this run's data that only its
+            # configuration knows, and the old default (0.0) quietly answered
+            # "fail" on every committed path while what was asked for was
+            # "drop and count".
+            raise TrainingInputError(
+                'this trl configuration states max_length ' + str(value) + ' but not '
+                'max_dropped_fraction, so it has not said what a sample that does not fit '
+                'means: 0.0 refuses the job, a positive fraction drops that share of the '
+                'samples, counts them in the receipt and trains on the rest')
         return {'dataset_input':'data','tokenizer_input':'model','max_length':value,
                 'text_field':self._text_field(recipe),
                 'max_dropped_fraction':self.max_dropped_fraction}

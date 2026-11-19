@@ -111,11 +111,22 @@ def main(argv=None):
 #: the job for having no tokenizer, which is the right refusal in a real image
 #: and the wrong one here.
 TRANSFORMERS = '''
+class _Encoding(dict):
+    """A mapping, like a BatchEncoding: list() of it gives keys, not ids."""
+
+
 class _Tokenizer:
     def __call__(self, text, add_special_tokens=True):
-        return {"input_ids": list(range(len(str(text))))}
+        return _Encoding({"input_ids": list(range(len(str(text)))),
+                          "attention_mask": [1] * len(str(text))})
 
-    def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False):
+    def apply_chat_template(self, messages, tokenize=True, return_dict=True,
+                            add_generation_prompt=False):
+        # A mapping whatever return_dict says, because the trl configurations
+        # pin transformers 5 and that is what it returns. A stub that returned
+        # a bare list here agreed with the version on a dev box and with no
+        # version a run uses, and so could not fail when the filter measured
+        # the mapping's key count instead of its ids.
         total = 0
         for message in messages:
             content = message.get("content")
@@ -124,7 +135,8 @@ class _Tokenizer:
                              if isinstance(part, dict))
             else:
                 total += len(str(content))
-        return list(range(total))
+        ids = list(range(total))
+        return _Encoding({"input_ids": ids, "attention_mask": [1] * len(ids)})
 
 
 class AutoTokenizer:
@@ -177,7 +189,7 @@ def prepared(tmp_path):
     store = host.artifacts
     refs = {'model': store.add_path(model), 'data': store.add_path(dataset),
             'fixture': store.add_path(fixture)}
-    adapter = training_adapter_from_config({'adapter': 'trl', 'version': '1.17.1',
+    adapter = training_adapter_from_config({'adapter': 'trl', 'version': '1.17.1', 'max_dropped_fraction': 0.0,
         'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
         'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft']})
     try:
@@ -356,7 +368,7 @@ def test_a_dataset_that_is_not_json_lines_is_refused(prepared, tmp_path):
 
 def test_the_offline_pin_cannot_be_configured_away(prepared):
     with pytest.raises(ValueError, match='HF_HUB_OFFLINE'):
-        training_adapter_from_config({'adapter': 'trl', 'version': '1.17.1',
+        training_adapter_from_config({'adapter': 'trl', 'version': '1.17.1', 'max_dropped_fraction': 0.0,
             'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
             'env': {'HF_HUB_OFFLINE': '0'}, 'required_algorithms': ['sft']})
 
@@ -431,7 +443,7 @@ def test_without_the_shim_that_call_dies_the_way_the_27b_training_did(prepared):
     """
     host, _, refs, _ = prepared
     shimless = training_adapter_from_config({
-        'adapter': 'trl', 'version': '1.17.1',
+        'adapter': 'trl', 'version': '1.17.1', 'max_dropped_fraction': 0.0,
         'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
         'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft'],
         'command': ['/usr/bin/python3', '-c',
@@ -470,7 +482,7 @@ def test_the_compat_input_ships_even_with_the_native_cache_manager(prepared):
     """
     host, _, refs, _ = prepared
     native = training_adapter_from_config({
-        'adapter': 'trl', 'version': '1.17.1', 'triton_cache_manager': 'native',
+        'adapter': 'trl', 'version': '1.17.1', 'max_dropped_fraction': 0.0, 'triton_cache_manager': 'native',
         'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
         'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft']})
     plan = plan_for(host, native, refs)
@@ -511,7 +523,7 @@ def test_the_child_fails_when_the_shipped_hook_is_not_armed(prepared):
         "sys.exit(main(['sft','--config',sys.argv[1]]))",
     ])
     disarmed = training_adapter_from_config({
-        'adapter': 'trl', 'version': '1.17.1',
+        'adapter': 'trl', 'version': '1.17.1', 'max_dropped_fraction': 0.0,
         'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
         'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft'],
         'command': ['/usr/bin/python3', '-c', program, '{config:recipe}']})
@@ -540,6 +552,13 @@ def test_the_pre_scan_measures_this_dataset_on_the_lease_and_drops_nothing(prepa
     assert note is not None, 'the filter note is the receipt evidence; it has to come back'
     assert note['samples'] == 4 and note['kept'] == 4
     assert note['dropped_over_length']['count'] == 0
+    # The length it measured against, in the receipt. This is what makes a
+    # mutable /max_length auditable rather than a hole: an Agent that raises
+    # its own sequence length gets its samples measured against the number it
+    # raised it to -- which is correct, nothing is truncated at the length that
+    # will be used -- and the receipt says which number that was, beside the
+    # count. A reader can see the bound move; they do not have to trust it.
+    assert note['max_length'] == 256
     # Nothing dropped, so the trainer read the verified input itself.
     assert note['rebound'] is False
     assert 'filtered_path' not in note
@@ -556,12 +575,29 @@ def test_a_dataset_that_does_not_fit_refuses_the_job_on_the_lease(prepared):
     assert result.data_filter['longest_sample_tokens'] == 2
 
 
-def test_a_recipe_with_no_sequence_length_declares_no_filter(prepared):
-    """SFTTrainer's own default then applies, and this adapter does not guess at it."""
+def test_a_recipe_with_no_sequence_length_is_refused_before_a_lease(prepared):
+    """It used to declare no filter and train, which is the case that truncates.
+
+    "SFTTrainer's own default then applies" described a job that silently
+    truncates its samples -- the thing the filter exists to prevent -- so the
+    recipe that states nothing is the one that most needs stopping, not the one
+    that needs no filter. Refused in ``prepare``, so no card is taken.
+    """
     host, adapter, refs, _ = prepared
     recipe = {key: value for key, value in RECIPE.items() if key != 'max_length'}
-    plan = plan_for(host, adapter, refs, recipe=recipe)
-    assert plan.length_filter is None
-    result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
-    assert result.ok
-    assert result.data_filter is None
+    with pytest.raises(TrainingInputError, match='has to state max_length'):
+        plan_for(host, adapter, refs, recipe=recipe)
+    assert not host.gateway._live
+
+
+def test_a_configuration_that_has_not_chosen_is_refused_before_a_lease(prepared):
+    """The other half: a stated length and no answer to what a drop means."""
+    host, _, refs, _ = prepared
+    undecided = training_adapter_from_config({
+        'adapter': 'trl', 'version': '1.17.1',
+        'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
+        'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft']})
+    with pytest.raises(TrainingInputError, match='not max_dropped_fraction'):
+        undecided.prepare(model=refs['model'], data=refs['data'], recipe=RECIPE,
+                          artifacts=host.artifacts)
+    assert not host.gateway._live

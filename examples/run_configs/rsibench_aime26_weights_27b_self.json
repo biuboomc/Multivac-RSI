@@ -361,6 +361,7 @@
   "training": {
     "adapter_config": {
       "adapter": "trl",
+      "max_dropped_fraction": 0.0,
       "version": "1.17.1",
       "python": "/usr/local/bin/python",
       "triton_cache_manager": "same_directory",
