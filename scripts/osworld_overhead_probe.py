@@ -177,14 +177,17 @@ def main() -> int:
     resolver = _compute_resolver((config.get('plugins') or {}).get('compute') or ())
     backend = evaluation.create_container_backend(resolver, device)
     receipt["device_name"] = backend.capabilities().name
-    arguments.run_root.mkdir(parents=True, exist_ok=True)
-    host = Host.create(task, backend, arguments.run_root / "run")
     if arguments.dry_run:
         # Everything a lease depends on is resolved by here: the site values,
         # the images by digest, the device's capabilities and the task set.
+        # Stopping before ``Host.create`` leaves no run directory behind: the
+        # run authority refuses a directory that already exists, so a dry run
+        # that made one would have blocked the real probe that followed it.
         print(json.dumps(receipt, ensure_ascii=False, indent=2), flush=True)
         return 0
 
+    arguments.run_root.mkdir(parents=True, exist_ok=True)
+    host = Host.create(task, backend, arguments.run_root / "run")
     started = time.time()
     try:
         with evaluation.container_lease(host, unit, label="osworld-probe") as (compute, lease, boxes):
