@@ -33,10 +33,14 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import secrets as secret_tokens
 import time
 from typing import Mapping, Sequence
+import urllib.error
 import urllib.request
 import uuid
+
+from rsiplat.failure_text import declare_secret_names
 
 from .runner import TaskSpec, load_task_profile, parse_task, task_input_manifest
 
@@ -54,6 +58,27 @@ _GPU_PROBE = ("import json,torch; assert torch.cuda.is_available(), 'CUDA unavai
               "free,total=torch.cuda.mem_get_info(); "
               "print(json.dumps({'free_bytes':free,'total_bytes':total,'devices':torch.cuda.device_count()}))")
 _ADDRESS_PROBE = "import socket;print(socket.gethostbyname(socket.gethostname()))"
+
+#: The Host-side variable holding the key of the target served right now.
+#:
+#: vLLM binds every interface (``rsiplat.serve.DEFAULT_VLLM_BIND_HOST`` is
+#: ``0.0.0.0``) and the URL handed to the proxy is the lease's cluster-routable
+#: address, because the two consumers -- this controller's readiness poll and
+#: the Host-owned metered proxy -- run on the control host while the server
+#: runs on a GPU worker. Loopback is therefore not available, and until this
+#: variable existed the server answered anyone on the cluster who could reach
+#: that address: our cards, our candidate adapter, no credential asked for.
+#:
+#: The key is generated per round, lives only in this process's environment
+#: (declared a secret, so the platform redacts it from recorded text by value),
+#: and is removed when the lease is released. It never enters a command line,
+#: never reaches a configuration, and never reaches the desktop unit -- the
+#: unit is given the proxy's own key, and the proxy holds this one.
+TARGET_KEY_ENV = "RSI_OSWORLD_TARGET_API_KEY"
+
+#: The variable vLLM reads its ``--api-key`` from, so the key can travel in the
+#: launch environment instead of in the server's arguments.
+TARGET_KEY_SERVER_ENV = "VLLM_API_KEY"
 
 
 def rsiplat_file() -> str:
@@ -113,13 +138,23 @@ class ServeSettings:
             raise ValueError("invalid OSWorld serve port")
         reserved = set(RESERVED_SERVER_ARGS) | set(RESERVED_WITH_ADAPTER)
         values = tuple(str(value) for value in self.server_args)
-        if any(value.split("=", 1)[0] in reserved for value in values):
+        # ``--host`` is already in the platform's RESERVED_SERVER_ARGS, so the
+        # bind address cannot be moved from a configuration. ``--api-key`` is
+        # not, and it is the one flag that would put a secret in argv.
+        if any(value.split("=", 1)[0] in reserved | {"--api-key"} for value in values):
             raise ValueError("OSWorld serve server_args cannot move the weights, the served name, "
-                             "the context bound, the address or the adapter flags")
+                             "the context bound, the address, the adapter flags or the API key")
         object.__setattr__(self, "server_args", values)
         environment = dict(self.environment)
         if any(not isinstance(key, str) or not isinstance(value, str) for key, value in environment.items()):
             raise ValueError("OSWorld serve environment must be strings")
+        if TARGET_KEY_SERVER_ENV in environment:
+            # It would travel in ``environment_argv``, which is argv: the
+            # gateway records every command line in the session ledger
+            # unredacted. The plugin passes the key through the launch
+            # environment instead, and generates it itself.
+            raise ValueError("a served OSWorld target's " + TARGET_KEY_SERVER_ENV + " is the "
+                             "plugin's to set, and it may not travel in a command line")
         for owned in ("TRITON_CACHE_MANAGER", "PYTHONPATH"):
             if owned in environment:
                 # Naming the rsiplat-qualified cache manager here is what made
@@ -235,6 +270,28 @@ def endpoint_serves(models: object, *, name: str, adapter: bool, context: int) -
     return stated is None or stated == context
 
 
+def authorized(url: str, key: str) -> urllib.request.Request:
+    """A request the served target will answer: it answers no other."""
+    return urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
+
+
+def refuses_anonymous(opener, url: str) -> bool:
+    """Whether the server really refuses a request that carries no key.
+
+    Checked rather than assumed. The key is handed to vLLM through
+    ``VLLM_API_KEY``, and a vLLM that did not read that variable would serve
+    happily and unauthenticated while every authorized request still succeeded
+    -- the failure would be invisible. One anonymous request makes it visible.
+    """
+    try:
+        opener.open(urllib.request.Request(url), timeout=10)
+    except urllib.error.HTTPError as error:
+        return error.code in (401, 403)
+    except OSError:
+        return False
+    return False
+
+
 @contextmanager
 def proxy_bypass(address: str):
     """Keep the control host's own egress proxy off a lease address, then put it back."""
@@ -296,14 +353,20 @@ def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path
         public = address.stdout.strip()
         argv = serve_argv(settings, weights=WEIGHTS_TARGET, adapter=served_adapter, rank=rank,
                           environment=settings.environment)
+        # Generated here, so no configuration, site profile or artifact holds
+        # it; declared, so the platform redacts it from recorded text by value.
+        key = "osw-" + secret_tokens.token_urlsafe(32)
+        declare_secret_names([TARGET_KEY_ENV])
+        os.environ[TARGET_KEY_ENV] = key
         url = host.launch_model_service(lease, weight_dir=WEIGHTS_TARGET, public_host=public,
-                                        argv=argv, port=settings.port) + "/v1"
+                                        argv=argv, port=settings.port,
+                                        environment={TARGET_KEY_SERVER_ENV: key}) + "/v1"
         with proxy_bypass(public):
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             deadline = time.monotonic() + settings.ready_timeout_s
             while True:
                 try:
-                    models = json.load(opener.open(url + "/models", timeout=10))
+                    models = json.load(opener.open(authorized(url + "/models", key), timeout=10))
                     if not endpoint_serves(models, name=settings.served_model,
                                            adapter=served_adapter is not None, context=settings.context):
                         raise ValueError("unexpected OSWorld target model metadata")
@@ -314,12 +377,22 @@ def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path
                     if time.monotonic() >= deadline:
                         raise TimeoutError("the OSWorld target server did not become ready")
                     time.sleep(POLL_S)
+            if not refuses_anonymous(opener, url + "/models"):
+                # It is bound to every interface at a routable address, so an
+                # unauthenticated server is open to the cluster. Refusing here
+                # costs the round; serving anyway costs the cards.
+                raise RuntimeError("the OSWorld target server answered a request carrying no key; "
+                                   "it is reachable from the cluster and must not be used")
             facts = {"form": "adapter_over_base" if served_adapter else form, "adapter_rank": rank,
-                     "lease_id": str(lease), "served_model": settings.served_model, "gpu": settings.gpu}
+                     "lease_id": str(lease), "served_model": settings.served_model, "gpu": settings.gpu,
+                     # A name, never the value; it says the target was authenticated.
+                     "api_key_env": TARGET_KEY_ENV}
             host.trajectory_journal().append("osworld_target_served", **{**facts,
                                                                          **dict(journal_fields or {})})
             yield url, facts
     finally:
+        # The key dies with the lease it authenticated.
+        os.environ.pop(TARGET_KEY_ENV, None)
         compute.release(lease)
 
 
@@ -336,6 +409,12 @@ def session_endpoint(host, driver: Mapping[str, object], transport: Mapping[str,
     asked = dict(driver)
     if base_url is not None:
         asked["base_url"] = base_url
+        # A lease-served target is reached with the key its own server was
+        # started with -- never with a Host credential a configuration names,
+        # which is why the configurations name none. Unset here means the
+        # server was started without one, and resolving the key fails loudly
+        # rather than talking to an open server.
+        asked["api_key_env"] = TARGET_KEY_ENV
     if model is not None:
         asked["model"] = model
     spec = AgentDriverSpec(**asked)
@@ -433,6 +512,7 @@ class TaskSets:
                 "task_counts": {split: len(tasks) for split, tasks in sorted(self.tasks.items())}}
 
 
-__all__ = ["ADAPTER_TARGET", "BASE_NAME_SUFFIX", "POLL_S", "ServeSettings", "TaskSets",
+__all__ = ["ADAPTER_TARGET", "BASE_NAME_SUFFIX", "POLL_S", "ServeSettings", "TARGET_KEY_ENV",
+           "TARGET_KEY_SERVER_ENV", "TaskSets", "authorized", "refuses_anonymous",
            "WEIGHTS_TARGET", "endpoint_serves", "proxy_bypass", "serve_argv", "served_target",
            "session_endpoint", "weights_form"]

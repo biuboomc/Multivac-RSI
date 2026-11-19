@@ -143,12 +143,18 @@ def test_a_held_out_receipt_passes_the_validator_the_run_will_meet(case):
 
 @pytest.mark.parametrize("case", _osworld_configs(), ids=lambda case: case[0].stem)
 def test_a_lease_served_osworld_target_is_sent_no_host_credential(case):
-    """A served target is reached over plain HTTP at a lease address.
+    """A served target is reached with its own server's key, not with a Host credential.
 
-    Its vLLM is started without ``--api-key``, so naming a key environment
-    variable on that driver would put a Host credential on the wire and buy
-    nothing. Both of these runs serve their own Driver and their own target, so
-    a correct configuration of this shape names no credential at all.
+    Its vLLM is now started with one -- generated per round, carried in the
+    launch environment, removed with the lease -- and ``session_endpoint``
+    names that variable itself for any target this round served. So a
+    credential named in a configuration would be both ignored and a Host
+    secret written into a run configuration, and a correct configuration of
+    this shape names none at all.
+
+    Before the key existed this test said the same thing for the opposite
+    reason: there was nothing to authenticate with, because the server asked
+    for nothing. That server was reachable from the whole cluster.
     """
     path, options, evaluation_options = case
     driver = evaluation_options.get("driver") or {}
@@ -160,3 +166,8 @@ def test_a_lease_served_osworld_target_is_sent_no_host_credential(case):
     assert "api_key_env" not in json.dumps(evaluation_options), (
         "%s names a key environment variable somewhere under its lease-served evaluation"
         % path.stem)
+    # The variable that is used instead belongs to the plugin, and no
+    # configuration may hold its value.
+    from examples.task_packages.osworld_harness.adapters.target_serving import TARGET_KEY_ENV
+
+    assert TARGET_KEY_ENV not in json.dumps(json.loads(path.read_text(encoding="utf-8")))
