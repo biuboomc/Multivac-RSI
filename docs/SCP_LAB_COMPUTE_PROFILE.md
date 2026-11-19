@@ -289,6 +289,21 @@ VM 在单元内的嵌套容器里运行，不再检查控制主机的 `kvm`。
 互通，不在单元上占端口（单元的 sshd 占着 22，QEMU 用户态网络的端口转发不能用 `host`）。
 `remove` 带 `-v`，镜像自带的匿名卷随容器删除。
 
+**嵌套容器的加固选项**（`compute.container.run`，平台功能，全部可选、默认关闭）。用途：被评测的
+进程和评测服务各在一个嵌套容器里，前者不能读到、写满或弄停后者。这些选项都只收窄权限，没有
+`cap_add`、`privileged` 或额外设备：
+
+| 选项 | 作用 |
+|---|---|
+| `entrypoint` | 换掉镜像自带的 ENTRYPOINT；`""` 表示清空，`command` 原样执行。runner 镜像自带 `rsi-agent-runner`，不清空的话，任何命令都会被它当作参数拒掉 |
+| `add_hosts` | `[{host, ip}]`，写进容器的 hosts 文件。只能加在拥有网络命名空间的容器上；加入它的容器（`container:<name>`）读的是同一份 hosts 文件。设备会拒绝加在加入方容器上的写法，docker 本身也会拒绝 |
+| `read_only_rootfs` | 根文件系统只读 |
+| `tmpfs` | `[{path, size_mb, exec?, mode?}]`，限定大小的内存盘；默认 `noexec`，要执行解出来的原生模块（如 DSH 的 `koffi.node`）时才设 `exec` |
+| `ulimits` | `{nofile|nproc|core|cpu|fsize|memlock|stack: {soft, hard}}` |
+| `cap_drop`、`no_new_privileges`、`user` | 去掉 capability、禁止提权、换用户 |
+
+设备在调用侧也会校验这些值，不只靠网关的 schema。
+
 **单元的主机数据目录**（插件选项）：`rjob-container` 的 `host_data_dirs` 列出站点 GPFS
 基目录下的 Host 目录，单元按同一路径挂载（`--mount=<gpfs uri>:<路径>`），供嵌套容器只读使用。
 rjob 的挂载本身不是只读的，保护靠文件权限与嵌套容器的只读挂载。

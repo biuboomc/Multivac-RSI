@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import ipaddress
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -61,6 +62,53 @@ _NETWORK = {"type": "string",
 #: Plain configuration for the container's process: never a credential. A
 #: secret reaches a nested container through ``exec``'s stdin or ``copy_in``.
 _RUN_ENV = {"type": "object", "additionalProperties": {"type": "string"}, "x-scp-sensitive": True}
+#: Hardening options. Each one only narrows what the container may do, except
+#: ``entrypoint``/``user``/``add_hosts``, which choose what runs and how names
+#: resolve; none adds a capability, a device or a network.
+_HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\Z")
+_USER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,31})?\Z")
+_CAPABILITY = re.compile(r"(ALL|[A-Z][A-Z_]{1,39})\Z")
+_TMPFS_MODE = re.compile(r"0?[0-7]{3,4}\Z")
+#: ``ulimit`` names a nested container may set; each is a soft:hard pair.
+ULIMITS = ("core", "cpu", "fsize", "memlock", "nofile", "nproc", "stack")
+_LIMIT = {"type": "integer", "minimum": 0}
+_TMPFS = {"type": "object", "additionalProperties": False,
+          "properties": {"path": _UNIT_PATH, "size_mb": {"type": "integer", "minimum": 1},
+                         "exec": {"type": "boolean"}, "mode": {"type": "string", "pattern": "^" + _TMPFS_MODE.pattern}},
+          "required": ["path", "size_mb"]}
+_HARDENING = {
+    # "" resets the image's own ENTRYPOINT, so ``command`` runs as given.
+    "entrypoint": {"anyOf": [{"type": "string", "pattern": r"^[^\x00\r\n]*$", "maxLength": 512}, {"type": "null"}]},
+    "add_hosts": {"type": "array", "maxItems": 32,
+                  "items": {"type": "object", "additionalProperties": False,
+                            "properties": {"host": {"type": "string", "pattern": "^" + _HOSTNAME.pattern},
+                                           "ip": {"type": "string", "minLength": 2, "maxLength": 45}},
+                            "required": ["host", "ip"]}},
+    "read_only_rootfs": {"type": "boolean"},
+    "tmpfs": {"type": "array", "maxItems": 16, "items": _TMPFS},
+    "ulimits": {"type": "object", "additionalProperties": False,
+                "properties": {name: {"type": "object", "additionalProperties": False,
+                                      "properties": {"soft": _LIMIT, "hard": _LIMIT}, "required": ["soft", "hard"]}
+                               for name in ULIMITS}},
+    "cap_drop": {"type": "array", "maxItems": 64, "items": {"type": "string", "pattern": "^" + _CAPABILITY.pattern}},
+    "no_new_privileges": {"type": "boolean"},
+    "user": {"anyOf": [{"type": "string", "pattern": "^" + _USER.pattern}, {"type": "null"}]},
+}
+
+
+@dataclass(frozen=True)
+class Tmpfs:
+    """A size-capped in-memory mount; ``exec`` allows running files from it (off by default)."""
+    path: str
+    size_mb: int
+    exec: bool = False
+    mode: str | None = None
+
+    def as_argument(self) -> dict:
+        body = {"path": self.path, "size_mb": int(self.size_mb), "exec": bool(self.exec)}
+        if self.mode is not None:
+            body["mode"] = self.mode
+        return body
 
 
 def valid_network(value: object) -> bool:
@@ -69,6 +117,69 @@ def valid_network(value: object) -> bool:
         return True
     return (isinstance(value, str) and value.startswith(JOINED_NETWORK_PREFIX)
             and bool(_IDENTIFIER.fullmatch(value[len(JOINED_NETWORK_PREFIX):])))
+
+
+def hardening_argv(arguments: Mapping) -> list[str]:
+    """``docker run`` flags for the hardening options of ``compute.container.run``.
+
+    Checked here as well as by the schema, since a backend may be called
+    without the gateway in front of it.
+    """
+    argv: list[str] = []
+    entrypoint = arguments.get("entrypoint")
+    if entrypoint is not None:
+        if not isinstance(entrypoint, str) or any(char in entrypoint for char in "\x00\r\n"):
+            raise ValueError("a nested container entrypoint is one line of text")
+        argv.append("--entrypoint=" + entrypoint)
+    hosts = list(arguments.get("add_hosts") or ())
+    if hosts and str(arguments.get("network", "")).startswith(JOINED_NETWORK_PREFIX):
+        # The daemon refuses this, and it would be meaningless: a joined container
+        # reads the hosts file of the container that owns the namespace.
+        raise ValueError("add_hosts belongs on the container that owns the network namespace, not on one that "
+                         "joins it")
+    for entry in hosts:
+        host, ip = str(entry.get("host", "")), str(entry.get("ip", ""))
+        if not _HOSTNAME.fullmatch(host):
+            raise ValueError("a nested container host name is invalid: " + host[:64])
+        try:
+            address = ipaddress.ip_address(ip)
+        except ValueError:
+            raise ValueError("a nested container host address is not an IP address: " + ip[:64]) from None
+        argv += ["--add-host", host + ":" + (f"[{address}]" if address.version == 6 else str(address))]
+    if arguments.get("read_only_rootfs"):
+        argv.append("--read-only")
+    for item in arguments.get("tmpfs") or ():
+        path, size = str(item.get("path", "")), item.get("size_mb")
+        if not path.startswith("/") or len(path) < 2 or any(char in path for char in ":,\x00\r\n"):
+            raise ValueError("a nested container tmpfs path must be absolute without ':' or ','")
+        if type(size) is not int or size < 1:
+            raise ValueError("a nested container tmpfs needs a whole size in MiB")
+        options = ["rw", "nosuid", "nodev", "exec" if item.get("exec") else "noexec", f"size={size}m"]
+        mode = item.get("mode")
+        if mode is not None:
+            if not _TMPFS_MODE.fullmatch(str(mode)):
+                raise ValueError("a nested container tmpfs mode is octal, such as 0700")
+            options.append("mode=" + str(mode))
+        argv += ["--tmpfs", path + ":" + ",".join(options)]
+    for name, limit in sorted((arguments.get("ulimits") or {}).items()):
+        soft, hard = (limit or {}).get("soft"), (limit or {}).get("hard")
+        if name not in ULIMITS:
+            raise ValueError("a nested container ulimit is one of " + ", ".join(ULIMITS))
+        if type(soft) is not int or type(hard) is not int or not 0 <= soft <= hard:
+            raise ValueError("a nested container ulimit needs whole soft <= hard limits: " + name)
+        argv += ["--ulimit", f"{name}={soft}:{hard}"]
+    for capability in arguments.get("cap_drop") or ():
+        if not _CAPABILITY.fullmatch(str(capability)):
+            raise ValueError("a capability to drop is ALL or an upper-case name: " + str(capability)[:40])
+        argv += ["--cap-drop", str(capability)]
+    if arguments.get("no_new_privileges"):
+        argv += ["--security-opt", "no-new-privileges"]
+    user = arguments.get("user")
+    if user is not None:
+        if not _USER.fullmatch(str(user)):
+            raise ValueError("a nested container user is a name or id, optionally with :group")
+        argv += ["--user", str(user)]
+    return argv
 
 
 def _inputs(properties: Mapping, required: Sequence[str]) -> dict:
@@ -93,7 +204,8 @@ def container_capabilities() -> list[dict]:
                                                                   ("src", "dst"))},
                      "env": _RUN_ENV,
                      "devices": {"type": "array", "items": {"type": "string", "enum": sorted(DEVICE_NODES)}},
-                     "command": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+                     "command": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                     **_HARDENING},
                     ("name", "image", "cpus", "mem_gb", "network")),
             _EXEC, criteria="The container CLI accepted the container; a nonzero exit code is a refusal."),
         declared_capability(
@@ -189,6 +301,7 @@ class NestedContainerOps:
             argv += ["--env", name + "=" + value]
         for device in arguments.get("devices", ()):
             argv += ["--device", DEVICE_NODES[device]]
+        argv += hardening_argv(arguments)
         command = arguments.get("command")
         if not command:
             raise ValueError("a nested container needs a command; the device supplies a finite one when the caller "
@@ -346,8 +459,20 @@ class LeaseContainers:
               read_only_mounts: Sequence[tuple[str, str]] = (), env: Mapping[str, str] | None = None,
               devices: Sequence[str] = (), command: Sequence[str] | None = None,
               secrets: Iterable[str] = (), egress: "EgressProxy | None" = None,
-              egress_bypass: Iterable[str] = ()) -> str:
+              egress_bypass: Iterable[str] = (), entrypoint: str | None = None,
+              add_hosts: Mapping[str, str] | None = None, read_only_rootfs: bool = False,
+              tmpfs: Sequence[Tmpfs] = (), ulimits: Mapping[str, tuple[int, int] | int] | None = None,
+              cap_drop: Sequence[str] = (), no_new_privileges: bool = False, user: str | None = None) -> str:
         """Start a detached nested container.
+
+        Hardening, all off by default: ``entrypoint`` replaces the image's own
+        (``""`` resets it, so ``command`` runs as given); ``add_hosts`` maps a
+        name to an address in the container's hosts file -- on the container
+        that owns a network namespace, where a joined sibling sees it too;
+        ``read_only_rootfs`` with size-capped ``tmpfs`` mounts (no ``exec``
+        unless asked) bounds what a process can write; ``ulimits`` maps a name
+        to ``(soft, hard)`` or one value for both; ``cap_drop``,
+        ``no_new_privileges`` and ``user`` narrow what it may do.
 
         Without ``command`` the device keeps it alive with a finite sleep no
         longer than its unit's own placeholder (rsiplat.compute.placeholder):
@@ -366,8 +491,6 @@ class LeaseContainers:
             raise ValueError("container name is unsafe")
         if not valid_network(network):
             raise ValueError("container network is none, host, default or container:<name>")
-        with self._lock:
-            self._started.add(name)
         arguments = {"name": name, "image": image, "cpus": cpus, "mem_gb": int(mem_gb),
                      "pids_limit": pids_limit, "network": network,
                      "mounts": ([{"src": src, "dst": dst} for src, dst in mounts]
@@ -379,6 +502,28 @@ class LeaseContainers:
             arguments["env"] = {str(key): str(value) for key, value in env.items()}
         if command is not None:
             arguments["command"] = list(command)
+        if entrypoint is not None:
+            arguments["entrypoint"] = entrypoint
+        if add_hosts:
+            arguments["add_hosts"] = [{"host": str(host), "ip": str(ip)} for host, ip in add_hosts.items()]
+        if read_only_rootfs:
+            arguments["read_only_rootfs"] = True
+        if tmpfs:
+            arguments["tmpfs"] = [item.as_argument() for item in tmpfs]
+        if ulimits:
+            arguments["ulimits"] = {str(name): ({"soft": int(limit[0]), "hard": int(limit[1])}
+                                                if isinstance(limit, (tuple, list))
+                                                else {"soft": int(limit), "hard": int(limit)})
+                                    for name, limit in ulimits.items()}
+        if cap_drop:
+            arguments["cap_drop"] = [str(item) for item in cap_drop]
+        if no_new_privileges:
+            arguments["no_new_privileges"] = True
+        if user is not None:
+            arguments["user"] = user
+        hardening_argv(arguments)  # refuse a bad option before anything is started
+        with self._lock:
+            self._started.add(name)
         self._invoke("run", arguments, secrets=secrets, check=True)
         return name
 
@@ -430,6 +575,6 @@ class LeaseContainers:
             return frozenset(self._started)
 
 
-__all__ = ["CONTAINER_DEVICE", "DEVICE_NODES", "JOINED_NETWORK_PREFIX", "NETWORKS", "ContainerCommandError",
-           "ContainerResult", "LeaseContainers", "NestedContainerOps", "container_capabilities", "redact",
-           "valid_network"]
+__all__ = ["CONTAINER_DEVICE", "DEVICE_NODES", "JOINED_NETWORK_PREFIX", "NETWORKS", "ULIMITS",
+           "ContainerCommandError", "ContainerResult", "LeaseContainers", "NestedContainerOps", "Tmpfs",
+           "container_capabilities", "hardening_argv", "redact", "valid_network"]

@@ -363,3 +363,120 @@ def test_host_data_dirs_are_mounted_at_their_host_paths(identity, tmp_path):
         _device(identity, tmp_path, host_data_dirs=[str(data)])
     with pytest.raises(ValueError, match="host_data_dirs option"):
         _device(identity, tmp_path, extra_submit_args=["--mount=gpfs://x/y:/z"])
+
+
+# -- hardening options (compute.container.run) --------------------------------
+
+_SIM = {"handle": "h", "name": "sim-s1", "image": "img", "cpus": 1, "mem_gb": 2, "pids_limit": 128, "network": "none",
+        "entrypoint": "", "add_hosts": [{"host": "simulator", "ip": "127.0.0.1"}], "read_only_rootfs": True,
+        "tmpfs": [{"path": "/data", "size_mb": 16}, {"path": "/control", "size_mb": 1, "mode": "0700"}],
+        "ulimits": {"nofile": {"soft": 4096, "hard": 4096}}, "cap_drop": ["ALL"], "no_new_privileges": True,
+        "user": "65534:65534", "command": ["python3", "-I", "/opt/service/server.py"]}
+
+
+def _run_schema():
+    return {item["capability_id"]: item for item in container_capabilities()}["compute.container.run"]["input_schema"]
+
+
+def test_hardening_options_are_declared_and_the_session_shapes_validate():
+    agent = {"handle": "h", "name": "agent-s1", "image": "img", "cpus": 2, "mem_gb": 3, "pids_limit": 512,
+             "network": "container:sim-s1", "entrypoint": "", "read_only_rootfs": True,
+             "tmpfs": [{"path": "/work", "size_mb": 1024, "exec": True}, {"path": "/tmp", "size_mb": 256}],
+             "ulimits": {"nofile": {"soft": 1024, "hard": 1024}}, "cap_drop": ["ALL"], "no_new_privileges": True}
+    assert scp_profile.validate(_run_schema(), _SIM) == []
+    assert scp_profile.validate(_run_schema(), agent) == []
+
+
+@pytest.mark.parametrize("change", [
+    {"ulimits": {"rtprio": {"soft": 1, "hard": 1}}},
+    {"tmpfs": [{"path": "/data"}]},
+    {"tmpfs": [{"path": "/data", "size_mb": 1, "mode": "x0700"}]},
+    {"cap_drop": ["net_raw"]},
+    {"user": "root;id"},
+    {"add_hosts": [{"host": "-bad", "ip": "127.0.0.1"}]},
+    {"cap_add": ["SYS_ADMIN"]},
+    {"privileged": True},
+])
+def test_the_schema_refuses_bad_or_widening_options(change):
+    assert scp_profile.validate(_run_schema(), {**_SIM, **change})
+
+
+def test_hardening_becomes_docker_flags_before_the_image():
+    ops, runs, *_ = _ops()
+    ops.call("compute.container.run", dict(_SIM))
+    argv = runs[0][1]
+    image_at = argv.index("img")
+    flags = argv[:image_at]
+    assert "--entrypoint=" in flags
+    assert flags[flags.index("--add-host") + 1] == "simulator:127.0.0.1"
+    assert "--read-only" in flags
+    tmpfs = [flags[i + 1] for i, item in enumerate(flags) if item == "--tmpfs"]
+    assert tmpfs == ["/data:rw,nosuid,nodev,noexec,size=16m", "/control:rw,nosuid,nodev,noexec,size=1m,mode=0700"]
+    assert flags[flags.index("--ulimit") + 1] == "nofile=4096:4096"
+    assert flags[flags.index("--cap-drop") + 1] == "ALL"
+    assert flags[flags.index("--security-opt") + 1] == "no-new-privileges"
+    assert flags[flags.index("--user") + 1] == "65534:65534"
+    assert argv[image_at:] == ["img", "python3", "-I", "/opt/service/server.py"]
+
+
+def test_a_tmpfs_is_noexec_unless_asked_and_ipv6_hosts_are_bracketed():
+    ops, runs, *_ = _ops()
+    ops.call("compute.container.run", {**_SIM, "tmpfs": [{"path": "/work", "size_mb": 1024, "exec": True}],
+                                       "add_hosts": [{"host": "sim.local", "ip": "::1"}]})
+    argv = runs[0][1]
+    assert argv[argv.index("--tmpfs") + 1] == "/work:rw,nosuid,nodev,exec,size=1024m"
+    assert argv[argv.index("--add-host") + 1] == "sim.local:[::1]"
+
+
+def test_without_hardening_options_the_argv_is_unchanged():
+    ops, runs, *_ = _ops()
+    ops.call("compute.container.run", {"handle": "h", "name": "box", "image": "img", "cpus": 2, "mem_gb": 4,
+                                       "network": "none", "command": ["sleep", "9"]})
+    assert runs[0][1] == ["docker", "run", "-d", "--name", "box", "--cpus", "2", "--memory", "4g",
+                          "--network", "none", "img", "sleep", "9"]
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"network": "container:sim-s0"}, "owns the network namespace"),
+    ({"add_hosts": [{"host": "simulator", "ip": "not-an-ip"}]}, "not an IP address"),
+    ({"tmpfs": [{"path": "/a,b", "size_mb": 1}]}, "without ':' or ','"),
+    ({"tmpfs": [{"path": "/a", "size_mb": 0}]}, "whole size"),
+    ({"tmpfs": [{"path": "/a", "size_mb": 1, "mode": "rwx"}]}, "octal"),
+    ({"ulimits": {"nofile": {"soft": 9, "hard": 1}}}, "soft <= hard"),
+    ({"ulimits": {"rtprio": {"soft": 1, "hard": 1}}}, "ulimit is one of"),
+    ({"cap_drop": ["net_raw"]}, "upper-case"),
+    ({"user": "a b"}, "name or id"),
+    ({"entrypoint": "sh\n-c"}, "one line"),
+])
+def test_the_device_refuses_bad_hardening_without_the_gateway(change, message):
+    ops, runs, *_ = _ops()
+    with pytest.raises(ValueError, match=message):
+        ops.call("compute.container.run", {**_SIM, **change})
+    assert not any(argv[1:2] == ["run"] for _h, argv, _s in runs)
+
+
+def test_lease_containers_pass_hardening_and_refuse_before_starting():
+    from rsiplat.compute.containers import Tmpfs
+    calls = []
+
+    def call(capability_id, **arguments):
+        calls.append((capability_id, arguments))
+        return {"exit_code": 0}
+
+    boxes = LeaseContainers(call)
+    boxes.start("sim-s1", "img", cpus=1, mem_gb=2, network="none", entrypoint="",
+                add_hosts={"simulator": "127.0.0.1"}, read_only_rootfs=True,
+                tmpfs=(Tmpfs("/data", 16), Tmpfs("/control", 1, mode="0700")), ulimits={"nofile": 4096},
+                cap_drop=("ALL",), no_new_privileges=True, user="65534:65534", command=["true"])
+    sent = calls[0][1]
+    assert sent["add_hosts"] == [{"host": "simulator", "ip": "127.0.0.1"}]
+    assert sent["tmpfs"] == [{"path": "/data", "size_mb": 16, "exec": False},
+                             {"path": "/control", "size_mb": 1, "exec": False, "mode": "0700"}]
+    assert sent["ulimits"] == {"nofile": {"soft": 4096, "hard": 4096}}
+    assert sent["entrypoint"] == "" and sent["user"] == "65534:65534" and sent["no_new_privileges"] is True
+    assert scp_profile.validate(_run_schema(), {"handle": "h", **sent}) == []
+    calls.clear()
+    with pytest.raises(ValueError, match="owns the network namespace"):
+        boxes.start("agent-s1", "img", cpus=2, mem_gb=3, network="container:sim-s1",
+                    add_hosts={"simulator": "127.0.0.1"})
+    assert calls == [] and boxes.started == frozenset({"sim-s1"})
