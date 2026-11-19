@@ -149,7 +149,7 @@
 
 **方案 N：一个会话的完整流程**（插件 `checked-ledger-harness` 用 `LeaseContainers` 驱动，全部走 `compute.container.*`）：
 1. **起模拟器容器** `sim-<s>`。镜像 `{site:agent_runner_image}`，`network: none`，配置如下：
-   - **资源边界**：1 CPU，内存 1.5 GB（实际用量的余量，P0 量出实际用量后再定），`pids_limit: 128`，`read_only_rootfs`；
+   - **资源边界**：1 CPU，内存 2 GB（`mem_gb` 只收整数；P0 量到空闲 36 MiB，2 GB 是余量），`pids_limit: 128`，`read_only_rootfs`；
    - **账本位置**：账本目录 `/data` 是一个 16 MB 的 tmpfs，上游账本 ≤ 2 MB；
    - **拷入的文件**：`service/server.py`、树转储、本会话布局的 `input.json`；
    - **封存令牌**：Host 侧新生成的封存令牌写到 `/control/token`（0600）。
@@ -304,7 +304,7 @@ P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过�
 | 5 | Claude Code 请求的路径 | Claude Code 2.1.306 发的是 `POST /v1/messages?beta=true`；不指定模型时默认用 `claude-opus-5-5` | shared-file relay（`driver_file_bridge.py:156-157`）和 Host 侧桥（`:314`）要求路径**完全相等**，带查询串的请求会被 404；TCP 代理按 `urlsplit(...).path` 比较（`driver_proxy.py:148`），没有这个问题。D4 ② 因此要先让 relay 和桥忽略查询串（**平台**），重估见 §6 |
 | 6 | 封存与判分 | **通过**：<br>• 上游参考解的两块板经完整的容器对写入账本；<br>• 停掉会话容器后服务仍在线；<br>• `verify` 容器加入模拟器的网络命名空间，用上游 `score.py --seal-url` 打分：`valid: true`、**reward 0.9975**、4/4，与上游 oracle 一致（这次账本里多一块写满磁盘时交的板，不影响得分）；<br>• 封存后，`propose` 返回 `trial sealed for verification` | V3(a) 已经在完整路径上通过一次 |
 | 7 | 空闲出网采样 | **通过**：在容器对私有的网络命名空间里采样 5 分钟，共 1176 次，端点数 **0**。<br>作为对照，同时在单元宿主的网络命名空间采样 60 s，记到 1 个非 Driver 端点（`10.102.226.129:8060`，TIME_WAIT），就是开环那次误报的那一类 | D6 = `fail` 的前提成立 |
-| 8 | 资源用量 | 空闲时 `sim` 用 36 MiB、1 个 pid，`agent` 用 98 MiB | `sim` 的 1.5 GB 内存余量足够；`pids_limit: 128` 已在洪水下验证 |
+| 8 | 资源用量 | 空闲时 `sim` 用 36 MiB、1 个 pid，`agent` 用 98 MiB | `sim` 定 2 GB 内存，余量足够；`pids_limit: 128` 已在洪水下验证 |
 
 **P-H 的最终清单**：
 - `compute.container.run` 增加以下参数：
