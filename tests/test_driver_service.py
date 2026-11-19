@@ -74,8 +74,12 @@ def test_release_waits_for_stream_to_finish_accounting(gpu_host,monkeypatch):
     assert entered.wait(2)
     assert not released.wait(.05)
     list(stream)
-    thread.join(2)
-    assert released.is_set()
+    # Waited for, not polled after a fixed join: the assertion is that draining
+    # the stream is what lets the release finish, not that it finishes inside
+    # two seconds. On a loaded machine it does not, and this test failed in the
+    # 2026-11-19 suite with the behaviour underneath it correct.
+    assert released.wait(60)
+    thread.join(60)
     assert gpu_host.budget.remaining().llm_tokens==gpu_host.task.budget.llm_tokens-2
 
 
