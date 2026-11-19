@@ -16,13 +16,16 @@ into platform parts (`docs/AISLE_4TARGETS_CLOSED_LOOP_DESIGN.md`).
 
 ## Status
 
-Built so far: the source and the simulator's equivalence proof. The service wrapper, the session brief,
-the evaluation plugin `checked-ledger-harness` and the run configuration follow (design §9).
+`manifest.json` declares `package_kind: "draft"`: the format is not required of it yet
+(`docs/TASK_PACKAGE_FORMAT.md`). Built so far: the source and the simulator's equivalence proof. The
+service wrapper, the session brief, the evaluation plugin `checked-ledger-harness` and the run
+configuration follow (design §9); the package becomes a `task` and carries the whole format then.
 
 ## Files
 
 | Path | What it is |
 |---|---|
+| `manifest.json` | declares the package a draft, and what is still to come |
 | `equivalence.py` | proves the service's tree walk equals upstream's LightGBM bundle; writes `equivalence.json` |
 | `prepare_source.py` | builds the closed-loop source from the open-loop source and a clone |
 | `development_records/` | what was run and what came out |

@@ -1,0 +1,6 @@
+{
+  "schema_version": "1.0.0",
+  "package_id": "aisle-color-4targets-closedloop",
+  "package_kind": "draft",
+  "draft_note": "Built so far: prepare_source.py, equivalence.py and development_records. The service wrapper, opening_brief.md, agent_protocol.md, task_spec.json, evaluation.json, targets.json, monitor_rules.json and the checked-ledger-harness evaluation plugin follow; see docs/AISLE_4TARGETS_CLOSED_LOOP_DESIGN.md section 9. The package becomes package_kind task, and carries the whole format, when they land."
+}
