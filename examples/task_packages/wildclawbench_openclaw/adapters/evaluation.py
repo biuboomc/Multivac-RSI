@@ -17,6 +17,9 @@ import re
 from typing import Callable, Mapping, Sequence
 
 from .runner import (
+    GRADER_DEPS_ATTEMPTS,
+    GRADER_DEPS_BACKOFF_S,
+    PIP_WARMUP,
     ProxyEndpoint,
     RunnerSettings,
     TaskResult,
@@ -353,38 +356,69 @@ def container_leases(container_host, unit: Mapping[str, object], *, count: int, 
                for index in range(count)]
 
 
+#: What a lease must have left over its worst case. A wall equal to the worst
+#: case leaves the round's last task nothing: the lease ends while that task
+#: runs, and the round loses it. The margin is checked here rather than in a
+#: test, so a profile cannot be written without it.
+LEASE_WALL_MARGIN_S = 3600
+
+
+def task_wall_cost(task, *, settings) -> int:
+    """The longest one task can hold a unit: its own deadline and every bound around it.
+
+    Not one warmup bound per task. ``_run_warmup`` applies
+    ``warmup_timeout_s`` to **every** warmup line the task declares, and
+    ``_install_grader_dependencies`` applies it again to every pip line among
+    them, up to ``GRADER_DEPS_ATTEMPTS`` times with the backoffs between the
+    attempts. The upstream set has tasks with five warmup lines and two pip
+    installs: at the configured bounds that is over half an hour beyond the
+    task's own deadline, where the first model of this counted five minutes.
+    A requirement that models the runner wrongly is the thing it was written
+    to prevent.
+    """
+    warmup = tuple(getattr(task, "warmup", ()) or ())
+    pip = [line for line in warmup if PIP_WARMUP.match(line)]
+    backoff = sum(GRADER_DEPS_BACKOFF_S[min(index, len(GRADER_DEPS_BACKOFF_S) - 1)]
+                  for index in range(GRADER_DEPS_ATTEMPTS - 1))
+    return int(min(task.timeout_seconds, settings.task_timeout_s)
+               + len(warmup) * settings.warmup_timeout_s
+               + len(pip) * (GRADER_DEPS_ATTEMPTS * settings.warmup_timeout_s + backoff)
+               + settings.grader_timeout_s + TASK_OVERHEAD_S)
+
+
 def lease_wall_requirement(tasks, *, settings, concurrency: int) -> tuple[int, int]:
     """The longest one lease can be busy, and how many tasks that share holds.
 
     Every bound at its maximum, because the lease has to outlast the worst
     case: a lease that ends mid-round takes its tasks with it, and a round
     missing tasks is not the measurement the protocol describes. The full
-    WildClaw set declares 52,860 s of deadlines over 60 tasks, so one lease
-    running them all needs over 25 h -- a 6 h lease loses the round somewhere
-    around its twelfth task, with nothing in the configuration saying so
-    beforehand.
+    WildClaw set declares 52,860 s of deadlines over 60 tasks and its warmups
+    and checker installs on top, so one lease running them all needs over 20 h
+    -- a 6 h lease loses the round somewhere around its tenth task, with
+    nothing in the configuration saying so beforehand.
     """
-    cost = [min(task.timeout_seconds, settings.task_timeout_s)
-            + settings.warmup_timeout_s + settings.grader_timeout_s + TASK_OVERHEAD_S
-            for task in tasks]
+    cost = [task_wall_cost(task, settings=settings) for task in tasks]
     shares = [cost[index::concurrency] for index in range(concurrency)]
     worst = max(range(len(shares)), key=lambda index: sum(shares[index]))
     return int(sum(shares[worst]) + LEASE_SETUP_S), len(shares[worst])
 
 
-def assert_lease_wall_fits(tasks, *, settings, unit: Mapping[str, object], concurrency: int) -> None:
-    """Refuse at launch a profile whose worst case does not fit the lease it asks for."""
+def assert_lease_wall_fits(tasks, *, settings, unit: Mapping[str, object], concurrency: int,
+                           margin_s: int = LEASE_WALL_MARGIN_S) -> None:
+    """Refuse at launch a profile whose worst case plus the margin does not fit its lease."""
     required, count = lease_wall_requirement(tasks, settings=settings, concurrency=concurrency)
     wall = int(unit["wall_s"])
-    if required > wall:
+    if required + margin_s > wall:
         raise ValueError(
-            "WildClaw container_unit.wall_s %d s cannot hold this profile's worst case: %d of the %d "
-            "tasks run on one of %d unit(s) and need %d s (their declared deadlines, each capped at "
-            "task_timeout_s %d, plus warmup_timeout_s %d, grader_timeout_s %d and %d s of workspace "
-            "copies per task, and %d s of lease setup). Raise container_unit.wall_s, raise concurrency, "
-            "or measure a smaller task profile."
-            % (wall, count, len(tasks), concurrency, required, settings.task_timeout_s,
-               settings.warmup_timeout_s, settings.grader_timeout_s, TASK_OVERHEAD_S, LEASE_SETUP_S))
+            "WildClaw container_unit.wall_s %d s cannot hold this profile's worst case with its margin: "
+            "%d of the %d tasks run on one of %d unit(s) and need %d s, plus %d s of margin (their "
+            "declared deadlines, each capped at task_timeout_s %d, plus warmup_timeout_s %d for every "
+            "warmup line and %d attempts of it for every pip line, grader_timeout_s %d and %d s of "
+            "workspace copies per task, and %d s of lease setup). Raise container_unit.wall_s, raise "
+            "concurrency, or measure a smaller task profile."
+            % (wall, count, len(tasks), concurrency, required, margin_s, settings.task_timeout_s,
+               settings.warmup_timeout_s, GRADER_DEPS_ATTEMPTS, settings.grader_timeout_s,
+               TASK_OVERHEAD_S, LEASE_SETUP_S))
 
 
 #: What one round may hold at once, as the user set it for this lane: four
@@ -425,17 +459,15 @@ def assert_round_fits_its_units(unit: Mapping[str, object], concurrency: int) ->
     a round. A plugin that reads ``cpu`` and ``mem_gb`` from a configuration
     and hands them to the scheduler has to be the thing that refuses more.
     """
+    # Per unit and per round, which is all there is to check: with at most
+    # four units and at most 8 CPU and 16 GiB each, the round's own total
+    # cannot pass 32 CPU or 64 GiB, so a third check of that was a guard no
+    # caller could reach.
     if unit["cpu"] > MAX_UNIT_CPU or unit["mem_gb"] > MAX_UNIT_MEM_GB:
         raise ValueError("WildClaw container_unit is at most %d CPU and %d GiB; this one asks for %s CPU "
                          "and %s GiB" % (MAX_UNIT_CPU, MAX_UNIT_MEM_GB, unit["cpu"], unit["mem_gb"]))
-    if concurrency * unit["cpu"] > MAX_CONCURRENT_UNITS * MAX_UNIT_CPU:
-        raise ValueError("WildClaw round of %d units at %s CPU each asks for %s CPU at once, over the %d "
-                         "this lane was given" % (concurrency, unit["cpu"], concurrency * unit["cpu"],
-                                                  MAX_CONCURRENT_UNITS * MAX_UNIT_CPU))
-    if concurrency * unit["mem_gb"] > MAX_CONCURRENT_UNITS * MAX_UNIT_MEM_GB:
-        raise ValueError("WildClaw round of %d units at %s GiB each asks for %s GiB at once, over the %d "
-                         "this lane was given" % (concurrency, unit["mem_gb"], concurrency * unit["mem_gb"],
-                                                  MAX_CONCURRENT_UNITS * MAX_UNIT_MEM_GB))
+    if concurrency > MAX_CONCURRENT_UNITS:
+        raise ValueError("WildClaw round is at most %d task units at once" % MAX_CONCURRENT_UNITS)
 
 
 def evaluate_in_parallel(units, candidate, tasks, *, evidence_dir):
@@ -1015,7 +1047,8 @@ class WildClawBenchEvaluation:
 
 
 __all__ = [
-    "MAX_CONCURRENT_UNITS", "MAX_UNIT_CPU", "MAX_UNIT_MEM_GB", "assert_round_fits_its_units",
+    "LEASE_WALL_MARGIN_S", "MAX_CONCURRENT_UNITS", "MAX_UNIT_CPU", "MAX_UNIT_MEM_GB",
+    "assert_round_fits_its_units", "task_wall_cost",
     "assert_lease_wall_fits", "baseline_round_dir", "checked_reference_receipt", "concurrency_option",
     "container_lease", "container_leases", "evaluate_in_parallel", "lease_wall_requirement",
     "paired_reference_round",

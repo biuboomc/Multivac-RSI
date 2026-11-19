@@ -56,6 +56,9 @@ _MAX_TREE_FILES = 65_536
 #: unscored tasks of runs/v02cua-wildclaw-smoke-20261119a died here: one with
 #: pip's own read timeout mid-download, one with the exec transport dropping
 #: (exit 255) while pip was fetching 53.5 MB of wheels.
+#: The warmup lines the checker's dependency install covers (and that the
+#: lease-wall requirement counts attempts for).
+PIP_WARMUP = re.compile(r"\s*(pip3?|python3? -m pip) install\b")
 GRADER_DEPS_ATTEMPTS = 3
 GRADER_DEPS_BACKOFF_S = (5.0, 15.0)
 #: pip output that will say the same thing on every attempt: the index has no
@@ -816,8 +819,9 @@ class WildClawOpenClawRunner:
     #: The warmup lines this retry covers: the checker's own dependency
     #: installs, which are idempotent and network-bound. Every other warmup
     #: line runs once, in ``_run_warmup``, because nothing here knows whether
-    #: running it twice is safe.
-    _PIP_WARMUP = re.compile(r"\s*(pip3?|python3? -m pip) install\b")
+    #: running it twice is safe. ``PIP_WARMUP`` is the module-level name, so
+    #: the lease-wall requirement can count the same lines this retries.
+    _PIP_WARMUP = PIP_WARMUP
 
     def _install_grader_dependencies(self, name: str, task: TaskSpec, proxy: ProxyEndpoint, *,
                                      secrets: Iterable[str]) -> None:
@@ -1246,7 +1250,15 @@ class WildClawOpenClawRunner:
                             raise ValueError("WildClaw grader returned no finite overall_score")
                         if not 0.0 <= float(value) <= 1.0:
                             raise ValueError("WildClaw grader overall_score is outside [0, 1]")
-                        overall, scored = float(value), True
+                        # A task the evaluator could not run is not a measured
+                        # one, however well its leftovers grade:
+                        # ``grade_on_agent_error`` keeps the grade (it is in
+                        # ``score`` and in the evidence) without letting the
+                        # task count in ``scored_task_rate`` as well as in
+                        # ``agent_error_rate``. The two rates cover the same
+                        # tasks, and a ``scored_task_rate`` floor cannot be
+                        # met with tasks nobody measured.
+                        overall, scored = float(value), error is None
                     else:
                         score = {"overall_score": 0.0, "skipped": "agent_error"}
             except Exception as failure:

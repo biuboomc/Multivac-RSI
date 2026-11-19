@@ -129,9 +129,17 @@ def test_every_wildclaw_lease_can_hold_its_profile(name):
     The requirement is computed from the shipped configuration by the plugin's
     own ``lease_wall_requirement``, over a task set of the profile's size whose
     tasks each declare this configuration's ``task_timeout_s`` -- the most any
-    task can cost, since the runner caps every declared deadline at that bound.
-    A number written into this test instead went stale the first time a bound
-    moved, and let a wall with no slack at all pass.
+    task's own deadline can cost, since the runner caps every declared deadline
+    at that bound. A number written into this test instead went stale the first
+    time a bound moved, and let a wall with no slack at all pass.
+
+    What this cannot see is each task's warmup: the task files are upstream,
+    not in this repository, and every warmup line and every pip install among
+    them adds its own bound to the cost (``task_wall_cost``). So this is the
+    deadline part of the requirement, and the whole of it -- warmups included,
+    plus ``LEASE_WALL_MARGIN_S`` -- is what ``assert_lease_wall_fits`` checks
+    in ``prepare()``, where the parsed tasks are. A configuration that passes
+    here can still be refused there, and that refusal is the one that counts.
     """
     module = _wildclaw_module()
     options = _config(name)["task_setup"]["options"]["evaluation"]["options"]
@@ -151,8 +159,11 @@ def test_every_wildclaw_lease_can_hold_its_profile(name):
              for path in profile["task_paths"]]
     required, share = module.lease_wall_requirement(tasks, settings=settings, concurrency=concurrency)
     assert unit["wall_s"] >= required + WALL_MARGIN_S, (name, required, share)
-    # And the plugin would accept this lease for that worst case, which is the
-    # same check the launch makes.
+    # The margin this asks for is the check's own constant, so the two cannot
+    # drift apart.
+    assert WALL_MARGIN_S == module.LEASE_WALL_MARGIN_S
+    # And the plugin accepts this lease for the deadline part, with the same
+    # call the launch makes over the real tasks.
     module.assert_lease_wall_fits(tasks, settings=settings, concurrency=concurrency, unit=unit)
 
 

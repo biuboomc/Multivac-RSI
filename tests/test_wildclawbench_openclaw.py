@@ -1546,19 +1546,58 @@ def test_the_container_host_budget_follows_the_rounds_concurrency(tmp_path):
         rsiplat.host.Host = original
 
 
+def test_a_tasks_wall_cost_counts_every_bound_the_runner_applies():
+    """One warmup bound per task was wrong: the runner applies it per line, and again per pip line."""
+    module = _adapter_module()
+    runner = _runner_module()
+    settings = module.RunnerSettings(image="wildclaw@sha256:" + "1" * 64, proxy_advertise_host="h",
+                                     task_timeout_s=1200, warmup_timeout_s=300, grader_timeout_s=180)
+    bare = SimpleNamespace(id="bare", timeout_seconds=600, warmup=())
+    # 600 + 180 + 120: its own deadline, the checker's bound and the copies.
+    assert module.task_wall_cost(bare, settings=settings) == 900
+    # A declared deadline above this evaluator's bound is capped at the bound.
+    assert module.task_wall_cost(SimpleNamespace(id="long", timeout_seconds=3600, warmup=()),
+                                 settings=settings) == 1500
+    # Four warmup lines: four warmup bounds, not one.
+    four = SimpleNamespace(id="four", timeout_seconds=600,
+                           warmup=("ls", "make build", "./setup.sh", "echo done"))
+    assert module.task_wall_cost(four, settings=settings) == 900 + 4 * 300
+    # A pip line costs its warmup bound and then the checker's install of it,
+    # which is retried: GRADER_DEPS_ATTEMPTS bounds and the backoffs between.
+    backoff = sum(runner.GRADER_DEPS_BACKOFF_S[min(index, len(runner.GRADER_DEPS_BACKOFF_S) - 1)]
+                  for index in range(runner.GRADER_DEPS_ATTEMPTS - 1))
+    one_pip = SimpleNamespace(id="pip", timeout_seconds=600, warmup=("pip install requests",))
+    assert module.task_wall_cost(one_pip, settings=settings) == (
+        900 + 300 + runner.GRADER_DEPS_ATTEMPTS * 300 + backoff)
+    # The upstream set's worst shape: five warmup lines, two of them installs.
+    worst = SimpleNamespace(id="worst", timeout_seconds=1200,
+                            warmup=("./prep.sh", "pip install a", "python3 -m pip install b", "ls", "true"))
+    assert module.task_wall_cost(worst, settings=settings) == (
+        1200 + 180 + 120 + 5 * 300 + 2 * (runner.GRADER_DEPS_ATTEMPTS * 300 + backoff))
+
+
 def test_a_lease_that_cannot_outlast_the_round_is_refused_at_launch(tmp_path):
     """The wall is checked where it can still be changed, not when the lease ends."""
     module = _adapter_module()
     settings = module.RunnerSettings(image="wildclaw@sha256:" + "1" * 64, proxy_advertise_host="h",
                                      task_timeout_s=1200, warmup_timeout_s=300, grader_timeout_s=180)
-    tasks = [SimpleNamespace(id="t%d" % index, timeout_seconds=1200) for index in range(60)]
-    # 15 tasks on one of four units: 15 * (1200 + 300 + 180 + 120) + 1800.
-    assert module.lease_wall_requirement(tasks, settings=settings, concurrency=4) == (28800, 15)
-    assert module.lease_wall_requirement(tasks, settings=settings, concurrency=1)[0] == 109800
+    tasks = [SimpleNamespace(id="t%d" % index, timeout_seconds=1200, warmup=("pip install x",))
+             for index in range(60)]
+    per_task = module.task_wall_cost(tasks[0], settings=settings)
+    required, share = module.lease_wall_requirement(tasks, settings=settings, concurrency=4)
+    assert (required, share) == (15 * per_task + module.LEASE_SETUP_S, 15)
+    assert module.lease_wall_requirement(tasks, settings=settings, concurrency=1)[0] == (
+        60 * per_task + module.LEASE_SETUP_S)
+    # The margin is the check's own, not a test's: a wall equal to the worst
+    # case leaves the round's last task nothing.
+    assert module.LEASE_WALL_MARGIN_S == 3600
     module.assert_lease_wall_fits(tasks, settings=settings, concurrency=4,
-                                  unit={"wall_s": 28800})
-    with pytest.raises(ValueError, match="cannot hold this profile's worst case: 15 of the 60 tasks"):
-        module.assert_lease_wall_fits(tasks, settings=settings, concurrency=4, unit={"wall_s": 28799})
+                                  unit={"wall_s": required + module.LEASE_WALL_MARGIN_S})
+    with pytest.raises(ValueError, match="worst case with its margin: 15 of the 60 tasks"):
+        module.assert_lease_wall_fits(tasks, settings=settings, concurrency=4,
+                                      unit={"wall_s": required + module.LEASE_WALL_MARGIN_S - 1})
+    with pytest.raises(ValueError, match="worst case with its margin"):
+        module.assert_lease_wall_fits(tasks, settings=settings, concurrency=4, unit={"wall_s": required})
     with pytest.raises(ValueError, match="run on one of 1 unit"):
         module.assert_lease_wall_fits(tasks, settings=settings, concurrency=1, unit={"wall_s": 21600})
 
