@@ -221,7 +221,10 @@ class TrainService:
             data_filter=self._length_filter_note(plan,lease)
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:receipt=self._compute.release(lease)
-        return TrainResult(candidate,result,receipt,tail)
+        # The collected path carries it too: a resumed job's receipt said
+        # nothing about how much of the dataset did not fit, because this
+        # computed the note and returned without it.
+        return TrainResult(candidate,result,receipt,tail,data_filter)
 
     def train(self, data: ArtifactRef, base_ref: str, config: Mapping | None = None, *,
               gpu: int | None = None, timeout_s: int = 3600, parent: Candidate | None = None,

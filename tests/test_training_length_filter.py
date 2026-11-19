@@ -177,13 +177,19 @@ def test_the_kept_rows_are_written_whole_and_in_order(tmp_path):
 
 
 def test_the_source_dataset_is_never_modified(tmp_path):
+    """The verified input keeps its bytes, so its identity check still holds."""
+    import hashlib
+
     rows = [{"text": "a" * 10}, {"text": "b" * 9000}]
-    before = None
-    completed, _, _ = run_filter(tmp_path, rows, max_length=4096, fraction=0.9)
+    completed, body, _ = run_filter(tmp_path, rows, max_length=4096, fraction=0.9)
     assert completed.returncode == 0, completed.stderr
-    after = [json.loads(line) for line in
-             (tmp_path / "data" / "train.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert after == rows and before is None
+    source = tmp_path / "data" / "train.jsonl"
+    after = [json.loads(line) for line in source.read_text(encoding="utf-8").splitlines()]
+    assert after == rows
+    # Something was dropped, so a filtered copy exists and is a different file.
+    assert body["rebound"] is True
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    assert body["filtered_sha256"] != digest
 
 
 # ----------------------------------------------------------------- the threshold

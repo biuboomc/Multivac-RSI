@@ -4,6 +4,7 @@ import json,sys
 import pytest
 from conftest import make_task
 from test_configured_training import prepared,plan_for
+from test_trl_training import prepared as trl_prepared,plan_for as trl_plan_for
 from test_durable_compute_retention import RetainingFixture
 from rsiplat.host import Host
 from rsiplat.operation_evidence import OperationEvidence
@@ -57,6 +58,49 @@ def test_original_training_plan_collected_without_resubmission(prepared,tmp_path
         assert result.candidate.meta['training_plan_sha256']==plan.sha256
         assert (resumed.artifacts.resolve(result.candidate.artifacts[0])/'model.safetensors').read_bytes()==b'protocol-produced-weights'
         assert resumed.host_compute().release(lease)==result.receipt
+    finally:
+        backend.pool.shutdown(wait=True)
+        if resumed:resumed.close()
+        old.close()
+
+
+def test_a_collected_training_job_still_reports_what_the_filter_dropped(trl_prepared,tmp_path):
+    """The receipt of a resumed job says how much of the dataset did not fit.
+
+    The collected path is the one a run takes after the controller was
+    restarted, which is exactly when a reader has least other evidence. It
+    computed the filter's note and returned a TrainResult without it, so
+    state.json carried no data_length_filter at all -- the samples were dropped
+    and the count was dropped with them.
+
+    The TRL adapter is used here because it is the one that declares a
+    length_filter; the configured adapter above declares none, which is why
+    that test sees None.
+    """
+    previous,adapter,refs,_=trl_prepared
+    task=replace(previous.task,extra={**previous.task.extra,'service_execution':{'train':{'mode':'tracked','poll_interval_s':.01}}})
+    backend=RetainingFixture(tmp_path/'retained-units');old=Host.create(task,backend,tmp_path/'retained-run');resumed=None
+    try:
+        refs={key:old.artifacts.add_path(previous.artifacts.resolve(ref)) for key,ref in refs.items()}
+        plan=trl_plan_for(old,adapter,refs)
+        assert plan.length_filter is not None,'this test is about the adapter that declares one'
+        evidence,sha,capture=prepare(old,'training',{'plan':plan.to_dict(),'parent':None},plan.input_refs())
+        compute=capture.compute;lease=compute.request(plan.lease);compute.wait(lease,'READY',2)
+        for name,ref in plan.input_refs().items():compute.put(lease,ref,'/job/training/inputs/'+name)
+        request=old.artifacts.add_text(json.dumps(plan.to_dict()),'request.json');compute.put(lease,request,'/job/training/request.json')
+        backend.lose_ack=True
+        with pytest.raises(BackendObservationError):compute.begin_execution(lease,'service-command',
+            [plan.python,'-c',TRAINING_BOOTSTRAP,'/job/training/request.json'],plan.lease.timeout_s,env=dict(plan.env))
+        prepared_recovery=recovery(evidence,sha,old)
+        old.gateway._live.clear()
+        resumed=Host.create(old.task,backend,old.run_dir,resume=True)
+        handles=prepared_recovery.attach(resumed)
+        collector=resumed.agent_context().train.for_restored_compute(handles[lease])
+        result=collector.collect_plan(plan,lease,prepared_recovery.command(lease))
+        assert result.ok
+        assert result.data_filter is not None,'the collected path dropped this on the floor'
+        assert result.data_filter['samples']==4 and result.data_filter['kept']==4
+        assert result.data_filter['dropped_over_length']['count']==0
     finally:
         backend.pool.shutdown(wait=True)
         if resumed:resumed.close()

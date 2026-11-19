@@ -382,6 +382,13 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
   成立，而这正是这个摘要能说明问题的前提。
 - **操作上怎么办**：这次改动之后，不要用改动之前保留的计划 resume；重新提交一份请求，或者从那条
   运行自己的 launch snapshot 起。
+- **只有 `TrlSftAdapter` 声明了 `length_filter`**。`llamafactory` / `ms_swift` / `pinned_program` /
+  `python_method` 都还没有，所以它们的样本仍然是没被量过的。这不是平台能代劳的事：哪个 recipe 键
+  表示序列长度属于各个库自己的词汇（TRL 的 `max_length`、llamafactory 的 `cutoff_len`……），平台
+  去猜要么漏掉一个、要么因为一个它不认识的字段去拒绝一份配方。所以「声明」是适配器的义务，写在
+  `TrainingPlan.length_filter` 的文档里；平台这边负责机制和计划级校验。同理，没有任何东西把
+  `max_length` 和服务上下文绑在一起——多数运行根本不起服务，两者都存在时这个关系属于那条评测
+  自己的配置和测试（OSWorld 权重那条在 `tests/test_osworld_training_alignment.py` 里绑住）。
 - **`length_filter` 本身是可选的**：`TrainingPlan.from_dict` 把它当可选键读（改动之前保留的
   计划在形状上仍然是这个形状），所以拒绝那些计划的理由只有一个——executor 摘要，而不是两个。
   没有声明它的适配器什么都不会多跑。

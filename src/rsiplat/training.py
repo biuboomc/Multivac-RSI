@@ -80,6 +80,18 @@ class TrainingPlan:
     #:
     #: ``{'dataset_input': name, 'tokenizer_input': name, 'max_length': int,
     #: 'text_field': str, 'max_dropped_fraction': float}``.
+    #:
+    #: **Declaring it is the adapter's duty, not the platform's.** The platform
+    #: cannot derive it: the recipe key that states a sequence length is part
+    #: of each library's own vocabulary -- ``max_length`` in TRL,
+    #: ``cutoff_len`` in llamafactory, and so on -- and a platform that guessed
+    #: at which key meant it would either miss one or refuse a recipe for
+    #: naming a field it knows nothing about. So an adapter whose recipe
+    #: vocabulary states a sequence length is the thing that must declare this,
+    #: and an adapter that does not declare it leaves its samples unmeasured.
+    #: Nothing here binds ``max_length`` to a serving context either: most runs
+    #: serve nothing, and where both exist the relation belongs to that
+    #: evaluation's own configuration and tests.
     length_filter: Mapping[str,object] | None = None
     executor_sha256: str = field(init=False)
 
@@ -474,6 +486,7 @@ main()
 # below, which is also what ``executor_sha256`` ends up covering.
 _BOOTSTRAP_TEMPLATE='''import hashlib,json,os,pathlib,re,subprocess,sys
 filter_source=''
+FILTERED_DIR='';FILTER_NOTE=''
 request=pathlib.Path(sys.argv[1]).resolve();root=request.parent
 plan=json.loads(request.read_text(encoding='utf-8'))
 if plan.get('schema_version')!='rsiplat.training_plan.v3':raise RuntimeError('training plan schema differs')
@@ -523,7 +536,9 @@ def expand_env(value):
         if token in text:text=text.replace(token,bound)
     if text.startswith(('{input:','{config:')):raise RuntimeError('unknown training path binding')
     return text
-env=os.environ.copy();env.update({k:expand_env(v) for k,v in plan['env'].items()});env['PYTHONDONTWRITEBYTECODE']='1'
+def environment():
+    out=os.environ.copy();out.update({k:expand_env(v) for k,v in plan['env'].items()});out['PYTHONDONTWRITEBYTECODE']='1';return out
+env=environment()
 # Before the recipe is written, because the recipe is what names the dataset:
 # a filter that dropped rows leaves the kept ones in its own directory and the
 # dataset binding points there instead. Nothing is dropped and nothing is
@@ -531,12 +546,18 @@ env=os.environ.copy();env.update({k:expand_env(v) for k,v in plan['env'].items()
 spec=plan.get('length_filter')
 if spec:
     data='{input:'+spec['dataset_input']+'}';model='{input:'+spec['tokenizer_input']+'}'
-    kept=str(bound_path('/job/training/filtered'));note=bound_path('/job/training/length_filter.json')
+    kept=str(bound_path(FILTERED_DIR));note=bound_path(FILTER_NOTE)
     scan=subprocess.run([plan['python'],'-c',filter_source,json.dumps(spec),bindings[data],kept,str(note),bindings[model]],
                         cwd=root,env=env,capture_output=True,text=True,check=False)
     sys.stderr.write(scan.stderr[-8192:])
     if scan.returncode:raise RuntimeError('training data does not fit the configured sequence length')
-    if json.loads(note.read_text(encoding='utf-8')).get('rebound'):bindings[data]=kept
+    if json.loads(note.read_text(encoding='utf-8')).get('rebound'):
+        bindings[data]=kept
+        # Rebuilt from the new bindings, not left holding the unfiltered path.
+        # An adapter that passes its dataset through the environment rather
+        # than through its recipe would otherwise have trained on the rows the
+        # filter dropped, while the note beside it said rebound.
+        env=environment()
 (root/'config').mkdir(exist_ok=True)
 for name in plan['json_inputs']:
     value=json.loads(input_path(name).read_text(encoding='utf-8'))
@@ -556,4 +577,7 @@ if versions()!=observed:raise RuntimeError('training dependency version changed'
 
 #: The executor as it actually runs, with the filter program embedded. This is
 #: what ``TrainingPlan.executor_sha256`` is the digest of.
-TRAINING_BOOTSTRAP=_BOOTSTRAP_TEMPLATE.replace("filter_source=''",'filter_source='+json.dumps(LENGTH_FILTER_SOURCE),1)
+TRAINING_BOOTSTRAP=_BOOTSTRAP_TEMPLATE.replace(
+    "filter_source=''",'filter_source='+json.dumps(LENGTH_FILTER_SOURCE),1).replace(
+    "FILTERED_DIR='';FILTER_NOTE=''",
+    'FILTERED_DIR='+json.dumps(_FILTERED_DIR)+';FILTER_NOTE='+json.dumps(_FILTER_NOTE),1)
