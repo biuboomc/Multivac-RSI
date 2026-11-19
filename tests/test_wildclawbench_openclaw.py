@@ -1200,3 +1200,84 @@ def test_paired_scored_gain_compares_only_what_both_arms_scored(tmp_path):
 
     unmeasured = _round(tmp_path / "unmeasured", [("a", 0.0, False)])
     assert module.paired_scored_gain([_result("a", 1.0, True)], unmeasured) == (0.0, 0)
+
+
+def test_the_candidate_is_paired_with_the_reference_round_the_protocol_names(tmp_path):
+    """With repeats the shared baseline file holds whichever round wrote last."""
+    module = _adapter_module()
+    runner = _runner_module()
+    baseline, candidate = _workspace(tmp_path / "baseline"), _workspace(tmp_path / "candidate")
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "baseline-digest" if Path(path) == baseline else "candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            score = 0.4 if baseline else 0.7
+            return [module.TaskResult("task", score, True, 0, False, None, 1.0)]
+
+    def _record(directory, score):
+        task = directory / "task-task"
+        task.mkdir(parents=True)
+        (task / module.TASK_RECORD_FILE).write_text(json.dumps({
+            "task_id": "task", "overall_score": score, "scored": True}), encoding="utf-8")
+        return directory
+
+    adapter = module.WildClawBenchAdapter(FakeScorer(), fingerprint="fp", split="smoke",
+                                          baseline_receipt_path=tmp_path / "heval/baseline-receipt.json")
+    reference = {"split": "smoke", "execution_context": {"purpose": "reference",
+                                                         "candidate_sha256": "baseline-digest"}}
+    adapter.score(baseline, reference, run_dir=_record(tmp_path / "reference.repeat-2", 0.6))
+    adapter.score(baseline, reference, run_dir=_record(tmp_path / "reference", 0.2))
+    paired = adapter.score(candidate, {"split": "smoke", "execution_context": {
+        "purpose": "candidate", "candidate_sha256": "candidate-digest",
+        "paired_reference": {"receipt_label": "reference.repeat-2",
+                             "run_dir": str(tmp_path / "reference.repeat-2")}}},
+        run_dir=_record(tmp_path / "candidate.repeat-2", 0.7))
+    # 0.7 - 0.6, the round it was told it is paired with; the shared receipt
+    # (repeat 1, 0.2) would have made it 0.5.
+    assert paired.metrics["paired_scored_gain"] == pytest.approx(0.1)
+    assert paired.metadata["paired_scored_tasks"] == 1
+    unpaired = adapter.score(candidate, {"split": "smoke", "execution_context": {
+        "purpose": "candidate", "candidate_sha256": "candidate-digest"}},
+        run_dir=_record(tmp_path / "candidate", 0.7))
+    assert unpaired.metrics["paired_scored_gain"] == pytest.approx(0.5)
+
+
+def test_a_pairing_the_protocol_names_badly_is_refused(tmp_path):
+    module = _adapter_module()
+    baseline = _workspace(tmp_path / "baseline")
+
+    class FakeScorer:
+        baseline_reference = None
+
+        def candidate_digest(self, path):
+            return "candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            return [module.TaskResult("task", 0.7, True, 0, False, None, 1.0)]
+
+    adapter = module.WildClawBenchAdapter(FakeScorer(), fingerprint="fp", split="smoke",
+                                          baseline_receipt_path=tmp_path / "baseline-receipt.json")
+    def _score(paired, where):
+        return adapter.score(baseline, {"split": "smoke", "execution_context": {
+            "purpose": "candidate", "candidate_sha256": "candidate-digest",
+            "paired_reference": paired}}, run_dir=tmp_path / where)
+
+    with pytest.raises(ValueError, match="paired reference must say where its round is"):
+        _score({"receipt_label": "reference"}, "a")
+    with pytest.raises(ValueError, match="paired reference round has no receipt"):
+        _score({"receipt_label": "reference", "run_dir": str(tmp_path / "missing")}, "b")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "receipt.json").write_text(json.dumps(
+        {"evaluator_fingerprint": "someone-else", "metrics": {"overall_score": 0.1}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="paired reference receipt was measured under a different protocol"):
+        _score({"receipt_label": "other", "run_dir": str(other)}, "c")
+
+
+def test_a_paired_evaluation_declares_that_its_protocol_measures_a_reference_first(tmp_path):
+    module = _adapter_module()
+    assert module.WildClawBenchEvaluation.paired_reference_required is True

@@ -1029,3 +1029,86 @@ def test_paired_scored_gain_compares_only_what_both_arms_scored(tmp_path):
 
     empty = _round(tmp_path / "unmeasured", [("a", 0.0, False)])
     assert evaluation.paired_scored_gain([_result("a", 1.0, True)], empty) == (0.0, 0)
+
+
+def test_the_candidate_is_paired_with_the_reference_round_the_protocol_names(tmp_path):
+    """With repeats the shared baseline file holds whichever round wrote last."""
+    evaluation = _adapter_module()
+    runner = _runner_module()
+    baseline, candidate = _target_harness(tmp_path / "baseline"), _target_harness(tmp_path / "candidate")
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "baseline-digest" if Path(path) == baseline else "candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            score = 0.4 if baseline else 0.7
+            return [runner.TaskResult("chrome", "unit-task", score, True, 2, 0.1, None)]
+
+    def _record(directory, score):
+        task = directory / "task-chrome"
+        task.mkdir(parents=True)
+        (task / runner.TASK_RECORD_FILE).write_text(json.dumps({
+            "schema_version": runner.TASK_RECORD_SCHEMA, "task_id": "unit-task", "score": score,
+            "scored": True, "domain": "chrome"}), encoding="utf-8")
+        return directory
+
+    receipt_path = tmp_path / "heval/baseline-receipt.json"
+    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", split="unit",
+                                                baseline_receipt_path=receipt_path)
+    reference = {"split": "unit", "execution_context": {"purpose": "reference",
+                                                        "candidate_sha256": "baseline-digest"}}
+    # Repeat 2 of the reference scored 0.6 on the task; repeat 1 scored 0.2 and
+    # is the round that wrote the shared baseline receipt last.
+    adapter.score(baseline, reference, run_dir=_record(tmp_path / "reference.repeat-2", 0.6))
+    adapter.score(baseline, reference, run_dir=_record(tmp_path / "reference", 0.2))
+    candidate_receipt = adapter.score(candidate, {"split": "unit", "execution_context": {
+        "purpose": "candidate", "candidate_sha256": "candidate-digest",
+        "paired_reference": {"receipt_label": "reference.repeat-2",
+                             "run_dir": str(tmp_path / "reference.repeat-2")}}},
+        run_dir=_record(tmp_path / "candidate.repeat-2", 0.7))
+    # 0.7 - 0.6, the round it was told it is paired with. Reading the shared
+    # file instead would compare it against repeat 1 and report 0.5.
+    assert candidate_receipt.metrics["paired_scored_gain"] == pytest.approx(0.1)
+    assert candidate_receipt.metadata["paired_scored_tasks"] == 1
+    # A protocol that names no pairing keeps reading the shared receipt.
+    unpaired = adapter.score(candidate, {"split": "unit", "execution_context": {
+        "purpose": "candidate", "candidate_sha256": "candidate-digest"}},
+        run_dir=_record(tmp_path / "candidate", 0.7))
+    assert unpaired.metrics["paired_scored_gain"] == pytest.approx(0.5)
+
+
+def test_a_pairing_the_protocol_names_badly_is_refused(tmp_path):
+    evaluation = _adapter_module()
+    runner = _runner_module()
+    baseline = _target_harness(tmp_path / "baseline")
+
+    class FakeScorer:
+        baseline_reference = None
+
+        def candidate_digest(self, path):
+            return "candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir):
+            return [runner.TaskResult("chrome", "unit-task", 0.7, True, 2, 0.1, None)]
+
+    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", split="unit",
+                                                baseline_receipt_path=tmp_path / "baseline-receipt.json")
+    def _score(paired, where):
+        return adapter.score(baseline, {"split": "unit", "execution_context": {
+            "purpose": "candidate", "candidate_sha256": "candidate-digest",
+            "paired_reference": paired}}, run_dir=tmp_path / where)
+
+    with pytest.raises(ValueError, match="paired reference must say where its round is"):
+        _score({"receipt_label": "reference"}, "a")
+    with pytest.raises(ValueError, match="paired reference round has no receipt"):
+        _score({"receipt_label": "reference", "run_dir": str(tmp_path / "missing")}, "b")
+    # A receipt from another protocol is refused with the pairing named.
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "receipt.json").write_text(json.dumps(
+        {"evaluator_fingerprint": "someone-else", "metrics": {"overall_score": 0.1}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="paired reference receipt was measured under a different protocol"):
+        _score({"receipt_label": "other", "run_dir": str(other)}, "c")
