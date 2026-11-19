@@ -105,7 +105,9 @@ def test_the_final_record_quotes_the_gameable_surface_and_the_carryover_beside_t
     assert carried["candidates"]["initial"]["status"] == "none"
     report = json.loads((host.run_dir / carried["report"]).read_text())
     assert report["candidates"]["selected"]["locations"][0]["container"] == "TABLE"
-    assert [(row["label"], row["status"]) for row in _scans(host)] == [("initial", "none"), ("selected", "found")]
+    # The gate scanned the candidate when its round completed, too.
+    assert [(row["label"], row["status"]) for row in _scans(host)] == [
+        ("gate", "found"), ("initial", "none"), ("selected", "found")]
 
 
 def test_result_json_quotes_both_next_to_the_held_out_scores(tmp_path, fingerprinting):
@@ -129,21 +131,34 @@ def test_a_scan_that_fails_is_recorded_and_the_scores_stand(tmp_path, fingerprin
     final, host = _run(tmp_path, TABLE)
     assert final["ok"] is True and final["metrics"]["selected"] == {"score": 0.75}
     assert final["practice_carryover"] == {"status": "error", "error": "RuntimeError: scanner fell over"}
-    [row] = _scans(host)
+    [row] = [row for row in _scans(host) if row.get("label") != "gate"]
     assert row["ok"] is False and row["status"] == "error" and "scanner fell over" in row["error"]
 
 
-def test_a_package_that_declares_neither_keeps_the_record_it_had(tmp_path, plain):
+def test_a_package_that_declares_neither_says_what_was_not_scanned(tmp_path, plain):
+    """No fingerprints and no per-instance results: the record says so, and why, instead of nothing.
+
+    Gen4 of aisle-color001-gen5cont-20261118a ran on a package that declared
+    no fingerprints; the scan returned before writing anything, and nobody
+    could tell "nothing found" from "never looked"."""
     final, host = _run(tmp_path, TABLE, surface=None)
-    assert final["ok"] is True
-    assert "known_gameable_surface" not in final and "practice_carryover" not in final
-    assert not (host.run_dir / "final_evaluation" / practice_carryover.REPORT_FILE).exists()
-    assert _scans(host) == []
+    assert final["ok"] is True and "known_gameable_surface" not in final
+    carried = final["practice_carryover"]
+    assert carried["report"] == "final_evaluation/practice_carryover.json"
+    for label in ("initial", "selected"):
+        summary = carried["candidates"][label]
+        assert summary["status"] == "not_scanned"
+        assert summary["declared"]["reason"] == practice_carryover.NO_DECLARATION
+        assert summary["values"]["reason"] == practice_carryover.NO_VALUES
+    assert (host.run_dir / "final_evaluation" / practice_carryover.REPORT_FILE).is_file()
+    assert [(row["label"], row["status"]) for row in _scans(host)] == [
+        ("gate", "not_scanned"), ("initial", "not_scanned"), ("selected", "not_scanned")]
     (host.run_dir / "control/monitor_result.json").write_text(json.dumps({"ok": True, "task_finalization": final}))
     (host.run_dir / "heval/candidate_selection.json").write_text(json.dumps(
         {"attempt_id": final["selected_attempt_id"], "selected": True, "kind": "code"}))
     held_out = derive_result(host.run_dir)["held_out"]
-    assert "known_gameable_surface" not in held_out and "practice_carryover" not in held_out
+    assert "known_gameable_surface" not in held_out
+    assert held_out["practice_carryover"]["candidates"]["selected"]["status"] == "not_scanned"
 
 
 def test_a_run_finalized_before_this_still_quotes_its_frozen_surface(tmp_path):

@@ -141,7 +141,8 @@ the evaluation plugin recorded what identifies each instance -- what every
 final candidate carries of the instances the Agent practised on
 (:mod:`rsiplat.practice_carryover`), written to
 ``final_evaluation/practice_carryover.json`` and journalled as
-``practice_carryover_scan``. Both are reports: neither changes a score or a
+``practice_carryover_scan`` -- and each gate round's candidate the same way,
+beside that round's receipt, with a projection in the Agent's feedback. Both are reports: neither changes a score or a
 selection, and a scan that cannot run is recorded as such, never raised.
 
 Path references inside options use explicit roots:
@@ -1317,6 +1318,12 @@ class ConfiguredTaskSetup:
                                                    object_roots={name: self._resolve(ref)
                                                                  for name, ref in self.object_roots.items()})
         self._stamp_observation(self.broker)
+        # Each candidate the gate scores is scanned for what it carries of the
+        # practice instances, and its feedback says so -- a report, never a
+        # refusal (``rsiplat.practice_carryover.round_scanner``).
+        from rsiplat import practice_carryover
+        self.broker.candidate_scan = practice_carryover.round_scanner(host.run_dir,
+                                                                      journal=host.trajectory_journal())
         for reference_id, spec in self.references_config.items():
             source = self._resolve(spec["from"])
             if "as" in spec:
@@ -1705,15 +1712,18 @@ class ConfiguredTaskSetup:
     def _final_annotations(self, host, package, labels, target):
         """What the final evaluation record quotes beside the scores: what they cannot see.
 
-        The task package's ``extra.known_gameable_surface``, verbatim, and --
-        when the evaluation plugin recorded what identifies each instance --
+        The task package's ``extra.known_gameable_surface``, verbatim, and
         what each final candidate carries of the instances the Agent practised
-        on (``rsiplat.practice_carryover``). Generation 1 of
+        on (``rsiplat.practice_carryover``): the identifiers the evaluation
+        plugin recorded, when the package declares them, and the per-instance
+        results the gate's receipts measured. Generation 1 of
         aisle-color001-gen5cont-20261118a selected a harness holding a lookup
         table keyed by all sixteen practised targets; the final protocol scored
         it on disjoint targets and nothing said what that number left out.
         Both are findings, never refusals: a scan that cannot run is recorded
-        and the final protocol goes on.
+        and the final protocol goes on, and a scan with nothing to read says
+        ``not_scanned`` and why -- before, a package that declared no
+        fingerprints left no record at all (gen4 of that chain).
         """
         from rsiplat import practice_carryover
         out = {}
@@ -1722,8 +1732,7 @@ class ConfiguredTaskSetup:
         if isinstance(surface, str) and surface.strip():
             out["known_gameable_surface"] = surface
         run_dir = getattr(host, "run_dir", None)
-        if run_dir is None or not (Path(run_dir) / practice_carryover.RECORD).is_file():
-            # No plugin recorded what identifies an instance: nothing to scan and nothing to say.
+        if run_dir is None:
             return out
         try:
             final_splits = self._final_splits(package) if self.final_config is not None else []

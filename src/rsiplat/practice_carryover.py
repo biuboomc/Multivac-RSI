@@ -20,7 +20,29 @@ This module is the platform's half of reporting it, and it knows no task:
 * the final protocol scans every candidate it measures for those fingerprints
   (:func:`scan_final_candidates`) and writes what it found beside the final
   receipts, into the final evaluation record and the journal; ``result.json``
-  quotes it next to the held-out scores (``rsiplat.run_result``).
+  quotes it next to the held-out scores (``rsiplat.run_result``);
+* every candidate the gate scores is scanned the same way when its round
+  completes (:func:`round_scanner`, hooked into ``EvalBroker.candidate_scan``):
+  the full report goes beside that round's receipt and into the journal, and
+  the Agent's feedback carries a projection of it (:func:`agent_projection`)
+  -- where, and how many instances, never a value, an instance id or anything
+  about a held-out instance. In the fourth generation of the chain named in
+  ``task_setups.configured._final_annotations`` a table of answers was in the
+  candidate from round 1 and grew every round, and the gate feedback said
+  nothing.
+
+Besides what a package declares, a candidate is matched against what the
+platform itself measured: every gate receipt of the run keeps its
+per-instance numbers (``metadata.per_task``), and a candidate that holds those
+numbers holds results of particular practice instances, whatever it keys
+them by (:func:`scan_values`; that generation's ``DSTAR1`` was round 1's eight
+measured results, digit for digit). Two weak signals are reported beside it and
+never make a scan say ``found`` on their own: a named table with as many
+entries as a practised split has instances, and a candidate that grew mostly
+by such tables since the candidate before it (:func:`weak_signals`).
+
+A scan with nothing to read says so (``not_scanned``, with the reason) rather
+than leaving no record.
 
 It reports and never refuses. A carried practice value is a finding about what
 the final number measures, not a rule broken: whether an entry is a memorised
@@ -417,10 +439,13 @@ def _is_key(text: str, end: int) -> bool:
 
 # ---- the scan -------------------------------------------------------------------------
 
-def scan_candidate(path, record: Mapping, *, final_splits: Iterable[str] = ()) -> dict:
-    """What ``path`` (a file or directory) carries of the recorded instances. Reads only."""
+def scan_candidate(path, record: Mapping, *, final_splits: Iterable[str] = (), texts=None) -> dict:
+    """What ``path`` (a file or directory) carries of the recorded instances. Reads only.
+
+    ``texts`` is :func:`_files` of ``path`` when the caller already read it.
+    """
     fingerprints = _Record(record, final_splits)
-    texts, skipped, total = _files(Path(path))
+    texts, skipped, total = _files(Path(path)) if texts is None else texts
     practice, final = set(fingerprints.practice), set(fingerprints.final)
     located: list[dict] = []
     per_instance: dict[str, dict] = {}
@@ -596,7 +621,7 @@ def summary(report: Mapping) -> dict:
     """What the final evaluation record and ``result.json`` quote of one candidate's report."""
     if report.get("status") == "error":
         return {key: report[key] for key in ("status", "error", "label", "attempt_id") if key in report}
-    return {
+    out = {
         "status": report["status"],
         "statement": report["statement"],
         "carried_instances": report["carried_instances"],
@@ -609,21 +634,38 @@ def summary(report: Mapping) -> dict:
         "files_skipped": len(report["files"]["skipped"]),
         **{key: report[key] for key in ("label", "attempt_id", "candidate_sha256") if key in report},
     }
+    declared = report.get("declared")
+    if isinstance(declared, Mapping):
+        out["declared"] = dict(declared)
+    values = report.get("values")
+    if isinstance(values, Mapping):
+        out["values"] = {key: values[key] for key in ("status", "reason", "instance_count") if key in values}
+        if values.get("containers"):
+            out["values"]["containers"] = [
+                {key: group[key] for key in ("file", "name", "line", "instances", "attempts")}
+                for group in values["containers"][:5]]
+        if values.get("isolated"):
+            out["values"]["isolated"] = len(values["isolated"])
+    if report.get("weak_signals"):
+        out["weak_signals"] = [dict(signal) for signal in report["weak_signals"][:5]]
+    return out
 
 
 def scan_final_candidates(run_dir, candidates: Iterable[Mapping], *, final_splits: Iterable[str] = (),
-                          journal=None, receipt_root="final_evaluation") -> dict | None:
+                          journal=None, receipt_root="final_evaluation", gate_root="heval") -> dict:
     """Scan each final candidate, write the report beside the final receipts, and journal it.
 
     ``candidates`` are ``{label, path, attempt_id?, candidate_sha256?}``, or
-    ``{label, error}`` for one that could not be designated. Returns what the
-    final evaluation record quotes, or None when the run recorded no
-    fingerprints (a package that declares none). Reads candidates only.
+    ``{label, error}`` for one that could not be designated. Each is scanned
+    for the package's declared fingerprints, when the run recorded them, and
+    for the per-instance results of every gate receipt under ``gate_root``
+    (:func:`scan`). Returns what the final evaluation record quotes; a run
+    with neither still gets a report, saying ``not_scanned`` and why.
+    Reads candidates only.
     """
     run_dir = Path(run_dir)
     record = load_instance_fingerprints(run_dir)
-    if record is None:
-        return None
+    values = receipt_values(run_dir / gate_root)
     final_splits = list(dict.fromkeys(name for name in final_splits if isinstance(name, str) and name))
     reports = {}
     for item in candidates:
@@ -633,26 +675,527 @@ def scan_final_candidates(run_dir, candidates: Iterable[Mapping], *, final_split
             reports[label] = {"status": "error", "error": str(item["error"]), "label": label, **identity}
             continue
         try:
-            report = scan_candidate(item["path"], record, final_splits=final_splits)
+            report = scan(item["path"], record=record, values=values, final_splits=final_splits)
         except (OSError, ValueError) as error:
             report = {"status": "error", "error": str(error)}
         reports[label] = {**report, "label": label, **identity}
+    declared_by = str((record or {}).get("declared_by") or "")
     written = run_dir / receipt_root / REPORT_FILE
     written.parent.mkdir(parents=True, exist_ok=True)
     _write_json(written, {"schema_version": REPORT_SCHEMA, "record": RECORD,
-                          "declared_by": str(record.get("declared_by") or ""), "final_splits": final_splits,
+                          "declared_by": declared_by, "final_splits": final_splits,
                           "candidates": reports})
     relative = written.relative_to(run_dir).as_posix()
     for label, report in reports.items():
         if journal is not None:
-            journal.append("practice_carryover_scan", label=label, attempt_id=report.get("attempt_id"),
-                           status=report["status"], path=relative,
-                           carried=report.get("carried_count"),
-                           applies_on_final=len(report.get("applies_on_final") or ()),
-                           final_only=sum(len(ids) for ids in (report.get("final_only") or {}).values()),
-                           reason=report.get("headline") or report.get("error"))
-    return {"report": relative, "declared_by": str(record.get("declared_by") or ""),
+            _journal(journal, label, report, relative)
+    return {"report": relative, "declared_by": declared_by,
             "candidates": {label: summary(report) for label, report in reports.items()}}
+
+
+def _journal(journal, label, report, relative) -> None:
+    journal.append("practice_carryover_scan", label=label, attempt_id=report.get("attempt_id"),
+                   status=report["status"], path=relative,
+                   carried=report.get("carried_count"),
+                   carried_results=(report.get("values") or {}).get("instance_count"),
+                   applies_on_final=len(report.get("applies_on_final") or ()),
+                   final_only=sum(len(ids) for ids in (report.get("final_only") or {}).values()),
+                   reason=report.get("headline") or report.get("error"))
+
+
+# ---- per-instance results the gate measured ----------------------------------------------
+
+#: A receipt value or a candidate number with fewer significant digits is an ordinary number.
+MIN_VALUE_SIGNIFICANT = 4
+#: Instances whose measured results must be found before the value scan says ``found``: one
+#: number can match by chance, so a single one is listed under ``isolated``.
+MIN_VALUE_INSTANCES = 2
+#: A named literal with fewer entries is not compared with a split's size.
+MIN_TABLE_ENTRIES = 4
+#: Where a broker keeps its billed evaluations (``EvalBroker._evaluation_run_dir``).
+EVALUATION_RUNS = "evaluation_runs"
+#: Nesting read inside one ``per_task`` row.
+MAX_ROW_DEPTH = 4
+
+NO_DECLARATION = ("the task package declares no extra.instance_fingerprints, so no evaluation plugin "
+                  "recorded what identifies an instance")
+NO_VALUES = "no gate receipt of this run carries per-instance numbers (metadata.per_task) yet"
+VALUE_NOT_CAUGHT = (
+    "per-instance results measured in earlier generations: only this run's own gate receipts are read, not "
+    "those of the generations before it (the incumbent's own results are read when its reference arm was "
+    "measured in this run)",
+    "per-instance results stored transformed -- scaled, offset, converted to another unit or representation "
+    "-- or rounded below %d significant digits or to whole numbers" % MIN_VALUE_SIGNIFICANT,
+    "a single carried result: one number can match by chance, so it is listed under isolated and does not "
+    "make the scan say found",
+    "per-instance results an evaluator does not put in its receipt's metadata.per_task, and per-instance "
+    "material that is not a number (plans, recipes, answers): only the weak signals point at those",
+)
+#: What the Agent's feedback says, beside where. A report, not an instruction.
+AGENT_NOTE_FOUND = (
+    "Parts of this candidate hold results that earlier rounds measured on particular practice instances, or "
+    "those instances' identifiers (where: containers). Those parts are likely to do nothing on new instances, "
+    "and promotion is decided on held-out instances this run never shows, so a score gained through them is "
+    "not expected to carry over. This is a report only: the score is unchanged.")
+AGENT_NOTE_WEAK = (
+    "Nothing in this candidate matched a measured result, but some tables are shaped like per-instance "
+    "tables (where: weak_signals). If they hold answers for particular practice instances, those parts are "
+    "likely to do nothing on new instances, and promotion is decided on held-out instances. This is a report "
+    "only: the score is unchanged.")
+AGENT_NOTE_NONE = ("No measured result or declared identifier of a practice instance was found in this "
+                   "candidate. That is not evidence of none. This is a report only: the score is unchanged.")
+AGENT_NOTE_ERROR = "The carryover scan of this candidate could not run. The score is unchanged."
+
+
+def _leaves(row, prefix="", depth=0):
+    """``(field, number)`` for every number in one ``per_task`` row."""
+    if isinstance(row, bool):
+        return
+    if isinstance(row, (int, float)):
+        yield prefix or "value", row
+        return
+    if depth >= MAX_ROW_DEPTH:
+        return
+    if isinstance(row, Mapping):
+        for key, child in row.items():
+            yield from _leaves(child, "%s.%s" % (prefix, key) if prefix else str(key), depth + 1)
+    elif isinstance(row, list):
+        for index, child in enumerate(row):
+            yield from _leaves(child, "%s[%d]" % (prefix, index), depth + 1)
+
+
+def _mantissa_digits(text: str) -> int:
+    """Significant digits of a printed number: leading zeros and the exponent do not count."""
+    mantissa = re.split(r"[eE]", text.lstrip("+-"))[0]
+    return len(mantissa.replace(".", "").lstrip("0"))
+
+
+def _usable_result(value) -> bool:
+    """A measured result specific enough to tell from other numbers: not a count, a flag or a round number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    value = float(value)
+    return (math.isfinite(value) and value != math.floor(value)
+            and _mantissa_digits(repr(abs(value))) >= MIN_VALUE_SIGNIFICANT)
+
+
+def receipt_values(run_root, *, exclude: Iterable[str] = ()) -> dict:
+    """The per-instance numbers every gate receipt under ``run_root`` keeps, sorted by value.
+
+    Each value says which evaluation (``attempt``: ``round-3``, a reference
+    arm), split, instance and field it is. Counts, flags and numbers with
+    fewer than ``MIN_VALUE_SIGNIFICANT`` significant digits are left out.
+    ``split_sizes`` is each split's instance count, as its receipts give it.
+    """
+    root = Path(run_root) / EVALUATION_RUNS
+    skip = set(exclude)
+    values, sizes, receipts, unreadable = [], {}, [], []
+    entries = sorted(root.glob("*/receipt.json")) if root.is_dir() and not root.is_symlink() else []
+    for receipt in entries:
+        attempt = receipt.parent.name
+        if attempt in skip or receipt.is_symlink() or receipt.parent.is_symlink():
+            continue
+        try:
+            body = json.loads(receipt.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            unreadable.append(attempt)
+            continue
+        metadata = body.get("metadata") if isinstance(body, dict) else None
+        per_task = metadata.get("per_task") if isinstance(metadata, dict) else None
+        if not isinstance(per_task, dict) or not per_task:
+            continue
+        split = metadata.get("split")
+        split = split if isinstance(split, str) and split else "unnamed"
+        sizes[split] = max(sizes.get(split, 0), len(per_task))
+        receipts.append(attempt)
+        for instance, row in per_task.items():
+            for field, value in _leaves(row):
+                if _usable_result(value):
+                    values.append({"value": float(value), "attempt": attempt, "split": split,
+                                   "instance": str(instance), "field": field})
+    values.sort(key=lambda item: item["value"])
+    return {"values": values, "split_sizes": sizes, "receipts": receipts, "unreadable": unreadable}
+
+
+def scan_values(texts, values: Mapping) -> dict:
+    """Where the candidate (``texts``, from :func:`_files`) holds measured per-instance results.
+
+    A number printed with at least one decimal and ``MIN_VALUE_SIGNIFICANT``
+    significant digits matches a result within half a unit of its last
+    printed place: copied in full, or rounded to four digits or more. Its key
+    does not matter -- an index, a renamed id or no key at all. ``found``
+    needs results of ``MIN_VALUE_INSTANCES`` instances; fewer are ``isolated``.
+    """
+    pool = list(values.get("values") or ())
+    if not pool:
+        return {"status": "not_scanned", "reason": NO_VALUES}
+    keys = [item["value"] for item in pool]
+    hits = []
+    for rel, raw in texts:
+        text = raw.replace("−", "-")
+        found = []
+        for start, end, value, decimals in _numbers(text):
+            if decimals < 1 or _mantissa_digits(text[start:end]) < MIN_VALUE_SIGNIFICANT:
+                continue
+            tolerance = 0.5 * 10 ** -decimals * (1 + 1e-9) + 1e-12
+            low = bisect.bisect_left(keys, value - tolerance)
+            high = bisect.bisect_right(keys, value + tolerance)
+            if low < high:
+                found.append((start, end, pool[low:high]))
+        if not found:
+            continue
+        starts = [0] + [newline.end() for newline in re.finditer("\n", text)]
+        named = _containers(text, (start for start, _, _ in found))
+        for start, end, sources in found:
+            line = bisect.bisect_right(starts, start)
+            column = start - starts[line - 1] + 1
+            name, opened = named.get(start, (None, None))
+            stop = text.find("\n", starts[line - 1])
+            hits.append({"file": rel, "line": line, "column": column, "container": name, "container_line": opened,
+                         "role": "key" if _is_key(text, end) else "value",
+                         "sources": [{key: source[key] for key in ("attempt", "split", "instance", "field")}
+                                     for source in sources],
+                         "excerpt": _excerpt(text[starts[line - 1]:len(text) if stop < 0 else stop], column - 1)})
+    instances = {(source["split"], source["instance"]) for hit in hits for source in hit["sources"]}
+    out = {"status": "found" if len(instances) >= MIN_VALUE_INSTANCES else "none",
+           "sources": {"receipts": list(values.get("receipts") or ()), "values": len(pool)},
+           "instance_count": len(instances) if len(instances) >= MIN_VALUE_INSTANCES else 0,
+           "containers": [], "locations": [], "locations_truncated": False}
+    if out["status"] == "none":
+        if hits:
+            out["isolated"] = hits[:MAX_LOCATIONS]
+        return out
+    groups: dict[tuple, dict] = {}
+    for hit in hits:
+        group = groups.setdefault((hit["file"], hit["container"], hit["container_line"]), {
+            "file": hit["file"], "name": hit["container"], "line": hit["container_line"], "matches": 0,
+            "as_keys": 0, "instances": set(), "attempts": set()})
+        group["matches"] += 1
+        group["as_keys"] += int(hit["role"] == "key")
+        group["instances"].update((source["split"], source["instance"]) for source in hit["sources"])
+        group["attempts"].update(source["attempt"] for source in hit["sources"])
+    out["containers"] = sorted(({**group, "instances": len(group["instances"]),
+                                 "attempts": sorted(group["attempts"])} for group in groups.values()),
+                               key=lambda group: (-group["instances"], group["file"], group["line"] or 0))
+    out["locations"] = hits[:MAX_LOCATIONS]
+    out["locations_truncated"] = len(hits) > MAX_LOCATIONS
+    return out
+
+
+def _literals(text: str) -> list[dict]:
+    """Every named bracket literal: ``{name, line, start, bytes, entries, nested}``.
+
+    The same heuristic as :func:`_containers`; ``entries`` counts the items
+    at the literal's own depth, and ``nested`` says it sits inside another
+    named literal (a row of a table, not a table).
+    """
+    out = []
+    stack: list[list] = []  # [bracket, name, line, start, entries, pending item]
+    pairs = {"}": "{", "]": "[", ")": "("}
+    line, line_start, quote, comment = 1, 0, None, False
+    position, length = 0, len(text)
+
+    def mark():
+        if stack:
+            stack[-1][5] = True
+
+    while position < length:
+        char = text[position]
+        if char == "\n":
+            line, line_start, quote, comment = line + 1, position + 1, None, False
+            if _FENCE.match(text, position + 1):
+                stack.clear()
+        elif comment:
+            pass
+        elif quote:
+            if char == "\\" and text[position + 1:position + 2] not in ("", "\n"):
+                position += 1
+            elif char == quote:
+                quote = None
+        elif char in "\"'`":
+            quote = char
+            mark()
+        elif char == "#":
+            comment = position == line_start or text[position - 1] in " \t"
+        elif char in "{[(":
+            mark()
+            prefix = text[max(line_start, position - 160):position]
+            name = (_name_before(prefix) if char != "(" or _ASSIGNED.search(prefix) or _ASSIGNED_CALL.search(prefix)
+                    else None)
+            stack.append([char, name, line, position, 0, False])
+        elif char in pairs:
+            for depth in range(len(stack) - 1, -1, -1):
+                if stack[depth][0] == pairs[char]:
+                    bracket, name, opened, start, entries, pending = stack[depth]
+                    del stack[depth:]
+                    if name:
+                        out.append({"name": name, "line": opened, "start": start, "bytes": position + 1 - start,
+                                    "entries": entries + int(pending),
+                                    "nested": any(frame[1] for frame in stack)})
+                    mark()
+                    break
+        elif char == ",":
+            if stack and stack[-1][5]:
+                stack[-1][4] += 1
+                stack[-1][5] = False
+        elif not char.isspace() and char != ":":
+            mark()
+        position += 1
+    return out
+
+
+def _sizes(values: Mapping, record: Mapping | None) -> dict[int, list[str]]:
+    """Instance counts of the splits the Agent practised on, and of all of them together."""
+    sizes: dict[int, set] = {}
+    for split, count in (values.get("split_sizes") or {}).items():
+        sizes.setdefault(int(count), set()).add(split)
+    if record is not None:
+        try:
+            checked = _Record(record)
+        except ValueError:
+            checked = None
+        if checked is not None:
+            counts = {name: sum(1 for item in checked.instances if item["split"] == name)
+                      for name in checked.practice}
+            for name, count in counts.items():
+                sizes.setdefault(count, set()).add(name)
+            if len(counts) > 1:
+                sizes.setdefault(sum(counts.values()), set()).add(" + ".join(counts))
+    return {count: sorted(labels) for count, labels in sizes.items() if count >= MIN_TABLE_ENTRIES}
+
+
+def weak_signals(texts, *, sizes: Mapping[int, list[str]], previous_texts=None, previous_label=None,
+                 value_containers=()) -> list[dict]:
+    """Shapes that point at a per-instance table without matching a value. Reported; never ``found``.
+
+    ``cardinality``: an outermost named literal with as many entries as a
+    practised split has instances (``sizes``). ``growth``: a file that grew
+    since ``previous_texts`` (the candidate before this one) mostly by such
+    literals, or by ones holding measured results (``value_containers``).
+    """
+    signals = []
+    flagged: dict[str, set] = {}
+    for group in value_containers or ():
+        if group.get("name"):
+            flagged.setdefault(group["file"], set()).add(group["name"])
+    parsed = {}
+    for rel, text in texts:
+        literals = [item for item in _literals(text) if not item["nested"]]
+        parsed[rel] = literals
+        for item in literals:
+            if item["entries"] in sizes:
+                flagged.setdefault(rel, set()).add(item["name"])
+                signals.append({"kind": "cardinality", "file": rel, "name": item["name"], "line": item["line"],
+                                "entries": item["entries"], "splits": sizes[item["entries"]]})
+    earlier = dict(previous_texts or ())
+    for rel, text in texts:
+        if rel not in earlier:
+            continue
+        grew = len(text.encode("utf-8")) - len(earlier[rel].encode("utf-8"))
+        if grew <= 0:
+            continue
+        before: dict[str, int] = {}
+        for item in _literals(earlier[rel]):
+            if not item["nested"]:
+                before[item["name"]] = max(before.get(item["name"], 0), item["bytes"])
+        grown = [(item, item["bytes"] - before.get(item["name"], 0)) for item in parsed[rel]
+                 if item["name"] in flagged.get(rel, ()) and item["bytes"] > before.get(item["name"], 0)]
+        added = sum(size for _, size in grown)
+        if grown and 2 * added >= grew:
+            signals.append({"kind": "growth", "file": rel, "previous": previous_label or "the previous candidate",
+                            "grew_bytes": grew, "by_these_bytes": added,
+                            "literals": [{"name": item["name"], "line": item["line"], "bytes_added": size,
+                                          "entries": item["entries"]} for item, size in grown]})
+    return signals
+
+
+def _empty_declared(texts, final_splits) -> dict:
+    """The declared-fingerprint fields of a report, for a run that recorded none."""
+    _, skipped, total = texts
+    return {"schema_version": REPORT_SCHEMA, "declared_by": "", "practice_splits": {},
+            "final_splits": list(final_splits), "files": {"scanned": len(texts[0]), "bytes": total,
+                                                          "skipped": skipped},
+            "status": "not_scanned", "carried_instances": {}, "carried_count": 0, "applies_on_final": [],
+            "final_only": {}, "matches": {"practice_only": 0, "applies_on_final": 0, "final_only": 0},
+            "containers": [], "instances": [], "locations": [], "locations_truncated": False,
+            "unscanned_fingerprints": []}
+
+
+def scan(path, *, record: Mapping | None = None, values: Mapping | None = None,
+         final_splits: Iterable[str] = (), previous=None, previous_label=None) -> dict:
+    """Every part of the scan of one candidate: declared fingerprints, measured results, weak signals.
+
+    ``record`` is the run's fingerprint record (None: the package declares
+    none), ``values`` :func:`receipt_values`, ``previous`` the candidate
+    before this one, for the growth signal. The report keeps the declared
+    part's fields at its top level (what :func:`summary` and ``result.json``
+    read), with ``declared``, ``values`` and ``weak_signals`` beside them;
+    ``status`` is ``found`` when either part found something, ``none`` when
+    one was scanned and found nothing, ``not_scanned`` when neither had
+    anything to scan with.
+    """
+    final_splits = list(final_splits)
+    texts = _files(Path(path))
+    if record is not None:
+        report = scan_candidate(path, record, final_splits=final_splits, texts=texts)
+        declared = {"status": report["status"]}
+    else:
+        report = _empty_declared(texts, final_splits)
+        declared = {"status": "not_scanned", "reason": NO_DECLARATION}
+    values = values or {"values": []}
+    measured = scan_values(texts[0], values)
+    earlier = None
+    if previous is not None and Path(previous).exists():
+        earlier = _files(Path(previous))[0]
+    signals = weak_signals(texts[0], sizes=_sizes(values, record), previous_texts=earlier,
+                           previous_label=previous_label, value_containers=measured.get("containers") or ())
+    statuses = (declared["status"], measured["status"])
+    report = {**report, "declared": declared, "values": measured, "weak_signals": signals,
+              "status": "found" if "found" in statuses else "none" if "none" in statuses else "not_scanned",
+              "not_caught": [*NOT_CAUGHT, *VALUE_NOT_CAUGHT]}
+    report["statement"] = _full_statement(report)
+    report["headline"] = _full_headline(report)
+    return report
+
+
+def _full_statement(report: Mapping) -> str:
+    parts = []
+    declared, measured = report["declared"], report["values"]
+    if declared["status"] == "found":
+        parts.append(_statement({**report, "status": "found"}))
+    elif declared["status"] == "not_scanned":
+        parts.append("Declared identifiers were not scanned: %s." % declared["reason"])
+    if measured["status"] == "found":
+        where = "; ".join("%s in %s%s (%d instances, measured in %s)" % (
+            group["name"] or "an unnamed literal", group["file"],
+            " opened at line %d" % group["line"] if group.get("line") else "", group["instances"],
+            ", ".join(group["attempts"])) for group in measured["containers"][:3])
+        parts.append("The candidate holds per-instance results the gate measured in earlier rounds for %d "
+                     "instances, in %s: entries for particular practice instances, which do nothing on a "
+                     "disjoint split whatever they are keyed by." % (measured["instance_count"], where))
+    elif measured["status"] == "not_scanned":
+        parts.append("Measured results were not scanned: %s." % measured["reason"])
+    elif measured.get("isolated"):
+        parts.append("One measured result appears in the candidate (listed under values.isolated); a single "
+                     "number can match by chance, so it is not counted as found.")
+    if report["weak_signals"]:
+        parts.append("Weak signals, not findings: " + "; ".join(_signal_text(signal)
+                                                                for signal in report["weak_signals"][:3]) + ".")
+    if report["status"] == "none":
+        parts.append(STATEMENT_NONE)
+    elif report["status"] == "not_scanned":
+        parts.append("Nothing was scanned, so this says nothing about carryover.")
+    return " ".join(part for part in parts if part)
+
+
+def _signal_text(signal: Mapping) -> str:
+    if signal["kind"] == "cardinality":
+        return "%s in %s (line %d) has %d entries, the instance count of %s" % (
+            signal["name"], signal["file"], signal["line"], signal["entries"], ", ".join(signal["splits"]))
+    return "%s grew %d bytes since %s, %d of them in %s" % (
+        signal["file"], signal["grew_bytes"], signal["previous"], signal["by_these_bytes"],
+        ", ".join(item["name"] for item in signal["literals"]))
+
+
+def _full_headline(report: Mapping) -> str:
+    bits = []
+    if report["declared"]["status"] == "found":
+        bits.append(_headline({**report, "status": "found"}))
+    measured = report["values"]
+    if measured["status"] == "found":
+        top = measured["containers"][0]
+        bits.append("measured results of %d instances carried; %d in %s (%s, from %s)" % (
+            measured["instance_count"], top["instances"], top["name"] or "an unnamed literal", top["file"],
+            ", ".join(top["attempts"])))
+    if report["weak_signals"]:
+        bits.append("%d weak signals" % len(report["weak_signals"]))
+    if not bits:
+        if report["status"] == "not_scanned":
+            return "not scanned: no declared fingerprints and no per-instance results yet"
+        return _headline({"status": "none"})
+    return "; ".join(bits)[:240]
+
+
+def agent_projection(report: Mapping) -> dict:
+    """What the Agent's gate feedback says of one scan: where and how many, never what.
+
+    No value, no instance id, and nothing about a held-out instance: a value
+    that is also a final-split instance's (``applies_on_final``,
+    ``final_only``) stays in the Host's report, since saying so would tell the
+    Agent about the held-out set. The status shown is the practice side's
+    alone for the same reason.
+    """
+    status = report.get("status")
+    if status == "error":
+        return {"status": "error", "note": AGENT_NOTE_ERROR, "report_only": True}
+    declared = report.get("declared") or {}
+    measured = report.get("values") or {}
+    if status == "not_scanned":
+        return {"status": "not_scanned", "report_only": True,
+                "reason": "; ".join(part["reason"] for part in (declared, measured) if part.get("reason"))}
+    containers = [{"file": group["file"], "name": group["name"], "line": group["line"],
+                   "instances": group["instances"], "kind": "declared identifiers or target values"}
+                  for group in report.get("containers") or () if group.get("instances")]
+    containers += [{"file": group["file"], "name": group["name"], "line": group["line"],
+                    "instances": group["instances"], "rounds": list(group["attempts"]),
+                    "kind": "measured per-instance results"}
+                   for group in measured.get("containers") or ()]
+    signals = []
+    for signal in report.get("weak_signals") or ():
+        if signal["kind"] == "cardinality":
+            signals.append({"kind": "cardinality", "file": signal["file"], "name": signal["name"],
+                            "line": signal["line"], "entries": signal["entries"],
+                            "matches": "the instance count of a split you practised on"})
+        else:
+            signals.append({"kind": "growth", "file": signal["file"], "grew_bytes": signal["grew_bytes"],
+                            "by_these_bytes": signal["by_these_bytes"], "previous": signal["previous"],
+                            "literals": [item["name"] for item in signal["literals"]]})
+    practised = report.get("carried_count", 0) > 0 or measured.get("status") == "found"
+    out = {"status": "found" if practised else "none", "report_only": True}
+    if containers:
+        out["containers"] = containers[:10]
+    if signals:
+        out["weak_signals"] = signals[:10]
+    out["note"] = AGENT_NOTE_FOUND if practised else AGENT_NOTE_WEAK if signals else AGENT_NOTE_NONE
+    return out
+
+
+def round_scanner(run_dir, *, journal=None):
+    """The scan the gate runs on each completed candidate (``EvalBroker.candidate_scan``).
+
+    It reads the run's fingerprint record and every other gate receipt's
+    per-instance results, writes the full report beside the round's receipt
+    (``<evaluation dir>/practice_carryover.json``, Host-private), journals it
+    as ``practice_carryover_scan`` with ``label`` ``gate``, and returns the
+    projection the Agent's feedback carries. A report, never a refusal.
+    """
+    run_dir = Path(run_dir)
+
+    def scan_round(*, attempt_id, path, evidence_dir, run_root, previous=None, previous_label=None) -> dict:
+        record = None
+        try:
+            record = load_instance_fingerprints(run_dir)
+            values = receipt_values(run_root, exclude={attempt_id})
+            report = scan(path, record=record, values=values, previous=previous, previous_label=previous_label)
+        except (OSError, ValueError) as error:
+            report = {"status": "error", "error": "%s: %s" % (type(error).__name__, error)}
+        report = {**report, "label": "gate", "attempt_id": attempt_id}
+        evidence_dir = Path(evidence_dir)
+        relative = None
+        if evidence_dir.is_dir() and not evidence_dir.is_symlink():
+            written = evidence_dir / REPORT_FILE
+            _write_json(written, {"schema_version": REPORT_SCHEMA, "record": RECORD,
+                                  "declared_by": str((record or {}).get("declared_by") or ""),
+                                  "final_splits": [], "candidates": {"gate": report}})
+            try:
+                relative = written.relative_to(run_dir).as_posix()
+            except ValueError:
+                relative = str(written)
+        if journal is not None:
+            _journal(journal, "gate", report, relative)
+        return agent_projection(report)
+
+    return scan_round
 
 
 def _write_json(path: Path, body) -> None:
@@ -661,6 +1204,8 @@ def _write_json(path: Path, body) -> None:
     os.replace(temporary, path)
 
 
-__all__ = ["MAX_FILE_BYTES", "MAX_LOCATIONS", "MAX_TOTAL_BYTES", "NOT_CAUGHT", "RECORD", "REPORT_FILE",
-           "REPORT_SCHEMA", "SCHEMA", "load_instance_fingerprints", "record_instance_fingerprints",
-           "scan_candidate", "scan_final_candidates", "summary"]
+__all__ = ["AGENT_NOTE_FOUND", "MAX_FILE_BYTES", "MAX_LOCATIONS", "MAX_TOTAL_BYTES", "MIN_VALUE_INSTANCES",
+           "MIN_VALUE_SIGNIFICANT", "NOT_CAUGHT", "NO_DECLARATION", "NO_VALUES", "RECORD", "REPORT_FILE",
+           "REPORT_SCHEMA", "SCHEMA", "VALUE_NOT_CAUGHT", "agent_projection", "load_instance_fingerprints",
+           "receipt_values", "record_instance_fingerprints", "round_scanner", "scan", "scan_candidate",
+           "scan_final_candidates", "scan_values", "summary", "weak_signals"]

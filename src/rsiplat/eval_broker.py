@@ -453,6 +453,16 @@ class EvalBroker:
     #: Empty is every session before it, and every task whose evaluated thing
     #: perceives nothing the run configures.
     observation: Mapping[str, Any] = field(default_factory=dict)
+    #: Host-side report on each completed candidate, called with
+    #: ``attempt_id``, ``path`` (the frozen candidate), ``evidence_dir`` (its
+    #: evaluation directory), ``run_root``, ``previous`` and
+    #: ``previous_label`` (the candidate before it, or the baseline
+    #: reference); what it returns is the Agent's feedback under
+    #: ``practice_carryover``. A report, never a refusal: it changes no score,
+    #: and a scan that raises is recorded and the round completes. None (every
+    #: session before it, and the final protocol) scans nothing. The configured
+    #: task setup binds :func:`rsiplat.practice_carryover.round_scanner`.
+    candidate_scan: Any = None
     #: Every reference the run's configuration declares (``references`` of a
     #: configured task), which :meth:`bind_reference` may freeze. The
     #: evaluation's own ``baseline.reference_id`` is always bindable; the
@@ -2396,6 +2406,41 @@ class EvalBroker:
             raise
         return {"attempt_id": aid, "accepted": True}
 
+    def _scan_candidate(self, record: SubmitRecord) -> dict[str, Any] | None:
+        """:attr:`candidate_scan` over one completed candidate: the Agent's feedback on it, or None.
+
+        ``previous`` is the candidate scored before it in this session, else
+        the baseline reference's frozen copy, so the scan can say what the
+        candidate grew by.
+        """
+        scan = self.candidate_scan
+        if scan is None or self.final_protocol:
+            return None
+        ref = record.candidate_ref if isinstance(record.candidate_ref, Mapping) else {}
+        frozen = ref.get("frozen_path")
+        if not frozen:
+            return None
+        previous = label = None
+        for earlier in reversed(self._history):
+            earlier_ref = earlier.candidate_ref if isinstance(earlier.candidate_ref, Mapping) else {}
+            if earlier.attempt_id != record.attempt_id and earlier_ref.get("frozen_path"):
+                previous, label = Path(str(earlier_ref["frozen_path"])), "attempt " + earlier.attempt_id
+                break
+        if previous is None:
+            baseline = self.evaluation_target.get("baseline")
+            rid = baseline.get("reference_id") if isinstance(baseline, Mapping) else None
+            if rid and rid in self._reference_candidates:
+                previous, label = Path(self._reference_candidates[rid][0]), "reference " + str(rid)
+        try:
+            return scan(attempt_id=record.attempt_id, path=Path(str(frozen)),
+                        evidence_dir=self._evaluation_run_dir(record.attempt_id), run_root=self._run_root(),
+                        previous=previous, previous_label=label)
+        except Exception as error:  # noqa: BLE001 -- a report that failed must not take the round with it
+            self.monitor.note_gate("practice_carryover_scan", ok=False, label="gate", attempt_id=record.attempt_id,
+                                   status="error", error="%s: %s" % (type(error).__name__, error))
+            from rsiplat.practice_carryover import AGENT_NOTE_ERROR
+            return {"status": "error", "note": AGENT_NOTE_ERROR, "report_only": True}
+
     def _stamp_observation(self, attempt_id: str, run_dir: Path) -> dict[str, Any]:
         """Write the observation digest beside one evaluation's receipt; the journal fields."""
         if not self.observation:
@@ -2420,6 +2465,10 @@ class EvalBroker:
         aggregate = projected.get("aggregate")
         if isinstance(aggregate, (int, float)) and not isinstance(aggregate, bool):
             self._scores[record.attempt_id] = float(aggregate)
+        scanned = self._scan_candidate(record)
+        if scanned is not None:
+            # A copy: what the round certified above is what was scored.
+            projected = {**projected, "practice_carryover": scanned}
         self._last_result = projected
         self._saw_last_result = False
         self._persist_state()

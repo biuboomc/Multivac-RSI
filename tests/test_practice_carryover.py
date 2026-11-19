@@ -210,9 +210,16 @@ def test_the_final_scan_writes_its_report_beside_the_receipts_and_journals_each_
     assert "status=found" in (run / "monitor_trajectory.md").read_text()
 
 
-def test_a_run_without_a_record_scans_nothing_and_writes_nothing(tmp_path):
-    assert carryover.scan_final_candidates(tmp_path / "run", [{"label": "selected", "path": tmp_path}]) is None
-    assert not (tmp_path / "run/final_evaluation").exists()
+def test_a_run_without_a_record_or_a_measured_result_says_not_scanned_and_why(tmp_path):
+    """Before, no record meant no report at all: the scan was silent on exactly the runs it could not see."""
+    found = carryover.scan_final_candidates(tmp_path / "run", [{"label": "selected", "path": tmp_path}])
+    selected = found["candidates"]["selected"]
+    assert found["report"] == "final_evaluation/practice_carryover.json" and found["declared_by"] == ""
+    assert selected["status"] == "not_scanned"
+    assert selected["declared"] == {"status": "not_scanned", "reason": carryover.NO_DECLARATION}
+    assert selected["values"] == {"status": "not_scanned", "reason": carryover.NO_VALUES}
+    assert "Nothing was scanned" in selected["statement"]
+    assert (tmp_path / "run/final_evaluation/practice_carryover.json").is_file()
 
 
 def test_the_platform_half_names_no_task():
