@@ -699,6 +699,7 @@ class Host:
         argv: Sequence[str] | None = None,
         exec_runner: Callable[[Sequence[str]], object] | None = None,
         background: bool = True,
+        environment: Mapping[str, str] | None = None,
     ) -> str:
         """Start a model server on the deploy worker; return its ``serve_url``.
 
@@ -708,6 +709,17 @@ class Host:
         the default ``argv`` -- for callers that pass none -- is vLLM's.
         :meth:`launch_vllm_serve` is the older name for this method and still
         works.
+
+        ``environment`` is for values that may not appear in a command line --
+        a server's API key, above all. It goes to the worker through
+        ``Compute.exec``, whose backend contract carries an environment mapping
+        of its own; the rjob backend exports it over the channel's stdin
+        precisely so that keys stay out of process arguments. The command line,
+        by contrast, is recorded verbatim in the session ledger and is visible
+        in ``ps`` inside the worker, so a key passed as an argument -- or as an
+        ``env K=V`` prefix, which is an argument -- ends up in the run's own
+        artifacts. Without ``environment`` the launch goes through
+        ``connect_exec`` exactly as it did.
 
         Does **not** mark served — callers must ``mark_generation_served`` after
         a successful health check. ``exec_runner`` is injectable for unit tests
@@ -731,7 +743,13 @@ class Host:
                 run_argv: list[str] = ["bash", "-lc", shell]
             else:
                 run_argv = list(cmd)
-            result = self.host_compute().connect_exec(lid, run_argv, timeout_s=60)
+            if environment:
+                # Through ``exec``, which takes an environment mapping;
+                # ``connect_exec`` has no such argument, and an ``env K=V``
+                # prefix would put the value in the command line.
+                result = self.host_compute().exec(lid, run_argv, 60, dict(environment))
+            else:
+                result = self.host_compute().connect_exec(lid, run_argv, timeout_s=60)
             if result.exit_code != 0:
                 raise RuntimeError("model service launch failed; inspect worker diagnostics")
         host = public_host
