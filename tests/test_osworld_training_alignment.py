@@ -14,11 +14,17 @@ derivation to the configuration it was derived from.
 """
 import importlib
 import json
+import math
+import os
 from pathlib import Path
 
 import pytest
 
 CONFIG = Path(__file__).resolve().parents[1] / "examples/run_configs/self_osworld_weights_27b.json"
+#: A staged copy of the base checkpoint, for the one number in this file that
+#: is not ours to choose. Point it at the checkpoint directory or straight at
+#: its ``preprocessor_config.json``; unset, the test that reads it skips.
+CHECKPOINT_ENV = "RSI_OSWORLD_BASE_CHECKPOINT"
 FRAGMENTS = Path(__file__).resolve().parents[1] / "examples/config_fragments"
 
 
@@ -61,9 +67,68 @@ def test_a_side_that_is_not_a_multiple_of_the_cell_rounds_up():
     assert runner.screenshot_tokens(1920, 1056) < runner.screenshot_tokens(1920, 1080)
 
 
+def _processor_sizes(body):
+    """``patch_size`` and ``merge_size`` out of a processor configuration.
+
+    Top level for this checkpoint; the nested lookup is there because where a
+    vision processor keeps these differs between model families, and a test
+    that silently found neither would be a test that skipped.
+    """
+    def look(node):
+        if not isinstance(node, dict):
+            return None
+        if "patch_size" in node and "merge_size" in node:
+            return int(node["patch_size"]), int(node["merge_size"])
+        for value in node.values():
+            found = look(value)
+            if found:
+                return found
+        return None
+
+    return look(body)
+
+
 def test_the_patch_and_merge_sizes_are_the_checkpoints_own():
-    """Named here so a different base checkpoint's processor is a visible change."""
-    assert (runner.IMAGE_PATCH_SIZE, runner.IMAGE_MERGE_SIZE) == (16, 2)
+    """Read off the checkpoint's own preprocessor_config.json, not written here.
+
+    One visual token per ``patch_size * merge_size`` block is the only fact in
+    this file that belongs to the base checkpoint rather than to this run's
+    configuration, and the whole derivation -- 2042 tokens a screenshot, the
+    40936-token step floor, the 65536 the recipe carries -- rests on it. Held
+    as ``(16, 2)`` here it was a copy of someone else's number, and a copy
+    agrees with the checkpoint only until the checkpoint changes.
+
+    Needs the checkpoint on disk, so it skips without ``RSI_OSWORLD_BASE_CHECKPOINT``.
+    Run it before a formal run on a base model this run has not used before;
+    ``test_the_cell_size_is_the_one_the_rest_of_the_file_uses`` keeps the
+    constants self-consistent in between.
+    """
+    staged = os.environ.get(CHECKPOINT_ENV)
+    if not staged:
+        pytest.skip("set " + CHECKPOINT_ENV + " to the base checkpoint to check its processor")
+    path = Path(staged)
+    if path.is_dir():
+        path = path / "preprocessor_config.json"
+    if not path.is_file():
+        pytest.skip(CHECKPOINT_ENV + " does not hold a preprocessor_config.json")
+    sizes = _processor_sizes(json.loads(path.read_text(encoding="utf-8")))
+    assert sizes, "that preprocessor_config.json states no patch_size and merge_size"
+    assert (runner.IMAGE_PATCH_SIZE, runner.IMAGE_MERGE_SIZE) == sizes, (
+        "the checkpoint at %s tokenizes images at patch_size %d and merge_size %d, so one "
+        "screenshot is not %d tokens and every length derived from it is wrong"
+        % (path, sizes[0], sizes[1], runner.screenshot_tokens(1920, 1080)))
+
+
+def test_the_cell_size_is_the_one_the_rest_of_the_file_uses():
+    """So the constants and the token counts cannot drift apart separately.
+
+    This runs without the checkpoint: it does not say the sizes are right, only
+    that everything downstream follows from whatever they are.
+    """
+    cell = runner.IMAGE_PATCH_SIZE * runner.IMAGE_MERGE_SIZE
+    assert cell > 0
+    assert runner.screenshot_tokens(1920, 1080) == (
+        math.ceil(1920 / cell) * math.ceil(1080 / cell) + runner.IMAGE_DELIMITER_TOKENS)
 
 
 def test_a_screenshot_has_a_positive_size():
