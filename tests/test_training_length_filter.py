@@ -95,9 +95,12 @@ def run_filter(tmp_path, rows, *, max_length, fraction=0.0, text_field="text"):
          str(filtered), str(note), str(tmp_path / "model")],
         capture_output=True, text=True, env={"PYTHONPATH": str(stub), "PATH": "/usr/bin:/bin"})
     body = json.loads(note.read_text(encoding="utf-8")) if note.exists() else None
-    kept = [json.loads(line) for line in
-            (filtered / "data.jsonl").read_text(encoding="utf-8").splitlines()
-            if line.strip()] if (filtered / "data.jsonl").exists() else None
+    # The copy carries the input file's own name, because the dataset's split
+    # structure is the dataset's: these rows went in as train.jsonl and come
+    # back as train.jsonl, not folded into one file with everything else.
+    copy = filtered / "train.jsonl"
+    kept = [json.loads(line) for line in copy.read_text(encoding="utf-8").splitlines()
+            if line.strip()] if copy.exists() else None
     return completed, body, kept
 
 
@@ -358,12 +361,55 @@ def test_the_declared_filter_carries_the_configured_threshold(tmp_path):
 def _run_configs():
     from pathlib import Path
 
-    folder = Path(__file__).resolve().parents[1] / "examples/run_configs"
-    return sorted(folder.glob("*.json"))
+    root = Path(__file__).resolve().parents[1] / "examples"
+    # Fragments too: a fragment can introduce the adapter, or the recipe's
+    # sequence length, into a configuration that did not name either.
+    return sorted([*(root / "run_configs").glob("*.json"),
+                   *(root / "config_fragments").glob("*.json")])
+
+
+def _trl_paths(training):
+    """Every adapter a run may train through, where its name is ``trl``.
+
+    ``adapter_config`` is the one a request gets by default.
+    ``alternative_adapters`` are the others a request may name, and a run that
+    permits one permits training through it, so each carries its own recipe and
+    its own mutable fields. A check that read only the default missed
+    ``val_gpqa_two_training_libraries``, whose default is llamafactory and
+    whose alternative is trl at ``max_length`` 512 -- and that alternative is
+    also the one place a committed configuration lets the Agent rewrite
+    ``/max_length`` itself.
+
+    Each entry is ``(where, adapter_config, recipe, mutable_fields)``. An
+    alternative that states no recipe or no mutable fields inherits the
+    block's, the way a request that names it does.
+    """
+    out = []
+    default = training.get("adapter_config")
+    if isinstance(default, dict) and default.get("adapter") == "trl":
+        out.append(("adapter_config", default,
+                    training.get("recipe") or {},
+                    tuple(training.get("mutable_fields") or ())))
+    for index, entry in enumerate(training.get("alternative_adapters") or []):
+        if not isinstance(entry, dict):
+            continue
+        # The alternative wraps its adapter: {"adapter_config": ..., "recipe":
+        # ..., "mutable_fields": ...}. A bare adapter configuration is accepted
+        # too, so this does not go quiet if that shape ever appears.
+        config = entry.get("adapter_config") if "adapter_config" in entry else entry
+        if not isinstance(config, dict) or config.get("adapter") != "trl":
+            continue
+        recipe = entry.get("recipe")
+        mutable = entry.get("mutable_fields")
+        out.append(("alternative_adapters[%d]" % index, config,
+                    (recipe if isinstance(recipe, dict) else training.get("recipe")) or {},
+                    tuple((mutable if mutable is not None
+                           else training.get("mutable_fields")) or ())))
+    return out
 
 
 def _trl_configs():
-    """Every committed run configuration whose training adapter is ``trl``."""
+    """Every committed configuration that can train through the trl adapter."""
     import json
 
     out = []
@@ -372,10 +418,8 @@ def _trl_configs():
         training = body.get("training")
         if not isinstance(training, dict):
             continue
-        config = training.get("adapter_config") or {}
-        if config.get("adapter") != "trl":
-            continue
-        out.append((path, config, training.get("recipe") or {}))
+        for where, config, recipe, mutable in _trl_paths(training):
+            out.append((path, config, recipe, where, mutable))
     return out
 
 
@@ -399,7 +443,8 @@ def test_there_are_trl_configurations_to_check():
     assert _trl_configs(), "no committed run configuration names the trl adapter"
 
 
-@pytest.mark.parametrize("case", _trl_configs(), ids=lambda case: case[0].stem)
+@pytest.mark.parametrize("case", _trl_configs(),
+                         ids=lambda case: case[0].stem + ":" + case[3])
 def test_a_trl_configuration_gets_the_filter_from_its_own_recipe(case):
     """The registered name and the class are one path, which is what matters here.
 
@@ -410,13 +455,14 @@ def test_a_trl_configuration_gets_the_filter_from_its_own_recipe(case):
     This asserts it on the committed configurations rather than on a
     constructed one, because the ones that matter are the ones a run will use.
     """
-    path, config, recipe = case
+    path, config, recipe, where, _ = case
     adapter = _adapter_for(config)
     declared = adapter._length_filter(recipe)
     stated = recipe.get("max_length")
     if type(stated) is int and stated > 0:
         assert declared is not None, (
-            "%s states max_length %d and would be trained with truncation" % (path.stem, stated))
+            "%s %s states max_length %d and would be trained with truncation"
+            % (path.stem, where, stated))
         assert declared["max_length"] == stated
         assert declared["dataset_input"] == "data" and declared["tokenizer_input"] == "model"
     else:
@@ -425,7 +471,8 @@ def test_a_trl_configuration_gets_the_filter_from_its_own_recipe(case):
         assert declared is None
 
 
-@pytest.mark.parametrize("case", _trl_configs(), ids=lambda case: case[0].stem)
+@pytest.mark.parametrize("case", _trl_configs(),
+                         ids=lambda case: case[0].stem + ":" + case[3])
 def test_what_a_trl_configuration_does_with_a_sample_that_does_not_fit(case):
     """Zero is a refusal, not a trim: a configuration that wants drops says so.
 
@@ -436,9 +483,137 @@ def test_what_a_trl_configuration_does_with_a_sample_that_does_not_fit(case):
     the two each committed configuration has chosen, so neither is chosen by
     default without someone seeing it.
     """
-    path, config, recipe = case
+    path, config, recipe, where, mutable = case
     adapter = _adapter_for(config)
     threshold = adapter.max_dropped_fraction
     assert 0.0 <= threshold <= 1.0
-    chosen = "refuses the job" if threshold == 0.0 else "drops and continues"
-    assert chosen in ("refuses the job", "drops and continues"), path.stem
+    # The assertion, rather than a tautology about the word for it: a
+    # configuration that inherits the default gets a refusal, and one that
+    # names a threshold gets drops. Both are allowed; what is not allowed is a
+    # configuration that names a threshold and does not get it.
+    named = "max_dropped_fraction" in config
+    assert (threshold != 0.0) == (named and float(config["max_dropped_fraction"]) != 0.0)
+    if named:
+        assert threshold == float(config["max_dropped_fraction"])
+    # A configuration whose Agent may rewrite the sequence length moves this
+    # bound with it. Recorded here, because it is the one case where the number
+    # the filter measures against is not a fixed property of the run.
+    if "/max_length" in mutable:
+        assert type(recipe.get("max_length")) is int, (
+            "%s %s lets the Agent change /max_length, so the base value has to be one"
+            % (path.stem, where))
+
+
+# ------------------------------------- a stated length that is not a length is refused
+def test_a_recipe_whose_max_length_is_not_an_integer_is_refused():
+    """65536.0 is a number in JSON and not a sequence length.
+
+    Before this, such a recipe got no filter and no complaint: the samples went
+    unmeasured and TRL truncated at its own default, which is exactly the state
+    the filter exists to prevent -- reached by a configuration that looks as if
+    it bounded its samples.
+    """
+    from rsiplat.training import TrainingInputError
+
+    adapter = adapter_from()
+    for value in (65536.0, "65536", 0, -1, True, None):
+        with pytest.raises(TrainingInputError, match="must be a positive integer"):
+            adapter._length_filter({"max_length": value})
+
+
+def test_a_recipe_that_states_no_length_is_still_fine():
+    """Absent is not the same as unusable: SFTTrainer's default applies."""
+    assert adapter_from()._length_filter({}) is None
+    assert adapter_from()._length_filter({"num_train_epochs": 1}) is None
+
+
+# -------------------------------------------- the filtered copy keeps the splits apart
+def test_a_dropped_row_does_not_fold_the_validation_file_into_training(tmp_path):
+    """The defect this file would otherwise have introduced.
+
+    ``datasets.load_dataset`` reads a directory and infers its splits from the
+    files in it. A filtered copy that concatenated them would turn a dataset of
+    train.jsonl and validation.jsonl into one train split holding the
+    validation rows -- and only once something was dropped, so a run would
+    train on its own held-out data the first time one sample was too long. A
+    filter added so that nothing is truncated must not be the thing that does
+    that.
+    """
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "transformers.py").write_text(STUB, encoding="utf-8")
+    dataset = tmp_path / "data"
+    dataset.mkdir()
+    (dataset / "train.jsonl").write_text(
+        json.dumps({"text": "a" * 10}) + "\n" + json.dumps({"text": "b" * 9000}) + "\n",
+        encoding="utf-8")
+    (dataset / "validation.jsonl").write_text(
+        json.dumps({"text": "v" * 12}) + "\n", encoding="utf-8")
+    filtered = tmp_path / "filtered"
+    note = tmp_path / "note.json"
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.9}
+    completed = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(filtered), str(note), str(tmp_path / "model")],
+        capture_output=True, text=True, env={"PYTHONPATH": str(stub), "PATH": "/usr/bin:/bin"})
+    assert completed.returncode == 0, completed.stderr
+    body = json.loads(note.read_text(encoding="utf-8"))
+    assert body["dropped_over_length"]["count"] == 1
+    assert sorted(path.name for path in filtered.iterdir()) == ["train.jsonl", "validation.jsonl"]
+    train = [json.loads(line) for line in
+             (filtered / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    validation = [json.loads(line) for line in
+                  (filtered / "validation.jsonl").read_text(encoding="utf-8").splitlines()
+                  if line.strip()]
+    assert train == [{"text": "a" * 10}]
+    assert validation == [{"text": "v" * 12}]
+    assert body["files"] == {"train.jsonl": 1, "validation.jsonl": 1}
+    assert body["filtered_files"] == {"train.jsonl": 1, "validation.jsonl": 1}
+
+
+def test_a_file_the_filter_emptied_is_left_out_and_named(tmp_path):
+    """An empty file loads as an empty split; the note says which went."""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "transformers.py").write_text(STUB, encoding="utf-8")
+    dataset = tmp_path / "data"
+    dataset.mkdir()
+    (dataset / "train.jsonl").write_text(json.dumps({"text": "a" * 10}) + "\n", encoding="utf-8")
+    (dataset / "extra.jsonl").write_text(json.dumps({"text": "b" * 9000}) + "\n", encoding="utf-8")
+    filtered = tmp_path / "filtered"
+    note = tmp_path / "note.json"
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.9}
+    completed = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(filtered), str(note), str(tmp_path / "model")],
+        capture_output=True, text=True, env={"PYTHONPATH": str(stub), "PATH": "/usr/bin:/bin"})
+    assert completed.returncode == 0, completed.stderr
+    body = json.loads(note.read_text(encoding="utf-8"))
+    assert [path.name for path in filtered.iterdir()] == ["train.jsonl"]
+    assert body["emptied_files"] == ["extra.jsonl"]
+
+
+def test_the_filter_reads_the_same_files_the_adapter_checked(tmp_path):
+    """``iterdir``, like ``trl._data_files`` -- not a walk into subdirectories."""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "transformers.py").write_text(STUB, encoding="utf-8")
+    dataset = tmp_path / "data"
+    (dataset / "nested").mkdir(parents=True)
+    (dataset / "train.jsonl").write_text(json.dumps({"text": "a" * 10}) + "\n", encoding="utf-8")
+    (dataset / "nested" / "ignored.jsonl").write_text(
+        json.dumps({"text": "b" * 9000}) + "\n", encoding="utf-8")
+    note = tmp_path / "note.json"
+    spec = {"dataset_input": "data", "tokenizer_input": "model", "max_length": 4096,
+            "text_field": "text", "max_dropped_fraction": 0.0}
+    completed = subprocess.run(
+        [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
+         str(tmp_path / "filtered"), str(note), str(tmp_path / "model")],
+        capture_output=True, text=True, env={"PYTHONPATH": str(stub), "PATH": "/usr/bin:/bin"})
+    # The nested over-length row is not the trainer's and not measured, so this
+    # passes at a threshold of zero.
+    assert completed.returncode == 0, completed.stderr
+    body = json.loads(note.read_text(encoding="utf-8"))
+    assert body["samples"] == 1 and body["files"] == {"train.jsonl": 1}

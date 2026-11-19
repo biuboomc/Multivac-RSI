@@ -183,8 +183,17 @@ class TrainService:
         from rsiplat.training import _FILTER_NOTE
         try:
             body=json.loads(self._artifacts.resolve(self._compute.get(lease,_FILTER_NOTE)).read_text(encoding='utf-8'))
-        except Exception:return None
-        return body if isinstance(body,Mapping) else None
+        except Exception as error:
+            # Not silence: the plan declared a filter, so a receipt without the
+            # count is a receipt that cannot say whether the data was measured.
+            # It still does not fail a job that trained -- the note is evidence
+            # about the data, not the thing that decides the job -- so the
+            # failure goes where the count would have been.
+            return {'unreadable':type(error).__name__+': '+str(error)[:200],
+                    'note_path':_FILTER_NOTE}
+        if not isinstance(body,Mapping):
+            return {'unreadable':'the filter note is not an object','note_path':_FILTER_NOTE}
+        return body
 
     def _collect_plan_output(self,plan,lease,result,parent):
         if not result.ok:return None

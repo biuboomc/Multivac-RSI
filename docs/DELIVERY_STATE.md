@@ -360,10 +360,12 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 后果，因为后果是操作性的而不是理论性的。
 
 - **这次改的是什么（两件，同一次）**：
-  1. 把引导程序里的 `expand` 拆成 `expand` 和 `expand_env`，让「在字符串内部替换路径绑定」只
-     发生在环境变量值上（PYTHONPATH 要把平台目录放在配置自己的值前面）。别处恢复成「整个值相等
-     才替换」——recipe 的提示模板里 `{output}` 是一个花括号字段而不是路径，命令元素可能是程序
-     正文或 JSON。
+  1. 把引导程序里的 `expand` 拆成 `expand` 和 `expand_env`，让「在字符串内部替换路径绑定」
+     只发生在 **`PYTHONPATH` 这一个变量**上（`SUBSTRING_ENV`），因为它是个路径表，平台目录要
+     放在配置自己的值前面。别处——包括其他环境变量——都是「整个值相等才替换」：recipe 的提示
+     模板里 `{output}` 是一个花括号字段而不是路径，命令元素可能是程序正文或 JSON，而一个环境
+     变量的值完全可能因为同样的理由带着花括号。按变量名限定，是因为「对所有环境变量值做子串
+     替换」仍然会改写本来不该被动的文本，也就是这个函数当初要修的那个毛病，只是范围小一圈。
   2. 加了**序列长度预扫**：计划可以声明 `length_filter`，引导程序就在训练命令之前、用单元自己的
      tokenizer 和 chat template（带图的样本还要用图像处理器）量每一行的 token 数，把放不进
      `max_length` 的行**丢掉并计数**，而不是让 trainer 去截断。截断砍掉的是序列末尾，也就是要学
@@ -374,6 +376,29 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
   这两件事**合在一次改动里**，是故意的：摘要移动一次就会拒掉所有保留计划，移动两次就是拒两遍。
   促成第 2 件的具体事实是 OSWorld 权重那条链的 recipe 里 `max_length` 是 4096，而一张
   1920×1080 截图单独就是 2042 token、一步要发四张。
+- **过滤出来的那份拷贝保持数据集的形状**：一个输入文件对一个输出文件，同名。
+  `datasets.load_dataset` 读一个目录时是**按目录里的文件推断 split** 的，所以把它们拼成一个
+  文件的拷贝会把「`train.jsonl` + `validation.jsonl`」变成「一个 train split，里面装着
+  validation 的行」——而且只在**有东西被丢掉之后**才会这样，也就是最难被发现的那种版本。一个
+  为了「不让任何样本被截断」而加的过滤器，不能变成那个让运行在自己留出集上训练的东西。
+  被清空的文件不写出去（空文件会被读成一个空 split），`length_filter.json` 里用
+  `emptied_files` 说明是哪些；`filtered_files` 是每个文件剩下多少行；`filtered_sha256` 覆盖
+  文件名和内容。扫文件用的是 `iterdir`，和 lease 之前做预检的 `trl._data_files` 同一个集合，
+  也就是 `load_dataset` 会读的那个集合——用 `rglob` 会去量 trainer 根本看不到的文件。
+- **声明了长度但声明得不能用，在读配置的时候就被拒**：`max_length` 在 recipe 里出现、却不是一个
+  正整数（JSON 里 `65536.0` 是个数但不是序列长度），`TrlSftAdapter._length_filter` 抛
+  `TrainingInputError`。之前这种 recipe 得到的是「没有过滤器、也没有任何抱怨」，于是样本没被
+  量过、trainer 按自己的默认值截断——恰好是过滤器存在要防的那个状态，只不过是由一份**看起来
+  已经限定了样本长度**的配置走到的。`max_length` 整个不写是另一回事：那是 SFTTrainer 自己的
+  默认值在起作用，适配器不去猜，返回 `None`。
+- **恢复出来的作业带着它那份计数**：`validate_retained_snapshots` 从 `state.json` 把
+  `data_length_filter` 读回条目的 `data_filter`。少了这一步，一个恢复出来的作业经
+  `train.status` 报出来就是「没有 `data_length_filter`」，而下一次 `_persist` 会把那个仍然躺在
+  状态文件里的字段**抹掉**——和 collected 那条路径同一个毛病，高一层。
+- **读不出那份记录会报出来，不是沉默**：计划声明了 `length_filter` 却读不到
+  `length_filter.json` 时，`TrainService._length_filter_note` 返回
+  `{'unreadable': …, 'note_path': …}`，而不是 `None`。它仍然不会让一个已经训完的作业失败——这份
+  记录是关于数据的证据，不是决定作业成败的东西——所以失败信息就落在本该是计数的地方。
 - **影响范围**：所有适配器，不只 trl——`trl`、`ms_swift`、`python_method`、`self_lora`、
   `pinned_program` 的保留计划一样读不回来；活着的作业和终态作业一样；两条 research_recovery
   路径一样。

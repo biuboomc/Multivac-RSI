@@ -226,6 +226,13 @@ class TrainingAction:
                 'manifest_sha256':state['manifest_sha256'],'terminal_sha256':state['terminal_sha256'],
                 'candidate':candidate,'parent':Candidate.from_dict(payload['parent']) if payload['parent'] else None,
                 'usage':state['usage'],'resource_receipts':state['resource_receipts'],'compute_bindings':state['compute_bindings'],
+                # Carried across the restore, because _project writes it only
+                # when the entry has it: a restored job that dropped the field
+                # would report no data_length_filter through train.status, and
+                # the next persist would erase it from the state file that
+                # still holds it. The same defect as the collected path, one
+                # level up.
+                'data_filter':state.get('data_length_filter'),
                 'future':future,'request':payload['request']}
         for entry in restored.values():
             base=entry['request'].get('base_job_id')

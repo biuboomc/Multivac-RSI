@@ -309,12 +309,21 @@ the verified input itself; only when something is dropped is a filtered copy
 written, and the note says so, so the bootstrap can rebind the dataset path to
 it. Rows are removed whole -- never edited, never reordered.
 
+The copy keeps the directory's shape: one output file per input file, under the
+same name. ``datasets.load_dataset`` reads a directory and infers its splits
+from the files in it, so a copy that concatenated them would turn a dataset of
+``train.jsonl`` and ``validation.jsonl`` into a single train split holding the
+validation rows -- and it would do that only once something was dropped, which
+is the hardest version of that bug to notice. A filter added so that nothing is
+truncated must not be the thing that trains on held-out data.
+
 Measured as the trainer measures it, by row shape, so the three shapes here are
 the three SFTTrainer accepts: a messages row, a prompt-and-completion row, and
 a plain-text row under the column dataset_text_field names.
 """
 import hashlib
 import json
+import pathlib
 import sys
 from pathlib import Path
 
@@ -420,29 +429,38 @@ def main():
     if not 0.0 <= threshold <= 1.0:
         fail("max_dropped_fraction is a fraction between 0 and 1")
 
-    files = sorted(path for path in dataset.rglob("*")
+    # ``iterdir``, not ``rglob``: this is the set of files the adapter checked
+    # before the lease (``rsiplat.trainers.trl._data_files``) and the set
+    # ``datasets.load_dataset`` reads from a directory. Walking into
+    # subdirectories would measure files the trainer never sees and, worse,
+    # write a flat copy of a nested tree.
+    files = sorted(path for path in dataset.iterdir()
                    if path.is_file() and path.suffix in SUFFIXES)
     if not files:
         fail("the dataset directory holds no " + " or ".join(SUFFIXES) + " file")
 
     measure = Measure(tokenizer_path)
-    kept, dropped, longest = [], [], 0
+    per_file, dropped, longest, total = {}, [], 0, 0
     for path in files:
+        keeping = []
         for index, record in enumerate(records(path)):
             if not isinstance(record, dict):
                 fail("a dataset row is not a JSON object")
             length = measure.row(record, text_field)
             longest = max(longest, length)
+            total += 1
             if length > max_length:
                 dropped.append({"file": path.name, "row": index, "tokens": length})
             else:
-                kept.append(record)
+                keeping.append(record)
+        per_file[path.name] = keeping
 
-    total = len(kept) + len(dropped)
+    kept = [record for rows in per_file.values() for record in rows]
     if not total:
         fail("the dataset holds no rows")
     fraction = len(dropped) / total
     body = {"max_length": max_length, "samples": total, "kept": len(kept),
+            "files": {name: len(rows) for name, rows in sorted(per_file.items())},
             "longest_sample_tokens": longest, "max_dropped_fraction": threshold,
             "dropped_over_length": {"count": len(dropped), "fraction": fraction,
                                     # Enough to find them, bounded so a wholly
@@ -450,15 +468,36 @@ def main():
                                     "rows": dropped[:64],
                                     "longest_dropped_tokens": max((item["tokens"] for item in dropped),
                                                                   default=0)},
-            "rebound": bool(dropped)}
+            # Set below, where the copy is actually written: a note that said
+            # the dataset was rebound without a path to rebind it to would be a
+            # note that cannot be acted on.
+            "rebound": False}
     if dropped:
         filtered.mkdir(parents=True, exist_ok=True)
-        target = filtered / "data.jsonl"
-        payload = chr(10).join(json.dumps(record, ensure_ascii=False, allow_nan=False)
-                               for record in kept) + chr(10)
-        target.write_text(payload, encoding="utf-8")
-        body["filtered_path"] = str(target)
-        body["filtered_sha256"] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        written, digest = {}, hashlib.sha256()
+        for name, rows in sorted(per_file.items()):
+            if not rows:
+                # An empty file would load as an empty split; leaving it out
+                # keeps the directory loadable, and the note says it went.
+                continue
+            # One file in, one file out, same name: the split structure is the
+            # dataset's, not this filter's to rearrange.
+            target = filtered / pathlib.Path(name).name
+            payload = chr(10).join(json.dumps(record, ensure_ascii=False, allow_nan=False)
+                                   for record in rows) + chr(10)
+            target.write_text(payload, encoding="utf-8")
+            written[name] = len(rows)
+            digest.update(name.encode("utf-8"))
+            digest.update(payload.encode("utf-8"))
+        body["emptied_files"] = sorted(name for name, rows in per_file.items() if not rows)
+        if written:
+            # Only now is there something to train on. Nothing is failed here:
+            # a dataset with nothing left fails below, after the note is
+            # written, because the count is what explains the refusal.
+            body["filtered_path"] = str(filtered)
+            body["filtered_files"] = written
+            body["filtered_sha256"] = digest.hexdigest()
+            body["rebound"] = True
     note.write_text(json.dumps(body, ensure_ascii=False, allow_nan=False, indent=1),
                     encoding="utf-8")
 
@@ -522,22 +561,26 @@ def expand(value):
     if isinstance(value,list):return [expand(v) for v in value]
     if isinstance(value,dict):return {k:expand(v) for k,v in value.items()}
     return value
-# Environment values are the one place a binding stands beside other text:
-# PYTHONPATH is a list, and a platform directory has to go in front of whatever
-# the configuration put there. Nowhere else, because everywhere else the text
-# is not ours: a recipe's prompt template may hold {output} as a brace field
-# rather than a path -- an llamafactory template joins instruction, input and
-# output as brace fields -- and a command element may be program text or JSON
-# with braces in it. Those must come through untouched.
-def expand_env(value):
+# One variable holds a binding beside other text: PYTHONPATH is a path list,
+# and a platform directory has to go in front of whatever the configuration put
+# there. Every other value is bound whole or not at all, because everywhere
+# else the text is not ours: a recipe's prompt template may hold {output} as a
+# brace field rather than a path -- an llamafactory template joins
+# instruction, input and output as brace fields -- and an env value may carry
+# one for the same reason. Substituting inside those rewrote text that used to
+# come through untouched, which is the defect this function was written to fix
+# in the first place, one scope smaller.
+SUBSTRING_ENV=('PYTHONPATH',)
+def expand_env(name,value):
     text=str(value)
     if text in bindings:return bindings[text]
-    for token,bound in bindings.items():
-        if token in text:text=text.replace(token,bound)
+    if name in SUBSTRING_ENV:
+        for token,bound in bindings.items():
+            if token in text:text=text.replace(token,bound)
     if text.startswith(('{input:','{config:')):raise RuntimeError('unknown training path binding')
     return text
 def environment():
-    out=os.environ.copy();out.update({k:expand_env(v) for k,v in plan['env'].items()});out['PYTHONDONTWRITEBYTECODE']='1';return out
+    out=os.environ.copy();out.update({k:expand_env(k,v) for k,v in plan['env'].items()});out['PYTHONDONTWRITEBYTECODE']='1';return out
 env=environment()
 # Before the recipe is written, because the recipe is what names the dataset:
 # a filter that dropped rows leaves the kept ones in its own directory and the

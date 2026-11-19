@@ -337,8 +337,21 @@ class TrlSftAdapter:
         one gets every row measured with the unit's tokenizer and chat template
         before the trainer starts.
         """
-        value=recipe.get('max_length')
-        if type(value) is not int or value<=0:return None
+        if 'max_length' not in recipe:
+            # No sequence length stated: SFTTrainer's own default applies and
+            # this adapter does not guess at it.
+            return None
+        value=recipe['max_length']
+        if type(value) is not int or value<=0:
+            # Stated but unusable. 65536.0 is a number in JSON and not a
+            # sequence length, and the old behaviour here -- no filter, no
+            # complaint -- meant a recipe that looked as if it bounded its
+            # samples was trained with TRL's silent truncation instead. A
+            # configuration error, refused where configurations are read.
+            raise TrainingInputError(
+                'max_length states this recipe\'s sequence length, so it must be a positive '
+                'integer; ' + repr(value) + ' leaves the trainer truncating at its own default '
+                'with nothing measuring the samples against it')
         return {'dataset_input':'data','tokenizer_input':'model','max_length':value,
                 'text_field':self._text_field(recipe),
                 'max_dropped_fraction':self.max_dropped_fraction}
