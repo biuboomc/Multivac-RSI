@@ -744,6 +744,14 @@ class OsWorldWeightsAdapter:
             # After the receipt is written: a round that failed before this
             # leaves the paired budget where it was. Only a gate round's base
             # joins the mean a later gate round is measured against.
+            #
+            # An invalid round records neither. The count is how many usable
+            # noise measurements this run has, and an invalid round produced
+            # none; its same-round base came out of the same spoiled
+            # conditions as its candidate pass, so averaging it in would carry
+            # the spoiling into every later round's steering signal. The cost
+            # of leaving it out is that the next round pairs again, which is
+            # the safe direction.
             self._record_gate_round(state, paired_base=(
                 float(same_round_base["overall_score"])
                 if paired and "overall_score" in same_round_base else None))
