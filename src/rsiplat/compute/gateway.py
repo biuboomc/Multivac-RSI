@@ -1646,6 +1646,16 @@ class PolicyGateway:
         """Capabilities the backend added beyond the compute profile (e.g. ``compute.container.run``)."""
         return self.device.declared_capability_ids()
 
+    def backend_env_out_of_band(self) -> bool:
+        """Whether ``exec``'s environment reaches the unit outside its command line.
+
+        Read by a caller that delivers a secret through ``env`` and must
+        refuse a backend whose transport would publish it (``-e NAME=value``
+        in an argv, say). Declared by the backend; see
+        :attr:`rsiplat.compute.backend.Capabilities.env_out_of_band`.
+        """
+        return bool(self._caps.env_out_of_band)
+
     def call_device_capability(self, lid: LeaseId, capability_id: str, arguments: Mapping | None = None,
                                requester: Requester = Requester.HOST) -> dict:
         """Call a backend-declared capability on one ready Host-owned lease.

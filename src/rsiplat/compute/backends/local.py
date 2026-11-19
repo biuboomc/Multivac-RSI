@@ -136,6 +136,7 @@ class LocalProcessBackend:
     def capabilities(self) -> Capabilities:
         return Capabilities(
             name="local-process",
+            env_out_of_band=True,
             max_gpu_per_lease=0,
             network_modes=frozenset({NetworkMode.OPEN}),
             read_only_mounts=False,

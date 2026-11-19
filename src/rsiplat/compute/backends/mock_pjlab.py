@@ -145,6 +145,7 @@ class MockRjobBackend:
     def capabilities(self) -> Capabilities:
         return Capabilities(
             name="mock-rjob",
+            env_out_of_band=True,
             max_gpu_per_lease=self._max_gpu,
             gpu_types=self._gpu_types,
             # Match real rjob design: WHITELIST|OPEN, no true NONE at pod level.
@@ -494,6 +495,7 @@ class MockOpenSandboxBackend:
     def capabilities(self) -> Capabilities:
         return Capabilities(
             name="mock-sandbox",
+            env_out_of_band=True,
             max_gpu_per_lease=self._max_gpu,
             gpu_types=frozenset({"A10G"}),
             network_modes=frozenset({NetworkMode.OPEN, NetworkMode.WHITELIST}),

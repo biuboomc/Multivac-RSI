@@ -162,6 +162,14 @@ class Capabilities:
     read_only_mounts: bool = False
     read_write_mounts: bool = False
     env_injection: bool = True
+    #: ``exec``'s environment reaches the unit without passing through a
+    #: command line or a daemon's own log. The rjob transport exports it
+    #: over the channel's stdin; a docker backend writes ``-e NAME=value``
+    #: into the argv it runs, where any process listing shows it. A caller
+    #: delivering a secret through ``env`` must refuse a backend that does
+    #: not declare this, rather than assume the transport it happens to
+    #: have been written against.
+    env_out_of_band: bool = False
     sessions: bool = False
     exclusive: bool = True           # can guarantee no co-tenancy on the GPU
     measures_gpu_time: bool = False

@@ -124,9 +124,11 @@ class HarborWeightsEvaluation:
             from rsiplat_evals_harbor.harbor_weights import SERVE_ENVIRONMENT_RESERVED
             reserved = sorted(set(serve_environment) & set(SERVE_ENVIRONMENT_RESERVED))
             if reserved:
-                raise ValueError("serve.environment may not set %s: the serving command sets them for the "
-                                 "Triton cache manager it stages, so a configured value would be replaced"
-                                 % ", ".join(reserved))
+                raise ValueError("serve.environment may not set %s: with triton_cache_manager "
+                                 "same_directory the serving command sets both for the module it stages, so a "
+                                 "configured value would be silently replaced -- and either way a manager named "
+                                 "inside the platform's own package cannot be imported on a serving image that "
+                                 "has no platform package in it" % ", ".join(reserved))
         self.adapter_base = None
         if adapter_base:
             # Checked here rather than at bind, so a run whose base is missing

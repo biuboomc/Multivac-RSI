@@ -94,14 +94,3 @@ def test_the_job_runner_authenticates_to_a_worker_proxy_without_writing_the_key_
     # Without a key the local placement is unchanged: the configuration decides.
     plain=build_job_config(protocol,api_base="http://127.0.0.1:1/v1",jobs_dir=tmp_path,job_name="j")
     assert plain.agents[0].kwargs["llm_kwargs"]=={"api_key":"EMPTY"}
-
-
-def test_an_empty_key_on_stdin_refuses_to_run(tmp_path,monkeypatch):
-    """The runner asked for a key and got none: it would authenticate with nothing."""
-    import io,json
-    from rsiplat.harbor_runtime import job_runner
-    protocol=tmp_path/"protocol.json";protocol.write_text(json.dumps({"agent":{}}))
-    monkeypatch.setattr(job_runner.sys,"stdin",io.StringIO("\n"))
-    with pytest.raises(SystemExit,match="no key arrived"):
-        job_runner.main(["--protocol",str(protocol),"--api-base","a","--jobs-dir",str(tmp_path),
-                         "--job-name","j","--output",str(tmp_path/"out.json"),"--access-key-stdin"])

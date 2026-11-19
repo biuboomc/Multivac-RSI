@@ -163,6 +163,10 @@ class ComputeClient:
         """Backend-declared capabilities of this compute device (see ``scp_profile.declared_capability``)."""
         return self._gw.device_capabilities()
 
+    def env_out_of_band(self) -> bool:
+        """Whether this backend's ``exec`` keeps its environment out of the unit's command line."""
+        return self._gw.backend_env_out_of_band()
+
     def call_device_capability(self, lease: LeaseId, capability_id: str, **arguments) -> dict:
         """Host-only: one backend-declared capability on this lease's unit."""
         return self._gw.call_device_capability(lease, capability_id, arguments, requester=self._requester)

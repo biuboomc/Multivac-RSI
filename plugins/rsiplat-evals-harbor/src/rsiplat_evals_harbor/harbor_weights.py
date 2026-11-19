@@ -130,16 +130,72 @@ def redact_in_tree(root, secret, replacement=b"[redacted]"):
         # the key this scrubs is 43 characters of base64url.
         raise ValueError("refusing to scrub a secret shorter than %d bytes: it would match "
                          "content that is not the secret" % MIN_SCRUBBED_SECRET)
-    changed = []
+    changed, unscrubbed = [], []
     for path in sorted(Path(root).rglob("*")):
         if path.is_symlink() or not path.is_file():
             continue
-        data = path.read_bytes()
-        if needle not in data:
+        try:
+            data = path.read_bytes()
+            if needle not in data:
+                continue
+            path.write_bytes(data.replace(needle, replacement))
+        except OSError as error:
+            # One file this cannot read or write must not leave the rest of the
+            # tree holding the secret: the failure is collected and raised at
+            # the end, after every other file has been done.
+            unscrubbed.append("%s: %s" % (path.relative_to(root), type(error).__name__))
             continue
-        path.write_bytes(data.replace(needle, replacement))
         changed.append(str(path.relative_to(root)))
+    if unscrubbed:
+        raise RuntimeError("%d file(s) under %s could not be scrubbed: %s"
+                           % (len(unscrubbed), root, "; ".join(unscrubbed)))
     return changed
+
+
+class LeaseLoopbackProbe:
+    """A ``urlopen`` stand-in that GETs from inside the lease.
+
+    A service bound to the worker's loopback cannot be polled from the Host --
+    which is the point of binding it there -- so readiness is observed on the
+    worker, over the same lease channel everything else uses. An OSError is
+    what :func:`rsiplat.serve.health_check_serve` reads as "nothing answered
+    yet"; a probe that cannot run at all is also not a verdict about the
+    service, and the deadline still bounds the wait.
+    """
+
+    PROBE = ("import sys,urllib.request\n"
+             "o=urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+             "try:\n"
+             "    print(o.open(sys.argv[1], timeout=float(sys.argv[2])).status)\n"
+             "except Exception as error:\n"
+             "    print(getattr(error, 'code', 0) or 0)\n")
+
+    class Answer:
+        """What ``health_check_serve`` expects of an opener's return value."""
+
+        def __init__(self, status):
+            self.status = status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    def __init__(self, compute, lease, python="python3"):
+        self.compute, self.lease, self.python = compute, lease, python
+
+    def __call__(self, target, timeout=5.0):
+        result = self.compute.connect_exec(
+            self.lease, [self.python, "-c", self.PROBE, str(target), str(float(timeout))],
+            timeout_s=max(30.0, float(timeout) + 20.0))
+        if result.exit_code != 0:
+            raise OSError("the in-lease readiness probe could not run (exit %s)" % result.exit_code)
+        lines = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
+        status = int(lines[-1]) if lines and lines[-1].isdigit() else 0
+        if not status:
+            raise OSError("nothing answered on the worker's loopback")
+        return self.Answer(status)
 
 
 def is_adapter_candidate(path):
@@ -434,22 +490,37 @@ class HarborWeightsScorer:
             compute.put(lease, TRITON_COMPAT, "/job/compat/triton_same_directory.py")
             environment += ["PYTHONPATH=/job/compat",
                             "TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager"]
+        # vLLM takes no credential here, so where it listens is the whole of
+        # its access control. With the proxy on the worker, the only client is
+        # on the same machine and the server binds that machine's loopback: a
+        # candidate on 0.0.0.0 would be samplable by anything on the cluster,
+        # which would make the key the proxy asks for decorative. The
+        # control-host placement still needs a reachable address, because the
+        # Host's proxy is not on the worker.
+        bind = "127.0.0.1" if self.proxy_placement == "serving_lease" else "0.0.0.0"
         argv = [*(["env", *environment] if environment else []), self.serve.get("python", "python3"), "-m",
                 "vllm.entrypoints.openai.api_server", "--model", str(worker_model),
-                "--served-model-name", served_name, "--host", "0.0.0.0", "--port", str(port),
+                "--served-model-name", served_name, "--host", bind, "--port", str(port),
                 "--max-model-len", str(self.protocol["proxy"]["max_context"]), *self.serve.get("server_args", []),
                 *input_modality_args(self.serve), *lora]
         url = self.host.launch_vllm_serve(lease, weight_dir=str(worker_model), public_host=address.stdout.strip(),
                                           argv=argv, port=port)
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         alive = getattr(self.host, "serve_process_alive", None)
-        wait_serve_healthy(url, opener=opener.open, deadline_s=float(self.serve.get("ready_timeout_s", 3600)), interval_s=5,
-                           is_alive=(lambda: alive(lease, port=port)) if callable(alive) else None)
+        is_alive = (lambda: alive(lease, port=port)) if callable(alive) else None
+        deadline_s = float(self.serve.get("ready_timeout_s", 3600))
+        if bind == "127.0.0.1":
+            served = "http://127.0.0.1:%d" % int(port)
+            wait_serve_healthy(served, opener=LeaseLoopbackProbe(compute, lease, self.serve.get("python", "python3")),
+                               deadline_s=deadline_s, interval_s=5, is_alive=is_alive)
+        else:
+            served = url
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            wait_serve_healthy(served, opener=opener.open, deadline_s=deadline_s, interval_s=5, is_alive=is_alive)
         (evidence / "serve.json").write_text(json.dumps(
-            {"lease_id": str(lease), "url": url, "argv": argv,
+            {"lease_id": str(lease), "url": url, "bind": bind, "upstream": served + "/v1", "argv": argv,
              **({"adapter": str(worker_candidate), "adapter_base": str(worker_model)} if adapter else {})},
             indent=2) + "\n")
-        return url + "/v1", worker_model, tokenizer
+        return served + "/v1", worker_model, tokenizer, url
 
     def _proxy_settings(self, fixed=None, system=None):
         """The proxy's configured parameters, with what this evaluation sets for itself.
@@ -483,7 +554,8 @@ class HarborWeightsScorer:
             raise RuntimeError("Harbor token proxy failed to start; see Host proxy.stderr")
         return proxy, json.loads(line)["listening"]
 
-    def _lease_proxy(self, compute, lease, *, worker_model, upstream, evidence, fixed=None, system=None):
+    def _lease_proxy(self, compute, lease, *, worker_model, upstream, public_host, evidence,
+                     fixed=None, system=None):
         """Start the token proxy on the serving worker; return its api_base and access key.
 
         The proxy is the same pinned code wherever it runs, so this does not
@@ -502,6 +574,15 @@ class HarborWeightsScorer:
         configuration, the evidence, a log or an argument vector, and the Host
         keeps it only in memory, for this evaluation's job runner.
         """
+        # The key travels in the exec environment, so a backend whose transport
+        # writes that environment into a command line (``-e NAME=value``) would
+        # publish it to every process listing on the unit. Refused rather than
+        # assumed: the control-host placement needs no key and is the way out.
+        out_of_band = getattr(compute, "env_out_of_band", None)
+        if not callable(out_of_band) or not out_of_band():
+            raise RuntimeError("proxy_placement=serving_lease hands the proxy an access key through the exec "
+                               "environment, and this compute backend does not declare env_out_of_band: its "
+                               "transport could put the key in a command line. Place the proxy on the control host.")
         root = LEASE_PROXY_ROOT
         compute.put(lease, stage_runtime(evidence / "lease_runtime") / "rsiplat", str(root / "rsiplat"))
         compute.put(lease, Path(self.protocol["proxy"]["codec"]), str(root / "codec.py"))
@@ -531,7 +612,9 @@ class HarborWeightsScorer:
         result = compute.exec(lease, ["bash", "-lc", shell], 60, env={ACCESS_KEY_ENV: access_key})
         if result.exit_code != 0:
             raise RuntimeError("Harbor token proxy launch on the serving worker failed")
-        url = f"http://{urllib.parse.urlsplit(upstream).hostname}:{port}"
+        # The Host reaches the proxy across the cluster; ``upstream`` is the
+        # worker's own loopback and names nothing this process can connect to.
+        url = f"http://{public_host}:{port}"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         wait_serve_healthy(url, opener=opener.open, interval_s=5,
                            deadline_s=float(self.proxy_lease.get("ready_timeout_s", 600)))
@@ -575,10 +658,11 @@ class HarborWeightsScorer:
         proxy, collected, access_key = None, False, None
         started = time.time()
         try:
-            upstream, worker_model, tokenizer = self._serve(compute, lease, candidate, evidence)
+            upstream, worker_model, tokenizer, serve_url = self._serve(compute, lease, candidate, evidence)
             if self.proxy_placement == "serving_lease":
                 api_base, access_key = self._lease_proxy(compute, lease, worker_model=worker_model,
                                                          upstream=upstream, evidence=evidence,
+                                                         public_host=urllib.parse.urlsplit(serve_url).hostname,
                                                          fixed=variant.get("fixed"),
                                                          system=variant.get("system"))
             else:
@@ -597,8 +681,12 @@ class HarborWeightsScorer:
                 # on stdin, so the protocol it writes beside the scores does not
                 # carry it and neither does its command line.
                 try:
+                    # Its own session, so the runner leads a process group: the
+                    # controller's stop path can ``os._exit`` without unwinding,
+                    # and the runner's own parent watchdog then ends the group
+                    # rather than leave trials running and writing.
                     result = subprocess.run(runner + (["--access-key-stdin"] if access_key else []),
-                                            stdout=log, stderr=subprocess.STDOUT, env=env,
+                                            stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True,
                                             input=(access_key + "\n") if access_key else None, text=bool(access_key),
                                             **({} if access_key else {"stdin": subprocess.DEVNULL}),
                                             timeout=self.execution_timeout_s)
@@ -640,18 +728,25 @@ class HarborWeightsScorer:
                 (evidence / "serve_diagnostics.log").write_text(f"unavailable: {type(error).__name__}\n")
             raise
         finally:
-            if self.proxy_placement == "serving_lease" and not collected:
-                # Before the release takes the worker, and with it the proxy.
-                self._collect_lease_proxy(compute, lease, evidence)
-            if access_key:
-                # Again: the worker proxy's own output arrives after the first
-                # pass, and a path that raised before that pass still must not
-                # leave the key in a file.
-                redact_in_tree(evidence, access_key)
-            if proxy is not None and proxy.poll() is None:
-                proxy.terminate()
+            # The release is last and in its own ``finally``: a scrub that
+            # cannot finish, or diagnostics that cannot be read, must not hold
+            # a card until the execution wall. Both failures still propagate.
+            try:
                 try:
-                    proxy.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proxy.kill()
-            compute.release(lease)
+                    if self.proxy_placement == "serving_lease" and not collected:
+                        # Before the release takes the worker, and with it the proxy.
+                        self._collect_lease_proxy(compute, lease, evidence)
+                    if access_key:
+                        # Again: the worker proxy's own output arrives after the
+                        # first pass, and a path that raised before that pass
+                        # still must not leave the key in a file.
+                        redact_in_tree(evidence, access_key)
+                finally:
+                    if proxy is not None and proxy.poll() is None:
+                        proxy.terminate()
+                        try:
+                            proxy.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            proxy.kill()
+            finally:
+                compute.release(lease)

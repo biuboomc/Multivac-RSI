@@ -36,6 +36,7 @@ import argparse
 import ctypes
 import hashlib
 import importlib.util
+import hmac
 import json
 import secrets
 import sys
@@ -277,7 +278,10 @@ def make_handler(sampler: TokenSampler, access_key: str | None, log_path: Path |
                 self._send(404, {"error": "not found"})
 
         def do_POST(self):
-            if access_key and self.headers.get("authorization", "") != f"Bearer {access_key}":
+            # Constant time: the comparison is against a credential, and a
+            # caller on the cluster can time as many attempts as it likes.
+            if access_key and not hmac.compare_digest(self.headers.get("authorization", ""),
+                                                      f"Bearer {access_key}"):
                 self._send(401, {"error": "unauthorized"})
                 return
             if not self.path.rstrip("/").endswith("/chat/completions"):

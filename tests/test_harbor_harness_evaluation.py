@@ -144,9 +144,11 @@ def test_one_evaluation_runs_the_harness_job_and_its_sampling_reaches_the_proxy(
         def put(self,lease,src,dst):pass
         def exec(self,lease,argv,timeout_s,env=None):return SimpleNamespace(exit_code=0,stdout="")
         def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="")
+        def env_out_of_band(self):return True
     original=hw.wait_serve_healthy;hw.wait_serve_healthy=lambda *a,**k:None
     try:
-        s._lease_proxy(Compute(),"lease",worker_model="/job/frozen_model",upstream="http://10.0.0.2:8000/v1",
+        s._lease_proxy(Compute(),"lease",worker_model="/job/frozen_model",upstream="http://127.0.0.1:8000/v1",
+                       public_host="10.0.0.2",
                        evidence=evidence,fixed=variant["fixed"])
     finally:
         hw.wait_serve_healthy=original
@@ -254,9 +256,11 @@ def test_a_system_prompt_delivery_leaves_the_task_statement_untouched(tmp_path):
         def put(self,lease,src,dst):pass
         def exec(self,lease,argv,timeout_s,env=None):return SimpleNamespace(exit_code=0,stdout="")
         def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="")
+        def env_out_of_band(self):return True
     original=hw.wait_serve_healthy;hw.wait_serve_healthy=lambda *a,**k:None
     try:
-        s._lease_proxy(Compute(),"lease",worker_model="/job/frozen_model",upstream="http://10.0.0.2:8000/v1",
+        s._lease_proxy(Compute(),"lease",worker_model="/job/frozen_model",upstream="http://127.0.0.1:8000/v1",
+                       public_host="10.0.0.2",
                        evidence=evidence,fixed=variant["fixed"],system=variant["system"])
     finally:
         hw.wait_serve_healthy=original

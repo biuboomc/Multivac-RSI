@@ -211,6 +211,7 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
             return SimpleNamespace(exit_code=0,stdout="")
         def connect_exec(self,lease,argv,timeout_s):
             raise AssertionError("the worker proxy carries a key, so it is started with exec and its env")
+        def env_out_of_band(self):return True
     codec=tmp_path/"codec.py";codec.write_text("# codec\n")
     protocol={"served_model":"candidate","proxy":{"codec":str(codec),"codec_sha256":"0"*64,"max_context":65536,
                                                   "max_prompt":61439,"fixed":{"max_tokens":4096}}}
@@ -224,7 +225,8 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
     module.wait_serve_healthy=lambda url,**k:healthy.append(url)
     try:
         api_base,access_key=scorer._lease_proxy(Compute(),"lease",worker_model="/job/frozen_model",
-                                                 upstream="http://10.0.0.2:8000/v1",evidence=tmp_path)
+                                                 upstream="http://127.0.0.1:8000/v1",public_host="10.0.0.2",
+                                                 evidence=tmp_path)
     finally:
         module.wait_serve_healthy=original
     assert api_base=="http://10.0.0.2:8123/v1" and healthy==["http://10.0.0.2:8123"]
@@ -232,6 +234,9 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
     assert puts["/job/proxy/rsiplat"].name=="rsiplat"
     assert puts["/job/proxy/codec.py"].read_text()=="# codec\n"
     config=json.loads((tmp_path/"proxy.json").read_text())
+    # The proxy's own address is the worker's, reachable from the Host; its
+    # upstream is the worker's loopback, which only it can reach.
+    assert config["upstream"]=="http://127.0.0.1:8000/v1"
     assert config["tokenizer"]=="/job/frozen_model" and config["codec"]=="/job/proxy/codec.py"
     assert config["bind"]=="0.0.0.0" and config["port"]==8123
     assert config["max_prompt"]==61439 and config["fixed"]=={"max_tokens":4096}
@@ -326,7 +331,7 @@ def test_an_adapter_is_served_as_the_base_with_the_adapter_applied(tmp_path,monk
     common=dict(protocol={"served_model":"candidate","proxy":{"max_context":65536}},harbor_python=sys.executable,
                 serve={"image":"img@sha256:"+"0"*64},credential_files={})
     scorer=hw.HarborWeightsScorer(Host(),workspace,adapter_base=base,**common)
-    api_base,worker_model,tokenizer=scorer._serve(Compute(),"lease",adapter,tmp_path)
+    api_base,worker_model,tokenizer,_=scorer._serve(Compute(),"lease",adapter,tmp_path)
     argv=calls["argv"]
     assert api_base=="http://10.0.0.2:8000/v1"
     assert argv[argv.index("--model")+1]=="/job/base_model"
@@ -343,7 +348,7 @@ def test_an_adapter_is_served_as_the_base_with_the_adapter_applied(tmp_path,monk
     assert served["adapter"]=="/workspace/mount_space/cand" and served["adapter_base"]=="/job/base_model"
     # A whole checkpoint is served as itself, with no LoRA flags and its own tokenizer.
     plain=hw.HarborWeightsScorer(Host(),workspace,**common)
-    _,worker_model,tokenizer=plain._serve(Compute(),"lease",_checkpoint(workspace/"ckpt"),tmp_path)
+    _,worker_model,tokenizer,_=plain._serve(Compute(),"lease",_checkpoint(workspace/"ckpt"),tmp_path)
     assert "--enable-lora" not in calls["argv"] and tokenizer==workspace/"ckpt"
     assert calls["argv"][calls["argv"].index("--served-model-name")+1]=="candidate"
     assert calls["argv"][calls["argv"].index("--model")+1]=="/workspace/mount_space/ckpt"
@@ -538,7 +543,8 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
                                   serve={"image":"img@sha256:"+"0"*64},credential_files={},
                                   proxy_placement="serving_lease",proxy_lease={"port":8123})
     monkeypatch.setattr(scorer,"_serve",
-                        lambda compute,lease,candidate,evidence:("http://10.0.0.2:8000/v1","/job/m",candidate))
+                        lambda compute,lease,candidate,evidence:("http://127.0.0.1:8000/v1","/job/m",candidate,
+                                                                 "http://10.0.0.2:8000"))
     key="Tk9UX0FfUkVBTF9LRVlfanVzdF9hX3Rlc3Rfc3RyaW5n"
     monkeypatch.setattr(scorer,"_lease_proxy",lambda *args,**kwargs:("http://10.0.0.2:8123/v1",key))
     def job(argv,**kwargs):
@@ -562,6 +568,143 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
                                                                                      "jobs/j/t1/result.json"]
     with pytest.raises(ValueError,match="shorter than"):
         hw.redact_in_tree(evidence,"short")
+
+
+def test_the_card_comes_back_even_when_the_scrub_cannot_finish(tmp_path,monkeypatch):
+    """A scrub that raises used to skip the release and hold a GPU until the execution wall."""
+    from types import SimpleNamespace
+    import rsiplat_evals_harbor.harbor_weights as hw
+    released=[]
+    class Compute:
+        def put(self,lease,src,dst):pass
+        def exec(self,lease,argv,timeout_s,env=None):return SimpleNamespace(exit_code=0,stdout='')
+        def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="",stderr="")
+        def release(self,lease):released.append(lease)
+        def env_out_of_band(self):return True
+    class Host:
+        run_dir=tmp_path/"run"
+        def host_compute(self):return Compute()
+        def request_deploy(self,generation,**options):return "lease-1"
+    protocol={"served_model":"candidate","environment":{"type":"brainbox","kwargs":{}},
+              "proxy":{"codec":str(tmp_path/"codec.py"),"codec_sha256":"0"*64,"max_context":65536,
+                       "max_prompt":61439,"fixed":{"max_tokens":4096}}}
+    scorer=hw.HarborWeightsScorer(Host(),tmp_path,protocol=protocol,harbor_python=sys.executable,
+                                  serve={"image":"img@sha256:"+"0"*64},credential_files={},
+                                  proxy_placement="serving_lease",proxy_lease={"port":8123})
+    monkeypatch.setattr(scorer,"_serve",
+                        lambda compute,lease,candidate,evidence:("http://127.0.0.1:8000/v1","/job/m",candidate,
+                                                                 "http://10.0.0.2:8000"))
+    monkeypatch.setattr(scorer,"_lease_proxy",
+                        lambda *args,**kwargs:("http://10.0.0.2:8123/v1","Tk9UX0FfUkVBTF9LRVlfMDAwMDAwMDA"))
+    def job(argv,**kwargs):
+        Path(argv[argv.index("--output")+1]).write_text(json.dumps({"harbor_score":0.5,"n_total":4,
+                                                                    "n_errored_trials":0}))
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(hw.subprocess,"run",job)
+    def refuse(root,secret,**kwargs):raise RuntimeError("1 file(s) could not be scrubbed")
+    monkeypatch.setattr(hw,"redact_in_tree",refuse)
+    with pytest.raises(RuntimeError,match="could not be scrubbed"):
+        scorer._score(tmp_path/"candidate",purpose="candidate")
+    assert released==["lease-1"]
+
+
+def _placement_serve(tmp_path,monkeypatch,placement):
+    """``_serve``'s argv and the upstream it returns, for one proxy placement."""
+    from types import SimpleNamespace
+    import rsiplat_evals_harbor.harbor_weights as hw
+    calls={}
+    class Compute:
+        def put(self,lease,src,dst):pass
+        def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="10.0.0.2\n")
+        def env_out_of_band(self):return True
+    class Host:
+        def launch_vllm_serve(self,lease,*,weight_dir,public_host,argv,port):
+            calls["argv"]=argv;return "http://"+public_host+":8000"
+    monkeypatch.setattr(hw,"wait_serve_healthy",
+                        lambda url,**k:calls.update(healthy=url,opener=k.get("opener")))
+    scorer=hw.HarborWeightsScorer(Host(),tmp_path,protocol={"served_model":"m","proxy":{"max_context":8}},
+                                  harbor_python=sys.executable,serve={"image":"img@sha256:"+"0"*64},
+                                  credential_files={},proxy_placement=placement,
+                                  **({"proxy_lease":{"port":8123}} if placement=="serving_lease" else {}))
+    model=tmp_path/"model";model.mkdir(exist_ok=True)
+    upstream,_,_,public=scorer._serve(Compute(),"lease",model,tmp_path)
+    return calls,upstream,public
+
+
+def test_a_worker_placed_proxy_keeps_the_candidate_on_the_workers_loopback(tmp_path,monkeypatch):
+    """vLLM takes no credential, so the proxy's key is only worth something if nothing else can reach it."""
+    import rsiplat_evals_harbor.harbor_weights as hw
+    calls,upstream,public=_placement_serve(tmp_path,monkeypatch,"serving_lease")
+    argv=calls["argv"]
+    assert argv[argv.index("--host")+1]=="127.0.0.1"
+    assert upstream=="http://127.0.0.1:8000/v1" and public=="http://10.0.0.2:8000"
+    # Readiness cannot be polled from here any more, so it is polled on the worker.
+    assert calls["healthy"]=="http://127.0.0.1:8000"
+    assert isinstance(calls["opener"],hw.LeaseLoopbackProbe)
+    assert json.loads((tmp_path/"serve.json").read_text())["bind"]=="127.0.0.1"
+
+
+def test_a_host_placed_proxy_still_needs_the_candidate_on_a_reachable_address(tmp_path,monkeypatch):
+    """The control host's proxy is not on the worker; a loopback binding would strand it."""
+    calls,upstream,public=_placement_serve(tmp_path,monkeypatch,"control_host")
+    argv=calls["argv"]
+    assert argv[argv.index("--host")+1]=="0.0.0.0"
+    assert upstream=="http://10.0.0.2:8000/v1" and calls["healthy"]=="http://10.0.0.2:8000"
+
+
+def test_the_in_lease_probe_reports_what_the_worker_saw(tmp_path):
+    """And an unanswered or unrunnable probe is 'not yet', not a verdict."""
+    from types import SimpleNamespace
+    import rsiplat_evals_harbor.harbor_weights as hw
+    class Compute:
+        def __init__(self,exit_code,stdout):self.exit_code,self.stdout=exit_code,stdout
+        def connect_exec(self,lease,argv,timeout_s):
+            assert argv[0]=="/opt/py" and argv[2].startswith("import sys,urllib.request")
+            return SimpleNamespace(exit_code=self.exit_code,stdout=self.stdout)
+    with hw.LeaseLoopbackProbe(Compute(0,"200\n"),"lease","/opt/py")("http://127.0.0.1:8000/v1/models") as answer:
+        assert answer.status==200
+    for compute in (Compute(1,""),Compute(0,"0\n"),Compute(0,"")):
+        with pytest.raises(OSError):
+            hw.LeaseLoopbackProbe(compute,"lease","/opt/py")("http://127.0.0.1:8000/v1/models")
+
+
+def test_a_backend_that_publishes_its_exec_environment_cannot_hold_the_key(tmp_path):
+    """A docker backend writes -e NAME=value into the argv it runs; the key would be public."""
+    from types import SimpleNamespace
+    import rsiplat_evals_harbor.harbor_weights as hw
+    class Compute:
+        def put(self,lease,src,dst):raise AssertionError("refused before anything is staged")
+        def env_out_of_band(self):return False
+    codec=tmp_path/"codec.py";codec.write_text("# codec\n")
+    protocol={"served_model":"candidate","proxy":{"codec":str(codec),"codec_sha256":"0"*64,"max_context":8,
+                                                  "max_prompt":4,"fixed":{"max_tokens":4}}}
+    scorer=hw.HarborWeightsScorer(None,tmp_path,protocol=protocol,harbor_python=sys.executable,
+                                  serve={"image":"img@sha256:"+"0"*64},credential_files={},
+                                  proxy_placement="serving_lease",proxy_lease={"port":8123})
+    with pytest.raises(RuntimeError,match="env_out_of_band"):
+        scorer._lease_proxy(Compute(),"lease",worker_model="/job/m",upstream="http://127.0.0.1:8000/v1",
+                            public_host="10.0.0.2",evidence=tmp_path)
+
+
+def test_the_scrub_does_every_file_it_can_and_then_reports_the_rest(tmp_path):
+    """One unreadable file used to end the pass and leave the rest holding the key."""
+    import os
+    import rsiplat_evals_harbor.harbor_weights as hw
+    if os.geteuid()==0:
+        pytest.skip("root reads a mode-000 file")
+    key="Tk9UX0FfUkVBTF9LRVlfanVzdF9hX3Rlc3Rfc3RyaW5n"
+    tree=tmp_path/"evidence";(tree/"d").mkdir(parents=True)
+    for name in ("a.json","b.json","z.json"):
+        (tree/"d"/name).write_text("before "+key+" after")
+    (tree/"d"/"b.json").chmod(0o000)
+    try:
+        with pytest.raises(RuntimeError,match="could not be scrubbed"):
+            hw.redact_in_tree(tree,key)
+        # The file it could not open is named; the ones after it are still done.
+        assert key not in (tree/"d"/"a.json").read_text()
+        assert key not in (tree/"d"/"z.json").read_text()
+    finally:
+        (tree/"d"/"b.json").chmod(0o600)
 
 
 def _serve_argv(tmp_path,monkeypatch,serve):

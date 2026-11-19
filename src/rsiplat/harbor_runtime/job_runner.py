@@ -27,6 +27,7 @@ import argparse
 import asyncio
 import json
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -42,19 +43,103 @@ def runtime_executor(protocol):
     return ThreadPoolExecutor(threads, thread_name_prefix="harbor-runtime")
 
 
+def deliver_access_key(access_key, environ=None):
+    """Put the proxy's access key where LiteLLM reads it: this process's environment.
+
+    Not the configuration: see :func:`agent_kwargs`. One process's
+    environment is readable by the same user and by root, which is what the
+    controller's own credentials already are; what this avoids is the key
+    reaching a file Harbor writes beside the scores and a trajectory that is
+    copied, archived and quoted.
+    """
+    import os
+    (environ if environ is not None else os.environ)["OPENAI_API_KEY"] = str(access_key)
+
+
+def die_with_the_controller(interval_s=5.0):
+    """Take this process and its trials down when the controller that started it goes.
+
+    The controller's stop path calls ``os._exit`` when a worker thread is stuck
+    in a provider call, so nothing unwinds: no ``finally`` runs here and this
+    process is not signalled. It would go on running trials, writing their
+    records and spending the model. A thread watching for the parent to change
+    (to init, when the controller is gone) ends the whole process group, which
+    this process leads because the caller started it in its own session.
+    """
+    import os
+    import signal
+    import threading
+
+    def end_the_group(signum=None, _frame=None):
+        try:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            os.killpg(os.getpgrp(), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+        os._exit(143)
+
+    try:
+        signal.signal(signal.SIGTERM, end_the_group)
+    except ValueError:  # not the main thread; the watchdog still applies
+        pass
+    parent = os.getppid()
+
+    def watch():
+        while True:
+            if os.getppid() != parent:
+                end_the_group()
+            time.sleep(interval_s)
+
+    thread = threading.Thread(target=watch, name="parent-watchdog", daemon=True)
+    thread.start()
+    return thread
+
+
+def agent_kwargs(agent, *, api_base, access_key=None):
+    """The kwargs one job's agent is configured with: the endpoint, and no credential.
+
+    Its own function because Harbor is not installed everywhere this is
+    tested, and what it decides -- that the proxy's access key does not
+    enter a configuration Harbor serializes -- has to be tested wherever
+    the suite runs.
+    """
+    agent = dict(agent)
+    kwargs = dict(agent.get("kwargs") or {})
+    kwargs["api_base"] = api_base
+    if access_key:
+        # The proxy on a serving worker is reachable from the cluster and asks
+        # for this key -- but Harbor serializes the whole configuration it is
+        # given into the job's config.json, into every trial's, and from there
+        # into the trajectory, redacting the environment and not the agent's
+        # kwargs. So the key is not put in them: LiteLLM resolves an absent
+        # api_key from the provider's own environment variable at call time
+        # (``api_key or litellm.api_key or ... or get_secret("OPENAI_API_KEY")``
+        # in litellm/main.py), inside this process, and :func:`deliver_access_key`
+        # has set it there. The ``os.environ/NAME`` indirection some
+        # configurations use is litellm's *Router*, not completion(), so naming
+        # the variable in the configuration would send that literal string as
+        # the bearer token.
+        provider = str(agent["model_name"]).split("/", 1)[0]
+        if provider != "openai":
+            raise SystemExit("the token proxy's access key is delivered through OPENAI_API_KEY, which "
+                             "LiteLLM reads for an openai-compatible model name; this protocol names "
+                             + repr(agent["model_name"]))
+        llm_kwargs = {key: value for key, value in (kwargs.get("llm_kwargs") or {}).items()
+                      if key != "api_key"}
+        if llm_kwargs:
+            kwargs["llm_kwargs"] = llm_kwargs
+        else:
+            kwargs.pop("llm_kwargs", None)
+    return kwargs
+
+
 def build_job_config(protocol, *, api_base, jobs_dir, job_name, access_key=None):
     from harbor.models.job.config import DatasetConfig, JobConfig
     from harbor.models.trial.config import AgentConfig, EnvironmentConfig
     from rsiplat.harbor_environments import harbor_environment_config
 
     agent = dict(protocol["agent"])
-    kwargs = dict(agent.get("kwargs") or {})
-    kwargs["api_base"] = api_base
-    if access_key:
-        # The proxy on a serving worker is reachable from the cluster and asks
-        # for this key. It arrives on stdin and stays in memory: the protocol
-        # file beside the scores must not carry a credential.
-        kwargs["llm_kwargs"] = {**(kwargs.get("llm_kwargs") or {}), "api_key": access_key}
+    kwargs = agent_kwargs(agent, api_base=api_base, access_key=access_key)
     agent_fields = {key: agent[key] for key in ("name", "import_path", "skills") if agent.get(key)}
     dataset = {"path": Path(protocol["dataset"]["path"])}
     if protocol["dataset"].get("n_tasks"):
@@ -136,6 +221,9 @@ def main(argv=None):
     access_key = sys.stdin.readline().strip() if args.access_key_stdin else None
     if args.access_key_stdin and not access_key:
         raise SystemExit("--access-key-stdin was given but no key arrived on stdin")
+    if access_key:
+        deliver_access_key(access_key)
+    die_with_the_controller()
     protocol = json.loads(Path(args.protocol).read_text(encoding="utf-8"))
     scores = asyncio.run(run(protocol, api_base=args.api_base, jobs_dir=Path(args.jobs_dir), job_name=args.job_name,
                              attempts_log=args.attempts_log, access_key=access_key))

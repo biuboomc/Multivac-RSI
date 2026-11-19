@@ -595,6 +595,7 @@ class RjobRlaunchBackend:
     def capabilities(self) -> Capabilities:
         return Capabilities(
             name="rjob-rlaunch",
+            env_out_of_band=True,
             max_gpu_per_lease=self._max_gpu,
             gpu_types=(
                 frozenset({"A100-80G", "H800", "H200"}) if self._max_gpu > 0 else frozenset()
