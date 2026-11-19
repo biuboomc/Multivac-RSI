@@ -91,6 +91,7 @@ from .runner import (
     TARGET_RUNTIME,
     TaskResult,
     aggregate_task_results,
+    assert_egress_for_tasks,
     desktop_env_digest,
     task_record_dirname,
     validate_osworld_harness,
@@ -1054,6 +1055,11 @@ class OsWorldWeightsEvaluation:
         if not base.is_dir() or not (base / "config.json").is_file():
             raise ValueError("OSWorld weights evaluation needs the generation's base checkpoint directory")
         self.task_sets.parse(source)
+        # Before any lease: a split whose tasks need the internet in a unit
+        # that has none can only produce hangs and agent errors.
+        self.egress_tasks = {split: assert_egress_for_tasks(self.task_sets.of(split),
+                                                            self.settings.egress, split=split)
+                             for split in self.task_sets.splits}
         self.source_root, self.harness_path, self.base_model = source, harness, base
         self.harness_sha256 = self._harness_digest(harness)
         self.desktop_env_sha256 = desktop_env_digest(source)

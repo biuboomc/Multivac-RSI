@@ -97,6 +97,10 @@ class TaskSpec:
     task_id: str
     task_path: str
     sha256: str
+    #: The upstream setup action types this task declares, sorted. Read at
+    #: preparation so a run can be refused for needing something the unit does
+    #: not have -- the internet, for one -- before it leases anything.
+    setup_kinds: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -139,6 +143,15 @@ class RunnerSettings:
     screen_height: int = 1080
     max_steps: int = 15
     task_timeout_s: int = 900
+    #: What the task's own setup may take, separately from the whole task.
+    #:
+    #: Reusing the task bound for the setup is wrong in both directions: a task
+    #: allowed an hour for fifty model steps would let a setup that cannot
+    #: finish hang for that hour, and a short task bound would cut a setup that
+    #: was making progress. Upstream setup is seconds to a couple of minutes
+    #: when the network it needs is there; when it is not, this is what the
+    #: round pays per unreachable task instead of the whole task bound.
+    task_setup_timeout_s: int = 300
     model_timeout_s: int = 120
     model_max_tokens: int = 4096
     action_pause_s: float = 1.0
@@ -207,6 +220,11 @@ class RunnerSettings:
         if (disk is None or not disk.is_absolute() or ".." in disk.parts
                 or any(char in self.path_to_vm for char in ":,\x00\r\n")):
             raise ValueError("OSWorld path_to_vm must be an absolute path to the VM disk as the unit sees it")
+        if type(self.task_setup_timeout_s) is not int or self.task_setup_timeout_s <= 0:
+            raise ValueError("OSWorld task_setup_timeout_s must be a positive integer")
+        if self.task_setup_timeout_s > self.task_timeout_s:
+            raise ValueError("OSWorld task_setup_timeout_s cannot exceed task_timeout_s: the setup "
+                             "happens inside the task's own time")
         for name in ("screen_width", "screen_height", "max_steps", "task_timeout_s", "model_timeout_s",
                      "model_max_tokens", "vm_cpus", "vm_ram_gb", "vm_mem_gb", "vm_disk_size_gb",
                      "vm_ready_timeout_s", "env_mem_gb", "relay_port"):
@@ -416,7 +434,47 @@ def parse_task(source_root: str | Path, entry: Mapping[str, str]) -> TaskSpec:
     if not isinstance(task, Mapping):
         raise ValueError("OSWorld selected task is not an object")
     _validate_task_metadata(task, task_id=entry["task_id"])
-    return TaskSpec(category=entry["category"], task_id=entry["task_id"], task_path=entry["task_path"], sha256=entry["sha256"])
+    kinds = tuple(sorted({str(action.get("type")) for action in (task.get("config") or ())
+                          if isinstance(action, Mapping) and isinstance(action.get("type"), str)}))
+    return TaskSpec(category=entry["category"], task_id=entry["task_id"], task_path=entry["task_path"],
+                    sha256=entry["sha256"], setup_kinds=kinds)
+
+
+#: The upstream setup action that needs the internet. A task carrying one
+#: cannot be set up in a unit with no egress, and the way it fails is a long
+#: hang followed by ``task_setup_timeout``: measured on 2026-11-19, two of the
+#: first five practice tasks spent 1600 s each arriving at that.
+EGRESS_SETUP_TYPE = "download"
+
+
+def tasks_needing_egress(tasks: Sequence[TaskSpec]) -> tuple[str, ...]:
+    """The selected tasks whose upstream setup downloads something."""
+    return tuple(task.task_id for task in tasks if EGRESS_SETUP_TYPE in task.setup_kinds)
+
+
+def assert_egress_for_tasks(tasks: Sequence[TaskSpec], egress, *, split: str) -> int:
+    """Refuse a split whose tasks need the internet in a unit that has none.
+
+    The profiles exclude tasks that need a proxy, a fixed IP or a credentialed
+    login, but not tasks whose setup downloads a file -- and four of the ten
+    practice tasks and ten of the thirty held-out ones do. With no egress each
+    of them hangs for its setup bound and then fails, so the round pays the
+    bound for nothing and reports an agent error that has no agent in it. At
+    four of ten the round is over RoundValidity's error ceiling and carries no
+    gain at all, which means a run configured this way can never promote
+    anything.
+
+    Checked at preparation, before a card or a device is leased, because the
+    answer is in the task files and the configuration.
+    """
+    needs = tasks_needing_egress(tasks)
+    if needs and egress is None:
+        raise ValueError(
+            "OSWorld split " + repr(split) + " has " + str(len(needs)) + " of " + str(len(tasks))
+            + " tasks whose upstream setup downloads a file, and this evaluator is configured with "
+            "no egress: each of them would hang for its setup bound and fail. Configure egress "
+            "({\"proxy\": URL, \"no_proxy\": [...]}) or select a profile of tasks that need none")
+    return len(needs)
 
 
 def task_input_manifest(tasks: Sequence[TaskSpec]) -> dict[str, object]:
@@ -847,6 +905,7 @@ class OsWorldUnitRunner:
                 "task_path": work + "/task.json", "source_root": _SOURCE_DIR, "cache_dir": work + "/cache",
                 "harness": harness, "screen_width": settings.screen_width, "screen_height": settings.screen_height,
                 "max_steps": settings.max_steps, "task_timeout_s": settings.task_timeout_s,
+                "task_setup_timeout_s": settings.task_setup_timeout_s,
                 "action_pause_s": settings.action_pause_s, "model_max_tokens": settings.model_max_tokens,
                 "vm_ready_timeout_s": settings.vm_ready_timeout_s,
                 "max_invalid_replies": settings.max_invalid_replies,

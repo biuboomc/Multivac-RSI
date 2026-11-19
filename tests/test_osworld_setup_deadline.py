@@ -66,6 +66,32 @@ def test_the_setup_timeout_is_its_own_error_category():
     import inspect
 
     source = inspect.getsource(loop.run)
-    assert "with _bounded(deadline - time.monotonic()):" in source
+    assert 'task_setup_timeout_s' in source
     assert 'raise LoopError("task_setup_timeout")' in source
     assert 'raise LoopError("task_setup_failed")' in source
+
+
+def test_the_setup_gets_its_own_bound_and_not_the_whole_tasks():
+    """An hour for fifty steps is not an hour for a setup that cannot finish.
+
+    Measured: with no egress a task whose setup downloads a file hangs for
+    whatever bound it is given. Under the task bound that is now 3600 s per
+    unreachable task; under its own it is 300 s.
+    """
+    import inspect
+
+    from examples.task_packages.osworld_harness.adapters import runner as runner_module
+
+    source = inspect.getsource(loop.run)
+    assert "min(deadline - time.monotonic()," in source
+    settings = runner_module.RunnerSettings(
+        vm_image="registry.example/vm@sha256:" + "b" * 64,
+        env_image="registry.example/env@sha256:" + "c" * 64,
+        path_to_vm="/data/vms/Ubuntu.qcow2")
+    assert settings.task_setup_timeout_s == 300
+    with pytest.raises(ValueError, match="cannot exceed task_timeout_s"):
+        runner_module.RunnerSettings(
+            vm_image="registry.example/vm@sha256:" + "b" * 64,
+            env_image="registry.example/env@sha256:" + "c" * 64,
+            path_to_vm="/data/vms/Ubuntu.qcow2",
+            task_timeout_s=120, task_setup_timeout_s=300)

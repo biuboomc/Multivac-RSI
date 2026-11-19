@@ -621,7 +621,9 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
         if guest_proxy:
             timings["guest_egress_status"] = configure_guest_proxy(environment, guest_proxy)
         try:
-            with _bounded(deadline - time.monotonic()):
+            # Its own bound, not the task's: see ``RunnerSettings``.
+            with _bounded(min(deadline - time.monotonic(),
+                              float(request.get("task_setup_timeout_s") or 300))):
                 observation = environment.reset(task)
         except _SetupTimeout as error:
             # Its own category: a setup that ran out of time is a different
