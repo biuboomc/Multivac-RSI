@@ -204,6 +204,32 @@ def test_a_changed_open_loop_source_stops_preparation(prepare, clone, source, tm
         prepare.build(source[0], repo, commit, _proof(tmp_path, source, commit), tmp_path / "closed")
 
 
+@pytest.mark.parametrize("name", ["checker/extra.json", "instances/aisle-4t-t01/notes.txt"])
+def test_a_file_the_checksums_do_not_list_stops_preparation(prepare, clone, source, tmp_path, name):
+    """Checking only the listed files left the other direction open.
+
+    ``sealed/`` stays outside the checksums by design -- the open-loop build
+    never reads, stages or freezes it -- but a file in ``checker/`` or
+    ``instances/`` is read by the simulator and the walk, so an unlisted one
+    would go unpinned.
+    """
+    repo, commit = clone
+    (source[0] / name).write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit, match="does not list"):
+        prepare.build(source[0], repo, commit, _proof(tmp_path, source, commit), tmp_path / "closed")
+
+
+def test_cached_bytecode_beside_the_checker_is_not_a_source_file(prepare, clone, source, tmp_path):
+    """It is never copied, and this script asks for none of its own."""
+    repo, commit = clone
+    cached = source[0] / "checker/__pycache__"
+    cached.mkdir()
+    (cached / "score.cpython-312.pyc").write_bytes(b"\x00")
+    out = tmp_path / "closed"
+    prepare.build(source[0], repo, commit, _proof(tmp_path, source, commit), out)
+    assert not list(out.rglob("__pycache__"))
+
+
 @pytest.mark.parametrize("changes, message", [
     ({"walker_sha256": "0" * 64}, "walker_sha256"),
     ({"dump_file_sha256": "0" * 64}, "dump_file_sha256"),

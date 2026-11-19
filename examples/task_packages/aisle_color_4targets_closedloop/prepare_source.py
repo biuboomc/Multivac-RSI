@@ -97,12 +97,27 @@ def canonical_digest(model):
     return sha256_bytes(canonical.encode("utf-8"))
 
 
+#: The folders the open-loop ``SHA256SUMS`` covers in full (``write_checksums``).
+#: ``sealed/`` is deliberately outside it -- it holds the secret selection and
+#: the witnesses, and is never read, staged or frozen -- and so are the source's
+#: own notes, so this does not ask for the whole tree.
+SUMMED_FOLDERS = ("instances", "checker")
+
+
 def check_sums(source):
-    """Every file the open-loop ``SHA256SUMS`` lists still has its digest."""
+    """Every file the open-loop ``SHA256SUMS`` lists still has its digest, and lists every file it covers.
+
+    Checking only the listed files left the other direction open: a file in
+    ``checker/`` or ``instances/`` that nobody listed would be read by the
+    simulator and the walk with nothing pinning it. Bytecode Python cached
+    beside a module is not source and is never copied, so a ``__pycache__``
+    directory is passed over -- and this script asks for none of its own
+    (``sys.dont_write_bytecode``).
+    """
     sums = source / "SHA256SUMS"
     if not sums.is_file():
         raise SystemExit("--from has no SHA256SUMS; finalize it first")
-    listed = 0
+    listed = set()
     for line in sums.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -110,8 +125,14 @@ def check_sums(source):
         path = source / name
         if not path.is_file() or sha256_file(path) != digest:
             raise SystemExit("--from no longer matches its SHA256SUMS at " + name)
-        listed += 1
-    return {"files": listed, "sha256sums_sha256": sha256_file(sums)}
+        listed.add(name)
+    found = {path.relative_to(source).as_posix()
+             for folder in SUMMED_FOLDERS for path in (source / folder).rglob("*")
+             if path.is_file() and "__pycache__" not in path.parts}
+    unlisted = sorted(found - listed)
+    if unlisted:
+        raise SystemExit("--from carries files its SHA256SUMS does not list: " + ", ".join(unlisted[:10]))
+    return {"files": len(listed), "sha256sums_sha256": sha256_file(sums)}
 
 
 def drawn_input(template, instance):
@@ -137,6 +158,14 @@ def check_equivalence(path, asset_sha256, dump_sha256, dump_file_sha256, walker_
     published set's digest is rebuilt from the clone when ``published_recipes``
     is given. Every set must be within tolerance and the overall figures must
     be the sets' own.
+
+    The error figures themselves -- each set's ``max_abs_diff`` -- are declared
+    by the proof run that compared the bundle with the walk, and nothing here
+    recomputes them; doing so would mean importing upstream's bundle, which is
+    what ``equivalence.py`` is for and what the trusted phase runs. So this
+    checks that the declared numbers are internally consistent and within
+    tolerance, and the proof script, run on a clean clone at the pinned commit,
+    is what makes them true.
     """
     proof = equivalence_module()
     body = json.loads(Path(path).read_text(encoding="utf-8"))

@@ -39,6 +39,31 @@ unchanged. Both scripts set `sys.dont_write_bytecode`: the first proof run left
 `checker/__pycache__/score.cpython-312.pyc` in the pinned open-loop source. It is not in that source's
 `SHA256SUMS`, so the pin still holds; it is left in place and listed for cleanup.
 
+## Since the second review (2026-11-19)
+
+`check_sums` checked only the files `SHA256SUMS` lists, which left the other direction open:
+a file nobody listed sat in the source tree unchecked. It now also requires that every file in
+`checker/` and `instances/` is listed -- those are read by the simulator and the walk -- while
+`sealed/` stays outside, since the open-loop build never reads, stages or freezes it, and a
+`__pycache__` directory is passed over because cached bytecode is not source and is never
+copied. Both prepared sources still pass unchanged: 19 files and digest
+`f3969f3c9e12c751fdcbaff1abd1f8e00fb7560b6f452892689c62ea9339da08` for the open-loop source, 25
+files and `bab4088c42ad54c6d66de3295174ad7659b24a9ca27de2847acf28fcdfbb9ab4` for the practice one
+this package builds from, with the real `equivalence.json` accepted either way
+(`max_abs_diff` 1.42e-13; 102 published, 12,341 lattice, 20,000 uniform recipes).
+
+What the checker does *not* recompute is now said in its own words: each set's `max_abs_diff` is
+declared by the proof run, and `prepare_source.py` only checks that the declared figures are
+internally consistent and within tolerance. Recomputing them would mean importing upstream's
+bundle, which is what `equivalence.py` does in the trusted phase, on a clean clone at the pinned
+commit. The recipe sets themselves, their digests, the tolerance, the commit and the table
+digest are all rebuilt here.
+
+Cleanup list, corrected: the stray cached bytecode is
+`checker/__pycache__/score.cpython-312.pyc` in the practice source and
+`checker/__pycache__/score.cpython-310.pyc` in the open-loop source. Neither is in a
+`SHA256SUMS`, both are still there, and neither is deleted here.
+
 ## 2. Source
 
     python3 -I examples/task_packages/aisle_color_4targets_closedloop/prepare_source.py \

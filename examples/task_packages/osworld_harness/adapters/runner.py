@@ -621,7 +621,7 @@ class OsWorldUnitRunner:
                               scope_id=endpoint.scope_id,
                               timeout_s=self.settings.task_timeout_s + self.settings.vm_ready_timeout_s)
         self._put_text(loop, _RELAY_CONFIG_PATH, json.dumps(config, separators=(",", ":")), secrets=secrets)
-        self._exec(loop, ["/bin/bash", "-c", 'exec python3 -c "$1" "$2" "$3" >"$4" 2>&1', "rsi-osworld-relay",
+        self._exec(loop, ["/bin/bash", "-c", 'exec python3 -I -c "$1" "$2" "$3" >"$4" 2>&1', "rsi-osworld-relay",
                           TARGET_RELAY_SOURCE, _RELAY_CONFIG_PATH, str(self.settings.relay_port), _RELAY_LOG_PATH],
                    timeout_s=30, detach=True, secrets=secrets)
         probe = ('import sys, urllib.request\n'

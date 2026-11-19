@@ -783,7 +783,7 @@ class WildClawOpenClawRunner:
                               timeout_s=min(task.timeout_seconds, self.settings.task_timeout_s))
         self._put_text(name, _DRIVER_RELAY_CONFIG_PATH,
                        json.dumps(config, ensure_ascii=False, separators=(",", ":")), secrets=secrets)
-        command = 'exec python3 -c "$1" "$2" "$3" >"$4" 2>&1'
+        command = 'exec python3 -I -c "$1" "$2" "$3" >"$4" 2>&1'
         self._exec(name, ["/bin/bash", "-lc", command, "rsi-wildclaw-relay", TARGET_RELAY_SOURCE,
                           _DRIVER_RELAY_CONFIG_PATH, str(self.settings.driver_relay_port), _DRIVER_RELAY_LOG_PATH],
                    detach=True, timeout_s=30, secrets=secrets)
