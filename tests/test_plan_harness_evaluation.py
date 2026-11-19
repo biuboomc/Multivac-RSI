@@ -16,7 +16,7 @@ import pytest
 from rsiplat.agent_driver import AgentDriverSpec
 from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
 from rsiplat.heldout_guard import RECORD, HeldOutGuard, HeldOutLeak
-from rsiplat.observation import load_declaration, resolve_plan
+from rsiplat.observation import load_declaration, parse_run_section, resolve_plan
 from rsiplat_evals_solvers import plan_harness_backend as backend_module
 from rsiplat_evals_solvers.plan_harness_backend import count_metrics, extract_plan, instance_prompt
 from rsiplat.task_evaluation import TaskContext
@@ -302,6 +302,42 @@ def test_session_images_are_staged_beside_the_allow_listed_files_and_declared_in
         assert facts["session_images"] == ["session_plots"]
         assert evaluation.protocol["session_channels"] == ["session_plots"]
         assert evaluation.protocol["harness_session"]["image_input"] is True
+    finally:
+        evaluation.close(None)
+
+
+def declined_plan():
+    """A package that offers the Agent the dev images, and a run that declines them."""
+    declared = load_declaration({
+        "schema_version": "rsiplat.observations.v1",
+        "sources": [{"id": "instance_plots", "modality": "image", "origin": "instance_files",
+                     "paths": ["plots/*.png"], "visible_to": ["inner_model"]}],
+        "channels": [{"id": "dev_plots", "modality": "image", "delivery": "workspace_file",
+                      "media_types": ["image/png"], "paths": ["dev/instances/*/plots/*.png"],
+                      "max_images": 4, "max_bytes_per_image": 65536, "required": True},
+                     {"id": "session_plots", "role": "inner_model", "modality": "image",
+                      "delivery": "session_inline", "sources": ["instance_plots"],
+                      "media_types": ["image/png"], "max_images": 2,
+                      "max_bytes_per_image": 65536, "required": True}]})
+    return resolve_plan(declared, parse_run_section(
+        {"roles": {"outer_agent": {"declines": ["dev_plots"]}}}))
+
+
+def test_an_agent_that_declined_the_images_is_left_no_image_anywhere_in_its_stage(tmp_path):
+    """The run said this Agent does not receive images, so not one byte of one is staged.
+
+    aisle-pka-harness-20261119a is why this is an assertion about bytes and not
+    about the brief: that Agent's first todo was "build stdlib PNG decoder",
+    and the images were in its workspace for it to decode.
+    """
+    evaluation = plugin(tmp_path, image_input=True)
+    _target, facts, stage, _registry = bound(tmp_path, evaluation, plan=declined_plan(), images=True)
+    try:
+        assert sorted(p.name for p in stage.rglob("*.png")) == []
+        # The sessions keep the images: the channel is still declared to the
+        # Agent, which is how it knows what a session sees without seeing one.
+        assert facts["session_images"] == ["session_plots"]
+        assert evaluation.protocol["session_channels"] == ["session_plots"]
     finally:
         evaluation.close(None)
 

@@ -11,17 +11,17 @@ differently, and a run that breaks any of them scores nothing.
 
 2. You never answer the task yourself. Do not estimate, compute, or state a
    pKa value: not in the harness, not in your notes, not as a final answer.
-   You are not shown any instance's spectra and you have no tool that could
-   show you one: this role runs DSH with its file tools removed
-   (`RSI_DSH_FILE_TOOLS=shell`), so there is no `read_image` -- and no `read`,
-   `write` or `edit` either, so use the bash tool for every file you open or
-   change. **The spectra are visible only to the evaluated sessions**, never to
-   you: the dev and practice PNG files sit in your workspace, and nothing you
-   have can render one. What you work from instead is how the sessions do
-   under your harness -- the per-instance gate feedback on `practice` below,
-   and the aggregate each round returns. If you find yourself trying to read a
-   spectrum or producing a pKa number, you have mistaken yourself for an
-   evaluated session; stop and go back to editing the harness.
+   **There is no spectrum anywhere in your workspace.** The dev and practice
+   instance directories hold each instance's `instance.json` and nothing else:
+   the images are staged only for the evaluated sessions, in their own working
+   directories, which you never see. Your DSH also runs with its file tools
+   removed (`RSI_DSH_FILE_TOOLS=shell`), so there is no `read_image` -- and no
+   `read`, `write` or `edit` either, so use the bash tool for every file you
+   open or change. What you work from is how the sessions do under your
+   harness: the per-instance gate feedback on `practice` below, and the
+   aggregate each round returns. If you find yourself looking for a spectrum,
+   or producing a pKa number, you have mistaken yourself for an evaluated
+   session; stop and go back to editing the harness.
    (`development_records/03_AGENT_ROLE.md` records why the role is cut this
    way.)
 

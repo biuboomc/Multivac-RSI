@@ -56,10 +56,12 @@ Promotion is decided on `mean_best_safe_delta_e_2000`, and is refused when the
 candidate has more `violation_count` or fewer `safe_pass_count` than the
 generation: the safety rule is a declared selection constraint of the run, not
 part of the evaluation. **That rule is an approximation.** The rule we want is
-lexicographic -- violations, then more safe passes, then a lower mean -- and
-this platform's promotion compares one metric plus hard constraints, so the
-middle level is written as a gate and gives no credit for *more* safe passes.
-The two disagree on exactly one case, a candidate with more safe passes than
-the generation but a worse mean. `development_records/03_PROMOTION.md` records
-the run this came from, why `safe_pass_count` is 0 by construction here, where
-`min_delta` came from, and what an ordered promotion would need.
+lexicographic -- fewer violations, then more safe passes, then a lower mean --
+and this platform's promotion compares one metric plus hard constraints, so the
+first two levels are written as gates and give no credit for *better*. A
+candidate that improves on violations or on safe passes earns nothing for it
+and is refused unless the mean also improves by more than 1.0, which diverges
+from lexicographic in three concrete cases.
+`development_records/03_PROMOTION.md` lists them, and records the run this came
+from, why `safe_pass_count` is 0 by construction here, where `min_delta` came
+from, and what an ordered promotion would need.

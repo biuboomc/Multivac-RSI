@@ -1,8 +1,11 @@
 # Why the Agent no longer sees any spectra (2026-11-19)
 
 This record exists because the decision cost a run, and because it is a
-trade-off rather than a fix: someone reading `observations.json` later will
-find a channel missing and should know it was taken out on purpose.
+trade-off rather than a fix. The package still declares the channel; what
+changed is the harness self-improvement run, which declines it, and the
+staging, which no longer puts a spectrum in that Agent's workspace at all.
+Someone reading `observations.json` will find the channel intact and should
+know why one of the two runs that use this package refuses it.
 
 ## What happened
 
@@ -83,6 +86,16 @@ Two things, and the second only because the first made it necessary.
    at them, and it keeps its image tool. Deleting the channel from the package
    broke that path for one commit; declining it in the one run that must not
    have it is the repair.
+
+   Declining it is also not enough by itself. `plan_harness.stage` copied each
+   agent-visible instance's *session* images into the Agent's workspace, so
+   that the Agent could see what a session receives -- and a PNG in the
+   workspace is the images whatever the brief says, since bash and the
+   standard library decode one. (That is what the 20261119a Agent set out to
+   do: "build stdlib PNG decoder" was its second todo.) So the staging now
+   leaves the session images out while the Agent's own plan delivers no image
+   channel, and a declined channel's sources leave that role's visible set
+   with it.
 
    `declines` is new, and it is new because of this. A run could already drop
    an optional channel by listing the ones it takes, but leaving out a required

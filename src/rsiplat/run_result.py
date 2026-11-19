@@ -838,10 +838,16 @@ def derive_result(run: Path) -> dict:
     if isinstance(observation, dict):
         # Only a run whose package declares observations has one; the result
         # of every other run keeps exactly the shape it had.
+        roles = ((observation.get("plan") or {}).get("roles") or {})
         result["observation"] = {"digest": observation.get("digest"),
                                  "channels": {role: [c.get("id") for c in item.get("channels") or ()]
-                                              for role, item in ((observation.get("plan") or {}).get("roles")
-                                                                 or {}).items()}}
+                                              for role, item in roles.items()}}
+        declined = {role: item["declines"] for role, item in roles.items() if item.get("declines")}
+        if declined:
+            # A run that declined a channel its package marks required says so
+            # here: the held-out numbers beside it were measured by a role that
+            # did not receive something the package calls essential.
+            result["observation"]["declines"] = declined
     result["sources"] = sorted(set(paths.read))
     return result
 

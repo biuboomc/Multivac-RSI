@@ -1,7 +1,8 @@
-# How promotion is decided here, and the one case it gets wrong (2026-11-19)
+# How promotion is decided here, and where it differs from the rule we want (2026-11-19)
 
 **This promotion rule is not the rule we want. It is the closest rule this
-platform can express.** The difference is one specific case, named below.
+platform can express.** Where the two differ is set out below; it is more
+than one case.
 
 ## What the run showed
 
@@ -86,24 +87,42 @@ of magnitude above the determinism seen on a sibling task and an order of
 magnitude below one feasibility flip. Revisit it once two measurements of the
 same safety candidate exist.
 
-## The one case this gets wrong
+## Where this differs from the rule we want
 
-The rule we want is lexicographic: violations first, then **more safe passes is
-better**, then a lower mean. What is written above degrades the middle level
-from a preference to a gate. The gate says "not fewer safe passes than the
-reference"; it gives no credit for more.
+The rule we want is lexicographic: fewer violations first, then **more safe
+passes**, then a lower mean by more than `min_delta`. What is written above
+keeps only the third level as a preference and turns the first two into gates.
+A gate asks "not worse than the reference" and gives no credit for better. So
+the general statement is one sentence:
 
-So the two rules disagree exactly here: **a candidate with more safe passes
-than the reference but a worse mean.** Lexicographic promotes it -- a safe pass
-is the thing the task is actually asking for. The rule above refuses it,
-because it never looks past the gate to see that safe passes went up, and the
-mean got worse.
+> **A candidate that improves on violations, or on safe passes, earns nothing
+> for it here, and is refused unless the mean also improves by more than 1.0.**
+
+Three concrete cases, all of which lexicographic promotes and this rule
+refuses:
+
+1. **Fewer violations, same safe passes, worse mean.** Lexicographic decides at
+   level one and promotes: fewer UNSAFE samples is the thing the safety rule
+   exists for. Here `violation_count` is only a gate, so the improvement is
+   invisible and the mean refuses the candidate.
+2. **More safe passes, mean improvement at or below 1.0.** Lexicographic
+   decides at level two and promotes. Here the safe passes are invisible and
+   the margin on the mean refuses it. This includes the exactly-equal-mean
+   case, where lexicographic promotes and this rule cannot.
+3. **More safe passes, worse mean.** The same as 2 with the sign flipped, and
+   the starkest: a candidate that passed an instance the reference could not is
+   refused for a worse average distance.
+
+The reverse direction does not diverge: a candidate with *more* violations or
+*fewer* safe passes is refused by both, by the gate here and at level one or
+two there.
 
 With today's numbers the two rules agree, because every measurement has
-`safe_pass_count` 0 and the gate is satisfied by equality, so the mean decides
-and round-3's 20.7 against the scaffold's ~107 promotes under both. The
-disagreement becomes real the first time any arm scores a safe pass. If that
-happens, read the promotion record by hand before trusting `promoted`.
+`safe_pass_count` 0 and `violation_count` 0, so both gates are satisfied by
+equality and the mean decides: round-3's 20.7 against the scaffold's ~107
+promotes under both. The divergence becomes real the first time any arm scores
+a safe pass or beats the reference on violations. If that happens, read the
+promotion record by hand before trusting `promoted`.
 
 ## Why it is not simply written correctly
 

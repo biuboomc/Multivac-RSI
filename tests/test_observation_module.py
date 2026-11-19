@@ -333,6 +333,39 @@ def test_sealed_bytes_are_refused_in_a_stage_no_channel_indexes(tmp_path):
         refuse_sealed_stage(stage, sealed)
 
 
+def _no_channel_setup(sealed_dir, plan=None):
+    """A ConfiguredTaskSetup stub whose Agent has no channel and whose run sealed one directory."""
+    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    if plan is None:
+        plan = resolve_plan(pka_declaration(),
+                            parse_run_section({"roles": {"outer_agent": {"declines": ["dev_spectra"]}}}))
+    assert not plan.channels(OUTER_AGENT)
+    setup = SimpleNamespace(observation_plan=plan,
+                            agent_config={"observations": {"sealed": ["source:held"]}},
+                            _resolve=lambda ref: sealed_dir)
+    return ConfiguredTaskSetup._index_observations, setup
+
+
+def test_the_sealed_sweep_runs_on_a_stage_the_agent_has_no_channel_in(tmp_path):
+    """The wiring, not the sweep: _index_observations must sweep before it returns None.
+
+    This is the pKa harness run's own shape -- its Agent declines the only
+    channel it was offered -- so the early return is the path that run takes.
+    """
+    held = tmp_path / "held/instances/h1"
+    (held / "spectra").mkdir(parents=True)
+    (held / "spectra/B2.png").write_bytes(png(seed=99))
+    index, setup = _no_channel_setup(tmp_path / "held")
+    package = load_task_package(PKA)
+    stage = tmp_path / "stage"
+    (stage / "practice/instances/p1").mkdir(parents=True)
+    (stage / "practice/instances/p1/instance.json").write_text("{}", encoding="utf-8")
+    assert index(setup, package, stage) is None
+    (stage / "practice/instances/p1/B2.png").write_bytes(png(seed=99))
+    with pytest.raises(ObservationError, match="holds sealed material: practice/instances/p1/B2.png"):
+        index(setup, package, stage)
+
+
 def test_nothing_sealed_means_nothing_to_sweep(tmp_path):
     (tmp_path / "stage").mkdir()
     assert refuse_sealed_stage(tmp_path / "stage", frozenset()) == 0

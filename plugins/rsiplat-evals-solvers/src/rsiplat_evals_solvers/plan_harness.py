@@ -360,8 +360,27 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
         return inventory
 
     def stage(self, context, stage):
-        """The Agent-visible splits as sessions see them: allow-listed files and session images only."""
-        from rsiplat.observation import session_files
+        """The Agent-visible splits as sessions see them: allow-listed files and session images only.
+
+        The session images are the evaluated sessions' channel, staged here so
+        the Agent can see what a session receives. A run that declines a
+        channel and is left with no image channel for the Agent gets none of
+        them: it has said this Agent does not receive images, and a PNG in its
+        workspace is the images however the brief is worded -- bash and the
+        standard library decode one, and "build stdlib PNG decoder" is what
+        the Agent of aisle-pka-harness-20261119a put on its todo list before
+        spending the run reading spectra instead of improving the harness. A
+        run that declines nothing is unchanged, including a package whose only
+        declared image channel is the sessions' own: the staging is keyed on
+        the run having said no, not on the package never having offered.
+        """
+        from rsiplat.observation import OUTER_AGENT, session_files
+        plan = getattr(context, "observation_plan", None)
+        channels = self.channels
+        if channels and plan is not None and getattr(plan, "declared", False):
+            if plan.declines(OUTER_AGENT) and not any(
+                    c.get("modality", "image") == "image" for c in plan.channels(OUTER_AGENT)):
+                channels = []
         for split in self.agent_splits:
             for name in self.splits[split]:
                 source = self.data["instances"] / name
@@ -370,7 +389,7 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                 for rel in self.prompt_files:
                     (target / rel).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(source / rel, target / rel)
-                for entry in session_files(source, self.channels, self.observation_sources) if self.channels else ():
+                for entry in session_files(source, channels, self.observation_sources) if channels else ():
                     (target / entry["path"]).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(source / entry["path"], target / entry["path"])
         (stage / "evaluated_sessions").mkdir(parents=True, exist_ok=True)

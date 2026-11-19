@@ -139,6 +139,10 @@ class ObservationPlan:
     def visible(self, role) -> list:
         return list(((self.resolved.get("roles") or {}).get(role) or {}).get("visible") or [])
 
+    def declines(self, role) -> list:
+        """The channels this role was declared not to receive, required ones included."""
+        return list(((self.resolved.get("roles") or {}).get(role) or {}).get("declines") or [])
+
     def derived_channels(self, role=OUTER_AGENT) -> list:
         """The channels the Agent defined at run time (transform ``agent_script``)."""
         return [c for c in self.channels(role) if (c.get("transform") or {}).get("plugin") == AGENT_SCRIPT]
@@ -177,9 +181,17 @@ class ObservationPlan:
                 "channels": {role: [c["id"] for c in self.channels(role)] for role in ROLES}}
 
     def summary(self) -> dict:
-        return {"digest": self.digest,
-                "channels": {role: [c["id"] for c in self.channels(role)] for role in ROLES},
-                "visible": {role: self.visible(role) for role in ROLES}}
+        out = {"digest": self.digest,
+               "channels": {role: [c["id"] for c in self.channels(role)] for role in ROLES},
+               "visible": {role: self.visible(role) for role in ROLES}}
+        declined = {role: self.declines(role) for role in ROLES if self.declines(role)}
+        if declined:
+            # Only when a run declined something: a run that declined nothing
+            # keeps the journal row it had before this field existed. A
+            # declined required channel is a run saying a role does not get
+            # what its package calls essential, which an audit must see.
+            out["declines"] = declined
+        return out
 
 
 def resolve_plan(declaration, section=None, *, legacy=None, sealed=()) -> ObservationPlan:
@@ -194,7 +206,8 @@ def resolve_plan(declaration, section=None, *, legacy=None, sealed=()) -> Observ
     roles_section = dict(section.get("roles") or {})
     history = dict((legacy or {}).get("history") or {})
     if declaration is None:
-        chosen = [role for role, item in roles_section.items() if item.get("channels") or item.get("visible")]
+        chosen = [role for role, item in roles_section.items()
+                  if item.get("channels") or item.get("visible") or item.get("declines")]
         if chosen:
             raise ObservationError("observation.roles.%s names channels or sources but the task package "
                                    "declares no observations" % chosen[0])
@@ -214,7 +227,7 @@ def resolve_plan(declaration, section=None, *, legacy=None, sealed=()) -> Observ
         # a required channel out of ``channels`` silently stays refused: the
         # package marked it essential, so dropping it is a decision the run has
         # to state, and the resolved plan records which channels were declined.
-        declines = list(chosen.get("declines") or ())
+        declines = sorted(set(chosen.get("declines") or ()))
         for name in declines:
             if name not in by_id:
                 raise ObservationError("%s.declines names %s, which the task package does not declare"
@@ -222,6 +235,15 @@ def resolve_plan(declaration, section=None, *, legacy=None, sealed=()) -> Observ
             if by_id[name].get("role", OUTER_AGENT) != role:
                 raise ObservationError("%s.declines names %s, a channel of %s"
                                        % (label, name, by_id[name].get("role", OUTER_AGENT)))
+            if role == INNER_MODEL and by_id[name]["required"]:
+                # The Agent's own channels are the Agent's to refuse. The model
+                # under test does not configure itself: its channel is
+                # delivered by the benchmark's adapter, which this field cannot
+                # reach, so declining it would hide the capability check and
+                # drop the receipt stamp while the images still arrive.
+                raise ObservationError("%s.declines names %s, a required channel of the evaluated model: its "
+                                       "adapter delivers it whatever this says, so declining it would only "
+                                       "hide the check" % (label, name))
         picks = chosen.get("channels")
         if picks is None:
             picked = {item["id"]: {} for item in defaults if item["id"] not in declines}
@@ -268,6 +290,16 @@ def resolve_plan(declaration, section=None, *, legacy=None, sealed=()) -> Observ
                 raise ObservationError("%s.visible names %s, which the task package does not let %s read"
                                        % (label, beyond[0], role))
             visible = [name for name in ceiling if name in visible]
+        if declines:
+            # A declined channel takes its sources out of the role's visible
+            # set, unless a channel the role still receives reads them. Leaving
+            # them visible said the role may read the files of a channel it was
+            # just refused, and index_observations' hidden-source check reads
+            # exactly this set.
+            kept = {name for channel in channels for name in (channel.get("sources") or (channel["id"],))}
+            gone = {name for cid in declines
+                    for name in (by_id[cid].get("sources") or (cid,))} - kept
+            visible = [name for name in visible if name not in gone]
         for channel in channels:
             for name in channel.get("sources") or (channel["id"],):
                 if name not in visible:
