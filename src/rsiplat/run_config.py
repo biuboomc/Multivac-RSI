@@ -1635,6 +1635,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             raise ValueError("prepared task must retain agent_owned ownership")
         if config.transport == "local_process" and package.task_spec.isolation_label != "dev-open":
             raise ValueError("prepared local_process task must remain dev-open")
+        # Everything above this line is the window the heartbeat thread was
+        # added to cover -- preparing the package, copying weights for a resume,
+        # verifying images -- and it is minutes to hours long. Checking only
+        # after the Host was built meant a controller taken over during it still
+        # built one: a Host binds the authority, rewrites ``task_spec.json`` and
+        # opens the ledger of whatever directory it is given.
+        _require_directory(heartbeat, "this run's Host was built")
         host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry,
                                       defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None,
                                       invocation_levels=invocation_levels)
@@ -1649,6 +1656,23 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         _require_directory(heartbeat, "this run's maintenance started")
         from rsiplat.monitoring.runtime import RuntimeObserver
         monitor_observer = RuntimeObserver(host).start()
+
+        def _directory_taken_over():
+            """Everything that must stop touching a directory this run has lost."""
+            try:
+                host.on_ownership_lost()
+            finally:
+                # ``control/monitor_runtime.json`` is replaced whole every five
+                # seconds and ``monitor_result.json`` on the way out. An
+                # observer left running writes both over a successor's -- the
+                # ticks for as long as this controller takes to reach its next
+                # stage boundary, which inside an Agent session is hours.
+                monitor_observer.disown()
+
+        # Registered again now that there is an observer to stop as well: the
+        # first registration covered the window before it existed, and if it
+        # had already fired we would not be here (``_require_directory``).
+        heartbeat.notify(_directory_taken_over)
         host.run_config = config
         if fork is not None:
             from rsiplat.run_nodes import begin_fork
@@ -1998,6 +2022,12 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     finally:
                         if monitor_observer is not None:
                             import sys
+                            if _lost_ownership(heartbeat):
+                                # The window the callback cannot cover: the
+                                # heartbeat announces once, and an announcement
+                                # made before this observer existed stopped the
+                                # maintenance thread but not these two writes.
+                                monitor_observer.disown()
                             monitor_observer.close(report=report, failed=failed or sys.exc_info()[0] is not None,
                                                    failure_stage=failure_stage)
                 if episode is not None:
@@ -2568,6 +2598,7 @@ def main(argv=None):
             report.update(findings)
         else:
             _install_stop_signals()
+            from rsiplat.run_takeover import OwnershipLost as _OwnershipLost
             from rsiplat.run_takeover import OwnershipRefused as _OwnershipRefused
             try:
                 report = run_from_config(config,resume=resume)
@@ -2577,6 +2608,18 @@ def main(argv=None):
                 # ``control/result.json`` would be replaced on a live run. The
                 # refusal is reported here and nowhere else.
                 print(json.dumps({"ok": False, "stop": "ownership_refused", "error": str(refused)},
+                                 ensure_ascii=False))
+                return 1
+            except _OwnershipLost as lost:
+                # The other half of the refusal, and it arrives by a different
+                # route: this controller did own the directory and lost it
+                # mid-run. ``OwnershipLost`` is a ``RuntimeError`` -- outside
+                # the ``(ValueError, KeyError, TypeError, OSError)`` below --
+                # so without this it left a bare traceback on stderr and an
+                # exit code nothing could read. The run wrote no summary
+                # (``write_if_owned`` declined it), so this line is the only
+                # report there will be, and it names the stop.
+                print(json.dumps({"ok": False, "stop": "ownership_lost", "error": str(lost)},
                                  ensure_ascii=False))
                 return 1
             except ControllerStop as stop:

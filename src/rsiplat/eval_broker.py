@@ -1293,8 +1293,11 @@ class EvalBroker:
                     # it, so a controller killed during a 2.5 hour evaluation
                     # leaves one saved and still running -- and the bridge
                     # refuses to restore a running evaluation unless the backend
-                    # declares ``resume_running``, which none does. Restoring it
-                    # is impossible; refusing the whole session over it threw
+                    # declares ``resume_running`` -- which almost none does
+                    # (``ai4ai_dpo_evaluation`` is the one, and only when its
+                    # own option selects it; a backend that does declare it is
+                    # reattached above and never reaches this branch).
+                    # Restoring it is impossible; refusing the whole session over it threw
                     # away the other twenty-nine attempts. So it is not
                     # reattached and not reserved -- the quota slot it never
                     # spent is free again -- while its id stays claimed, so

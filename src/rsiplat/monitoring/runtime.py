@@ -61,8 +61,28 @@ class RuntimeObserver:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="rsi-monitor", daemon=True)
         self.write_error = None
+        self._disowned = False
+
+    def disown(self) -> None:
+        """Stop writing: this run directory belongs to another controller now.
+
+        Both of this observer's files are replaced whole --
+        ``control/monitor_runtime.json`` on every tick, ``monitor_result.json``
+        on :meth:`close` -- so a controller that has lost the directory and
+        goes on writing them lands on a successor's run. Called from the
+        controller's heartbeat the moment ownership is lost
+        (``run_config._directory_taken_over``), and again on the way out in
+        case the loss was announced before this observer existed.
+
+        Nothing is written after this. The thread is stopped here and
+        :meth:`close` only joins it.
+        """
+        self._disowned = True
+        self._stop.set()
 
     def _write(self, **fields):
+        if self._disowned:
+            return
         body = {"schema_version": "rsiplat.monitor.runtime.v1", "pid": os.getpid(),
                 "episode": self.episode, "observed_at": datetime.now(timezone.utc).isoformat(),
                 "phase": self.phase, **fields}
@@ -93,6 +113,9 @@ class RuntimeObserver:
     def close(self, *, report=None, failed=False, failure_stage=None):
         self._stop.set()
         self._thread.join(timeout=max(1, self.interval + 1))
+        if self._disowned:
+            # The run's own result is not written into somebody else's directory.
+            return
         self.phase = "finished"
         report = report or {}
         self._write(ok=report.get("ok") is True and not failed, stop=report.get("stop"))

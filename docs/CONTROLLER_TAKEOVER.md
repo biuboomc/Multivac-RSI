@@ -110,11 +110,25 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   **用 `notify` 而不是赋值 `on_lost`**：如果心跳在这之前就已经发现目录没了，它那个线程已经结束，
   赋值等于把回调注册在一个再也不会去读它的线程上。`notify` 在"已经丢了"的情况下当场调一次，
   而且保证只调一次（哪个线程先同时拿到这两件事就由它调）。
+  `RuntimeObserver` 起来之后**再 notify 一次**，换成一个连它一起停掉的回调
+  （`_directory_taken_over`）：那两个文件都是整份替换
+  （`control/monitor_runtime.json` 每 5 秒一次、`monitor_result.json` 收尾一次），
+  不能等到下一个阶段边界才停——Agent 会话里那是几个小时。
+  收尾处再查一次 `lost` 作为兜底：通告只发一次，发生在 observer 还不存在的那一刻的那次，
+  停掉了维护线程却停不了这两次写入。
 * **失去目录要在阶段边界上停住**（`_require_directory` → `run_takeover.OwnershipLost`）。
   发现是心跳线程的事，动作是主路径的事：原先线程置上 `lost` 就结束，而 `src` 里没有任何地方读它，
-  于是被接管的控制器照样接着建 Host、租卡、起 Agent 会话。现在三个边界各查一次——
-  维护起来之后、写启动记录之前、起 Agent 会话和 worker 租约之前。
+  于是被接管的控制器照样接着建 Host、租卡、起 Agent 会话。现在四个边界各查一次——
+  **建 Host 之前**、维护起来之后、写启动记录之前、起 Agent 会话和 worker 租约之前。
+  建 Host 之前那一道是最要紧的一道：认领到建 Host 之间（准备任务包、续跑拷权重、`verify_run_images`）
+  正是这个心跳线程存在的理由，长达几分钟到几小时，而 Host 一建就会绑 authority、
+  重写 `task_spec.json`、打开那个目录的 ledger。原先第一道查在 `start_maintenance()` 之后，
+  也就是建完之后。
   丢了目录时 `runtime_failure.json` 也不写：那会把一份诊断落进别人的目录。
+* `OwnershipLost` 在 `main` 里也要有个结构化的出口
+  （`{"ok": false, "stop": "ownership_lost"}`，退出码 1）。它是 `RuntimeError`，
+  不在 `main` 那个 `(ValueError, KeyError, TypeError, OSError)` 里，原先直接是一个裸 traceback。
+  而这次运行的 `result.json` 已经被 `write_if_owned` 拒掉了，所以这一行就是它唯一的报告。
 * 认领之后**立刻** `start_heartbeat`（见第 3 节），`release_ownership` 之前才停。
   `start_heartbeat` 本身抛异常时要把认领**交还**：认领了却不beat 是唯一没人能收拾的状态——
   记录看着像有人握着，而且永远不会自己过期。
@@ -137,6 +151,8 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   都做完才算放开，而且**其中任何一个抛异常也要放开**——不放开的话，下一个控制器会被一份
   进程已经不在的记录拦住。
   放早了，接管者可能在前任还在写的时候启动，而前任的 `monitor_result.json` 会盖在接管者的结果上。
+  **已经失去目录的时候，这两个 monitor 文件干脆一个都不写**（`RuntimeObserver.disown`）。
+  其余的拆除写入（`host.close`、`setup.close`、episode 的 `outcome.json`）还没有过所有权检查。
 
 ### 2. 在册租约（`rsiplat.compute.held_leases`）
 
@@ -185,10 +201,13 @@ rsi_id, resolved_sha256, task_id, run_id, recorded_at_wall}`。
 而 `Host.close()` 第一件事就是停掉维护线程，于是整个收尾也没有心跳。
 这两段都远超三个心跳间隔，**同一台机器上的另一个容器可以在这期间不加 force 接管一个活着的运行**。
 
-* 一拍失败（读不到自己的身份、写不进去）就下一拍再试，每种失败只记一次：
-  `failures` 里一条，**所有权台账里一条** `run_heartbeat_failed`，
-  恢复以后再记一条 `run_heartbeat_recovered`。只记在内存里的话，
-  "心跳其实一直在失败"这件事会随着那个报不出来的进程一起消失；
+* 一拍失败（读不到自己的身份、写不进去）就下一拍再试，**每次中断里每种失败记一次**：
+  `failures` 里一条（那是整次运行见过的所有种类），
+  **所有权台账里一条** `run_heartbeat_failed`，恢复以后再记一条 `run_heartbeat_recovered`
+  （`after` 列的是这次中断里的那几种）。只记在内存里的话，
+  "心跳其实一直在失败"这件事会随着那个报不出来的进程一起消失。
+  按"整次运行每种一次"节流不是一回事：同一种失败的第二次中断只会写一条 `recovered`，
+  前面没有任何 `failed`，台账里就成了"从没发生过的失败里恢复了"；
 * 心跳返回 False（记录确实是别人的了）才 `lost` 置位、调一次 `on_lost`
   （控制器把它接到 `Host.on_ownership_lost`：记一条 ledger note 并停掉维护线程）然后结束——
   被接管的控制器不该再去动那些租约。
@@ -265,7 +284,8 @@ tick 出错时 ledger 里记一条（只记第一次），不让线程悄悄死�
 * **被写掉的已保存候选，恢复时不再去接回来**，也不占 reserved 名额。
   这是最常见的一种崩溃：`_submit_attempt` 在把候选交给评测器的那一刻就持久化了它，
   所以"评测跑了一半控制器被杀"留下的正是"已保存、仍在跑"，
-  而 bridge 对 running 的恢复要求 backend 声明 `resume_running`——树里没有任何 backend 声明。
+  而 bridge 对 running 的恢复要求 backend 声明 `resume_running`——树里只有 `ai4ai_dpo_evaluation`
+  声明它，而且只在它自己的选项选中时；声明了的那种会在上面被接回来，根本走不到这一支。
   接是接不回来的；为它拒掉整个会话等于拿另外 29 次尝试去赔一次。
   （一个 reference 评测接不回来则另当别论：那会改变门比的是什么，所以只能挡住，见 facet 表。）
 

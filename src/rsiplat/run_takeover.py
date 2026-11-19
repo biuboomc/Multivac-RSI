@@ -522,8 +522,11 @@ class Heartbeat:
     backend, and nothing it does may be able to starve the beat.
 
     A beat that fails is retried on the next tick: the kind of failure goes
-    into :attr:`failures` and one note into the ownership journal, once per
-    kind, and a note says so again when beats start working. A beat that finds
+    into :attr:`failures`, and one note into the ownership journal per kind
+    *per outage*, with a note naming that outage's kinds when beats start
+    working again. Per kind for the whole run was not the same thing: the
+    second outage of the same kind wrote a ``run_heartbeat_recovered`` with no
+    failure before it, so the journal recorded a recovery from nothing. A beat that finds
     the record is somebody else's sets :attr:`lost`, announces it once and
     stops; a beat that finds this controller's own released record stops
     without announcing anything, because that is this controller finishing.
@@ -544,7 +547,10 @@ class Heartbeat:
         if self.interval_s <= 0:
             raise ValueError("heartbeat interval must be positive")
         self.lost = threading.Event()
+        #: Every kind of beat failure this run has seen, in the order first seen.
         self.failures: list[str] = []
+        #: The kinds already noted in the outage going on now; cleared on recovery.
+        self._outage: list[str] = []
         #: Called once, from whichever thread first holds both facts, if
         #: ownership is lost. Set it through :meth:`notify`, which also covers
         #: the case where it was lost before there was anything to tell.
@@ -604,12 +610,15 @@ class Heartbeat:
                 self._failing = True
                 if kind not in self.failures:
                     self.failures.append(kind)
+                if kind not in self._outage:
+                    self._outage.append(kind)
                     self._note("run_heartbeat_failed", error_type=kind)
                 continue
             if state == "alive":
                 if self._failing:
                     self._failing = False
-                    self._note("run_heartbeat_recovered", after=list(self.failures))
+                    self._note("run_heartbeat_recovered", after=list(self._outage))
+                    self._outage.clear()
                 continue
             if state == "released" or self._stop.is_set():
                 # This controller is the one finishing. Saying it was taken over
