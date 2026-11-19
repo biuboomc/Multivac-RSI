@@ -1575,8 +1575,9 @@ def test_a_configured_fallback_designates_the_best_attempt_and_still_measures_it
                                   "gate_split": "validation", "scored_attempts": 4,
                                   "completed_attempts": 4, "attempt_id": "att-89e8f9a1b5"}
     assert report["metrics"]["selected"]["mean_lut_ratio"] != report["fallback"]["gate_score"]
-    assert [event for event, _ in noted] == ["unselected_fallback_designated",
-                                             "task_fixed_final_protocol"]
+    # Less the final carryover scan's report row, which a scan with nothing to read now writes too.
+    assert [event for event, _ in noted if event != "practice_carryover_scan"] == [
+        "unselected_fallback_designated", "task_fixed_final_protocol"]
 
 
 def test_a_fallback_run_keeps_the_sessions_own_verdict(tmp_path, monkeypatch):

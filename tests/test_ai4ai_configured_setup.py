@@ -352,7 +352,9 @@ def test_fixed_formal_uses_only_the_frozen_agent_selection(tmp_path, monkeypatch
     assert calls[1] == (selected, "formal", selected.read_bytes())
     assert verified == [(digest, .4, .5)]
     assert unselected.read_bytes() != calls[1][2]
-    names = [args[0] for args, _ in events]
+    # The final carryover scan journals a report row of its own, now even with
+    # nothing to scan (``not_scanned``); the protocol's own order is the rest.
+    names = [args[0] for args, _ in events if args[0] != "practice_carryover_scan"]
     assert names[0] == "task_fixed_final_protocol"
     assert names[-1] == "task_final_evaluation_completed"
     assert "task_final_evaluation_started" in names

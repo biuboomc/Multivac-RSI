@@ -113,7 +113,9 @@ def test_a_session_timeout_with_scored_attempts_hands_over_and_measures(tmp_path
         "session_stop": "session_time",
         "gate_score": 1.4319610123507471, "gate_metric": "mean_lut_ratio", "gate_split": "validation",
         "scored_attempts": 7, "completed_attempts": 7, "attempt_id": "att-edc05e7f48"}
-    assert [event for event, _ in noted] == ["session_handover_designated", "task_fixed_final_protocol"]
+    # Less the final carryover scan's report row, which a scan with nothing to read now writes too.
+    assert [event for event, _ in noted if event != "practice_carryover_scan"] == [
+        "session_handover_designated", "task_fixed_final_protocol"]
 
 
 def test_a_session_timeout_with_nothing_scored_still_fails_cleanly(tmp_path, final_session):
