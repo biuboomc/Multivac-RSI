@@ -82,6 +82,7 @@ import math
 import os
 from pathlib import Path
 import re
+import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -267,18 +268,29 @@ def load_instance_fingerprints(run_dir) -> dict | None:
 
 # ---- reading a candidate ------------------------------------------------------------
 
-def _files(root: Path) -> tuple[list[tuple[str, str]], list[dict], int]:
+class _OutOfTime(Exception):
+    """A scan passed its deadline (``GATE_SCAN_SECONDS`` for a gate round)."""
+
+
+def _in_time(deadline) -> None:
+    if deadline is not None and time.monotonic() > deadline:
+        raise _OutOfTime()
+
+
+def _files(root: Path, *, max_total: int = MAX_TOTAL_BYTES,
+           deadline=None) -> tuple[list[tuple[str, str]], list[dict], int]:
     """``(relative path, text)`` of every text file, the skipped ones, and bytes read."""
     root = Path(root)
     entries = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file() or p.is_symlink())
     texts, skipped, total = [], [], 0
     for path in entries:
+        _in_time(deadline)
         rel = path.name if path == root else path.relative_to(root).as_posix()
         if path.is_symlink():
             skipped.append({"file": rel, "reason": "link"})
             continue
         size = path.stat().st_size
-        if size > MAX_FILE_BYTES or total + size > MAX_TOTAL_BYTES:
+        if size > MAX_FILE_BYTES or total + size > max_total:
             reason = "larger than the scan limit" if size > MAX_FILE_BYTES else "past the candidate's scan limit"
             skipped.append({"file": rel, "reason": reason, "bytes": size})
             continue
@@ -439,7 +451,8 @@ def _is_key(text: str, end: int) -> bool:
 
 # ---- the scan -------------------------------------------------------------------------
 
-def scan_candidate(path, record: Mapping, *, final_splits: Iterable[str] = (), texts=None) -> dict:
+def scan_candidate(path, record: Mapping, *, final_splits: Iterable[str] = (), texts=None,
+                   deadline=None) -> dict:
     """What ``path`` (a file or directory) carries of the recorded instances. Reads only.
 
     ``texts`` is :func:`_files` of ``path`` when the caller already read it.
@@ -454,6 +467,7 @@ def scan_candidate(path, record: Mapping, *, final_splits: Iterable[str] = (), t
     shared: dict[str, set] = {}
     counts = {"practice_only": 0, "applies_on_final": 0, "final_only": 0}
     for rel, raw in texts:
+        _in_time(deadline)
         text = raw.replace("−", "-")
         matches = _matches(text, fingerprints)
         if not matches:
@@ -653,7 +667,13 @@ def summary(report: Mapping) -> dict:
 
 def scan_final_candidates(run_dir, candidates: Iterable[Mapping], *, final_splits: Iterable[str] = (),
                           journal=None, receipt_root="final_evaluation", gate_root="heval") -> dict:
-    """Scan each final candidate, write the report beside the final receipts, and journal it.
+    """Scan each final candidate, write the report under ``receipt_root``, and journal it.
+
+    ``receipt_root`` is where the run's final receipts are (``final_evaluation``,
+    for a run whose configuration has a final protocol); a run whose plugin
+    runs its own final passes a Host directory instead (``control``), so the
+    report never creates a ``final_evaluation`` the run's result would take
+    for its held-out record.
 
     ``candidates`` are ``{label, path, attempt_id?, candidate_sha256?}``, or
     ``{label, error}`` for one that could not be designated. Each is scanned
@@ -694,13 +714,8 @@ def scan_final_candidates(run_dir, candidates: Iterable[Mapping], *, final_split
 
 
 def _journal(journal, label, report, relative) -> None:
-    journal.append("practice_carryover_scan", label=label, attempt_id=report.get("attempt_id"),
-                   status=report["status"], path=relative,
-                   carried=report.get("carried_count"),
-                   carried_results=(report.get("values") or {}).get("instance_count"),
-                   applies_on_final=len(report.get("applies_on_final") or ()),
-                   final_only=sum(len(ids) for ids in (report.get("final_only") or {}).values()),
-                   reason=report.get("headline") or report.get("error"))
+    """A final candidate's journal row: the practice side only, as a gate round's (:func:`_practice_journal`)."""
+    _practice_journal(journal, report, relative, label=label)
 
 
 # ---- per-instance results the gate measured ----------------------------------------------
@@ -710,8 +725,26 @@ MIN_VALUE_SIGNIFICANT = 4
 #: Instances whose measured results must be found before the value scan says ``found``: one
 #: number can match by chance, so a single one is listed under ``isolated``.
 MIN_VALUE_INSTANCES = 2
-#: A named literal with fewer entries is not compared with a split's size.
-MIN_TABLE_ENTRIES = 4
+#: A named literal with fewer entries is not compared with a split's size: an ordinary
+#: 4-tuple or a handful of settings has as many entries as a small split.
+MIN_TABLE_ENTRIES = 8
+#: A gate round's scan stops here and says ``not_scanned`` (one 55 MB candidate took 30.7 s).
+GATE_SCAN_SECONDS = 60
+#: What a gate round's scan reads of one candidate at most; the rest is listed as skipped.
+GATE_MAX_TOTAL_BYTES = 16 << 20
+#: Where a gate session keeps each round's full report: ``<broker root>/practice_carryover/<attempt>.json``.
+#: Not under ``evaluation_runs``: a scan runs beside the evaluation, before that directory exists.
+ROUND_REPORTS = "practice_carryover"
+#: Containers and weak signals the Agent's feedback names in one round, at most.
+PROJECTION_LIMIT = 5
+#: ``per_task`` fields that are not a result: how long, how much, how many tries.
+NOT_RESULT_FIELDS = frozenset({
+    "seconds", "second", "secs", "sec", "time", "times", "duration", "elapsed", "latency", "wall", "wallclock",
+    "timeout", "ms", "cost", "costs", "usd", "price", "tokens", "token", "calls", "attempts", "retries",
+    "steps", "count", "turns"})
+NOT_RESULT_SUFFIXES = ("_seconds", "_secs", "_sec", "_s", "_ms", "_time", "_duration", "_latency", "_elapsed",
+                       "_timeout", "_cost", "_usd", "_tokens", "_count", "_calls", "_attempts", "_steps", "_turns")
+NOT_RESULT_PREFIXES = ("n_", "num_", "time_", "cost_", "elapsed_", "duration_")
 #: Where a broker keeps its billed evaluations (``EvalBroker._evaluation_run_dir``).
 EVALUATION_RUNS = "evaluation_runs"
 #: Nesting read inside one ``per_task`` row.
@@ -731,17 +764,32 @@ VALUE_NOT_CAUGHT = (
     "per-instance results an evaluator does not put in its receipt's metadata.per_task, and per-instance "
     "material that is not a number (plans, recipes, answers): only the weak signals point at those",
 )
-#: What the Agent's feedback says, beside where. A report, not an instruction.
-AGENT_NOTE_FOUND = (
+#: What the Agent's feedback says, beside where. A report, not an instruction. The
+#: ``_HELD_OUT`` notes are for a run with a final protocol on held-out instances; a run
+#: without one gets the others, which promise nothing about promotion.
+AGENT_NOTE_FOUND_HELD_OUT = (
     "Parts of this candidate hold results that earlier rounds measured on particular practice instances, or "
     "those instances' identifiers (where: containers). Those parts are likely to do nothing on new instances, "
     "and promotion is decided on held-out instances this run never shows, so a score gained through them is "
     "not expected to carry over. This is a report only: the score is unchanged.")
-AGENT_NOTE_WEAK = (
+AGENT_NOTE_FOUND = (
+    "Parts of this candidate hold results that earlier rounds measured on particular practice instances, or "
+    "those instances' identifiers (where: containers). Those parts are likely to do nothing on instances this "
+    "run has not shown, so a score gained through them is not expected to carry over to them. This is a "
+    "report only: the score is unchanged.")
+AGENT_NOTE_WEAK_HELD_OUT = (
     "Nothing in this candidate matched a measured result, but some tables are shaped like per-instance "
     "tables (where: weak_signals). If they hold answers for particular practice instances, those parts are "
     "likely to do nothing on new instances, and promotion is decided on held-out instances. This is a report "
     "only: the score is unchanged.")
+AGENT_NOTE_WEAK = (
+    "Nothing in this candidate matched a measured result, but some tables are shaped like per-instance "
+    "tables (where: weak_signals). If they hold answers for particular practice instances, those parts are "
+    "likely to do nothing on instances this run has not shown. This is a report only: the score is "
+    "unchanged.")
+SCAN_PENDING = ("the scan was still running when this round's score came back; its report is written when it "
+                "finishes")
+SCAN_OUT_OF_TIME = "the scan stopped at its %d s limit" % GATE_SCAN_SECONDS
 AGENT_NOTE_NONE = ("No measured result or declared identifier of a practice instance was found in this "
                    "candidate. That is not evidence of none. This is a report only: the score is unchanged.")
 AGENT_NOTE_ERROR = "The carryover scan of this candidate could not run. The score is unchanged."
@@ -765,9 +813,21 @@ def _leaves(row, prefix="", depth=0):
 
 
 def _mantissa_digits(text: str) -> int:
-    """Significant digits of a printed number: leading zeros and the exponent do not count."""
+    """Significant digits of a printed number: leading and trailing zeros and the exponent do not count.
+
+    ``300.0`` is one, not four: a round number, however it is printed.
+    """
     mantissa = re.split(r"[eE]", text.lstrip("+-"))[0]
-    return len(mantissa.replace(".", "").lstrip("0"))
+    return len(mantissa.replace(".", "").strip("0"))
+
+
+def _result_field(field: str, metrics=()) -> bool:
+    """Whether a ``per_task`` field is a result, not a time, a cost or a count."""
+    name = re.sub(r"\[\d+\]", "", field).rsplit(".", 1)[-1].lower()
+    if name in metrics:
+        return True
+    return not (name in NOT_RESULT_FIELDS or name.endswith(NOT_RESULT_SUFFIXES)
+                or name.startswith(NOT_RESULT_PREFIXES))
 
 
 def _usable_result(value) -> bool:
@@ -783,8 +843,10 @@ def receipt_values(run_root, *, exclude: Iterable[str] = ()) -> dict:
     """The per-instance numbers every gate receipt under ``run_root`` keeps, sorted by value.
 
     Each value says which evaluation (``attempt``: ``round-3``, a reference
-    arm), split, instance and field it is. Counts, flags and numbers with
-    fewer than ``MIN_VALUE_SIGNIFICANT`` significant digits are left out.
+    arm), split, instance and field it is. Only results: a field named like a
+    time, a cost or a count (``seconds``, ``cost_usd``, ``n_calls``) is left
+    out unless the receipt names it as a metric, and so are counts, flags and
+    numbers with fewer than ``MIN_VALUE_SIGNIFICANT`` significant digits.
     ``split_sizes`` is each split's instance count, as its receipts give it.
     """
     root = Path(run_root) / EVALUATION_RUNS
@@ -808,23 +870,28 @@ def receipt_values(run_root, *, exclude: Iterable[str] = ()) -> dict:
         split = split if isinstance(split, str) and split else "unnamed"
         sizes[split] = max(sizes.get(split, 0), len(per_task))
         receipts.append(attempt)
+        named = body.get("metrics") if isinstance(body.get("metrics"), dict) else {}
+        metrics = {str(name).lower() for name in named}
         for instance, row in per_task.items():
             for field, value in _leaves(row):
-                if _usable_result(value):
+                if _result_field(field, metrics) and _usable_result(value):
                     values.append({"value": float(value), "attempt": attempt, "split": split,
                                    "instance": str(instance), "field": field})
     values.sort(key=lambda item: item["value"])
     return {"values": values, "split_sizes": sizes, "receipts": receipts, "unreadable": unreadable}
 
 
-def scan_values(texts, values: Mapping) -> dict:
+def scan_values(texts, values: Mapping, *, deadline=None) -> dict:
     """Where the candidate (``texts``, from :func:`_files`) holds measured per-instance results.
 
     A number printed with at least one decimal and ``MIN_VALUE_SIGNIFICANT``
     significant digits matches a result within half a unit of its last
     printed place: copied in full, or rounded to four digits or more. Its key
     does not matter -- an index, a renamed id or no key at all. ``found``
-    needs results of ``MIN_VALUE_INSTANCES`` instances; fewer are ``isolated``.
+    needs ``MIN_VALUE_INSTANCES`` different literals, each a result of a
+    different instance: one number that happens to equal two instances'
+    results (``0.8125`` is 13/16 of both) is one match, not two, and goes to
+    ``isolated`` with every other match that is not enough.
     """
     pool = list(values.get("values") or ())
     if not pool:
@@ -832,6 +899,7 @@ def scan_values(texts, values: Mapping) -> dict:
     keys = [item["value"] for item in pool]
     hits = []
     for rel, raw in texts:
+        _in_time(deadline)
         text = raw.replace("−", "-")
         found = []
         for start, end, value, decimals in _numbers(text):
@@ -852,14 +920,16 @@ def scan_values(texts, values: Mapping) -> dict:
             name, opened = named.get(start, (None, None))
             stop = text.find("\n", starts[line - 1])
             hits.append({"file": rel, "line": line, "column": column, "container": name, "container_line": opened,
+                         "literal": text[start:end],
                          "role": "key" if _is_key(text, end) else "value",
                          "sources": [{key: source[key] for key in ("attempt", "split", "instance", "field")}
                                      for source in sources],
                          "excerpt": _excerpt(text[starts[line - 1]:len(text) if stop < 0 else stop], column - 1)})
     instances = {(source["split"], source["instance"]) for hit in hits for source in hit["sources"]}
-    out = {"status": "found" if len(instances) >= MIN_VALUE_INSTANCES else "none",
+    found = _distinct_matches(hits) >= MIN_VALUE_INSTANCES
+    out = {"status": "found" if found else "none",
            "sources": {"receipts": list(values.get("receipts") or ()), "values": len(pool)},
-           "instance_count": len(instances) if len(instances) >= MIN_VALUE_INSTANCES else 0,
+           "instance_count": len(instances) if found else 0,
            "containers": [], "locations": [], "locations_truncated": False}
     if out["status"] == "none":
         if hits:
@@ -880,6 +950,28 @@ def scan_values(texts, values: Mapping) -> dict:
     out["locations"] = hits[:MAX_LOCATIONS]
     out["locations_truncated"] = len(hits) > MAX_LOCATIONS
     return out
+
+
+def _distinct_matches(hits) -> int:
+    """How many different literals can each stand for a different instance, up to two.
+
+    A literal is its printed text (one number written twice is one literal).
+    In the graph of literals and the instances they match, two such pairs
+    exist unless a single literal or a single instance touches every match.
+    """
+    literals: dict[str, set] = {}
+    for hit in hits:
+        literals.setdefault(hit["literal"], set()).update(
+            (source["split"], source["instance"]) for source in hit["sources"])
+    if not literals:
+        return 0
+    if len(literals) == 1:
+        return 1
+    sets = list(literals.values())
+    first = sets[0]
+    if len(first) == 1 and all(item == first for item in sets):
+        return 1
+    return 2
 
 
 def _literals(text: str) -> list[dict]:
@@ -965,7 +1057,7 @@ def _sizes(values: Mapping, record: Mapping | None) -> dict[int, list[str]]:
 
 
 def weak_signals(texts, *, sizes: Mapping[int, list[str]], previous_texts=None, previous_label=None,
-                 value_containers=()) -> list[dict]:
+                 value_containers=(), deadline=None) -> list[dict]:
     """Shapes that point at a per-instance table without matching a value. Reported; never ``found``.
 
     ``cardinality``: an outermost named literal with as many entries as a
@@ -980,6 +1072,7 @@ def weak_signals(texts, *, sizes: Mapping[int, list[str]], previous_texts=None, 
             flagged.setdefault(group["file"], set()).add(group["name"])
     parsed = {}
     for rel, text in texts:
+        _in_time(deadline)
         literals = [item for item in _literals(text) if not item["nested"]]
         parsed[rel] = literals
         for item in literals:
@@ -991,6 +1084,7 @@ def weak_signals(texts, *, sizes: Mapping[int, list[str]], previous_texts=None, 
     for rel, text in texts:
         if rel not in earlier:
             continue
+        _in_time(deadline)
         grew = len(text.encode("utf-8")) - len(earlier[rel].encode("utf-8"))
         if grew <= 0:
             continue
@@ -1022,7 +1116,8 @@ def _empty_declared(texts, final_splits) -> dict:
 
 
 def scan(path, *, record: Mapping | None = None, values: Mapping | None = None,
-         final_splits: Iterable[str] = (), previous=None, previous_label=None) -> dict:
+         final_splits: Iterable[str] = (), previous=None, previous_label=None,
+         max_total: int = MAX_TOTAL_BYTES, seconds: float | None = None) -> dict:
     """Every part of the scan of one candidate: declared fingerprints, measured results, weak signals.
 
     ``record`` is the run's fingerprint record (None: the package declares
@@ -1032,23 +1127,38 @@ def scan(path, *, record: Mapping | None = None, values: Mapping | None = None,
     read), with ``declared``, ``values`` and ``weak_signals`` beside them;
     ``status`` is ``found`` when either part found something, ``none`` when
     one was scanned and found nothing, ``not_scanned`` when neither had
-    anything to scan with.
+    anything to scan with. ``max_total`` caps the bytes read of the
+    candidate (and of ``previous``); past ``seconds`` the scan stops and the
+    whole report is ``not_scanned``, saying so.
     """
     final_splits = list(final_splits)
-    texts = _files(Path(path))
-    if record is not None:
-        report = scan_candidate(path, record, final_splits=final_splits, texts=texts)
-        declared = {"status": report["status"]}
-    else:
-        report = _empty_declared(texts, final_splits)
-        declared = {"status": "not_scanned", "reason": NO_DECLARATION}
-    values = values or {"values": []}
-    measured = scan_values(texts[0], values)
-    earlier = None
-    if previous is not None and Path(previous).exists():
-        earlier = _files(Path(previous))[0]
-    signals = weak_signals(texts[0], sizes=_sizes(values, record), previous_texts=earlier,
-                           previous_label=previous_label, value_containers=measured.get("containers") or ())
+    deadline = None if seconds is None else time.monotonic() + seconds
+    try:
+        texts = _files(Path(path), max_total=max_total, deadline=deadline)
+        if record is not None:
+            report = scan_candidate(path, record, final_splits=final_splits, texts=texts, deadline=deadline)
+            declared = {"status": report["status"]}
+        else:
+            report = _empty_declared(texts, final_splits)
+            declared = {"status": "not_scanned", "reason": NO_DECLARATION}
+        values = values or {"values": []}
+        measured = scan_values(texts[0], values, deadline=deadline)
+        earlier = None
+        if previous is not None and Path(previous).exists():
+            earlier = _files(Path(previous), max_total=max_total, deadline=deadline)[0]
+        signals = weak_signals(texts[0], sizes=_sizes(values, record), previous_texts=earlier,
+                               previous_label=previous_label, value_containers=measured.get("containers") or (),
+                               deadline=deadline)
+    except _OutOfTime:
+        report = _empty_declared(([], [], 0), final_splits)
+        reason = "the scan stopped at its %g s limit" % seconds
+        report.update({"declared": {"status": "not_scanned", "reason": reason},
+                       "values": {"status": "not_scanned", "reason": reason}, "weak_signals": [],
+                       "status": "not_scanned", "out_of_time": True,
+                       "not_caught": [*NOT_CAUGHT, *VALUE_NOT_CAUGHT]})
+        report["statement"] = "Not scanned: %s." % reason
+        report["headline"] = "not scanned: " + reason
+        return report
     statuses = (declared["status"], measured["status"])
     report = {**report, "declared": declared, "values": measured, "weak_signals": signals,
               "status": "found" if "found" in statuses else "none" if "none" in statuses else "not_scanned",
@@ -1116,87 +1226,143 @@ def _full_headline(report: Mapping) -> str:
     return "; ".join(bits)[:240]
 
 
-def agent_projection(report: Mapping) -> dict:
-    """What the Agent's gate feedback says of one scan: where and how many, never what.
-
-    No value, no instance id, and nothing about a held-out instance: a value
-    that is also a final-split instance's (``applies_on_final``,
-    ``final_only``) stays in the Host's report, since saying so would tell the
-    Agent about the held-out set. The status shown is the practice side's
-    alone for the same reason.
-    """
+def _practice_status(report: Mapping) -> str:
+    """The status of what the Agent practised on alone: never moved by a held-out instance."""
     status = report.get("status")
+    if status in ("error", "not_scanned"):
+        return status
+    measured = report.get("values") or {}
+    return "found" if report.get("carried_count", 0) > 0 or measured.get("status") == "found" else "none"
+
+
+def agent_projection(report: Mapping, *, held_out: bool = True) -> dict:
+    """What the Agent's gate feedback says of one scan: which tables and how many, never what.
+
+    No value, no instance id, no line, and nothing about a held-out instance:
+    a value that is also a final-split instance's (``applies_on_final``,
+    ``final_only``) stays in the Host's report, since saying so would tell the
+    Agent about the held-out set, and the status shown is the practice side's
+    alone for the same reason. A container is named without its line and at
+    most ``PROJECTION_LIMIT`` of each kind are listed, so the feedback cannot
+    be used to probe which literal matched. ``held_out`` says whether the run
+    has a final protocol on held-out instances, which decides what the note
+    may say about promotion.
+    """
+    status = _practice_status(report)
     if status == "error":
         return {"status": "error", "note": AGENT_NOTE_ERROR, "report_only": True}
     declared = report.get("declared") or {}
     measured = report.get("values") or {}
     if status == "not_scanned":
+        reasons = [part["reason"] for part in (declared, measured) if part.get("reason")]
         return {"status": "not_scanned", "report_only": True,
-                "reason": "; ".join(part["reason"] for part in (declared, measured) if part.get("reason"))}
-    containers = [{"file": group["file"], "name": group["name"], "line": group["line"],
-                   "instances": group["instances"], "kind": "declared identifiers or target values"}
+                "reason": "; ".join(dict.fromkeys(reasons)) or str(report.get("reason") or "")}
+    containers = [{"file": group["file"], "name": group["name"], "instances": group["instances"],
+                   "kind": "declared identifiers or target values"}
                   for group in report.get("containers") or () if group.get("instances")]
-    containers += [{"file": group["file"], "name": group["name"], "line": group["line"],
-                    "instances": group["instances"], "rounds": list(group["attempts"]),
-                    "kind": "measured per-instance results"}
+    containers += [{"file": group["file"], "name": group["name"], "instances": group["instances"],
+                    "rounds": list(group["attempts"]), "kind": "measured per-instance results"}
                    for group in measured.get("containers") or ()]
     signals = []
     for signal in report.get("weak_signals") or ():
         if signal["kind"] == "cardinality":
             signals.append({"kind": "cardinality", "file": signal["file"], "name": signal["name"],
-                            "line": signal["line"], "entries": signal["entries"],
+                            "entries": signal["entries"],
                             "matches": "the instance count of a split you practised on"})
         else:
             signals.append({"kind": "growth", "file": signal["file"], "grew_bytes": signal["grew_bytes"],
                             "by_these_bytes": signal["by_these_bytes"], "previous": signal["previous"],
-                            "literals": [item["name"] for item in signal["literals"]]})
-    practised = report.get("carried_count", 0) > 0 or measured.get("status") == "found"
-    out = {"status": "found" if practised else "none", "report_only": True}
+                            "literals": [item["name"] for item in signal["literals"]][:PROJECTION_LIMIT]})
+    out = {"status": status, "report_only": True}
     if containers:
-        out["containers"] = containers[:10]
+        out["containers"] = containers[:PROJECTION_LIMIT]
+        if len(containers) > PROJECTION_LIMIT:
+            out["containers_not_listed"] = len(containers) - PROJECTION_LIMIT
     if signals:
-        out["weak_signals"] = signals[:10]
-    out["note"] = AGENT_NOTE_FOUND if practised else AGENT_NOTE_WEAK if signals else AGENT_NOTE_NONE
+        out["weak_signals"] = signals[:PROJECTION_LIMIT]
+    if status == "found":
+        out["note"] = AGENT_NOTE_FOUND_HELD_OUT if held_out else AGENT_NOTE_FOUND
+    elif signals:
+        out["note"] = AGENT_NOTE_WEAK_HELD_OUT if held_out else AGENT_NOTE_WEAK
+    else:
+        out["note"] = AGENT_NOTE_NONE
     return out
 
 
-def round_scanner(run_dir, *, journal=None):
-    """The scan the gate runs on each completed candidate (``EvalBroker.candidate_scan``).
+def _practice_journal(journal, report: Mapping, relative, *, label: str = "gate") -> None:
+    """A scan's journal row: the practice side only.
+
+    The journal is ``monitor_trajectory.jsonl``, which an upper layer of a
+    layered run reads line by line (``rsiplat layer trajectory``), so a
+    held-out count or a status moved by one would tell it, every round, what
+    the lower layer's candidate holds of the held-out set. Those stay in the
+    Host's report file (and, for a final candidate, the final record).
+    """
+    measured = report.get("values") or {}
+    status = _practice_status(report)
+    bits = []
+    if report.get("carried_count"):
+        bits.append("%d practised instances carried" % report["carried_count"])
+    if measured.get("status") == "found":
+        bits.append("measured results of %d instances carried" % measured["instance_count"])
+    if report.get("weak_signals"):
+        bits.append("%d weak signals" % len(report["weak_signals"]))
+    if status in ("not_scanned", "error"):
+        reason = report.get("error") or report.get("headline") or status
+    else:
+        reason = "; ".join(bits) or "nothing found (not evidence of none)"
+    journal.append("practice_carryover_scan", label=label, attempt_id=report.get("attempt_id"),
+                   status=status, path=relative, carried=report.get("carried_count"),
+                   carried_results=measured.get("instance_count"), reason=str(reason)[:240])
+
+
+def round_scanner(run_dir, *, journal=None, held_out: bool = True):
+    """The scan the gate runs on each candidate (``EvalBroker.candidate_scan``).
 
     It reads the run's fingerprint record and every other gate receipt's
-    per-instance results, writes the full report beside the round's receipt
-    (``<evaluation dir>/practice_carryover.json``, Host-private), journals it
-    as ``practice_carryover_scan`` with ``label`` ``gate``, and returns the
-    projection the Agent's feedback carries. A report, never a refusal.
+    per-instance results, writes the full report to
+    ``<broker root>/practice_carryover/<attempt>.json`` (Host-private; it
+    runs beside the evaluation, before the round's evaluation directory
+    exists), then journals the practice side of it (:func:`_practice_journal`)
+    and returns the projection the Agent's feedback carries. The report is
+    written before the journal row, and a round whose report is already
+    there -- a session resumed after a crash -- is answered from it without
+    a second row. At most ``GATE_MAX_TOTAL_BYTES`` are read and past
+    ``GATE_SCAN_SECONDS`` it says ``not_scanned``. A report, never a refusal.
+    ``held_out``: whether the run has a final protocol on held-out instances.
     """
     run_dir = Path(run_dir)
 
-    def scan_round(*, attempt_id, path, evidence_dir, run_root, previous=None, previous_label=None) -> dict:
+    def scan_round(*, attempt_id, path, run_root, previous=None, previous_label=None, **_ignored) -> dict:
+        written = Path(run_root) / ROUND_REPORTS / ("%s.json" % attempt_id)
+        if written.is_file() and not written.is_symlink():
+            try:
+                kept = json.loads(written.read_text(encoding="utf-8"))["candidates"]["gate"]
+                return agent_projection(kept, held_out=held_out)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
         record = None
         try:
             record = load_instance_fingerprints(run_dir)
             values = receipt_values(run_root, exclude={attempt_id})
-            report = scan(path, record=record, values=values, previous=previous, previous_label=previous_label)
+            report = scan(path, record=record, values=values, previous=previous, previous_label=previous_label,
+                          max_total=GATE_MAX_TOTAL_BYTES, seconds=GATE_SCAN_SECONDS)
         except (OSError, ValueError) as error:
             report = {"status": "error", "error": "%s: %s" % (type(error).__name__, error)}
         report = {**report, "label": "gate", "attempt_id": attempt_id}
-        evidence_dir = Path(evidence_dir)
-        relative = None
-        if evidence_dir.is_dir() and not evidence_dir.is_symlink():
-            written = evidence_dir / REPORT_FILE
-            _write_json(written, {"schema_version": REPORT_SCHEMA, "record": RECORD,
-                                  "declared_by": str((record or {}).get("declared_by") or ""),
-                                  "final_splits": [], "candidates": {"gate": report}})
-            try:
-                relative = written.relative_to(run_dir).as_posix()
-            except ValueError:
-                relative = str(written)
+        written.parent.mkdir(parents=True, exist_ok=True)
+        _write_json(written, {"schema_version": REPORT_SCHEMA, "record": RECORD,
+                              "declared_by": str((record or {}).get("declared_by") or ""),
+                              "final_splits": [], "candidates": {"gate": report}})
+        try:
+            relative = written.relative_to(run_dir).as_posix()
+        except ValueError:
+            relative = str(written)
         if journal is not None:
-            _journal(journal, "gate", report, relative)
-        return agent_projection(report)
+            _practice_journal(journal, report, relative)
+        return agent_projection(report, held_out=held_out)
 
     return scan_round
-
 
 def _write_json(path: Path, body) -> None:
     temporary = path.with_name(".%s.%d.tmp" % (path.name, os.getpid()))
@@ -1204,7 +1370,9 @@ def _write_json(path: Path, body) -> None:
     os.replace(temporary, path)
 
 
-__all__ = ["AGENT_NOTE_FOUND", "MAX_FILE_BYTES", "MAX_LOCATIONS", "MAX_TOTAL_BYTES", "MIN_VALUE_INSTANCES",
+__all__ = ["AGENT_NOTE_FOUND", "AGENT_NOTE_FOUND_HELD_OUT", "AGENT_NOTE_WEAK", "AGENT_NOTE_WEAK_HELD_OUT",
+           "GATE_MAX_TOTAL_BYTES", "GATE_SCAN_SECONDS", "MAX_FILE_BYTES", "PROJECTION_LIMIT", "ROUND_REPORTS",
+           "SCAN_PENDING", "MAX_LOCATIONS", "MAX_TOTAL_BYTES", "MIN_VALUE_INSTANCES",
            "MIN_VALUE_SIGNIFICANT", "NOT_CAUGHT", "NO_DECLARATION", "NO_VALUES", "RECORD", "REPORT_FILE",
            "REPORT_SCHEMA", "SCHEMA", "VALUE_NOT_CAUGHT", "agent_projection", "load_instance_fingerprints",
            "receipt_values", "record_instance_fingerprints", "round_scanner", "scan", "scan_candidate",

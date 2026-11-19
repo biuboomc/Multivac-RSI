@@ -365,6 +365,16 @@ def test_fixed_formal_uses_only_the_frozen_agent_selection(tmp_path, monkeypatch
             "submit", "final_evaluation_completed"} <= set(names)
     state = json.loads((run / "formal_evaluation/selected/backend_state.json").read_text())
     assert state["receipt"]["model_fingerprint"] == digest
+    # The carryover report of a plugin's own final is the Host's, never a
+    # ``final_evaluation`` the result would read as the held-out record
+    # instead of ``formal_evaluation``, losing selected and the baseline.
+    assert not (run / "final_evaluation").exists()
+    assert (run / "control/practice_carryover.json").is_file()
+    assert result["practice_carryover"]["report"] == "control/practice_carryover.json"
+    from rsiplat.run_result import _held_out, _Paths
+    held = _held_out(run, result, _Paths(run))
+    assert held["root"] == "formal_evaluation"
+    assert held["selected"] is not None or held["baselines"]
     handle_id = state['id']
     host.resumed = True
     resumed_result = task.finalize(host, package, {'ok': True})

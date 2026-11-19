@@ -140,10 +140,14 @@ see: the task package's ``extra.known_gameable_surface``, verbatim, and -- when
 the evaluation plugin recorded what identifies each instance -- what every
 final candidate carries of the instances the Agent practised on
 (:mod:`rsiplat.practice_carryover`), written to
-``final_evaluation/practice_carryover.json`` and journalled as
+``final_evaluation/practice_carryover.json`` (``control/practice_carryover.json``
+when the plugin runs its own final) and journalled as
 ``practice_carryover_scan`` -- and each gate round's candidate the same way,
-beside that round's receipt, with a projection in the Agent's feedback. Both are reports: neither changes a score or a
-selection, and a scan that cannot run is recorded as such, never raised.
+in ``heval/practice_carryover/<attempt>.json``, with a projection in the
+Agent's feedback. Journal rows carry the practice side only; anything about a
+held-out instance stays in the report files. Both are reports: neither
+changes a score or a selection, and a scan that cannot run is recorded as
+such, never raised.
 
 Path references inside options use explicit roots:
   package:<rel>    file inside the selected task package
@@ -1322,8 +1326,10 @@ class ConfiguredTaskSetup:
         # practice instances, and its feedback says so -- a report, never a
         # refusal (``rsiplat.practice_carryover.round_scanner``).
         from rsiplat import practice_carryover
+        held_out = self.final_config is not None or getattr(self.plugin, "final", None) is not None
         self.broker.candidate_scan = practice_carryover.round_scanner(host.run_dir,
-                                                                      journal=host.trajectory_journal())
+                                                                      journal=host.trajectory_journal(),
+                                                                      held_out=held_out)
         for reference_id, spec in self.references_config.items():
             source = self._resolve(spec["from"])
             if "as" in spec:
@@ -1746,8 +1752,12 @@ class ConfiguredTaskSetup:
                 candidates.append({"label": label, "path": designated.source_path,
                                    "attempt_id": designated.attempt_id,
                                    "candidate_sha256": designated.candidate_sha256})
+            # A plugin's own final (no final protocol here) keeps the report
+            # in a Host directory: ``final_evaluation`` is the held-out record
+            # ``run_result`` reads first, and must exist only when it is one.
+            root = "final_evaluation" if self.final_config is not None else "control"
             found = practice_carryover.scan_final_candidates(run_dir, candidates, final_splits=final_splits,
-                                                             journal=host.trajectory_journal())
+                                                             journal=host.trajectory_journal(), receipt_root=root)
         except Exception as error:  # noqa: BLE001 -- a report that failed must not take the scores with it
             reason = "%s: %s" % (type(error).__name__, error)
             host.trajectory_journal().append("practice_carryover_scan", ok=False, status="error", error=reason)
