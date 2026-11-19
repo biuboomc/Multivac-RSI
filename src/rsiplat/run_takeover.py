@@ -598,8 +598,16 @@ class Heartbeat:
             pass
 
     def stop(self) -> None:
+        """Stop beating. Safe on a heartbeat that never started.
+
+        ``join`` on an unstarted thread raises ``RuntimeError``, and this is
+        called from the teardown that also has to give the directory back --
+        where one raise costs the release, and an unreleased record blocks the
+        next controller with a process that is already gone.
+        """
         self._stop.set()
-        self._thread.join(timeout=5)
+        if self._thread.ident is not None:
+            self._thread.join(timeout=5)
 
     def _tick(self) -> None:
         while not self._stop.wait(self.interval_s):

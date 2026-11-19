@@ -150,6 +150,9 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   目录要等到所有还会往里写的拆除动作（service、setup、monitor 的 close，episode 的 `outcome.json`）
   都做完才算放开，而且**其中任何一个抛异常也要放开**——不放开的话，下一个控制器会被一份
   进程已经不在的记录拦住。
+  **停心跳和交还目录是两件事，各自一个 `try`**：原先它们在同一个 `try` 里，
+  `heartbeat.stop()` 一抛就把交还一起吞掉，记录永远停在"有人握着"。
+  （`Heartbeat.stop()` 自己也不再对一个没起来的线程 `join`——那会抛 `RuntimeError`。）
   放早了，接管者可能在前任还在写的时候启动，而前任的 `monitor_result.json` 会盖在接管者的结果上。
   **已经失去目录的时候，这两个 monitor 文件干脆一个都不写**（`RuntimeObserver.disown`）。
   其余的拆除写入（`host.close`、`setup.close`、episode 的 `outcome.json`）还没有过所有权检查。

@@ -1229,8 +1229,12 @@ def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
         try:
             _record_run_result(config, heartbeat=heartbeat)
         finally:
-            heartbeat.stop()
-            release_ownership(config.run_dir)
+            try:
+                heartbeat.stop()
+            finally:
+                # Whatever stopping the beat did: the claim goes back, or no
+                # controller can take this chain's directory again.
+                release_ownership(config.run_dir)
 
 
 def _run_generations(config: RunConfig, *, adapter_registry=None):
@@ -2048,18 +2052,25 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 try:
                     _record_run_result(config, heartbeat=heartbeat)
                 finally:
+                    # Last of all, and whatever went wrong above: this
+                    # directory is only free once everything that writes into
+                    # it has finished, and it must be freed even if one of
+                    # those writes raised. Released any earlier, a successor
+                    # could start while this controller was still closing its
+                    # service, its setup and its monitor -- and the monitor's
+                    # own result would then land on top of the successor's.
+                    # Left unreleased, the next controller is refused by a
+                    # record whose process is gone.
                     try:
-                        # Last of all, and whatever went wrong above: this
-                        # directory is only free once everything that writes into
-                        # it has finished, and it must be freed even if one of
-                        # those writes raised. Released any earlier, a successor
-                        # could start while this controller was still closing its
-                        # service, its setup and its monitor -- and the monitor's
-                        # own result would then land on top of the successor's.
-                        # Left unreleased, the next controller is refused by a
-                        # record whose process is gone.
                         if heartbeat is not None:
                             heartbeat.stop()
+                    except Exception:
+                        # Its own try: stopping the beat and giving the
+                        # directory back are two things, and the second is the
+                        # one nobody else can do afterwards. Together, a raise
+                        # from ``stop`` left the record held forever.
+                        pass
+                    try:
                         from rsiplat.run_takeover import release_ownership
                         release_ownership(config.run_dir)
                     except Exception:
