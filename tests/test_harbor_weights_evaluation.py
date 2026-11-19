@@ -561,10 +561,10 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
         (jobs/"config.json").write_text(json.dumps({"agent":{"kwargs":{"llm_kwargs":{"api_key":key}}}}))
         (jobs/"result.json").write_bytes(b"\xff binary with "+key.encode()+b" in it")
         return SimpleNamespace(returncode=0)
-    monkeypatch.setattr(hw.subprocess,"run",job)
+    monkeypatch.setattr(hw,"run_as_group",job)
     scores=scorer._score(tmp_path/"candidate",purpose="candidate")
     assert scores["proxy_prompts"]=={"requests":3,"truncated":2,"system_kept":1,"system_refused":1,"failed":1,
-                                     "finish_reasons":{"stop":1,"length":1},"completion_tokens_total":4196,
+                                     "finish_reasons":{"length":1,"stop":1},"completion_tokens_total":4196,
                                      "completion_tokens_max":4096,"prompt_tokens_max":61439}
     evidence=Host.run_dir/"heval"/scores["generation"]
     assert json.loads((evidence/"candidate.json").read_text())["proxy_prompts"]==scores["proxy_prompts"]
@@ -628,16 +628,17 @@ def test_the_runner_is_told_which_process_is_its_controller(tmp_path,monkeypatch
     monkeypatch.setattr(scorer,"_host_proxy",
                         lambda *args,**kwargs:(None,"http://127.0.0.1:9/v1"))
     def job(argv,**kwargs):
-        seen["argv"],seen["session"]=list(argv),kwargs.get("start_new_session")
+        seen["argv"],seen["timeout"]=list(argv),kwargs.get("timeout_s")
         Path(argv[argv.index("--output")+1]).write_text(json.dumps({"harbor_score":0.5,"n_total":4,
                                                                     "n_errored_trials":0}))
         return SimpleNamespace(returncode=0)
-    monkeypatch.setattr(hw.subprocess,"run",job)
+    monkeypatch.setattr(hw,"run_as_group",job)
     scorer._score(tmp_path/"candidate",purpose="candidate")
     import os as _os
     assert seen["argv"][seen["argv"].index("--parent-pid")+1]==str(_os.getpid())
-    # And in its own session, so the group the watchdog ends is its own.
-    assert seen["session"] is True
+    # Started through run_as_group, which owns the session and the group kill;
+    # that it really takes grandchildren down is a real-process test above.
+    assert seen["timeout"]==scorer.execution_timeout_s
 
 
 def test_the_summary_says_how_many_calls_ended_at_the_output_cap(tmp_path):
@@ -864,7 +865,8 @@ def test_the_aime26_evaluations_serve_text_only(name):
 
 
 
-@pytest.mark.parametrize("arg",["--host","--host=0.0.0.0","--port","--port=9000","--host_","--port"])
+@pytest.mark.parametrize("arg",["--host","--host=0.0.0.0","--port","--port=9000","--host_","--port",
+                               "--hos","--po","--uds","--ud","--uds=/tmp/s.sock","--hos=0.0.0.0"])
 def test_serve_args_may_not_move_where_the_server_listens(tmp_path,arg):
     """vLLM takes the last value, and server_args comes after: a configured --host would undo the binding."""
     import rsiplat_evals_harbor.harbor_weights as hw
@@ -895,6 +897,105 @@ def test_the_configuration_refuses_a_listener_argument_before_anything_runs():
     # And an unrelated one is still accepted.
     HarborWeightsEvaluation(**options,serve={"image":"img@sha256:"+"0"*64,
                                              "server_args":["--gpu-memory-utilization","0.9"]})
+
+
+def _leader_with_a_child(tmp_path, name):
+    """A process in its own session that starts one child and records its pid."""
+    import subprocess
+    import sys
+    import time
+    script,pids=tmp_path/(name+".py"),tmp_path/(name+".pid")
+    script.write_text("import subprocess,sys,time\n"
+                      "child=subprocess.Popen(['sleep','120'])\n"
+                      "open(sys.argv[1],'w').write('%d %d' % (__import__('os').getpid(), child.pid))\n"
+                      "time.sleep(120)\n")
+    process=subprocess.Popen([sys.executable,str(script),str(pids)],start_new_session=True)
+    for _ in range(200):
+        if pids.is_file() and len(pids.read_text().split())==2:
+            break
+        time.sleep(0.05)
+    leader,child=(int(part) for part in pids.read_text().split())
+    return process,leader,child
+
+
+def _gone(pid,within_s=15):
+    import os
+    import time
+    deadline=time.monotonic()+within_s
+    while time.monotonic()<deadline:
+        try:
+            os.kill(pid,0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_ending_a_group_takes_the_grandchildren(tmp_path):
+    """The runner's own session puts its trials outside any kill aimed at the runner."""
+    import os
+    import signal
+    import rsiplat_evals_harbor.harbor_weights as hw
+    process,leader,child=_leader_with_a_child(tmp_path,"leader")
+    try:
+        sent=hw.end_process_group(os.getpgid(process.pid),grace_s=0.5)
+        assert sent and sent[0]==signal.SIGTERM
+        assert _gone(child),"the trial outlived the kill"
+        assert _gone(leader) or process.poll() is not None
+    finally:
+        process.wait(timeout=15)
+
+
+def test_a_runner_that_times_out_does_not_leave_its_trials_running(tmp_path):
+    """subprocess.run's own timeout kills the leader and returns; this must not."""
+    import os
+    import subprocess
+    import sys
+    import rsiplat_evals_harbor.harbor_weights as hw
+    script,pids=tmp_path/"slow.py",tmp_path/"slow.pid"
+    script.write_text("import os,subprocess,sys,time\n"
+                      "child=subprocess.Popen(['sleep','120'])\n"
+                      "open(sys.argv[1],'w').write('%d %d' % (os.getpid(), child.pid))\n"
+                      "time.sleep(120)\n")
+    with (tmp_path/"job.log").open("w") as log:
+        with pytest.raises(subprocess.TimeoutExpired):
+            hw.run_as_group([sys.executable,str(script),str(pids)],stdout=log,env=dict(os.environ),
+                            timeout_s=3,grace_s=0.5)
+    leader,child=(int(part) for part in pids.read_text().split())
+    assert _gone(child),"the trial outlived its timed-out runner"
+    assert _gone(leader)
+
+
+def test_a_probe_that_cannot_run_fails_rather_than_holding_the_card(tmp_path):
+    """Waited out, an unrunnable probe costs the whole readiness deadline to learn nothing."""
+    from types import SimpleNamespace
+    import rsiplat_evals_harbor.harbor_weights as hw
+    class Compute:
+        answer=SimpleNamespace(exit_code=1,stdout="")
+        def connect_exec(self,lease,argv,timeout_s):return self.answer
+    compute=Compute()
+    probe=hw.LeaseLoopbackProbe(compute,"lease","/opt/py",tolerate=2)
+    for _ in range(2):
+        with pytest.raises(OSError):
+            probe("http://127.0.0.1:8000/v1/models")
+    with pytest.raises(hw.ProbeUnavailable):
+        probe("http://127.0.0.1:8000/v1/models")
+    # Connecting to nothing is the loading state and is never a hard failure,
+    # however long it goes on; and one answer clears the count.
+    waiting=hw.LeaseLoopbackProbe(compute,"lease","/opt/py",tolerate=0)
+    compute.answer=SimpleNamespace(exit_code=0,stdout="0\n")
+    for _ in range(5):
+        with pytest.raises(OSError):
+            waiting("http://127.0.0.1:8000/v1/models")
+    counted=hw.LeaseLoopbackProbe(compute,"lease","/opt/py",tolerate=1)
+    compute.answer=SimpleNamespace(exit_code=1,stdout="")
+    with pytest.raises(OSError):
+        counted("http://127.0.0.1:8000/v1/models")
+    compute.answer=SimpleNamespace(exit_code=0,stdout="200\n")
+    assert counted("http://127.0.0.1:8000/v1/models").status==200
+    compute.answer=SimpleNamespace(exit_code=1,stdout="")
+    with pytest.raises(OSError):
+        counted("http://127.0.0.1:8000/v1/models")
 
 
 def test_the_serving_command_owns_the_variables_its_cache_manager_needs(tmp_path):

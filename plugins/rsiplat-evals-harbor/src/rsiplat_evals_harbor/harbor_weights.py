@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import shlex
+import signal
 import json
 import os
 import shutil
@@ -85,8 +86,9 @@ MODALITY_SERVER_ARGS = ("--language-model-only", "--no-language-model-only", "--
 #: takes the last value for an option, and ``server_args`` is placed after these,
 #: so a configured ``--host 0.0.0.0`` would silently undo that binding and a
 #: configured ``--port`` would point the readiness probe and the proxy at a port
-#: nothing listens on -- a card held until the readiness deadline.
-LISTENER_SERVER_ARGS = ("--host", "--port")
+#: nothing listens on -- a card held until the readiness deadline. ``--uds``
+#: moves the server to a Unix socket, where neither reaches it at all.
+LISTENER_SERVER_ARGS = ("--host", "--port", "--uds")
 
 
 def _vllm_option_name(arg):
@@ -96,12 +98,18 @@ def _vllm_option_name(arg):
 
 
 def check_server_args(serve):
-    """Refuse ``serve.server_args`` that would move where the server listens."""
+    """Refuse ``serve.server_args`` that would move where the server listens.
+
+    By prefix, because argparse accepts any unambiguous abbreviation of a long
+    option: ``--hos 0.0.0.0`` is ``--host 0.0.0.0`` to the server and was not
+    to this check.
+    """
     for arg in (serve or {}).get("server_args") or []:
-        if _vllm_option_name(arg) in LISTENER_SERVER_ARGS:
+        name = _vllm_option_name(arg)
+        if len(name) > 2 and any(reserved.startswith(name) for reserved in LISTENER_SERVER_ARGS):
             raise ValueError("serve.server_args may not set %s: the evaluation decides where the server "
-                             "listens, and vLLM's parser would take the configured value instead"
-                             % str(arg).split("=", 1)[0])
+                             "listens, and vLLM's parser would take the configured value instead (it reads "
+                             "an abbreviation as the option it abbreviates)" % str(arg).split("=", 1)[0])
 
 
 def input_modality_args(serve):
@@ -123,6 +131,62 @@ def input_modality_args(serve):
             raise ValueError(f"serve.input_modalities and server_args {str(arg).split('=', 1)[0]} both decide "
                              "which inputs the server accepts; declare one of them")
     return list(TEXT_ONLY_SERVER_ARGS) if declared == ["text"] else []
+
+
+#: How long a process group gets to end on SIGTERM before it is killed.
+GROUP_GRACE_S = 15.0
+
+
+def end_process_group(pgid, *, grace_s=GROUP_GRACE_S, sleep=time.sleep):
+    """SIGTERM a whole process group, give it ``grace_s``, then SIGKILL it.
+
+    The runner leads its own session so that its parent watchdog can end the
+    trials when the controller dies without unwinding. That same session puts
+    the trials outside every kill aimed at the runner: ``subprocess.run``'s
+    timeout, and ``Popen.kill``, signal the leader only, so a timed-out
+    evaluation left its trials running, writing records and spending the model.
+
+    Returns the signals it sent. A group that is already gone is not an error:
+    the point is that nothing of it is left, not that something had to be
+    killed.
+    """
+    sent = []
+    for signal_number, wait in ((signal.SIGTERM, True), (signal.SIGKILL, False)):
+        try:
+            os.killpg(pgid, signal_number)
+        except (ProcessLookupError, PermissionError):
+            break
+        sent.append(signal_number)
+        if wait and grace_s > 0:
+            # Harbor deletes the environments it created while it unwinds, and
+            # a trial mid-call will not finish that, so the wait is bounded.
+            sleep(grace_s)
+    return sent
+
+
+def run_as_group(argv, *, stdout, env, timeout_s, input_text=None, grace_s=GROUP_GRACE_S):
+    """Run ``argv`` in its own session and leave nothing of its group behind.
+
+    ``subprocess.run`` would kill the leader on timeout and return, which with
+    ``start_new_session`` leaves the children. This ends the group on every way
+    out -- timeout, a raise from the caller's own stack, or a clean exit, since
+    a child the leader forgot is still spending the card.
+    """
+    process = subprocess.Popen(argv, stdout=stdout, stderr=subprocess.STDOUT, env=env,
+                               stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                               text=input_text is not None, start_new_session=True)
+    # Read before the leader can be reaped: afterwards its pgid is unknowable
+    # and the children would have no name to be killed by.
+    pgid = os.getpgid(process.pid)
+    try:
+        process.communicate(input_text, timeout=timeout_s)
+    except BaseException:
+        end_process_group(pgid, grace_s=grace_s)
+        process.wait()
+        raise
+    finally:
+        end_process_group(pgid, grace_s=0)
+    return process
 
 
 def redact_in_tree(root, secret, replacement=b"[redacted]"):
@@ -187,6 +251,17 @@ def redact_in_tree(root, secret, replacement=b"[redacted]"):
     return changed
 
 
+class ProbeUnavailable(Exception):
+    """The readiness probe itself could not run, so readiness is unknowable.
+
+    Raised rather than reported as "not answering": the second would be waited
+    out to the readiness deadline, holding a card for an hour and a half to
+    learn nothing. Neither :func:`rsiplat.serve.health_check_serve` nor
+    :func:`rsiplat.serve.wait_serve_healthy` catches this, so it ends the
+    evaluation and releases the lease.
+    """
+
+
 class LeaseLoopbackProbe:
     """A ``urlopen`` stand-in that GETs from inside the lease.
 
@@ -194,8 +269,11 @@ class LeaseLoopbackProbe:
     which is the point of binding it there -- so readiness is observed on the
     worker, over the same lease channel everything else uses. An OSError is
     what :func:`rsiplat.serve.health_check_serve` reads as "nothing answered
-    yet"; a probe that cannot run at all is also not a verdict about the
-    service, and the deadline still bounds the wait.
+    yet", which is the right reading while weights load. A probe that cannot
+    be run at all says nothing about the service, so after ``tolerate``
+    consecutive failures of the channel itself it raises
+    :class:`ProbeUnavailable` instead of being waited out; a few are tolerated
+    because one exec failing is not the same as the channel being gone.
     """
 
     PROBE = ("import sys,urllib.request\n"
@@ -217,18 +295,33 @@ class LeaseLoopbackProbe:
         def __exit__(self, *_):
             return False
 
-    def __init__(self, compute, lease, python="python3"):
+    def __init__(self, compute, lease, python="python3", tolerate=2):
         self.compute, self.lease, self.python = compute, lease, python
+        self.tolerate, self.failures = int(tolerate), 0
+
+    def _unavailable(self, why):
+        self.failures += 1
+        if self.failures > self.tolerate:
+            raise ProbeUnavailable("the in-lease readiness probe could not run %d times: %s"
+                                   % (self.failures, why))
+        raise OSError(why)
 
     def __call__(self, target, timeout=5.0):
-        result = self.compute.connect_exec(
-            self.lease, [self.python, "-c", self.PROBE, str(target), str(float(timeout))],
-            timeout_s=max(30.0, float(timeout) + 20.0))
+        try:
+            result = self.compute.connect_exec(
+                self.lease, [self.python, "-c", self.PROBE, str(target), str(float(timeout))],
+                timeout_s=max(30.0, float(timeout) + 20.0))
+        except Exception as error:  # the channel, not the service
+            self._unavailable("%s: %s" % (type(error).__name__, error))
         if result.exit_code != 0:
-            raise OSError("the in-lease readiness probe could not run (exit %s)" % result.exit_code)
+            self._unavailable("exit %s" % result.exit_code)
         lines = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
-        status = int(lines[-1]) if lines and lines[-1].isdigit() else 0
+        if not (lines and lines[-1].isdigit()):
+            self._unavailable("the probe printed no status")
+        self.failures = 0
+        status = int(lines[-1])
         if not status:
+            # Connected to nothing yet: the weights are still loading.
             raise OSError("nothing answered on the worker's loopback")
         return self.Answer(status)
 
@@ -740,12 +833,12 @@ class HarborWeightsScorer:
                     # Its own session, so the runner leads a process group: the
                     # controller's stop path can ``os._exit`` without unwinding,
                     # and the runner's own parent watchdog then ends the group
-                    # rather than leave trials running and writing.
-                    result = subprocess.run(runner + (["--access-key-stdin"] if access_key else []),
-                                            stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True,
-                                            input=(access_key + "\n") if access_key else None, text=bool(access_key),
-                                            **({} if access_key else {"stdin": subprocess.DEVNULL}),
-                                            timeout=self.execution_timeout_s)
+                    # rather than leave trials running and writing. The same
+                    # session is why this cannot be ``subprocess.run``, whose
+                    # timeout kills the leader and leaves the trials.
+                    result = run_as_group(runner + (["--access-key-stdin"] if access_key else []),
+                                          stdout=log, env=env, timeout_s=self.execution_timeout_s,
+                                          input_text=(access_key + "\n") if access_key else None)
                 finally:
                     # Before the scores, the trial records or the log are read:
                     # a failed scrub fails the evaluation rather than leave the

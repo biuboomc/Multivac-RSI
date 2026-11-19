@@ -207,7 +207,9 @@ def test_every_request_is_logged_with_what_its_cut_did(upstream,codec,tmp_path):
     assert [(r["truncated"],r["system_tokens"],r.get("error")) for r in rows]==[
         (False,0,None),(True,len("<|im_start|>system\n"+"S"*60+"<|im_end|>\n<|im_start|>user\n"),None),
         (True,0,"PromptHeadError")]
-    assert proxy_prompts(log)=={"requests":3,"truncated":2,"system_kept":1,"system_refused":1,"failed":1}
+    assert proxy_prompts(log)=={"requests":3,"truncated":2,"system_kept":1,"system_refused":1,"failed":1,
+                                "finish_reasons":{"stop":2},"completion_tokens_total":6,
+                                "completion_tokens_max":3,"prompt_tokens_max":400}
 
 
 def test_an_empty_key_on_stdin_refuses_to_start(tmp_path,monkeypatch):
