@@ -172,6 +172,46 @@ def _file_sha256(path):
     return digest.hexdigest()
 
 
+#: Compiled Python is a by-product of reading a prepared source, never part of its
+#: content. A checker is Python, and anything that imports it -- a local reference
+#: run, a lease that mounts the source, an operator reading it -- drops
+#: ``__pycache__`` beside it. The platform only ever reads a prepared source, so it
+#: cannot be the thing that keeps that directory clean, and it must not treat the
+#: directory as data: a stray ``.pyc`` under ``checker/`` refused the whole launch
+#: ("source file differs from its checksum"), because ``_verify_checksums`` walked
+#: every file and nothing had pinned the bytecode. It also moved the frozen checker
+#: digest, and ``stage`` copied it into the Agent's own view. So every place that
+#: digests, pins or copies a prepared source leaves compiled Python out, and the
+#: one rule lives here.
+_BYTECODE_SUFFIXES = (".pyc", ".pyo")
+
+#: What a copy of a prepared source tree leaves behind; the same rule as ``is_bytecode``.
+IGNORE_BYTECODE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+
+
+def is_bytecode(relative):
+    """Whether a path inside a prepared source is compiled Python rather than content."""
+    relative = PurePosixPath(Path(relative).as_posix())
+    return "__pycache__" in relative.parts or relative.suffix in _BYTECODE_SUFFIXES
+
+
+def source_files(folder):
+    """Every entry under a prepared source folder, compiled Python aside."""
+    folder = Path(folder)
+    return [item for item in sorted(folder.rglob("*")) if not is_bytecode(item.relative_to(folder))]
+
+
+def source_identity(path):
+    """``path_identity`` of a prepared source tree, ignoring compiled Python.
+
+    A copy made with ``IGNORE_BYTECODE`` has none, so its plain ``path_identity``
+    equals this digest -- which is what lets ``freeze`` verify the frozen copy
+    against a digest taken from a source that may have collected bytecode since.
+    """
+    from rsiplat.artifacts import path_identity
+    return path_identity(path, skip=is_bytecode)
+
+
 def _require(raw, allowed, required, label):
     if not isinstance(raw, dict):
         raise ValueError(label + " must be an object")
@@ -314,7 +354,7 @@ class SolverCheckerEvaluation:
                 listed[rel.lstrip("*")] = digest
         files = [self._source_path(context, key) for key in ("references", "splits") if key in self.paths]
         for folder in (instances, checker):
-            files += sorted(folder.rglob("*"))
+            files += source_files(folder)
         for item in files:
             rel = item.relative_to(root).as_posix()
             if item.is_symlink():
@@ -409,7 +449,7 @@ class SolverCheckerEvaluation:
             value = references.get(name)
             if name in references and (isinstance(value, bool) or not isinstance(value, (int, float))):
                 raise ValueError("reference values must be numbers: " + name)
-        digests = {split: {name: path_identity(instances / name)["sha256"] for name in ids}
+        digests = {split: {name: source_identity(instances / name)["sha256"] for name in ids}
                    for split, ids in self.splits.items()}
         if not checker.is_dir():
             raise ValueError("checker must be a directory in the source")
@@ -423,7 +463,7 @@ class SolverCheckerEvaluation:
             "splits": digests, "agent_split": self.split_names["agent"],
             "references": {name: references[name] for name in sorted(references) if name in set(hidden) |
                            set(self._agent_ids())},
-            "checker_sha256": path_identity(checker)["sha256"],
+            "checker_sha256": source_identity(checker)["sha256"],
             "source_pin": {k: v for k, v in context.source_pins.get(self.source, {}).items() if k != "path"},
             "shards": self.shards,
             # Only when declared, so a protocol that declares none keeps its fingerprint.
@@ -456,10 +496,13 @@ class SolverCheckerEvaluation:
         # ``protocol["splits"]``, which covers every split.
         for split, ids in self.splits.items():
             for name in ids:
-                shutil.copytree(self.data["instances"] / name, root / "splits" / split / name)
+                shutil.copytree(self.data["instances"] / name, root / "splits" / split / name,
+                                ignore=IGNORE_BYTECODE)
                 if path_identity(root / "splits" / split / name)["sha256"] != self.protocol["splits"][split][name]:
                     raise ValueError("instance changed while freezing: " + name)
-        shutil.copytree(self.data["checker"], root / "checker")
+        # The frozen copy carries no bytecode, so its plain digest is comparable to
+        # the ``source_identity`` the protocol recorded.
+        shutil.copytree(self.data["checker"], root / "checker", ignore=IGNORE_BYTECODE)
         if path_identity(root / "checker")["sha256"] != self.protocol["checker_sha256"]:
             raise ValueError("checker changed while freezing")
         self.private = root
@@ -495,8 +538,8 @@ class SolverCheckerEvaluation:
             # The Agent's copy is the solver's view: what its solver will receive, never more.
             view = solver_view(self.data["instances"] / name, self.checker_only, dev / "instances" / name)
             if view == self.data["instances"] / name:
-                shutil.copytree(view, dev / "instances" / name)
-        shutil.copytree(self.data["checker"], dev / "checker")
+                shutil.copytree(view, dev / "instances" / name, ignore=IGNORE_BYTECODE)
+        shutil.copytree(self.data["checker"], dev / "checker", ignore=IGNORE_BYTECODE)
         if self.metric["score"] != "objective":
             references = {name: self.protocol["references"][name] for name in self._agent_ids()
                           if name in self.protocol["references"]}
@@ -530,7 +573,8 @@ def pin_source(root):
     """File digests of a prepared source, for a run config's ``sources.<name>.files``."""
     root = Path(root).resolve()
     return {path.relative_to(root).as_posix(): _file_sha256(path)
-            for path in sorted(root.rglob("*")) if path.is_file() and not path.is_symlink()}
+            for path in sorted(root.rglob("*"))
+            if path.is_file() and not path.is_symlink() and not is_bytecode(path.relative_to(root))}
 
 
 def write_checksums(root, folders=("instances", "checker"), files=("references.json", "splits.json"),
@@ -538,7 +582,9 @@ def write_checksums(root, folders=("instances", "checker"), files=("references.j
     """Write a ``sha256sum``-format file covering the solver-checker data of a prepared source."""
     root = Path(root).resolve()
     paths = [root / rel for rel in files if (root / rel).is_file()]
-    paths += [item for folder in folders for item in sorted((root / folder).rglob("*")) if item.is_file()]
+    # Bytecode is not pinned: a source read once before ``finalize`` would otherwise
+    # carry a ``.pyc`` in the manifest, which nothing afterwards can reproduce.
+    paths += [item for folder in folders for item in source_files(root / folder) if item.is_file()]
     lines = [_file_sha256(item) + "  " + item.relative_to(root).as_posix()
              for item in paths]
     (root / name).write_text("\n".join(lines) + "\n", encoding="utf-8")

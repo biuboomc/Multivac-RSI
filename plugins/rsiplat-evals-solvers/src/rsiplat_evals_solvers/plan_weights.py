@@ -167,9 +167,9 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
                 "modality": MODALITY}
 
     def prepare(self, context):
-        from rsiplat.artifacts import path_identity
         from rsiplat.self_iteration import validate_harness
         from rsiplat_evals_solvers.plan_weights_backend import plan_weights_fingerprint
+        from rsiplat_evals_solvers.solver_checker import source_identity
         target = super().prepare(context)
         for path, label in ((self.harness_source, "harness"), (self.adapter_base, "adapter_base")):
             if path.is_symlink() or not path.is_dir():
@@ -182,7 +182,7 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
             # What every session of every candidate runs under. It is part of
             # what is measured, so it is part of the evaluator's identity: a
             # score under one harness is not a score under another.
-            "generation_harness_sha256": path_identity(self.harness_source)["sha256"],
+            "generation_harness_sha256": source_identity(self.harness_source)["sha256"],
             "candidate_service": {key: value for key, value in self.candidate_service.items()
                                   if key not in {"image", "environment"}},
             "candidate_transport": {"bounds_plugin": bound["bounds_plugin"],
@@ -200,10 +200,13 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
     def freeze(self, context):
         """Freeze the generation harness beside the splits, and say what the candidate is."""
         from rsiplat.artifacts import path_identity
+        from rsiplat_evals_solvers.solver_checker import IGNORE_BYTECODE
         inventory = super().freeze(context)
         self.frozen_harness = context.private_dir / "generation_harness"
         if not self.frozen_harness.exists():
-            shutil.copytree(self.harness_source, self.frozen_harness)
+            # The generation harness is Python the platform imports, so the source
+            # collects bytecode; the frozen copy must not, or it would not match.
+            shutil.copytree(self.harness_source, self.frozen_harness, ignore=IGNORE_BYTECODE)
         if path_identity(self.frozen_harness)["sha256"] != self.protocol["generation_harness_sha256"]:
             raise ValueError("the generation harness changed while freezing")
         inventory.update({"candidate_kind": "weights", "candidate_source": self.candidate_source,

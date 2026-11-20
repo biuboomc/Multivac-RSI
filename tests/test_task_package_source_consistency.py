@@ -9,9 +9,11 @@ cause stayed hidden for seven hours.
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
+
+from rsiplat_evals_solvers.solver_checker import is_bytecode
 
 ROOT = Path(__file__).parents[1]
 PACKAGES = ROOT / "examples" / "task_packages"
@@ -59,40 +61,106 @@ def _pinned(prepared):
     return listed
 
 
+#: How a run config spells a prepared source: ``{site:rsi_root}/source/sources/<folder>``.
+MARKER = "/source/sources/"
+
+
+def _declared_source_dirs():
+    """Which prepared source each run config names, keyed by the package it runs.
+
+    Pairing a package with a prepared directory of the *same name* is a guess, and on
+    2026-11-20 the guess was wrong in both directions at once. All three
+    ``aisle_color_001_openloop`` configs name
+    ``sources/aisle_color_openloop_multitarget[_practice]``, a name no package has, so
+    the tree that actually runs was never compared. Meanwhile a leftover directory of
+    the matching name, which no config names and which still held the pre-fix checker
+    (the one that read the model out of the instance directory), failed this guard for
+    days and sent every reader after the wrong tree. So: follow the configs.
+    """
+    declared = {}
+    for config in sorted((ROOT / "examples" / "run_configs").glob("*.json")):
+        document = json.loads(config.read_text(encoding="utf-8"))
+        package = document.get("package")
+        sources = ((document.get("task_setup") or {}).get("options") or {}).get("sources")
+        if not isinstance(package, str) or not isinstance(sources, dict):
+            continue
+        for source in sources.values():
+            path = source.get("path") if isinstance(source, dict) else None
+            if not isinstance(path, str) or MARKER not in path:
+                continue
+            folder = path.split(MARKER, 1)[1].split("/")[0]
+            if folder:
+                declared.setdefault(PurePosixPath(package).name, {}).setdefault(folder, set()).add(config.name)
+    return declared
+
+
 def test_every_packaged_checker_matches_its_prepared_source():
     root = _sources_root()
     if root is None or not root.is_dir():
         pytest.skip("the prepared sources exist only on the cluster")
+    declared = _declared_source_dirs()
     drift, compared = [], 0
     for package in _packaged_checkers():
-        prepared = root / package.name
-        if not (prepared / "checker").is_dir():
-            continue  # this task was never prepared on this host
-        listed = _pinned(prepared)
-        for item in sorted((package / "checker").rglob("*")):
-            if not item.is_file() or item.suffix == ".pyc":
-                continue
-            rel = item.relative_to(package / "checker").as_posix()
-            copy = prepared / "checker" / rel
-            compared += 1
-            if not copy.is_file():
-                drift.append("%s: checker/%s never reached the prepared source" % (package.name, rel))
-            elif _sha256(item) != _sha256(copy):
-                drift.append("%s: checker/%s differs from the prepared source; re-run prepare_source.py"
-                             " and finalize, then re-pin" % (package.name, rel))
-            elif listed is None:
-                drift.append("%s: the prepared source has no SHA256SUMS to pin checker/%s" % (package.name, rel))
-            elif listed.get("checker/" + rel) != _sha256(copy):
-                drift.append("%s: checker/%s is not what SHA256SUMS pins; finalize was not re-run"
-                             % (package.name, rel))
-        # Ten packages copy the checker directory wholesale and the protocol pins
-        # that directory's digest, so a compiled artifact that rode along moves it.
-        for item in sorted((prepared / "checker").rglob("*")):
-            if item.name == "__pycache__" or item.suffix == ".pyc":
-                drift.append("%s: the prepared checker carries %s, which moves the pinned"
-                             " directory digest" % (package.name, item.relative_to(prepared)))
+        named = declared.get(package.name) or {}
+        pairs = [(root / folder, ", ".join(sorted(configs))) for folder, configs in sorted(named.items())]
+        if not named:
+            # Nothing names a source for this package, so a directory of the same
+            # name is the only candidate left.
+            pairs = [(root / package.name, "no run config names a source")]
+        for prepared, where in pairs:
+            if not (prepared / "checker").is_dir():
+                continue  # this task was never prepared on this host
+            label = "%s -> %s (%s)" % (package.name, prepared.name, where)
+            listed = _pinned(prepared)
+            for item in sorted((package / "checker").rglob("*")):
+                rel = item.relative_to(package / "checker").as_posix()
+                if not item.is_file() or is_bytecode(rel):
+                    continue
+                copy = prepared / "checker" / rel
+                compared += 1
+                if not copy.is_file():
+                    drift.append("%s: checker/%s never reached the prepared source" % (label, rel))
+                elif _sha256(item) != _sha256(copy):
+                    drift.append("%s: checker/%s differs from the prepared source; re-run prepare_source.py"
+                                 " and finalize, then re-pin" % (label, rel))
+                elif listed is None:
+                    drift.append("%s: the prepared source has no SHA256SUMS to pin checker/%s" % (label, rel))
+                elif listed.get("checker/" + rel) != _sha256(copy):
+                    drift.append("%s: checker/%s is not what SHA256SUMS pins; finalize was not re-run"
+                                 % (label, rel))
+            for item in sorted((prepared / "checker").rglob("*")):
+                if not item.is_file():
+                    continue
+                rel = item.relative_to(prepared).as_posix()
+                if is_bytecode(rel):
+                    # Reading a checker leaves bytecode beside it and the platform now
+                    # ignores it everywhere (tests/test_prepared_source_bytecode.py), so
+                    # it is not drift. A *pinned* .pyc still is: nothing reproduces it.
+                    if (listed or {}).get(rel) is not None:
+                        drift.append("%s: SHA256SUMS pins compiled Python (%s); re-run finalize so the pin"
+                                     " covers content only" % (label, rel))
+                elif listed is not None and rel not in listed:
+                    # ``_verify_checksums`` walks this directory at setup and refuses any
+                    # file no line pins, so this is a launch failure waiting to happen.
+                    drift.append("%s: the prepared checker carries %s, which no SHA256SUMS line pins, so a"
+                                 " launch that verifies this source refuses it" % (label, rel))
     assert compared, "no prepared checker was compared, so this guard proved nothing"
     assert not drift, drift
+
+
+def test_the_guard_pairs_a_package_with_the_source_its_configs_name():
+    """The pairing itself, checked on the repo alone so it holds off the cluster too."""
+    declared = _declared_source_dirs()
+    assert declared, "no run config declares a prepared source, so the pairing proved nothing"
+    for package, folders in declared.items():
+        assert (PACKAGES / package).is_dir(), "a config names a package that is not here: " + package
+        for folder, configs in folders.items():
+            assert configs and MARKER not in folder and "/" not in folder, (package, folder)
+    mismatched = {package: sorted(folders) for package, folders in declared.items()
+                  if package not in folders}
+    # Not an error -- it is the normal case for the colour tasks -- but if this ever
+    # became empty, name-based pairing would look sufficient again.
+    assert mismatched, "every package names a same-named source; the earlier guess would have passed"
 
 
 def test_no_compiled_artifact_is_tracked_under_a_task_package():
