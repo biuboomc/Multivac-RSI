@@ -1,0 +1,130 @@
+"""The rename is one cut: nothing forwards ``rsiplat``, and it survives in four places.
+
+The package was renamed to ``multivac_rsi`` with no compatibility layer. That
+is a property somebody can undo without noticing -- by adding a helpful alias,
+or by letting the old name back into a config -- so it is pinned here:
+
+* an environment that has this package installed cannot ``import rsiplat``;
+* a plugin registered under an old ``rsiplat.*`` entry-point group is not found;
+* the old console scripts are gone, from the project and from the wheel;
+* outside history, the old name is spelled only where it is allowed to be.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+WHEELS = ROOT / "docker/agent-runner/wheels"
+COMMANDS = {"multivac-rsi", "multivac-rsi-run", "multivac-rsi-images", "multivac-rsi-monitor", "rsiconnect"}
+#: The entry-point groups the platform reads.
+GROUPS = ("backends", "adapters", "evaluation_adapters", "task_evaluations", "task_setups", "loop_operations",
+          "monitor_reviews", "driver_bounds", "driver_services", "harness_engines", "layer_activations",
+          "observation_transforms")
+
+
+def the_wheel() -> Path:
+    (wheel,) = sorted(WHEELS.glob("*.whl"))
+    return wheel
+
+
+def test_an_environment_with_the_package_installed_cannot_import_the_old_name(tmp_path):
+    """Unpack the committed wheel the way an install lays it out, and import from only there."""
+    site = tmp_path / "site-packages"
+    with zipfile.ZipFile(the_wheel()) as wheel:
+        wheel.extractall(site)
+    def run(statement):
+        # -I -S: no user site, no site-packages of this machine, no PYTHONPATH -- an old copy
+        # somebody once pip-installed must not answer for this package.
+        return subprocess.run([sys.executable, "-I", "-S", "-c",
+                               "import sys; sys.path.insert(0, %r); %s" % (str(site), statement)],
+                              capture_output=True, text=True, cwd=tmp_path, timeout=120)
+    new = run("import multivac_rsi; print(multivac_rsi.__name__)")
+    assert new.returncode == 0 and new.stdout.strip() == "multivac_rsi", new.stderr
+    old = run("import rsiplat")
+    assert old.returncode != 0
+    assert "ModuleNotFoundError: No module named 'rsiplat'" in old.stderr
+
+
+def test_a_plugin_registered_under_an_old_group_is_not_discovered(tmp_path, monkeypatch):
+    from multivac_rsi.plugin_reference import installed
+    info = tmp_path / "acme_evals-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: acme-evals\nVersion: 1.0\n", encoding="utf-8")
+    (info / "entry_points.txt").write_text(
+        "".join("[rsiplat.%s]\nleft-behind = acme_evals:Old\n\n[multivac_rsi.%s]\nported = acme_evals:New\n\n"
+                % (group, group) for group in GROUPS), encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for group in GROUPS:
+        names = {entry.name for entry in installed("multivac_rsi." + group)}
+        # The control: the same distribution's entry under the new group IS found.
+        assert "ported" in names, group
+        assert "left-behind" not in names, group
+
+
+def test_the_old_commands_are_gone_from_the_project_and_from_the_wheel():
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    scripts = project.split("[project.scripts]")[1].split("\n[")[0]
+    declared = {line.split("=")[0].strip() for line in scripts.splitlines() if "=" in line}
+    assert declared == COMMANDS
+    with zipfile.ZipFile(the_wheel()) as wheel:
+        names = wheel.namelist()
+        (entry_points,) = [name for name in names if name.endswith(".dist-info/entry_points.txt")]
+        text = wheel.read(entry_points).decode("utf-8")
+    console = text.split("[console_scripts]")[1].split("\n[")[0]
+    assert {line.split("=")[0].strip() for line in console.splitlines() if "=" in line} == COMMANDS
+    assert {name.split("/")[0] for name in names} == {"multivac_rsi", "multivac_rsi-0.1.0.dist-info"}
+    assert the_wheel().name == "multivac_rsi-0.1.0-py3-none-any.whl"
+
+
+HISTORY = ("docs/evidence/", "docs/progress/", "docs/development_records/", "docs/superpowers/", "artifacts/",
+           "docs/REPOSITORY_AUDIT_20261011.md")
+#: Files whose job is to spell the old name.
+ALLOWED = {
+    "docs/RELEASE_NOTES.md",                       # the AC002 and AC001 sections, as released
+    "src/multivac_rsi/legacy_identifiers.py",      # the table
+    "tests/test_legacy_identifiers.py",
+    "tests/test_one_cut_rename.py",
+    "docs/MIGRATION_MULTIVAC_RSI.md",
+}
+MARKED = "scripts/site_leak_check.py"              # three marked lines: the table's standalone copy
+#: An image that already exists in a registry keeps its name until it is rebuilt.
+EXISTING_IMAGE = re.compile(r"\{site:[A-Za-z0-9_]+\}[/:][A-Za-z0-9_.\-/]*rsiplat-")
+
+
+def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, text=True)
+    if listing.returncode:
+        pytest.skip("not a git checkout: the tracked files cannot be listed")
+    strays, images = [], 0
+    for path in filter(None, listing.stdout.split("\0")):
+        if path.startswith(HISTORY) or "/development_records/" in path:
+            continue
+        if "rsiplat" in path.lower():
+            strays.append(path + " (its name)")
+        if path in ALLOWED:
+            continue
+        try:
+            text = (ROOT / path).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for number, line in enumerate(text.split("\n"), 1):
+            if "rsiplat" not in line.lower():
+                continue
+            if path == MARKED and line.rstrip().endswith("# legacy-name"):
+                continue
+            rest = EXISTING_IMAGE.sub("", line)
+            if "rsiplat" in rest.lower():
+                strays.append("%s:%d" % (path, number))
+            else:
+                images += len(EXISTING_IMAGE.findall(line))
+    assert not strays, (
+        "the old package name is spelled outside the four places it is allowed (history, the legacy "
+        "table, the migration page, names of images that already exist): %s" % strays[:20])
+    # Counted, so this cannot pass by reading nothing; it goes down as those images are rebuilt.
+    assert images == 29
