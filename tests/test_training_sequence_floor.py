@@ -426,3 +426,124 @@ def test_the_committed_configuration_that_declines_gives_its_reason():
     reason = declining["val_gpqa_two_training_libraries"]
     assert "two-library comparison" in reason
     assert len(reason) > 120
+
+
+# ------------- the decline has two readers, and the bind sites are the other one
+def test_a_declining_run_resolves_to_no_bound_at_the_bind_sites():
+    """``launch_readiness`` is not the only reader of this decision.
+
+    ``RunConfig.training_sequence_bound`` is what run_config.py:1956 and :2013
+    pass to ``bind_configured_training``, and nothing wraps those calls. While
+    only the launch check read the decline, the one run that declines it --
+    ``val_gpqa_two_training_libraries``, whose GPQA evaluation declares no
+    bound of its own -- passed ``--check-only`` and then raised
+    TrainingInputError at startup, inside the argument expression.
+
+    ``check_examples`` runs only ``launch_readiness``, so a sweep of every
+    committed configuration could not show this.
+    """
+    from rsiplat.run_config import RunConfig
+    from site_examples import site_patch
+
+    path = CONFIGS / "val_gpqa_two_training_libraries.json"
+    config = RunConfig.load(path, overlay=site_patch(path))
+    body = json.loads(path.read_text(encoding="utf-8"))
+
+    class Setup:
+        evaluation_config = dict(body["task_setup"]["options"]["evaluation"])
+
+    # Both halves of the trap: a readable trl length makes the resolution
+    # happen at all, and the evaluation states no bound for it to find.
+    assert config._lengths_the_platform_reads(), "the trl arm is what makes this reachable"
+    assert config.training_sequence_bound(Setup()) is None
+
+
+def test_a_run_that_does_not_decline_resolves_its_bound_through_the_same_method():
+    """The positive half: the method still resolves a bound when one applies."""
+    from rsiplat.run_config import RunConfig
+    from site_examples import site_patch
+
+    path = CONFIGS / "aisle_color_001_self_weights.json"
+    config = RunConfig.load(path, overlay=site_patch(path))
+    body = json.loads(path.read_text(encoding="utf-8"))
+    declaration = dict(body["task_setup"]["options"]["evaluation"])
+    declaration["training_sequence_bound"] = {"prompt_headroom_tokens": 8192}
+
+    class Setup:
+        evaluation_config = declaration
+
+    out = config.training_sequence_bound(Setup())
+    assert out["floor"] == 8192 + 32768
+    assert out["output_cap_tokens"] == 32768
+
+
+# ------------- a recipe the adapter refuses is refused at launch, not at submit
+def _aisle():
+    from rsiplat.run_config import RunConfig
+    from site_examples import site_patch
+
+    path = CONFIGS / "aisle_color_001_self_weights.json"
+    return (RunConfig.load(path, overlay=site_patch(path)),
+            json.loads(path.read_text(encoding="utf-8")))
+
+
+def test_the_trl_adapter_really_refuses_a_recipe_without_a_drop_threshold():
+    """So the stub below stands in for behaviour the real adapter has.
+
+    ``max_dropped_fraction`` has no default on purpose: 0.0 fails the job on
+    the first sample that does not fit, a positive fraction drops those samples
+    and trains on the rest, and the platform cannot pick between them.
+    """
+    from rsiplat.trainers.trl import TrlSftAdapter
+
+    adapter = _trl_adapter_without_threshold()
+    with pytest.raises(TrainingInputError, match="max_dropped_fraction"):
+        adapter._length_filter({"max_length": 40960})
+    assert isinstance(adapter, TrlSftAdapter)
+
+
+def _trl_adapter_without_threshold():
+    """The committed AISLE adapter configuration, minus its drop threshold."""
+    from rsiplat.training_runtime import training_adapter_from_config
+
+    _, body = _aisle()
+    config = {key: value for key, value in body["training"]["adapter_config"].items()
+              if key != "max_dropped_fraction"}
+    config["lease"] = {**dict(config.get("lease") or {}),
+                       "image": "registry.example/trl@sha256:" + "a" * 64}
+    return training_adapter_from_config(config)
+
+
+def test_a_recipe_the_adapter_refuses_is_refused_at_launch(monkeypatch):
+    """``_lengths_the_platform_reads`` used to swallow the refusal.
+
+    The recipe then dropped out of the result entirely, so the launch report
+    carried nothing about this configuration and the run went on to lease. The
+    Agent's first ``train.submit`` was refused -- after the GPUs were held.
+    Recorded rather than raised inside the method, because its value is also
+    read where a raise would crash a bind site, which is what F1 was.
+    """
+    from rsiplat import launch_readiness as readiness
+
+    config, body = _aisle()
+    refusing = _trl_adapter_without_threshold()
+    # The class, because RunConfig is a frozen dataclass.
+    monkeypatch.setattr(type(config), "_training_adapters", lambda self: {"trl": refusing})
+
+    class Setup:
+        evaluation_config = dict(body["task_setup"]["options"]["evaluation"])
+
+    problems = {}
+    assert config._lengths_the_platform_reads(problems) == {}, "nothing readable is reported"
+    assert "training.recipe" in problems
+    assert "max_dropped_fraction" in problems["training.recipe"], problems
+    with pytest.raises(readiness.LaunchRefusal, match="max_dropped_fraction"):
+        config._check_training_sequence_length(Setup())
+
+
+def test_a_readable_recipe_records_no_problem():
+    """The same path on the configuration as committed: length read, nothing recorded."""
+    config, _ = _aisle()
+    problems = {}
+    assert config._lengths_the_platform_reads(problems) == {"training.recipe": 40960}
+    assert problems == {}

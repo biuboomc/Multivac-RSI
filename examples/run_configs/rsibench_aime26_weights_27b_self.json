@@ -147,6 +147,10 @@
     "options": {
       "evaluation": {
         "plugin": "harbor-weights",
+        "training_sequence_bound": {
+          "prompt_headroom_tokens": 98304,
+          "note": "what proxy.max_prompt states this evaluation will accept as a prompt. The completion cap is not declared here: it is read from proxy.fixed.max_tokens, which harbor's token sampling proxy subtracts from the context to size the prompt it accepts. For this evaluation the two numbers happen to sum to the served context, so the bound is no looser than the one it replaces."
+        },
         "options": {
           "agent": {
             "name": "terminus-2",

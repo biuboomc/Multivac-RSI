@@ -1021,21 +1021,46 @@ class RunConfig:
     def training_sequence_bound(self, setup):
         """What one training sample has to hold, or None.
 
-        None only when this run trains through no adapter whose sequence length
-        the platform can read -- which is every adapter that declares a length
+        None when this run trains through no adapter whose sequence length the
+        platform can read -- which is every adapter that declares a length
         filter, currently trl. For the others the length lives under a key in
         that library's own vocabulary (llamafactory's ``cutoff_len``), which
         ``docs/DELIVERY_STATE.md`` records as the adapter's obligation rather
         than something the platform guesses at. Stated scope, not a skip.
+
+        None also when the run declines the bound in writing. That is read
+        here and not only in the launch check, because this method's value is
+        the argument the two bind sites below hand to
+        ``bind_configured_training`` and nothing wraps those calls: while only
+        ``launch_readiness`` read the decline, a declining run whose evaluation
+        states no bound passed ``--check-only`` and then raised at startup, in
+        the argument expression itself. ``check_examples`` runs only
+        ``launch_readiness``, so no sweep of the committed configurations could
+        have shown it.
         """
         from rsiplat.training import evaluation_training_bound
+        from rsiplat.training_launch import parse_sequence_length_floor
 
         if not self.training or not self._lengths_the_platform_reads():
             return None
+        if parse_sequence_length_floor(thaw_json(self.training)) is not None:
+            return None
         return evaluation_training_bound(self._evaluation_declaration(setup))
 
-    def _lengths_the_platform_reads(self):
-        """Every permitted training recipe whose sequence length is readable here."""
+    def _lengths_the_platform_reads(self, problems=None):
+        """Every permitted training recipe whose sequence length is readable here.
+
+        ``problems`` collects ``{where: why}`` for a recipe the adapter refuses
+        outright -- a trl recipe naming ``max_length`` but no
+        ``max_dropped_fraction``, say. Those used to be swallowed and left out
+        of the result, so the launch report carried nothing about that
+        configuration and the run went on to lease; the refusal arrived at the
+        Agent's first ``train.submit``, after the GPUs were held. The adapter's
+        own check does report it, but only then.
+
+        Recorded rather than raised, because this method's value is also read
+        where a raise would crash a bind site -- the shape of F1.
+        """
         out = {}
         for name, adapter in (self._training_adapters() if self.training else {}).items():
             declare = getattr(adapter, "_length_filter", None)
@@ -1044,9 +1069,9 @@ class RunConfig:
             for where, recipe in self._training_recipes(name):
                 try:
                     declared = declare(recipe)
-                except Exception:
-                    # A configuration error of its own; the adapter's own
-                    # checks report it, and this one does not mask it.
+                except Exception as error:
+                    if problems is not None:
+                        problems[where] = str(error)
                     continue
                 if declared and isinstance(declared, Mapping) and "max_length" in declared:
                     out[where] = int(declared["max_length"])
@@ -1075,7 +1100,15 @@ class RunConfig:
         """Every readable training length covers what the evaluation allows."""
         from rsiplat.training import TrainingInputError, check_training_sequence_length
 
-        lengths = self._lengths_the_platform_reads()
+        problems = {}
+        lengths = self._lengths_the_platform_reads(problems)
+        if problems:
+            # Before anything is leased, and naming the path: a recipe the
+            # training library will not accept cannot become the Agent's
+            # problem at its first submission.
+            from rsiplat import launch_readiness as readiness
+            raise readiness.LaunchRefusal("; ".join(
+                "%s: %s" % (where, why) for where, why in sorted(problems.items())))
         if not lengths:
             return {}
         from rsiplat.training_launch import parse_sequence_length_floor

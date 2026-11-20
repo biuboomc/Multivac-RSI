@@ -274,6 +274,10 @@ class TrainingRecipePolicy:
 TRAINING_BOUND_BLOCK='training_sequence_bound'
 PROMPT_HEADROOM_KEY='prompt_headroom_tokens'
 OUTPUT_CAP_KEY='output_cap_tokens'
+#: Free text, ignored here. The prompt headroom is the one number in this block
+#: that nothing can verify, so the reason it was chosen belongs beside it; the
+#: committed configurations already use ``note`` for exactly this.
+BOUND_NOTE_KEY='note'
 
 #: The completion cap, read from the field the evaluation itself enforces, with
 #: the code that enforces it. Read here before anything the training side
@@ -344,10 +348,11 @@ def evaluation_training_bound(evaluation):
             +OUTPUT_CAP_KEY+'" only when the evaluation states no completion cap of its own), or '
             'state in writing that this run does not need the bound '
             '(training.sequence_length_floor {"applies": false, "reason": ...})')
-    unknown=set(block)-{PROMPT_HEADROOM_KEY,OUTPUT_CAP_KEY}
+    unknown=set(block)-{PROMPT_HEADROOM_KEY,OUTPUT_CAP_KEY,BOUND_NOTE_KEY}
     if unknown:
-        raise TrainingInputError(TRAINING_BOUND_BLOCK+' takes '+PROMPT_HEADROOM_KEY+' and '
-                                 +OUTPUT_CAP_KEY+' only, not '+', '.join(sorted(unknown)))
+        raise TrainingInputError(TRAINING_BOUND_BLOCK+' takes '+PROMPT_HEADROOM_KEY+', '
+                                 +OUTPUT_CAP_KEY+' and '+BOUND_NOTE_KEY+' only, not '
+                                 +', '.join(sorted(unknown)))
     headroom=block.get(PROMPT_HEADROOM_KEY)
     if not _token_count(headroom):
         raise TrainingInputError(
@@ -544,6 +549,13 @@ def flat(ids):
 #: Used when the tokenizer will not say how long its longest piece is.
 FALLBACK_CHARS_PER_TOKEN = 512
 
+#: The fewest tokens one image can become, when the processor's own
+#: configuration does not say. An image contributes at least its own content
+#: token and one boundary marker, so two is a figure no real processor goes
+#: below -- and what this floor catches is a count that is tiny and constant
+#: for every row, which two per image already catches.
+FALLBACK_TOKENS_PER_IMAGE = 2
+
 
 def text_chars(value):
     """Roughly how much text a content value holds, for the floor below."""
@@ -565,6 +577,35 @@ def row_chars(record, text_field):
         return text_chars(record["prompt"]) + text_chars(record["completion"])
     if text_field in record:
         return text_chars(record[text_field])
+    return 0
+
+
+def count_images(value):
+    """How many image parts a content value carries.
+
+    The companion to ``text_chars``, which scores an image 0 -- correctly, it
+    counts characters -- and so cannot contribute anything to a floor for the
+    rows this filter exists for.
+    """
+    if isinstance(value, dict):
+        if (str(value.get("type") or "").startswith("image")
+                or "image" in value or "image_url" in value):
+            return 1
+        return sum(count_images(part) for part in value.values()
+                   if isinstance(part, (list, dict)))
+    if isinstance(value, (list, tuple)):
+        return sum(count_images(part) for part in value)
+    return 0
+
+
+def row_images(record, text_field):
+    """The row's own image count, by the same shapes ``Measure.row`` reads."""
+    if "messages" in record:
+        return count_images(record["messages"])
+    if "prompt" in record and "completion" in record:
+        return count_images(record["prompt"]) + count_images(record["completion"])
+    if text_field in record:
+        return count_images(record[text_field])
     return 0
 
 
@@ -600,6 +641,7 @@ class Measure:
                  "measured: " + type(error).__name__ + ": " + str(error)[:200])
         self.path = path
         self._processor = None
+        self._tokens_per_image = None
         self.chars_per_token = self._chars_per_token()
 
     def _chars_per_token(self):
@@ -643,6 +685,35 @@ class Measure:
         return 2 * longest
 
     @property
+    def tokens_per_image(self):
+        """Resolved on first use: a text-only dataset never loads a processor."""
+        if self._tokens_per_image is None:
+            self._tokens_per_image = self._derive_tokens_per_image()
+        return self._tokens_per_image
+
+    def _derive_tokens_per_image(self):
+        """The fewest tokens this processor can turn one image into.
+
+        Derived from the processor's own smallest pixel budget where it states
+        one: an image is resized to at least ``min_pixels``, which is at least
+        ``min_pixels / (patch_size ** 2 * merge_size ** 2)`` patch positions,
+        and each position becomes a token. Derived rather than fixed because a
+        constant here is a guess about a model, and the characters-per-token
+        bound in this same file already made that mistake once.
+        """
+        image = getattr(self.processor, "image_processor", None) or self.processor
+        try:
+            min_pixels = int(getattr(image, "min_pixels"))
+            patch = int(getattr(image, "patch_size"))
+            merge = int(getattr(image, "merge_size", 1) or 1)
+            derived = min_pixels // (patch * patch * merge * merge)
+        except Exception:
+            return FALLBACK_TOKENS_PER_IMAGE
+        if derived < FALLBACK_TOKENS_PER_IMAGE:
+            return FALLBACK_TOKENS_PER_IMAGE
+        return derived
+
+    @property
     def processor(self):
         if self._processor is None:
             # Only loaded when a row actually carries an image: a text-only
@@ -680,18 +751,29 @@ class Measure:
     def row(self, record, text_field):
         tokens = self._row(record, text_field)
         chars = row_chars(record, text_field)
-        floor = max(1 if chars else 0, -(-chars // self.chars_per_token))
+        images = row_images(record, text_field)
+        text_floor = max(1 if chars else 0, -(-chars // self.chars_per_token))
+        floor, detail = text_floor, ("at most " + str(self.chars_per_token)
+                                     + " characters a token for this tokenizer")
+        if images:
+            # The images are the reason this file exists, and the character
+            # count says nothing about them: an OSWorld row is eight characters
+            # and three screenshots, so a floor drawn from text alone is 1 and
+            # a tokenizer returning a constant two tokens cleared it -- on
+            # exactly the rows this filter was written for. Each image becomes
+            # its own span, so the floor counts them.
+            floor = text_floor + images * self.tokens_per_image
+            detail += ", plus " + str(self.tokens_per_image) + " a token for each image"
         if tokens < floor:
-            # Not a short row: a row of this much text cannot tokenize to this
-            # few tokens under any vocabulary, so what came back is not a
+            # Not a short row: a row of this much content cannot tokenize to
+            # this few tokens under any vocabulary, so what came back is not a
             # count. Refused rather than used, because a filter that measures
             # wrongly and says it measured is worse than no filter: every row
             # fits, nothing is dropped, and the receipt asserts the data was
             # checked.
             fail("measured " + str(tokens) + " token(s) for a row carrying " + str(chars)
-                 + " characters, which is below the floor of " + str(floor)
-                 + " (at most " + str(self.chars_per_token) + " characters a token for this "
-                 "tokenizer)"
+                 + " characters and " + str(images) + " image(s), which is below the floor of "
+                 + str(floor) + " (" + detail + ")"
                  + "; the tokenizer's return shape is not what this filter reads, so no "
                  "sample has actually been measured")
         return tokens
@@ -826,6 +908,16 @@ def main():
             except OSError as error:
                 fail("cannot carry " + entry.name + " into the filtered dataset: " + str(error)[:120])
             carried.append(entry.name)
+            # In the digest too. ``filtered_sha256`` summarises the directory
+            # the trainer is rebound to, and a carried entry is part of that
+            # directory; leaving it out made the digest describe less than what
+            # is read. The entry's bytes are the dataset input's own, pinned by
+            # that input's digest upstream and deliberately linked rather than
+            # copied, so what is added here is the directory's membership --
+            # which entries were carried -- and not a second copy of an image
+            # set.
+            digest.update(entry.name.encode("utf-8"))
+            digest.update(b"dir" if entry.is_dir() else b"file")
         if carried:
             body["carried_over"] = sorted(carried)
         body["emptied_files"] = sorted(name for name, rows in per_file.items() if not rows)

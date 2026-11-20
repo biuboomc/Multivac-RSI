@@ -111,13 +111,22 @@ STUB_TWO_IDS = STUB.replace(
     '"input_ids": [0, 1], "attention_mask": [1, 1]')
 
 
-def run_filter(tmp_path, rows, *, max_length, fraction=0.0, text_field="text"):
-    """The real filter program, on these rows, with the stub tokenizer."""
+def run_filter(tmp_path, rows, *, max_length, fraction=0.0, text_field="text",
+               stub_source=None, extra=None):
+    """The real filter program, on these rows, with the stub tokenizer.
+
+    ``stub_source`` swaps the stub module (a tokenizer or processor whose
+    return shape the filter does not read). ``extra`` writes further entries
+    into the dataset directory, which the filter carries across rather than
+    rewriting.
+    """
     stub = tmp_path / "stub"
     stub.mkdir(exist_ok=True)
-    (stub / "transformers.py").write_text(STUB, encoding="utf-8")
+    (stub / "transformers.py").write_text(stub_source or STUB, encoding="utf-8")
     dataset = tmp_path / "data"
     dataset.mkdir(exist_ok=True)
+    for name, content in (extra or {}).items():
+        (dataset / name).write_text(content, encoding="utf-8")
     (dataset / "train.jsonl").write_text(
         "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
     filtered = tmp_path / "filtered"
@@ -459,6 +468,16 @@ def _trl_configs():
         if not isinstance(training, dict):
             continue
         for where, config, recipe, mutable in _trl_paths(training):
+            if not isinstance((config.get("lease") or {}).get("image"), str):
+                # An assembly fragment, not a complete adapter configuration:
+                # its lease's ``image`` is a recipe for building one, and the
+                # adapter's pinned ``version`` comes from the distribution
+                # probed during that build (``framework_images``) rather than
+                # from the fragment. The assembly path completes it and
+                # ``tests/test_image_assembly.py`` exercises it; constructing
+                # it straight through the registry factory here would be
+                # testing a shape no launch builds.
+                continue
             out.append((path, config, recipe, where, mutable))
     return out
 
@@ -467,6 +486,9 @@ def _adapter_for(config):
     """Built the way a run builds it: through the registered name, not the class."""
     from rsiplat.training_runtime import training_adapter_from_config
 
+    # A stub image, because which registry the lease names is not what these
+    # tests measure. Every other lease field is the configuration's own, so a
+    # configuration missing one still fails here rather than being filled in.
     lease = {**dict(config.get("lease") or {}),
              "image": "registry.example/trl@sha256:" + "a" * 64}
     return _as_adapter({**config, "lease": lease})
@@ -1018,3 +1040,107 @@ def test_the_bound_is_drawn_from_added_and_special_tokens_too(tmp_path):
     assert completed.returncode == 0, completed.stderr
     # 64 characters of special token, doubled, beats the 16-character piece.
     assert json.loads(note.read_text(encoding="utf-8"))["max_chars_per_token"] == 128
+
+
+# ------------------- F2: an image row's floor has to count its images
+#: A processor whose return shape the filter does not read: a tiny constant for
+#: every row, however many screenshots it carries.
+STUB_IMAGE_TWO_IDS = STUB.replace(
+    'return {"input_ids": [list(range(text + IMAGE_TOKENS * _images_of(messages)))]}',
+    'return {"input_ids": [[0, 1]]}')
+
+#: The same, with a processor that states its own smallest pixel budget:
+#: 3136 // (14 * 14 * 2 * 2) == 4 tokens for the smallest image it will accept.
+STUB_IMAGE_DERIVED = STUB_IMAGE_TWO_IDS.replace(
+    "class _Processor:",
+    """class _ImageProcessor:
+    min_pixels = 3136
+    patch_size = 14
+    merge_size = 2
+
+
+class _Processor:
+    image_processor = _ImageProcessor()""")
+
+#: An OSWorld-shaped row: almost no text, several screenshots.
+IMAGE_ROW = {"messages": [{"role": "user", "content": [
+    {"type": "text", "text": "click it"},
+    {"type": "image", "image": "a.png"},
+    {"type": "image", "image": "b.png"},
+    {"type": "image", "image": "c.png"}]}]}
+
+
+def test_an_image_row_whose_count_is_a_tiny_constant_is_refused(tmp_path):
+    """The floor used to come from the characters alone, and an image scores 0.
+
+    This row is eight characters and three screenshots, so the text floor is 1
+    and a processor returning two tokens for every row cleared it -- on exactly
+    the rows this filter exists for. The images have to be in the floor.
+    """
+    completed, body, _ = run_filter(tmp_path, [IMAGE_ROW], max_length=4096,
+                                    stub_source=STUB_IMAGE_TWO_IDS)
+    assert completed.returncode == 4, completed.stderr
+    assert "3 image(s)" in completed.stderr
+    assert "below the floor of 7" in completed.stderr, completed.stderr
+    assert "2 a token for each image" in completed.stderr
+    assert body is None or not body.get("rebound")
+
+
+def test_the_per_image_floor_is_derived_from_the_processor_when_it_states_one(tmp_path):
+    """A constant here would be a guess about a model.
+
+    ``min_pixels // (patch_size ** 2 * merge_size ** 2)`` is the fewest patch
+    positions the smallest acceptable image occupies, and each becomes a token:
+    3136 // (14 ** 2 * 2 ** 2) == 4, so the floor is 1 + 3 * 4.
+    """
+    completed, _, _ = run_filter(tmp_path, [IMAGE_ROW], max_length=4096,
+                                 stub_source=STUB_IMAGE_DERIVED)
+    assert completed.returncode == 4, completed.stderr
+    assert "4 a token for each image" in completed.stderr, completed.stderr
+    assert "below the floor of 13" in completed.stderr, completed.stderr
+
+
+def test_an_honest_image_row_is_not_refused_by_the_image_floor(tmp_path):
+    """The floor must not fire on a real count: 2042 tokens an image here."""
+    completed, body, kept = run_filter(tmp_path, [IMAGE_ROW], max_length=1 << 20)
+    assert completed.returncode == 0, completed.stderr
+    assert body["dropped_over_length"]["count"] == 0
+    # Nothing was dropped, so nothing was rewritten and there is no copy: the
+    # filter leaves a dataset it did not change alone.
+    assert kept is None
+    assert not body["rebound"]
+
+
+def test_a_text_only_row_keeps_the_character_floor_alone(tmp_path):
+    """No images, so nothing is added: the text bound is unchanged."""
+    completed, _, _ = run_filter(tmp_path, [{"text": "x" * 320}], max_length=4096,
+                                 stub_source=STUB_TWO_IDS)
+    assert completed.returncode == 4, completed.stderr
+    assert "0 image(s)" in completed.stderr
+    assert "a token for each image" not in completed.stderr
+
+
+# ------------------- F5: the digest covers every entry the trainer will read
+def test_the_filtered_digest_covers_the_entries_carried_across(tmp_path):
+    """``filtered_sha256`` summarises the directory the dataset is rebound to.
+
+    A carried entry is part of that directory -- the trainer reads it -- so a
+    digest that ignored it described less than what is read. The entry's bytes
+    are the dataset input's own, pinned upstream and linked rather than copied,
+    so what the digest adds is which entries were carried.
+    """
+    rows = [{"text": "x" * 32}, {"text": "y" * 4096}]
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with_extra = tmp_path / "withextra"
+    with_extra.mkdir()
+    _, bare, _ = run_filter(plain, rows, max_length=64, fraction=0.5)
+    _, carried, _ = run_filter(with_extra, rows, max_length=64, fraction=0.5,
+                               extra={"README.md": "how this dataset was built"})
+    assert bare["rebound"] and carried["rebound"]
+    assert "carried_over" not in bare
+    assert carried["carried_over"] == ["README.md"]
+    # Same rows, same kept files -- so a digest that only summarised the
+    # rewritten data would be identical for both.
+    assert bare["filtered_files"] == carried["filtered_files"]
+    assert bare["filtered_sha256"] != carried["filtered_sha256"]
