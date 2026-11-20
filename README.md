@@ -1,18 +1,25 @@
-> For decades, Multivac had helped design the ships and plot the trajectories that enabled man to reach the Moon, Mars, and Venus, but past that, Earth's poor resources could not support the ships. Too much energy was needed for the long trips. Earth exploited its coal and uranium with increasing efficiency, but there was only so much of both.
->
-> But slowly Multivac learned enough to answer deeper questions more fundamentally, and on May 14, 2061, what had been theory, became fact.
+<p align="center">
+  <img src="docs/assets/readme/hero.svg" width="100%" alt="Multivac — 以一环，应万变 · One loop. Infinite forms. A ring with three stations: observe, change, experiment.">
+</p>
+
+<p align="center">
+  <b>A configuration-driven research platform for recursive self-improvement (RSI):<br>one codebase, any task, any compute, any Agent.</b><br>
+  <sub>Released: <b>AC001</b> on <code>main</code> · in development: the <b>v0.2</b> line on <code>v02/integration</code></sub>
+</p>
+
+<p align="center">
+  <a href="#-one-loop">One loop</a> ·
+  <a href="#-same-loop-different-tasks">Results, as they are</a> ·
+  <a href="#-quick-start">Quick start</a> ·
+  <a href="docs/RELEASE_NOTES.md">Release notes</a> ·
+  <a href="docs/KNOWN_ISSUES.md">Known issues</a>
+</p>
+
+> For decades, Multivac had helped design the ships and plot the trajectories that enabled man to reach the Moon, Mars,
+> and Venus, but past that, Earth's poor resources could not support the ships. […] But slowly Multivac learned enough
+> to answer deeper questions more fundamentally, and on May 14, 2061, what had been theory, became fact.
 >
 > — Isaac Asimov, *The Last Question* (1956)
-
-<div align="center">
-
-<h1>Multivac</h1>
-
-<p><b>A configuration-driven research platform for recursive self-improvement (RSI): one codebase, any task, any compute, any Agent.</b></p>
-
-<p><sub>Current development release <b>AC001</b></sub></p>
-
-</div>
 
 > **Names**: the product is called **Multivac**, and development releases are numbered **AC001, AC002, …**.
 > The Python package is still called `rsiplat` — `import rsiplat`, the distribution name, the `src/rsiplat/` directory and
@@ -21,20 +28,13 @@
 > `version` in `pyproject.toml` (PEP 440, currently `0.1.0`); `AC001` is a release name, not a PEP 440 version,
 > and it is declared as `RELEASE_NAME` in `src/rsiplat/__init__.py`.
 
-The main Agent decides for itself what to change, what compute to request, when to evaluate, what to do next round and
-which candidate to deliver as final; the Host only supplies resource execution, fixed evaluation, permissions, budget, audit and observability.
-
-Facing this platform, a user has **only three things that are called registration** — registering a device, registering a
-library, registering an algorithm. **Every other single thing is configuration**: the difference between tasks lives only in
-the task package and the run configuration, the difference between deployments lives only in the local site configuration,
-and there is not one task-specific path anywhere in the platform code. Picking the name of an already-registered plugin
-is not registering it, and this release's documentation no longer calls configuration registration.
-
 > **Read two pages before you ship**: the [AC001 release notes](docs/RELEASE_NOTES.md) (which things work as a mechanism
 > but have no proven effect, and which things are wired up yet have never been run) and [known issues](docs/KNOWN_ISSUES.md).
 
 ## Contents
 
+- [⭕ One loop](#-one-loop) — abstraction · access · algorithms · form · examples
+- [📊 Same loop, different tasks](#-same-loop-different-tasks)
 - [📢 News](#-news)
 - [🧱 Three kinds of registration, everything else is configuration](#-three-kinds-of-registration-everything-else-is-configuration)
 - [💡 Technical Highlights](#-technical-highlights)
@@ -47,6 +47,103 @@ is not registering it, and this release's documentation no longer calls configur
 - [🤝 Contributing](#-contributing)
 - [🙏 Acknowledgements](#-acknowledgements)
 - [📄 License](#-license)
+
+## ⭕ One loop
+
+**Observe, change, experiment — and back to observe.** Whatever makes an AI improve itself here, it is always this same
+loop. What you write down, it follows; what you leave open, the Agent decides.
+
+The main Agent decides for itself what to change, what compute to request, when to evaluate, what to do next round and
+which candidate to deliver as final; the Host only supplies resource execution, fixed evaluation, permissions, budget,
+audit and observability.
+
+### I · Abstraction — the loop stays, only a configuration changes
+
+<p align="center"><img src="docs/assets/readme/config.svg" width="100%" alt="A run configuration with five rows — task, model, evaluation, what is improved, compute — and four committed configurations as columns."></p>
+
+Not one place in the loop is written for a particular task. **One piece of research is one configuration**: the task, the
+model, how it is scored and what is held out, what is being improved (a harness, weights, or a strategy), and which
+compute stands behind it. Swap the configuration and the same loop does another piece of research. The four columns
+above are committed files in `examples/run_configs/`.
+
+Facing this platform, a user has **only three things that are called registration** — a device, a library, an
+algorithm (see [three kinds of registration](#-three-kinds-of-registration-everything-else-is-configuration)). Every
+other single thing is configuration.
+
+### II · Access — one gate to the real world
+
+<p align="center"><img src="docs/assets/readme/gate.svg" width="100%" alt="The Agent's requests pass the Agent Gate (permission, budget, ledger) before reaching compute, environments, physical devices or your own device; an out-of-policy request is refused."></p>
+
+The Agent never touches a device directly. Every request passes the **Agent Gate** first: it checks the permission, charges
+the budget, writes the ledger, and only then lets the request through. Whatever stands behind the gate, the Agent's side
+does not change. Solid boxes have run on the platform; dashed boxes use the same interface but **have not been wired** —
+today every device is a compute backend, and desktop VMs and robot simulators are reached as leases on one
+(see [pluggable compute](#pluggable-compute-every-backend-is-a-device)).
+
+### III · Algorithms — split one round into atomic operations
+
+<p align="center"><img src="docs/assets/readme/loop.svg" width="100%" alt="Six positions on the ring — observe, hand-off, change, hand-off, experiment, hand-off — each filled by operations. Rows show a free Agent, GEPA, RSIHub, FlashRSI and your own algorithm."></p>
+
+The ring has six positions: three blocks and the three hand-offs between them. Each position holds a sequence of atomic
+operations, run in order. Any position can hold an operation you define; a position left open is filled by the Agent;
+**leave every position open and you have a free research Agent** — which is what most committed configurations are.
+Because a round comes apart like this, whole algorithms and algorithm libraries fit in: GEPA's Pareto selection and
+reflective mutation, RSIHub's nine stages over four positions, FlashRSI's single `evolve` covering three. What these
+adaptations have and have not shown is in
+[the improvement loop has six definable positions](#the-improvement-loop-has-six-definable-positions-and-freedom-is-the-absence-of-operations)
+and entry 6 of the [AC001 release notes](docs/RELEASE_NOTES.md).
+
+### IV · Form — the harness comes to the front
+
+```text
+you      › Make this scheduling solver faster again.
+harness  › Tried a few routes; none of them good enough.
+harness  › Breaking it into a configuration: task, evaluation, what to improve, budget.
+harness  › Handed to the loop in the background — carry on with your work.
+harness  › Found one. Verified on the held-out split; the candidate is here.
+```
+
+Use your own coding harness as usual. When a problem is hard, it breaks the problem into a run configuration, hands it to
+the platform, and comes back with a verified candidate. The entry it uses is three commands —
+`python -m rsiplat.inbound submit | status | fetch` — see [inbound entry](docs/INBOUND_ENTRY.md) and
+[people use the platform as their own harness](#people-use-the-platform-as-their-own-harness).
+
+### Examples on the same loop
+
+<p align="center"><img src="docs/assets/readme/generations.svg" width="100%" alt="Generation 0 does the task, generation 1 trains an adapter for itself, generation 2 takes over."></p>
+
+**Self-improving weights.** The model at the centre of the ring is both the researcher and the thing being improved; each
+generation keeps one LoRA adapter, so the lineage stays traceable. The mechanism — base + generation-0 adapter driving
+generation 1 — has run end to end on a 2B model; four promotions moved the score by +0.04 / −0.05 / −0.01 / +0.07, which
+**shows the mechanism, not a gain**.
+
+<p align="center"><img src="docs/assets/readme/layers.svg" width="100%" alt="Three nested rings: L0 does the task, L1 rewrites L0's algorithm, L2 rewrites L1; edits land at a round boundary. Beside it, an environment feeds the loop through observation channels that an upper layer can add or rewrite."></p>
+
+**Rings outside rings.** The inner ring does the task; an outer ring does not do the task, it changes how the inner one
+does it, and edits travel top-down at round boundaries. How many layers is yours to configure
+([multi-layer RSI](docs/MULTILAYER_RSI.md)). **Observation channels** are improvable too: the Agent observes the
+environment through channels, and an upper layer can add one or rewrite one ([observation](docs/OBSERVATION.md)). The
+layering mechanism works; whether layering pays off is not proven, and an Agent adding a channel of its own has not yet
+been observed in a run.
+
+## 📊 Same loop, different tasks
+
+**Improvements and non-improvements, both on the record.** This is the v0.2 line's acceptance matrix as of 2026-11-20,
+read from the run directories. ▲ improved on the held-out split · ≈ within noise · ▼ worse · ⏳ running · — not run yet.
+Every ▲ below is a single run unless it says otherwise.
+
+| Task | Improving the harness | Improving the weights |
+|---|---|---|
+| 🧪 Chemistry — AISLE `color_001` | ≈ / ▼ the first candidate won on **reliability** (8/8 feasible), not chemistry; a five-generation chain ended 1.6 worse on held-out after baking per-instance tables | — 27B LoRA configuration checked, not run |
+| 🧪 Chemistry — AISLE colour-matching safety | ⏳ generation 2 measuring | — |
+| ∑ Maths — AIME 2026 | ≈ the Agent kept generation 0; all final arms 40/120; generation 0 itself swung 48 → 40 | ▼ repeat run: three candidates 0.042 / 0.058 / 0.125 against a base of 0.300 |
+| 🖥️ Computer use — OSWorld | ≈ +1/30 in two rounds, while the absolute score drifted 2/30 between them | ⏳ 27B weights lane |
+| 🖥️ Computer use — WildClaw | ≈ the reference harness was kept | — not planned |
+| 🤖 Embodied — RoboCasa365 | ≈ test 0.1625 against 0.175 for generation 0 | — paused |
+| 📐 Combinatorial optimisation — EPFL LUT-6 | ▲ solver code: held-out mean LUT ratio 1.926 → 1.401 (one three-layer run, no control arm); FlashRSI 1.926 → 1.766 | n/a |
+| 🔊 Speech — mu-bench | — waiting for the audio channel | — |
+
+Per-task detail, including the CPU solver tasks and the AC001 tasks, is in [supported tasks](#-supported-tasks).
 
 ## 📢 News
 
@@ -134,7 +231,7 @@ three **connections** between blocks (observe→change, change→experiment, exp
 
 **No operations at all is complete freedom.** When a loop has no operations scheduled, `is_agent_driven` is true, not a
 single step is scheduled anywhere in the circuit, and the Agent decides for itself when to call `eval.submit_attempt` —
-which is what 54 of today's 58 run configurations look like (they have no `loop` key at all, and leaving it out is not a
+which is what 80 of today's 89 run configurations look like (they have no `loop` key at all, and leaving it out is not a
 load failure). So the platform does not need an operation meaning "the Agent decides the order": taking every operation
 away is what gives the freedom back, and it is not a mode to be switched on.
 
