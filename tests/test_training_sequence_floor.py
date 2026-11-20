@@ -431,8 +431,7 @@ def test_the_committed_configuration_that_declines_gives_its_reason():
         out = parse_sequence_length_floor(training)
         if out is not None:
             declining[path.stem] = out["reason"]
-    assert set(declining) == {"val_gpqa_two_training_libraries",
-                              "rsibench_aime26_weights_27b_self"}, (
+    assert set(declining) == {"val_gpqa_two_training_libraries"}, (
         "a run declining this bound is a decision somebody should see, so the set of them is "
         "named here: %s" % sorted(declining))
 
@@ -443,20 +442,13 @@ def test_the_committed_configuration_that_declines_gives_its_reason():
     assert "two-library comparison" in gpqa
     assert len(gpqa) > 120
 
-    # AIME declines temporarily, and the reason has to carry all three of the
-    # things that make it reviewable: that no measured value exists yet, what
-    # the number cited earlier actually was, and that this is not permanent.
-    # A decline whose reason could say anything is the loophole this test is
-    # for.
-    aime = declining["rsibench_aime26_weights_27b_self"]
-    assert "temporary" in aime
-    assert "no traceable measured value" in aime
-    assert "98304" in aime and "proxy.max_prompt" in aime
-    assert "131072" in aime, "the consequence of filling it in anyway"
-    assert "multi-turn" in aime
-    assert "measured distribution" in aime, "and what would replace this"
-    assert "no AIME 27B weights run may start" in aime, "the gate the decline carries"
-    assert len(aime) > 400
+    # AIME26 was the second member of this set and declined only until the
+    # distribution it was waiting for was measured. It landed on 2026-11-20, so
+    # that configuration declares a bound now; a decline that outlives the
+    # thing it was a placeholder for is what this set keeps out.
+    assert "rsibench_aime26_weights_27b_self" not in declining, (
+        "the measured headroom replaced that decline: see "
+        "test_aime26_27b_self_configs.test_the_weights_run_declares_the_measured_prompt_headroom")
 
 
 # ------------- the decline has two readers, and the bind sites are the other one
