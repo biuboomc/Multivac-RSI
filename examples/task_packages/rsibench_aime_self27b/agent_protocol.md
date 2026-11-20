@@ -29,12 +29,17 @@ training library reads the directory, not a single file, and loads it as one `tr
 `prompt` with a `completion`, or the column `dataset_text_field` names. Which tokens carry loss is
 the library's own behaviour for the shape you hand it, and there is no per-turn mask: a
 `prompt`/`completion` record puts the loss on the completion, a `messages` record trains over the
-whole rendered conversation. `max_length` is 40960 tokens: the same window the batch inference serves,
-a prompt plus a completion of up to 32768 tokens, so nothing the model was allowed to generate is cut
-when it is trained on. The training library truncates an over-length record rather than refusing it,
-and a truncated episode loses its ending, which is the part that answers -- so measure each record
-against 40960 before you write it, DROP the ones that do not fit instead of cutting them, and say how
-many you dropped in that attempt's `--rationale`. Write terminus-2 style content: the task and the
+whole rendered conversation. `max_length` is 49152 tokens: the prompt headroom this evaluation declares (16384, measured on
+the training records five finished AIME26 runs submitted) plus a completion of up to 32768 tokens. It
+is above the 40960-token window your batch inference serves, so nothing the model was allowed to
+generate is cut when it is trained on. The training library truncates an over-length record rather
+than refusing it, and a truncated episode loses its ending, which is the part that answers -- so the
+platform measures every record against 49152 with this checkpoint's own tokenizer and chat template
+before the trainer starts, DROPs the ones that do not fit instead of cutting them, and writes the
+count into the job's receipt (`data_length_filter` in its `state.json`, which `rsiplat train status`
+reports); more than 5% of any one split going that way refuses the job instead of training on the
+rest. Keeping your records inside the window is still yours: say how many you dropped yourself in
+that attempt's `--rationale`. Write terminus-2 style content: the task and the
 terminal transcript as the prompt, the JSON reply above as the completion.
 
 Generate the data the way the evaluation samples, or you train for a different model than the one

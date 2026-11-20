@@ -226,3 +226,74 @@ def test_the_protocol_states_the_length_the_drop_rule_and_where_the_thinking_goe
     assert "4096" not in infer
     assert "4096 " not in protocol
     assert "--reasoning-parser" in json.dumps(weights["driver_service"]["options"]["server_args"])
+
+
+def test_the_weights_run_declares_the_measured_prompt_headroom():
+    """The bound replaced a written decline, and its numbers are measured ones.
+
+    The sample is the 15 training datasets the Agents of five finished AIME26
+    weights runs actually submitted -- 18314 records, each a whole packed
+    episode -- measured with this run's own target checkpoint and chat template
+    through the platform's own filter code (the ``Measure`` class of
+    ``rsiplat.training.LENGTH_FILTER_SOURCE``): prompt p50 689, p90 1128, p99
+    2237, max 4898, longest whole record 4995. 16384 is 3.3x that maximum.
+
+    Both halves of the floor are pinned here because neither is checkable
+    anywhere else: the platform cannot confirm a headroom covers the prompts
+    the evaluation really sends -- the filter's dropped count is the only
+    evidence after the fact -- and a headroom nobody measured reads exactly
+    like one somebody did. So the note's provenance is pinned with the number.
+    """
+    from rsiplat.training import evaluation_training_bound
+
+    weights = load("rsibench_aime26_weights_27b_self")
+    evaluation = weights["task_setup"]["options"]["evaluation"]
+    assert "sequence_length_floor" not in weights["training"], (
+        "the decline was a placeholder for this measurement, not a second way to say it")
+
+    block = evaluation["training_sequence_bound"]
+    bound = evaluation_training_bound(evaluation)
+    assert bound["prompt_headroom_tokens"] == 16384
+    # The cap is not declared here: the platform reads the field harbor itself
+    # enforces, so there is no second copy of it to go stale.
+    assert "output_cap_tokens" not in block
+    assert bound["output_cap_tokens"] == OFFICIAL_MAX_TOKENS
+    assert bound["output_cap_from"].startswith("proxy.fixed.max_tokens")
+    assert bound["floor"] == 16384 + OFFICIAL_MAX_TOKENS
+    assert weights["training"]["recipe"]["max_length"] == bound["floor"]
+
+    # What the numbers were computed under, as values of this evaluation: the
+    # prompt of a record carries the replies of its earlier turns, so it grows
+    # with the completion allowance and the headroom cannot be carried across a
+    # change to it. The platform refuses the run when one of these has moved.
+    options = evaluation["options"]
+    assert block["assumes"] == {
+        "proxy.fixed.max_tokens": options["proxy"]["fixed"]["max_tokens"],
+        "agent.kwargs.model_info.max_input_tokens":
+            options["agent"]["kwargs"]["model_info"]["max_input_tokens"],
+        "agent.kwargs.max_turns": options["agent"]["kwargs"]["max_turns"]}
+
+    note = block["note"]
+    for traceable in ("18314", "4898", "v02gpu-c2-aime26-20261113c", "-20261117a",
+                      "LENGTH_FILTER_SOURCE"):
+        assert traceable in note, traceable
+    # The projection that sized the margin is an envelope, not a prediction, and
+    # the note has to say so with the measurement that shows it: of 50383
+    # assistant messages in the same datasets none lies in 3900-4096, so those
+    # replies were not written against the old allowance and multiplying them by
+    # the ratio the allowance grew by projects a tail nobody has observed.
+    for envelope in ("50383", "3900-4096", "envelope"):
+        assert envelope in note, envelope
+    # And what the sample does not cover, so its size does not read as coverage:
+    # every one of the five runs served 4096, which is the one dimension the
+    # extrapolation turns on.
+    for uncovered in ("volume, not coverage", "driver"):
+        assert uncovered in note, uncovered
+
+    # 0.0, so a record past the floor fails the job loudly on the first one and
+    # the receipt carries the real distribution. A threshold above zero would
+    # license real dropping on the strength of that projected tail, and one
+    # number cannot both buy margin for the headroom and permit the loss -- the
+    # distribution under the new allowance has been measured by nobody, and
+    # 2026-11-19 points an unmeasured distribution at the loud failure.
+    assert weights["training"]["adapter_config"]["max_dropped_fraction"] == 0.0
