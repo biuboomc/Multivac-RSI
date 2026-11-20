@@ -130,6 +130,10 @@ def _push(repo: Path, remote: Path, *extra: str, config_home: Path | None = None
     """
     home = repo.parent / "xdg" if config_home is None else config_home
     environment = dict(os.environ, GIT_TERMINAL_PROMPT="0", XDG_CONFIG_HOME=str(home))
+    # ... and for the same reason the variable that names profiles outright is not
+    # inherited: set on the machine running the suite, it wins over the directory
+    # pinned above and every assertion here is about somebody's real profile.
+    environment.pop(check.PROFILE_ENV, None)
     return subprocess.run(["git", "-C", str(repo), "push", *extra, str(remote), "main"],
                           capture_output=True, text=True, env=environment)
 
@@ -362,9 +366,13 @@ def test_vendoring_the_hook_survives_a_branch_that_does_not_carry_it(tmp_path):
     subprocess.run(["git", "-C", str(other), "commit", "-q", "-m", "leak"], check=True)
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    # The profile this push is refused over is the one named in git config just
+    # above, so neither the machine's own directory nor a variable naming profiles
+    # may answer instead.
+    environment = dict(os.environ, GIT_TERMINAL_PROMPT="0", XDG_CONFIG_HOME=str(tmp_path / "xdg"))
+    environment.pop(check.PROFILE_ENV, None)
     refused = subprocess.run(["git", "-C", str(other), "push", str(remote), "bare-branch"],
-                             capture_output=True, text=True,
-                             env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+                             capture_output=True, text=True, env=environment)
     output = refused.stderr + refused.stdout
     assert refused.returncode != 0, output
     assert "push refused" in output, output
