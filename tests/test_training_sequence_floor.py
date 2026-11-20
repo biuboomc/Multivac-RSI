@@ -547,3 +547,50 @@ def test_a_readable_recipe_records_no_problem():
     problems = {}
     assert config._lengths_the_platform_reads(problems) == {"training.recipe": 40960}
     assert problems == {}
+
+
+# ------------- the set of committed configurations, pinned so it cannot hide
+def test_every_committed_trl_configuration_states_its_bound_or_declines_it():
+    """A green test run and a green example sweep prove nothing about this on their own.
+
+    139 tests passing while no committed configuration declared the bound were
+    perfectly compatible facts: nothing looked at the configurations. So the
+    set is named here, the same way the set of configurations that decline the
+    bound is named.
+
+    Any trl recipe that states ``max_length`` is measured against this bound
+    before a lease, so its configuration has to do one of two things: declare
+    the prompt headroom (and the output cap, where the evaluation states none),
+    or decline the bound in writing with a reason. A configuration that does
+    neither cannot launch, and which ones those are belongs in a test rather
+    than in a surprised reading of a red example sweep.
+    """
+    from rsiplat.training import TrainingInputError, evaluation_training_bound
+    from rsiplat.training_launch import parse_sequence_length_floor
+    from test_training_length_filter import _trl_configs
+
+    undeclared, declared, declining = {}, {}, []
+    for path, _, recipe, where, _mutable in _trl_configs():
+        if type(recipe.get("max_length")) is not int:
+            continue  # states no length, so there is nothing to compare
+        body = json.loads(path.read_text(encoding="utf-8"))
+        if parse_sequence_length_floor(body.get("training") or {}) is not None:
+            declining.append(path.stem)
+            continue
+        declaration = ((body.get("task_setup") or {}).get("options") or {}).get("evaluation") or {}
+        try:
+            bound = evaluation_training_bound(declaration)
+        except TrainingInputError as error:
+            undeclared["%s %s" % (path.stem, where)] = str(error).split(";")[0]
+            continue
+        declared["%s %s" % (path.stem, where)] = (bound["floor"], recipe["max_length"])
+
+    assert not undeclared, (
+        "a trl recipe that states max_length is checked against this bound before any lease, so "
+        "its configuration has to declare the bound or decline it in writing; these do neither "
+        "and cannot launch: %s" % sorted(undeclared))
+    # And a declared bound has to be one its own max_length meets, or the
+    # configuration is declaring a floor it then fails.
+    short = {name: pair for name, pair in declared.items() if pair[1] < pair[0]}
+    assert not short, "declared a floor its own max_length does not meet: %s" % sorted(short.items())
+    assert declared or declining, "nothing was examined, so this guard proved nothing"

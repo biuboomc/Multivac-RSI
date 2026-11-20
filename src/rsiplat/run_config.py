@@ -1032,6 +1032,30 @@ class RunConfig:
         them."""
         return dict(getattr(setup, "evaluation_config", {}) or {}) if setup is not None else {}
 
+    #: Why a run has no bound to check. Both are legitimate and they are not
+    #: the same thing, so neither is reported as a bare ``{}``.
+    UNREADABLE_LENGTH = ("no training recipe whose sequence length the platform reads"
+                         " -- every adapter that declares a length filter, currently trl")
+    UNRESOLVED_EVALUATION = ("the evaluation declaration is not resolved here, so whether this run"
+                             " declares the bound cannot be read; the controller path checks it"
+                             " against the setup it builds")
+
+    def _bound_unavailable(self, setup):
+        """Why the bound cannot be resolved here, or None when it can.
+
+        ``setup is None`` means the caller has not built one -- a check that
+        runs before the setup exists. The configuration may declare the bound
+        perfectly well; nothing here can see it. Refusing on that would be
+        deciding on the configuration's behalf from the one place that cannot
+        read it, which is how this branch's own guard turned into a false
+        refusal on a configuration that does declare the bound.
+        """
+        if not self.training or not self._lengths_the_platform_reads():
+            return self.UNREADABLE_LENGTH
+        if not self._evaluation_declaration(setup):
+            return self.UNRESOLVED_EVALUATION
+        return None
+
     def training_sequence_bound(self, setup):
         """What one training sample has to hold, or None.
 
@@ -1055,7 +1079,7 @@ class RunConfig:
         from rsiplat.training import evaluation_training_bound
         from rsiplat.training_launch import parse_sequence_length_floor
 
-        if not self.training or not self._lengths_the_platform_reads():
+        if self._bound_unavailable(setup) is not None:
             return None
         if parse_sequence_length_floor(thaw_json(self.training)) is not None:
             return None
@@ -1123,8 +1147,13 @@ class RunConfig:
             from rsiplat import launch_readiness as readiness
             raise readiness.LaunchRefusal("; ".join(
                 "%s: %s" % (where, why) for where, why in sorted(problems.items())))
-        if not lengths:
-            return {}
+        unavailable = self._bound_unavailable(setup)
+        if unavailable is not None:
+            # Not a bare {}: "nothing to check" and "checked, nothing wrong"
+            # read alike in a report and are different facts, which is what
+            # launch_readiness.item_status exists to separate.
+            return {"checked": False, "reason": unavailable,
+                    **({"declared": lengths} if lengths else {})}
         from rsiplat.training_launch import parse_sequence_length_floor
 
         declined = parse_sequence_length_floor(thaw_json(self.training) if self.training else {})

@@ -64,7 +64,7 @@ TRAINED_KINDS = frozenset({"weights", "final_model"})
 #: platform no longer has that check), and a reader can only see it against a
 #: list of what should be there.
 ITEMS = ("environment", "framework_images", "training_handoff", "candidate_production",
-         "gpu", "leases")
+         "training_sequence_length", "gpu", "leases")
 
 
 def item_status(value) -> str:
