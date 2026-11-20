@@ -164,12 +164,12 @@ def _copy_bounded_path(source,destination,budget):
     os.chmod(destination,stat.S_IMODE(mode)&0o777)
 
 
-def _hash_path(p: Path) -> tuple[str, int]:
+def _hash_path(p: Path, skip=None) -> tuple[str, int]:
     _reject_links(p)
     h = hashlib.sha256()
     size = 0
     if p.is_dir():
-        for f in sorted(x for x in p.rglob("*") if x.is_file()):
+        for f in sorted(x for x in p.rglob("*") if x.is_file() and not (skip and skip(x.relative_to(p)))):
             rel = f.relative_to(p).as_posix().encode()
             h.update(len(rel).to_bytes(4, "big") + rel)
             with f.open("rb") as fh:
@@ -184,10 +184,17 @@ def _hash_path(p: Path) -> tuple[str, int]:
     return h.hexdigest(), size
 
 
-def path_identity(path: str | Path) -> dict:
-    """Read a source identity using the same link checks and digest as snapshots."""
+def path_identity(path: str | Path, skip=None) -> dict:
+    """Read a source identity using the same link checks and digest as snapshots.
+
+    ``skip`` is a predicate on each file's path relative to ``path``; the files it
+    accepts are left out of the digest and out of the size. A caller that passes one
+    must leave the same files out of every copy it compares against the result.
+    The link check still covers the whole tree, and a caller that passes nothing
+    gets exactly the digest it got before this parameter existed.
+    """
     source=Path(path)
-    sha,size=_hash_path(source)
+    sha,size=_hash_path(source,skip)
     return {'sha256':sha,'size_bytes':size,'is_dir':source.is_dir()}
 
 
