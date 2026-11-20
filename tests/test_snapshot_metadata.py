@@ -143,6 +143,31 @@ def test_generated_metadata_lets_importlib_discover_the_group_in_a_bare_tree(tmp
     assert (tree / "src/fixturedist.egg-info/top_level.txt").read_text(encoding="utf-8") == "fxpkg\n"
 
 
+def test_metadata_for_a_distribution_that_is_gone_is_reported(tmp_path):
+    """Deleting a distribution leaves its generated metadata, and entry points load from it.
+
+    ``differences`` only walks what the tree expects, so the check printed N/N and
+    exited 0 while the tree still held an ``entry_points.txt`` naming a
+    distribution that no longer exists -- and that file is exactly what
+    ``importlib.metadata`` resolves a plugin name out of.
+    """
+    tree = fixture_tree(tmp_path)
+    snapshot_metadata.write(tree)
+    assert snapshot_metadata.orphan_metadata(tree) == []
+    assert snapshot_metadata.main([str(tree), "--check"]) == 0
+    gone = tree / "src/removeddist.egg-info"
+    gone.mkdir()
+    (gone / "entry_points.txt").write_text("[fx.setups]" + chr(10) + "bogus = nowhere:Nothing" + chr(10),
+                                           encoding="utf-8")
+    assert snapshot_metadata.orphan_metadata(tree) == ["src/removeddist.egg-info"]
+    assert snapshot_metadata.main([str(tree), "--check"]) == 1
+    # An extra file inside a live distribution's own metadata is what an editable
+    # install leaves behind, and is not reported: refusing that would make the
+    # check unusable on any machine that has one.
+    (tree / "src/fixturedist.egg-info/SOURCES.txt").write_text("", encoding="utf-8")
+    assert snapshot_metadata.orphan_metadata(tree) == ["src/removeddist.egg-info"]
+
+
 def test_writing_is_idempotent_and_a_hand_edited_file_is_reported_as_differing(tmp_path):
     tree = fixture_tree(tmp_path)
     assert snapshot_metadata.write(tree)

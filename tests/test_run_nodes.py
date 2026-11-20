@@ -14,7 +14,7 @@ from rsiplat.run_config import RunConfig, run_from_config
 from rsiplat.spec import BudgetSpec
 from rsiplat.task_setups import configured
 from rsiplat.task_setups.configured import ConfiguredTaskSetup
-from test_configured_task_setup import FakeEvaluation, _options, plugin  # noqa: F401
+from test_configured_task_setup import FakeEvaluation, _options, plugin, resolvable  # noqa: F401
 from test_run_config import setup_config, worker_settings
 
 
@@ -32,6 +32,7 @@ def adopting(monkeypatch):
         created.append(AdoptingEvaluation(**options))
         return created[-1]
     monkeypatch.setattr(configured, "load_task_evaluation", load)
+    resolvable(monkeypatch, AdoptingEvaluation)
     return created
 
 
