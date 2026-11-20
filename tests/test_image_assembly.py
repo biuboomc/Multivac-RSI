@@ -1186,7 +1186,7 @@ def test_a_shipped_assemble_fragment_survives_the_launcher_s_own_path(tmp_path, 
         assert spec.push is not None
 
 
-def test_the_launcher_hands_the_controller_the_profile_it_was_given(tmp_path):
+def test_the_launcher_hands_the_controller_the_profile_it_was_given(tmp_path, monkeypatch):
     """Otherwise the controller re-discovers its machine's own profile.
 
     A run launched with --site against another deployment's profile would
@@ -1194,6 +1194,10 @@ def test_the_launcher_hands_the_controller_the_profile_it_was_given(tmp_path):
     """
     from multivac_rsi.site_profile import PROFILE_ENV
 
+    # The controller inherits the launcher's environment, so a machine that names
+    # its profile with this variable would fail the last assertion for no fault of
+    # the launcher's.
+    monkeypatch.delenv(PROFILE_ENV, raising=False)
     launcher = _launcher()
     root = Path(__file__).resolve().parents[1]
     site = {"records_root": str(tmp_path), "tmp_root": str(tmp_path / "tmp"), "no_proxy": []}

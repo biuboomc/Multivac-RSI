@@ -294,7 +294,10 @@ def test_a_mirrored_image_claims_a_mirror_and_not_a_lock():
     package versions, and nothing about whether the image could be rebuilt, so
     the record must not carry the fields a lock earns."""
     record = json.loads((MIRRORED).read_text(encoding="utf-8"))
-    assert record["schema_version"] == "multivac_rsi.mirrored_images.v1"
+    # The record is evidence from 2026-11-04 and is not rewritten: it carries the
+    # identifier as it was spelled then, and is read the way stored data is.
+    from multivac_rsi import legacy_identifiers
+    assert legacy_identifiers.current(record["schema_version"]) == "multivac_rsi.mirrored_images.v1"
     assert record["images"], "an evidence file with no evidence in it"
     for entry in record["images"]:
         item = library_catalog.entry(entry["library"])
