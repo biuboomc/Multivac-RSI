@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>A configuration-driven research platform for recursive self-improvement (RSI):<br>one codebase, any task, any compute, any Agent.</b><br>
-  <sub>Current release: <b>AC002</b> — the v0.2 line, merged into <code>main</code> on 2026-11-20 · previous release: AC001</sub>
+  <sub>Latest release: <b>AC002</b> (2026-11-20) · <code>main</code> keeps moving after it, so the code here may be newer than the release notes · previous release: AC001</sub>
 </p>
 
 <p align="center">
