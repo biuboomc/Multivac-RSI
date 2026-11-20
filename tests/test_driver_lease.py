@@ -250,6 +250,56 @@ def test_a_child_reference_says_how_often_its_owner_reaps(parent, tmp_path):
     owner.close()
 
 
+def test_the_owner_records_the_end_before_it_reads_the_run_directory_back(parent, tmp_path, monkeypatch):
+    """An adopter learns the true end while the owner is still doing its bookkeeping.
+
+    The owner's usage read is held open here for as long as the test likes --
+    in a real run it reads every ledger line of every generation and was
+    measured at 17 s, longer than any wait an adopter could reasonably be given.
+    The end must already be on record by then.
+    """
+    import threading
+
+    import rsiplat.child_runs as child_runs
+
+    release, reading = threading.Event(), threading.Event()
+    real_usage = child_runs._child_usage
+
+    def slow_usage(run_dir):
+        reading.set()
+        assert release.wait(30), "the test never released the owner's bookkeeping"
+        return real_usage(run_dir)
+
+    monkeypatch.setattr(child_runs, "_child_usage", slow_usage)
+    owner = _service(parent, tmp_path, label="L1")
+    child = owner.start(purpose="layer", harness=_child_harness(tmp_path / "sleep", "SLEEP"))
+    _running(owner, child)
+    adopter = ChildRunService.adopter(parent, label="relay", poll_s=0.05)
+    adopter.adopt(owner.child_ref(child), owner=owner)
+    # Held now, because the owner keeps its lock for the whole of its
+    # bookkeeping and ``owner.get`` would wait behind it.
+    held = owner.get(child)
+    try:
+        adopter.stop(child, reason="relay")
+        assert reading.wait(30), "the owner never reached its bookkeeping"
+        # The owner is now inside its bookkeeping and has not finished: in
+        # memory the child is still running, on record it has already ended.
+        assert held.state == "running"
+        recorded = json.loads((held.root / "child.json").read_text(encoding="utf-8"))
+        assert recorded["state"] == "stopped" and recorded["returncode"] is not None
+        deadline = time.time() + 10
+        while adopter.get(child).state == "running" and time.time() < deadline:
+            time.sleep(0.02)
+        assert adopter.get(child).state == "stopped", "read from the record, not inferred from the pid"
+    finally:
+        release.set()
+    assert owner.wait(child, timeout_s=30)["state"] == "stopped"
+    final = json.loads((held.root / "child.json").read_text(encoding="utf-8"))
+    assert final["state"] == "stopped" and set(final["usage"]) >= {"gpu_s", "tokens"}
+    adopter.close()
+    owner.close()
+
+
 def test_never_is_an_activation_that_never_activates():
     assert not any(load_activation({"plugin": "never"}).active({"round": r}) for r in range(1, 9))
 

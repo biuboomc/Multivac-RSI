@@ -764,10 +764,11 @@ class ChildRunService:
                                 data={"purpose": purpose, "harness_sha256": child.harness_sha256})
         return child_id
 
-    def _write(self, child: _Child) -> None:
+    def _write(self, child: _Child, record: Mapping | None = None) -> None:
         path = child.root / "child.json"
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(child.record(), indent=2) + "\n", encoding="utf-8")
+        temporary.write_text(json.dumps(child.record() if record is None else dict(record), indent=2) + "\n",
+                             encoding="utf-8")
         os.replace(temporary, path)
 
     def _reap(self) -> None:
@@ -792,9 +793,23 @@ class ChildRunService:
             if child.state != "running":
                 return
             child.returncode, child.ended_at = code, time.time()
+            state = "stopped" if child.stop_requested else "completed" if code == 0 else "failed"
+            # The end goes on record first, before anything is read back from
+            # the run directory. An adopter reads this file to learn how the
+            # child ended, and the process it was watching disappeared when
+            # poll() reaped it a statement ago; what follows reads the child's
+            # ledgers line by line, every generation's, and was measured at 17 s
+            # for 100000 lines across 50 generations. Written the old way --
+            # once, after that -- the adopter's wait for this record had to
+            # outlast the owner's bookkeeping, which grows with the run and has
+            # nothing to do with how often anyone polls. The result and usage
+            # follow in the second write; an adopter that reads the first one
+            # finds the result in the run directory itself, and never needed
+            # the usage (the owner charges the run it started).
+            self._write(child, {**child.record(), "state": state})
             child.result = child_result(child.run_dir)
             child.usage = _child_usage(child.run_dir)
-            child.state = "stopped" if child.stop_requested else "completed" if code == 0 else "failed"
+            child.state = state
             self._write(child)
         shutil.rmtree(Path(child.socket).parent, ignore_errors=True)
         try:
@@ -1019,10 +1034,13 @@ _DEFAULT_OWNER_POLL_S = 5.0
 def _owner_end_grace_s(owner_poll_s) -> float:
     """How long an adopter waits for the owner's end record once the pid is gone.
 
-    The owner writes the end on the same pass of its reaper that reaps the
-    process, so the record lands well inside one of its intervals. Two
-    intervals and a second leave room for a slow disk without making an
-    adopter wait long for an owner that is really gone.
+    The owner records the end as the first thing it does after reaping the
+    process, before it reads the run directory back, so what an adopter waits
+    for is a handful of statements and one small write. Two of the owner's
+    intervals and a second is far more than that needs; it is sized so that an
+    owner which is really gone is not waited on for long. It is not a bound on
+    the owner's bookkeeping, and does not have to be: that happens after the
+    record this waits for.
     """
     try:
         interval = float(owner_poll_s)
