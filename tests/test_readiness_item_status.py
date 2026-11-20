@@ -24,8 +24,20 @@ from test_launch_example import SITE, _staged_launch, launcher
 from test_launch_readiness import CONFIGS, _check, _driver_key
 
 ROOT = Path(__file__).resolve().parents[1]
-#: A configuration with no ``task_setup`` at all, so the check cannot build one.
-NO_SETUP = CONFIGS / "library_arc_cpu.json"
+
+
+def _configuration_whose_task_setup_is_not_built():
+    """A committed configuration with no ``task_setup``, so the check builds none.
+
+    Named by search and asserted, never skipped. This is the only end-to-end
+    proof that a skipped readiness item records *why*, and pinning it to one file
+    name would have turned it into a skip the day that file grew a task setup --
+    the very shape this test exists to catch.
+    """
+    for path in sorted(CONFIGS.glob("*.json")):
+        if not (json.loads(path.read_text(encoding="utf-8")).get("task_setup") or {}):
+            return path
+    return None
 
 
 def sweep():
@@ -66,11 +78,13 @@ def test_candidate_production_says_when_it_had_no_kind_to_check():
 
 
 def test_a_skipped_handoff_item_records_the_input_that_skipped_it(tmp_path, capsys, monkeypatch):
-    """End to end on the one committed configuration whose task setup is not built."""
-    if not NO_SETUP.is_file():
-        pytest.skip("no configuration without a task_setup is committed any more")
-    _driver_key(monkeypatch, NO_SETUP)
-    code, report = _check(tmp_path, capsys, NO_SETUP)
+    """End to end on a committed configuration whose task setup is not built."""
+    configuration = _configuration_whose_task_setup_is_not_built()
+    assert configuration is not None, (
+        "no committed configuration leaves the task setup unbuilt any more, so this proof cannot"
+        " run as written: point it at a configuration that does, or build one -- do not make it skip")
+    _driver_key(monkeypatch, configuration)
+    code, report = _check(tmp_path, capsys, configuration)
     assert code == 0, report
     findings = report["launch_readiness"]
     for item in ("training_handoff", "candidate_production"):

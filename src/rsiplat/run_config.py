@@ -604,6 +604,8 @@ class RunConfig:
         # The ceiling a run may not lift is refused by the static check too, not
         # only once the task setup prepares the package: v02acc-b4's
         # --check-only accepted wall_s 999999 because nothing here looked.
+        # The name first: two checks below swallow the failure to resolve it.
+        _check_task_evaluation_plugin(thaw_json(self.task_setup_options or {}), self.package)
         _check_task_evaluation_options(thaw_json(self.task_setup_options or {}), self.package)
         _check_layer_lower_runs(thaw_json(self.task_setup_options or {}))
         asked = (dict(thaw_json(self.task_setup_options or {})).get("overrides") or {}).get("budget")
@@ -1307,7 +1309,12 @@ def _framework_image_readiness(config, factories, environ, providers=()):
     lease (``image_assembly.verify_unpushed_daemon``).
     """
     from rsiplat.image_assembly import check_image_endpoints
-    return check_image_endpoints(config, factories=None, environ=environ, providers=providers)
+    report = check_image_endpoints(config, factories=None, environ=environ, providers=providers)
+    # An empty report is this run declaring no image assembly and holding no
+    # unpushed receipt: a fact about the run, not a check that found nothing
+    # wrong. Measured on 2026-11-20: all 82 committed configurations that reach
+    # this item got the bare {}, which read exactly like a pass.
+    return report or {"checked": False, "reason": "this run assembles no framework image"}
 
 
 def _agent_gpu_roles(package, setup=None) -> list[str]:
@@ -1610,6 +1617,33 @@ def _check_layer_lower_runs(options) -> None:
     refusal = native_checkpoint_refusal(agent.get("harness"), agent.get("evidence") or {})
     if refusal:
         raise ValueError("the layer's lower run: " + refusal)
+
+
+def _check_task_evaluation_plugin(options, package_root=None):
+    """Refuse a task evaluation name that cannot be resolved, where it can be said plainly.
+
+    Two checks swallow this failure: the options check below
+    (``except (TypeError, ValueError): return``) and ``evaluated_session_binding``
+    (``except (ValueError, LookupError): return None``, which also drops the half
+    of the observation preflight that covers the evaluated session). So a
+    misspelled plugin silently turned both of them off -- and a wrong name is the
+    most likely company for options no factory takes, which is what the options
+    check exists for. Resolved with no options, so only the name is under test;
+    the options keep their own refusal and its wording.
+    """
+    evaluation = options.get("evaluation") if isinstance(options, Mapping) else None
+    name = evaluation.get("plugin") if isinstance(evaluation, Mapping) else None
+    if not isinstance(name, str) or not name:
+        return
+    from rsiplat.plugin_reference import needs_package_root
+    from rsiplat.task_evaluation import resolve_task_evaluation
+    if needs_package_root(name) and package_root is None:
+        return
+    try:
+        resolve_task_evaluation(name, {}, package_root=package_root)
+    except (LookupError, ValueError) as error:
+        raise ValueError("task_setup.options.evaluation.plugin %r cannot be resolved, so nothing"
+                         " about this evaluation is checked: %s" % (name, error)) from None
 
 
 def _check_task_evaluation_options(options, package_root=None):
