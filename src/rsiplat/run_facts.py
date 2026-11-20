@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -671,38 +670,19 @@ SPENT = ("cmd", "exit", "duration_s", "denied",
          "queued_s", "provisioning_s", "scheduler_queue_s", "boot_s",
          "usage", "exit_code", "run_id", "task_id")
 
-#: ``NAME=value`` where the name is an environment-style identifier.
-_ENV_ASSIGNMENT = re.compile(r"\b([A-Z][A-Z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
-#: An ``Authorization`` header's credential, as a command line spells it.
-_AUTHORIZATION = re.compile(r"(?i)(authorization:\s*(?:bearer|basic)\s+)[^\s\"']+")
-
-
 def command_text(text) -> str:
     """A recorded command line as a console may show it.
 
-    The ledger keeps the command as it was run. Two things are removed before
-    it reaches a screen: every secret value this process itself holds, by value
-    (``failure_text.redact``); and the value of an environment-style assignment
-    whose name says it is a credential or a proxy, by the same rule
-    ``failure_text.SECRET_NAME`` applies to environment names -- a console is
-    not the controller and does not hold the run's own keys, so the name is all
-    it has to go on. The rule reads the *name* of an assignment and never the
-    shape of a value, so ``sort_keys=True`` and ``--max-tokens 4096`` stay as
-    written.
+    The ledger keeps the command as it was run. Before it reaches a screen it
+    loses every secret this process holds, by value, and the value of every
+    slot whose name says it is a credential or a proxy
+    (:func:`rsiplat.redaction.shown`, which the activity timeline
+    uses for the Agent's own commands too, so the two never disagree about
+    what may be shown).
     """
-    from rsiplat import failure_text
+    from rsiplat.redaction import shown
 
-    shown = failure_text.redact(str(text or ""), failure_text.secret_values())
-
-    def masked(match):
-        name, value = match.group(1), match.group(2)
-        if (failure_text.SECRET_NAME.search(name)
-                and len(value.strip("\"'")) >= failure_text.MIN_SECRET_LENGTH):
-            return name + "=" + failure_text.REDACTED
-        return match.group(0)
-
-    shown = _ENV_ASSIGNMENT.sub(masked, shown)
-    return _AUTHORIZATION.sub(lambda match: match.group(1) + failure_text.REDACTED, shown)
+    return shown(text)
 
 
 #: The fields of :data:`SPENT` that describe a command the platform ran.
