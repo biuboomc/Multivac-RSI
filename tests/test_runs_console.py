@@ -1728,3 +1728,66 @@ def test_the_list_draws_the_state_whole(tmp_path):
     assert " unrecorded " in row
     header = screen.lines[1]
     assert header.index("state") == row.index("unrecorded")
+
+
+def test_a_command_the_platform_ran_is_shown_with_what_it_was(tmp_path):
+    """``session_cmd`` entries carry the command, its exit and its duration. The
+    whitelist of fields a ledger entry is shown with named none of the three, so
+    399 of one run's 735 entries reached every screen as the kind and nothing
+    else."""
+    from rsiplat.run_facts import entry_line, spend
+
+    run = plain_run(tmp_path)
+    journal(run / "ledger.jsonl", [
+        {"ts": 10.0, "kind": "session_cmd", "ref": "lease-1", "note": "", "charged": False,
+         "data": {"cmd": "python3 -m serve --port 8000", "exit": 0, "duration_s": 0.7856,
+                  "denied": False}},
+        {"ts": 11.0, "kind": "session_cmd", "ref": "lease-1", "note": "", "charged": False,
+         "data": {"cmd": "bash run_all.sh", "exit": 1, "duration_s": 612.4, "denied": False}},
+        {"ts": 12.0, "kind": "session_cmd", "ref": "lease-1", "note": "denied by policy",
+         "charged": False,
+         "data": {"cmd": "shutdown now", "exit": None, "duration_s": None, "denied": True}},
+        {"ts": 13.0, "kind": "lease", "ref": "lease-1", "note": "role=deploy state=RELEASED",
+         "data": {"state": "RELEASED", "role": "deploy"}}])
+    rows = spend(run, 0)
+    assert rows[0]["about"] == [("cmd", "python3 -m serve --port 8000"), ("exit", "0"),
+                                ("duration_s", "0.79")]
+    assert rows[1]["about"] == [("cmd", "bash run_all.sh"), ("exit", "1"), ("duration_s", "612")]
+    # A refused command has neither an exit nor a duration, and says it was refused.
+    assert rows[2]["about"] == [("cmd", "shutdown now"), ("denied", "true")]
+    # Entries of other kinds read as they did.
+    assert rows[3]["about"] == [("state", "RELEASED"), ("role", "deploy")]
+    # One line is cut at the screen's edge, so what is short comes first.
+    assert entry_line({"note": "", "data": {"cmd": "ls", "exit": 0, "duration_s": 0.01}}) == (
+        "exit 0   duration_s 0.01   cmd ls")
+    assert entry_line({"note": "said so", "data": {"cmd": "ls"}}) == "said so"
+
+    console = Console(tmp_path, tmp_path, quiet_s=0.0)
+    console.message = ""
+    screen = Screen(height=40, width=140)
+    console.draw_run(screen, read_facts(run))
+    drawn = list(screen.lines.values())
+    assert any("session_cmd" in line and "exit 0   duration_s 0.79   cmd python3 -m serve --port 8000"
+               in line for line in drawn), drawn[-8:]
+    shown = console.spend_display(read_facts(run), 140)
+    assert any("cmd python3 -m serve --port 8000" in text for text, _ink in shown)
+
+
+def test_a_shown_command_keeps_its_words_and_loses_its_credentials(monkeypatch):
+    from rsiplat.run_facts import command_text
+
+    monkeypatch.setenv("RSI_DRIVER_KEY", "a-value-this-process-holds")
+    shown = command_text(
+        "env OPENAI_API_KEY=abcdef123456 HTTPS_PROXY='http://proxy.invalid:3128' "
+        "TOKENIZERS_PARALLELISM=false PYTHONPATH=/job/compat "
+        "python3 -c 'print(json.dumps(x, sort_keys=True))' --max-tokens 4096 "
+        "--key a-value-this-process-holds -H 'Authorization: Bearer abc.def.ghi'")
+    for gone in ("abcdef123456", "proxy.invalid", "a-value-this-process-holds", "abc.def.ghi"):
+        assert gone not in shown, gone
+    assert "OPENAI_API_KEY=[REDACTED]" in shown and "HTTPS_PROXY=[REDACTED]" in shown
+    assert "--key [REDACTED]" in shown and "Authorization: Bearer [REDACTED]" in shown
+    # What is not a credential stays as it was run: the rule reads an
+    # assignment's name, and never guesses from the shape of a value.
+    for kept in ("TOKENIZERS_PARALLELISM=false", "PYTHONPATH=/job/compat",
+                 "sort_keys=True", "--max-tokens 4096"):
+        assert kept in shown, kept

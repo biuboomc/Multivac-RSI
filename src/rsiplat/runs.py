@@ -44,7 +44,7 @@ from rsiplat import storage
 from rsiplat.runs_web import DEFAULT_PORT, ssh_session
 from rsiplat.run_chart import area, axis, sparkline, step_samples, ticks
 from rsiplat.run_facts import (RUNNING, STATE_INK, ZONE, AttemptSummaries, RunFacts, ago, budget,
-                               chart, clock, counts, cycle, highlights, human, leases,
+                               chart, clock, counts, cycle, entry_line, highlights, human, leases,
                                list_facts, live_runs, narrative, read_facts, receipts, spend,
                                split_reuse, tail_lines)
 
@@ -1547,7 +1547,10 @@ class Console:
         if height - line > 3:
             line = self.pane(window, line, "recent", ZONE)
             for row in tail_lines(facts.path / "ledger.jsonl", limit=max(1, height - line - 2)):
-                note = str(row.get("note") or "")
+                # The note, else what the entry's own data says: a command the
+                # platform ran has no note, and this pane showed it as the
+                # bare word session_cmd, a dozen rows at a time.
+                note = entry_line(row)
                 put(window, line, 2, f"{clock(row.get('ts'), '%H:%M:%S'):<10}"
                                      f"{str(row.get('kind') or ''):<14}{note[:max(0, width - 28)]}",
                     self.ink("warn" if "error" in note or "FAILED" in note else "muted"))
