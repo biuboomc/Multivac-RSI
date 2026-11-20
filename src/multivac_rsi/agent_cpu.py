@@ -420,6 +420,11 @@ def _live_env_nail_error(body: Mapping[str, Any], merged_env: Mapping[str, str],
     Shared by the pulled file and the stdout line, so one payload cannot pass
     through one of them and fail the other.
     """
+    if body.get("agent_command") == "" and body.get("RSI_AGENT_GATE_present"):
+        # The runner refuses this itself before the first turn; this is the same
+        # verdict on the Host's side, for a payload that got here some other way.
+        from multivac_rsi.runner.main import IMAGE_PREDATES_RENAME
+        return f"{IMAGE_PREDATES_RENAME} {source}"
     turn = str(body.get("RSI_TURN_TIMEOUT_S") or "").strip()
     hint = str(body.get("RSI_CODEX_COMPUTE_HINT") or "").strip()
     want_turn = str(merged_env.get("RSI_TURN_TIMEOUT_S") or "").strip()

@@ -23,6 +23,29 @@ from fakes import FakeGpuBackend
 from harness_double import ENGINE as DOUBLE_ENGINE, DoubleHarness
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _an_image_that_carries_the_agent_command(tmp_path_factory):
+    """The test process stands for an agent-runner image built from this checkout.
+
+    A runner started for a session with a gate refuses an image that has no
+    ``multivac-rsi`` command (``runner.main.assert_image_carries_the_agent_command``):
+    such an image predates the rename. Tests run from the source tree, where no
+    console script is installed, so without this every test that starts a real
+    runner would be refused for a reason it is not about. A test of the refusal
+    itself sets ``PATH`` to what its image offers.
+    """
+    import os
+    from multivac_rsi.runner.main import AGENT_COMMAND
+    directory = tmp_path_factory.mktemp("image-bin")
+    command = directory / AGENT_COMMAND
+    command.write_text("#!/bin/sh\nexec python3 -m multivac_rsi \"$@\"\n", encoding="utf-8")
+    command.chmod(0o755)
+    before = os.environ.get("PATH", "")
+    os.environ["PATH"] = str(directory) + os.pathsep + before
+    yield
+    os.environ["PATH"] = before
+
+
 @pytest.fixture(autouse=True)
 def _register_harness_double(monkeypatch):
     """Expose the test-only ``double`` adapter next to the real engines.

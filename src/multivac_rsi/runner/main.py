@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -91,6 +92,8 @@ def dump_worker_live_env(workdir: Path) -> tuple[Path, dict]:
         "resolved_turn_timeout_s": resolved,
         "multivac_rsi_file": multivac_rsi_file,
         "multivac_rsi_version": multivac_rsi_version,
+        # Where the command the Agent is told to type resolves in this image ("" = nowhere).
+        "agent_command": shutil.which(AGENT_COMMAND) or "",
         "platform_source_sha256": os.environ.get("RSI_PLATFORM_SOURCE_SHA256") or None,
         "sys_path_0": str(sys.path[0]) if sys.path else "",
     }
@@ -180,6 +183,35 @@ def assert_pack1_nails_effective() -> None:
             "wheel). Rebuild root_v2 with --no-cache tip wheel; see "
             "docs/AGENT_RUNNER_IMAGE.md."
         )
+
+
+#: The command the prompt and the skills tell the Agent to type.
+AGENT_COMMAND = "multivac-rsi"
+IMAGE_PREDATES_RENAME = (
+    "this agent-runner image predates the rename: it has no `" + AGENT_COMMAND + "` command, so the Agent "
+    "could not lease compute or call an evaluation (and whatever older command the image still has "
+    "would run the code it was built with, not this checkout's). Rebuild the agent-runner image with "
+    "this repository's wheel -- docker/agent-runner/wheels/multivac_rsi-*.whl, see "
+    "docs/AGENT_RUNNER_IMAGE.md -- and name the new digest in the site profile.")
+
+
+def assert_image_carries_the_agent_command() -> None:
+    """Fail closed when a session with a gate runs in an image without the Agent's command.
+
+    This runner comes from the runtime the Host stages ahead of the image's
+    site-packages, so it starts in any image, however old. The command the
+    Agent types does not: it is the console script of the wheel installed in
+    the image. Nothing compared the two. An image built before the package was
+    renamed has the old command and not this one, so the Agent's every lease
+    and evaluation call fails with "command not found" -- loud to the Agent,
+    invisible to the platform, which would record an ordinary session that
+    happened to use no compute. A session without a gate has no such command
+    to call and is not judged.
+    """
+    if not (os.environ.get("RSI_AGENT_GATE") or "").strip():
+        return
+    if shutil.which(AGENT_COMMAND) is None:
+        raise RuntimeError("ENV_NAIL fail-closed: " + IMAGE_PREDATES_RENAME)
 
 
 def _retry_bound(name: str) -> int:
@@ -443,6 +475,14 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": False, "error": str(e)}), file=sys.stderr)
         return _startup_exit(workdir, session_id=args.session_id, harness=args.harness,
                              stop="configuration_error", error="worker policy nails are not effective")
+    try:
+        assert_image_carries_the_agent_command()
+    except RuntimeError as e:
+        print(json.dumps({"ok": False, "error": str(e)}), file=sys.stderr)
+        return _startup_exit(workdir, session_id=args.session_id, harness=args.harness,
+                             stop="configuration_error",
+                             error="the agent-runner image predates the rename and has no " + AGENT_COMMAND
+                                   + " command; rebuild it with this repository's wheel")
 
     from multivac_rsi.gate_relay import worker_tool_gate_transport
     from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV, credential_values

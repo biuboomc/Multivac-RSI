@@ -14,6 +14,7 @@ from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
 from multivac_rsi.agent_cpu import (
     WORKER_POLICY_NAIL_KEYS,
     _live_env_from_stdout,
+    _live_env_nail_error,
     _pull_worker_live_env,
     assert_image_digest_pinned,
     resolve_agent_runner_image,
@@ -30,6 +31,8 @@ from multivac_rsi.agent_runner_gate import (
     wheel_contains_dump_helper,
 )
 from multivac_rsi.runner.main import (
+    AGENT_COMMAND,
+    assert_image_carries_the_agent_command,
     assert_pack1_nails_effective,
     assert_timeout_nail_matches_glue,
     dump_worker_live_env,
@@ -506,3 +509,88 @@ def test_the_stdout_line_is_held_to_the_same_nails_as_the_pulled_file(tmp_path: 
                               evidence_dir=tmp_path / "agent_process", nails_required=True,
                               merged_env=nails, timeout_s=60, stdout_live_env=stale)
     assert not (tmp_path / "agent_process" / "worker_live_env.json").exists()
+
+
+# ---- the image must carry the Agent's command -------------------------------
+# The runner is staged by the Host and starts in any image; the command the
+# Agent types comes from the wheel installed in the image. An image built before
+# the package was renamed has no such command.
+
+def _image_path(tmp_path: Path, monkeypatch, *, has_command: bool) -> Path:
+    """PATH as an image offers it: one directory, with or without the Agent's command."""
+    directory = tmp_path / "image-bin"
+    directory.mkdir()
+    command = directory / AGENT_COMMAND
+    if has_command:
+        command.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        command.chmod(0o755)
+    monkeypatch.setenv("PATH", str(directory))
+    return command
+
+
+class _ReachedTheSession(BaseException):
+    """Raised by the first thing main() does after its startup checks."""
+
+
+def _run_main_until_the_session(tmp_path: Path, monkeypatch) -> int:
+    def reached(*_arguments, **_named):
+        raise _ReachedTheSession()
+    monkeypatch.setattr("multivac_rsi.gate_relay.worker_tool_gate_transport", reached)
+    monkeypatch.setattr("multivac_rsi.runner.main.PLATFORM_MOUNT_ROOT", tmp_path / "mount-absent")
+    workdir = tmp_path / "ws"
+    workdir.mkdir()
+    return main(["--harness", "double", "--workdir", str(workdir), "--prompt", "ping", "--session-id", "s"])
+
+
+def test_an_image_built_before_the_rename_is_refused_before_the_first_turn(tmp_path: Path, monkeypatch, capsys):
+    _image_path(tmp_path, monkeypatch, has_command=False)
+    monkeypatch.setenv(AGENT_GATE_ENV, "tcp://10.0.0.2:9400")
+    with pytest.raises(RuntimeError, match="predates the rename"):
+        assert_image_carries_the_agent_command()
+    # main() returns its startup exit: the session is never reached.
+    status = _run_main_until_the_session(tmp_path, monkeypatch)
+    assert status != 0
+    error = capsys.readouterr().err
+    assert "predates the rename" in error and "Rebuild the agent-runner image" in error
+    assert "docker/agent-runner/wheels/multivac_rsi-" in error
+    body = json.loads((tmp_path / "ws/.rsi/worker_live_env.json").read_text(encoding="utf-8"))
+    assert body["agent_command"] == "" and body["RSI_AGENT_GATE_present"] is True
+
+
+def test_without_that_check_the_same_old_image_would_start_a_session(tmp_path: Path, monkeypatch):
+    """The mutation control: remove the check and the old image is not refused.
+
+    If this ever stops reaching the session, the test above is no longer
+    measuring the check -- something else is refusing the image first.
+    """
+    _image_path(tmp_path, monkeypatch, has_command=False)
+    monkeypatch.setenv(AGENT_GATE_ENV, "tcp://10.0.0.2:9400")
+    monkeypatch.setattr("multivac_rsi.runner.main.assert_image_carries_the_agent_command", lambda: None)
+    with pytest.raises(_ReachedTheSession):
+        _run_main_until_the_session(tmp_path, monkeypatch)
+
+
+def test_an_image_with_the_agent_command_starts_and_reports_where_it_is(tmp_path: Path, monkeypatch):
+    command = _image_path(tmp_path, monkeypatch, has_command=True)
+    monkeypatch.setenv(AGENT_GATE_ENV, "tcp://10.0.0.2:9400")
+    assert_image_carries_the_agent_command()
+    with pytest.raises(_ReachedTheSession):
+        _run_main_until_the_session(tmp_path, monkeypatch)
+    body = json.loads((tmp_path / "ws/.rsi/worker_live_env.json").read_text(encoding="utf-8"))
+    assert body["agent_command"] == str(command)
+    # A session with no gate has no command to call, so an image without one is not judged.
+    monkeypatch.delenv(AGENT_GATE_ENV)
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
+    assert_image_carries_the_agent_command()
+
+
+def test_the_host_reads_a_missing_agent_command_as_an_image_from_before_the_rename():
+    old_image = {"agent_command": "", "RSI_AGENT_GATE_present": True}
+    complaint = _live_env_nail_error(old_image, {}, "source=exec stdout")
+    assert "predates the rename" in complaint and "Rebuild the agent-runner image" in complaint
+    assert complaint.endswith("source=exec stdout")
+    assert _live_env_nail_error({"agent_command": "/usr/local/bin/" + AGENT_COMMAND,
+                                 "RSI_AGENT_GATE_present": True}, {}, "s") is None
+    assert _live_env_nail_error({"agent_command": "", "RSI_AGENT_GATE_present": False}, {}, "s") is None
+    # A payload that does not report the field at all (the inline probe's) is not judged by it.
+    assert _live_env_nail_error({"RSI_AGENT_GATE_present": True}, {}, "s") is None
