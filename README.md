@@ -79,7 +79,8 @@ layering pays off is not proven.
 ## 📊 Same loop, different tasks
 
 **Improvements and non-improvements, both on the record.** The acceptance matrix as of 2026-11-20, read from the run
-directories. ▲ improved on the held-out split · ≈ within noise · ▼ worse · — not run. Every ▲ is a single run.
+directories. ▲ improved on the held-out split · ≈ no decision, or within noise · ▼ worse · — not run · n/a does not
+apply. Every ▲ is a single run.
 
 | Task | Improving the harness | Improving the weights |
 |---|---|---|
@@ -87,10 +88,10 @@ directories. ▲ improved on the held-out split · ≈ within noise · ▼ worse
 | 🧪 Chemistry — AISLE colour-matching safety | ≈ not promoted — the held-out metric cannot tell a better candidate apart once one sample is out of band | — |
 | 🧪 Chemistry — AISLE pKa estimation | ≈ not promoted: lost the gate, better on held-out | — |
 | ∑ Maths — AIME 2026 | ≈ the Agent kept generation 0 | ▼ below the base model in a repeat run |
-| 🖥️ Computer use — OSWorld | ≈ +1/30 in two rounds, inside a 2/30 drift | — cannot run yet |
+| 🖥️ Computer use — OSWorld | ≈ +1/30 in two rounds, inside a 2/30 drift | — blocked: the weights adapter does not compute the task's paired gain |
 | 🖥️ Computer use — WildClaw | ≈ the reference harness was kept | — |
 | 🤖 Embodied — RoboCasa365 | ≈ 0.1625 against 0.175 | — |
-| 📐 Combinatorial optimisation — EPFL LUT-6 | ▲ held-out LUT ratio 1.926 → 1.401, one three-layer run, no control arm | n/a |
+| 📐 Combinatorial optimisation — EPFL LUT-6 | ▲ solver code: held-out LUT ratio 1.926 → 1.401, one three-layer run, no control arm | n/a |
 | 🔊 Speech — mu-bench | — | — |
 
 The numbers behind each cell, and every other task the platform carries, are in
@@ -101,25 +102,26 @@ The numbers behind each cell, and every other task the platform carries, are in
 
 ```bash
 git clone <this repository> && cd <it>
-pip install 'pytest>=8'                                   # test dependency only — do not `pip install .`
-PYTHONPATH=src python3 -m rsiplat.snapshot_metadata       # once per fresh checkout: generates the entry-point metadata
-python -m pytest                                          # the suite imports from src/ without an install
-python -m rsiplat.run_config examples/run_configs/library_arc_cpu.json --check   # check a configuration; nothing is launched
+pip install 'pytest>=8'                      # test dependency only — do not `pip install .`
+export PYTHONPATH=src                        # the package is run from the checkout, never installed
+python3 -m rsiplat.snapshot_metadata         # once per fresh checkout: generates the entry-point metadata
+python3 -m pytest                            # the full suite
+python3 -m rsiplat.run_config examples/run_configs/library_arc_cpu.json --check   # check a configuration; nothing is launched
 ```
 
 Point the platform at your site — one file per machine, outside every checkout — and launch:
 
 ```bash
 mkdir -p ~/.config/rsiplat && cp examples/sites/example.json ~/.config/rsiplat/site.json   # fill in your site's values
-python scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run --check-only   # checks everything, starts nothing
-python scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run
+python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run --check-only   # checks everything, starts nothing
+python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run
 ```
 
 Watch it:
 
 ```bash
-python -m rsiplat.runs                                                                     # the run console, in the terminal
-rsiplat-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765    # read-only web console, 127.0.0.1 only
+python3 -m rsiplat.runs                                                                                     # the run console, in the terminal
+python3 -m rsiplat.monitoring.server --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765    # read-only web console, 127.0.0.1 only
 ```
 
 Switching the Agent or stacking layers is a matter of adding configuration fragments (`--patch agent_claude_code`).
@@ -134,8 +136,8 @@ The full path — your own compute, your own task, your own evaluation — is in
 | **Agent model** | any service speaking Chat Completions, Responses or Anthropic Messages, or a model the platform deploys; metered against the run's budget | — |
 | **Compute** | `local`, `docker`, `rjob` cluster, and mocks for tests | a backend: lease, exec, copy, logs, usage, destroy — [contract](docs/ADAPTER_CONTRACT.md) |
 | **Evaluation** | plugins for RSIBench (GPQA, AIME), PostTrainBench, Harbor, AAR, AI4AI, checked solvers, and framework adapters (lm-evaluation-harness, Inspect AI) | an evaluation plugin — [how](docs/EVALUATION_ADAPTERS.md) |
-| **Training** | adapters for `trl`, LlamaFactory, ms-swift, a pinned program, a Python method | a training adapter |
-| **Algorithms** | layering as a registered loop operation; GEPA, RSIHub and FlashRSI adapted as operations | an operation at any of the six positions |
+| **Training** | SFT / LoRA adapters for `trl`, LlamaFactory and ms-swift (other trainers in those libraries are not wired), a pinned program, a Python method | a training adapter |
+| **Algorithms** | layering, the one registered loop operation; GEPA, RSIHub and FlashRSI adapted as operations a configuration names directly | an operation at any of the six positions |
 | **Consoles** | a read-only web Monitor; a run console in the terminal and on the web | — |
 
 Three kinds of registration cover every row on the right — a **device**, a **library**, an **algorithm**
@@ -187,6 +189,7 @@ lm-evaluation-harness, Inspect AI, vLLM, SGLang and LlamaFactory for evaluation,
 
 ## 📄 License
 
-MIT, see [LICENSE](LICENSE). The datasets and checkers a task package references follow their own licences.
+MIT, see [LICENSE](LICENSE). The external datasets and checkers a task package references follow their own licences;
+see each task package's README.
 
-<sub>The product is <b>Multivac</b>; releases are numbered AC001, AC002, …; the Python package is <code>rsiplat</code>.</sub>
+<sub>The product is <b>Multivac</b>; releases are numbered AC001, AC002, … while a wheel still reports version <code>0.1.0</code>; the Python package is <code>rsiplat</code>.</sub>
