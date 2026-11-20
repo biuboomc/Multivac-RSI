@@ -4,7 +4,7 @@
 外部使用者（自己的算力、自己的任务）从 [用户手册](USER_MANUAL.md) 开始：那一页按要做的事排，给的是不安装也能用的 `python3 -m multivac_rsi.…` 形式；本页给的是安装后的 `multivac-rsi-run` 等名字，两者是同一个入口，对照表在手册附录 A。
 读之前先知道两件事：
 
-1. **有两个命令行，给两种人用。** `multivac_rsi` 是**Agent 侧**的——它只跟 Host 的
+1. **有两个命令行，给两种人用。** `multivac-rsi` 是**Agent 侧**的——它只跟 Host 的
    agent gate 说话（`RSI_AGENT_GATE`），从不直接调度器。`python -m multivac_rsi.runs`
    和 `scripts/launch_example.py` 是**操作者侧**的。把两者混起来是最常见的误用。
 2. **发布说明和已知问题要先读。** 这一页只讲怎么操作，不讲哪些结论被证明了。

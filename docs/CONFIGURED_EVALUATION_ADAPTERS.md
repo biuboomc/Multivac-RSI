@@ -172,7 +172,7 @@ scores, metric=...)` 的记录放进回执的 `metadata["outcomes"]`。类别只
 记录含每类计数、每项类别，以及只在 `scored` 项上的主指标均值
 （`scored_mean`）。类别由插件判断，平台不猜。它**只是旁注**：回执 metrics、
 主指标、gate、promotion、relative gap 照旧计算且不读它，Agent 的反馈投影也不
-带它。`control/result.json` 的每个回执与 `multivac-rsi runs`/网页控制台的回执行显示
+带它。`control/result.json` 的每个回执与 `python -m multivac_rsi.runs`/网页控制台的回执行显示
 它；没有记录的评测显示 `unclassified`，记录不自洽显示 `malformed`。多运行对比
 （终端 `C`、网页 compare）在曲线下列出每个运行的计数：留出回执合计、全部回执合
 计，各说明有几个回执没有记录；计数不做跨回执平均。同一次测量只算一次：复用另一

@@ -200,7 +200,7 @@ egg-info 提交进来，就等于把一份构建产物钉在某个 `pyproject.to
 它们不是全部——第三个选项是把**生成这件事本身**写成代码。
 `multivac_rsi.snapshot_metadata` 既没有提交构建产物（目录仍然是 gitignore 的，每次从当前
 `pyproject.toml` 重算），也没有跑构建（它不碰 setuptools）。所以这一条现在是**已经
-修掉的**，剩下要记住的只有"别用 pip 装 multivac_rsi"那一半。
+修掉的**，剩下要记住的只有"别用 pip 装 multivac-rsi"那一半。
 [CONTRIBUTING](../CONTRIBUTING.md#the-first-failure-in-a-fresh-checkout-no-srcmultivac_rsiegg-info) 里也写了同一件事。
 
 ## 4. `experiment` 块上的那次评测没有执行者，它的步骤 id 还会撞号
@@ -519,7 +519,7 @@ messages can contain credentials or data"），`_failure_frames` 的文档也说
 是模型在反复重试永远起不来的工具调用）；`gate_audit.jsonl` 全程**只有** `layer.await`
 与 `layer.turn_end` 两种 op、全部 `ok`、`error_type` 全空；pod 里层自己最后写下的
 `/workspace/.rsi-last-message.txt` 说：`bwrap: setting up uid map: Operation not permitted`、
-`failed to openpty: Permission denied`、"所有命令都失败，包括 `ls`、`pwd`、`multivac_rsi`"、
+`failed to openpty: Permission denied`、"所有命令都失败，包括 `ls`、`pwd`、`multivac-rsi`"、
 "我无法运行 `multivac-rsi layer commit` / `pass`"、"**我不会在没有证据的情况下猜一个决定**"。
 它是拒绝盲决，不是没想法。
 

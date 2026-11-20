@@ -65,7 +65,7 @@ def prepare(output, *, base_url, model, driver_kind='local_serve', max_tokens=12
     if type(max_tokens) is not int or max_tokens < 1:
         raise ValueError('max_tokens must be a positive integer supported by your driver')
     versions = {name: metadata.version(name) for name in
-                ('multivac_rsi', 'multivac-rsi-example-json-accuracy', 'multivac-rsi-example-user-process')}
+                ('multivac-rsi', 'multivac-rsi-example-json-accuracy', 'multivac-rsi-example-user-process')}
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)  # Never overwrite an earlier task/run.
     package = output/'package'; package.mkdir()

@@ -315,7 +315,7 @@ def test_committed_wheel_tip_gate_and_dump_marker():
     """Pre-launch wheel hard gate (no docker): tip TIMEOUT/HINT/dump semantics."""
     assert wheel_contains_dump_helper()
     whl = assert_committed_wheel_tip_semantics()
-    assert whl.name.startswith("multivac-rsi-")
+    assert whl.name.startswith("multivac_rsi-")
 
 def test_assert_image_digest_pinned_rejects_floating_tag():
     """Pure :root_v2 (no @sha256:) must fail-closed before lease."""

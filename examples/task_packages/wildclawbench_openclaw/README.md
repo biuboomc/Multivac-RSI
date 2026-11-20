@@ -95,7 +95,7 @@ other unscored task: a nonzero agent exit, a container or grader fault) -- the
 count per class, and `overall_score` over the scored tasks alone. It sits
 beside the metrics only: `overall_score` itself still averages every task, an
 unscored one as its 0.0, and `overall_score_gain` and the gate read it exactly
-as before. `multivac-rsi runs` and `control/result.json` show the record next to the
+as before. `python -m multivac_rsi.runs` and `control/result.json` show the record next to the
 score.
 
 `model_max_tokens` is the target Agent's explicit per-request output allowance
