@@ -60,11 +60,24 @@ EXPECTED_COMPARISONS = {("aisle_color_001_self_weights.json", CONTEXT),
 #: * the five ``*aime26*`` configurations reach their candidate through harbor's
 #:   token sampling proxy, and their ``serve`` blocks state neither a context
 #:   nor any ``server_args``: cpu, environment, gpu, image, mem_gb, port,
-#:   python, ready_timeout_s, triton_cache_manager and nothing else. So the
-#:   served window there is not declared at all and vLLM takes the model's own
-#:   default -- not a disagreement waiting to be caught but a worse case, and
-#:   the extension those need is something that says what their server was
-#:   brought up on, before anything can be compared with it.
+#:   python, ready_timeout_s, triton_cache_manager, in four of the five an
+#:   input_modalities, and nothing further. That is by design and not an
+#:   omission: the harbor-weights plugin brings the server up itself, passing
+#:   ``--max-model-len`` from ``proxy.max_context`` and then appending
+#:   ``serve.server_args`` (``harbor_weights.py:649``). So the served window
+#:   there is declared once, in ``proxy.max_context``, and the proxy's own bound
+#:   is derived from that same number -- the principle this configuration
+#:   already relies on for the cap, which the platform reads out of
+#:   ``candidate_transport.options.max_output_tokens`` instead of copying it.
+#:   What stops a comparison in those five is therefore not an undeclared
+#:   window but a missing second side: they state no evaluated-session
+#:   environment beside the server, so the committed file holds no independent
+#:   statement of the window to compare the declared one against. The nearest
+#:   candidate is ``proxy.max_prompt``, whose relation to the other two is the
+#:   one warned about below, so that extension starts as a finding rather than
+#:   as a green check -- and half of it already exists inside the plugin:
+#:   ``harbor_harness_backend.py:111-112`` refuses a sampling bound whose
+#:   ``max_tokens`` ceiling reaches ``max_context``, so that a prompt still fits.
 #:
 #: Whoever writes that extension should know that the relation it looks like it
 #: could use is not an invariant. ``proxy.max_prompt`` against
