@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from fakes import TEST_RUNNER_IMAGE
+from loopback_ports import spawn_listening_on_a_port_it_owns
 
 from rsiplat.agent_cli import ssh_setup
 from rsiplat.agent_gate import call_gate
@@ -232,24 +233,36 @@ def test_sealed_and_host_leases_are_not_grantable_by_agent(ssh_host):
 def test_real_sshd_session_through_the_gate(tmp_path, monkeypatch):
     home = tmp_path / "unit-home"
     (home / ".ssh").mkdir(parents=True)
-    port = socket.create_server(("127.0.0.1", 0)).getsockname()[1]  # closed again before sshd binds
     hostkey = tmp_path / "hostkey"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(hostkey)], check=True)
     config = tmp_path / "sshd_config"
-    config.write_text("\n".join([
-        f"Port {port}", "ListenAddress 127.0.0.1", f"HostKey {hostkey}", f"PidFile {tmp_path / 'sshd.pid'}",
-        f"AuthorizedKeysFile {home / '.ssh' / 'authorized_keys'}", "StrictModes no",
-        "PasswordAuthentication no", "KbdInteractiveAuthentication no", f"SetEnv HOME={home}", ""]))
-    sshd = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(config)], stderr=subprocess.PIPE)
+
+    def start(port):
+        # Written per attempt, because the port lives in the config file: a port
+        # that was free a moment ago can be bound by another suite before sshd
+        # gets to it, and then sshd dies of EADDRINUSE.
+        config.write_text("\n".join([
+            f"Port {port}", "ListenAddress 127.0.0.1", f"HostKey {hostkey}", f"PidFile {tmp_path / 'sshd.pid'}",
+            f"AuthorizedKeysFile {home / '.ssh' / 'authorized_keys'}", "StrictModes no",
+            "PasswordAuthentication no", "KbdInteractiveAuthentication no", f"SetEnv HOME={home}", ""]))
+        return subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(config)], stderr=subprocess.PIPE)
+
+    def listening(port):
+        try:
+            socket.create_connection(("127.0.0.1", port), 0.2).close()
+            return True
+        except OSError:
+            return False
+
     try:
-        for _ in range(50):
-            try:
-                socket.create_connection(("127.0.0.1", port), 0.2).close()
-                break
-            except OSError:
-                if sshd.poll() is not None:
-                    pytest.skip(f"sshd cannot run here: {sshd.stderr.read().decode()[-300:]}")
-                time.sleep(0.1)
+        sshd, port = spawn_listening_on_a_port_it_owns(start, listening, ready_timeout_s=5,
+                                                      what="sshd")
+    except AssertionError as why:
+        # As before: a host where sshd cannot run is a skip, not a failure. The
+        # reason now carries the ports it tried, so a port fight does not read
+        # like a missing sshd.
+        pytest.skip("sshd cannot run here: %s" % why)
+    try:
         monkeypatch.setenv("RSIPLAT_SSH_DIR", str(tmp_path / "agent-ssh"))
         monkeypatch.setenv("PYTHONPATH", _with_src_on_path(os.environ)["PYTHONPATH"])  # ssh's ProxyCommand
         host = Host.create(_task(), SshLocalBackend(tmp_path / "units", home, port), tmp_path / "run")
