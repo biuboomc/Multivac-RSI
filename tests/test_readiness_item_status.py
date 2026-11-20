@@ -154,3 +154,37 @@ def test_the_sweep_prints_each_item_and_collects_what_nothing_checked(monkeypatc
         "framework_images": {"absent": ["a", "b"]},
         "training_handoff": {"not-checked": ["a", "b"]},
         "candidate_production": {"not-checked": ["a", "b"]}}}
+
+
+# ---- the environment item with nothing to look at ---------------------------
+def test_an_environment_item_that_verified_nothing_is_not_a_check_that_passed():
+    """``{"required": []}`` read exactly like a finding with content.
+
+    Every shipped example declares at least its Agent Driver's key variable, so
+    the 87-config sweep showed ``environment: checked`` throughout and this
+    never surfaced there -- but an agentless, score-only run whose plugins read
+    no variable produces the empty set, and the item said "checked" over it.
+    """
+    from rsiplat import launch_readiness as readiness
+
+    out = readiness.check_environment({}, {}, providers=[("evaluation plugin 'x'", object())])
+    assert readiness.item_status(out) == "unchecked"
+    assert out["required"] == []
+    assert "evaluation plugin 'x'" in out["unchecked"], out
+
+
+def test_an_environment_item_asked_of_nobody_says_that_instead():
+    from rsiplat import launch_readiness as readiness
+
+    out = readiness.check_environment({}, {})
+    assert readiness.item_status(out) == "unchecked"
+    assert "no provider was built for this check" in out["unchecked"], out
+
+
+def test_a_declared_variable_keeps_the_finding_it_always_had():
+    """The widening must not change what a real finding looks like."""
+    from rsiplat import launch_readiness as readiness
+
+    out = readiness.check_environment({"RSI_X": ["evaluation plugin 'x'"]}, {"RSI_X": "value"})
+    assert out == {"required": ["RSI_X"]}
+    assert readiness.item_status(out) == "checked"

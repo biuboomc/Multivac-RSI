@@ -69,6 +69,44 @@ def _patch_file(item):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def lower_run_preview(base_config, base_patch=None) -> dict:
+    """The lower run as this plugin will build it, resolved before anything is leased.
+
+    A layered configuration names its lower run in one of two shapes: a bound
+    run config object, or an absolute path to one (``{config_dir}/...``, which
+    the loader expands). A patch is an object or, equally, a path to one
+    (``_patch_file``). The launch path resolves both, in ``__init__`` and
+    ``_lower``; a check that wants to look at the lower run before the launch
+    resolves them *here*, so a check and a launch cannot end up reading
+    different lower runs.
+
+    Raises ``ValueError`` in this plugin's own wording when a named file is not
+    an absolute path or is not there -- a lower run nobody can read is a launch
+    that fails once it is ten minutes in.
+    """
+    from rsiplat.config_snapshot import thaw_json
+    # A loaded ``RunConfig`` holds its options frozen -- mappingproxy and tuple,
+    # which no JSON writer accepts -- while ``check()`` and the plugin's own
+    # construction both thaw first. Thawing here too means a caller holding
+    # either shape reads the same lower run, instead of one of them meeting a
+    # patch list that looks like a single unusable patch.
+    base_config, base_patch = thaw_json(base_config), thaw_json(base_patch)
+    if isinstance(base_config, str):
+        path = Path(base_config)
+        if not path.is_absolute() or not path.is_file():
+            raise ValueError("base_config must be an absolute path to a run config (use {config_dir}) "
+                             "or a bound config")
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    elif isinstance(base_config, dict):
+        raw = base_config
+    else:
+        raise ValueError("base_config must be a path or a run config object")
+    from rsiplat.child_runs import apply_overlays, overlay_list
+    items = ([] if not base_patch else [base_patch]
+             if isinstance(base_patch, (dict, str)) else list(base_patch))
+    return apply_overlays(raw, overlay_list([_patch_file(item) for item in items], "base_patch"))
+
+
 _STACK_EDIT_EVENTS = {"layer_added": "insert", "layer_removed": "remove"}
 
 

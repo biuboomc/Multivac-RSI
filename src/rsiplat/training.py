@@ -331,16 +331,40 @@ def _checked_assumptions(block,options):
     headroom under another, and nothing in the two numbers themselves shows
     which one it was.
 
-    So a block may state what it assumed, and that is compared with what the
-    evaluation says now. The right fix is for a plugin to state its own floor
+    So a block states what it assumed and that is compared with what the
+    evaluation says now -- or it states ``{"coupled": false, "reason": ...}``,
+    which says in writing that no field of this evaluation enters its numbers.
+    One of the two is required: leaving the key out read like the decline and
+    meant either it or an unconsidered question. The right fix is for a plugin to state its own floor
     -- OSWorld already computes one in ``runner.step_token_floor`` -- and that
     is the registered follow-up; this makes the assumption visible and
     falsifiable in the meantime, instead of leaving a number that is correct
     for one arm and silently wrong for another.
     """
     if BOUND_ASSUMES_KEY not in block:
-        return None
+        # Required, because silence read exactly like the decline below while
+        # meaning either it or "nobody considered the question" -- and the
+        # second is the one an arm change makes stale. Both answers are short
+        # to write and only one of them is true of any given evaluation.
+        raise TrainingInputError(
+            TRAINING_BOUND_BLOCK+' has to state '+BOUND_ASSUMES_KEY+': either the evaluation values '
+            'these numbers were computed under, each one a field of this evaluation, or '
+            '{"coupled": false, "reason": ...} saying in writing that no field of this evaluation '
+            'enters them. Without it a headroom that is right for one arm reads the same as one '
+            'that is right for every arm')
     assumed=block[BOUND_ASSUMES_KEY]
+    if isinstance(assumed,Mapping) and 'coupled' in assumed:
+        # The written decline. Its reason is the whole content: a block that
+        # declines has nothing for the platform to check, so what it leaves
+        # behind is an argument a reader can disagree with.
+        if (assumed.get('coupled') is not False or set(assumed)-{'coupled','reason'}
+                or not isinstance(assumed.get('reason'),str) or len(assumed['reason'].strip())<40):
+            raise TrainingInputError(
+                TRAINING_BOUND_BLOCK+'.'+BOUND_ASSUMES_KEY+' declines with {"coupled": false, '
+                '"reason": ...} and nothing else, where the reason says why no field of this '
+                'evaluation enters these numbers -- in a sentence, since there is nothing else '
+                'left for a reader to check')
+        return {'coupled':False,'reason':assumed['reason'].strip()}
     if not isinstance(assumed,Mapping) or not assumed:
         raise TrainingInputError(TRAINING_BOUND_BLOCK+'.'+BOUND_ASSUMES_KEY+' is a non-empty '
                                  'object of the evaluation values these numbers were computed '

@@ -117,7 +117,11 @@
         "plugin": "checked-plan-weights",
         "training_sequence_bound": {
           "prompt_headroom_tokens": 8192,
-          "note": "the prompt one AISLE episode may hand the candidate. Declared, not derived: nothing in the platform can confirm it covers the prompts this evaluation really sends, so the length filter's dropped count is the evidence after the fact -- a high dropped fraction means this number is too small. The completion cap is not declared here: it is read from candidate_transport.options.max_output_tokens, which the declared-api-limits bounds plugin enforces."
+          "note": "the prompt one AISLE episode may hand the candidate. Declared, not derived: nothing in the platform can confirm it covers the prompts this evaluation really sends, so the length filter's dropped count is the evidence after the fact -- a high dropped fraction means this number is too small. The completion cap is not declared here: it is read from candidate_transport.options.max_output_tokens, which the declared-api-limits bounds plugin enforces.",
+          "assumes": {
+            "coupled": false,
+            "reason": "no field of this evaluation enters these numbers. The completion cap is not declared here at all: it is read from candidate_transport.options.max_output_tokens, the field the declared-api-limits bounds plugin enforces, so there is no second copy of it to go stale. The headroom is one episode's prompt, and nothing this evaluation states multiplies it -- unlike the OSWorld harness, where history_steps and model_max_tokens both enter the floor and the cap enters it four times over, an AISLE episode's prompt is the task text plus the practice table, which no option here changes. If that stops being true, an option that accumulates history say, this decline is what has to be replaced by the values the headroom was computed under."
+          }
         },
         "options": {
           "evaluator_compute": {

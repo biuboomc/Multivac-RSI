@@ -938,7 +938,7 @@ class RunConfig:
         # A stack host / score-only evaluation runs with no Agent: no session,
         # so neither the Agent's worker lease nor a managed Driver is held.
         agentless = getattr(plugin, "agentless", False) is True
-        run("environment", lambda: readiness.check_environment(required, environ))
+        run("environment", lambda: readiness.check_environment(required, environ, providers=providers))
         # Where an image that was never pushed can be, before anything is
         # built or leased (``rsiplat.image_assembly``).
         run("framework_images", lambda: _framework_image_readiness(self, factories, environ, providers))
@@ -981,6 +981,14 @@ class RunConfig:
                                                  agentless=agentless))
         if refusals:
             raise readiness.LaunchRefusal(" | ".join(refusals))
+        # Where the package's ceilings were exempted, the two findings that read
+        # the budget say so. A reason beside a finding, not instead of one: the
+        # check did run, and what it ran against is the part that was missing.
+        exempted = self._exempted_budget_refusal(package)
+        if exempted:
+            for key in ("gpu", "leases"):
+                if isinstance(out.get(key), Mapping):
+                    out[key] = {**dict(out[key]), "package_ceilings_not_applied": exempted}
         worst = self._worst_case(package, training_adapters, factories or {}, plugin_leases=plugin_leases,
                                  parallel=parallel, agentless=agentless,
                                  agent_gpu_roles=() if agentless else _agent_gpu_roles(package, setup))
@@ -1210,6 +1218,44 @@ class RunConfig:
         except ValueError:
             ceilings = frozenset()
         return budget, ceilings
+
+    def _exempted_budget_refusal(self, package) -> str | None:
+        """What the package's budget ceilings would have refused, where this run is exempt.
+
+        ``check()`` applies them to ``overrides.budget`` only for a standalone
+        run: a child's budget is carved by its parent out of the parent's own
+        (``rsiplat.child_runs`` writes the carve into the child's overrides as
+        the last overlay, so the child cannot tell a carved field from one its
+        own configuration asked for). The exemption is deliberate. A gpu or
+        lease finding computed against that raised budget and reported as
+        "checked" is not, because the bound it was checked against is then
+        nowhere in this configuration -- it is the parent's carve, in the
+        parent's run.
+
+        Measured over the 23 layered examples (2026-11-20): parents carve
+        wall_s, gpu_s and lease_count in all 23 and the concurrency ceilings in
+        15 of them, and no lower run asks for a field its package declared a
+        ceiling for. So this names an exemption nothing currently uses, rather
+        than one that is quietly load-bearing today.
+        """
+        if not self.child_control:
+            return None
+        asked = (dict(thaw_json(self.task_setup_options or {})).get("overrides") or {}).get("budget")
+        if not isinstance(asked, Mapping):
+            return None
+        from rsiplat.launch_readiness import LaunchRefusal
+        from rsiplat.task_setups.configured import _tighten_only_budget, declared_budget_ceilings
+        try:
+            ceilings = declared_budget_ceilings(package.task_spec)
+        except ValueError:
+            return None
+        try:
+            _tighten_only_budget(package.task_spec.budget, dict(asked), ceilings)
+        except LaunchRefusal as refusal:
+            return ("this is a child run, so the task package's budget ceilings were not applied to its"
+                    " overrides.budget and the numbers above are bounded only by the budget its parent"
+                    " carved for it -- standalone it would have been refused: " + refusal.public_message)
+        return None
 
     def _session_leases(self, factories):
         """``(label, gpu, role)`` of the leases the run holds for the whole Agent session."""
@@ -1594,18 +1640,25 @@ def _check_layer_lower_runs(options) -> None:
 
     The lower run is loaded only when the layer launches it, so a lower config
     the top-level check never saw cost a whole launch to find out.
+
+    This accepted an inline lower run and nothing else, and every layered
+    configuration in this repository names its lower run by path -- 23 of 23,
+    measured -- so the check was silently idle on all of them, the shape of the
+    incident it was written for included (that run's lower config was a path).
+    The lower run is resolved by the plugin's own
+    :func:`rsiplat.task_evaluations.layer.lower_run_preview`, so the check and
+    the launch read the same lower run; a ``base_config`` the plugin itself
+    would refuse is left to say so in its own wording at the one place that
+    builds it.
     """
     evaluation = options.get("evaluation") if isinstance(options, Mapping) else None
     if not isinstance(evaluation, Mapping) or evaluation.get("plugin") != "layer":
         return
     settings = evaluation.get("options") or {}
-    base = settings.get("base_config")
-    patches = settings.get("base_patch") or []
-    patches = patches if isinstance(patches, list) else [patches]
-    if not isinstance(base, Mapping) or not all(isinstance(patch, Mapping) for patch in patches):
+    if settings.get("base_config") is None:
         return
-    from rsiplat.child_runs import apply_overlays
-    lower = apply_overlays(dict(base), list(patches))
+    from rsiplat.task_evaluations.layer import lower_run_preview
+    lower = lower_run_preview(settings.get("base_config"), settings.get("base_patch"))
     agent = lower.get("agent") or {}
     compute = lower.get("compute") or {}
     if agent.get("transport", "compute_worker") != "compute_worker":

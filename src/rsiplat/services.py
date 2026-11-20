@@ -128,6 +128,22 @@ class TrainService:
         from copy import copy
         service=copy(self);service._compute=compute;return service
 
+    #: The sequence-length filter note of the last plan this service ran, or
+    #: None. ``with_receipt_capture`` copies the service per request, so this
+    #: belongs to one job. It is here because the note is evidence about the
+    #: Agent's data that is fetched before anything downstream can fail, while
+    #: the only path that carried it was the returned ``TrainResult``: an
+    #: adapter validates that result and may raise *after* the service returned
+    #: (llamafactory.validate_result over a checkpoint that is not there), and
+    #: the count went with the discarded result. A failed job whose dataset was
+    #: largely dropped is the case the count explains best.
+    _last_data_filter=None
+
+    @property
+    def last_data_filter(self):
+        """What this service's last run measured, for a job that did not return one."""
+        return self._last_data_filter
+
     def with_receipt_capture(self):
         """Create an isolated recorder for one training request."""
         from rsiplat.service_receipts import ReceiptCapture
@@ -161,6 +177,7 @@ class TrainService:
             result=self._execution.execute(self._compute,lease,[plan.python,'-c',TRAINING_BOOTSTRAP,root+'/request.json'],
                                       timeout_s=plan.lease.timeout_s,env=dict(plan.env))
             data_filter=self._length_filter_note(plan,lease)
+            self._last_data_filter=data_filter
             if self._execution_observer is not None:self._execution_observer(plan=plan,lease=lease,result=result)
             candidate=self._collect_plan_output(plan,lease,result,parent)
             if self._collection_observer is not None:
@@ -223,11 +240,15 @@ class TrainService:
         # Query/observation failures above retain the lease. Only observed
         # command results enter artifact collection and final release.
         try:
+            # Before collection, not after: the unit is still there either way,
+            # and fetching it after meant a collection that found no checkpoint
+            # took the count with it.
+            data_filter=self._length_filter_note(plan,lease)
+            self._last_data_filter=data_filter
             if self._execution_observer is not None:self._execution_observer(plan=plan,lease=lease,result=result)
             candidate=self._collect_plan_output(plan,lease,result,parent)
             if self._collection_observer is not None:
                 self._collection_observer(plan=plan,lease=lease,result=result,candidate=candidate)
-            data_filter=self._length_filter_note(plan,lease)
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:receipt=self._compute.release(lease)
         # The collected path carries it too: a resumed job's receipt said
