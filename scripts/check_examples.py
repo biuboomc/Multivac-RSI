@@ -42,7 +42,7 @@ def main(argv=None) -> int:
     parser.add_argument("--prefix", default="sweep-check-" + time.strftime("%Y%m%d%H%M%S"))
     args = parser.parse_args(argv)
     names = args.only or example_names()
-    failed = []
+    failed, unchecked = [], {}
     for name in names:
         done = subprocess.run(command(name, f"{args.prefix}-{name}"[:120], args.patch),
                               capture_output=True, text=True, cwd=ROOT)
@@ -53,6 +53,16 @@ def main(argv=None) -> int:
             summary = {}
         ok = done.returncode == 0 and summary.get("check_ok") is True
         row = {"example": name, "ok": ok, "returncode": done.returncode}
+        # An all-green sweep used to prove exactly one thing: every check
+        # subprocess exited 0. Which items actually looked at something was in the
+        # controller's report and read by nobody, so print it per example and
+        # collect, per item, the examples where it proved nothing.
+        items = summary.get("check_items") or {}
+        if items:
+            row["items"] = items
+            for item, status in items.items():
+                if status != "checked":
+                    unchecked.setdefault(item, {}).setdefault(status, []).append(name)
         if summary.get("check_warnings"):
             # A passing check may still warn (``launch_readiness.warnings``).
             row["warnings"] = summary["check_warnings"]
@@ -61,7 +71,7 @@ def main(argv=None) -> int:
                            or [line for line in (done.stderr or done.stdout).splitlines() if line.strip()][-5:])
             failed.append(name)
         print(json.dumps(row), flush=True)
-    print(json.dumps({"examples": len(names), "failed": failed}))
+    print(json.dumps({"examples": len(names), "failed": failed, "items_not_checked": unchecked}))
     return 1 if failed else 0
 
 

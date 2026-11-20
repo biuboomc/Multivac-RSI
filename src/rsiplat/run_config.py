@@ -941,14 +941,28 @@ class RunConfig:
         # built or leased (``rsiplat.image_assembly``).
         run("framework_images", lambda: _framework_image_readiness(self, factories, environ, providers))
         gate_kind = None
-        if (setup is not None and callable(getattr(setup, "gate_target", None))
-                and getattr(plugin, "selection_free", False) is not True):
+        # Why these two items were skipped belongs in the report, not nowhere: the
+        # report is all that survives the check (the staging directory goes with
+        # it), and a missing key read exactly like a check that passed.
+        skipped = ("the task setup was not built for this check, so nothing declares a gate target"
+                   if setup is None else
+                   "this task setup declares no gate_target"
+                   if not callable(getattr(setup, "gate_target", None)) else
+                   "the evaluation plugin is selection-free"
+                   if getattr(plugin, "selection_free", False) is True else None)
+        if skipped is not None:
+            out["training_handoff"] = {"checked": False, "reason": skipped}
+            out["candidate_production"] = {"checked": False, "reason": skipped}
+        else:
             gate_kind = setup.gate_target(package, prepared=False).get("candidate_kind")
             produced = {name: adapter.capabilities().candidate_kinds
                         for name, adapter in training_adapters.items()}
             if training_adapters:
                 run("training_handoff", lambda: readiness.check_training_handoff(
                     gate_kind, produced, str(evaluation)))
+            else:
+                out["training_handoff"] = {"checked": False,
+                                           "reason": "this run configures no training service"}
             run("candidate_production", lambda: readiness.check_candidate_production(
                 gate_kind, produced, str(evaluation),
                 producer=readiness.declared_candidate_producer(evaluation_label, plugin),
