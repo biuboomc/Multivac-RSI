@@ -420,12 +420,32 @@ def test_the_committed_configuration_that_declines_gives_its_reason():
         out = parse_sequence_length_floor(training)
         if out is not None:
             declining[path.stem] = out["reason"]
-    assert set(declining) == {"val_gpqa_two_training_libraries"}, (
+    assert set(declining) == {"val_gpqa_two_training_libraries",
+                              "rsibench_aime26_weights_27b_self"}, (
         "a run declining this bound is a decision somebody should see, so the set of them is "
         "named here: %s" % sorted(declining))
-    reason = declining["val_gpqa_two_training_libraries"]
-    assert "two-library comparison" in reason
-    assert len(reason) > 120
+
+    # The GPQA comparison declines permanently: its evaluation passes no
+    # completion cap and no context, so there is nothing for a bound to be
+    # drawn from.
+    gpqa = declining["val_gpqa_two_training_libraries"]
+    assert "two-library comparison" in gpqa
+    assert len(gpqa) > 120
+
+    # AIME declines temporarily, and the reason has to carry all three of the
+    # things that make it reviewable: that no measured value exists yet, what
+    # the number cited earlier actually was, and that this is not permanent.
+    # A decline whose reason could say anything is the loophole this test is
+    # for.
+    aime = declining["rsibench_aime26_weights_27b_self"]
+    assert "temporary" in aime
+    assert "no traceable measured value" in aime
+    assert "98304" in aime and "proxy.max_prompt" in aime
+    assert "131072" in aime, "the consequence of filling it in anyway"
+    assert "multi-turn" in aime
+    assert "measured distribution" in aime, "and what would replace this"
+    assert "no AIME 27B weights run may start" in aime, "the gate the decline carries"
+    assert len(aime) > 400
 
 
 # ------------- the decline has two readers, and the bind sites are the other one
@@ -594,3 +614,73 @@ def test_every_committed_trl_configuration_states_its_bound_or_declines_it():
     short = {name: pair for name, pair in declared.items() if pair[1] < pair[0]}
     assert not short, "declared a floor its own max_length does not meet: %s" % sorted(short.items())
     assert declared or declining, "nothing was examined, so this guard proved nothing"
+
+
+# ------- the cap OSWorld enforces, and the assumption a declared headroom rests on
+#: An OSWorld-shaped evaluation: the cap is what the unit loop hands the model.
+OSWORLD = {"model_max_tokens": 8192, "history_steps": 3}
+
+
+def test_the_output_cap_is_read_from_the_field_the_osworld_loop_enforces():
+    """``unit_loop`` calls the model with ``max_tokens=request["model_max_tokens"]``.
+
+    Before this, an OSWorld configuration would have had to declare its own
+    8192 beside a field the harness already enforces -- a number nothing reads,
+    which is the defect the first resolver had when it read ``serve.context``
+    while the AIME lane passed ``proxy.max_context``.
+    """
+    out = evaluation_training_bound(_options({"prompt_headroom_tokens": 32744}, **OSWORLD))
+    assert out["output_cap_tokens"] == 8192
+    assert out["floor"] == 32744 + 8192 == 40936
+    assert "model_max_tokens" in out["output_cap_from"]
+    assert "unit loop" in out["output_cap_from"]
+
+
+def test_a_declared_headroom_may_state_what_it_assumed_and_it_is_checked():
+    out = evaluation_training_bound(_options(
+        {"prompt_headroom_tokens": 32744, "assumes": {"model_max_tokens": 8192}}, **OSWORLD))
+    assert out["assumes"] == {"model_max_tokens": 8192}
+    assert out["floor"] == 40936
+
+
+def test_an_assumption_the_evaluation_no_longer_satisfies_is_refused():
+    """Headroom and cap are not independent when the prompt grows with the cap.
+
+    OSWorld spends ``(history_steps + 1) * model_max_tokens`` on replies -- the
+    ones in the history too -- so the thinking arm's real floor is 73704 while
+    these declared numbers describe the 40936 arm. Reading the cap gets the
+    platform to 49128, which still passes, so the number alone cannot catch
+    this; the assumption can.
+    """
+    thinking = {"model_max_tokens": 16384, "history_steps": 3}
+    with pytest.raises(TrainingInputError, match="says model_max_tokens is 8192"):
+        evaluation_training_bound(_options(
+            {"prompt_headroom_tokens": 32744, "assumes": {"model_max_tokens": 8192}}, **thinking))
+    # And this is the hole it covers: without the assumption the same arm passes
+    # at a floor 24568 tokens short of what one of its steps can occupy.
+    loose = evaluation_training_bound(_options({"prompt_headroom_tokens": 32744}, **thinking))
+    assert loose["floor"] == 49128
+    assert loose["floor"] < 73704
+
+
+def test_an_assumption_about_a_field_the_evaluation_does_not_state_is_refused():
+    with pytest.raises(TrainingInputError, match="does not state"):
+        evaluation_training_bound(_options(
+            {"prompt_headroom_tokens": 1024, "assumes": {"history_steps": 3}}, **AISLE))
+
+
+def test_an_assumption_can_name_a_nested_field():
+    out = evaluation_training_bound(_options(
+        {"prompt_headroom_tokens": 1024, "assumes": {"proxy.fixed.max_tokens": 32768}}, **HARBOR))
+    assert out["assumes"] == {"proxy.fixed.max_tokens": 32768}
+    with pytest.raises(TrainingInputError, match="now says 32768"):
+        evaluation_training_bound(_options(
+            {"prompt_headroom_tokens": 1024, "assumes": {"proxy.fixed.max_tokens": 4096}},
+            **HARBOR))
+
+
+def test_a_malformed_assumption_block_is_refused():
+    for bad in ({}, [], "model_max_tokens", 8192, {"": 1}):
+        with pytest.raises(TrainingInputError, match="assumes"):
+            evaluation_training_bound(_options(
+                {"prompt_headroom_tokens": 32744, "assumes": bad}, **OSWORLD))

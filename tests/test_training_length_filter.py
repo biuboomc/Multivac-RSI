@@ -1120,6 +1120,58 @@ def test_a_text_only_row_keeps_the_character_floor_alone(tmp_path):
     assert "a token for each image" not in completed.stderr
 
 
+#: An honest processor that also states its pixel budget: the count is the
+#: real one and the floor is derived rather than the fallback.
+STUB_IMAGE_HONEST_DERIVED = STUB.replace(
+    "class _Processor:",
+    """class _ImageProcessor:
+    min_pixels = 3136
+    patch_size = 14
+    merge_size = 2
+
+
+class _Processor:
+    image_processor = _ImageProcessor()""")
+
+
+def test_the_note_says_the_per_image_floor_it_derived(tmp_path):
+    """Which of the two bounds was in force is part of what a count means.
+
+    ``_derive_tokens_per_image`` falls back to a constant inside a bare
+    ``except``, and the fallback is the weaker bound -- a floor of 2 a screenshot
+    where the processor's own budget says 4. With only ``max_chars_per_token``
+    in the note, somebody comparing one job's dropped count with another's
+    could not tell which one each had used, and the silent case was the one
+    that lets more through.
+    """
+    _, body, _ = run_filter(tmp_path, [IMAGE_ROW], max_length=1 << 20,
+                            stub_source=STUB_IMAGE_HONEST_DERIVED)
+    assert body["tokens_per_image"] == 4
+    assert body["tokens_per_image_from"].startswith("derived from min_pixels")
+
+
+def test_the_note_says_when_the_per_image_floor_is_the_fallback(tmp_path):
+    """And names what went wrong, so the fallback is not read as a measurement."""
+    _, body, _ = run_filter(tmp_path, [IMAGE_ROW], max_length=1 << 20)
+    assert body["tokens_per_image"] == 2
+    assert body["tokens_per_image_from"].startswith("fallback")
+    assert "AttributeError" in body["tokens_per_image_from"], body["tokens_per_image_from"]
+    assert "min_pixels" in body["tokens_per_image_from"]
+
+
+def test_a_text_only_run_says_nothing_about_images(tmp_path):
+    """The floor is resolved on first use, so a text-only dataset has no figure.
+
+    Reporting one would mean loading a vision processor for a dataset that has
+    no images in it, and a number reported for a run that never consulted it
+    would be the opposite of what these two keys are for.
+    """
+    _, body, _ = run_filter(tmp_path, [{"text": "x" * 32}], max_length=4096)
+    assert "tokens_per_image" not in body
+    assert "tokens_per_image_from" not in body
+    assert "max_chars_per_token" in body
+
+
 # ------------------- F5: the digest covers every entry the trainer will read
 def test_the_filtered_digest_covers_the_entries_carried_across(tmp_path):
     """``filtered_sha256`` summarises the directory the dataset is rebound to.

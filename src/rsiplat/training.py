@@ -278,6 +278,9 @@ OUTPUT_CAP_KEY='output_cap_tokens'
 #: that nothing can verify, so the reason it was chosen belongs beside it; the
 #: committed configurations already use ``note`` for exactly this.
 BOUND_NOTE_KEY='note'
+#: The execution values the declared numbers were computed under, checked against
+#: what the evaluation currently says. See :func:`evaluation_training_bound`.
+BOUND_ASSUMES_KEY='assumes'
 
 #: The completion cap, read from the field the evaluation itself enforces, with
 #: the code that enforces it. Read here before anything the training side
@@ -292,10 +295,16 @@ BOUND_NOTE_KEY='note'
 #: * ``proxy.fixed.max_tokens`` -- harbor. ``token_sampling_proxy`` subtracts
 #:   it from the context to size the prompt it will accept, so it is the
 #:   completion allowance the candidate actually gets.
+#: * ``model_max_tokens`` -- the OSWorld harness. ``unit_loop`` passes it as
+#:   ``max_tokens`` on the call that asks the model for an action
+#:   (``max_tokens=int(request["model_max_tokens"])``), so it is the completion
+#:   allowance every step of that evaluation really gets.
 ENFORCED_OUTPUT_CAPS=((('candidate_transport','options','max_output_tokens'),
                        'the declared-api-limits bounds plugin'),
                       (('proxy','fixed','max_tokens'),
-                       "harbor's token sampling proxy"))
+                       "harbor's token sampling proxy"),
+                      (('model_max_tokens',),
+                       "the OSWorld harness's unit loop, as max_tokens on the model call"))
 
 
 def _dig(options,path):
@@ -309,6 +318,53 @@ def _dig(options,path):
 def _token_count(value):
     """A token count is a positive int. ``65536.0`` is a number, not a count."""
     return type(value) is int and value>0
+
+
+def _checked_assumptions(block,options):
+    """The execution values the declared numbers were computed under.
+
+    For an evaluation whose prompt grows with its own output cap, the headroom
+    and the cap are not independent: OSWorld spends
+    ``(history_steps + 1) * model_max_tokens`` on replies, the ones in the
+    history included, so doubling the cap moves the floor by four times that
+    and not by the cap alone. A headroom computed under one cap is not a
+    headroom under another, and nothing in the two numbers themselves shows
+    which one it was.
+
+    So a block may state what it assumed, and that is compared with what the
+    evaluation says now. The right fix is for a plugin to state its own floor
+    -- OSWorld already computes one in ``runner.step_token_floor`` -- and that
+    is the registered follow-up; this makes the assumption visible and
+    falsifiable in the meantime, instead of leaving a number that is correct
+    for one arm and silently wrong for another.
+    """
+    if BOUND_ASSUMES_KEY not in block:
+        return None
+    assumed=block[BOUND_ASSUMES_KEY]
+    if not isinstance(assumed,Mapping) or not assumed:
+        raise TrainingInputError(TRAINING_BOUND_BLOCK+'.'+BOUND_ASSUMES_KEY+' is a non-empty '
+                                 'object of the evaluation values these numbers were computed '
+                                 'under, each one a field of this evaluation')
+    for key in sorted(assumed):
+        expected=assumed[key]
+        path=tuple(part for part in str(key).split('.') if part)
+        if not path:
+            raise TrainingInputError(TRAINING_BOUND_BLOCK+'.'+BOUND_ASSUMES_KEY
+                                     +' names a field with an empty name')
+        actual=_dig(options,path)
+        if actual is None:
+            raise TrainingInputError(
+                TRAINING_BOUND_BLOCK+'.'+BOUND_ASSUMES_KEY+' names '+str(key)+', which this '
+                'evaluation does not state, so there is nothing to compare the assumption with')
+        if actual!=expected:
+            raise TrainingInputError(
+                TRAINING_BOUND_BLOCK+'.'+BOUND_ASSUMES_KEY+' says '+str(key)+' is '+repr(expected)
+                +' and this evaluation now says '+repr(actual)+'. The declared prompt headroom '
+                'was computed under the first, so it is not the headroom under the second: for an '
+                'evaluation whose prompt grows with its own output allowance these two numbers '
+                'are not independent, and the headroom has to be recomputed rather than carried '
+                'across')
+    return assumed
 
 
 def evaluation_training_bound(evaluation):
@@ -348,11 +404,12 @@ def evaluation_training_bound(evaluation):
             +OUTPUT_CAP_KEY+'" only when the evaluation states no completion cap of its own), or '
             'state in writing that this run does not need the bound '
             '(training.sequence_length_floor {"applies": false, "reason": ...})')
-    unknown=set(block)-{PROMPT_HEADROOM_KEY,OUTPUT_CAP_KEY,BOUND_NOTE_KEY}
+    unknown=set(block)-{PROMPT_HEADROOM_KEY,OUTPUT_CAP_KEY,BOUND_NOTE_KEY,BOUND_ASSUMES_KEY}
     if unknown:
         raise TrainingInputError(TRAINING_BOUND_BLOCK+' takes '+PROMPT_HEADROOM_KEY+', '
-                                 +OUTPUT_CAP_KEY+' and '+BOUND_NOTE_KEY+' only, not '
-                                 +', '.join(sorted(unknown)))
+                                 +OUTPUT_CAP_KEY+', '+BOUND_ASSUMES_KEY+' and '+BOUND_NOTE_KEY
+                                 +' only, not '+', '.join(sorted(unknown)))
+    assumed=_checked_assumptions(block,options)
     headroom=block.get(PROMPT_HEADROOM_KEY)
     if not _token_count(headroom):
         raise TrainingInputError(
@@ -388,8 +445,11 @@ def evaluation_training_bound(evaluation):
             'this evaluation states no completion cap -- none of '
             +', '.join('.'.join(path) for path,_ in ENFORCED_OUTPUT_CAPS)
             +' -- so '+TRAINING_BOUND_BLOCK+'.'+OUTPUT_CAP_KEY+' has to state it')
-    return {'floor':headroom+cap,'prompt_headroom_tokens':headroom,'output_cap_tokens':cap,
-            'output_cap_from':from_where}
+    out={'floor':headroom+cap,'prompt_headroom_tokens':headroom,'output_cap_tokens':cap,
+         'output_cap_from':from_where}
+    if assumed:
+        out['assumes']=dict(assumed)
+    return out
 
 
 def check_training_sequence_length(recipe,*,bound,where=''):
@@ -642,6 +702,7 @@ class Measure:
         self.path = path
         self._processor = None
         self._tokens_per_image = None
+        self._tokens_per_image_from = None
         self.chars_per_token = self._chars_per_token()
 
     def _chars_per_token(self):
@@ -688,8 +749,20 @@ class Measure:
     def tokens_per_image(self):
         """Resolved on first use: a text-only dataset never loads a processor."""
         if self._tokens_per_image is None:
-            self._tokens_per_image = self._derive_tokens_per_image()
+            self._tokens_per_image, self._tokens_per_image_from = self._derive_tokens_per_image()
         return self._tokens_per_image
+
+    def image_floor(self):
+        """The per-image floor and where it came from, or None if no row had an image.
+
+        It is in the note because the fallback is silent and is the weaker of
+        the two bounds: somebody comparing one job's dropped count with
+        another's cannot otherwise tell which of them was in force.
+        """
+        if self._tokens_per_image is None:
+            return None
+        return {"tokens_per_image": self._tokens_per_image,
+                "tokens_per_image_from": self._tokens_per_image_from}
 
     def _derive_tokens_per_image(self):
         """The fewest tokens this processor can turn one image into.
@@ -707,11 +780,14 @@ class Measure:
             patch = int(getattr(image, "patch_size"))
             merge = int(getattr(image, "merge_size", 1) or 1)
             derived = min_pixels // (patch * patch * merge * merge)
-        except Exception:
-            return FALLBACK_TOKENS_PER_IMAGE
+        except Exception as error:
+            # Named rather than swallowed: which of the two bounds was in force
+            # is part of what the count in the note means.
+            return FALLBACK_TOKENS_PER_IMAGE, "fallback, no usable pixel budget: " + repr(error)
         if derived < FALLBACK_TOKENS_PER_IMAGE:
-            return FALLBACK_TOKENS_PER_IMAGE
-        return derived
+            return FALLBACK_TOKENS_PER_IMAGE, ("fallback, the processor's own bound of "
+                                               + str(derived) + " is below it")
+        return derived, "derived from min_pixels // (patch_size ** 2 * merge_size ** 2)"
 
     @property
     def processor(self):
@@ -849,6 +925,9 @@ def main():
             # The bound this run measured against, so a reader does not have to
             # re-derive it from a checkpoint to know what the floor was.
             "max_chars_per_token": measure.chars_per_token,
+            # Only when some row carried one, and with its provenance beside
+            # it: see ``Measure.image_floor``.
+            **(measure.image_floor() or {}),
             "files": {name: len(rows) for name, rows in sorted(per_file.items())},
             "dropped_per_file": {name: seen[name] for name in sorted(seen) if seen[name]},
             "dropped_fraction_per_file": {name: per_file_fraction[name]

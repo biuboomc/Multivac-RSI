@@ -106,7 +106,9 @@ def test_a_passing_check_only_launch_reports_what_each_item_proved(tmp_path, mon
         kwargs["stdout"].write(json.dumps({"ok": True, "launch_readiness": {
             "environment": {"required": ["A"]}, "training_handoff": {"checked": False, "reason": "no training"},
             "gpu": {"gpu": 1}, "leases": {"leases": 2}, "framework_images": {},
-            "candidate_production": {"training_outputs": []}}}) + "\n")
+            "candidate_production": {"training_outputs": []},
+            "training_sequence_length": {"checked": False,
+                                         "reason": "no training length the platform reads"}}}) + "\n")
         kwargs["stdout"].flush()
         return _Checked()
 
@@ -116,6 +118,7 @@ def test_a_passing_check_only_launch_reports_what_each_item_proved(tmp_path, mon
     assert summary["check_ok"] is True
     assert summary["check_items"] == {"environment": "checked", "framework_images": "empty",
                                       "training_handoff": "not-checked", "candidate_production": "checked",
+                                      "training_sequence_length": "not-checked",
                                       "gpu": "checked", "leases": "checked"}
 
 

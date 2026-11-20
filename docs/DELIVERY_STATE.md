@@ -513,6 +513,9 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 而不是等到控制器启动。
 
 - `prompt_headroom_tokens`：**必填**。一条样本里提示可以占多少。平台推导不出它。
+- `assumes`：**选填，但凡这两个数依赖评测的执行值就该填**。形如
+  `{"model_max_tokens": 8192, "history_steps": 3}`（键支持 `proxy.fixed.max_tokens` 这样的点
+  路径），解析时和评测**当前**的值比一遍，不一致、或者评测根本没有这个字段，就直接拒。
 - `output_cap_tokens`：**只在评测自己没有声明补全上限时才填**。平台优先从评测**自己在执行的那个
   字段**读，并且在两者都有且不一致时直接拒——否则填进去的那个数是**没有任何代码读的数**，
   而这正是这个检查存在要防的毛病（第一版解析器读 `serve.context`，而 AIME 车道实际传的是
@@ -524,8 +527,22 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 |---|---|---|
 | AISLE | `candidate_transport.options.max_output_tokens` | `declared-api-limits` 用它构造 `DeclaredApiBound`，超过允许量的请求被拒 |
 | harbor（AIME 线） | `proxy.fixed.max_tokens` | `token_sampling_proxy` 用 `max_context - fixed.max_tokens` 算出它肯接受的提示长度 |
+| OSWorld | `model_max_tokens` | `unit_loop` 用它做问动作那次调用的 `max_tokens=int(request["model_max_tokens"])` |
 
 多处声明补全上限时取最小的：无论候选被交到哪一个后面，超过最小那个的回复总有一环不接受。
+
+**余量和上限不是两个独立的数——这是 `assumes` 存在的理由**。提示随自己的补全上限一起长的评测，
+一条样本的下界不是「余量 + 上限」里那两个可以各自替换的数。OSWorld 一步的真实下界是
+`harness + (history_steps + 1) * screenshot_tokens + (history_steps + 1) * model_max_tokens`
+（`runner.step_token_floor`）——历史里那几条回复受的是**同一个**上限——所以把上限从 8192 翻到
+16384，下界动的是它的四倍：默认臂 40936，思考臂 73704。而平台只会从
+`model_max_tokens` 读出多出来的那 8192，算到 49128 就**通过**了，比那条臂一步能占的少 24568。
+两个数本身看不出它们是在哪条臂上算的，所以 block 另外写出它假定的执行值，解析时比一遍；
+一个把思考打开的 fragment 就在应用的那一刻变红，而不是带着一个本来不属于它的下界跑完。
+
+**正确的修法是让插件自己报下界**（OSWorld 的 `runner.step_token_floor` 已经算得出来），
+这条登记为后续；AIME 的多轮 episode 是同一个形状，两者值得一起设计。`assumes` 是在那之前
+把这个假定变成**看得见、可被推翻**的东西，而不是留一个「对一条臂成立、对另一条臂静悄悄错」的数。
 
 **两条路径调用同一个函数**。`rsiplat.training.evaluation_training_bound` 解析出下界，
 `check_training_sequence_length` 比较并拒绝。`RunConfig.launch_readiness` 在任何东西被租用之前
@@ -548,8 +565,16 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 自己定下界就等于考生自己定及格线），且不允许出现在 `mutable_fields` 里——Agent 若能写它，
 根本不必去降 `max_length`，直接关掉检查即可，而每一份回执都还是对的。`launch_readiness` 对声明
 不适用的运行报 `{"checked": false, "reason": …}`，报告里带的是决定而不是空缺。
-`val_gpqa_two_training_libraries` 是目前唯一声明不适用的一份，有测试把这个集合钉住，
-再加一份是可见的改动。
+声明不适用的目前是两份，有测试把这个集合连同各自的理由钉住，再加一份是可见的改动：
+
+- `val_gpqa_two_training_libraries`：**永久**。那条评测既不传补全上限也不传上下文，没有任何
+  东西能给下界提供哪怕一半。
+- `rsibench_aime26_weights_27b_self`：**临时**。这条线上「一条训练样本的提示有多长」还没有可
+  追溯的实测值。之前为它引用的 98304 是 `proxy.max_prompt`——harbor 愿意接受的**整段多轮会话**
+  的提示上限，即 `max_context` 减掉固定补全量——不是一条训练样本的提示长度；把它声明进去等于把
+  下界放回 131072，而 131072 正是 2026-11-20 改这条规则要去掉的那个要求（27B 在单张 H200 上
+  练不了，只 logits 就是 40–80 GiB）。真实的数只能来自**打包后 episode 的实测分布**，不能从
+  单轮上限推。**在那个分布落地之前，这份配置上不允许起任何 AIME 27B 权重运行。**
 
 **范围**。只在声明了 length filter 的 adapter 上触发，目前只有 `trl`
 （`_lengths_the_platform_reads`）。其余适配器的长度在该库自己的词汇下（llamafactory 的
@@ -572,3 +597,9 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
   `tests/test_training_length_filter.py` 用一个桩 `transformers`（图像一张记 2042 token，就是
   实测值）跑**真的那份**预扫程序：丢弃、计数、阈值失败、以及多轮和带图样本是按 trainer 看到的
   样子量的。
+- **回执写出它用的是哪一个按图下界**。`tokens_per_image` 和 `tokens_per_image_from` 只在真的
+  有某一行带图时才出现（下界是用到才解析的，纯文本数据集不会为了写一句话去加载视觉处理器）。
+  要这两个键是因为那个回退是**静默**的：`min_pixels // (patch_size ** 2 * merge_size ** 2)`
+  推不出来时就落到常量 2，而 2 是两者里**更松**的那个。只有 `max_chars_per_token` 的时候，
+  拿两次运行的丢弃计数做比较的人看不出各自用的是哪一个，而看不出的那一次恰好是放过去更多的
+  那一次。
