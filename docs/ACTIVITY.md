@@ -1,0 +1,90 @@
+# 活动时间线：一次运行到底做了什么
+
+控制台以前只能告诉你 Agent「调了工具」，说不出是哪个工具、带什么参数、用了多久、在循环的哪一步。
+这些其实都记下来了，只是分散在四个地方，没有任何代码把它们读到一起：
+
+| 来源 | 记的是什么 | 时间线里的 `kind` |
+|---|---|---|
+| 引擎自己的会话记录（`agent_process/native_trace/session_evidence.tar.gz`） | Agent 自己用的工具、每次模型回复用了多少令牌 | `tool`、`model_turn` |
+| `gate_audit.jsonl` | Agent 向平台要的操作，成没成 | `gate` |
+| `ledger.jsonl` 里的 `session_cmd` | 平台在租约上代执行的命令 | `platform_cmd` |
+| `monitor_trajectory.jsonl` + `loop/steps.jsonl` | 循环走到了哪一步、每步多久 | `loop_step` |
+
+`rsiplat.activity.read_run(运行目录)` 把四样读出来，按时间排成一条线。它只读已经写下的文件，不启动任何东西，不写任何东西。
+
+```bash
+python -m rsiplat.activity <运行目录>                      # 摘要：各类多少行、哪些没读成、遮掉了什么
+python -m rsiplat.activity <运行目录> --rows --kind tool   # 每行一个 JSON
+python -m rsiplat.activity <运行根目录> --survey           # 把根目录下每个运行都读一遍，只报计数
+```
+
+`--survey` 回答的是测试套件答不了的问题：这些读取函数有没有在引擎**真正写下的**记录上跑过，哪些没读懂。
+它按引擎报读了几份记录、几次调用配不上、哪些记录类型不认识；报「有读取函数、却没有任何一份真实记录走到」的引擎；
+报每一个读不了的文件和原因。升级了某个引擎之后跑一遍，新格式会以「不认识的类型 N 条」的样子出现，而不是时间线悄悄变空。
+
+## 一行长什么样
+
+格式名 `multivac_rsi.activity.v1`。每一行的字段都一样，不知道的填 `null`：
+
+| 字段 | 含义 |
+|---|---|
+| `seq` | 这次读取里的序号，按时间从 1 起 |
+| `run` / `layer` / `generation` | 哪个运行；第几层（调用方知道才有）；第几代（记录放在 `generations/genN/` 下才有） |
+| `kind` / `name` | 上表的五类之一；工具名、Gate 操作名、`session_cmd`、`reply` / `compaction`、循环操作名 |
+| `who` / `engine` / `model` | 谁做的（`agent` / `model` / `platform` / 循环里的执行者）；哪个引擎；哪个模型 |
+| `target` / `target_kind` | 这次动作对着什么：命令原文、文件路径、查询词……以及它是哪一种 |
+| `input` | 工具的全部参数（JSON 文本），只在比 `target` 多说了东西时才有 |
+| `started_at` / `ended_at` / `duration_s` | 起、止（UTC，毫秒）、秒数 |
+| `status` / `exit_code` / `error` | `ok` / `failed` / `denied` / `open`（读到的范围内还没结束）/ `orphan`（有结果、没人发起）；退出码；出错时的头一段话 |
+| `tokens` | 只有 `model_turn` 有：`input`（没走缓存的输入）、`cached`、`cache_write`、`output`（含推理）、`reasoning`、`total` |
+| `where` | 在循环的哪里：`round`、`position`、`step`、`attempt_id`，以及 **`how_known`** |
+| `source` | 这一行是从哪个文件的第几行读出来的（存档里的还带成员名和调用号），可以原样查回去 |
+
+## 三条不会破的规矩
+
+**不显示凭据。** 命令和参数按原文显示——这正是目的——但先过 `rsiplat.redaction`：
+按值去掉本进程手里的每个密钥，按名字去掉「名字说自己是凭据或网络代理」的那个位置上的值
+（赋值、`--flag`、带引号的字段、请求头、URL 里的用户信息）。摘要里的 `masked` 只记「哪个名字、几次」，从不记值。
+
+**不编位置。** `where.how_known` 只有三个取值：`recorded`（平台记下来的）、`time_window`（按时间落在某个记下来的步里）、`unknown`。
+今天只有循环步本身是 `recorded`；工具调用上没有任何地方记位置，所以最多是 `time_window`。界面可以画 `time_window`，但必须画得和 `recorded` 不一样。
+
+**不藏读不了的。** 引擎没有读取函数、存档清单是别的格式、某行不是 JSON、读取函数没见过的记录类型——每一样都在摘要里按文件记数
+（`unread`、`traces[].unrecognized`、`traces[].undecodable_lines`、`traces[].unpaired`）。时间线空着，永远不是「有东西被跳过了」的唯一信号。
+
+## 新引擎怎么接进来
+
+每个引擎的会话记录格式都不一样，所以读取函数跟着引擎走，和 `native_trace_export` 写在同一个类上：
+
+```python
+class MyHarness(CliHarnessGlue):
+    native_trace_export = True
+    native_activity = "my_package.activity:my_engine"   # module:function
+```
+
+函数拿到 `(records, trace)`：`records` 逐条给出 `(行号, 记录)`，`trace` 是 `rsiplat.activity.native.Trace`。它只管说自己**看到了什么**：
+
+```python
+def my_engine(records, trace):
+    for line, record in records:
+        if record["type"] == "call":
+            trace.call(record["id"], record["tool"], record["args"], at_seconds, line)
+        elif record["type"] == "result":
+            trace.result(record["id"], at_seconds, line, ok=not record["failed"], error=record.get("text"))
+        elif record["type"] == "reply":
+            trace.turn(ended=at_seconds, line=line, model=record["model"], counts=native.tokens(...))
+        elif record["type"] in QUIET:      # 认识、但不是动作
+            pass
+        else:
+            trace.unrecognized(record["type"])   # 不认识的要说出来，不要默默跳过
+```
+
+配对、脱敏、行格式、排序都是平台的事。`tests/test_activity.py` 里有一条测试把三个集合钉在一起：
+导出会话记录的引擎、声明了读取函数的引擎、在测试里有真实形状夹具的引擎。加一个引擎而没配齐，这条测试会挂。
+
+## 现在还没有的
+
+- **运行进行中的新鲜度。** 会话存档在会话结束时才写，中途的快照最快 5 分钟一份，所以时间线目前说的是「已经存档的部分」。
+- **位置。** 只有配置了循环的运行才有循环步；由 Agent 自己决定顺序的运行，所有行的位置都是 `unknown`。
+- **Gate 操作的耗时和参数。** 审计文件只记一个时刻和 `has_argv`，没有耗时，也没有参数原文。
+- **评测侧主机自己的账本**（`evaluator_host/ledger.jsonl`）和子代理内部的工具调用，还没读。

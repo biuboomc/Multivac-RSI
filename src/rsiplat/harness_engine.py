@@ -408,6 +408,32 @@ def exports_native_trace(name: str) -> bool:
     return bool(getattr(engine_class, "native_trace_export", False))
 
 
+def native_activity_reader(name: str):
+    """The function that reads engine ``name``'s archived trace as activity, or None.
+
+    An engine declares it beside ``native_trace_export`` as ``native_activity``,
+    a ``module:function`` reference (:mod:`rsiplat.activity.native` documents
+    what the function is given). None for a name no engine is registered under
+    and for an engine that declares none: a trace nobody can read is then
+    reported as unread rather than shown as an empty timeline. A reference that
+    does not load raises, so a misspelt declaration is not mistaken for none.
+    """
+    try:
+        engine_class = harness_engine_class(name)
+    except ValueError:
+        return None
+    reference = getattr(engine_class, "native_activity", None)
+    if not reference:
+        return None
+    module_name, separator, attribute = str(reference).partition(":")
+    if not module_name or not separator or not attribute:
+        raise ValueError("native_activity of harness %r must name module:function, not %r" % (name, reference))
+    loaded = getattr(importlib.import_module(module_name), attribute)
+    if not callable(loaded):
+        raise TypeError("native_activity of harness %r did not load a function" % name)
+    return loaded
+
+
 def known_harness_engines() -> str:
     """The known names as an error message says them.
 
