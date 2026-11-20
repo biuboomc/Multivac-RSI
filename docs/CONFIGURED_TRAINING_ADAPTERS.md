@@ -4,6 +4,32 @@
 LlamaFactory首批SFT/DPO全参recipe可编译为同一计划。CPU协议检查使用显式
 fixture命令/metadata，不代表实际LlamaFactory、MiniCPM或GPU已验收。
 
+## 适用范围：长度过滤与 recipe 字段拒绝只在 trl 适配器上
+
+两件事常被当成平台属性，实测**都是 `trl` 适配器的属性**（2026-11-20 核，`src/rsiplat/trainers/`）：
+
+| 适配器 | 超长样本丢弃并计数 | 拒绝会改变样本长度的 recipe 字段 |
+|---|---|---|
+| `trl` | 有 | 有 |
+| `llamafactory` | 无 | 无 |
+| `ms_swift` | 无 | 无 |
+| `pinned_program` | 无 | 无 |
+| `python_method` | 无 | 无 |
+
+机制上的分工要说清楚，否则容易误读成"平台做了一半"：`TrainingPlan.length_filter`
+这个字段、它的校验、以及启动前的下界检查 `check_training_sequence_length` 都在平台侧
+（`rsiplat/training.py`），而**把它填进计划的只有 `trl`**（`trainers/trl.py:493`）。另外四个
+适配器构造计划时不带这个字段，于是 `TrainService._length_filter_note` 对它们返回
+`None`——**不是丢了零条，是从未度量**。
+
+所以："超长样本丢弃并计数、不截断"这条规矩，以及拒绝 `assistant_only_loss` /
+`packing` / `chat_template_path` / `skip_prepare_dataset` / `eos_token` 这类会改变一条样本
+渲染长度的字段，**走另外四个适配器的训练运行都不受其保护**。它们的同类开关没有任何
+东西在看。
+
+这是一条**范围声明**，不是待办：是否补齐取决于 `trl` 之外的适配器要不要用于权重运行。
+要在别的适配器上起权重运行的人，这段是该先读到的东西。
+
 ## 公共接口
 
 `TrainingCapabilities`声明算法与生命周期能力；`TrainingAdapter`提供
