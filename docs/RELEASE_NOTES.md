@@ -44,6 +44,16 @@ Python 包仍然叫 `rsiplat`（import 名、发行包名、`src/rsiplat/` 目�
 AIME26 车道报告，对 18314 条文本训练记录，在 transformers 4.55.4 与 5.8.0 下
 14660 个计数逐个相同（这是该车道的测量，本版没有第二人复核；带图片的样本不在其中）。
 
+那次等价性检查覆盖的是 **tokenizer 分支**。带图片的样本走的是另一个类
+（`processor.apply_chat_template`），**没有任何样本覆盖它**；而这个分支的合理性下界
+只按每张图处理器自己的最小值设防（推导值 4 个 token），对一张约 2042 token 的
+1920x1080 截图不构成保护。所以**如果** transformers 5 下 processor 分支返回的计数不含
+图像展开——**这一点没有测过**——真实长度落在 `(max_length, max_length + 图片数 × 2042]`
+的样本会通过过滤器、被训练库截断，而回执报丢弃 0 条。今天同时带训练和图像观测的
+已提交配置只有 `self_osworld_weights_27b` 一份（4 张截图，这个窗口是
+`(65536, 73704]`），它还不能运行（见 A8）。在它运行之前，要先在真实镜像里对一条带图
+样本核一次计数。
+
 ### A3. 「AIME 27B 权重不许起」不是一道平台闸门
 
 `rsibench_aime26_weights_27b_self` 在 `training.sequence_length_floor` 里写着
