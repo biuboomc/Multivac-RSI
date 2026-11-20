@@ -43,15 +43,19 @@ from pathlib import Path
 from rsiplat import storage
 from rsiplat.runs_web import DEFAULT_PORT, ssh_session
 from rsiplat.run_chart import area, axis, sparkline, step_samples, ticks
-from rsiplat.run_facts import (ZONE, AttemptSummaries, RunFacts, ago, budget, chart, clock,
-                               counts, cycle, highlights, human, leases, list_facts, live_runs,
-                               narrative, read_facts, receipts, spend, split_reuse, tail_lines)
+from rsiplat.run_facts import (RUNNING, STATE_INK, ZONE, AttemptSummaries, RunFacts, ago, budget,
+                               chart, clock, counts, cycle, highlights, human, leases,
+                               list_facts, live_runs, narrative, read_facts, receipts, spend,
+                               split_reuse, tail_lines)
 
 #: How many trajectory entries the trail screen reads. Waiting collapses, so
 #: this counts things that happened rather than rows that were written.
 TRAIL_ENTRIES = 400
 #: How many ledger entries the charges screen reads, newest last.
 CHARGE_ENTRIES = 400
+#: The list's state column: the longest state word (``unrecorded``) plus the
+#: ``P``/``R`` marks and a space. At nine it cut ``unrecorded`` to ``unrecord``.
+STATE_WIDTH = 15
 #: How a collapsed run of quiet rows is marked. The palette signals nothing by
 #: colour alone, so waiting carries this and the word as well as a dim attribute.
 WAITED = "\u22ef"
@@ -1310,7 +1314,7 @@ class Console:
         elif progress:
             head += " · " + progress
         put(window, 0, 0, head.ljust(width - 1), self.ink("head", curses.A_REVERSE | curses.A_BOLD))
-        columns = (f"{'run':<34}{'task':<22}{'driver':<26}{'L':>2} {'state':<9}"
+        columns = (f"{'run':<34}{'task':<22}{'driver':<26}{'L':>2} {'state':<{STATE_WIDTH}}"
                    f"{'started ' + ZONE:<13}{'h':>5} {'scored':<16}{'trend':<10}")
         if self.show_sizes:
             columns += f"{'size':>7}{'reclaim':>9}"
@@ -1333,20 +1337,22 @@ class Console:
                     attr = curses.A_REVERSE | curses.A_BOLD
                 put(window, line + 2, 0, f"{item:<56}{tail}"[:width - 1].ljust(width - 1), attr)
                 continue
-            state = "running" if self.is_live(item) else item.state
-            marks = ("P" if item.pinned else "") + ("R" if item.released else "")
+            state = RUNNING if self.is_live(item) else item.state
+            marks = (" P" if item.pinned else "") + (" R" if item.released else "")
             hours = f"{item.hours:.1f}" if item.hours is not None else "-"
             picked = "\u25cf" if item.name in self.picked else " "
             text = (f"{picked}{item.name[:32]:<33}{item.task[:21]:<22}"
                     f"{(item.harness + '/' + item.model)[:25]:<26}{item.layers:>2} "
-                    f"{(state + marks)[:8]:<9}{clock(item.started):<13}{hours:>5} "
+                    f"{(state + marks)[:STATE_WIDTH - 1]:<{STATE_WIDTH}}"
+                    f"{clock(item.started):<13}{hours:>5} "
                     f"{score_text(item)[:15]:<16}{sparkline(item.scores, 9):<10}")
             if self.show_sizes:
                 text += f"{human(item.total_bytes):>7}{human(item.reclaim_bytes):>9}"
             selected = self.offset + line == self.cursor
-            attr = self.ink("good" if self.is_live(item) else
-                            "muted" if item.released else
-                            "warn" if item.stop else "")
+            # By how the run ended, not by whether it recorded a stop: every
+            # run that selected a result has a stop, and drawing those in the
+            # warning ink made the list's calm rows the failed ones.
+            attr = self.ink(STATE_INK.get(state, ""))
             if self.is_live(item):
                 attr |= curses.A_BOLD
             if selected:
@@ -1475,8 +1481,8 @@ class Console:
         charged = budget(facts.path)
         curve = chart(facts.path)
         stack_tokens = curve.get("total_tokens") if isinstance(curve.get("total_tokens"), (int, float)) else 0
-        state = "running" if live else facts.state
-        state_ink = "good" if live else ("warn" if facts.stop else "muted")
+        state = RUNNING if live else facts.state
+        state_ink = STATE_INK.get(state, "")
 
         put(window, 0, 0, f" {facts.name} ".ljust(width - 1),
             self.ink("head", curses.A_REVERSE | curses.A_BOLD))
@@ -2233,14 +2239,14 @@ def main(argv=None) -> int:
         return 0
     if args.list:
         live = live_runs()
-        print(f"{'run':<36}{'task':<24}{'driver':<28}{'L':>2} {'state':<10}{'started':<13}"
+        print(f"{'run':<36}{'task':<24}{'driver':<28}{'L':>2} {'state':<11}{'started':<13}"
               f"{'h':>6} scored")
         for item in list_facts(runs_root):
             hours = f"{item.hours:.1f}" if item.hours is not None else "-"
-            state = "running" if item.path.resolve() in live else item.state
+            state = RUNNING if item.path.resolve() in live else item.state
             print(f"{item.name[:35]:<36}{item.task[:23]:<24}"
                   f"{(item.harness + '/' + item.model)[:27]:<28}{item.layers:>2} "
-                  f"{state:<10}{clock(item.started):<13}{hours:>6} {score_text(item)}")
+                  f"{state:<11}{clock(item.started):<13}{hours:>6} {score_text(item)}")
         return 0
     console = Console(runs_root, store, quiet_s=args.quiet_s, sizes=args.sizes,
                       cache=cache_path(runs_root, store),

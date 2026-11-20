@@ -1651,3 +1651,80 @@ def test_the_journal_signature_marks_a_missing_file_absent(tmp_path):
     assert run_facts._signature([tmp_path / "missing.jsonl"]) == (None,)
     assert run_facts._signature([present])[0] == (present.stat().st_size, present.stat().st_mtime)
     assert not any(run_facts._signature([tmp_path / "a", tmp_path / "b"]))
+
+
+def test_a_run_that_ended_with_a_result_lists_as_ok(tmp_path):
+    """Every run that selected a result records a stop, and a stop used to be
+    all ``state`` read: the 97 runs on this site that ended with a result all
+    listed as ``stopped``."""
+    run = plain_run(tmp_path)
+    write(run / "control/monitor_result.json", {"ok": True, "stop": "selected"})
+    facts = read_facts(run)
+    assert facts.stop == "selected" and facts.verdict["ok"] is True
+    assert facts.state == "ok"
+
+
+def test_a_run_that_recorded_no_ending_is_not_called_finished(tmp_path):
+    """``finished`` was the word for "idle, and no stop recorded". Of 107 runs
+    listed that way not one had recorded a successful ending."""
+    run = plain_run(tmp_path)
+    an_hour_ago = time.time() - 3600
+    for name in ("ledger.jsonl", "monitor_trajectory.jsonl"):
+        os.utime(run / name, (an_hour_ago, an_hour_ago))
+    facts = read_facts(run)
+    assert facts.verdict == {} and facts.stop == ""
+    assert facts.state == "unrecorded"
+    # Still writing, and nothing recorded yet: that is a run in progress.
+    os.utime(run / "ledger.jsonl", None)
+    assert read_facts(run).state == "active"
+    # A directory that holds no run at all says the same thing a silent run does.
+    (tmp_path / "left-by-another-tool").mkdir()
+    assert read_facts(tmp_path / "left-by-another-tool").state == "unrecorded"
+
+
+def test_a_run_that_failed_before_it_recorded_a_stop_lists_as_failed(tmp_path):
+    run = plain_run(tmp_path)
+    write(run / "control/runtime_failure.json",
+          {"error_type": "PartEditRefused", "failure_stage": "configured_loop"})
+    facts = read_facts(run)
+    assert facts.stop == "" and facts.verdict["ok"] is False
+    assert facts.state == "failed"
+    # A result that says neither way is the verdict's own third word.
+    write(run / "control/runtime_failure.json", {})
+    write(run / "control/monitor_result.json", {"stop": "something_new"})
+    assert read_facts(run).state == "unknown"
+
+
+def test_the_list_word_is_the_verdicts_word_and_every_word_has_an_ink(tmp_path):
+    from rsiplat import run_facts
+
+    assert "finished" not in run_facts.STATE_INK
+    assert set(run_facts.STATE_INK) == {"running", "active", "released", "stopped",
+                                        "ok", "failed", "unknown", "unrecorded"}
+    run = plain_run(tmp_path)
+    for ok, word in ((True, "ok"), (False, "failed")):
+        write(run / "control/monitor_result.json", {"ok": ok, "stop": "selected" if ok else "x"})
+        facts = read_facts(run)
+        assert facts.state == word and facts.verdict["line"].startswith(word)
+    # Released is a fact about the directory and wins over how the run ended.
+    write(run / "control/storage_release.json", {})
+    assert read_facts(run).state == "released"
+
+
+def test_the_list_draws_the_state_whole(tmp_path):
+    """The column was nine wide and cut the word; ``unrecord`` is not a state."""
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir()
+    run = plain_run(runs)
+    an_hour_ago = time.time() - 3600
+    for name in ("ledger.jsonl", "monitor_trajectory.jsonl"):
+        os.utime(run / name, (an_hour_ago, an_hour_ago))
+    console = Console(runs, store, quiet_s=0.0)
+    console.facts = list_facts(runs)
+    console.live = set()
+    screen = Screen(height=12, width=170)
+    console.draw_list(screen)
+    row = next(line for line in screen.lines.values() if "single-demo" in line)
+    assert " unrecorded " in row
+    header = screen.lines[1]
+    assert header.index("state") == row.index("unrecorded")

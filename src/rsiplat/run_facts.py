@@ -43,6 +43,30 @@ ZONE = "UTC"
 STOP_REQUEST = "control/stop_request.json"
 #: The stop reason an operator's stop is recorded under.
 OPERATOR_STOP = "operator_stop"
+#: The stop reason of a controller that was signalled with no console recording
+#: who did it (:func:`verdict` names it from the failure record).
+CONTROLLER_SIGNAL = "controller_signal"
+#: Stops that mean someone ended the run from outside, as opposed to the run
+#: reaching an ending of its own.
+STOPPED_FROM_OUTSIDE = (OPERATOR_STOP, CONTROLLER_SIGNAL)
+
+#: The one word a list shows for a run (:attr:`RunFacts.state`), and the ink a
+#: console draws it in. ``running`` is not decided here: it needs a process
+#: check, which each console does and then overrides the word with.
+#:
+#: The words for an ending are the verdict's own (``ok``/``failed``/``unknown``,
+#: see :func:`verdict`), so the list and the detail cannot disagree about one
+#: run. ``unrecorded`` is the run-level counterpart of
+#: ``outcome_classes.UNCLASSIFIED`` and of ``run_result``'s ``recorded: false``:
+#: the run left no record of how it ended, and a reader says exactly that
+#: rather than inferring an ending from the silence.
+RUNNING, ACTIVE, RELEASED, STOPPED = "running", "active", "released", "stopped"
+OK, FAILED, UNKNOWN, UNRECORDED = "ok", "failed", "unknown", "unrecorded"
+STATE_INK = {RUNNING: "good", ACTIVE: "accent", OK: "", FAILED: "bad", STOPPED: "warn",
+             UNKNOWN: "warn", UNRECORDED: "warn", RELEASED: "muted"}
+#: Seconds without activity after which a run with no recorded ending stops
+#: being called ``active``.
+ACTIVE_WITHIN_S = 900
 
 _cache: dict = {}
 
@@ -326,14 +350,27 @@ class RunFacts:
 
     @property
     def state(self) -> str:
-        """What this run is, in one word, before any process check."""
+        """What this run is, in one word, before any process check.
+
+        How it ended is read from what it recorded and never from the absence
+        of a record. This used to answer ``stopped`` for any run with a stop
+        reason and ``finished`` for an idle run with none, which read backwards:
+        on this site's 391 runs every one of the 97 that ended with a selected
+        result said ``stopped``, and of the 107 that said ``finished`` not one
+        had recorded a successful ending -- 39 had failed before they recorded
+        a stop, and the rest had recorded nothing at all.
+        """
         if self.released:
-            return "released"
-        if self.stop:
-            return "stopped"
-        if self.idle_s and self.idle_s < 900:
-            return "active"
-        return "finished"
+            return RELEASED
+        recorded = self.verdict or {}
+        if not recorded and not self.stop:
+            if self.idle_s and self.idle_s < ACTIVE_WITHIN_S:
+                return ACTIVE
+            return UNRECORDED
+        if self.stop in STOPPED_FROM_OUTSIDE:
+            return STOPPED
+        ok = recorded.get("ok")
+        return OK if ok is True else FAILED if ok is False else UNKNOWN
 
 
 def _span(run: Path) -> tuple:

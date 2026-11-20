@@ -1225,7 +1225,13 @@ td.wrap { white-space: normal; min-width: 22ch; }
 }
 .pill.running { border-color: var(--live); color: var(--live); }
 .pill.active { border-color: var(--accent); color: var(--accent); }
-.pill.released, .pill.stopped { border-color: var(--faint); color: var(--faint); }
+.pill.released { border-color: var(--faint); color: var(--faint); }
+/* How a run ended, in the verdict's own words. A run that recorded no ending
+   is drawn as a question, not as a completion. */
+.pill.ok { border-color: var(--accent); color: var(--accent); }
+.pill.failed { border-color: var(--bad); color: var(--bad); }
+.pill.stopped, .pill.unknown { border-color: var(--warn); color: var(--warn); }
+.pill.unrecorded { border-style: dashed; border-color: var(--warn); color: var(--warn); }
 .name { color: var(--ink); }
 .desk-row { display: flex; justify-content: space-between; gap: 1rem;
   align-items: flex-start; padding: .3rem 0; }

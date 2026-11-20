@@ -289,6 +289,16 @@ def test_describe_reports_the_same_facts_the_terminal_console_shows(tmp_path):
     assert described["scores"] == list(facts.scores)
 
 
+def test_the_page_has_a_pill_for_every_state_a_run_can_be_listed_in():
+    """The pill's class is the state word. A word with no rule of its own was
+    drawn like any other, which is how ``finished`` came to look like success."""
+    from rsiplat.run_facts import STATE_INK
+
+    for word in STATE_INK:
+        assert f".pill.{word}" in PAGE, word
+    assert ".pill.finished" not in PAGE
+
+
 def test_a_catalog_answers_from_one_snapshot_rather_than_a_walk_per_request(tmp_path):
     a_run(tmp_path / "runs")
     (tmp_path / "store").mkdir()
