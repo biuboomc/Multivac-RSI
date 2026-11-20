@@ -1,0 +1,159 @@
+"""The helpers in ``loopback_ports``, and the window they exist to close.
+
+Every test here was written against a measured failure: on 2026-11-20 a full
+suite's ``test_over_the_connection_limit_the_relay_says_so`` spent thirty
+seconds talking to another suite's relay, because a port was chosen, released,
+taken by someone else, and then bound by nobody we started. Nothing in the tree
+asserted anything about that window, which is why it survived as "flaky".
+"""
+from __future__ import annotations
+
+import errno
+import http.server
+import socket
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from loopback_ports import (ATTEMPTS, a_free_port, a_port_nothing_listens_on,
+                            serve_on_a_port_of_its_own,
+                            spawn_listening_on_a_port_it_owns)
+
+
+class _Stranger(http.server.BaseHTTPRequestHandler):
+    """Someone else's server: it answers, so a readiness probe is satisfied."""
+
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", "2")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args):
+        pass
+
+
+def _answers(port) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1) as asking:
+            asking.sendall(b"GET /health HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+            return asking.recv(32).startswith(b"HTTP/1.1 200")
+    except OSError:
+        return False
+
+
+def _a_stranger_on_a_port():
+    server, port = serve_on_a_port_of_its_own(_Stranger)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, port
+
+
+def _serves(port):
+    """A child that binds the port it is given and answers /health."""
+    source = (
+        "import http.server,sys\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    protocol_version='HTTP/1.1'\n"
+        "    def do_GET(s):\n"
+        "        s.send_response(200);s.send_header('Content-Length','2')\n"
+        "        s.send_header('Connection','close');s.end_headers();s.wfile.write(b'ok')\n"
+        "    def log_message(s,*a):pass\n"
+        "http.server.HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()\n")
+    return subprocess.Popen([sys.executable, "-c", source, str(port)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+def test_a_port_taken_between_naming_it_and_binding_it_is_retried(monkeypatch):
+    """The fix: lose the port, try another, rather than talk to whoever has it."""
+    stranger, stolen = _a_stranger_on_a_port()
+    try:
+        import loopback_ports
+
+        honestly_free = loopback_ports.a_free_port
+        handed = [stolen]
+        monkeypatch.setattr(loopback_ports, "a_free_port",
+                            lambda: handed.pop(0) if handed else honestly_free())
+        child, port = spawn_listening_on_a_port_it_owns(_serves, _answers, what="stub server")
+        try:
+            assert port != stolen, "we were handed the port someone else holds"
+            assert child.poll() is None, "our child is dead, so the answer came from elsewhere"
+            assert _answers(port)
+        finally:
+            child.terminate()
+            child.wait(timeout=5)
+    finally:
+        stranger.shutdown()
+
+
+def test_when_the_port_is_taken_every_time_the_failure_says_how_often_it_tried(monkeypatch):
+    """Giving up has to be legible, or 'flaky' is all anyone will ever see."""
+    stranger, stolen = _a_stranger_on_a_port()
+    try:
+        import loopback_ports
+
+        monkeypatch.setattr(loopback_ports, "a_free_port", lambda: stolen)
+        with pytest.raises(AssertionError) as refused:
+            spawn_listening_on_a_port_it_owns(_serves, _answers, attempts=3,
+                                              what="stub server")
+        said = str(refused.value)
+        assert "3 attempt(s)" in said, said
+        assert str(stolen) in said, said
+        assert "Address already in use" in said, said
+    finally:
+        stranger.shutdown()
+
+
+def test_a_child_that_lives_but_never_answers_is_not_called_a_port_race():
+    """The other branch: a hung server is its own bug and should read as one."""
+    def sleeps(port):
+        return subprocess.Popen([sys.executable, "-c", "import time;time.sleep(30)"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+    with pytest.raises(AssertionError, match="never answered"):
+        spawn_listening_on_a_port_it_owns(sleeps, _answers, ready_timeout_s=1,
+                                          what="stub server")
+
+
+def test_a_reserved_port_refuses_connections_and_nobody_can_take_it():
+    """What a test needs when it wants an endpoint that is genuinely not there.
+
+    Choosing a port and closing the socket does not give that: another suite
+    binds it and the endpoint becomes reachable, so the test either fails or --
+    worse -- passes while measuring nothing. A bound socket that never listens
+    refuses connections exactly as a closed port does.
+    """
+    with a_port_nothing_listens_on() as port:
+        with pytest.raises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", port), timeout=2)
+        with socket.socket() as rival:
+            with pytest.raises(OSError) as collision:
+                rival.bind(("127.0.0.1", port))
+            assert collision.value.errno == errno.EADDRINUSE
+
+
+def test_an_in_process_server_binds_its_own_port_with_no_window_at_all():
+    server, port = serve_on_a_port_of_its_own(_Stranger)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert port == server.server_port
+        assert _answers(port)
+    finally:
+        server.shutdown()
+
+
+def test_the_retry_budget_is_small_enough_to_notice_and_big_enough_to_help():
+    """A bound, not a loop: five lost ports in a row is news, not weather."""
+    assert 2 <= ATTEMPTS <= 10
+
+
+def test_a_free_port_still_exists_for_the_cases_that_never_bind():
+    """It is honest about what it is -- a number, not a reservation."""
+    port = a_free_port()
+    assert 1024 < port < 65536
+    assert "already history" in a_free_port.__doc__

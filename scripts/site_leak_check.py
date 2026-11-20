@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -232,6 +233,282 @@ def leaks(root: Path) -> list[str]:
     return sorted(found)
 
 
+
+# --------------------------------------------------------------- by shape
+#
+# The value scan above can only find what a site profile holds. Two classes it
+# structurally cannot find, both of which have leaked:
+#
+#   * a deployment address that is not a profile value -- the proxy exclusions
+#     of the machine a measurement ran on went into a tracked evidence file,
+#     and the profile held the proxy's own address but not the ranges it
+#     bypasses, so the file was reported clean;
+#   * an organization's host name written into prose or a sample command, where
+#     the profile holds ``registry.<org>`` but the document says ``<org>``
+#     somewhere else in the name.
+#
+# So this half asks a different question: does this line contain something
+# *shaped* like an address or a host name that is not one of the forms reserved
+# for documentation? It needs no profile and runs on any checkout.
+
+#: Reserved for documentation and examples, so these are never a leak.
+#: RFC 5737 (IPv4 documentation), RFC 3849 is IPv6 and not scanned here.
+EXAMPLE_V4 = ("192.0.2.", "198.51.100.", "203.0.113.")
+#: The first /24 of each RFC 1918 range is this repository's example
+#: convention: 10.0.0.x is what every sample config and test uses. The rest of
+#: those ranges is somebody's actual network, which is the thing being guarded.
+EXAMPLE_PRIVATE = ("10.0.0.", "172.16.0.", "192.168.0.",
+                   # The first /24 of the carrier-grade NAT range, on the same
+                   # convention as the three above. It earns a place because
+                   # which range an address sits in is sometimes the thing being
+                   # tested: tests/test_osworld_model_endpoint_direct.py asserts
+                   # that EgressProxy keeps loopback, private and carrier-grade
+                   # ranges direct, and an example for that case cannot be
+                   # 203.0.113.x without changing what is measured.
+                   "100.64.0.")
+#: Addresses that name no host: loopback, "any", and broadcast.
+NON_HOSTS = ("127.", "0.0.0.0", "255.255.255.255")
+#: A range written with its own canonical prefix length names the range itself,
+#: not a host in it -- ``src/rsiplat/compute/egress.py`` lists exactly these as
+#: the networks that never go through a proxy.
+CANONICAL_RANGES = {
+    "0.0.0.0/0", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+    "100.64.0.0/10", "127.0.0.0/8", "224.0.0.0/4", "240.0.0.0/4", "192.0.2.0/24",
+    "198.51.100.0/24", "203.0.113.0/24",
+}
+#: Individual addresses that are deliberate and are not anybody's deployment.
+#: Each one needs its reason here, in this one place, or it does not belong.
+ALLOWED_ADDRESSES = {
+    # The "which of my addresses would be used to reach the world" idiom in
+    # rsiplat_evals_harbor: a UDP connect that sends no packet, whose target
+    # only decides which route the kernel consults. Changing it changes which
+    # interface a multi-homed worker reports, so it stays as it is.
+    "10.255.255.255",
+    # The address ``example.com`` publishes. ``runs_web.ssh_destination``
+    # refuses an address the network will not route, so the test of its
+    # positive case needs one that ``ipaddress.is_global`` accepts -- and no
+    # range reserved for documentation is global, RFC 5737 included. This is
+    # the only example address that is both published as an example and
+    # routable, so it is the only one that test can use.
+    "93.184.216.34",
+}
+#: Host-name suffixes that name no organization: reserved for documentation
+#: (RFC 2606, RFC 6761) or generic cluster-internal naming.
+ALLOWED_SUFFIXES = {
+    "example.com", "example.org", "example.net", "example.edu", "example",
+    "test", "invalid", "localhost", "local", "internal", "localdomain",
+    "cluster.local", "svc", "arpa",
+}
+#: Public services this repository legitimately names.
+ALLOWED_HOSTS = {
+    "github.com", "githubusercontent.com", "github.io", "pypi.org", "files.pythonhosted.org",
+    "pythonhosted.org", "python.org", "docker.io", "docker.com", "hub.docker.com",
+    "readthedocs.io", "readthedocs.org", "ietf.org", "rfc-editor.org", "w3.org",
+    "schema.org", "json.org", "anthropic.com", "claude.ai", "claude.com",
+    "openai.com", "huggingface.co", "hf.co", "arxiv.org", "wikipedia.org",
+    "googleapis.com", "google.com", "cloudflare.com", "jsdelivr.net", "unpkg.com",
+    "npmjs.com", "cdnjs.cloudflare.com", "nvidia.com", "developer.nvidia.com",
+    "pytorch.org", "apache.org", "gnu.org", "kernel.org", "microsoft.com",
+    "amazonaws.com", "letsencrypt.org", "mozilla.org", "ubuntu.com", "debian.org",
+    "alpinelinux.org", "openssl.org", "sqlite.org", "numpy.org", "scipy.org",
+    "jupyter.org", "modal.com", "vast.ai", "wandb.ai", "openreview.net",
+    "acm.org", "ieee.org", "gitlab.com", "bitbucket.org", "stackoverflow.com",
+    "sourceforge.net", "eleuther.ai", "lmsys.org", "vllm.ai", "deepspeed.ai",
+    "ollama.com", "ollama.ai", "promptfoo.dev", "ragas.io", "nixos.org",
+    # Package indexes and registries this repository pulls from by name.
+    "nodesource.com", "deb.nodesource.com", "nodejs.org", "tsinghua.edu.cn",
+    "pypi.tuna.tsinghua.edu.cn", "tuna.tsinghua.edu.cn", "ghcr.io", "nvcr.io",
+    "quay.io", "mcr.microsoft.com", "k8s.io", "registry.k8s.io", "kubernetes.io",
+    # Upstreams named in task packages and engine configuration.
+    "opencode.ai", "models.dev", "miplib.zib.de", "zib.de", "roadef.org",
+    "sat-competition.org", "optil.io", "dimacs.rutgers.edu", "rutgers.edu",
+}
+#: Organization-specific names that are *known* and still here, each with the
+#: reason it has not been replaced. This is debt, written where the check can
+#: see it, not a policy: an entry here is a thing somebody has to decide.
+KNOWN_UNRESOLVED = {
+    # A Kubernetes custom-resource name the rjob backend sends with every
+    # lease that needs the cluster's FUSE device (``RSI_FUSE_ARG`` in
+    # ``compute/backends/rjob_rlaunch.py``, and three places that document or
+    # test it). It is a functional value, not a mention: this deployment's
+    # scheduler only grants the device under this exact name. Replacing it
+    # means making it a backend option, which is a flag day for every rjob run
+    # config, or giving it a neutral default, which silently stops requesting
+    # the device on the cluster that needs it. Neither is this change's call.
+    "brainpp.cn",
+}
+#: Last labels that make a dotted token a host name rather than a file name.
+#: Deliberately narrow: ``run.sh`` and ``launch.json`` are not hosts, and a
+#: wide list makes this check cry wolf until somebody switches it off.
+TLDS = {"com", "org", "net", "edu", "gov", "mil", "int", "cn", "io", "ai", "co",
+        "dev", "cloud", "tech", "uk", "jp", "de", "fr", "eu", "ru", "br", "au",
+        "ca", "nl", "se", "ch", "it", "es", "kr", "tw", "hk", "sg", "in",
+        "example", "test", "invalid", "localhost", "local", "internal", "arpa"}
+MULTI_SUFFIX = {"org.cn", "com.cn", "net.cn", "edu.cn", "gov.cn", "ac.cn",
+                "co.uk", "org.uk", "ac.uk", "com.au", "co.jp", "cluster.local"}
+#: Words that make a line a statement about the network, which is what tells a
+#: four-part version number from an address. This repository's prose is full of
+#: the former: ``lm-eval 0.4.9.1`` and ``TensorRT 10.13.3.9`` are not hosts.
+NETWORK_WORDS = (
+    "addr", "host", "proxy", "gateway", "bind", "listen", "connect", "dial",
+    "no_proxy", "noproxy", "dns", "nameserver", "resolver", "route", "cidr",
+    "subnet", "netmask", "endpoint", "ssh", "scp", "curl", "wget", "ping",
+    "tcp", "udp", "socket", "ip=", "ipv4", "interface", "ifconfig", "iptables",
+    "ssh_connection", "advertise", "egress", "ingress", "tunnel", "port",
+    "netloc", "netns", "network", "unreachable", "enetunreach", "ehostunreach",
+    "arrival", "destination", "hostname", "nodename", "bind_host", "listen_host",
+)
+#: The same words in the other language this repository's documents are written
+#: in. Without them a bare address in Chinese prose is not seen at all, which
+#: is how one reached a tracked design document and stayed there.
+NETWORK_WORDS_CJK = (
+    "地址", "网址", "主机", "端点", "端口", "网段",
+    "网关", "代理", "出网", "网络", "路由",
+    "命名空间", "集群", "内网", "监听", "连接", "网卡",
+)
+ADDRESS = re.compile(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(/\d{1,2})?(?![\w.])")
+#: A leading dot is allowed before the first label, because that is how a
+#: suffix is written in the one place this was found: ``no_proxy`` entries are
+#: ``.example.com``, and a lookbehind that refused a preceding dot read the
+#: whole deployment's domain suffix as no host at all.
+HOSTNAME = re.compile(r"(?<![\w-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.){1,8}[a-z][a-z0-9-]{0,23})(?![\w-])",
+                      re.IGNORECASE)
+#: Lines a scan has to skip: its own rules, and the test that pins them.
+SHAPE_EXEMPT_FILES = {"scripts/site_leak_check.py", "tests/test_site_values_stay_local.py"}
+
+
+def address_is_example(text: str) -> bool:
+    """Is this dotted quad one of the forms reserved for documentation?"""
+    bare = text.split("/")[0]
+    if text in CANONICAL_RANGES or bare in ALLOWED_ADDRESSES:
+        return True
+    if bare.startswith(EXAMPLE_V4) or bare.startswith(EXAMPLE_PRIVATE):
+        return True
+    return bare.startswith(NON_HOSTS)
+
+
+#: Whole words only: ``port`` inside ``support`` and ``report`` made every
+#: four-part library version in the documentation look like an address.
+NETWORK_WORD = re.compile(r"(?<![a-z0-9_])(?:%s)(?![a-z0-9])"
+                          % "|".join(re.escape(word) for word in NETWORK_WORDS), re.IGNORECASE)
+
+
+def looks_like_a_network_line(line: str) -> bool:
+    """Does this line talk about the network, or is it a version number?
+
+    The deliberate limit: a bare dotted quad in prose that says nothing about
+    networking is not reported. The alternative was twenty false positives --
+    four-part library versions -- and a check nobody runs.
+    """
+    return bool(NETWORK_WORD.search(line)) or any(word in line for word in NETWORK_WORDS_CJK)
+
+
+def suffix_of_host(host: str) -> str:
+    parts = host.lower().strip(".").split(".")
+    if len(parts) >= 3 and ".".join(parts[-2:]) in MULTI_SUFFIX:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:]) if len(parts) >= 2 else host.lower()
+
+
+def host_is_allowed(host: str) -> bool:
+    low = host.lower().strip(".")
+    parts = low.split(".")
+    if low in KNOWN_UNRESOLVED or suffix_of_host(low) in KNOWN_UNRESOLVED:
+        return True
+    if parts[-1] not in TLDS:
+        # Not a host name at all: a file name, a module path, a version.
+        return True
+    if low in ALLOWED_HOSTS or suffix_of_host(low) in ALLOWED_HOSTS:
+        return True
+    suffix = suffix_of_host(low)
+    if suffix in ALLOWED_SUFFIXES or parts[-1] in ALLOWED_SUFFIXES:
+        return True
+    return ".".join(parts[-2:]) in ALLOWED_SUFFIXES
+
+
+#: Two-character pins, which precede a version and never an address.
+VERSION_OPERATOR = ("==", "~=", ">=", "<=", "!=")
+PORT_AFTER = re.compile(r":\d{1,5}(?![\d.])")
+#: The last word before the quad, looking past the punctuation that separates a
+#: label from its value: ``PyTorch: ``, ``host = "``, ``(``.
+WORD_BEFORE = re.compile(r"([A-Za-z0-9_+.-]+)[\s:=,'\"(\[{<|]*$")
+
+
+def written_as_an_address(line: str, match) -> bool:
+    """Is this dotted quad written as an address rather than as a version?
+
+    A four-part number is ambiguous on its face. ``TensorRT 10.14.3.9`` and
+    ``advertise_host: 10.102.3.4`` have the same shape, and this repository's
+    prose carries dozens of the first kind. What tells them apart is what sits
+    immediately in front of the number:
+
+    * a prefix (``/8``) or a port (``:443``) makes it an address whatever the
+      line says -- in any language. The case this was built for sat in Chinese
+      prose as ``<addr>:8060`` and an English word list never saw it;
+    * a scheme or a userinfo marker right before it does the same;
+    * a version pin (``==``, ``~=``) or the word ``version`` anywhere on the
+      line makes it a version;
+    * otherwise, if a word sits in front, that word decides: ``host``,
+      ``proxy``, ``advertise_host`` and the rest of ``NETWORK_WORDS`` mean an
+      address, and any other word -- ``TensorRT``, ``PyTorch``, ``lm-eval`` --
+      means a version;
+    * and with no word in front (``55000 100.96.1.2`` inside an
+      ``SSH_CONNECTION``), the line has to say it is about the network.
+    """
+    before, after = line[:match.start()], line[match.end():]
+    if match.group(5) or PORT_AFTER.match(after):
+        return True
+    if before.endswith(("://", "@")):
+        return True
+    if "version" in line.lower():
+        return False
+    if before.rstrip().endswith(VERSION_OPERATOR):
+        return False
+    word = WORD_BEFORE.search(before)
+    if word and word.group(1)[-1].isalpha():
+        return bool(NETWORK_WORD.search(word.group(1)))
+    return looks_like_a_network_line(line)
+
+
+def shapes_in(line: str) -> list[str]:
+    """The shape names this line carries that documentation forms do not cover.
+
+    Returns shape names only -- ``"ipv4"``, ``"ipv4-cidr"``, ``"hostname"`` --
+    never the text that matched, because this output is read in logs and pasted
+    into reports.
+    """
+    found = []
+    for match in ADDRESS.finditer(line):
+        octets = [int(part) for part in match.groups()[:4]]
+        if any(value > 255 for value in octets):
+            continue
+        if address_is_example(match.group(0)):
+            continue
+        if not written_as_an_address(line, match):
+            continue
+        found.append("ipv4-cidr" if match.group(5) else "ipv4")
+    for match in HOSTNAME.finditer(line):
+        if not host_is_allowed(match.group(1)):
+            found.append("hostname")
+    return found
+
+
+def shape_leaks(root: Path) -> list[str]:
+    """``"<path>:<line> carries <shape>"`` for everything the shapes catch."""
+    found = []
+    for path in tracked_text_files(root):
+        name = str(path.relative_to(root))
+        if name in SHAPE_EXEMPT_FILES:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            for shape in sorted(set(shapes_in(line))):
+                found.append("%s:%d carries %s" % (name, number, shape))
+    return found
+
 def reachable_blobs(root: Path, revisions: list[str]) -> dict[str, set[str]]:
     """blob sha -> the paths it is stored at, for everything ``revisions`` reach.
 
@@ -309,6 +586,32 @@ def history_leaks(root: Path, revisions: list[str]) -> list[str]:
     return sorted(found)
 
 
+def report_shapes(root: Path, quiet: bool) -> int:
+    """Print what the shape scan found. 1 when it found anything, else 0.
+
+    Runs with no profile and on any branch, so it is the half that still works
+    on a machine that holds no site values at all.
+    """
+    found = shape_leaks(root)
+    if not found:
+        if not quiet:
+            print("no tracked file in %s is shaped like a deployment address or an"
+                  " organization host" % root)
+        return 0
+    print("%d tracked line(s) are shaped like a deployment address or an organization"
+          " host:" % len(found))
+    for line in found[:40]:
+        print("  " + line)
+    if len(found) > 40:
+        print("  ... and %d more" % (len(found) - 40))
+    print("replace it with a site value -- {site:NAME} -- or with a documentation form:")
+    print("  addresses: %s, %s, 127.0.0.1, 0.0.0.0" % (", ".join(EXAMPLE_V4), ", ".join(EXAMPLE_PRIVATE)))
+    print("  host names: anything under example.com / .test / .invalid / .local")
+    print("if it has to stay, it goes in ALLOWED_ADDRESSES, ALLOWED_HOSTS or")
+    print("KNOWN_UNRESOLVED in this script, with the reason written beside it.")
+    return 1
+
+
 def main(argv: list[str]) -> int:
     quiet = "--quiet" in argv
     rest = [item for item in argv if item != "--quiet"]
@@ -320,6 +623,14 @@ def main(argv: list[str]) -> int:
     root = Path(rest[0]).resolve() if rest else Path(
         subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
                        text=True, check=True).stdout.strip())
+    # By shape first, and it decides the exit status together with the value
+    # scan below: it is the half that works with no profile, so it must not be
+    # skipped by any of the profile-state returns that follow.
+    #
+    # Not in --history mode. Scanning reachable blobs by shape would report
+    # every commit made before this scrub -- which is true, and is a separate
+    # decision about history this change does not make.
+    shapes = 0 if history else report_shapes(root, quiet)
     _profiles, state, searched = find_profiles(root)
     if state == UNKNOWN:
         # Fail closed. This machine has an rsiplat directory, so it was set up as
@@ -337,9 +648,9 @@ def main(argv: list[str]) -> int:
         return 1
     if state == DECLARED_NONE:
         if not quiet:
-            print("this machine records no site values (%s), so nothing can leak from it"
-                  % config_home())
-        return 0
+            print("this machine records no site values (%s), so no *value* can leak from"
+                  " it; the shape scan above ran anyway" % config_home())
+        return shapes
     broken = unreadable_profiles(root)
     if broken:
         print("%d site profile(s) could not be read, so nothing was compared:" % len(broken))
@@ -366,7 +677,9 @@ def main(argv: list[str]) -> int:
     if not found:
         if not quiet:
             print("no tracked file in %s carries a site value" % root)
-        return 0
+        return shapes
+    if shapes:
+        print("")
     print("%d tracked file(s) carry a value from this deployment's site profile:" % len(found))
     for line in found[:40]:
         print("  " + line)

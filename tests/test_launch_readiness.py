@@ -685,3 +685,55 @@ def test_a_task_setup_that_reads_a_variable_is_checked_too(tmp_path, capsys, mon
     assert code == 0, report
     assert "RSI_P1_SETUP_KEY" in report["launch_readiness"]["environment"]["required"]
     assert SECRET not in json.dumps(report), "a declared variable's value is a secret"
+
+
+# ---- 9. the budget a child run was checked against ---------------------------
+CPU_CEILINGS = CONFIGS / "fewshots_p006_labs_100_configured.json"
+#: What a parent writes into a child's overlay (``rsiplat.child_runs``).
+CHILD = {"child_control": {"child_id": "l001-abc123", "purpose": "layer",
+                           "socket": "/tmp/rsiplat-check/control.sock", "parent_pid": 2, "ssh": False}}
+#: This package declares max_concurrent_gpus a ceiling, and it is 0: a CPU task.
+RAISED = {"task_setup": {"options": {"overrides": {"budget": {"max_concurrent_gpus": 2}}}}}
+
+
+def test_a_standalone_run_may_not_raise_a_ceiling_its_package_declared(tmp_path, capsys, monkeypatch):
+    """The control: what the child exemption is an exemption from."""
+    _driver_key(monkeypatch, CPU_CEILINGS)
+    code, report = _check(tmp_path, capsys, CPU_CEILINGS, RAISED)
+    assert code != 0, report
+    assert "may only tighten" in json.dumps(report)
+    assert "max_concurrent_gpus" in json.dumps(report)
+
+
+def test_a_child_runs_gpu_and_lease_findings_name_the_ceilings_nobody_applied(
+        tmp_path, capsys, monkeypatch):
+    """A child's budget is its parent's to carve, so the two findings say so.
+
+    ``check()`` exempts a child from the package's ceilings on purpose -- the
+    parent carves the child's budget out of its own and writes it into the
+    child's overrides as the last overlay, so the child cannot tell a carved
+    field from one its own configuration asked for. What was missing is that
+    the gpu and lease findings are computed against that budget and reported as
+    "checked", while the bound they were checked against is in the parent's run
+    and not in this configuration at all.
+    """
+    _driver_key(monkeypatch, CPU_CEILINGS)
+    code, report = _check(tmp_path, capsys, CPU_CEILINGS, {**CHILD, **RAISED})
+    assert code == 0, report
+    findings = report["launch_readiness"]
+    note = findings["gpu"]["package_ceilings_not_applied"]
+    assert "child run" in note and "max_concurrent_gpus" in note, note
+    assert findings["leases"]["package_ceilings_not_applied"] == note
+    # The reason sits beside the finding, not instead of it: both still passed.
+    from rsiplat.launch_readiness import item_status
+    assert item_status(findings["gpu"]) == "checked"
+    assert item_status(findings["leases"]) == "checked"
+
+
+def test_a_child_that_raises_nothing_keeps_a_plain_finding(tmp_path, capsys, monkeypatch):
+    """Being a child is not itself the exemption; asking for a declared field is."""
+    _driver_key(monkeypatch, CPU_CEILINGS)
+    code, report = _check(tmp_path, capsys, CPU_CEILINGS, CHILD)
+    assert code == 0, report
+    assert "package_ceilings_not_applied" not in report["launch_readiness"]["gpu"]
+    assert "package_ceilings_not_applied" not in report["launch_readiness"]["leases"]

@@ -601,3 +601,97 @@ def test_a_configuration_that_has_not_chosen_is_refused_before_a_lease(prepared)
         undecided.prepare(model=refs['model'], data=refs['data'], recipe=RECIPE,
                           artifacts=host.artifacts)
     assert not host.gateway._live
+
+
+# ---- the fields that move a sample's length without moving the measurement ----
+def test_a_recipe_field_that_changes_what_a_sample_measures_is_refused(prepared):
+    """Five fields, each refused by name and with its own reason.
+
+    The platform measures every sample against ``max_length`` with the unit's
+    own tokenizer and chat template, and drops-and-counts on that. A field that
+    moves a sample's rendered length without moving the measurement makes
+    "dropped: 0" a sentence about a different dataset.
+
+    The one that looks harmless is ``assistant_only_loss``: it selects which
+    tokens carry loss, but TRL swaps in ``get_training_chat_template()``, and
+    Qwen3's training template is a different text -- it always includes the
+    thinking block, measured at +4019 characters on a four-message conversation
+    whose earlier turn carries 4000 characters of thinking. A multi-turn sample
+    then measures far short of what TRL tokenizes, passes as fitting, and is
+    truncated from the end, which is where the answer being learned sits. Both
+    weights configurations target Qwen3.
+    """
+    from rsiplat.trainers.trl import _REFUSED, _REFUSED_WHY
+
+    host, adapter, refs, _ = prepared
+    values = {"chat_template_path": "/tmp/template.jinja", "assistant_only_loss": True,
+              "packing": True, "skip_prepare_dataset": True, "eos_token": "<|end|>"}
+    for field, value in values.items():
+        assert field in _REFUSED and field in _REFUSED_WHY
+        with pytest.raises(TrainingInputError, match=field):
+            adapter.prepare(model=refs["model"], data=refs["data"],
+                            recipe={**RECIPE, field: value}, artifacts=host.artifacts)
+    assert not host.gateway._live
+
+
+def test_the_refusal_says_which_fields_and_why(prepared):
+    """A list of names tells an author nothing about what to do instead."""
+    host, adapter, refs, _ = prepared
+    with pytest.raises(TrainingInputError) as refused:
+        adapter.prepare(model=refs["model"], data=refs["data"],
+                        recipe={**RECIPE, "packing": True, "eos_token": "<|end|>"},
+                        artifacts=host.artifacts)
+    message = str(refused.value)
+    assert "eos_token, packing" in message
+    assert "packed chunk length" in message and "appends EOS before truncating" in message
+
+
+def test_the_refused_set_is_what_capabilities_publishes(prepared):
+    """An author reads this list off capabilities, not off the adapter's source."""
+    from rsiplat.trainers.trl import _REFUSED
+
+    _host, adapter, _refs, _ = prepared
+    published = adapter.capabilities().input_contract["refused_recipe_fields"]
+    assert list(published) == list(_REFUSED)
+
+
+def test_no_committed_configuration_sets_one_of_them():
+    """What this closes is a gap in the refusal list, not a defect in a run.
+
+    Measured: zero hits across every committed run configuration, and
+    ``TrainingRecipePolicy.apply`` refuses a pointer outside ``mutable_fields``,
+    whose widest committed scope is ``/max_length``. The only reachable path is
+    the next hand-written configuration, which is what a refusal list is for.
+    """
+    from pathlib import Path
+
+    from rsiplat.trainers.trl import _REFUSED
+
+    import json
+
+    root = Path(__file__).resolve().parents[1]
+    configs = sorted((root / "examples/run_configs").glob("*.json"))
+    assert len(configs) >= 80, "the guard would be vacuous without the committed configurations"
+
+    def recipes(node):
+        """Every training recipe in a configuration, nested adapters included."""
+        if isinstance(node, dict):
+            if isinstance(node.get("recipe"), dict):
+                yield node["recipe"]
+            for value in node.values():
+                yield from recipes(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from recipes(value)
+
+    # The recipe, not the whole file. A substring scan over the text reported
+    # three configurations, and all three were an evaluation plugin's own
+    # `datasets` option -- a mapping of dataset files -- which has nothing to do
+    # with a trl recipe field.
+    seen, hits = 0, []
+    for config in configs:
+        for recipe in recipes(json.loads(config.read_text(encoding="utf-8"))):
+            seen += 1
+            hits += [(config.name, field) for field in _REFUSED if field in recipe]
+    assert seen >= 10, "no recipes were examined"
+    assert hits == [], hits

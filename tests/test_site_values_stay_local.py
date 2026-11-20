@@ -31,6 +31,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -497,3 +498,117 @@ def test_every_local_site_profile_is_ignored_whatever_it_is_called():
         if entry.name == "example.json":
             continue
         assert _git("check-ignore", "-q", relative) == 0, relative
+
+# ------------------------------------------------------- the check by shape
+#
+# The half above can only find what a site profile holds, and two classes of
+# leak are structurally invisible to it: an address that is not a profile value
+# (the ranges a proxy bypasses, rather than the proxy itself) and an
+# organization's host name written somewhere the profile does not name. These
+# are the tests for the half that looks at shape instead, and for the two
+# measured cases that the shape half was built from -- both of which it missed
+# on its first attempt, for different reasons.
+#
+# This file is exempt from the shape scan (``SHAPE_EXEMPT_FILES``), which is
+# why it can hold the shapes it asserts on.
+
+def _shapes(line: str) -> list[str]:
+    return sorted(check.shapes_in(line))
+
+
+def test_an_endpoint_is_an_endpoint_in_any_language():
+    """The measured case: an address with a port, in Chinese prose.
+
+    The first version of this scan asked whether the *line* talked about the
+    network, using English words, and so read a tracked design document's
+    ``<addr>:8060`` as nothing at all. A port, a prefix or a scheme now settles
+    it without consulting a single word.
+    """
+    assert _shapes("\u5bf9\u7167\uff1a\u8bb0\u5230 1 \u4e2a\u975e Driver \u7aef\u70b9\uff08`10.102.3.4:8060`\uff0cTIME_WAIT\uff09") == ["ipv4"]
+    assert _shapes("1 endpoint at 10.102.3.4:8060, TIME_WAIT") == ["ipv4"]
+    # And with the address masked, which is what the document says now.
+    assert _shapes("\u8bb0\u5230 1 \u4e2a\u7aef\u70b9\uff08`<\u8be5\u5355\u5143\u5bbf\u4e3b\u7684\u96c6\u7fa4\u5185\u5730\u5740>:8060`\uff09") == []
+
+
+def test_a_suffix_is_seen_when_it_is_written_with_a_leading_dot():
+    """The other measured case: the exclusions a proxy is told to bypass.
+
+    ``no_proxy`` writes a suffix as ``.example.com``, and the pattern's
+    lookbehind refused a preceding dot -- so the deployment's own domain suffix,
+    sitting in a tracked evidence file, was read as no host at all while the
+    address ranges beside it were caught.
+    """
+    assert "hostname" in _shapes('"no_proxy": ["10.0.0.0/8", ".corp-internal.cn"]')
+    assert _shapes('"no_proxy": ["10.0.0.0/8", ".example.com", ".svc", ".cluster.local"]') == []
+
+
+def test_a_four_part_version_number_is_not_an_address():
+    """What makes this scan usable: this repository's prose is full of them."""
+    assert _shapes("| `tensorrt_llm` | linked TensorRT 10.14.3.9 against a visible H200") == []
+    assert _shapes("lm_eval==0.4.9.1") == []
+    assert _shapes("opencv-python-headless~=4.12.0.88") == []
+    assert _shapes('"version": "0.4.9.1", "dependencies": {"transformers": "4.57.6"}') == []
+    assert _shapes("CUDA used to build PyTorch: 13.1.0.2, cuDNN 9.15.1.17 (socket)") == []
+    # The same number with a port is an endpoint, and that is the distinction:
+    # ``dial tcp <addr>:443`` inside a quoted error is a real address.
+    assert _shapes(" ... dial tcp 10.14.3.9:443: i/o timeout, and it sat there") == ["ipv4"]
+
+
+def test_the_documentation_forms_are_never_a_leak():
+    for line in ('advertise_host="10.0.0.5"', 'proxy = "http://192.0.2.10:3128"',
+                 'arrival = "198.51.100.7"', 'peer = "203.0.113.9" # host',
+                 'gate = "tcp://127.0.0.1:9400"', 'listen_host = "0.0.0.0"',
+                 '"no_proxy": ["169.254.0.0/16", "10.0.0.0/8", "172.16.0.0/12",'
+                 ' "192.168.0.0/16", "100.64.0.0/10"]',
+                 'url = "https://files.pythonhosted.org/x"', 'host = "runner.test"',
+                 'driver = "managed-driver.invalid"', 'svc = "a.b.svc.cluster.local"'):
+        assert _shapes(line) == [], line
+
+
+def test_a_deployment_address_outside_the_example_blocks_is_reported():
+    assert _shapes('advertise_host = "10.102.3.4" # host') == ["ipv4"]
+    assert _shapes('arrival = "100.96.1.2" # address') == ["ipv4"]
+    assert _shapes('"no_proxy": ["100.96.0.0/11"]') == ["ipv4-cidr"]
+    assert _shapes('registry = "registry.corp-internal.cn"') == ["hostname"]
+
+
+def test_the_scan_names_the_shape_and_never_the_value():
+    """Its output is read in logs and pasted into reports, so it carries no value."""
+    found = check.shape_leaks(ROOT)
+    assert found == [], found
+    for report in check.shapes_in('advertise_host = "10.102.3.4" # host'):
+        assert report in {"ipv4", "ipv4-cidr", "hostname"}
+
+
+def test_the_shape_scan_reports_with_no_site_profile_at_all(tmp_path):
+    """Its whole point: it needs no baseline, so it works on any clone.
+
+    The value half returns 0 on a machine that records no site values, because
+    there is nothing of anybody's to compare against. The shape half still has
+    to answer, and its answer still has to set the exit status.
+    """
+    repo = _repo(tmp_path / "repo", profile=None,
+                 tracked={"docs/note.md": "the worker answers on 10.102.3.4:8060\n"})
+    environment = dict(os.environ, XDG_CONFIG_HOME=str(tmp_path / "xdg"),
+                       RSIPLAT_SITE_PROFILE="")
+    done = subprocess.run([sys.executable, str(ROOT / "scripts/site_leak_check.py"), str(repo)],
+                          capture_output=True, text=True, env=environment)
+    assert done.returncode == 1, done.stdout
+    assert "docs/note.md:1 carries ipv4" in done.stdout
+    assert "10.102.3.4" not in done.stdout
+    assert "records no site values" in done.stdout
+
+
+def test_every_known_unresolved_name_is_still_in_the_tree():
+    """The debt list cannot go stale without somebody noticing.
+
+    ``KNOWN_UNRESOLVED`` is not policy: each entry is a name that is still here
+    and that somebody has to decide about. An entry whose name has since been
+    replaced would quietly widen what the scan allows, so each one has to still
+    be findable.
+    """
+    assert check.KNOWN_UNRESOLVED, "an empty debt list should be deleted, not kept"
+    for name in sorted(check.KNOWN_UNRESOLVED):
+        carriers = [path for path in check.tracked_text_files(ROOT)
+                    if name in path.read_text(encoding="utf-8", errors="ignore")]
+        assert carriers, "%s is allowed but no longer appears: delete the entry" % name

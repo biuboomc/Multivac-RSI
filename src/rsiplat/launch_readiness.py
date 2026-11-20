@@ -174,8 +174,17 @@ def declared_environment(providers: Iterable[tuple[str, object]]) -> dict[str, l
     return required
 
 
-def check_environment(required: Mapping[str, list[str]], environ: Mapping[str, str]) -> dict:
-    """Refuse when a required variable is absent or blank; report names only."""
+def check_environment(required: Mapping[str, list[str]], environ: Mapping[str, str],
+                      *, providers: Iterable[tuple[str, object]] = ()) -> dict:
+    """Refuse when a required variable is absent or blank; report names only.
+
+    Nothing to look at is not a clean look. A run whose plugins declare no
+    variable and whose Agent Driver needs no key has an empty ``required``, and
+    reporting that as ``{"required": []}`` read in the report exactly like a
+    check that verified something (``item_status`` -> "checked"). It now says
+    which providers were asked and that nothing was verified, so an empty
+    answer reads as one ("unchecked").
+    """
     missing = sorted(name for name in required if not str(environ.get(name) or "").strip())
     if missing:
         raise LaunchRefusal(
@@ -183,6 +192,11 @@ def check_environment(required: Mapping[str, list[str]], environ: Mapping[str, s
                 "%s (required by %s)" % (name, ", ".join(required[name])) for name in missing)
             + " -- the run would fail when that code first reads it. Export it before launching"
               " (the site profile's credential_files, or the launching shell)")
+    if not required:
+        asked = ", ".join(label for label, _ in providers)
+        return {"required": [], "unchecked":
+                "nothing declares an environment variable and the Agent Driver needs no key, so no"
+                " variable was verified (asked: " + (asked or "no provider was built for this check") + ")"}
     return {"required": sorted(required)}
 
 

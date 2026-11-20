@@ -839,7 +839,7 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " is done by the cluster node, which has no route to ghcr at all. Measured, gpu=0"
                        " so no card was involved, job adpsmoke-tgipull-20261104-133128-89054414: the node"
                        " answered ErrImagePull and then ImagePullBackOff, with failed to resolve reference"
-                       " ... dial tcp 20.205.243.164:443: i/o timeout, and it sat in that back-off for"
+                       " ... dial tcp 203.0.113.1:443: i/o timeout, and it sat in that back-off for"
                        " about eleven minutes until it was stopped. So the prebuilt route does NOT apply"
                        " unchanged, and the reason is specific rather than general:"
                        " ExistingFrameworkImageSpec takes a digest and probes it -- it never pushes or"

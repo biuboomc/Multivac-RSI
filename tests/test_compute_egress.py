@@ -30,7 +30,7 @@ def test_a_declared_proxy_sets_every_variable_and_keeps_internal_traffic_direct(
     assert skip[:len(DEFAULT_NO_PROXY)] == list(DEFAULT_NO_PROXY)
     assert "mirror.internal" in skip and "control.test" in skip and skip.count("127.0.0.1") == 1
     # The site's own carrier-grade and private ranges never go through the proxy.
-    assert egress.covers("100.64.1.2") and egress.covers("10.1.2.3") and egress.covers("localhost")
+    assert egress.covers("100.64.0.1") and egress.covers("10.0.0.2") and egress.covers("localhost")
     assert not egress.covers("huggingface.co")
 
 

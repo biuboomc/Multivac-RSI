@@ -38,7 +38,7 @@ BASE_SHA = "8bcbfaff14b2b5c1603243474ed25a782ea35f655b3698476f988193b5146d9f"
 #: reviewed-deployment bound cannot admit it (the test below builds both).
 CANDIDATE_TRANSPORT = {"kind": "budgeted_proxy", "bounds_plugin": "declared-api-limits",
                        "options": {"max_output_tokens": 32768}, "listen_host": "0.0.0.0",
-                       "advertise_host": "10.9.9.9", "port": 0}
+                       "advertise_host": "10.0.0.5", "port": 0}
 
 
 def base_model(root):
@@ -347,7 +347,7 @@ def test_the_sessions_reach_the_candidate_through_its_own_metered_proxy(tmp_path
     monkeypatch.setattr(driver_proxy, "DriverStreamProxy", Proxy)
     with scorer._session_driver() as (driver, environment, credential):
         # The worker reaches the Host proxy, never the forward to the candidate.
-        assert driver["base_url"] == "http://10.9.9.9:4321/v1" and driver["model"] == "plan-candidate"
+        assert driver["base_url"] == "http://10.0.0.5:4321/v1" and driver["model"] == "plan-candidate"
         assert "127.0.0.1" not in driver["base_url"]
         assert environment == {driver_transport.SCOPE_ENV: "scope-1"} and credential == "proxy-key"
     assert seen["driver"].base_url == "http://127.0.0.1:45001/v1" and seen["driver"].model == "plan-candidate"

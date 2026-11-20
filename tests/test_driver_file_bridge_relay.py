@@ -19,13 +19,34 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
+from loopback_ports import spawn_listening_on_a_port_it_owns
 from rsiplat import driver_file_bridge as bridge_module
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def _start_relay(config, *, python_flags=()):
+    """The relay, on a port it actually holds.
+
+    Naming a free port and binding it are two steps, and between them the port
+    belongs to nobody: see loopback_ports. A relay from another suite took it
+    once, and this file's connection-limit test then held two connections
+    against a stranger's limit for thirty seconds while its own relay lay dead
+    of EADDRINUSE.
+    """
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def start(port):
+        return subprocess.Popen(
+            [sys.executable, *python_flags, "-c", bridge_module.TARGET_RELAY_SOURCE,
+             str(config), str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+    def answers(port):
+        try:
+            return opener.open("http://127.0.0.1:%d/health" % port, timeout=1).status == 200
+        except OSError:
+            return False
+
+    return spawn_listening_on_a_port_it_owns(start, answers, what="relay")
 
 
 class _Driver:
@@ -54,20 +75,9 @@ def test_the_relay_round_trips_a_request_through_the_host_bridge(tmp_path):
     config.write_text(json.dumps(bridge_module.relay_config(root=str(bridge.root), api_key="scoped",
                                                             operation="/chat/completions", scope_id="scope-1",
                                                             timeout_s=10)), encoding="utf-8")
-    port = _free_port()
-    relay = subprocess.Popen([sys.executable, "-c", bridge_module.TARGET_RELAY_SOURCE, str(config), str(port)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    relay, port = _start_relay(config)
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                if opener.open(f"http://127.0.0.1:{port}/health", timeout=1).status == 200:
-                    break
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.05)
         body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}).encode()
         request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body,
                                          headers={"Authorization": "Bearer scoped",
@@ -152,21 +162,10 @@ def test_the_bridge_journals_the_bound_reason_and_the_providers_code_never_its_m
     config.write_text(json.dumps(bridge_module.relay_config(root=str(bridge.root), api_key="scoped",
                                                             operation="/chat/completions", scope_id="scope-1",
                                                             timeout_s=10)), encoding="utf-8")
-    port = _free_port()
-    relay = subprocess.Popen([sys.executable, "-c", bridge_module.TARGET_RELAY_SOURCE, str(config), str(port)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    relay, port = _start_relay(config)
     statuses = []
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                if opener.open(f"http://127.0.0.1:{port}/health", timeout=1).status == 200:
-                    break
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.05)
         body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "hi"}]}).encode()
         for _ in range(2):
             request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body,
@@ -220,20 +219,7 @@ def _relay(tmp_path, **limits):
     config.write_text(json.dumps(bridge_module.relay_config(
         root=str(root), api_key="scoped", operation="/chat/completions", scope_id="scope-1", timeout_s=2,
         limits=limits or None)), encoding="utf-8")
-    port = _free_port()
-    relay = subprocess.Popen([sys.executable, "-I", "-c", bridge_module.TARGET_RELAY_SOURCE, str(config), str(port)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    deadline = time.monotonic() + 10
-    while True:
-        try:
-            if opener.open(f"http://127.0.0.1:{port}/health", timeout=1).status == 200:
-                break
-        except OSError:
-            if time.monotonic() > deadline:
-                relay.kill()
-                raise
-            time.sleep(0.05)
+    relay, port = _start_relay(config, python_flags=("-I",))
     return relay, port, root
 
 
@@ -431,3 +417,77 @@ def test_provider_error_facts_keep_only_short_plain_identifiers():
     assert upstream_error_facts(refusal(b"<html>Forbidden</html>")) == {}
     assert upstream_error_facts(refusal(b"")) == {}
     assert upstream_error_facts(ValueError("not an HTTP refusal")) == {}
+
+
+def test_a_port_taken_before_the_relay_binds_it_does_not_become_a_stranger(tmp_path, monkeypatch):
+    """The window that let this file talk to another suite's relay for 30 seconds.
+
+    A free port can only be reported, never held: the probe socket is closed
+    before the relay binds. Here something takes the port in between *and*
+    answers ``/health`` with 200, so a readiness probe is satisfied -- which is
+    precisely what another suite's relay did on 2026-11-20, after which
+    ``test_over_the_connection_limit_the_relay_says_so`` held two connections
+    against a stranger's limit of 32 for thirty seconds while its own relay lay
+    dead of EADDRINUSE.
+
+    Without the retry this fails on the first assertion, naming the port, which
+    is the whole point: nothing used to assert that the relay we talk to is the
+    relay we started.
+    """
+    import http.server
+    import threading
+
+    import loopback_ports
+
+    class Stranger(http.server.BaseHTTPRequestHandler):
+        """Another suite's relay, as far as a readiness probe can tell."""
+
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "2")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    stranger, stolen = loopback_ports.serve_on_a_port_of_its_own(Stranger)
+    threading.Thread(target=stranger.serve_forever, daemon=True).start()
+    try:
+        honestly_free = loopback_ports.a_free_port
+        handed = [stolen]
+        monkeypatch.setattr(loopback_ports, "a_free_port",
+                            lambda: handed.pop(0) if handed else honestly_free())
+        relay, port, _ = _relay(tmp_path, max_connections=2, read_deadline_s=30.0)
+        try:
+            assert port != stolen, "the relay was handed a port another process answers on"
+            assert relay.poll() is None, "our relay is dead, so something else is answering"
+            assert _ask_health(port).startswith(b"HTTP/1.1 200")
+            # And the limit it enforces is its own, which is what the test above
+            # means to measure: two held connections, then a refusal.
+            held = []
+            for _ in range(2):
+                connection = socket.create_connection(("127.0.0.1", port), timeout=5)
+                connection.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+                held.append(connection)
+            try:
+                deadline = time.monotonic() + 30
+                answer = b""
+                while time.monotonic() < deadline:
+                    answer = _ask_health(port)
+                    if answer.startswith(b"HTTP/1.1 503"):
+                        break
+                    time.sleep(0.05)
+                assert answer.startswith(b"HTTP/1.1 503"), answer[:80]
+            finally:
+                for connection in held:
+                    connection.close()
+        finally:
+            relay.terminate()
+            relay.wait(timeout=5)
+    finally:
+        stranger.shutdown()

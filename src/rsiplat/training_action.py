@@ -494,6 +494,14 @@ class TrainingAction:
                     json.dumps({'error_type':type(error).__name__,'frames':frames}),encoding='utf-8')
                 refusal=lease_refusal(error)
                 if refusal:entry['failure_feedback']={**entry.get('failure_feedback',{}),**refusal}
+                # The count, for a job that raised instead of returning one.
+                # Read off the per-request service, which fetched it before the
+                # failure (``services.TrainService.last_data_filter``): the
+                # assignment below this ``try`` never runs on this path, and a
+                # receipt that says nothing about the data is what this field
+                # exists against.
+                note=getattr(service,'last_data_filter',None)
+                if note is not None and entry.get('data_filter') is None:entry['data_filter']=note
         finally:
             with self._lock:
                 terminal={**entry,**capture.project(),'state':state,'candidate':candidate}
