@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>A configuration-driven research platform for recursive self-improvement (RSI):<br>one codebase, any task, any compute, any Agent.</b><br>
-  <sub>Released: <b>AC001</b> on <code>main</code> · in development: the <b>v0.2</b> line on <code>v02/integration</code></sub>
+  <sub>Current release: <b>AC002</b> — the v0.2 line, merged into <code>main</code> on 2026-11-20 · previous release: AC001</sub>
 </p>
 
 <p align="center">
@@ -25,10 +25,11 @@
 > The Python package is still called `rsiplat` — `import rsiplat`, the distribution name, the `src/rsiplat/` directory and
 > the prefix of the ten entry-point groups all stay as they are. Renaming the package is a separate pass (3568 occurrences
 > carrying an import), scheduled after the validation runs, and not done in this release. The version a wheel reports is
-> `version` in `pyproject.toml` (PEP 440, currently `0.1.0`); `AC001` is a release name, not a PEP 440 version,
+> `version` in `pyproject.toml` (PEP 440, currently `0.1.0`); `AC002` is a release name, not a PEP 440 version,
 > and it is declared as `RELEASE_NAME` in `src/rsiplat/__init__.py`.
 
-> **Read two pages before you ship**: the [AC001 release notes](docs/RELEASE_NOTES.md) (which things work as a mechanism
+> **Read two pages before you ship**: the [release notes](docs/RELEASE_NOTES.md) — AC002's disclosures first, AC001's
+> kept below them (which things work as a mechanism
 > but have no proven effect, and which things are wired up yet have never been run) and [known issues](docs/KNOWN_ISSUES.md).
 
 ## Contents
@@ -128,16 +129,17 @@ been observed in a run.
 
 ## 📊 Same loop, different tasks
 
-**Improvements and non-improvements, both on the record.** This is the v0.2 line's acceptance matrix as of 2026-11-20,
+**Improvements and non-improvements, both on the record.** This is AC002's acceptance matrix as of 2026-11-20,
 read from the run directories. ▲ improved on the held-out split · ≈ within noise · ▼ worse · ⏳ running · — not run yet.
 Every ▲ below is a single run unless it says otherwise.
 
 | Task | Improving the harness | Improving the weights |
 |---|---|---|
 | 🧪 Chemistry — AISLE `color_001` | ≈ / ▼ the first candidate won on **reliability** (8/8 feasible), not chemistry; a five-generation chain ended 1.6 worse on held-out after baking per-instance tables | — 27B LoRA configuration checked, not run |
-| 🧪 Chemistry — AISLE colour-matching safety | ⏳ generation 2 measuring | — |
+| 🧪 Chemistry — AISLE colour-matching safety | ≈ generation 2 not promoted — and the held-out metric cannot tell: a candidate better on seven of eight held-out instances reads 22.543 because one out-of-band sample's penalty of 120 swamps the rest | — |
+| 🧪 Chemistry — AISLE pKa estimation | ≈ generation 1 not promoted: it lost the gate (7.152 against 0.113) and was better on held-out (0.416 against 0.503) | — |
 | ∑ Maths — AIME 2026 | ≈ the Agent kept generation 0; all final arms 40/120; generation 0 itself swung 48 → 40 | ▼ repeat run: three candidates 0.042 / 0.058 / 0.125 against a base of 0.300 |
-| 🖥️ Computer use — OSWorld | ≈ +1/30 in two rounds, while the absolute score drifted 2/30 between them | ⏳ 27B weights lane |
+| 🖥️ Computer use — OSWorld | ≈ +1/30 in two rounds, while the absolute score drifted 2/30 between them | — smoke run blocked: the weights adapter does not compute the task's paired gain |
 | 🖥️ Computer use — WildClaw | ≈ the reference harness was kept | — not planned |
 | 🤖 Embodied — RoboCasa365 | ≈ test 0.1625 against 0.175 for generation 0 | — paused |
 | 📐 Combinatorial optimisation — EPFL LUT-6 | ▲ solver code: held-out mean LUT ratio 1.926 → 1.401 (one three-layer run, no control arm); FlashRSI 1.926 → 1.766 | n/a |
@@ -146,6 +148,19 @@ Every ▲ below is a single run unless it says otherwise.
 Per-task detail, including the CPU solver tasks and the AC001 tasks, is in [supported tasks](#-supported-tasks).
 
 ## 📢 News
+
+- **[2026/11/20]** **AC002 is released**: the v0.2 development line — a little over nine hundred commits on top of
+  AC001 — was consolidated and merged into `main`. `main` is fast-forwarded, no force push; the one commit `main` had
+  that this line did not, AC001's release merge, is recorded as merged without changing the tree, because its tree is
+  identical to a commit this line already descends from. The full-suite result for the release tree is in that merge
+  commit's message. What ships: evaluation plugins outside the core distribution, weights generations that keep one
+  LoRA adapter each, a training-length gate on the `trl` path, a launch check that says what it did and did not verify,
+  the inbound entry, the observation module, and task packages for AISLE chemistry, OSWorld, WildClaw, RoboCasa365 and
+  the AIME 2026 harness variant. **Read the eight AC002 disclosures in the [release notes](docs/RELEASE_NOTES.md)
+  first**: one held-out improvement in the whole matrix and it is a single run; a drop-and-count rule that is one
+  adapter's property and not the platform's; a written "must not start" that the platform does not enforce; and a
+  self-distillation run whose training data taught the model to claim a program's result as its own derivation, which
+  no check in the platform can see.
 
 - **[2026/11/08]** **AC001 is released**: the release line was merged into `main` (merge commit `adb99171`, a
   fast-forward for `main`, no force push, `main`'s existing history preserved), and the release line itself also stays on
@@ -729,7 +744,7 @@ See [observation](docs/OBSERVATION.md) and [image input](docs/IMAGE_INPUT.md).
 ## 📚 Documentation
 
 - [**Usage documentation (installing, launching, watching a run, reading scores)**](docs/USAGE.md)
-- [**AC001 release notes (everything that is not proven is written here)**](docs/RELEASE_NOTES.md)
+- [**Release notes: AC002, then AC001 (everything that is not proven is written here)**](docs/RELEASE_NOTES.md)
 - [**Known issues (read this page before you ship)**](docs/KNOWN_ISSUES.md)
 - [Three kinds of registration, everything else is configuration](docs/REGISTRATIONS.md)
 - [Deployment guide (private environments, compute interfaces, device registration)](docs/DEPLOYMENT_GUIDE.md)

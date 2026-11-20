@@ -1,14 +1,14 @@
 """The product name and the release name have one declaration each.
 
-``rsiplat`` is the Python package; **Multivac** is the product and **AC001** is
-this development release. They are different names on purpose, and the pass
+``rsiplat`` is the Python package; **Multivac** is the product and the release
+name (AC001, AC002, ...) is declared once, as ``rsiplat.RELEASE_NAME``. They are different names on purpose, and the pass
 that renames the package is scheduled after the validation runs, so for now a
 reader meets both. This test exists because that is exactly the situation in
 which a name drifts: the README says one thing, the console banner another and
 the release notes a third.
 
 It does not check that the package is named ``rsiplat`` -- ``import rsiplat``
-does that -- and it does not treat ``AC001`` as a version. The version a wheel
+does that -- and it does not treat the release name as a version. The version a wheel
 reports is ``version`` in ``pyproject.toml``, and the two are checked to be the
 two different kinds of thing they are.
 """
@@ -25,7 +25,7 @@ def test_the_product_and_the_release_have_one_declaration_each():
 
 
 def test_the_release_name_is_not_offered_as_a_pep_440_version():
-    """A wheel reports pyproject's version; AC001 is a name beside it."""
+    """A wheel reports pyproject's version; the release name is a name beside it."""
     pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
     assert 'version = "0.1.0"' in pyproject
     # The release name may appear in pyproject only as prose in a comment, so

@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-# The product is Multivac and this development release is AC001; the Python
+# The product is Multivac and this development release is AC002; the Python
 # package stays "rsiplat". "version" below is the PEP 440 distribution version
 # a wheel reports and tooling resolves against -- the release name is
 # rsiplat.RELEASE_NAME in src/rsiplat/__init__.py, and is not a PEP 440 version.

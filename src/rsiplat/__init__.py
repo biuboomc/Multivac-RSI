@@ -16,7 +16,7 @@ Two boundaries are enforced in code rather than by convention:
 The agent sees exactly one object: ``AgentContext`` (see ``rsiplat.agent``).
 Everything else in this package is host-side.
 
-The product is **Multivac** and this development release is **AC001**; the
+The product is **Multivac** and this development release is **AC002**; the
 Python package is and stays ``rsiplat``. See :data:`PRODUCT_NAME` and
 :data:`RELEASE_NAME`.
 """
@@ -31,7 +31,7 @@ PRODUCT_NAME = "Multivac"
 #: are Multivac's successors in Asimov). This is **not** a PEP 440 version and
 #: nothing resolves a dependency against it: the distribution version a wheel
 #: reports is ``version`` in ``pyproject.toml``, which stays PEP 440.
-RELEASE_NAME = "AC001"
+RELEASE_NAME = "AC002"
 
 # These two are declared above the imports on purpose: importing rsiplat pulls
 # in the whole host-side package, and a caller that only wants to print the
