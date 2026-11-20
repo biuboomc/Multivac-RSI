@@ -541,6 +541,11 @@ class _Child:
     adopted: bool = False
     pid: int | None = None
     owner: str | None = None
+    #: Adopted children only. How long this service waits, after the pid is
+    #: gone, for the owner to write the end before it settles for "ended"; and
+    #: when it first saw the pid gone with no end recorded.
+    owner_end_grace_s: float = 0.0
+    gone_at: float | None = None
 
     @property
     def run_dir(self) -> Path:
@@ -811,7 +816,7 @@ class ChildRunService:
         return {"child_id": child.id, "purpose": child.purpose, "root": str(child.root),
                 "socket": child.socket, "pid": child.process.pid if child.process is not None else None,
                 "harness_sha256": child.harness_sha256, "started_at": child.started_at,
-                "owner": self.label}
+                "owner": self.label, "owner_poll_s": self._poll_s}
 
     def adopt(self, child_ref: Mapping, *, owner=None, token: str | None = None) -> str:
         """Drive a child another service started, without starting anything.
@@ -837,7 +842,8 @@ class ChildRunService:
                            str(ref.get("harness_sha256") or ""), str(ref["socket"]),
                            float(ref.get("started_at") or time.time()), state="running",
                            token=str(token) if token else secrets.token_hex(16), adopted=True, pid=pid,
-                           owner=str(ref.get("owner") or ""))
+                           owner=str(ref.get("owner") or ""),
+                           owner_end_grace_s=_owner_end_grace_s(ref.get("owner_poll_s")))
             if not _alive(pid):
                 raise ChildRunError("the child to adopt is not running", "not_running")
             self._children[child_id] = child
@@ -848,19 +854,36 @@ class ChildRunService:
         return child_id
 
     def _watch_adopted(self, child: _Child) -> None:
-        """An adopted child ended when its pid is gone or its owner wrote an end."""
+        """An adopted child ended when its owner wrote an end, or its pid is gone and the owner stays silent.
+
+        The owner's record is the end. The pid being gone is only a reason to
+        expect one: the owner reaps the process (which is what makes the pid
+        disappear) and writes ``child.json`` a moment later, and an adopter
+        that looked in between used to settle on "ended" for good -- a stopped,
+        completed or failed child, recorded here without its state or its
+        return code. So a gone pid with no end recorded waits for the owner,
+        bounded by the owner's own reaping interval, and "ended" is what is
+        left when the owner never writes: it died, or its directory did.
+        """
         recorded = {}
         try:
             recorded = json.loads((child.root / "child.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
         state = str(recorded.get("state") or "")
-        if _alive(child.pid) and state in {"", "starting", "running"}:
-            return
+        wrote_an_end = state not in {"", "starting", "running"}
+        if not wrote_an_end:
+            if _alive(child.pid):
+                return
+            now = time.time()
+            if child.gone_at is None:
+                child.gone_at = now
+            if now - child.gone_at < child.owner_end_grace_s:
+                return
         with self._lock:
             if child.state != "running":
                 return
-            child.state = state if state and state != "running" else "ended"
+            child.state = state if wrote_an_end else "ended"
             child.returncode = recorded.get("returncode")
             child.ended_at = recorded.get("ended_at") or time.time()
             child.result = dict(recorded.get("result") or {}) or child_result(child.run_dir)
@@ -987,6 +1010,27 @@ class ChildRunService:
         if child.state != "running":
             raise ChildRunError("child run is not running", "not_running")
         return ChildControlClient(child.socket, token=child.token)
+
+
+#: An owner that never said how often it reaps is taken to use the service default.
+_DEFAULT_OWNER_POLL_S = 5.0
+
+
+def _owner_end_grace_s(owner_poll_s) -> float:
+    """How long an adopter waits for the owner's end record once the pid is gone.
+
+    The owner writes the end on the same pass of its reaper that reaps the
+    process, so the record lands well inside one of its intervals. Two
+    intervals and a second leave room for a slow disk without making an
+    adopter wait long for an owner that is really gone.
+    """
+    try:
+        interval = float(owner_poll_s)
+    except (TypeError, ValueError):
+        interval = _DEFAULT_OWNER_POLL_S
+    if not interval > 0:
+        interval = _DEFAULT_OWNER_POLL_S
+    return 2 * interval + 1.0
 
 
 def _alive(pid: int | None) -> bool:

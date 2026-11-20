@@ -188,6 +188,68 @@ def test_an_adopter_with_no_route_to_the_owner_cannot_stop(parent, tmp_path):
     owner.close()
 
 
+def _adopted_then_gone(parent, tmp_path, *, owner_poll_s):
+    """An adopter holding a child whose process has been reaped and whose owner has written no end yet.
+
+    Built by hand so the moment is held still: the adopter's own reaper is
+    parked (an hour between passes) and ``_watch_adopted`` is called directly,
+    which is the one pass a real reaper makes.
+    """
+    import subprocess
+    import sys
+
+    root = tmp_path / "held"
+    root.mkdir()
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    (root / "child.json").write_text(json.dumps({"state": "running", "pid": process.pid}), encoding="utf-8")
+    adopter = ChildRunService.adopter(parent, label="relay", poll_s=3600)
+    child_id = adopter.adopt({"child_id": "l001-abc", "purpose": "layer", "root": str(root),
+                              "socket": str(tmp_path / "held.sock"), "pid": process.pid,
+                              "started_at": time.time(), "owner": "L1", "owner_poll_s": owner_poll_s})
+    process.kill()
+    process.wait(timeout=10)          # reaped: the pid is gone, as it is right after the owner's poll()
+    return adopter, adopter.get(child_id), root
+
+
+def test_an_adopter_waits_for_the_owners_record_instead_of_calling_it_ended(parent, tmp_path):
+    """The window that turned a stopped child into "ended": pid gone, end not written yet."""
+    adopter, child, root = _adopted_then_gone(parent, tmp_path, owner_poll_s=30)
+    adopter._watch_adopted(child)
+    assert child.state == "running" and not child.done.is_set(), "a gone pid alone is not an end"
+    (root / "child.json").write_text(json.dumps({"state": "stopped", "returncode": -15, "ended_at": 123.0}),
+                                     encoding="utf-8")
+    adopter._watch_adopted(child)
+    assert (child.state, child.returncode, child.ended_at) == ("stopped", -15, 123.0)
+    assert child.done.is_set()
+    adopter.close()
+
+
+def test_an_adopter_says_ended_only_when_the_owner_never_writes(parent, tmp_path):
+    """The wait is bounded by the owner's own reaping interval: two of them and a second."""
+    adopter, child, _root = _adopted_then_gone(parent, tmp_path, owner_poll_s=0.05)
+    assert child.owner_end_grace_s == pytest.approx(1.1)
+    adopter._watch_adopted(child)
+    assert child.state == "running"
+    child.gone_at -= 1.2                 # the owner has now been silent for longer than the wait
+    adopter._watch_adopted(child)
+    assert child.state == "ended" and child.returncode is None and child.done.is_set()
+    adopter.close()
+
+
+def test_an_owner_that_does_not_say_how_often_it_reaps_gets_the_default_wait(parent, tmp_path):
+    adopter, child, _root = _adopted_then_gone(parent, tmp_path, owner_poll_s=None)
+    assert child.owner_end_grace_s == pytest.approx(11.0)
+    adopter.close()
+
+
+def test_a_child_reference_says_how_often_its_owner_reaps(parent, tmp_path):
+    owner = _service(parent, tmp_path, label="L1")
+    child = owner.start(purpose="layer", harness=_child_harness(tmp_path / "sleep", "SLEEP"))
+    _running(owner, child)
+    assert owner.child_ref(child)["owner_poll_s"] == 0.05
+    owner.close()
+
+
 def test_never_is_an_activation_that_never_activates():
     assert not any(load_activation({"plugin": "never"}).active({"round": r}) for r in range(1, 9))
 
