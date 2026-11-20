@@ -201,7 +201,7 @@ egg-info 提交进来，就等于把一份构建产物钉在某个 `pyproject.to
 `rsiplat.snapshot_metadata` 既没有提交构建产物（目录仍然是 gitignore 的，每次从当前
 `pyproject.toml` 重算），也没有跑构建（它不碰 setuptools）。所以这一条现在是**已经
 修掉的**，剩下要记住的只有"别用 pip 装 rsiplat"那一半。
-README 的[快速开始](../README.md#-quick-start)里也写了同一件事。
+[CONTRIBUTING](../CONTRIBUTING.md#the-first-failure-in-a-fresh-checkout-no-srcrsiplategg-info) 里也写了同一件事。
 
 ## 4. `experiment` 块上的那次评测没有执行者，它的步骤 id 还会撞号
 
