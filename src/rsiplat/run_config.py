@@ -1594,18 +1594,25 @@ def _check_layer_lower_runs(options) -> None:
 
     The lower run is loaded only when the layer launches it, so a lower config
     the top-level check never saw cost a whole launch to find out.
+
+    This accepted an inline lower run and nothing else, and every layered
+    configuration in this repository names its lower run by path -- 23 of 23,
+    measured -- so the check was silently idle on all of them, the shape of the
+    incident it was written for included (that run's lower config was a path).
+    The lower run is resolved by the plugin's own
+    :func:`rsiplat.task_evaluations.layer.lower_run_preview`, so the check and
+    the launch read the same lower run; a ``base_config`` the plugin itself
+    would refuse is left to say so in its own wording at the one place that
+    builds it.
     """
     evaluation = options.get("evaluation") if isinstance(options, Mapping) else None
     if not isinstance(evaluation, Mapping) or evaluation.get("plugin") != "layer":
         return
     settings = evaluation.get("options") or {}
-    base = settings.get("base_config")
-    patches = settings.get("base_patch") or []
-    patches = patches if isinstance(patches, list) else [patches]
-    if not isinstance(base, Mapping) or not all(isinstance(patch, Mapping) for patch in patches):
+    if settings.get("base_config") is None:
         return
-    from rsiplat.child_runs import apply_overlays
-    lower = apply_overlays(dict(base), list(patches))
+    from rsiplat.task_evaluations.layer import lower_run_preview
+    lower = lower_run_preview(settings.get("base_config"), settings.get("base_patch"))
     agent = lower.get("agent") or {}
     compute = lower.get("compute") or {}
     if agent.get("transport", "compute_worker") != "compute_worker":
