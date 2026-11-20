@@ -116,6 +116,14 @@
       "baseline_before_agent": true,
       "evaluation": {
         "plugin": "osworld_weights=package:adapters:OsWorldWeightsEvaluation",
+        "training_sequence_bound": {
+          "prompt_headroom_tokens": 32744,
+          "assumes": {
+            "model_max_tokens": 8192,
+            "history_steps": 3
+          },
+          "note": "32744 is the prompt half of one harness step, not a served context: runner.step_token_floor is harness + (history_steps + 1) * screenshot_tokens + (history_steps + 1) * model_max_tokens, because the replies already in the history are bounded by the same cap as the next one. Here that is 4 * 2042 = 8168 for the screenshots plus 3 * 8192 = 24576 for the past replies, and the platform adds the fourth reply itself by reading model_max_tokens, which the unit loop enforces as max_tokens on the model call. Floor 40936, against this recipe's max_length of 65536. SCOPE: these two numbers describe the default arm and nothing else. Both history_steps and model_max_tokens enter the floor, model_max_tokens four times over, so a thinking arm at 16384 needs 73704 and not 49128; assumes below states the values they were computed under and the platform refuses the run if a fragment has changed either, rather than passing it against a floor that was never its own. Recompute both when the arm changes. The adapter states max_dropped_fraction explicitly because it has no default; a high dropped count here means this declared headroom is too small, not that the data is wrong."
+        },
         "options": {
           "source": "osworld",
           "harness_source": "target_harness",

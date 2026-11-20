@@ -159,6 +159,46 @@ def test_the_recipe_length_is_the_serving_context_of_the_arm_that_runs():
     assert config()["training"]["recipe"]["max_length"] == evaluation_options()["serve"]["context"]
 
 
+def bound():
+    return config()["task_setup"]["options"]["evaluation"]["training_sequence_bound"]
+
+
+def test_the_declared_bound_is_the_step_floor_this_file_computes():
+    """The platform reads a headroom plus a cap; the sum has to be this floor.
+
+    The headroom is the one number the platform cannot derive, so nothing on
+    its side can catch a wrong one -- it would simply refuse, or fail to refuse,
+    a recipe against a floor that was never this evaluation's. Here the floor
+    is computable, so the declaration is checked against it: headroom plus the
+    cap the harness enforces equals ``step_token_floor``.
+    """
+    declared = bound()["prompt_headroom_tokens"] + evaluation_options()["model_max_tokens"]
+    assert declared == runner.step_token_floor(settings())
+
+
+def test_the_declared_bound_does_not_declare_the_cap_the_harness_enforces():
+    """``model_max_tokens`` is read, not declared: a second copy is a number nothing reads."""
+    assert "output_cap_tokens" not in bound()
+
+
+def test_the_declared_bound_states_every_value_that_moves_the_floor():
+    """Each ``assumes`` entry is a field the floor really depends on, at its current value.
+
+    Both of these enter ``step_token_floor``, and ``model_max_tokens`` enters it
+    once for every step in the history as well as for the next reply, so a
+    declaration that named neither would be two numbers with no arm attached.
+    The loop proves the dependency rather than asserting it: change the value
+    and the floor moves.
+    """
+    options = evaluation_options()
+    assumed = bound()["assumes"]
+    assert set(assumed) == {"model_max_tokens", "history_steps"}
+    for name, value in assumed.items():
+        assert options[name] == value, name
+        moved = runner.step_token_floor(settings(**{name: value * 2}))
+        assert moved != runner.step_token_floor(settings()), name
+
+
 def test_the_recipe_length_holds_a_step_this_configuration_allows():
     """The point of the whole file: no step the evaluation permits gets cut in training."""
     assert config()["training"]["recipe"]["max_length"] >= runner.step_token_floor(settings())
