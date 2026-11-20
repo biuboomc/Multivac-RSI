@@ -203,14 +203,21 @@ def test_the_monitor_result_carries_the_stop_the_failure_and_the_session(tmp_pat
               "infrastructure_failure": {"lease_id": LEASE, "failure_stage": "configured_loop"}}
     assert agent_session_record(report) == {"agent_stop": "not_started", "session_stop": "not_started",
                                             "completed_attempts": 0}
-    observer = RuntimeObserver.__new__(RuntimeObserver)
-    import threading
-    observer._stop, observer._thread, observer.interval = threading.Event(), threading.Thread(target=lambda: None), 0
-    observer._thread.start()
-    observer.path = tmp_path / "monitor_runtime.json"
+    # Constructed, not hand-built. This was a ``__new__`` with the four
+    # attributes ``close`` happened to read, and it then needed a fifth, a
+    # sixth and a seventh as the writer learned to check ownership -- each time
+    # failing with an AttributeError that said nothing about this test's
+    # subject, which is the report. The constructor needs nothing but a stand-in
+    # Host, and the periodic tick is harmless with ``_write`` stubbed out.
+    from types import SimpleNamespace
+    (tmp_path / "control").mkdir(exist_ok=True)  # a real run has one before it observes
+    observer = RuntimeObserver(SimpleNamespace(run_dir=tmp_path, monitor_resources=lambda: [],
+                                               budget=SimpleNamespace(token_accounting=lambda: {})),
+                               interval_s=60)
     observer._write = lambda **kwargs: None
+    observer._thread.start()
     observer.close(report=report, failed=True, failure_stage="configured_loop")
-    result = json.loads((tmp_path / "monitor_result.json").read_text())
+    result = json.loads((tmp_path / "control/monitor_result.json").read_text())
     assert result["stop"] == "infrastructure_failure" and result["ok"] is False
     assert result["failure_stage"] == "configured_loop"
     assert result["agent_session"]["session_stop"] == "not_started"

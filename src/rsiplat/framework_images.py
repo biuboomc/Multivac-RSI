@@ -25,6 +25,15 @@ _DIGEST_IMAGE = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
 _PACKAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
 _LOCK_LINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*==[A-Za-z0-9][A-Za-z0-9_.+!-]*(?:[ \t]+--hash=sha256:[0-9a-f]{64})+$")
+#: An image that was built here and never pushed has no registry digest to be
+#: named by; its own config digest is what identifies it (``rsiplat.image_assembly``).
+_LOCAL_IMAGE = re.compile(r"^sha256:[0-9a-f]{64}$")
+#: ``source`` in a receipt entry, by how the image was obtained. A receipt
+#: written before this field existed has none and is read as pushed, which is
+#: what ``prepare`` has always done.
+SOURCE_PUSHED = "built_and_pushed"
+SOURCE_PREBUILT = "prebuilt_verified"
+SOURCE_LOCAL_BUILD = "local_build_unpushed"
 
 
 def _smoke_command(raw: object, python: str) -> tuple[str, ...]:
@@ -40,6 +49,13 @@ def _smoke_command(raw: object, python: str) -> tuple[str, ...]:
     if raw[0] != python and not (python == "" and re.fullmatch(r"/[A-Za-z0-9_./-]+", raw[0])):
         raise ValueError("smoke_command must be an argv list using the configured interpreter")
     return tuple(raw)
+
+
+#: Public names for the shapes a configuration is validated against. The
+#: assembling path (``rsiplat.image_assembly``) checks the same ones, and a
+#: second copy of a regular expression is a second thing to keep in step.
+DIGEST_IMAGE = _DIGEST_IMAGE
+PACKAGE_NAME = _PACKAGE
 
 
 def _sha256(path: Path) -> str:
@@ -261,6 +277,7 @@ class ExistingFrameworkImageSpec:
 
 
 _CONSTRAINT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*(?:==|<=|>=|<|>|!=|~=)[A-Za-z0-9][A-Za-z0-9_.+!*-]*$")
+CONSTRAINT_LINE = _CONSTRAINT
 
 
 @dataclass(frozen=True)
@@ -411,6 +428,7 @@ class DockerImageBuilder:
             self._smoke(digest, spec.smoke_command)
             wheels = {item.name: _sha256(item) for item in sorted(spec.wheelhouse.iterdir())}
             return {"role": spec.role, "adapter": spec.adapter, "image": digest,
+                    "source": SOURCE_PUSHED,
                     "base_image": spec.base_image, "python": spec.python,
                     "version_package": spec.version_package,
                     "packages": dict(spec.packages), "requirements_sha256": _sha256(spec.requirements),
@@ -430,7 +448,7 @@ class DockerImageBuilder:
                 "packages": dict(spec.packages), "smoke_command": list(spec.smoke_command),
                 "version_commands": {name: list(argv)
                                      for name, argv in sorted(spec.version_commands.items())},
-                "source": "prebuilt_verified"}
+                "source": SOURCE_PREBUILT}
 
 
 class DockerWheelResolver(DockerImageBuilder):
@@ -498,6 +516,11 @@ class DockerWheelResolver(DockerImageBuilder):
         return result
 
 
+#: The same file hash and the same smoke-argv rule the assembling path needs.
+sha256_file = _sha256
+smoke_argv = _smoke_command
+
+
 def config_text(path: Path, site: Path | None = None) -> str:
     """A configuration's text, with ``{site:NAME}`` bound when a site is given.
 
@@ -558,7 +581,12 @@ def verify_run_images(receipt: Mapping[str, object], *, training: Mapping[str, o
         if not isinstance(item, Mapping) or any(key not in item for key in ("role", "adapter", "image", "packages", "version_package")):
             raise ValueError("framework image receipt entry is incomplete")
         key = (item["role"], item["adapter"])
-        if key in selected or not isinstance(item["image"], str) or not _DIGEST_IMAGE.fullmatch(item["image"]):
+        # A pushed image is named by the registry digest it was pushed to; one
+        # that was built here and never pushed has no registry digest at all
+        # (measured: RepoDigests is empty), so its config digest -- which the
+        # daemon accepts as an image reference -- is its identity.
+        identity = _LOCAL_IMAGE if item.get("source") == SOURCE_LOCAL_BUILD else _DIGEST_IMAGE
+        if key in selected or not isinstance(item["image"], str) or not identity.fullmatch(item["image"]):
             raise ValueError("framework image receipt identity is invalid or duplicated")
         if (not isinstance(item["packages"], Mapping) or not isinstance(item["version_package"], str)
                 or item["version_package"] not in item["packages"]):
@@ -627,6 +655,12 @@ def main() -> None:
     resolve.add_argument("config", type=Path)
     resolve.add_argument("--docker-command", default="docker")
     resolve.add_argument("--site", type=Path, help="site profile that fills in {site:NAME}")
+    cache = commands.add_parser("cache", help="list the assembled images on one daemon; never removes one")
+    cache.add_argument("--docker-command", default="docker", help="Docker argv prefix, for example 'sudo -n docker'")
+    cache.add_argument("--runs-root", type=Path, help="run directories to check for receipts still naming an image")
+    cache.add_argument("--removal-script", type=Path,
+                       help="write the removal commands for the unreferenced images to this file; "
+                            "nothing is run and nothing is removed")
     prepare = commands.add_parser("prepare", help="build, push and probe configured images")
     prepare.add_argument("config", type=Path)
     prepare.add_argument("output", type=Path)
@@ -637,6 +671,29 @@ def main() -> None:
         lock_wheelhouse(args.wheelhouse, args.output)
     elif args.command == "report":
         pins_from_pip_report(args.report, args.output)
+    elif args.command == "cache":
+        from rsiplat.image_assembly import cache_inventory
+        inventory = cache_inventory(shlex.split(args.docker_command), runs_root=args.runs_root)
+        print(json.dumps(inventory, indent=2, sort_keys=True))
+        if args.removal_script is not None:
+            # The platform removes nothing: what is safe to remove is a
+            # judgement about runs somebody may still want to replay, so this
+            # is a file a person reads and runs, or does not.
+            # Two kinds are safe to offer: one that no run names at all, and
+            # one whose bytes are in a registry under a digest, so the local
+            # image is a copy. Still only offered: nothing here removes
+            # anything.
+            spare = [item for item in inventory["images"]
+                     if not item["used_by_container"]
+                     and (item["named_by_a_run"] is False or item.get("pushed_as"))]
+            lines = ["#!/bin/sh",
+                     "# Written by rsiplat framework_images cache; nothing here has been run.",
+                     "# Every image below is an assembled image with no container using it and no",
+                     "# run directory naming it. Read it before you run it.",
+                     "set -eu"]
+            lines += ["%s image rm %s  # %s %s" % (args.docker_command, item["image"],
+                                                   item["tag"], item["size"]) for item in spare]
+            args.removal_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
     elif args.command == "resolve":
         raw = json.loads(config_text(args.config, args.site))
         spec = WheelResolutionSpec.from_config(raw, root=args.config.parent)

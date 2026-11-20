@@ -71,10 +71,10 @@ def mix(volumes):
 '''
 
 # Gen4's shape, re-keyed: an index for a key, last round's result for a value; then the same
-# kind of table rounded to five significant digits; then eight plans of whole numbers.
+# kind of table rounded to four significant digits, trailing zeros kept; then eight plans of whole numbers.
 CARRIED = PHYSICS + "\nDSTAR1 = {\n" + "".join(
     "    %d: %r,\n" % (index, value) for index, value in enumerate(ROUND_1.values())) + "}\n" + (
-    "BEST = [" + ", ".join("%.5g" % value for value in ROUND_2.values()) + "]\n") + (
+    "BEST = [" + ", ".join("%#.4g" % value for value in ROUND_2.values()) + "]\n") + (
     "PLANS = [\n" + "".join("    [(1, 109, 67, %d), (0, 200, 0, 0)],\n" % index for index in range(8)) + "]\n")
 
 
@@ -111,7 +111,7 @@ def test_gen4s_shape_is_found_by_value_whatever_it_is_keyed_by(tmp_path, gate):
     groups = {group["name"]: group for group in measured["containers"]}
     assert groups["DSTAR1"]["instances"] == 8 and "round-1" in groups["DSTAR1"]["attempts"]
     assert groups["DSTAR1"]["file"] == "skills/mixing.md"
-    # Rounded to five significant digits, still last round's results.
+    # Rounded to four significant digits -- "4.930" among them -- still last round's results.
     assert groups["BEST"]["instances"] == 8 and "round-2" in groups["BEST"]["attempts"]
     assert "measured results of 8 instances carried" in report["headline"]
     assert "do nothing on a disjoint split" in report["statement"]
@@ -183,6 +183,13 @@ def test_one_number_equal_to_two_instances_results_is_one_match(tmp_path):
     assert both["values"]["status"] == "found" and both["values"]["instance_count"] == 3
 
 
+def test_one_result_printed_two_ways_is_one_match(tmp_path, gate):
+    """Keyed on the value, not the text: 5.9566 is 5.956583908822699 rounded, the same instance's result."""
+    report = carryover.scan(_candidate(tmp_path, "A = 5.9566\nB = 5.956583908822699\n"),
+                            values=carryover.receipt_values(gate))
+    assert report["values"]["status"] == "none" and len(report["values"]["isolated"]) == 2
+
+
 def test_a_timeout_or_a_cost_is_not_a_measured_result(tmp_path):
     """``TIMEOUT_S = 300.0`` matched a timed-out instance's ``seconds``; only results are values now."""
     root = tmp_path / "heval/evaluation_runs/round-1"
@@ -200,11 +207,15 @@ def test_a_timeout_or_a_cost_is_not_a_measured_result(tmp_path):
     assert clock["values"]["status"] == "none" and "isolated" not in clock["values"]
 
 
-def test_trailing_zeros_are_not_significant_digits():
+def test_a_whole_number_counts_its_whole_part_and_a_printed_decimal_zero_counts():
+    """300.0 is a round number however it is printed; 4.930 is 4.930292 rounded to four digits."""
     assert carryover._mantissa_digits("300.0") == 1
-    assert carryover._mantissa_digits("4.930") == 3
-    assert carryover._mantissa_digits("0.0012340") == 4
-    assert carryover._mantissa_digits("1.2340e-3") == 4
+    assert carryover._mantissa_digits("1000.000") == 1
+    assert carryover._mantissa_digits("1234.0") == 4
+    assert carryover._mantissa_digits("4.930") == 4
+    assert carryover._mantissa_digits("0.0012340") == 5
+    assert carryover._mantissa_digits("1.2340e-3") == 5
+    assert "4.930" in CARRIED
 
 
 def test_a_four_tuple_is_not_a_split_sized_table(tmp_path):
@@ -227,9 +238,11 @@ def test_a_gate_scan_reads_at_most_its_cap(tmp_path, gate, monkeypatch):
     monkeypatch.setattr(carryover, "GATE_MAX_TOTAL_BYTES", 64)
     scan_round = carryover.round_scanner(tmp_path / "run")
     candidate = _candidate(tmp_path, CARRIED)
-    shown = scan_round(attempt_id="round-3", path=candidate, run_root=gate)
+    shown = scan_round(attempt_id="round-3", path=candidate, run_root=gate)()
     written = json.loads((gate / carryover.ROUND_REPORTS / "round-3.json").read_text())["candidates"]["gate"]
-    assert written["files"]["skipped"] and shown["status"] == "none"
+    # Nothing in what was read, and the rest unread: not "none".
+    assert written["files"]["skipped"] and written["status"] == "not_scanned" and written["partial"] is True
+    assert shown["status"] == "not_scanned" and "limit" in shown["reason"]
 
 
 # ---- what the Agent sees --------------------------------------------------------------------------------
@@ -279,6 +292,41 @@ def test_the_projection_names_a_few_containers_and_no_lines(tmp_path):
     assert "line" not in json.dumps(shown)
 
 
+def test_a_container_holding_one_instance_is_counted_not_named(tmp_path, gate):
+    """One probe literal per container would make each name say which literal matched."""
+    text = "A = (5.956583908822699,)\nB = (8.289440285795692,)\n"
+    report = carryover.scan(_candidate(tmp_path, text), values=carryover.receipt_values(gate))
+    assert report["values"]["status"] == "found"
+    shown = carryover.agent_projection(report)
+    assert shown["status"] == "found" and "containers" not in shown and shown["containers_not_listed"] == 2
+
+
+def test_a_validity_only_target_is_told_nothing_of_measured_results(tmp_path, gate):
+    """Its feedback never shows the measured figure, so "your numbers equal it" would be the figure."""
+    report = carryover.scan(_candidate(tmp_path, CARRIED), values=carryover.receipt_values(gate))
+    assert report["values"]["status"] == "found"
+    shown = carryover.agent_projection(report, values_disclosed=False)
+    assert shown["status"] == "not_scanned" and carryover.VALUES_WITHHELD in shown["reason"]
+    record = {"schema_version": carryover.SCHEMA, "declared_by": "fixture",
+              "splits": {"practice": {"agent_visible": True, "feedback": True}},
+              "instances": [{"id": "inst-p01", "split": "practice",
+                             "numbers": [{"field": "target", "values": [52.35, 10.78, 5.61], "decimals": 2}]}]}
+    declared = carryover.scan(_candidate(tmp_path, CARRIED, "declared"), record=record,
+                              values=carryover.receipt_values(gate))
+    shown = carryover.agent_projection(declared, values_disclosed=False)
+    assert shown["status"] == "none"
+    assert all(group["kind"] != "measured per-instance results" for group in shown.get("containers", ()))
+    assert "rounds" not in json.dumps(shown)
+
+
+def test_a_plugins_own_final_is_held_out_only_when_it_says_so():
+    """AAR's final re-reads the gate receipt; ai4ai's retrains and scores on the formal split."""
+    from rsiplat_evals_aar.aar import AarSycophancyEvaluation
+    from rsiplat_evals_ai4ai.ai4ai import Ai4aiDpoEvaluation
+    assert getattr(AarSycophancyEvaluation, "final_on_held_out", False) is False
+    assert Ai4aiDpoEvaluation.final_on_held_out is True
+
+
 def test_a_run_without_a_final_protocol_is_promised_nothing_about_promotion(tmp_path, gate):
     report = carryover.scan(_candidate(tmp_path, CARRIED), values=carryover.receipt_values(gate))
     shown = carryover.agent_projection(report, held_out=False)
@@ -290,7 +338,7 @@ def test_a_run_without_a_final_protocol_is_promised_nothing_about_promotion(tmp_
     assert weak["note"] == carryover.AGENT_NOTE_WEAK and "promotion" not in weak["note"]
     scan_round = carryover.round_scanner(tmp_path / "run", held_out=False)
     assert scan_round(attempt_id="round-3", path=_candidate(tmp_path, CARRIED, "again"),
-                      run_root=gate)["note"] == carryover.AGENT_NOTE_FOUND
+                      run_root=gate)()["note"] == carryover.AGENT_NOTE_FOUND
 
 
 def test_an_upper_layer_reading_the_trajectory_learns_nothing_held_out(tmp_path, gate):
@@ -307,7 +355,10 @@ def test_an_upper_layer_reading_the_trajectory_learns_nothing_held_out(tmp_path,
     journal = TrajectoryJournal(run / "monitor_trajectory.jsonl")
     scan_round = carryover.round_scanner(run, journal=journal)
     candidate = _candidate(tmp_path, PHYSICS + "HELD = (64.62, -43.16, 39.6)\n")
-    shown = scan_round(attempt_id="round-3", path=candidate, run_root=gate)
+    publish = scan_round(attempt_id="round-3", path=candidate, run_root=gate)
+    # Scanning records nothing; the round's completion does.
+    assert not (gate / carryover.ROUND_REPORTS).exists() and not (run / "monitor_trajectory.jsonl").exists()
+    shown = publish()
     full = json.loads((gate / carryover.ROUND_REPORTS / "round-3.json").read_text())["candidates"]["gate"]
     assert full["status"] == "found" and full["final_only"] == {"test": ["inst-t01"]}
     lines = (run / "monitor_trajectory.jsonl").read_text().splitlines()
@@ -316,7 +367,7 @@ def test_an_upper_layer_reading_the_trajectory_learns_nothing_held_out(tmp_path,
     [row] = [json.loads(line) for line in lines]
     assert row["status"] == "none" == shown["status"]
     # A session resumed after a crash completes the round again: one row, the same answer.
-    assert scan_round(attempt_id="round-3", path=candidate, run_root=gate) == shown
+    assert scan_round(attempt_id="round-3", path=candidate, run_root=gate)() == shown
     assert len((run / "monitor_trajectory.jsonl").read_text().splitlines()) == 1
 
 
@@ -404,18 +455,53 @@ def test_a_slow_scan_holds_up_neither_the_round_nor_the_agents_status(tmp_path, 
     try:
         broker = host._eval_broker
 
+        published = threading.Event()
+
         def slow(**kwargs):
             started.set()
             release.wait(30)
-            return {"status": "none", "report_only": True, "note": carryover.AGENT_NOTE_NONE}
+
+            def publish():
+                published.set()
+                return {"status": "none", "report_only": True, "note": carryover.AGENT_NOTE_NONE}
+            return publish
         broker.candidate_scan, broker.candidate_scan_wait = slow, 0.05
         attempt, result = _submit(host, mount, "def solve():\n    return 2\n")
         assert started.is_set() and result["score"] == 0.75
         assert result["practice_carryover"] == {"status": "not_scanned", "report_only": True,
                                                 "reason": carryover.SCAN_PENDING}
         assert broker.attempt_status({"attempt_id": attempt})["status"] == "completed"
+        # Finished after its round completed: it records itself then.
+        release.set()
+        assert published.wait(10)
     finally:
         release.set()
+        host.close()
+        setup.close(host)
+
+
+def test_a_round_that_fails_records_no_scan(tmp_path, plain):
+    setup, host, mount = _session(tmp_path)
+    try:
+        broker = host._eval_broker
+        real, computed = broker.candidate_scan, threading.Event()
+
+        def watched(**kwargs):
+            publish = real(**kwargs)
+            computed.set()
+            return publish
+        broker.candidate_scan = watched
+        (tmp_path / "evaluate.py").write_text("import sys\nsys.exit(3)\n")
+        (mount / "solver.txt").write_text("D = [5.956583908822699, 8.289440285795692]\n")
+        from rsiplat.eval_broker import EvalBrokerError
+        with pytest.raises(EvalBrokerError, match="evaluation failed"):
+            broker.submit_attempt({"kind": "code", "path": "solver.txt"}, requester=Requester.AGENT)
+        assert computed.wait(10)  # it was scanned ...
+        # ... and nothing was recorded: no report, no gate row.
+        reports = host.run_dir / "heval" / carryover.ROUND_REPORTS
+        assert not reports.exists() or list(reports.iterdir()) == []
+        assert [row for row in host.trajectory_journal().load() if row["event"] == "practice_carryover_scan"] == []
+    finally:
         host.close()
         setup.close(host)
 

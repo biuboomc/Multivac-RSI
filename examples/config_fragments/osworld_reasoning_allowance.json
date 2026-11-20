@@ -1,0 +1,12 @@
+{
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "driver": {"reasoning_allowance": 4096},
+          "driver_transport": {"options": {"max_output_tokens": 8192}}
+        }
+      }
+    }
+  }
+}

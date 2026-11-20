@@ -463,7 +463,11 @@ def verdict(run: Path, monitor: dict | None = None) -> dict:
     elif stop == "controller_signal":
         reasons.append("the controller was signalled; no console recorded who stopped it")
     agent_stop = monitor.get("agent_stop")
-    if stop == "task_finalization_failed":
+    from rsiplat.monitoring.runtime import AGENT_STOP_ENDINGS, recorded_ending
+    ending = recorded_ending(monitor)
+    if ending is not None:
+        reasons.append(AGENT_STOP_ENDINGS[ending])
+    elif stop == "task_finalization_failed":
         reasons.append("the final evaluation did not complete"
                        + (f" after the agent stopped with {agent_stop}" if agent_stop else ""))
     stage = monitor.get("failure_stage") or failure.get("failure_stage")
@@ -816,8 +820,12 @@ def receipts(run: Path) -> list:
         for marker in sorted(root.glob("*/" + SAME_CANDIDATE_FILE)):
             same = _load(marker)
             first = same.get("same_candidate_as") if isinstance(same, dict) else None
+            at = same.get("receipt_dir") if isinstance(same, dict) else None
+            # The directory that measurement wrote, which with ``final.repeats``
+            # is ``label.repeat-k`` rather than the bare label.
+            where = at if isinstance(at, str) and at and "/" not in at else first
             label = marker.parent.name
-            measured = next((row for row in out if row["final"] and row["where"] == f"{base}/{first}"), None)
+            measured = next((row for row in out if row["final"] and row["where"] == f"{base}/{where}"), None)
             if not isinstance(first, str) or measured is None:
                 continue
             out.append({**measured, "label": label, "same_candidate_as": first,

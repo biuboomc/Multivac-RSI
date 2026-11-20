@@ -86,6 +86,40 @@ def test_every_package_declares_what_kind_it_is():
     assert sum(1 for value in declared.values() if value == "task") >= 20
 
 
+def test_a_draft_package_cannot_be_launched():
+    """Nothing in the loader read ``package_kind``, so a half-built package loaded like a task."""
+    from rsiplat.task_package import TaskPackageError, load_task_package
+
+    drafts = [p for p in packages() if kind(p) == "draft"]
+    assert drafts, "a draft package is what this is about; the kinds above list them"
+    unfinished = [p for p in drafts if not manifest(p).get("task_spec")]
+    assert unfinished, "a draft with no task_spec is the case this is about"
+    for package in unfinished:
+        with pytest.raises(TaskPackageError, match="draft"):
+            load_task_package(package)
+    # The other drafts only lack the format: shipped example configurations run
+    # them, so the kind alone must not refuse a run.
+    for package in drafts:
+        if manifest(package).get("task_spec"):
+            assert load_task_package(package).task_spec is not None
+
+
+def test_the_kind_is_read_as_a_kind_not_as_a_string(tmp_path):
+    """``Draft`` and `` draft `` are that kind; a kind nobody knows is not a task."""
+    from rsiplat.task_package import PACKAGE_KINDS, TaskPackageError, load_task_package
+
+    assert PACKAGE_KINDS == {"task", "control", "draft"}
+    for named, message in ((" Draft ", "draft"), ("DRAFT", "draft"), ("sketch", "package_kind"),
+                            ("", "task_spec")):
+        folder = tmp_path / ("kind-" + (named.strip() or "empty"))
+        folder.mkdir()
+        (folder / "manifest.json").write_text(
+            json.dumps({"schema_version": "1.0.0", "package_id": "k", "package_kind": named}),
+            encoding="utf-8")
+        with pytest.raises(TaskPackageError, match=message):
+            load_task_package(folder)
+
+
 @pytest.mark.parametrize("package", tasks(), ids=lambda p: p.name)
 def test_a_task_package_carries_the_whole_format(package: Path):
     missing = [name for name in REQUIRED if not (package / name).is_file()]

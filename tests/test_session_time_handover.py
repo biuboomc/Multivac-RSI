@@ -151,7 +151,7 @@ def test_with_the_trigger_off_the_opt_in_unselected_fallback_still_applies(tmp_p
                                                     "unselected_fallback": "best_scored"})
     result = setup.finalize(host, package, TIMED_OUT)
     assert result["selected_by"] == "host_fallback"
-    assert result["fallback"]["trigger"] == "agent_stopped_without_selecting"
+    assert result["fallback"]["trigger"] == "unselected_fallback"
     assert noted[0][0] == "unselected_fallback_designated"
 
 
@@ -170,7 +170,7 @@ def test_other_endings_are_unchanged(tmp_path, final_session, stop):
     assert result["ok"] is False and setup.broker.designated == [] and noted == []
     setup, host, package, noted = _setup(tmp_path, {"unselected_fallback": "best_scored"})
     result = setup.finalize(host, package, report)
-    assert result["fallback"]["trigger"] == "agent_stopped_without_selecting"
+    assert result["fallback"]["trigger"] == "unselected_fallback"
     assert result["fallback"]["agent_stop"] == stop
     assert "session_stop" not in result["fallback"]
 
@@ -224,7 +224,7 @@ def test_a_measured_session_handover_is_its_own_stop():
     assert _session_handover_completed(TIMED_OUT, {**finalization, "ok": False}) is False
     assert _session_handover_completed({"stop": "transport_error"}, finalization) is False
     other = {**finalization, "fallback": {**finalization["fallback"],
-                                          "trigger": "agent_stopped_without_selecting"}}
+                                          "trigger": "unselected_fallback"}}
     assert _session_handover_completed(TIMED_OUT, other) is False
     assert configured.SESSION_HANDOVER_STOP == "session_handover"
     assert configured.SESSION_HANDOVER_STOP not in ("selected", "loop_wall_deadline")

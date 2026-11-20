@@ -274,6 +274,79 @@ def test_copies_stage_inside_the_fence_through_trusted_streams(identity, tmp_pat
         backend._trusted_fetch("h", "/var/lib/rsi-docker/staging/abc/payload", str(tmp_path / "again"))
 
 
+def test_staging_retries_a_dead_transport_but_not_a_unit_failure(identity, tmp_path, monkeypatch):
+    """A transport that dies mid-stream is retried; the unit's own failure is reported at once."""
+    import tarfile
+
+    from rsiplat.compute.backends import rjob_container
+
+    monkeypatch.setattr(rjob_container, "STAGING_BACKOFF_S", (0.0,))
+    backend, _ = _device(identity, tmp_path, daemon_root="/var/lib/rsi-docker")
+    source = tmp_path / "payload"
+    source.mkdir()
+    (source / "answer.txt").write_text("private\n")
+
+    attempts = []
+
+    def flaky(h, argv, timeout_s, *, input_path=None, output_path=None):
+        attempts.append(list(argv))
+        if len(attempts) == 1:
+            return ExecResult(255, "", "kex_exchange_identification: read: Connection reset by peer\n", 0)
+        return ExecResult(0, "", "", 0)
+
+    backend.run_trusted_io = flaky
+    backend._trusted_put("h", str(source), "/var/lib/rsi-docker/staging/abc/payload")
+    assert len(attempts) == 2
+
+    refusals = []
+
+    def refuses(h, argv, timeout_s, *, input_path=None, output_path=None):
+        refusals.append(list(argv))
+        return ExecResult(2, "", "tar: /var/lib/rsi-docker/staging/abc: No space left on device\n", 0)
+
+    backend.run_trusted_io = refuses
+    with pytest.raises(BackendError, match="No space left on device"):
+        backend._trusted_put("h", str(source), "/var/lib/rsi-docker/staging/abc/payload")
+    assert len(refusals) == 1
+
+    outs = []
+
+    def flaky_out(h, argv, timeout_s, *, input_path=None, output_path=None):
+        outs.append(list(argv))
+        if len(outs) < rjob_container.STAGING_ATTEMPTS:
+            return ExecResult(255, "", "ssh: handshake failed: read tcp 10.0.0.1:22: i/o timeout\n", 0)
+        with tarfile.open(output_path, "w") as stream:
+            stream.add(source, arcname="payload")
+        return ExecResult(0, "", "", 0)
+
+    backend.run_trusted_io = flaky_out
+    back = tmp_path / "back"
+    back.mkdir()
+    backend._trusted_fetch("h", "/var/lib/rsi-docker/staging/abc/payload", str(back))
+    assert len(outs) == rjob_container.STAGING_ATTEMPTS
+    assert (back / "payload/answer.txt").read_text() == "private\n"
+
+    # The archiver's own "Broken pipe" is not transport evidence: a file that
+    # vanished under tar reads exactly like this, and retrying it three times
+    # only delays the report.
+    archiver = []
+
+    def archiver_failure(h, argv, timeout_s, *, input_path=None, output_path=None):
+        archiver.append(list(argv))
+        return ExecResult(2, "", "tar: payload/answer.txt: File removed before we read it\n"
+                                 "tar: write error: Broken pipe\n", 0)
+
+    backend.run_trusted_io = archiver_failure
+    with pytest.raises(BackendError, match="Broken pipe"):
+        backend._trusted_put("h", str(source), "/var/lib/rsi-docker/staging/abc/payload")
+    assert len(archiver) == 1
+    # The same message with ssh's own line in it is still retried.
+    assert rjob_container._transport_failure(
+        ExecResult(2, "", "tar: write error: Broken pipe\nClient_loop: send disconnect: "
+                          "Connection reset by peer\n", 0)) is True
+    assert rjob_container._transport_failure(ExecResult(255, "", "", 0)) is True
+
+
 def test_a_nested_container_without_a_command_sleeps_no_longer_than_its_unit(identity, tmp_path):
     """Placeholders must be finite, nested ones included."""
     (tmp_path / "rsi").mkdir(exist_ok=True)

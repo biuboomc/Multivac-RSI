@@ -25,6 +25,9 @@ from typing import Iterable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from rsiplat.compute.containers import ContainerCommandError, redact as _redact
+from rsiplat.deadline import ERROR as DEADLINE_ERROR
+from rsiplat.deadline import TRUNCATED as DEADLINE_TRUNCATED
+from rsiplat.deadline import deadline_verdict
 from rsiplat.driver_file_bridge import TARGET_RELAY_SOURCE, relay_config
 
 
@@ -47,6 +50,26 @@ _DRIVER_BRIDGE_PATH = "/tmp/.rsi_wildclaw_driver_bridge"
 _DRIVER_RELAY_CONFIG_PATH = "/tmp/.rsi_wildclaw_driver_relay.json"
 _DRIVER_RELAY_LOG_PATH = "/tmp/.rsi_wildclaw_driver_relay.log"
 _MAX_TREE_FILES = 65_536
+#: A verifier's dependency install is the one command in a task that is both
+#: idempotent (pip reinstalling what is already there is a no-op) and reliant
+#: on the egress proxy, so it is the one worth retrying. Two of the six
+#: unscored tasks of runs/v02cua-wildclaw-smoke-20261119a died here: one with
+#: pip's own read timeout mid-download, one with the exec transport dropping
+#: (exit 255) while pip was fetching 53.5 MB of wheels.
+#: The warmup lines the checker's dependency install covers (and that the
+#: lease-wall requirement counts attempts for).
+PIP_WARMUP = re.compile(r"\s*(pip3?|python3? -m pip) install\b")
+GRADER_DEPS_ATTEMPTS = 3
+GRADER_DEPS_BACKOFF_S = (5.0, 15.0)
+#: pip output that will say the same thing on every attempt: the index has no
+#: such version, or the requirements cannot be resolved at all. Retrying it
+#: spends two backoffs (20 s per command) and reports the same failure later,
+#: so it is reported at once. Anything else -- a reset connection, a 5xx from
+#: the index, a DNS failure -- is what the retry is for.
+_PIP_SETTLED = re.compile(
+    r"No matching distribution found|Could not find a version that satisfies"
+    r"|ResolutionImpossible|is not a valid editable requirement"
+    r"|No such file or directory|Invalid requirement|double requirement given")
 _CONTROLLED_ENV_NAMES = frozenset({"OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "JUDGE_MODEL"})
 
 
@@ -133,9 +156,12 @@ class RunnerSettings:
     # part of the evaluator protocol. The effective value is still bounded by
     # the selected task's overall deadline.
     model_timeout_s: int = 120
-    # Do not let an inherited image catalog turn an otherwise short OpenClaw
-    # turn into a 32k-token upstream request.  This is written into the custom
-    # provider model entry and is also part of the frozen evaluator protocol.
+    # Written into the custom provider model entry and part of the frozen
+    # evaluator protocol, so an inherited image catalog cannot decide it. The
+    # default is deliberately small; upstream WildClawBench sets no cap, so a
+    # profile that wants the model's own ceiling states it (the shipped ones
+    # ask for 32768, which deepseek-v4.1-flash answers: 26406 completion
+    # tokens in one reply, finishing on "stop" rather than "length").
     model_max_tokens: int = 8192
     grader_timeout_s: int = 180
     #: Bound on each foreground warmup command and on the verifier's grader
@@ -465,6 +491,36 @@ def aggregate_task_results(results: Sequence[TaskResult]) -> dict[str, float]:
     }
 
 
+#: Directories of a task tree that are Host-only verifier input: the private
+#: ground truth a checker reads. A message about a limit says where in the
+#: tree it was tripped, and under these it says only that.
+_PRIVATE_TREE_PARTS = frozenset({"gt"})
+
+
+def _tree_place(relative: str) -> str:
+    """Where in the tree, without naming a private verifier file."""
+    parts = PurePosixPath(relative).parts
+    if parts and parts[0] in _PRIVATE_TREE_PARTS:
+        return parts[0] + "/ (private verifier input)"
+    return relative
+
+
+def _tree_size(directory: Path) -> tuple[int, int]:
+    """The whole tree's real size and file count, for a message about a limit it did not fit.
+
+    The running total at the file that tripped the limit says nothing about how
+    far over the tree is: a 9 GiB workspace and a 9 TiB one both report the
+    limit plus one file. Whoever reads the refusal has to decide between
+    raising the bound and fixing the task, and that needs the real number.
+    """
+    total = count = 0
+    for item in directory.rglob("*"):
+        if item.is_file() and not item.is_symlink():
+            total += item.stat().st_size
+            count += 1
+    return total, count
+
+
 def _safe_tree_manifest(root: str | Path, *, max_bytes: int, label: str) -> dict[str, object]:
     """Describe a task tree without following links or retaining its contents."""
     directory = Path(root)
@@ -477,16 +533,27 @@ def _safe_tree_manifest(root: str | Path, *, max_bytes: int, label: str) -> dict
         relative = item.relative_to(directory).as_posix()
         mode = item.lstat().st_mode
         if stat.S_ISLNK(mode) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
-            raise ValueError(label + " contains a link or special file: " + relative)
+            raise ValueError(label + " contains a link or special file: " + _tree_place(relative))
         if stat.S_ISDIR(mode):
             directories.append(relative)
             continue
         if len(files) >= _MAX_TREE_FILES:
-            raise ValueError(label + " exceeds its file-count limit")
+            total_bytes, total_files = _tree_size(directory)
+            raise ValueError(label + " exceeds its file-count limit of " + str(_MAX_TREE_FILES)
+                             + ": the tree holds " + str(total_files) + " files in "
+                             + str(total_bytes) + " bytes, over the limit at " + _tree_place(relative))
         size = item.stat().st_size
         total += size
         if total > max_bytes:
-            raise ValueError(label + " exceeds its byte limit")
+            # Name the tree's real size and where the limit was tripped: a bare
+            # "exceeds its byte limit" leaves no way to tell an oversized
+            # workspace from a limit set too low, and the running total says
+            # only "the limit plus one file". The manifest is not written on
+            # this path, so nothing else records the size either.
+            total_bytes, total_files = _tree_size(directory)
+            raise ValueError(label + " exceeds its byte limit of " + str(max_bytes) + " bytes: the tree holds "
+                             + str(total_bytes) + " bytes in " + str(total_files) + " files, over the limit at "
+                             + _tree_place(relative) + " (" + str(size) + " bytes)")
         files[relative] = {
             "sha256": file_sha256(item),
             "size": size,
@@ -749,7 +816,12 @@ class WildClawOpenClawRunner:
     #: A warmup line that installs Python packages. Upstream grades in the
     #: container the agent ran in; this evaluator grades in a fresh verifier,
     #: so the packages a task's checker imports are installed there too.
-    _PIP_WARMUP = re.compile(r"\s*(pip3?|python3? -m pip) install\b")
+    #: The warmup lines this retry covers: the checker's own dependency
+    #: installs, which are idempotent and network-bound. Every other warmup
+    #: line runs once, in ``_run_warmup``, because nothing here knows whether
+    #: running it twice is safe. ``PIP_WARMUP`` is the module-level name, so
+    #: the lease-wall requirement can count the same lines this retries.
+    _PIP_WARMUP = PIP_WARMUP
 
     def _install_grader_dependencies(self, name: str, task: TaskSpec, proxy: ProxyEndpoint, *,
                                      secrets: Iterable[str]) -> None:
@@ -761,9 +833,28 @@ class WildClawOpenClawRunner:
         for command in commands:
             # The proxy is in this command's environment only, never in the
             # task environment file the checker itself runs with.
-            self._exec(name, ["/bin/bash", "-lc", exports + 'export PATH="$HOME/.local/bin:$PATH"; eval "$1"',
-                              "rsi-wildclaw-grader-deps", command],
-                       timeout_s=self.settings.warmup_timeout_s, secrets=secrets)
+            argv = ["/bin/bash", "-lc", exports + 'export PATH="$HOME/.local/bin:$PATH"; eval "$1"',
+                    "rsi-wildclaw-grader-deps", command]
+            for attempt in range(GRADER_DEPS_ATTEMPTS):
+                result = self._exec(name, argv, timeout_s=self.settings.warmup_timeout_s, secrets=secrets,
+                                    check=False)
+                if result.returncode == 0:
+                    break
+                output = (result.stderr or "") + "\n" + (result.stdout or "")
+                # Only a transient failure is worth another attempt. A settled
+                # pip answer says the same thing every time, and a command
+                # that ran out of ``warmup_timeout_s`` would cost that bound
+                # again -- three attempts and two backoffs is 3 x 300 s + 20 s
+                # of a round's wall for one task's dependencies.
+                settled = bool(_PIP_SETTLED.search(output)) or result.timed_out
+                if settled or attempt + 1 >= GRADER_DEPS_ATTEMPTS:
+                    detail = (result.stderr or result.stdout)[-800:]
+                    raise DockerCommandError(
+                        "WildClaw grader dependency install failed after " + str(attempt + 1)
+                        + (" attempt; its answer will not change on another" if settled
+                           else " attempts") + " (exit "
+                        + str(result.returncode) + ("; timed out" if result.timed_out else "") + "): " + detail)
+                time.sleep(GRADER_DEPS_BACKOFF_S[min(attempt, len(GRADER_DEPS_BACKOFF_S) - 1)])
 
     @staticmethod
     def _provider_model(proxy: ProxyEndpoint) -> str:
@@ -783,7 +874,7 @@ class WildClawOpenClawRunner:
                               timeout_s=min(task.timeout_seconds, self.settings.task_timeout_s))
         self._put_text(name, _DRIVER_RELAY_CONFIG_PATH,
                        json.dumps(config, ensure_ascii=False, separators=(",", ":")), secrets=secrets)
-        command = 'exec python3 -c "$1" "$2" "$3" >"$4" 2>&1'
+        command = 'exec python3 -I -c "$1" "$2" "$3" >"$4" 2>&1'
         self._exec(name, ["/bin/bash", "-lc", command, "rsi-wildclaw-relay", TARGET_RELAY_SOURCE,
                           _DRIVER_RELAY_CONFIG_PATH, str(self.settings.driver_relay_port), _DRIVER_RELAY_LOG_PATH],
                    detach=True, timeout_s=30, secrets=secrets)
@@ -1096,13 +1187,43 @@ class WildClawOpenClawRunner:
                     # workspace would enter the metric as a real zero.
                     embedded_timeout_ms = embedded_run_timeout_ms(gateway_output)
                     timed_out = agent_result.timed_out or embedded_timeout_ms is not None
-                    if agent_result.timed_out:
-                        error = "OpenClaw agent timed out"
-                    elif agent_result.returncode != 0:
+                    # Whose deadline ended this run (``rsiplat.deadline``):
+                    # the task's own ``timeout_seconds``, or one of this
+                    # evaluator's bounds cutting it short. The deadline the run
+                    # actually had is ``_effective_model_timeout_s`` -- the
+                    # task's own, ``task_timeout_s`` and ``model_timeout_s``,
+                    # whichever is smallest, which is the number the embedded
+                    # run is configured with. Comparing only ``task_timeout_s``
+                    # read a cut by ``model_timeout_s`` (120 s by default,
+                    # against tasks that declare 300-1200 s) as the task's own
+                    # deadline, so a task this evaluator never gave the time it
+                    # asks for entered the metric as a real zero.
+                    #
+                    # A task's own deadline is graded, not zeroed: upstream
+                    # WildClawBench kills the agent on
+                    # ``subprocess.TimeoutExpired`` and returns its execution
+                    # with ``error=None``
+                    # (src/agents/openclaw/runner.py, commit 8e1fde74), so its
+                    # own grading runs on the partial workspace exactly as it
+                    # does for a run that finished. ``agent_timed_out`` still
+                    # says what happened.
+                    effective = self._effective_model_timeout_s(task)
+                    verdict = deadline_verdict(
+                        timed_out=timed_out,
+                        failed=agent_result.returncode != 0 and not agent_result.timed_out,
+                        declared_s=task.timeout_seconds, effective_s=effective)
+                    if verdict == DEADLINE_ERROR:
+                        # One class per task, so a scored rate and an error
+                        # rate count the same tasks: a run that exited nonzero
+                        # *and* left an embedded-timeout line used to be both.
                         error = "OpenClaw agent exited " + str(agent_result.returncode)
-                    elif embedded_timeout_ms is not None:
-                        error = ("OpenClaw embedded run timed out after "
-                                 + str(embedded_timeout_ms) + " ms")
+                    elif verdict == DEADLINE_TRUNCATED:
+                        error = (("OpenClaw agent timed out" if agent_result.timed_out
+                                  else "OpenClaw embedded run timed out after " + str(embedded_timeout_ms) + " ms")
+                                 + ": this evaluator's bounds cut this task's declared "
+                                 + str(task.timeout_seconds) + " s to " + str(effective)
+                                 + " s (task_timeout_s " + str(self.settings.task_timeout_s)
+                                 + ", model_timeout_s " + str(self.settings.model_timeout_s) + ")")
                     if error is None or self.settings.grade_on_agent_error:
                         verifier_workspace = apply_workspace_delta(task.workspace, target_output, delta,
                                                                   root / "verifier-workspace",
@@ -1129,7 +1250,15 @@ class WildClawOpenClawRunner:
                             raise ValueError("WildClaw grader returned no finite overall_score")
                         if not 0.0 <= float(value) <= 1.0:
                             raise ValueError("WildClaw grader overall_score is outside [0, 1]")
-                        overall, scored = float(value), True
+                        # A task the evaluator could not run is not a measured
+                        # one, however well its leftovers grade:
+                        # ``grade_on_agent_error`` keeps the grade (it is in
+                        # ``score`` and in the evidence) without letting the
+                        # task count in ``scored_task_rate`` as well as in
+                        # ``agent_error_rate``. The two rates cover the same
+                        # tasks, and a ``scored_task_rate`` floor cannot be
+                        # met with tasks nobody measured.
+                        overall, scored = float(value), error is None
                     else:
                         score = {"overall_score": 0.0, "skipped": "agent_error"}
             except Exception as failure:

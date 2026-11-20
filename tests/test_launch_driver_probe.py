@@ -106,8 +106,14 @@ def _staged(module, monkeypatch, tmp_path, *, gateway_url, key=PROBE_KEY, starte
     (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(module, "load_site", lambda path: profile)
     monkeypatch.setattr(module, "snapshot", lambda given: (ROOT, "0000000"))
-    monkeypatch.setattr(module, "controller_env",
-                        lambda given, snap, run_id: dict({KEY_ENV: key} if key else {}))
+    def _env(given, snap, run_id, profile=None):
+        # The launch hands on the profile it was itself given, so the controller
+        # reads the same one; a stub that quietly accepts anything is how a
+        # changed call site goes unnoticed, so this one insists on it.
+        assert profile, "the launch passes the site profile it was given"
+        return dict({KEY_ENV: key} if key else {})
+
+    monkeypatch.setattr(module, "controller_env", _env)
 
     class _Checked:
         returncode = 0

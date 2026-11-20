@@ -195,6 +195,30 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
   无论主指标增益多大；`promotion.json` 逐条记录取值与是否满足。例：安全任务以
   `safe_pass_count` 为主指标，约束 `violation_count` 不得增加。final 未测到约束指标时报错，
   不当作满足。
+* `final.repeats`：最终协议把每个标签测 **k** 次（默认 1，与过去完全一致）。
+  每一次都是独立的密封测量：自己的 receipt 目录（第 1 次仍是 `<标签>`，第 i 次是
+  `<标签>.repeat-<i>`）、自己的 attempt id，彼此不覆盖、不互相"采用"。
+  判决读到的仍是每个指标一个标量——**k 次的均值**；每一次的取值和离散度另外记在
+  `task_finalization.metric_repeats` 与 `metric_spread`（`mean`/`min`/`max`/`range`/`n`），
+  供报告写成"均值 ± 范围"。重复**只在最终协议**，门控不变。
+  一次测量分不出 harness 差异和评测噪声，这是重复的全部理由，所以离散度在均值旁边、
+  不在均值里面。k 次里缺一次就不是声明的协议：那一轮记 `ok: false`，已完成的测量照旧保留。
+  同一候选在**同一重复序号**下被两个标签命名时，仍然只测一次（`same_candidate_as`）；
+  序号不同则是不同的测量，反作弊也按"标签 + 序号"判重复提交。
+* `promotion.require` 与 `final.repeats` 的相互作用：**下限按每一次重复分别检查**。
+  下限问的不是平均意义上测够了没有，而是这一次测够了没有——`(1.0 + 1.0 + 0.5) / 3 = 0.83`
+  的均值能过 0.75，但那个 0.5 的重复确实没测够。所以任一臂的**任一次**重复低于下限，
+  这个标签就判为**无效**（不晋升），而不是判为"更差"；`reason` 里会写明是第几次重复，
+  `promotion.json` 的 `require` 记 `checked_repeats`。
+* `promotion.require`：这一轮**够不够资格比**的绝对下限，`[{"metric", "min"}]`。
+  约束问的是"候选比参考差多少"，下限问的是"这一轮测到的东西够不够拿来比"：
+  `selected` 与 `reference` **两臂**都必须达到每个下限，任一臂不足即不晋升，
+  `reason` 用 `arm below required floor: <臂> <指标> <取值> below <下限>`，
+  与 `did not exceed` 区分开——没测够的一轮不是"更差的候选"，不能当作一次失败的比较来读。
+  `promotion.json` 的 `require` 逐条记录两臂取值与是否满足。例：CUA 评测要求
+  `scored_task_rate >= 0.75`，否则半数题没拿到分数的一轮会把它的均值当成能力读。
+  声明了 `require` 就必须同时声明 `reference`（下限要读两臂）；final 未测到该指标时报错。
+  不声明 `require` 时行为与过去完全一致。
 
 运行时记录：`control/self_iteration/lineage.json`（本代、父代、深度）、
 `promotion.json`（决定与理由）；轨迹日志含 `self_iteration_generation`、

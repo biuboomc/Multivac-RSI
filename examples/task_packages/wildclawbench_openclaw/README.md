@@ -53,18 +53,41 @@ disables only that unresolved optional tool so recent OpenClaw versions can
 start. Browser and direct network tools remain available to tasks.
 
 The runner also sets OpenClaw's independent per-model-response deadline via
-`model_timeout_s` (120 seconds in the smoke profile). This is distinct from a
-task's total deadline: the image otherwise defaults that target-Agent deadline to 30
-seconds, which can prematurely fail a healthy remote-model request.
+`model_timeout_s`. This is distinct from a task's total deadline: the image
+otherwise defaults that target-Agent deadline to 30 seconds, which can
+prematurely fail a healthy remote-model request. Upstream WildClawBench sets
+no per-response deadline of its own, so the shipped profiles set this to the
+task bound and let `min(task timeout_seconds, task_timeout_s,
+model_timeout_s)` leave each task its own deadline; the earlier 120 seconds
+was this adapter's own number, not an upstream one, and a slow but healthy
+response inside a 1200-second task had no reason to be cut at 120.
 
 A task's own OpenClaw run can also hit the `openclaw agent --timeout` deadline
 (a task's `timeout_seconds`, bounded by `task_timeout_s`). The CLI still exits 0
 after that, so the runner reads the gateway's `embedded run timeout` line for
-the session it drives and records the task as a timed-out agent error: its
-`result.json` carries `agent_timed_out`, the cause, and `scored: false`, the
-cut-off workspace is not graded, and the task counts in `agent_error_rate`
-rather than entering `overall_score` as a measured zero. A subagent's own
-timeout, which is logged under that subagent's session id, is not the task's.
+the session it drives; a subagent's own timeout, logged under that subagent's
+session id, is not the task's.
+
+What that timeout means depends on whose deadline ran out
+(`rsiplat.deadline.deadline_verdict`, which this runner and both outer-harness
+evaluators share). A task declares its own `timeout_seconds`, and running out
+of it is **that task's result**: the record carries `scored: true` and
+`agent_timed_out: true`, and **the workspace the cut-off run left is graded**,
+exactly as upstream grades it -- upstream's OpenClaw runner kills the agent on
+`subprocess.TimeoutExpired` and returns its execution with `error=None`, and
+`grade_the_task` skips the automated checks only when that error is set. A
+hard zero here would be a different measurement under the benchmark's name.
+
+Only when this evaluator's own bounds are **shorter** than the declared
+deadline, and so cut the task short, is there no result to record: then the
+task is an error, `scored: false`, counted in `agent_error_rate`, and the
+message names both bounds. The deadline the run actually had is the smallest
+of the task's own `timeout_seconds`, `task_timeout_s` and `model_timeout_s` --
+the bound the embedded run is configured with -- so keep **both**
+`task_timeout_s` and `model_timeout_s` at or above the largest
+`timeout_seconds` in the split (1200 across the upstream tasks) and no task is
+ever cut short. A run that both exited nonzero and timed out is an error
+alone, never an error and a scored task at once.
 
 Every receipt also carries an `outcomes` record (`rsiplat.outcome_classes`):
 each task's class -- `scored`, `timeout` (`agent_timed_out`) or `error` (any

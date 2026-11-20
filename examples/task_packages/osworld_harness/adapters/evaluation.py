@@ -41,6 +41,126 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+PAIRED_GAIN = "paired_scored_gain"
+
+
+def round_task_scores(round_dir: str | Path) -> dict[str, tuple[float, bool]]:
+    """Each task's score and whether it was scored, from one round's own records."""
+    out: dict[str, tuple[float, bool]] = {}
+    for path in sorted(Path(round_dir).glob("task-*/" + TASK_RECORD_FILE)):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ValueError("OSWorld task record cannot be read: " + path.name) from error
+        task_id, score = record.get("task_id"), record.get("score")
+        if not isinstance(task_id, str) or not task_id or isinstance(score, bool) \
+                or not isinstance(score, (int, float)):
+            raise ValueError("OSWorld task record has no task id and score: " + path.name)
+        out[task_id] = (float(score), bool(record.get("scored")))
+    return out
+
+
+def bound_reference_digest(scorer) -> str | None:
+    """The digest of the reference this scorer is bound to, when it is bound to one."""
+    reference = getattr(scorer, "baseline_reference", None)
+    return None if reference is None else scorer.candidate_digest(reference)
+
+
+def checked_reference_receipt(receipt: Mapping[str, object], *, fingerprint: str, what: str,
+                             expected_model: str | None = None) -> Mapping[str, object]:
+    """A reference round's receipt, checked to be this protocol's and this reference's.
+
+    Shared by the target evaluation and the outer-harness one, which measure
+    the same task set under their own protocols: the check is the same, and two
+    copies of it drifted apart once already.
+    """
+    if receipt.get("evaluator_fingerprint") != fingerprint:
+        raise ValueError("OSWorld %s was measured under a different protocol" % what)
+    if expected_model is not None and receipt.get("model_fingerprint") != expected_model:
+        raise ValueError("OSWorld %s differs from the bound reference harness" % what)
+    return receipt
+
+
+def paired_reference_round(context: Mapping[str, object], *, fingerprint: str,
+                           expected_model: str | None = None):
+    """The reference measurement this one is paired with, as (round dir, receipt).
+
+    None when the protocol named none, and then the shared baseline receipt is
+    the only reference there is. When it did name one, this reads that round's
+    own receipt and leaves its per-task records where they are, so a protocol
+    that measures the reference k times pairs candidate repeat i with reference
+    repeat i -- not with whichever reference round happened to write the shared
+    baseline file last.
+    """
+    paired = context.get("paired_reference")
+    if paired is None:
+        return None
+    run_dir = paired.get("run_dir") if isinstance(paired, Mapping) else None
+    if not isinstance(run_dir, str) or not run_dir:
+        raise ValueError("OSWorld paired reference must say where its round is")
+    receipt = Path(run_dir) / "receipt.json"
+    if not receipt.is_file():
+        raise ValueError("OSWorld paired reference round has no receipt")
+    return Path(run_dir), checked_reference_receipt(
+        json.loads(receipt.read_text(encoding="utf-8")), fingerprint=fingerprint,
+        what="paired reference receipt", expected_model=expected_model)
+
+
+def baseline_round_dir(baseline: Mapping[str, object]) -> Path:
+    """Where the reference round left its per-task records, from its receipt."""
+    artifact = baseline.get("artifact")
+    if not isinstance(artifact, str) or not artifact:
+        raise ValueError("OSWorld baseline receipt does not say where its round is")
+    return Path(artifact).parent
+
+
+def paired_scored_gain(results: Sequence[TaskResult], reference_dir: str | Path) -> tuple[float, int]:
+    """The mean gain over the tasks **both** arms scored, and how many those are.
+
+    The headline ``overall_score`` averages an unscored task in as its 0.0, so
+    a round that lost tasks to the environment reads as a worse candidate: in
+    runs/v02cua-wildclaw-smoke-20261119a the candidate's headline fell 0.086
+    while its mean over the tasks both arms scored rose 0.084. This pairs the
+    arms first and compares only what both measured. An empty intersection is
+    0.0 -- nothing was compared -- and the round is meant to be refused by a
+    ``scored_task_rate`` floor, not read as "no change".
+    """
+    reference = round_task_scores(reference_dir)
+    both = [(item.score, reference[item.task_id][0]) for item in results
+            if item.scored and reference.get(item.task_id, (0.0, False))[1]]
+    if not both:
+        return 0.0, 0
+    return (sum(candidate for candidate, _ in both) - sum(other for _, other in both)) / len(both), len(both)
+
+def checked_paired_scored_gain(results, reference_dir, *, where: str):
+    """The paired gain, or a refusal when the two arms share no scored task.
+
+    A 0.0 here cannot be told apart from "no change", and the Agent cannot
+    see the difference anywhere else: ``paired_scored_tasks`` lives in the
+    receipt's metadata, and ``_project_receipt`` projects only ``metrics``, so
+    neither a gate submission nor a ``final.report_targets`` scoring carries
+    it. The ``scored_task_rate`` floor does not cover it either -- it is
+    checked at promotion, over each arm's own rate, so two arms that each
+    scored plenty of tasks and no task in common pass it.
+
+    With the reference records read from the right place, an empty
+    intersection means the comparison could not be made: the reference
+    round's records are missing, or this round scored none of the tasks it
+    scored. Neither is a measured zero, so this refuses with the reason
+    instead of reporting one.
+    """
+    gain, count = paired_scored_gain(results, reference_dir)
+    if count == 0:
+        scored = sum(1 for item in results if item.scored)
+        raise ValueError(
+            "OSWorld " + where + " has nothing to compare: no task was scored by both this round ("
+            + str(scored) + " of " + str(len(results)) + " scored) and the reference round "
+            + Path(reference_dir).name + ". A paired gain of 0.0 would read as "
+            "'no change'; the comparison was not made.")
+    return gain, count
+
+
+
 def task_record_count(run_dir: str | Path) -> int:
     """How many per-task records this round left, counted where they are written.
 
@@ -302,20 +422,31 @@ class OsWorldHarnessAdapter:
         run_dir.mkdir(parents=True, exist_ok=True)
         return run_dir
 
-    def _baseline_score(self) -> float:
+    def _checked_reference(self, receipt: Mapping[str, object], what: str) -> Mapping[str, object]:
+        """A reference round's receipt, checked to be this protocol's and this reference's."""
+        return checked_reference_receipt(receipt, fingerprint=self.fingerprint, what=what,
+                                         expected_model=bound_reference_digest(self.scorer))
+
+    def _baseline_receipt(self) -> Mapping[str, object]:
+        """The reference round's own receipt, checked to be this protocol's."""
         if self.baseline_receipt_path is None or not self.baseline_receipt_path.is_file():
             raise ValueError("OSWorld candidate evaluation requires a completed baseline receipt")
-        baseline = json.loads(self.baseline_receipt_path.read_text(encoding="utf-8"))
-        if baseline.get("evaluator_fingerprint") != self.fingerprint:
-            raise ValueError("OSWorld baseline was measured under a different protocol")
-        if self.scorer.baseline_reference is not None:
-            expected = self.scorer.candidate_digest(self.scorer.baseline_reference)
-            if baseline.get("model_fingerprint") != expected:
-                raise ValueError("OSWorld baseline receipt differs from the bound reference harness")
+        return self._checked_reference(
+            json.loads(self.baseline_receipt_path.read_text(encoding="utf-8")), "baseline receipt")
+
+    def _paired_round(self, context: Mapping[str, object]):
+        """The reference measurement this one is paired with, as (round dir, receipt)."""
+        return paired_reference_round(context, fingerprint=self.fingerprint,
+                                      expected_model=bound_reference_digest(self.scorer))
+
+    def _baseline_score(self) -> float:
+        baseline = self._baseline_receipt()
         try:
             return float(baseline["metrics"]["overall_score"])
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("OSWorld baseline receipt has no overall_score") from error
+
+    _baseline_round_dir = staticmethod(baseline_round_dir)
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path):
         from rsiplat.adapters import EvaluationReceipt
@@ -329,7 +460,23 @@ class OsWorldHarnessAdapter:
         candidate_path = Path(candidate)
         results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir)
         metrics = aggregate_task_results(results)
-        metrics["overall_score_gain"] = 0.0 if reference else metrics["overall_score"] - self._baseline_score()
+        paired_tasks = None
+        if reference:
+            metrics["overall_score_gain"] = 0.0
+            # The reference is the arm everything is measured against, so its
+            # own paired gain is zero by construction; promotion subtracts it.
+            metrics[PAIRED_GAIN] = 0.0
+        else:
+            paired = self._paired_round(context)
+            round_dir, baseline = (None, self._baseline_receipt()) if paired is None else paired
+            try:
+                baseline_score = float(baseline["metrics"]["overall_score"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError("OSWorld baseline receipt has no overall_score") from error
+            metrics["overall_score_gain"] = metrics["overall_score"] - baseline_score
+            metrics[PAIRED_GAIN], paired_tasks = checked_paired_scored_gain(
+                results, self._baseline_round_dir(baseline) if round_dir is None else round_dir,
+                where="paired comparison")
         receipt = EvaluationReceipt(
             self.name, self.fingerprint,
             str(context.get("candidate_sha256") or self.scorer.candidate_digest(candidate_path)), metrics,
@@ -338,6 +485,7 @@ class OsWorldHarnessAdapter:
              "agent_errors": sum(item.error is not None for item in results),
              "task_records": task_record_count(run_dir),
              "purpose": "reference" if reference else "candidate", "split": self.split,
+             **({} if paired_tasks is None else {"paired_scored_tasks": paired_tasks}),
              "outcomes": task_outcomes(results)},
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)
@@ -362,7 +510,7 @@ def register_osworld_evaluation(registry, *, scorer: OsWorldHarnessScorer, finge
                                 baseline_receipt_path: Path) -> str:
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
-    allowed = {"overall_score", "overall_score_gain", "scored_task_rate", "agent_error_rate"}
+    allowed = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate", "agent_error_rate"}
 
     def adapter(target):
         if target.get("adapter") != ADAPTER or target.get("candidate_kind") != CANDIDATE_KIND:
@@ -389,6 +537,12 @@ def register_osworld_evaluation(registry, *, scorer: OsWorldHarnessScorer, finge
 
 class OsWorldHarnessEvaluation:
     """Configured plugin for inner target-Agent harness self-iteration."""
+
+    #: This evaluation's promotion metric pairs the two arms task by task, so
+    #: the final protocol measures one reference before the candidate in every
+    #: repeat and tells the candidate's measurement which reference round is
+    #: its pair.
+    paired_reference_required = True
 
     def __init__(self, *, source: str, split: str, driver: Mapping[str, object],
                  driver_transport: Mapping[str, object], vm_image: str, env_image: str, path_to_vm: str,
@@ -455,7 +609,12 @@ class OsWorldHarnessEvaluation:
             "task_profile": {key: self.task_profile[key] for key in ("id", "sha256", "upstream_git_commit")},
             "input_manifest": self.input_manifest, "runner": self.settings.protocol(),
             "desktop_env_sha256": self.desktop_env_sha256,
-            "driver": {key: self.driver[key] for key in ("kind", "model", "timeout_s", "api_protocol", "output_limit_parameter")},
+            # ``reasoning_allowance`` adds hidden-thinking tokens to the
+            # caller's visible limit, so two rounds that differ only in it are
+            # two protocols: the target had more room to think in one of them.
+            "driver": {key: self.driver[key] for key in ("kind", "model", "timeout_s", "api_protocol",
+                                                          "output_limit_parameter", "reasoning_allowance")
+                       if key in self.driver},
             "driver_transport": {key: self.driver_transport[key] for key in ("kind", "bounds_plugin", "options", "advertise_host", "delivery") if key in self.driver_transport},
         }
         self.fingerprint = evaluator_fingerprint(protocol)

@@ -39,7 +39,7 @@
     "user_images": "registry.example.org/user/images",
     "brainbox_project": "example-project",
     "project_images": "registry.example.org/project/images",
-    "gpu_base": "registry.example.org/project/gpu-base:tag",
+    "gpu_base": "registry.example.org/project/gpu-base@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "cpu_namespace": "example-cpu-namespace",
     "cpu_charged_group": "example_cpu",
     "gpu_pool_charged_group": "example_gpu_pool",
@@ -60,6 +60,9 @@
     "base_model_qwen3_8_27b": "/srv/storage/rsi/source/assets/models/models--vendor--example-27b/snapshots/0000000000000000000000000000000000000000",
     "gpu_vllm_qwen3_5_lora": "registry.example.org/project/vllm-qwen3-5-lora@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "robocasa_env_image": "registry.example.org/project/robocasa365-env@sha256:0000000000000000000000000000000000000000000000000000000000000000",
-    "trl_peft_train_image": "registry.example.org/user/images@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    "trl_peft_train_image": "registry.example.org/user/images@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "pypi_index_url": "http://mirror.example.org/repository/pypi/simple/",
+    "pypi_extra_index_urls": "http://mirror.example.org/repository/pypi-extra/simple/",
+    "pypi_trusted_hosts": "mirror.example.org"
   }
 }

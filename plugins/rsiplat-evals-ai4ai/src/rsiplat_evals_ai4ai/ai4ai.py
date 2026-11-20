@@ -24,6 +24,7 @@ def _read_instruction(upstream):
 
 class Ai4aiDpoEvaluation:
     supports_resume = True
+    final_on_held_out = True  # final() retrains the selection and scores it on the formal split
 
     def __init__(self, *, expected_model_sha256, asset_sha256, policy_start, formal_compute, replay_execution, replay_leases,
                  upstream="upstream", model="model", ultrafeedback="ultrafeedback", proxy="proxy", final="final",

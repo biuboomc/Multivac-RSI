@@ -522,7 +522,9 @@ def _staged_launch(module, monkeypatch, tmp_path, *, check_rc=0, started=None):
     (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(module, "load_site", lambda path: profile)
     monkeypatch.setattr(module, "snapshot", lambda given: (ROOT, "0000000"))
-    monkeypatch.setattr(module, "controller_env", lambda given, snap, run_id: {})
+    # The profile this launch was given is passed down now (RSIPLAT_SITE_PROFILE),
+    # so the stub takes it too.
+    monkeypatch.setattr(module, "controller_env", lambda given, snap, run_id, profile=None: {})
 
     class _Checked:
         returncode = check_rc

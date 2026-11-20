@@ -45,6 +45,7 @@ import os
 import sys
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -258,8 +259,14 @@ def test_an_expired_heartbeat_does_not_condemn_a_controller_that_is_still_runnin
     driving an Agent session; it can be late for reasons that have nothing to
     do with the controller being dead. Condemning it on the clock alone would
     let a second controller start on a live run, and the two would hold the
-    same GPUs. A running process is not an opinion, so it outranks the
-    heartbeat.
+    same GPUs. So a beating controller is never condemned, however late its
+    beat and however busy it is.
+
+    What a running process is *not* is evidence of progress -- it only proves
+    that pid was not reused -- so once nothing has beaten for the expiry window
+    this stops being decided here: still refused by default, and takeable with
+    an operator's force, because from out here a slow controller and a wedged
+    one are the same picture.
     """
     from rsiplat import run_takeover
     if run_takeover.process_start_ticks() is None:
@@ -272,9 +279,24 @@ def test_an_expired_heartbeat_does_not_condemn_a_controller_that_is_still_runnin
 
     verdict = run_takeover.owner_verdict(run_dir)
     assert verdict["heartbeat_age_s"] > run_takeover.expiry_s(), "the heartbeat is long expired"
-    assert verdict["owned"] is True and verdict["reason"] == "process_alive"
+    assert verdict["owned"] is True and verdict["reason"] == "process_alive_but_unbeaten", (
+        "a live controller is not judged dead")
     with pytest.raises(run_takeover.OwnershipRefused, match="owns"):
         run_takeover.claim_ownership(run_dir)
+
+    # And the force path that did not exist: a controller wedged in its own
+    # teardown reads exactly like this one, and before this its run directory
+    # could never be claimed by anybody again.
+    assert verdict["process_condition"]["state"] in set("RSDTtWXZ"), verdict["process_condition"]
+    forced = run_takeover.owner_verdict(run_dir, force=True)
+    assert forced["owned"] is False and forced["reason"] == "forced_takeover"
+
+    # A beating controller stays untouchable, force or no force.
+    assert run_takeover.beat(run_dir) is True
+    monkeypatch.setattr(run_takeover, "now_wall", time.time)
+    for force in (False, True):
+        again = run_takeover.owner_verdict(run_dir, force=force)
+        assert again["owned"] is True and again["reason"] == "process_alive", again["reason"]
 
 
 def test_a_run_can_be_taken_over_after_the_control_host_reboots(tmp_path, monkeypatch):
@@ -656,15 +678,25 @@ def test_an_unreadable_identity_is_not_a_lost_directory(tmp_path, monkeypatch):
 
 
 def test_the_heartbeat_survives_an_identity_it_cannot_read(tmp_path, monkeypatch):
-    """A file it could not read this once is not a run it has lost."""
+    """A file it could not read this once is not a run it has lost.
+
+    The break has to come after the first beat, because the first beat is now
+    taken synchronously and a heartbeat that cannot beat at all refuses to
+    start (see ``test_a_heartbeat_that_cannot_land_a_beat_does_not_start``).
+    """
     from rsiplat import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
-    monkeypatch.setattr(run_takeover, "pid_namespace", lambda: None)
+    real, broken = run_takeover.pid_namespace, {"on": False}
+    monkeypatch.setattr(run_takeover, "pid_namespace",
+                        lambda: None if broken["on"] else real())
     heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
     try:
-        time.sleep(1.2)
+        broken["on"] = True
+        deadline = time.time() + 10
+        while time.time() < deadline and heartbeat.failures != ["OSError"]:
+            time.sleep(0.05)
         assert heartbeat.failures == ["OSError"], "retried, and said once that it could not"
         assert not heartbeat.lost.is_set(), "nothing was taken over"
     finally:
@@ -686,8 +718,17 @@ def test_the_heartbeat_covers_the_whole_life_of_a_claim(tmp_path):
     claimed = run_takeover.claim_ownership(run_dir)
     heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
     try:
-        time.sleep(0.8)  # no Host exists, and none is going to
-        assert run_takeover.owner_record(run_dir)["heartbeat_at_wall"] > claimed["heartbeat_at_wall"]
+        # Waited for, not slept through: the claim is beaten while no Host
+        # exists and none is going to, and on a loaded machine a 0.8 s sleep is
+        # not enough of a 0.2 s interval to be sure of a beat (seen failing
+        # with the two stamps equal at load 15).
+        def beaten():
+            return run_takeover.owner_record(run_dir)["heartbeat_at_wall"] > claimed["heartbeat_at_wall"]
+
+        deadline = time.time() + 30  # a failsafe, not a measurement
+        while time.time() < deadline and not beaten():
+            time.sleep(0.05)
+        assert beaten(), "the claim is beaten with no Host anywhere in sight"
         assert run_takeover.owner_verdict(run_dir)["owned"] is True
     finally:
         heartbeat.stop()
@@ -905,7 +946,12 @@ def test_a_beat_still_in_flight_at_release_does_not_invent_a_takeover(tmp_path):
         "a released record is not re-stamped as held")
 
     told = []
-    heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
+    # Built and started directly: ``start_heartbeat`` would refuse this
+    # directory outright now, since its first beat finds nothing to beat for --
+    # which is the shape of a beat that outlived ``stop()``'s five-second join.
+    with pytest.raises(run_takeover.OwnershipRefused, match="released before its first beat"):
+        run_takeover.start_heartbeat(run_dir, interval_s=0.2)
+    heartbeat = run_takeover.Heartbeat(run_dir, interval_s=0.2).start()
     heartbeat.notify(lambda: told.append("lost"))
     try:
         time.sleep(0.8)
@@ -921,10 +967,11 @@ def test_a_heartbeat_that_could_not_write_says_so_on_disk_and_again_when_it_reco
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
-    real, broken = run_takeover.pid_namespace, {"on": True}
+    real, broken = run_takeover.pid_namespace, {"on": False}
     monkeypatch.setattr(run_takeover, "pid_namespace",
                         lambda: None if broken["on"] else real())
     heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
+    broken["on"] = True  # after the synchronous first beat, which has to land
 
     def events():
         return [json.loads(line)["event"] for line in
@@ -942,6 +989,21 @@ def test_a_heartbeat_that_could_not_write_says_so_on_disk_and_again_when_it_reco
         seen = events()
         assert "run_heartbeat_recovered" in seen, seen
         assert seen.count("run_heartbeat_failed") == 1, "one line per kind, not per tick"
+
+        # And the same kind failing again is a second outage, not the same one.
+        # Throttled per kind for the whole run, this wrote a second
+        # ``recovered`` with no ``failed`` before it: a recovery from nothing.
+        broken["on"] = True
+        deadline = time.time() + 5
+        while time.time() < deadline and events().count("run_heartbeat_failed") < 2:
+            time.sleep(0.1)
+        broken["on"] = False
+        deadline = time.time() + 5
+        while time.time() < deadline and events().count("run_heartbeat_recovered") < 2:
+            time.sleep(0.1)
+        seen = events()
+        assert seen.count("run_heartbeat_failed") == 2, seen
+        assert seen.count("run_heartbeat_recovered") == 2, seen
     finally:
         heartbeat.stop()
 
@@ -978,3 +1040,819 @@ def test_a_controller_refused_through_the_cli_writes_nothing_at_all(tmp_path):
     assert done.returncode != 0, done.stdout + done.stderr
     assert _tree(run_dir) == before, "a refused controller may not write, not even its own refusal"
     assert "owns this run directory" in done.stdout + done.stderr
+
+
+def test_a_run_writes_its_result_file_while_it_still_owns_the_directory(tmp_path, monkeypatch):
+    """The write ``main`` used to do, on the path that really does it.
+
+    ``write_result`` is an ``os.replace``. Done after the release -- or by a
+    controller whose heartbeat had stopped for three intervals somewhere in the
+    middle of a multi-hour Agent session -- it lands on a successor's summary.
+    So the run writes it itself, in its own ``finally``, through
+    ``write_if_owned``: under the ownership lock, and only while the record on
+    disk is still this process's. What was tested was that nobody else writes
+    it; that the run itself still does was not.
+    """
+    from rsiplat import run_takeover
+    from rsiplat.run_config import RunConfig, run_from_config
+    from rsiplat.run_result import RESULT_FILE
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    config = RunConfig.load(path)
+    monkeypatch.setattr("rsiplat.run_config.run_agent_process",
+                        lambda host, spec: {"ok": True, "stop": "agent"})
+
+    # Observed from inside the critical section, which is what the guarantee
+    # is: the record on disk is still this process's at the moment of the
+    # replace. Staging happens outside the lock now (only the replace is in
+    # it), so hooking the writer would no longer prove anything.
+    seen = {}
+    write_if_owned = run_takeover.write_if_owned
+
+    def observed(run_dir, write, **kw):
+        def watched():
+            seen["owner"] = run_takeover.owner_record(run_dir)
+            return write()
+
+        return write_if_owned(run_dir, watched, **kw)
+
+    monkeypatch.setattr(run_takeover, "write_if_owned", observed)
+    assert run_from_config(config)["ok"] is True
+
+    assert (config.run_dir / RESULT_FILE).is_file(), "the run wrote its own summary"
+    assert seen["owner"] is not None and seen["owner"]["pid"] == os.getpid(), (
+        "and it was this process's record on disk at that moment")
+    assert seen["owner"].get("released_at_wall") is None, "which had not been released yet"
+
+    history = [json.loads(line) for line in
+               (config.run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert [row for row in history if row["event"] == "run_write_declined"] == [], (
+        "nothing declined the write")
+    assert [row["event"] for row in history][-1] == "run_owner_released", (
+        "the directory was let go after the write, not before it")
+    assert not list((config.run_dir / "control").glob(".result.json.*.tmp")), (
+        "and the staged file is not left behind")
+
+
+def test_a_takeover_during_the_long_startup_stops_before_the_expensive_steps(tmp_path, monkeypatch):
+    """The window this heartbeat exists for is the window before there is a Host.
+
+    Between the claim and the Host a run prepares its package, copies weights
+    for a resume and verifies images: minutes to hours. The first boundary
+    check used to come after ``start_maintenance()``, which is after the Host
+    -- and a Host binds the authority, rewrites ``task_spec.json`` and opens
+    the ledger of whatever directory it is handed. Asked only once at the end
+    of that window it was still too late: a controller taken over at the start
+    of a 40-minute weight copy did all 40 minutes of it in the successor's
+    directory first. So the boundaries are inside the window, and the one that
+    fires here is the one before the package is prepared.
+    """
+    from rsiplat import run_takeover
+    from rsiplat.host import Host
+    from rsiplat.run_config import RunConfig, run_from_config
+    from rsiplat.task_setup import DefaultTaskSetup
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    config = RunConfig.load(path)
+
+    def taken_over(run_dir, **kw):
+        heartbeat = run_takeover.Heartbeat(run_dir, interval_s=60)  # never started
+        heartbeat.lost.set()  # as if a beat had already found the record to be somebody else's
+        return heartbeat
+
+    monkeypatch.setattr(run_takeover, "start_heartbeat", taken_over)
+    monkeypatch.setattr(DefaultTaskSetup, "prepare_package",
+                        lambda self, package: pytest.fail(
+                            "the expensive step is not run in a directory this controller lost"))
+    monkeypatch.setattr(Host, "from_task_package",
+                        classmethod(lambda cls, *args, **kw: pytest.fail(
+                            "a controller that has lost the directory must not build a Host in it")))
+    with pytest.raises(run_takeover.OwnershipLost, match="before this run's task package was prepared"):
+        run_from_config(config)
+    # And it gave the claim back, so the successor is not blocked by this record.
+    assert run_takeover.owner_verdict(config.run_dir)["reason"] == "released"
+
+
+def test_a_controller_that_lost_its_directory_reports_a_stop_not_a_traceback(
+        tmp_path, monkeypatch, capsys):
+    """``OwnershipLost`` is a ``RuntimeError``, so nothing in ``main`` caught it.
+
+    Not ``(ValueError, KeyError, TypeError, OSError)``, not the
+    ``OwnershipRefused`` clause: a controller taken over mid-run ended in a
+    bare traceback on stderr and an exit code nothing could read. And its own
+    ``result.json`` has already been declined by ``write_if_owned``, so this
+    line is the only report of the run there is going to be.
+    """
+    from rsiplat import run_config
+    from rsiplat.run_takeover import OwnershipLost
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    def lost(config, resume=None):
+        raise OwnershipLost("another controller took this run directory over before "
+                            "the Agent session and its worker lease started")
+
+    monkeypatch.setattr(run_config, "run_from_config", lost)
+    assert run_config.main([str(path)]) == 1
+    printed = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert printed["ok"] is False and printed["stop"] == "ownership_lost"
+    assert "took this run directory over" in printed["error"]
+    assert not (tmp_path / raw["run_dir"] / "control" / "result.json").exists()
+
+
+def test_a_disowned_monitor_writes_neither_of_its_files(tmp_path):
+    """Both of the observer's files are replaced whole, so both land on a successor.
+
+    ``control/monitor_runtime.json`` every five seconds for as long as the old
+    controller takes to notice -- inside an Agent session, hours -- and
+    ``monitor_result.json`` on the way out, which is the file ``inbound`` and
+    ``run_result`` read as the run's outcome.
+    """
+    from types import SimpleNamespace
+    from rsiplat.monitoring.runtime import RuntimeObserver
+
+    host = SimpleNamespace(run_dir=tmp_path, monitor_resources=lambda: [],
+                           budget=SimpleNamespace(token_accounting=lambda: {}))
+    observer = RuntimeObserver(host, interval_s=0.05).start()
+    runtime = tmp_path / "control" / "monitor_runtime.json"
+    result = tmp_path / "control" / "monitor_result.json"
+    deadline = time.time() + 5
+    while time.time() < deadline and not runtime.is_file():
+        time.sleep(0.05)
+    assert runtime.is_file(), "it writes while the directory is this run's"
+
+    observer.disown()
+    observer._thread.join(5)
+    assert not observer._thread.is_alive(), "the tick stops with the directory"
+    runtime.unlink()  # from here on, anything in control/ is the successor's
+
+    observer.close(report={"ok": True, "stop": "agent"})
+    assert not runtime.exists() and not result.exists(), (
+        "a controller that lost the directory writes neither file into it")
+
+
+def test_no_ownership_operation_waits_for_the_lock_for_ever(tmp_path):
+    """``flock(LOCK_EX)`` has no "cannot", only "not yet".
+
+    The holder of this lock is a controller, and a controller can wedge: a
+    thread joined without a timeout, a mount that stopped answering. Every
+    later ownership operation then blocked for ever in the C layer, where the
+    signal handler never runs -- so one stuck controller turned into a run
+    directory nobody could claim and a teardown that could not give it back.
+    """
+    import fcntl
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    limits = run_takeover.OwnershipLimits(lock_timeout_s=0.4, lock_poll_s=0.02)
+
+    # flock belongs to the open file description, so a second descriptor in this
+    # same process is a genuine holder as far as the kernel is concerned.
+    held = os.open(run_dir / run_takeover.LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        # In a thread with a bound of its own: if the bound under test is ever
+        # removed, ``claim_ownership`` blocks in the C layer where no timeout
+        # and no signal reach it, and a test that called it directly would hang
+        # the whole suite instead of failing (there is no pytest-timeout here).
+        import threading
+        outcome = []
+        began = time.monotonic()
+
+        def attempt():
+            try:
+                outcome.append(run_takeover.claim_ownership(run_dir, limits=limits))
+            except BaseException as error:  # noqa: BLE001 - the point is what it raised
+                outcome.append(error)
+
+        worker = threading.Thread(target=attempt, name="claim-under-a-held-lock", daemon=True)
+        worker.start()
+        worker.join(30)
+        assert not worker.is_alive(), ("the claim is still waiting for the lock after 30s: its "
+                                       "bound is gone, and a direct call here would have hung "
+                                       "the suite rather than failed it")
+        waited = time.monotonic() - began
+        assert isinstance(outcome[0], run_takeover.OwnershipLockTimeout), outcome
+        assert "ownership lock" in str(outcome[0])
+        assert 0.4 <= waited < 30, "it waited its bound and then gave up (%.2fs)" % waited
+        assert not (run_dir / run_takeover.OWNER_FILE).exists(), "and claimed nothing"
+
+        # The wait is in the run's own files, and it names who was in the way.
+        evidence = json.loads((run_dir / run_takeover.LOCK_TIMEOUT_FILE).read_text(encoding="utf-8"))
+        assert evidence["operation"] == "claim" and evidence["bound_s"] == 0.4
+        assert evidence["blocked_by"]["holder"] == os.getpid(), evidence["blocked_by"]
+        rows = [json.loads(line) for line in
+                (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+        assert [row["event"] for row in rows] == ["run_owner_lock_timeout"]
+    finally:
+        fcntl.flock(held, fcntl.LOCK_UN)
+        os.close(held)
+
+    # With the lock free again the claim goes through, and the evidence of the
+    # earlier timeout is not replaced by anything later.
+    run_takeover.claim_ownership(run_dir, limits=limits)
+    assert run_takeover.owns(run_dir) is True
+
+
+def test_who_holds_the_lock_comes_from_the_kernel(tmp_path):
+    """``/proc/locks`` lists the holder of an inode and everyone blocked behind it.
+
+    Which is the one fact that makes a lock timeout diagnosable rather than
+    mysterious: a process that gave up waiting can say who it waited for.
+    """
+    import fcntl
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    path = run_dir / run_takeover.LOCK_FILE
+    assert run_takeover.lock_holders(run_dir)["holder"] is None, "nothing holds a file that is not there"
+
+    held = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        found = run_takeover.lock_holders(run_dir)
+        if found["inode"] is None or not Path("/proc/locks").exists():
+            pytest.skip("this host does not report file locks")
+        assert found["holder"] == os.getpid(), found
+        assert found["inode"] == path.stat().st_ino
+        # Evidence, never a verdict: one sample of the thread group leader.
+        assert set(found["holder_condition"]) == {"state", "wchan"}
+    finally:
+        fcntl.flock(held, fcntl.LOCK_UN)
+        os.close(held)
+
+
+def test_a_heartbeat_that_cannot_land_a_beat_does_not_start(tmp_path, monkeypatch):
+    """Starting a thread proves a thread started.
+
+    Whether a beat can land was never asked, and a heartbeat that could never
+    write was invisible: ``failures`` is in memory and nothing in the platform
+    read it, while the stamp stayed at the claim and aged out -- so a successor
+    on this host took the run over without a force, while it was alive and
+    working.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    run_takeover.claim_ownership(run_dir)
+    stamp = run_takeover.owner_record(run_dir)["heartbeat_at_wall"]
+    monkeypatch.setattr(run_takeover, "pid_namespace", lambda: None)
+    with pytest.raises(OSError, match="own identity"):
+        run_takeover.start_heartbeat(run_dir, interval_s=0.2)
+    assert run_takeover.owner_record(run_dir)["heartbeat_at_wall"] == stamp, "nothing landed"
+    # And the claim can still be given back, which is what the caller does.
+    monkeypatch.undo()
+    assert run_takeover.release_ownership(run_dir) is True
+
+
+def test_a_run_whose_own_beat_has_stopped_stops_at_the_next_boundary(tmp_path):
+    """A stale beat is a reason to look. What decides is what is on disk.
+
+    Asking the successor's rule about ourselves is the only way a controller
+    finds out its own heartbeat has stopped landing -- but the answer to "may
+    somebody take this" is not the answer to "has somebody taken this", and
+    stopping on the first was a regression: a GPFS wobble over ninety seconds
+    would end a 93-hour run that nothing was competing for.
+    """
+    from rsiplat import run_config, run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    mine = run_takeover.claim_ownership(run_dir)
+    limits = run_takeover.OwnershipLimits(heartbeat_interval_s=0.05, expiry_intervals=2,
+                                          lock_timeout_s=0.05, lock_poll_s=0.01)
+    heartbeat = run_takeover.Heartbeat(run_dir, interval_s=60, limits=limits)  # never started
+    run_config._require_directory(heartbeat, "the Agent session started")  # just claimed
+
+    heartbeat._beat_at -= 10  # ten seconds unbeaten, against a 0.1s window
+    assert heartbeat.unbeaten_past_takeover is True
+    # Stale, and nobody has claimed it: the run carries on. Raising here on the
+    # clock alone would have killed a 93-hour run over a filesystem that was
+    # unwell for ninety seconds -- and in this same pid namespace a successor
+    # could not have taken the directory anyway.
+    run_config._require_directory(heartbeat, "the Agent session started")
+    assert run_takeover.another_owner(run_dir) is False
+
+    (run_dir / run_takeover.OWNER_FILE).write_text(
+        json.dumps({**mine, "pid_namespace": "pid:[4026539123]"}), encoding="utf-8")
+    assert run_takeover.another_owner(run_dir) is True
+    with pytest.raises(run_takeover.OwnershipLost, match="another controller's claim is now on disk"):
+        run_config._require_directory(heartbeat, "the Agent session started")
+    assert not heartbeat.lost.is_set(), "the thread never found out; the boundary did"
+
+
+def test_a_run_is_judged_by_the_heartbeat_policy_it_is_beating_at(tmp_path):
+    """``owner.json`` has carried the writer's interval since the first version.
+
+    It was never read, so a run beating at any other interval was judged by the
+    reader's default -- a five-second heartbeat looked long dead after sixteen
+    seconds to a reader whose default was thirty.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    record = run_takeover.claim_ownership(
+        run_dir, limits=run_takeover.OwnershipLimits(heartbeat_interval_s=5, expiry_intervals=4,
+                                                     lock_timeout_s=10))
+    assert record["heartbeat_interval_s"] == 5 and record["heartbeat_expiry_intervals"] == 4
+    assert run_takeover.expiry_s(record) == 20
+    assert run_takeover.expiry_s() == (run_takeover.HEARTBEAT_INTERVAL_S
+                                       * run_takeover.HEARTBEAT_EXPIRY_INTERVALS)
+    assert run_takeover.owner_verdict(run_dir)["heartbeat_expiry_s"] == 20
+
+
+def test_the_ownership_numbers_come_from_the_run_configuration(tmp_path):
+    """None of them may be a constant: a 93-hour run and a smoke test want different ones."""
+    from rsiplat.run_config import RunConfig, _ownership_limits
+    from rsiplat.run_takeover import OwnershipLimits
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    raw["ownership"] = {"heartbeat_interval_s": 5, "lock_timeout_s": 2}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    config = RunConfig.load(path)
+    assert _ownership_limits(config) == OwnershipLimits(heartbeat_interval_s=5, lock_timeout_s=2)
+    assert config.to_dict()["ownership"] == {"heartbeat_interval_s": 5, "lock_timeout_s": 2}
+
+    for bad, complaint in (({"lock_timeout_s": 0}, "positive"), ({"typo": 1}, "unknown ownership"),
+                           ({"lock_poll_s": 99, "lock_timeout_s": 1}, "cannot exceed")):
+        raw["ownership"] = bad
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        with pytest.raises(ValueError, match=complaint):
+            RunConfig.load(path)  # refused at load, not at the first beat
+
+    # And a run that says nothing about it gets the defaults.
+    del raw["ownership"]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert _ownership_limits(RunConfig.load(path)) == OwnershipLimits()
+def test_one_callback_stops_everything_a_lost_directory_must_stop(tmp_path):
+    """Two callbacks could not work, because the announcement happens once.
+
+    ``_announce`` fires at most once, to whatever is registered at that moment.
+    Registering ``host.on_ownership_lost`` first and a second callback once the
+    observer existed meant that an announcement landing between the two -- the
+    line between them starts the observer -- marked itself announced, made the
+    second ``notify`` a no-op, and left ``disown`` never called. The observer
+    then went on replacing ``control/monitor_runtime.json`` in the successor's
+    directory every five seconds for the rest of the session: the fault the
+    observer was taught to stop. So the Host holds the observer and its one
+    callback stops both things.
+    """
+    from rsiplat import run_takeover
+    host = _gpu_host(tmp_path, FakeGpuBackend())
+    try:
+        disowned = []
+        host.bind_runtime_observer(SimpleNamespace(disown=lambda: disowned.append(True)))
+        with pytest.raises(TypeError, match="must provide disown"):
+            host.bind_runtime_observer(object())
+
+        heartbeat = run_takeover.Heartbeat(tmp_path, interval_s=60)  # never started
+        heartbeat.lost.set()
+        assert heartbeat.notify(host.on_ownership_lost) is True, "told although no thread is running"
+        assert disowned == [True], "the one callback stopped the observation too"
+        assert host._maintenance is None, "and the sweep"
+    finally:
+        host.close()
+
+
+def test_an_unclaimed_directory_is_still_written_to_but_somebody_elses_is_not(tmp_path):
+    """``write_unless_taken_over`` is the looser half, and the looseness is deliberate.
+
+    Not every writer runs under a claim -- a Host built straight from a task
+    package, a child run's directory -- and observation falling silent on
+    those would be worse than the fault this prevents. What it refuses is the
+    one certain case: a record another process wrote.
+    """
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    written = []
+
+    def write():
+        written.append(len(written))
+
+    assert run_takeover.write_unless_taken_over(run_dir, write, what="x") is True, "nobody claimed it"
+    mine = run_takeover.claim_ownership(run_dir)
+    assert run_takeover.write_unless_taken_over(run_dir, write, what="x") is True, "this process holds it"
+    (run_dir / run_takeover.OWNER_FILE).write_text(
+        json.dumps({**mine, "pid_namespace": "pid:[4026539123]"}), encoding="utf-8")
+    assert run_takeover.write_unless_taken_over(run_dir, write, what="control/x.json") is False
+    (run_dir / run_takeover.OWNER_FILE).write_text("{not json", encoding="utf-8")
+    assert run_takeover.write_unless_taken_over(run_dir, write, what="x") is True, (
+        "a record nobody can read does not prove the directory is anyone else's")
+    assert written == [0, 1, 2]
+    rows = [json.loads(line) for line in
+            (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert [row["what"] for row in rows if row["event"] == "run_write_declined"] == ["control/x.json"]
+
+
+def test_the_observer_stops_itself_when_the_record_turns_out_to_be_somebody_elses(tmp_path):
+    """Checking ``_disowned`` and then replacing the file is two steps.
+
+    Both of these files are replaced whole, so a beat landing in the gap
+    between the check and the ``os.replace`` still puts one of them in the
+    successor's directory. The decision is made under the ownership lock
+    instead -- and an observer refused there disowns itself, which is the only
+    mechanism that does not depend on a callback having been registered in
+    time.
+    """
+    from rsiplat import run_takeover
+    from rsiplat.monitoring.runtime import RuntimeObserver
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    mine = run_takeover.claim_ownership(run_dir)
+    host = SimpleNamespace(run_dir=run_dir, monitor_resources=lambda: [],
+                           budget=SimpleNamespace(token_accounting=lambda: {}))
+    observer = RuntimeObserver(host, interval_s=60).start()
+    runtime, result = run_dir / "control/monitor_runtime.json", run_dir / "control/monitor_result.json"
+    try:
+        assert runtime.is_file(), "it writes while the directory is this run's"
+        theirs = json.dumps({**mine, "pid_namespace": "pid:[4026539123]"})
+        (run_dir / run_takeover.OWNER_FILE).write_text(theirs, encoding="utf-8")
+        before = runtime.read_bytes()
+        observer._write()
+        assert runtime.read_bytes() == before, "the successor's file is left alone"
+        assert observer._disowned is True, "and the observer stopped itself, unasked"
+    finally:
+        observer.close(report={"ok": True, "stop": "agent"})
+    assert not result.exists(), "nor is the run's result written into somebody else's directory"
+    rows = [json.loads(line) for line in
+            (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert [row["what"] for row in rows if row["event"] == "run_write_declined"] == [
+        "control/monitor_runtime.json"], "one row, because the tick stopped at the first refusal"
+
+
+def test_the_limits_refuse_what_would_switch_the_layer_off(tmp_path):
+    """Numbers that look harmless and take the whole mechanism with them."""
+    import threading
+    from rsiplat.run_takeover import OwnershipLimits
+
+    for kwargs, complaint in (
+            ({"heartbeat_interval_s": float("inf")}, "positive finite"),
+            ({"heartbeat_interval_s": float("nan")}, "positive finite"),
+            # Event.wait raises OverflowError past TIMEOUT_MAX: the thread dies
+            # silently, so there are no beats, no lost detection and no
+            # self-check, and the record looks held for ever.
+            ({"heartbeat_interval_s": threading.TIMEOUT_MAX + 1}, "TIMEOUT_MAX"),
+            ({"lock_timeout_s": 1e12}, "TIMEOUT_MAX"),
+            # One interval means a single late beat expires the run.
+            ({"expiry_intervals": 1}, "at least 2"),
+            # A wait for the lock that outlasts the window in which this run
+            # becomes takeable outlives the claim it is waiting to act on.
+            ({"heartbeat_interval_s": 5}, "must be shorter than"),
+            ({"lock_poll_s": 5, "lock_timeout_s": 1}, "cannot exceed")):
+        with pytest.raises(ValueError, match=complaint):
+            OwnershipLimits(**kwargs)
+
+    assert OwnershipLimits(heartbeat_interval_s=5, lock_timeout_s=10).lock_timeout_s == 10
+
+
+def test_a_wedged_teardown_stops_beating_so_its_record_can_expire(tmp_path, monkeypatch):
+    """The beat has to stop before the part of teardown that can wedge, not after it.
+
+    It is a daemon thread in the controller's own process. Stopped last, a main
+    thread wedged in a join it cannot leave kept the record fresh for ever --
+    and a fresh record over a live pid reads as a working controller, so that
+    run directory could never be claimed by anybody again.
+    """
+    from rsiplat import run_takeover
+    from rsiplat.host import Host
+    from rsiplat.run_config import RunConfig, run_from_config
+    from test_run_config import setup_config
+
+    path, raw = setup_config(tmp_path)
+    raw["ownership"] = {"heartbeat_interval_s": 0.2, "expiry_intervals": 2,
+                        "lock_timeout_s": 0.3, "lock_poll_s": 0.02}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    config = RunConfig.load(path)
+    monkeypatch.setattr("rsiplat.run_config.run_agent_process",
+                        lambda host, spec: {"ok": True, "stop": "agent"})
+
+    seen = {}
+    closing = Host.close
+
+    def wedged(self):
+        # Where the real hang lives: Host.close drains evaluations, and that is
+        # what blocked for ever on a device runtime with no timeout.
+        stamp = run_takeover.owner_record(config.run_dir)["heartbeat_at_wall"]
+        time.sleep(0.8)  # four intervals of this run's heartbeat
+        seen["moved"] = run_takeover.owner_record(config.run_dir)["heartbeat_at_wall"] != stamp
+        return closing(self)
+
+    monkeypatch.setattr(Host, "close", wedged)
+    assert run_from_config(config)["ok"] is True
+    assert seen["moved"] is False, ("the beat is already stopped while teardown runs, so a "
+                                    "teardown that never returns lets the record expire")
+
+
+def test_an_operator_can_release_a_wedged_directory_without_launching_anything(tmp_path, monkeypatch):
+    """The whole chain: teardown wedged -> beat stopped -> record expires -> rescued.
+
+    ``claim_ownership(force=True)`` takes the directory *by starting a run in
+    it*, and rescuing a wedged run's receipts needs nothing started.
+    """
+    from rsiplat import run_control, run_takeover
+    run_id = "v02-wedged-20261120a"
+    run_dir = tmp_path / run_id
+    (run_dir / "control").mkdir(parents=True)
+    site = {"runs_root": str(tmp_path)}
+
+    run_takeover.claim_ownership(run_dir)
+    heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
+    heartbeat.stop()  # teardown's first statement; then the main thread wedges
+
+    # A beating controller is nobody's to release, operator or not.
+    with pytest.raises(run_takeover.OwnershipRefused, match="stop the run instead"):
+        run_control.disown(site, run_id, because="impatience", by="operator")
+
+    monkeypatch.setattr(run_takeover, "now_wall",
+                        lambda: time.time() + 100 * run_takeover.HEARTBEAT_INTERVAL_S)
+    report = run_control.ownership(site, run_id)
+    assert report["verdict"]["reason"] == "process_alive_but_unbeaten", report["verdict"]
+    assert report["disownable"] is True
+    assert set(report["verdict"]["process_condition"]) == {"state", "wchan"}
+    assert report["lock"]["holder"] is None, "nothing is queued on the lock"
+
+    # Both ways out exist now. The force takeover would start a run:
+    assert run_takeover.owner_verdict(run_dir, force=True)["owned"] is False
+    # and this one starts nothing.
+    released = run_control.disown(site, run_id, because="wedged in teardown", by="operator")
+    assert released["released"]["disowned_by"] == "operator"
+    assert released["released"]["disowned_because"] == "wedged in teardown"
+    assert released["released"]["disowned_verdict"] == "process_alive_but_unbeaten"
+    assert run_takeover.owner_verdict(run_dir)["reason"] == "released"
+
+    rows = [json.loads(line) for line in
+            (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    disowned = [row for row in rows if row["event"] == "run_owner_disowned"]
+    assert len(disowned) == 1 and disowned[0]["by"] == "operator"
+    assert disowned[0]["verdict"]["reason"] == "process_alive_but_unbeaten"
+
+    # And the directory is usable again, without a force.
+    assert run_takeover.claim_ownership(run_dir)["pid"] == os.getpid()
+    for required in ("because", "by"):
+        with pytest.raises(ValueError, match="has to"):
+            run_takeover.disown_run(run_dir, **{"by": "", "because": "x"} if required == "by"
+                                    else {"by": "x", "because": "  "})
+
+
+def test_an_observer_that_cannot_take_the_lock_writes_nothing_and_stops_asking(tmp_path):
+    """A lock it could not take is not permission to write.
+
+    An ``OwnershipLockTimeout`` is precisely the case where a successor may
+    already own this directory. The earlier version replaced the file anyway,
+    "because observation is best effort".
+    """
+    import fcntl
+    from rsiplat import run_takeover
+    from rsiplat.monitoring.runtime import RuntimeObserver
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    run_takeover.claim_ownership(run_dir)
+    limits = run_takeover.OwnershipLimits(lock_timeout_s=0.3, lock_poll_s=0.02)
+    host = SimpleNamespace(run_dir=run_dir, monitor_resources=lambda: [],
+                           budget=SimpleNamespace(token_accounting=lambda: {}))
+    observer = RuntimeObserver(host, interval_s=60, limits=limits)
+    runtime = run_dir / "control/monitor_runtime.json"
+
+    held = os.open(run_dir / run_takeover.LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        observer._write()
+        assert not runtime.exists(), "it did not write into a directory it could not vouch for"
+        assert observer.write_error == "OwnershipLockTimeout"
+        assert observer._disowned is False, "a busy lock is not proof this run lost anything"
+        assert not list((run_dir / "control").glob("*.tmp")), "and it cleaned up after itself"
+
+        # One wedged holder must not fill the journal: every attempt costs a
+        # row, and this writer ticks every five seconds.
+        rows = (run_dir / run_takeover.HISTORY_FILE).read_text(encoding="utf-8").splitlines()
+        observer._write()
+        observer._write()
+        assert (run_dir / run_takeover.HISTORY_FILE).read_text(
+            encoding="utf-8").splitlines() == rows, "it waits out a bound before asking again"
+    finally:
+        fcntl.flock(held, fcntl.LOCK_UN)
+        os.close(held)
+
+
+def test_a_disowned_controller_is_told_it_lost_the_directory(tmp_path, monkeypatch):
+    """Released by somebody else is a lost directory, not a finished one.
+
+    The scenario is the one the rescue path itself creates: storage stalls
+    past the expiry window, an operator disowns the directory to get at the
+    run's receipts, and then storage comes back and this controller's
+    heartbeat beats again. That beat read its own record's
+    ``released_at_wall`` as "this controller finished" and ended the thread
+    without a word, so :attr:`Heartbeat.lost` stayed clear and
+    ``Host.on_ownership_lost`` was never called -- maintenance and the Agent
+    session went on working in a directory a successor could already have
+    claimed, until the next stage boundary, hours away in a 93 hour run.
+    """
+    import threading
+
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "v02-disowned-20261120a"
+    (run_dir / "control").mkdir(parents=True)
+    run_takeover.claim_ownership(run_dir)
+    heartbeat = run_takeover.Heartbeat(run_dir, interval_s=0.05)
+    told = threading.Event()
+    heartbeat.notify(told.set)
+
+    # The stall: nothing beats, and the record ages past its expiry window.
+    monkeypatch.setattr(run_takeover, "now_wall",
+                        lambda: time.time() + 100 * run_takeover.HEARTBEAT_INTERVAL_S)
+    released = run_takeover.disown_run(run_dir, by="operator", because="storage stalled")
+    assert released["disowned_by"] == "operator"
+    assert run_takeover.beat_state(run_dir) == "lost", "a release this controller did not do"
+
+    # Storage comes back and the thread beats again. This is where it finds out.
+    heartbeat.start()
+    assert told.wait(10), "a disowned controller was never told it lost the directory"
+    assert heartbeat.lost.is_set()
+    heartbeat.stop()
+
+
+def test_the_observers_lock_bound_is_the_one_its_run_configured(tmp_path):
+    """Deleting ``limits=limits`` from ``write_unless_taken_over`` broke no test.
+
+    The observer's refusal is asserted elsewhere, but on the default bound that
+    assertion still holds -- it would just have waited thirty seconds for it,
+    while the run that configured three tenths of a second ticked six times.
+    Green at a hundred times the cost is not a test of the bound. So this one
+    is about the bound: the write runs in a thread with a ceiling on it, and
+    has to come back inside it.
+    """
+    import fcntl
+    import threading
+
+    from rsiplat import run_takeover
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    run_takeover.claim_ownership(run_dir)
+    limits = run_takeover.OwnershipLimits(lock_timeout_s=0.3, lock_poll_s=0.02)
+    outcome = []
+
+    def attempt():
+        started = time.monotonic()
+        try:
+            run_takeover.write_unless_taken_over(run_dir, lambda: None,
+                                                 what="control/monitor_runtime.json", limits=limits)
+            outcome.append(("wrote", time.monotonic() - started))
+        except Exception as error:  # noqa: BLE001 - the kind is the assertion
+            outcome.append((type(error).__name__, time.monotonic() - started))
+
+    held = os.open(run_dir / run_takeover.LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        thread = threading.Thread(target=attempt, name="bounded-write", daemon=True)
+        thread.start()
+        thread.join(10)
+        assert not thread.is_alive(), "still waiting for a lock this run bounded at 0.3s"
+        kind, waited = outcome[0]
+        assert kind == "OwnershipLockTimeout", outcome
+        assert waited < 5, "it waited out a bound this run never configured: %.1fs" % waited
+    finally:
+        fcntl.flock(held, fcntl.LOCK_UN)
+        os.close(held)
+
+
+def test_two_controllers_finishing_at_once_stage_their_own_monitor_result(tmp_path):
+    """A fixed ``monitor_result.tmp`` is one file shared by two controllers.
+
+    Both stage the run's outcome before replacing it under the lock. The
+    predecessor is refused -- the record is the successor's by then -- and on
+    its way out it deletes the file it staged, which under a fixed name is the
+    successor's. The successor's ``os.replace`` then fails on a file that is no
+    longer there, and the run's own outcome is the one thing missing from a
+    directory that has everything else.
+    """
+    from rsiplat.monitoring.runtime import RuntimeObserver
+    run_dir = tmp_path / "run"
+    (run_dir / "control").mkdir(parents=True)
+    host = SimpleNamespace(run_dir=run_dir, monitor_resources=lambda: [],
+                           budget=SimpleNamespace(token_accounting=lambda: {}))
+    staged = []
+
+    def finish():
+        observer = RuntimeObserver(host, interval_s=60)
+        observer._write = lambda **fields: None
+        observer._thread.start()
+
+        def remember(temporary, path):
+            staged.append(temporary)
+            return True
+
+        observer._replace_if_ours = remember
+        observer.close(report={"ok": True})
+        return observer
+
+    first_observer, second_observer = finish(), finish()
+    first, second = staged
+    assert first != second, "two controllers staged the run's outcome under one name"
+    assert first.exists() and second.exists()
+
+    # The refused predecessor cleans up after itself, and only after itself.
+    first_observer._discard(first)
+    assert second.exists(), "the predecessor's cleanup took the successor's staged outcome"
+    second_observer._discard(second)
+
+
+def test_the_command_line_can_report_and_release_ownership(tmp_path, monkeypatch, capsys):
+    """Both of these existed only as Python functions.
+
+    A rescue path reachable only by writing a script is one an operator reaches
+    at the worst possible moment, and the docstring pointed at
+    ``--force-takeover``, which no command line has.
+    """
+    from rsiplat import inbound, run_control, run_takeover
+    run_id = "v02-cli-20261120a"
+    run_dir = tmp_path / run_id
+    (run_dir / "control").mkdir(parents=True)
+    site = {"runs_root": str(tmp_path)}
+    monkeypatch.setattr(run_control, "site_profile",
+                        lambda path=None, repo=None: (Path("site.json"), site))
+    run_takeover.claim_ownership(run_dir)
+    heartbeat = run_takeover.start_heartbeat(run_dir, interval_s=0.2)
+    heartbeat.stop()  # teardown's first statement; then the main thread wedges
+
+    assert inbound.main(["ownership", run_id]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["run_id"] == run_id
+    assert report["verdict"]["reason"] in ("process_alive", "heartbeat_fresh"), report["verdict"]
+    assert report["disownable"] is False
+
+    # A beating run is refused, and a refusal leaves by the same door as every
+    # other answer: one JSON object and a non-zero code.
+    assert inbound.main(["disown", run_id, "--because", "impatience"]) == 1
+    assert "refused" in json.loads(capsys.readouterr().out)
+
+    monkeypatch.setattr(run_takeover, "now_wall",
+                        lambda: time.time() + 100 * run_takeover.HEARTBEAT_INTERVAL_S)
+    assert inbound.main(["disown", run_id, "--because", "wedged in teardown",
+                         "--by", "operator"]) == 0
+    released = json.loads(capsys.readouterr().out)["released"]
+    assert released["disowned_by"] == "operator"
+    assert released["disowned_because"] == "wedged in teardown"
+    assert run_takeover.owner_verdict(run_dir)["reason"] == "released"
+
+
+def test_the_result_is_derived_outside_the_ownership_lock(tmp_path, monkeypatch):
+    """Reverting the staging split broke no test, so here is the one it breaks.
+
+    ``derive_result`` reads the ledger, the monitor's result and every report
+    target. Inside the lock, every beat, claim and release in the directory
+    queues behind all of it.
+    """
+    import fcntl
+    from rsiplat import run_result, run_takeover
+    from rsiplat.run_config import RunConfig, run_from_config
+    from test_run_config import setup_config
+
+    def lock_is_free(run_dir):
+        # flock belongs to the open file description, so this answers "does
+        # this process hold the lock on another descriptor right now".
+        descriptor = os.open(Path(run_dir) / run_takeover.LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(descriptor)
+
+    path, raw = setup_config(tmp_path)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    config = RunConfig.load(path)
+    monkeypatch.setattr("rsiplat.run_config.run_agent_process",
+                        lambda host, spec: {"ok": True, "stop": "agent"})
+    free, derive = [], run_result.derive_result
+    monkeypatch.setattr(run_result, "derive_result",
+                        lambda run_dir, *a, **kw: (free.append(lock_is_free(run_dir)),
+                                                   derive(run_dir, *a, **kw))[1])
+    assert run_from_config(config)["ok"] is True
+    assert free == [True], "the lock was not held while the result was being derived"
+    assert (config.run_dir / run_result.RESULT_FILE).is_file()
+
+
+def test_a_staged_result_cannot_be_mistaken_for_another_controllers(tmp_path):
+    """A pid is not unique across pid namespaces on one node.
+
+    Two controllers can both be pid 7, and the predecessor's cleanup would then
+    delete the successor's staged file -- whose ``os.replace`` fails.
+    """
+    from rsiplat.run_result import RESULT_FILE, stage_result
+    run = tmp_path / "run"
+    (run / "control").mkdir(parents=True)
+    first, target = stage_result(run, {"ok": True})
+    second, same = stage_result(run, {"ok": True})
+    assert first != second and target == same == run / RESULT_FILE
+    assert str(os.getpid()) in first.name and first.name.endswith(".tmp")
+    first.unlink()
+    assert second.is_file(), "deleting one controller's staged file leaves the other's alone"

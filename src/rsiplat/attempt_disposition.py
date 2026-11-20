@@ -49,8 +49,15 @@ RESUMABLE_RUNNING = "resumable_running"
 ORPHANED = "orphaned"
 #: The id was claimed and nothing came of it. Nothing to re-score.
 BURNED = "burned"
-#: The attempt was refused -- at submission, or at finalization -- and the
-#: refusal is on record. It is over, and nobody has to decide anything about it.
+#: The attempt was refused at submission -- by the Monitor or the gate, before
+#: ``backend.evaluate`` -- and the refusal is on record in the trajectory
+#: journal. It is over, and nobody has to decide anything about it.
+#:
+#: A refusal *at finalization* is not this: the Broker does not persist
+#: ``finalized`` / ``rejected`` / ``error``, so it reattaches such a candidate
+#: and finalizes it again, deterministically reaching the same refusal. Saying
+#: it is settled would say the Broker will not touch it, and the Broker will;
+#: it stays :data:`TRUSTED_RECEIPT` with the refusal in its reason.
 SETTLED = "settled"
 
 DISPOSITIONS = (SCORED, TRUSTED_RECEIPT, RESUMABLE_RUNNING, ORPHANED, BURNED, SETTLED)

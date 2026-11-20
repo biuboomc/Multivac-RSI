@@ -103,8 +103,13 @@ def test_an_unbilled_level_has_no_official_receipt_root_to_write_to():
 def _backend(metrics=None, *, fingerprint=None):
     class Adapter:
         def score(self, candidate, target, *, run_dir):
+            context = target["execution_context"]
             Path(run_dir, "scored.json").write_text(
-                json.dumps({"candidate": str(candidate)}) + "\n", encoding="utf-8")
+                json.dumps({"candidate": str(candidate),
+                            # What the evaluator was told this measurement is
+                            # paired with, which is how a test sees it at all.
+                            **({"paired_reference": context["paired_reference"]}
+                               if "paired_reference" in context else {})}) + "\n", encoding="utf-8")
             return EvaluationReceipt(
                 adapter=NAME, evaluator_fingerprint=fingerprint,
                 model_fingerprint=(target["execution_context"]["candidate_sha256"]
@@ -385,9 +390,9 @@ def test_the_evaluator_identity_may_differ_from_the_recorded_one(tmp_path):
 # --------------------------------------------------------------------------
 # one candidate under two labels is evaluated once
 # --------------------------------------------------------------------------
-def _reference(path, digest, label="generation_harness"):
+def _reference(path, digest, label="generation_harness", **extra):
     return DesignatedCandidate(label=label, attempt_id=label, kind=KIND, source_path=path,
-                               recorded_sha256=digest, purpose="reference", reference_id=label)
+                               recorded_sha256=digest, purpose="reference", reference_id=label, **extra)
 
 
 def test_a_second_label_with_the_same_bytes_reuses_the_first_receipt(tmp_path):
@@ -474,3 +479,222 @@ def test_result_and_receipt_readers_show_both_labels_as_one_measurement(tmp_path
     assert rows["generation_harness"]["same_candidate_as"] == "selected"
     assert rows["generation_harness"]["metrics"] == {"score": 0.5}
     assert "same candidate as selected" in rows["generation_harness"]["where"]
+
+
+# --------------------------------------------------------------------------
+# repeated measurements of one label (final.repeats)
+# --------------------------------------------------------------------------
+def test_repeats_of_one_label_are_distinct_sealed_measurements(tmp_path):
+    """Three repeats are three receipts, three attempts and three billed calls."""
+    path, digest = _candidate(tmp_path)
+    final = _session(tmp_path)
+    try:
+        answers = [final.submit_attempt({"kind": KIND}, designated=_designated(path, digest, repeat=index))
+                   for index in (1, 2, 3)]
+        status = final.iteration_status()
+    finally:
+        final.close()
+    assert all(answer["accepted"] and answer["status"] == "completed" for answer in answers)
+    # Not adopted from one another: the same-candidate rule is about two
+    # labels naming one measurement, not one label measured again on purpose.
+    assert not any("same_candidate_as" in answer for answer in answers)
+    assert len({answer["attempt_id"] for answer in answers}) == 3
+    assert (status["billed_calls"], status["completed_attempts"]) == (3, 3)
+    # The first repeat keeps the directory every previous run wrote.
+    root = tmp_path / "run/final_evaluation"
+    assert sorted(item.name for item in root.iterdir()) == [
+        "selected", "selected.repeat-2", "selected.repeat-3"]
+    for label in ("selected", "selected.repeat-2", "selected.repeat-3"):
+        assert _retained_receipt(tmp_path, label)["model_fingerprint"] == digest
+
+
+def test_two_labels_at_one_repeat_index_are_still_one_measurement(tmp_path):
+    """Repeats multiply the measurements; they do not undo the same-candidate rule."""
+    from rsiplat.eval_levels import SAME_CANDIDATE_FILE
+    path, digest = _candidate(tmp_path)
+    final = _session(tmp_path)
+    try:
+        first = final.submit_attempt({"kind": KIND}, designated=_designated(path, digest, repeat=2))
+        second = final.submit_attempt({"kind": KIND}, designated=_reference(path, digest, repeat=2))
+        status = final.iteration_status()
+    finally:
+        final.close()
+    assert "same_candidate_as" not in first
+    assert second["same_candidate_as"] == "selected" and second["metrics"] == first["metrics"]
+    # One measurement, so one billed call, and the adopting label leaves a marker.
+    assert status["billed_calls"] == 1
+    marker = json.loads((tmp_path / "run/final_evaluation/generation_harness.repeat-2"
+                         / SAME_CANDIDATE_FILE).read_text(encoding="utf-8"))
+    # The marker points at the directory repeat 2 wrote, not at the label,
+    # whose own directory holds repeat 1 -- a different measurement.
+    assert marker["same_candidate_as"] == "selected" and marker["receipt_dir"] == "selected.repeat-2"
+
+
+def test_a_repeat_index_outside_its_range_is_refused(tmp_path):
+    path, digest = _candidate(tmp_path)
+    for bad in (0, -1, 33, True, 1.0, "2"):
+        with pytest.raises(ValueError, match="repeat index"):
+            _designated(path, digest, repeat=bad)
+    # The default is the only measurement, and it says nothing extra about itself.
+    assert _designated(path, digest).repeat == 1
+    assert _designated(path, digest).receipt_label == "selected"
+    assert "repeat" not in _designated(path, digest).identity()
+    assert _designated(path, digest, repeat=4).receipt_label == "selected.repeat-4"
+    assert _designated(path, digest, repeat=4).identity()["repeat"] == 4
+
+
+def test_a_repeat_that_adopted_another_label_reads_back_as_that_repeat(tmp_path):
+    """The marker's receipt dir is what readers follow, so repeat k reads repeat k."""
+    from rsiplat.eval_levels import SAME_CANDIDATE_FILE
+    from rsiplat.run_facts import receipts
+    from rsiplat.run_result import _held_out, _Paths
+    run = tmp_path / "run"
+    root = run / "final_evaluation"
+    for name, score in (("selected", 0.5), ("selected.repeat-2", 0.9)):
+        (root / name).mkdir(parents=True)
+        (root / name / "receipt.json").write_text(json.dumps(
+            {"adapter": NAME, "metrics": {"score": score}, "metadata": {"split": "test"}}), encoding="utf-8")
+    (root / "generation_harness").mkdir()
+    (root / "generation_harness" / "receipt.json").write_text(json.dumps(
+        {"adapter": NAME, "metrics": {"score": 0.4}, "metadata": {"split": "test"}}), encoding="utf-8")
+    (root / "generation_harness.repeat-2").mkdir()
+    (root / "generation_harness.repeat-2" / SAME_CANDIDATE_FILE).write_text(json.dumps(
+        {"same_candidate_as": "selected", "receipt_dir": "selected.repeat-2"}), encoding="utf-8")
+    # The reader follows the directory, so the adopting repeat carries repeat
+    # 2's number (0.9), not repeat 1's (0.5).
+    rows = {row["label"]: row for row in receipts(run)}
+    assert rows["generation_harness.repeat-2"]["metrics"] == {"score": 0.9}
+    assert "same candidate as selected" in rows["generation_harness.repeat-2"]["where"]
+    held = _held_out(run, {}, _Paths(run))
+    reference, = held["baselines"]
+    assert reference["label"] == "generation_harness"
+    # Its two measurements are its own repeat 1 and the repeat it adopted.
+    assert reference["repeat_metrics"] == [{"score": 0.4}, {"score": 0.9}]
+    assert reference["repeat_receipts"] == ["final_evaluation/generation_harness/receipt.json",
+                                            "final_evaluation/selected.repeat-2/receipt.json"]
+    # A marker written before the receipt dir was recorded (an older run) still
+    # resolves to the label's own directory, as it always did.
+    (root / "generation_harness.repeat-2" / SAME_CANDIDATE_FILE).write_text(json.dumps(
+        {"same_candidate_as": "selected"}), encoding="utf-8")
+    rows = {row["label"]: row for row in receipts(run)}
+    assert rows["generation_harness.repeat-2"]["metrics"] == {"score": 0.5}
+
+
+def test_a_repeated_label_reads_back_as_the_mean_with_every_repeat_beside_it(tmp_path):
+    """What the run acted on is the mean; the repeats are the evidence for it."""
+    from rsiplat.run_result import _held_out, _Paths
+    run = tmp_path / "run"
+    root = run / "final_evaluation"
+    for name, score in (("selected", 0.2), ("selected.repeat-2", 0.8), ("selected.repeat-3", 0.5),
+                        ("generation_harness", 0.1), ("generation_harness.repeat-2", 0.3),
+                        ("generation_harness.repeat-3", 0.2)):
+        (root / name).mkdir(parents=True)
+        (root / name / "receipt.json").write_text(json.dumps(
+            {"adapter": NAME, "metrics": {"score": score}, "metadata": {"split": "test"}}), encoding="utf-8")
+    finalization = {
+        "repeats": 3,
+        "metrics": {"selected": {"score": 0.5}, "generation_harness": {"score": 0.2}},
+        "metric_spread": {"selected": {"score": {"mean": 0.5, "min": 0.2, "max": 0.8, "range": 0.6, "n": 3}},
+                          "generation_harness": {"score": {"mean": 0.2, "min": 0.1, "max": 0.3,
+                                                           "range": 0.2, "n": 3}}}}
+    held = _held_out(run, finalization, _Paths(run))
+    selected = held["selected"]
+    assert selected["metrics"] == {"score": 0.5} and selected["metrics_are"] == "mean of 3 measurements"
+    assert selected["repeats"] == 3
+    assert selected["repeat_metrics"] == [{"score": 0.2}, {"score": 0.8}, {"score": 0.5}]
+    assert selected["metric_spread"]["score"]["range"] == 0.6
+    # One arm is one baseline, however many times it was measured.
+    baseline, = held["baselines"]
+    assert baseline["label"] == "generation_harness"
+    assert baseline["metrics"] == {"score": 0.2} and baseline["repeats"] == 3
+    assert baseline["repeat_metrics"] == [{"score": 0.1}, {"score": 0.3}, {"score": 0.2}]
+    # and the kept-reference gain is then the two means, not two first repeats.
+    from rsiplat.run_result import _kept_outcome
+    kept = _kept_outcome({"kind": "reference", "reference_id": "generation_harness"}, held)
+    assert kept["gain"] == {"score": pytest.approx(0.3)} and kept["gain_basis"] == "measured"
+    # Without the finalization record the repeats are still read as one label.
+    bare = _held_out(run, {}, _Paths(run))
+    assert bare["selected"]["repeats"] == 3 and "metrics_are" not in bare["selected"]
+    assert bare["selected"]["metrics"] == {"score": 0.2}
+    assert [item["label"] for item in bare["baselines"]] == ["generation_harness"]
+
+
+def test_a_resumed_protocol_restores_the_repeats_it_already_measured(tmp_path):
+    """Resuming part-way through k measurements re-measures only what is missing."""
+    path, digest = _candidate(tmp_path)
+    final = _session(tmp_path)
+    try:
+        before = [final.submit_attempt({"kind": KIND}, designated=_designated(path, digest, repeat=index))
+                  for index in (1, 2)]
+        first_status = final.iteration_status()
+    finally:
+        final.close()
+    sealed = {name: (tmp_path / "run/final_evaluation" / name / "backend_state.json").stat().st_mtime_ns
+              for name in ("selected", "selected.repeat-2")}
+    resumed = _session(tmp_path)
+    try:
+        after = [resumed.submit_attempt({"kind": KIND, "resume": True},
+                                        designated=_designated(path, digest, repeat=index))
+                 for index in (1, 2, 3)]
+        status = resumed.iteration_status()
+    finally:
+        resumed.close()
+    assert first_status["billed_calls"] == 2
+    # The two sealed measurements are restored by their derived attempt ids,
+    # and only the third is measured: three fresh measurements in all, two of
+    # them adopted on the resumed session rather than run again.
+    assert [item["attempt_id"] for item in after[:2]] == [item["attempt_id"] for item in before]
+    assert [item["metrics"] for item in after[:2]] == [item["metrics"] for item in before]
+    assert status["billed_calls"] == 3
+    # Repeat 1 and 2 kept the receipts the first session sealed, untouched;
+    # only repeat 3 was measured on the resumed session.
+    root = tmp_path / "run/final_evaluation"
+    assert {name: (root / name / "backend_state.json").stat().st_mtime_ns for name in sealed} == sealed
+    assert sorted(item.name for item in root.iterdir()) == [
+        "selected", "selected.repeat-2", "selected.repeat-3"]
+
+
+def test_a_pairing_names_a_measurement_that_was_made(tmp_path):
+    """The protocol says which measurement this one is compared against."""
+    path, digest = _candidate(tmp_path)
+    other_root = tmp_path / "gate/frozen_candidates/ref"
+    other_root.mkdir(parents=True)
+    other = other_root / "solver"
+    other.mkdir()
+    (other / "run.sh").write_text("the generation's own harness", encoding="utf-8")
+    other_digest = payload_digest(kind=KIND, answers={}, path=other)
+    final = _session(tmp_path)
+    try:
+        with pytest.raises(EvalBrokerError, match="paired with has not been made"):
+            final.submit_attempt({"kind": KIND},
+                                 designated=_designated(path, digest, paired_with="generation_harness"))
+        # Nothing was claimed or billed by the refusal.
+        assert final.iteration_status()["billed_calls"] == 0
+        final.submit_attempt({"kind": KIND}, designated=_reference(other, other_digest))
+        paired = final.submit_attempt(
+            {"kind": KIND}, designated=_designated(path, digest, paired_with="generation_harness"))
+    finally:
+        final.close()
+    # The pairing is part of the measurement: the evaluator is told which
+    # directory holds the arm this one is compared against.
+    scored = json.loads((tmp_path / "run/final_evaluation/selected/scored.json")
+                        .read_text(encoding="utf-8"))
+    assert scored["paired_reference"] == {
+        "receipt_label": "generation_harness",
+        "run_dir": str(tmp_path / "run/final_evaluation/generation_harness")}
+    assert "paired_reference" not in json.loads(
+        (tmp_path / "run/final_evaluation/generation_harness/scored.json").read_text(encoding="utf-8"))
+    assert paired["accepted"] is True
+
+
+@pytest.mark.parametrize("bad", ["selected", "../other", "with space", "", "a" * 129])
+def test_a_pairing_that_cannot_name_a_receipt_directory_is_refused(tmp_path, bad):
+    path, digest = _candidate(tmp_path)
+    with pytest.raises(ValueError, match="paired_with|paired with itself"):
+        _designated(path, digest, paired_with=bad)
+    # A repeat is paired with that repeat of the other label, never with itself.
+    assert _designated(path, digest, repeat=2, paired_with="generation_harness.repeat-2").identity()[
+        "paired_with"] == "generation_harness.repeat-2"
+    with pytest.raises(ValueError, match="paired with itself"):
+        _designated(path, digest, repeat=2, paired_with="selected.repeat-2")
+    assert "paired_with" not in _designated(path, digest).identity()

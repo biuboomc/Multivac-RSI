@@ -28,8 +28,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat as stat_module
 import tempfile
 from threading import Event, Thread
+import time
 from typing import Callable
 from uuid import uuid4
 
@@ -41,6 +43,21 @@ from rsiplat.driver_service import DriverServiceUnavailable
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 _MAX_ENVELOPE_BYTES = 32 << 20
 _MAX_RESPONSE_BYTES = 64 << 20
+#: What a bridge directory may hold at once in the consumer's own files
+#: (requests, claims, and anything else it wrote), how many requests the Host
+#: serves at once, and how long an unread response stays. A bridge directory
+#: sits on shared storage with no quota of its own, so a bridge that is given
+#: these counts its directory every poll and stops at the first breach.
+#:
+#: They are opt-in: :func:`rsiplat.driver_transport.budgeted_endpoint` passes
+#: them only when a run asks for them (``bridge_limits``), so the consumers
+#: that had no limits -- OSWorld's loop container, WildClawBench's task
+#: container -- keep serving exactly as before.
+BRIDGE_LIMIT_DEFAULTS: dict[str, object] = {"max_files": 64, "max_bytes": 256 << 20, "max_in_flight": 8,
+                                            "response_ttl_s": 600.0}
+_SUBDIRECTORIES = ("requests", "claims", "responses")
+#: Written by the Host when it stops serving, read by the consumer's relay.
+STOP_MARKER = "stopped.json"
 
 
 def _json_object(raw: bytes) -> dict[str, object]:
@@ -87,7 +104,9 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import socket
 import sys
+import threading
 import time
 from uuid import uuid4
 
@@ -95,8 +114,31 @@ config_path, port = sys.argv[1], int(sys.argv[2])
 config = json.loads(Path(config_path).read_text(encoding="utf-8"))
 root = Path(config["root"])
 requests, responses = root / "requests", root / "responses"
+stop_marker = root / "stopped.json"
 api_key, operation, scope = config["api_key"], config["operation"], config["scope_id"]
 deadline_s, max_body = float(config["timeout_s"]), int(config["max_body_bytes"])
+# Limits, and all three are optional: a configuration without them is the relay
+# every consumer had before they existed. They matter where the relay shares a
+# pids limit with an untrusted process: it runs as another uid, a nested
+# container counts every uid's tasks against one limit, and one thread per
+# connection means a process that opens connections and sends nothing (or
+# drips a byte at a time) could hold a thread each until the task deadline and
+# leave nothing for the trusted side.
+#
+#  * max_connections: how many connections are served at once; the rest are
+#    refused with 503 rather than queued behind a thread;
+#  * read_deadline_s: a wall-clock deadline for one whole request, headers
+#    included. A socket timeout alone is not a deadline -- one byte resets it --
+#    so a timer shuts the reading end at the deadline, whatever is arriving;
+#  * watch_stop: read the Host bridge's stop marker and answer 503 at once
+#    instead of waiting out timeout_s.
+max_connections = config.get("max_connections")
+read_deadline_s = config.get("read_deadline_s")
+watch_stop = bool(config.get("watch_stop"))
+max_connections = None if max_connections is None else int(max_connections)
+read_deadline_s = None if read_deadline_s is None else float(read_deadline_s)
+slots = None if max_connections is None else threading.BoundedSemaphore(max_connections)
+refusals = [0, 0.0]
 
 def hand_to_host(descriptor):
     # The Host bridge reads this file as the user that created the bridge
@@ -137,8 +179,38 @@ def error_body(code):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = read_deadline_s  # a per-recv backstop; the timer below is the deadline
     def log_message(self, *args):
         pass
+    def setup(self):
+        BaseHTTPRequestHandler.setup(self)
+        self.watchdog = None
+        if read_deadline_s is not None:
+            # One byte resets a socket timeout, so a client dripping a byte a
+            # second would hold this thread for as long as it liked. This timer
+            # shuts the reading end at the deadline instead; a read in progress
+            # then ends, the request is short, and the handler answers 400.
+            self.watchdog = threading.Timer(read_deadline_s, self.stop_reading)
+            self.watchdog.daemon = True
+            self.watchdog.start()
+    def stop_reading(self):
+        try:
+            self.connection.shutdown(socket.SHUT_RD)
+        except OSError:
+            pass
+    def disarm(self):
+        """Once the request is in, waiting for the Host's answer is not a read deadline."""
+        if self.watchdog is not None:
+            self.watchdog.cancel()
+            self.watchdog = None
+    def finish(self):
+        self.disarm()
+        BaseHTTPRequestHandler.finish(self)
+    def read_body(self, length):
+        try:
+            return self.rfile.read(length)
+        except OSError:  # the deadline shut the reading end, or the peer went away
+            return b""
     def reply(self, status, body, content_type="application/json"):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -166,9 +238,15 @@ class Handler(BaseHTTPRequestHandler):
         length = int(lengths[0])
         if not 0 < length <= max_body:
             self.reply(413, error_body("request_body_limit")); return
-        payload = self.rfile.read(length)
+        payload = self.read_body(length)
         if len(payload) != length:
             self.reply(400, error_body("truncated_request")); return
+        self.disarm()
+        if watch_stop and stop_marker.exists():
+            # The Host bridge stopped serving (a limit breach, or a directory it
+            # could not read). Saying so at once beats a request that sits in
+            # the directory until the deadline and then times out.
+            self.reply(503, error_body("bridge_stopped")); return
         request_id = uuid4().hex
         try:
             write_request(request_id, {"authorization": supplied, "path": self.path,
@@ -193,20 +271,84 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(status, body, content_type)
                 return
             except FileNotFoundError:
+                if watch_stop and stop_marker.exists():
+                    self.reply(503, error_body("bridge_stopped")); return
                 time.sleep(0.02)
             except Exception:
                 self.reply(502, error_body("bridge_response_invalid")); return
         self.reply(504, error_body("bridge_response_timeout"))
 
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+def refuse(connection):
+    """Say 503 before closing: a connection dropped in silence is indistinguishable from a crash."""
+    body = error_body("relay_busy")
+    head = ("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+            "Content-Length: " + str(len(body)) + "\r\nRetry-After: 1\r\nConnection: close\r\n\r\n")
+    try:
+        connection.sendall(head.encode("ascii") + body)
+    except OSError:
+        pass
+    refusals[0] += 1
+    now = time.monotonic()
+    if now - refusals[1] > 5:
+        refusals[1] = now
+        print("relay refused %d connection(s) over its limit of %d" % (refusals[0], max_connections),
+              file=sys.stderr, flush=True)
+
+class Relay(ThreadingHTTPServer):
+    daemon_threads = True
+    def process_request(self, request, client_address):
+        """Refuse the connection rather than start a thread we have no slot for."""
+        if slots is not None and not slots.acquire(blocking=False):
+            refuse(request)
+            self.shutdown_request(request)
+            return
+        try:
+            ThreadingHTTPServer.process_request(self, request, client_address)
+        except BaseException:
+            if slots is not None:
+                slots.release()
+            raise
+    def process_request_thread(self, request, client_address):
+        try:
+            ThreadingHTTPServer.process_request_thread(self, request, client_address)
+        finally:
+            if slots is not None:
+                slots.release()
+
+Relay(("127.0.0.1", port), Handler).serve_forever()
 '''
 
 
+#: What a relay serving an untrusted process is given (``relay_config(limits=True)``):
+#: how many connections it serves at once, the wall-clock deadline for one whole
+#: request, and whether it reads the Host bridge's stop marker. Off by default,
+#: so a configuration without them is the relay every consumer had before.
+RELAY_LIMIT_DEFAULTS: dict[str, object] = {"max_connections": 32, "read_deadline_s": 30.0, "watch_stop": True}
+
+
 def relay_config(*, root: str, api_key: str, operation: str, scope_id: str, timeout_s: float,
-                 max_body_bytes: int = 16 << 20) -> dict[str, object]:
-    """The consumer relay's configuration; write it mode 0600, it holds the scoped token."""
+                 max_body_bytes: int = 16 << 20, limits=None) -> dict[str, object]:
+    """The consumer relay's configuration; write it mode 0600, it holds the scoped token.
+
+    ``limits`` is off by default: the relay then serves every connection that
+    arrives, with no deadline and no stop marker, exactly as it did before the
+    limits existed. A consumer whose untrusted process shares a ``pids_limit``
+    with the relay passes ``True`` (or a mapping of overrides from
+    :data:`RELAY_LIMIT_DEFAULTS`), because one thread per connection is
+    otherwise a way to exhaust that limit.
+    """
+    caps: dict[str, object] = {}
+    if limits:
+        caps = dict(RELAY_LIMIT_DEFAULTS)
+        if limits is not True:
+            if not isinstance(limits, dict):
+                raise ValueError("relay limits must be a boolean or a mapping")
+            unknown = sorted(set(limits) - set(caps))
+            if unknown:
+                raise ValueError("unknown relay limit: " + ", ".join(unknown))
+            caps.update(limits)
     return {"root": root, "api_key": api_key, "operation": "/v1" + operation, "scope_id": scope_id,
-            "timeout_s": timeout_s, "max_body_bytes": max_body_bytes}
+            "timeout_s": timeout_s, "max_body_bytes": max_body_bytes, **caps}
 
 
 class SharedFileDriverBridge:
@@ -215,33 +357,79 @@ class SharedFileDriverBridge:
     The mounted directory is attacker-writable, so it is treated exactly like
     an untrusted network peer: names, file types, sizes, token, operation and
     request bytes are checked before forwarding anything upstream.
+
+    The directory has no quota of its own, so a run may give the bridge
+    limits; with none (the default) it counts nothing and serves whatever
+    arrives, as every consumer did before the limits existed. Given
+    ``max_files`` or ``max_bytes``, every poll it counts the consumer's own
+    files first -- the requests, the claims, and anything else written beside
+    them; the responses are the Host's own and are swept by age instead. More
+    files than ``max_files``, more than ``max_bytes`` in all, a request file
+    larger than an envelope may be, or any directory below the three it made is
+    a breach: the bridge stops serving for good, writes ``stopped.json`` so the
+    consumer's relay answers at once instead of waiting, records the breach in
+    :attr:`limit_breach` and :attr:`stopped`, and calls ``on_limit`` once.
+    ``fault`` tells the caller whose breach it was: ``consumer`` for a limit,
+    ``bridge`` for a directory the Host itself could not read -- which it also
+    records, rather than stopping silently as it once did. Nothing claimed goes
+    upstream after a stop, so a breach stops the billing too. With
+    ``max_in_flight``, at most that many requests are served at once and the
+    rest wait unclaimed; with ``response_ttl_s``, a response nobody read for
+    that long is removed, since a relay that timed out or was killed never
+    comes back for it.
+
+    ``private`` makes the directories ``0700``: only the bridge's own uid (the
+    Host's) may enter them, so a consumer that runs its relay as that uid and
+    its untrusted process as another keeps that process out of the directory
+    altogether. The default stays ``0777`` for consumers that cannot.
     """
 
     def __init__(self, driver, *, api_key: str, scope_id: str, root_parent: str | Path,
                  max_body_bytes: int = 16 << 20, poll_s: float = 0.02,
                  on_failure: Callable[..., None] | None = None,
-                 on_rejection: Callable[..., None] | None = None):
+                 on_rejection: Callable[..., None] | None = None,
+                 on_limit: Callable[..., None] | None = None,
+                 max_files: int | None = None, max_bytes: int | None = None,
+                 max_in_flight: int | None = None, response_ttl_s: float | None = None,
+                 private: bool = False):
         if not api_key or not scope_id:
             raise ValueError("shared driver bridge requires a scoped credential and scope")
         if type(max_body_bytes) is not int or not 1 <= max_body_bytes <= _MAX_ENVELOPE_BYTES:
             raise ValueError("shared driver bridge body limit is invalid")
         if not isinstance(poll_s, (int, float)) or poll_s <= 0:
             raise ValueError("shared driver bridge poll interval is invalid")
+        for name, value, low in (("files", max_files, 1), ("bytes", max_bytes, _MAX_ENVELOPE_BYTES),
+                                 ("in-flight", max_in_flight, 1)):
+            if value is not None and (type(value) is not int or value < low):
+                raise ValueError("shared driver bridge %s limit is invalid" % name)
+        if response_ttl_s is not None and (not isinstance(response_ttl_s, (int, float))
+                                           or isinstance(response_ttl_s, bool) or response_ttl_s <= 0):
+            raise ValueError("shared driver bridge response lifetime is invalid")
+        if type(private) is not bool:
+            raise ValueError("shared driver bridge private flag must be a boolean")
         parent = Path(root_parent)
         if not parent.is_absolute() or parent.is_symlink() or not parent.is_dir():
             raise ValueError("shared driver bridge root parent must be an existing absolute directory")
         self.driver = driver
         self.api_key, self.scope_id = api_key, scope_id
         self.max_body_bytes, self.poll_s = max_body_bytes, float(poll_s)
-        self.on_failure, self.on_rejection = on_failure, on_rejection
+        self.on_failure, self.on_rejection, self.on_limit = on_failure, on_rejection, on_limit
+        self.max_files, self.max_bytes, self.max_in_flight = max_files, max_bytes, max_in_flight
+        self.response_ttl_s = None if response_ttl_s is None else float(response_ttl_s)
+        #: The consumer's breach, for the caller that scores it; ``None`` if the
+        #: bridge stopped for a reason that is not the consumer's doing.
+        self.limit_breach: dict[str, object] | None = None
+        #: Why serving stopped, whosever fault it was; ``None`` while serving.
+        self.stopped: dict[str, object] | None = None
+        mode = 0o700 if private else 0o777
         self.root = Path(tempfile.mkdtemp(prefix="rsiplat-driver-", dir=parent))
         self.requests = self.root / "requests"
         self.claims = self.root / "claims"
         self.responses = self.root / "responses"
         for directory in (self.requests, self.claims, self.responses):
-            directory.mkdir(mode=0o777)
-            directory.chmod(0o777)
-        self.root.chmod(0o777)
+            directory.mkdir(mode=mode)
+            directory.chmod(mode)
+        self.root.chmod(mode)
         self._closed = Event()
         self._thread: Thread | None = None
         self._workers: set[Thread] = set()
@@ -258,14 +446,27 @@ class SharedFileDriverBridge:
         return self
 
     def _safe_file(self, path: Path, *, limit: int) -> bytes:
-        stat_result = path.lstat()
-        if not path.is_file() or path.is_symlink() or stat_result.st_size < 1 or stat_result.st_size > limit:
-            raise ValueError("invalid shared bridge file")
-        flags = os.O_RDONLY
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        descriptor = os.open(path, flags)
+        """Read a regular file of at most ``limit`` bytes, and never block on opening it.
+
+        A consumer that can write the directory can put a named pipe where a
+        request belongs. Opening one blocks until a writer appears, and with an
+        in-flight limit a handful of them would hold every slot for the rest of
+        the session, so the open is non-blocking and the descriptor itself --
+        not a name that may have been replaced since -- decides what was read.
+        """
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
         try:
+            descriptor = os.open(path, flags)
+        except OSError as failure:
+            # A symlink (ELOOP, from O_NOFOLLOW), a device with no reader, a
+            # file that went away: an invalid request file, and a rejection --
+            # not an upstream failure. Letting it reach the generic handler let
+            # whoever can write the directory forge upstream-failure records.
+            raise ValueError("unopenable shared bridge file (%s)" % type(failure).__name__) from None
+        try:
+            opened = os.fstat(descriptor)
+            if not stat_module.S_ISREG(opened.st_mode) or opened.st_size < 1 or opened.st_size > limit:
+                raise ValueError("invalid shared bridge file")
             chunks, size = [], 0
             while True:
                 chunk = os.read(descriptor, min(1 << 20, limit - size + 1))
@@ -317,6 +518,11 @@ class SharedFileDriverBridge:
                 payload = base64.b64decode(encoded.encode("ascii"), validate=True)
                 if not 0 < len(payload) <= self.max_body_bytes:
                     result = self._error(413, "request_body_limit")
+                elif self.stopped is not None:
+                    # Claimed before the bridge stopped, read after. Nothing goes
+                    # upstream once it has stopped, so a breach bounds what the
+                    # consumer can spend as well as what it is served.
+                    result = self._error(409, "bridge_stopped")
                 else:
                     request = _json_object(payload)
                     shape = _request_shape(request)
@@ -374,26 +580,161 @@ class SharedFileDriverBridge:
         with suppress(Exception):
             self._write_response(request_id, result)
 
+    @property
+    def _counting(self) -> bool:
+        return self.max_files is not None or self.max_bytes is not None
+
+    def _census(self) -> dict[str, object] | None:
+        """The first breach of the directory's limits, or None; stops counting at the first one.
+
+        Only the consumer's own files count against it: its requests, its
+        claims, and anything else it wrote beside them. The responses are the
+        Host's own bytes -- :meth:`_sweep` removes the ones nobody read -- so
+        counting them would charge the consumer for the Host's writes.
+
+        Files come and go while this runs: the relay renames a request in, a
+        worker claims one, the relay unlinks a response it has just read. An
+        entry that is already gone never counted for anything, so it is
+        skipped. Before this, its ``FileNotFoundError`` reached the serve loop,
+        which stopped the bridge with no breach, no call and no journal line,
+        and every later request timed out.
+        """
+        files = size = 0
+        for directory in (self.root, self.requests, self.claims, self.responses):
+            counted = directory is not self.responses
+            where = directory.name if directory is not self.root else "."
+            try:
+                entries = list(os.scandir(directory))
+            except FileNotFoundError:
+                continue
+            for entry in entries:
+                if directory is self.root and entry.name in _SUBDIRECTORIES + (STOP_MARKER,):
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        return {"reason": "unexpected_directory", "fault": "consumer", "where": where}
+                    if not counted:
+                        continue
+                    entry_size = entry.stat(follow_symlinks=False).st_size
+                except FileNotFoundError:
+                    continue
+                if directory is self.requests and entry_size > _MAX_ENVELOPE_BYTES:
+                    return {"reason": "request_file_limit", "fault": "consumer", "bytes": entry_size,
+                            "limit": _MAX_ENVELOPE_BYTES}
+                files += 1
+                size += entry_size
+                if self.max_files is not None and files > self.max_files:
+                    return {"reason": "file_count_limit", "fault": "consumer", "files": files,
+                            "limit": self.max_files}
+                if self.max_bytes is not None and size > self.max_bytes:
+                    return {"reason": "byte_limit", "fault": "consumer", "bytes": size, "limit": self.max_bytes}
+        return None
+
+    def _sweep(self, ttl_s: float | None = None) -> None:
+        """Responses nobody read: a relay that timed out, was killed, or never came back.
+
+        They are the Host's own bytes, so they are not the consumer's breach --
+        but the directory is on shared storage with no quota, so they do not
+        stay there for the length of a run either. Once the bridge has stopped,
+        nobody will read any of them (the relay answers 503 from the marker),
+        so the drain uses a zero lifetime.
+        """
+        ttl_s = self.response_ttl_s if ttl_s is None else ttl_s
+        cutoff = time.time() - ttl_s
+        with suppress(OSError):
+            with os.scandir(self.responses) as entries:
+                for entry in entries:
+                    with suppress(OSError):
+                        if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                            os.unlink(entry.path)
+
+    def _mark_stopped(self, breach: dict[str, object]) -> None:
+        """Tell the consumer's relay, so it answers 503 instead of waiting out its deadline."""
+        encoded = json.dumps({key: value for key, value in breach.items() if key in ("reason", "fault")},
+                             separators=(",", ":")).encode("utf-8")
+        temporary = self.root / ("." + STOP_MARKER + "." + uuid4().hex + ".tmp")
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        try:
+            os.write(descriptor, encoded)
+        finally:
+            os.close(descriptor)
+        os.replace(temporary, self.root / STOP_MARKER)
+
+    def _breach(self, breach: dict[str, object]) -> None:
+        """Record why serving stopped, show the consumer, then tell the caller once."""
+        self.stopped = breach
+        if breach.get("fault") == "consumer":
+            self.limit_breach = breach
+        with suppress(OSError):
+            self._mark_stopped(breach)
+        if self.on_limit is not None:
+            with suppress(Exception):
+                self.on_limit(**breach)
+
     def _serve(self) -> None:
         while not self._closed.is_set():
+            breach = None
             try:
-                entries = tuple(self.requests.iterdir())
-            except OSError:
-                break
+                if self._counting:
+                    breach = self._census()
+                if breach is None and self.response_ttl_s is not None:
+                    self._sweep()
+                entries = () if breach is not None else tuple(self.requests.iterdir())
+            except OSError as failure:
+                if self._closed.is_set():
+                    return  # the directory went with close(); that is not a stop worth recording
+                # Not the consumer's breach, and not a silent stop either: an
+                # unreadable bridge directory used to end this loop with no
+                # record at all, and every later request then timed out.
+                self._breach({"reason": "bridge_unreadable", "fault": "bridge", "error": type(failure).__name__})
+                return self._drain()
+            self._workers = {worker for worker in self._workers if worker.is_alive()}
+            fresh = []
             for path in entries:
+                if self.max_in_flight is not None and len(self._workers) + len(fresh) >= self.max_in_flight:
+                    break
                 request_id = path.stem
                 if path.suffix != ".json" or not _REQUEST_ID.fullmatch(request_id):
                     continue
+                if self._counting:
+                    try:
+                        size = path.lstat().st_size
+                    except OSError:
+                        continue
+                    if size > _MAX_ENVELOPE_BYTES:
+                        # It may have arrived after the census; an oversized request is a breach either way.
+                        breach = {"reason": "request_file_limit", "fault": "consumer", "bytes": size,
+                                  "limit": _MAX_ENVELOPE_BYTES}
+                        break
                 claimed = self.claims / path.name
                 try:
                     os.replace(path, claimed)
                 except OSError:
                     continue
+                fresh.append((request_id, claimed))
+            # The breach is recorded before any of this round's requests start,
+            # so nothing claimed in the same round as a breach reaches upstream.
+            if breach is not None:
+                self._breach(breach)
+            for request_id, claimed in fresh:
                 worker = Thread(target=self._handle, args=(request_id, claimed), daemon=True)
                 self._workers.add(worker)
                 worker.start()
+            if breach is not None:
+                return self._drain()
             self._workers = {worker for worker in self._workers if worker.is_alive()}
             self._closed.wait(self.poll_s)
+
+    def _drain(self) -> None:
+        """After a stop: serve nothing, and keep the directory from growing until close().
+
+        The consumer's relay reads ``stopped.json`` and answers 503, so no
+        response written from here on will ever be read -- including the ones
+        in-flight workers are still writing.
+        """
+        while not self._closed.is_set():
+            self._sweep(0)
+            self._closed.wait(max(self.poll_s, 0.05))
 
     def close(self) -> None:
         if self._closed.is_set():
