@@ -130,7 +130,8 @@ def test_osworld_requires_kvm_of_its_container_device_not_of_the_control_host(mo
                "path_to_vm": str(tmp_path / "Ubuntu.qcow2"),
                "container_compute": {"backend": "unit-device", "options": {}},
                "container_unit": {"image": "unit@sha256:" + "3" * 64}}
-    plugin = factory(source="osworld", split="s", driver=_driver(), driver_transport=_transport(), **options)
+    plugin = factory(source="osworld", split="domains_n3_v1", driver=_driver(),
+                     driver_transport=_transport(), **options)
     plugin.configure_compute(device(("container",)))
     with pytest.raises(DeviceRequirementError, match="unit-device.*does not offer device kvm"):
         plugin.prepare(object())

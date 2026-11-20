@@ -7,28 +7,29 @@ scores each candidate on one lease of it (see ``runner.py``).
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 from typing import Mapping, Sequence
+import uuid
 
 from .runner import (
-    DriverEndpoint,
     OsWorldUnitRunner,
     RunnerSettings,
     TARGET_RUNTIME,
     TASK_RECORD_FILE,
     TaskResult,
-    TaskSpec,
+    OsWorldRunnerError,
     aggregate_task_results,
+    assert_egress_for_tasks,
     desktop_env_digest,
-    load_task_profile,
-    parse_task,
-    task_input_manifest,
+    task_record_dirname,
     validate_osworld_harness,
 )
+from .target_serving import ServeSettings, TaskSets, served_target, session_endpoint
 
 
 ADAPTER = "osworld_harness"
@@ -222,6 +223,7 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
         "evaluation.py": _sha256(Path(__file__)),
         "runner.py": _sha256(Path(__file__).with_name("runner.py")),
         "unit_loop.py": _sha256(Path(__file__).with_name("unit_loop.py")),
+        "target_serving.py": _sha256(Path(__file__).with_name("target_serving.py")),
         "rsiplat/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
         "rsiplat/compute/containers.py": _sha256(Path(containers.__file__)),
         "rsiplat/compute/egress.py": _sha256(Path(egress.__file__)),
@@ -237,6 +239,16 @@ def runner_settings_and_driver(driver: Mapping[str, object], driver_transport: M
     from rsiplat.agent_driver import AgentDriverSpec
     from rsiplat.driver_transport import validate_transport
 
+    # The loop sends a body it builds itself, so a per-request template
+    # option in the driver would be read by nothing and would be mistaken for
+    # the suppression that actually lives in ``serve.server_args``. Named
+    # rather than left to the dataclass's own unexpected-keyword error, which
+    # says nothing about where the setting belongs.
+    for name in ("chat_template_kwargs", "extra_body", "default_chat_template_kwargs"):
+        if name in driver:
+            raise ValueError("an OSWorld driver sends a fixed chat-completions body and carries no "
+                             + name + ": a served target's chat template defaults belong in "
+                             "serve.server_args, and an external target's in its own deployment")
     spec = AgentDriverSpec(**dict(driver))
     if spec.kind != "openai_compatible" or spec.api_protocol != "chat_completions":
         raise ValueError("OSWorld visual evaluation requires an OpenAI-compatible chat-completions driver")
@@ -335,26 +347,135 @@ def container_lease(container_host, unit: Mapping[str, object], *, label: str = 
         compute.release(lease)
 
 
-class OsWorldHarnessScorer:
-    """One container-device lease and one scoped model endpoint for one candidate's complete score."""
+@contextmanager
+def container_leases(container_host, unit: Mapping[str, object], *, count: int,
+                     label: str = "osworld"):
+    """``count`` leases on the container device, every one released whatever happens.
 
-    def __init__(self, host, *, source_root: str | Path, tasks: Sequence[TaskSpec], settings: RunnerSettings,
-                 input_manifest: Mapping[str, object], driver: Mapping[str, object],
-                 driver_transport: Mapping[str, object], forbidden_agent_root: str | Path | None = None,
+    Plan B: concurrency is more units of the same shape rather than a bigger
+    unit. One task holds one nested VM and one loop container beside it, and
+    the device's CPU and memory bounds are per unit, so N tasks at once is N
+    units -- 8 CPU and 16 GiB each, four at a time in a formal run.
+
+    The leases are requested one after another, so N of them wait N times in
+    the worst case. That is the cost of asking the scheduler for the units
+    separately, and it is paid once a round rather than once a task.
+    """
+    if type(count) is not int or count < 1:
+        raise ValueError("OSWorld concurrency must be a positive integer")
+    with ExitStack() as stack:
+        yield [stack.enter_context(container_lease(container_host, unit,
+                                                   label=label + "-" + str(index + 1)))
+               for index in range(count)]
+
+
+class MergedRunner:
+    """The counters and the timings of several runners, as one round's receipt reads them.
+
+    A round's receipt reports what the round did, not what one of its units
+    did, so the per-runner counters are summed and the per-task timings
+    concatenated. The order of the timings is the order the tasks finished,
+    which is no longer the task set's order -- each entry stands on its own.
+    """
+
+    _COUNTERS = ("records_written", "records_failed", "trajectories_written",
+                 "trajectories_failed", "trajectory_steps")
+
+    def __init__(self, runners):
+        self.timings = [item for runner in runners for item in getattr(runner, "timings", ())]
+        for name in self._COUNTERS:
+            setattr(self, name, sum(int(getattr(runner, name, 0)) for runner in runners))
+
+
+def evaluate_in_parallel(runners, harness_path, tasks, endpoint, *, record_dir=None,
+                         trajectory_root=None):
+    """Every task once, spread over the runners, returned in the task set's own order.
+
+    A share that raises fails the round. That is deliberate: a round missing
+    some of its tasks is not the measurement the protocol describes, and an
+    aggregate over the tasks that happened to finish would be a different
+    quantity wearing the same name.
+    """
+    runners, tasks = list(runners), list(tasks)
+    # Passed only when there is one: an evaluator that exports no trajectory
+    # calls ``evaluate`` exactly as it did before this function existed.
+    extra = {} if trajectory_root is None else {"trajectory_root": trajectory_root}
+    if len(runners) == 1 or len(tasks) <= 1:
+        return runners[0].evaluate(harness_path, tasks, endpoint, record_dir=record_dir, **extra)
+    shares = [tasks[index::len(runners)] for index in range(len(runners))]
+    done: dict[str, object] = {}
+    with ThreadPoolExecutor(max_workers=len(runners)) as pool:
+        futures = [pool.submit(runner.evaluate, harness_path, share, endpoint,
+                               record_dir=record_dir, **extra)
+                   for runner, share in zip(runners, shares) if share]
+        for share, future in zip([share for share in shares if share], futures):
+            for task, result in zip(share, future.result()):
+                done[task_record_dirname(task)] = result
+    missing = [task_record_dirname(task) for task in tasks if task_record_dirname(task) not in done]
+    if missing:
+        raise OsWorldRunnerError("osworld_round_incomplete")
+    return [done[task_record_dirname(task)] for task in tasks]
+
+
+def concurrency_option(value: object, *, transport: Mapping[str, object]) -> int:
+    """How many task units a round runs at once, validated against the transport.
+
+    A ``shared_file`` endpoint is bound to one lease's own Host-shared mount
+    (``session_endpoint``), so a second unit would have no bridge to read. The
+    27B profiles use a TCP endpoint, where one metered endpoint serves every
+    unit.
+    """
+    if value is None:
+        return 1
+    if type(value) is not int or value < 1:
+        raise ValueError("OSWorld concurrency must be a positive integer: how many task units a "
+                         "round runs at once, 1 for one at a time")
+    if value > 1 and dict(transport).get("delivery") == "shared_file":
+        raise ValueError("an OSWorld round with a shared-file endpoint runs one task unit at a "
+                         "time: the bridge is one lease's own mount")
+    return value
+
+
+class OsWorldHarnessScorer:
+    """One container-device lease and one scoped target endpoint for one candidate's score.
+
+    The target the desktop Agent runs on is either an endpoint the run
+    configuration names -- an external API -- or, when the configuration
+    declares ``serve``, a model this evaluator serves on a GPU lease of its own
+    for the duration of a round (``target_serving.served_target``). The second
+    is what it takes to measure a harness candidate on a model this cluster
+    holds rather than on a vendor API, which is what the acceptance matrix asks
+    for: the harness variant and the weights variant of one task must measure
+    one model.
+    """
+
+    def __init__(self, host, *, source_root: str | Path, task_sets: TaskSets, settings: RunnerSettings,
+                 driver: Mapping[str, object], driver_transport: Mapping[str, object],
+                 serve: ServeSettings | None = None, served_weights: str | Path | None = None,
+                 forbidden_agent_root: str | Path | None = None,
                  runner_factory=OsWorldUnitRunner, container_host=None,
-                 container_unit: Mapping[str, object] | None = None):
+                 container_unit: Mapping[str, object] | None = None,
+                 concurrency: int = 1):
         self.host = host
+        #: How many task units a round runs at once; see ``container_leases``.
+        self.concurrency = concurrency
         self.container_host = container_host
         self.container_unit = dict(container_unit or {})
         self.source_root = Path(source_root).resolve()
-        self.tasks = tuple(tasks)
+        self.task_sets = task_sets
         self.settings = settings
-        self.input_manifest = dict(input_manifest)
         self.driver = dict(driver)
         self.driver_transport = dict(driver_transport)
+        self.serve = serve
+        self.served_weights = Path(served_weights).resolve() if served_weights is not None else None
+        if (self.serve is None) != (self.served_weights is None):
+            raise ValueError("serving an OSWorld target needs both the serve declaration and its weights")
         self.forbidden_agent_root = Path(forbidden_agent_root).resolve() if forbidden_agent_root is not None else None
         self.runner_factory = runner_factory
         self.baseline_reference: Path | None = None
+        #: Per-round serving facts, for the receipt's metadata; empty when the
+        #: target is an endpoint the configuration named.
+        self.last_serving: dict[str, object] = {}
 
     def candidate_digest(self, path: str | Path) -> str:
         from rsiplat.monitor import payload_digest
@@ -362,35 +483,23 @@ class OsWorldHarnessScorer:
         validate_osworld_harness(path)
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
 
-    def _assert_inputs_unchanged(self) -> None:
-        actual = task_input_manifest(self.tasks)
-        if actual != self.input_manifest:
-            raise ValueError("OSWorld task input manifest differs from evaluator preparation")
-        for task in self.tasks:
-            # parse_task also compares the selected file digest and eligibility
-            # metadata without returning the task instruction to the receipt.
-            if parse_task(self.source_root, {"category": task.category, "task_id": task.task_id,
-                                              "task_path": task.task_path, "sha256": task.sha256}) != task:
-                raise ValueError("OSWorld task source changed after evaluator preparation")
+    def _assert_inputs_unchanged(self, split: str) -> None:
+        self.task_sets.assert_unchanged(self.source_root, split)
 
     @contextmanager
-    def _session_driver(self, compute=None, lease=None):
-        from rsiplat.agent_driver import AgentDriverSpec
-        from rsiplat.driver_transport import budgeted_endpoint
+    def _target(self, *, purpose: str, split: str):
+        """The target's base URL for one round, and the facts a receipt keeps about it."""
+        if self.serve is None:
+            yield None, {}
+            return
+        label = "osworld-harness-" + uuid.uuid4().hex[:10]
+        with served_target(self.host, self.serve, self.served_weights, label=label,
+                           journal_fields={"purpose": purpose, "split": split}) as (base_url, facts):
+            yield base_url, facts
 
-        spec = AgentDriverSpec(**self.driver)
-        shared = {}
-        if self.driver_transport.get("delivery") == "shared_file":
-            # The lease's own Host-shared mount carries the bridge; nothing site-specific.
-            shared = {"shared_root": compute.host_mount_path(lease),
-                      "consumer_shared_root": compute.agent_mount_path(lease)}
-        with budgeted_endpoint(self.host, spec, self.driver_transport, purpose=ADAPTER, **shared) as endpoint:
-            yield DriverEndpoint(endpoint.base_url, endpoint.api_key, endpoint.model, spec.timeout_s,
-                                 scope_id=endpoint.scope_id, operation=endpoint.operation,
-                                 transport=endpoint.delivery, bridge_root=endpoint.bridge_root)
-
-    def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path) -> list[TaskResult]:
-        """Every task of one candidate, each leaving its record in this round's ``run_dir``."""
+    def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path,
+                 split: str) -> list[TaskResult]:
+        """Every task of one split for one candidate, each leaving its record in ``run_dir``."""
         candidate = Path(candidate).resolve()
         self.candidate_digest(candidate)
         if baseline:
@@ -398,23 +507,35 @@ class OsWorldHarnessScorer:
                 raise ValueError("baseline must be the Host-bound OSWorld target harness reference")
         elif self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
-        self._assert_inputs_unchanged()
+        self._assert_inputs_unchanged(split)
         if self.container_host is None:
             raise RuntimeError("OSWorld scorer has no container device bound")
-        with container_lease(self.container_host, self.container_unit) as (compute, lease, boxes), \
-                self._session_driver(compute, lease) as endpoint:
-            runner = self.runner_factory(self.settings, source_root=self.source_root, containers=boxes)
-            return runner.evaluate(candidate, self.tasks, endpoint, record_dir=Path(run_dir))
+        purpose = "reference" if baseline else "candidate"
+        tasks = self.task_sets.of(split)
+        with self._target(purpose=purpose, split=split) as (base_url, facts), \
+                container_leases(self.container_host, self.container_unit,
+                                 count=self.concurrency) as leases:
+            compute, lease, _ = leases[0]
+            with session_endpoint(self.host, self.driver, self.driver_transport, base_url=base_url,
+                                  model=None if self.serve is None else self.serve.served_model,
+                                  purpose=ADAPTER, compute=compute, lease=lease) as endpoint:
+                self.last_serving = ({**facts, "purpose": purpose, "split": split,
+                                      "concurrency": len(leases)} if facts else {})
+                runners = [self.runner_factory(self.settings, source_root=self.source_root,
+                                               containers=boxes) for _, _, boxes in leases]
+                return evaluate_in_parallel(runners, candidate, tasks, endpoint,
+                                            record_dir=Path(run_dir))
 
 
 class OsWorldHarnessAdapter:
     name = ADAPTER
 
-    def __init__(self, scorer: OsWorldHarnessScorer, *, fingerprint: str, split: str,
-                 baseline_receipt_path: Path | None = None):
+    def __init__(self, scorer: OsWorldHarnessScorer, *, fingerprint: str, splits: Sequence[str],
+                 gate_split: str, baseline_receipt_path: Path | None = None):
         self.scorer = scorer
         self.fingerprint = fingerprint
-        self.split = split
+        self.splits = tuple(splits)
+        self.gate_split = gate_split
         self.baseline_receipt_path = baseline_receipt_path
         self._receipt = None
 
@@ -431,8 +552,15 @@ class OsWorldHarnessAdapter:
         """The reference round's own receipt, checked to be this protocol's."""
         if self.baseline_receipt_path is None or not self.baseline_receipt_path.is_file():
             raise ValueError("OSWorld candidate evaluation requires a completed baseline receipt")
-        return self._checked_reference(
+        baseline = self._checked_reference(
             json.loads(self.baseline_receipt_path.read_text(encoding="utf-8")), "baseline receipt")
+        if baseline.get("metadata", {}).get("split") != self.gate_split:
+            # ``checked_reference_receipt`` verifies the protocol and the bound
+            # reference, and neither of those says which split the receipt was
+            # measured on. A gate comparison against a receipt from another
+            # split is not a comparison, so this check stays.
+            raise ValueError("OSWorld baseline receipt was measured on another split")
+        return baseline
 
     def _paired_round(self, context: Mapping[str, object]):
         """The reference measurement this one is paired with, as (round dir, receipt)."""
@@ -451,17 +579,25 @@ class OsWorldHarnessAdapter:
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path):
         from rsiplat.adapters import EvaluationReceipt
 
-        if target.get("split") != self.split:
-            raise ValueError("configured OSWorld split differs from the bound task set")
+        split = str(target.get("split") or "")
+        if split not in self.splits:
+            raise ValueError("configured OSWorld split differs from the bound task sets")
         context = target.get("execution_context", {})
         if not isinstance(context, Mapping):
             raise ValueError("OSWorld evaluation execution context must be an object")
         reference = context.get("purpose") == "reference"
         candidate_path = Path(candidate)
-        results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir)
+        results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir, split=split)
         metrics = aggregate_task_results(results)
         paired_tasks = None
-        if reference:
+        gain_basis = "gate_split_reference"
+        if split != self.gate_split:
+            # A held-out split has no reference round of its own: its arms are
+            # compared with each other. So neither gain is written at all --
+            # 0.0 would be read as "no change" when the fact is "not
+            # measured", and a receipt cannot tell those two apart afterwards.
+            gain_basis = "none: a held-out split's arms are compared with each other"
+        elif reference:
             metrics["overall_score_gain"] = 0.0
             # The reference is the arm everything is measured against, so its
             # own paired gain is zero by construction; promotion subtracts it.
@@ -483,15 +619,18 @@ class OsWorldHarnessAdapter:
             str(Path(run_dir) / "receipt.json"),
             {"tasks": len(results), "scored_tasks": sum(item.scored for item in results),
              "agent_errors": sum(item.error is not None for item in results),
+             "timed_out_tasks": sum(item.timed_out for item in results),
              "task_records": task_record_count(run_dir),
-             "purpose": "reference" if reference else "candidate", "split": self.split,
+             "purpose": "reference" if reference else "candidate", "split": split,
+             "gain_basis": gain_basis,
              **({} if paired_tasks is None else {"paired_scored_tasks": paired_tasks}),
+             **({"serving": dict(serving)} if (serving := getattr(self.scorer, "last_serving", None)) else {}),
              "outcomes": task_outcomes(results)},
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)
         Path(run_dir, "receipt.json").write_text(json.dumps(asdict(receipt), ensure_ascii=False, indent=2) + "\n",
                                                    encoding="utf-8")
-        if reference and self.baseline_receipt_path is not None:
+        if reference and split == self.gate_split and self.baseline_receipt_path is not None:
             self.baseline_receipt_path.parent.mkdir(parents=True, exist_ok=True)
             self.baseline_receipt_path.write_text(json.dumps(asdict(receipt), ensure_ascii=False, indent=2) + "\n",
                                                    encoding="utf-8")
@@ -506,29 +645,50 @@ class OsWorldHarnessAdapter:
         return {"metrics": {name: value for name, value in receipt.metrics.items() if name in names}}
 
 
-def register_osworld_evaluation(registry, *, scorer: OsWorldHarnessScorer, fingerprint: str, split: str,
-                                baseline_receipt_path: Path) -> str:
-    from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+def evaluation_capabilities():
+    """The capabilities of the backend :func:`register_osworld_evaluation` registers.
 
-    allowed = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate", "agent_error_rate"}
+    Declared so the launch check can refuse a target this backend would refuse,
+    before any lease (``rsiplat.evaluation_preflight``).
+    """
+    from rsiplat.evaluation_backend import EvaluationCapabilities
+
+    return EvaluationCapabilities(name=ADAPTER, modalities=frozenset({"agent", "vision"}),
+                                  candidate_kinds=frozenset({CANDIDATE_KIND}))
+
+
+def evaluation_fields() -> dict[str, object]:
+    """The capability fields :meth:`OsWorldHarnessEvaluation.prepare` sets on the target."""
+    return {"adapter": ADAPTER, "candidate_kind": CANDIDATE_KIND, "execution_mode": "async",
+            "required_capabilities": ["asynchronous"],
+            "backend_api_version": "rsiplat.evaluation_backend.v1"}
+
+
+def register_osworld_evaluation(registry, *, scorer: OsWorldHarnessScorer, fingerprint: str,
+                                splits: Sequence[str], gate_split: str,
+                                baseline_receipt_path: Path) -> str:
+    from rsiplat.evaluation_backend import ThreadedEvaluationBackend
+
+    allowed = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate",
+               "agent_error_rate"}
+    splits = tuple(splits)
 
     def adapter(target):
         if target.get("adapter") != ADAPTER or target.get("candidate_kind") != CANDIDATE_KIND:
             raise ValueError("configured OSWorld adapter or candidate kind differs from the bound evaluator")
-        if target.get("split") != split:
+        if target.get("split") not in splits:
             raise ValueError("configured OSWorld split differs from the bound evaluator")
         if target.get("evaluator_runtime", {}).get("fingerprint") != fingerprint:
             raise ValueError("OSWorld evaluator fingerprint differs from the bound protocol")
         if any(metric.get("id") not in allowed for metric in target.get("metrics", ())):
             raise ValueError("unsupported OSWorld metric")
-        return OsWorldHarnessAdapter(scorer, fingerprint=fingerprint, split=split,
+        return OsWorldHarnessAdapter(scorer, fingerprint=fingerprint, splits=splits,
+                                     gate_split=gate_split,
                                      baseline_receipt_path=baseline_receipt_path)
 
     def backend(target):
         adapter(target)
-        return ThreadedEvaluationBackend(adapter, EvaluationCapabilities(
-            name=ADAPTER, modalities=frozenset({"agent", "vision"}), candidate_kinds=frozenset({CANDIDATE_KIND}),
-        ))
+        return ThreadedEvaluationBackend(adapter, evaluation_capabilities())
 
     registry.register("evaluation", ADAPTER, adapter)
     registry.register("evaluation_backend", ADAPTER, backend)
@@ -547,14 +707,19 @@ class OsWorldHarnessEvaluation:
     def __init__(self, *, source: str, split: str, driver: Mapping[str, object],
                  driver_transport: Mapping[str, object], vm_image: str, env_image: str, path_to_vm: str,
                  container_compute: Mapping[str, object], container_unit: Mapping[str, object],
-                 task_profile: str = "domains_n3_v1", target_runtime: str = TARGET_RUNTIME,
+                 concurrency: int | None = None,
+                 task_profiles: Sequence[str] = ("domains_n3_v1",), target_runtime: str = TARGET_RUNTIME,
                  provider_name: str = "docker", screen_width: int = 1920, screen_height: int = 1080,
-                 max_steps: int = 15, task_timeout_s: int = 900, model_timeout_s: int = 120,
+                 max_steps: int = 15, task_timeout_s: int = 900, task_setup_timeout_s: int = 300, model_timeout_s: int = 120,
                  model_max_tokens: int = 4096, action_pause_s: float = 1.0, enable_proxy: bool = False,
                  vm_cpus: int = 4, vm_ram_gb: int = 4, vm_mem_gb: int = 6, vm_disk_size_gb: int = 32,
                  vm_ready_timeout_s: int = 600, env_cpus: float = 2.0, env_mem_gb: int = 4,
                  network: str = "default", relay_port: int = 18790, max_invalid_replies: int | None = None,
-                 egress: Mapping[str, object] | None = None):
+                 temperature: float = 0.0, top_p: float | None = None, top_k: int | None = None,
+                 min_p: float | None = None, presence_penalty: float | None = None,
+                 history_steps: int = 0,
+                 egress: Mapping[str, object] | None = None, serve: Mapping[str, object] | None = None,
+                 served_model_source: str | None = None, served_model_revision: str | None = None):
         if not isinstance(source, str) or not source or "/" in source:
             raise ValueError("OSWorld source must name one configured source")
         if not isinstance(split, str) or not split:
@@ -562,29 +727,75 @@ class OsWorldHarnessEvaluation:
         if target_runtime != TARGET_RUNTIME:
             raise ValueError("OSWorld evaluator supports only target_runtime=osworld")
         self.source_name, self.split, self.target_runtime = source, split, target_runtime
-        self.task_profile = load_task_profile(task_profile)
+        self.task_sets = TaskSets.load(task_profiles, gate=split)
+        # Plan B: concurrency is more task units of the same shape. The
+        # transport decides whether more than one is possible at all, so it
+        # is validated here, where both are known.
+        self._concurrency_asked = concurrency
         self.settings, self.driver, self.driver_transport = runner_settings_and_driver(
             driver, driver_transport, vm_image=vm_image, env_image=env_image, path_to_vm=path_to_vm,
             provider_name=provider_name, screen_width=screen_width, screen_height=screen_height,
-            max_steps=max_steps, task_timeout_s=task_timeout_s, model_timeout_s=model_timeout_s,
+            max_steps=max_steps, task_timeout_s=task_timeout_s,
+            task_setup_timeout_s=task_setup_timeout_s, model_timeout_s=model_timeout_s,
             model_max_tokens=model_max_tokens, action_pause_s=action_pause_s, enable_proxy=enable_proxy,
             vm_cpus=vm_cpus, vm_ram_gb=vm_ram_gb, vm_mem_gb=vm_mem_gb, vm_disk_size_gb=vm_disk_size_gb,
             vm_ready_timeout_s=vm_ready_timeout_s, env_cpus=env_cpus, env_mem_gb=env_mem_gb, network=network,
-            relay_port=relay_port, max_invalid_replies=max_invalid_replies, egress=egress)
+            relay_port=relay_port, max_invalid_replies=max_invalid_replies,
+            temperature=temperature, top_p=top_p, top_k=top_k, min_p=min_p,
+            presence_penalty=presence_penalty, history_steps=history_steps, egress=egress)
+        # A served target: the model is this cluster's, not a vendor's. Both are
+        # the same contract to the loop -- one OpenAI-compatible endpoint behind
+        # the Host's metered proxy -- so only where it comes from differs.
+        if (serve is None) != (served_model_source is None):
+            raise ValueError("a served OSWorld target needs both serve and served_model_source")
+        self.serve = None if serve is None else ServeSettings(
+            **{"served_model": self.driver["model"], **dict(serve)})
+        self.served_model_source = served_model_source
+        self.served_model_revision = served_model_revision
+        if served_model_revision is not None and (not isinstance(served_model_revision, str)
+                                                  or not served_model_revision):
+            raise ValueError("OSWorld served_model_revision must be a non-empty string")
         self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
                                                                               settings=self.settings)
         self.resolver = None
         self.container_backend = None
         self.container_host = None
         self.source_root: Path | None = None
-        self.tasks: tuple[TaskSpec, ...] = ()
-        self.input_manifest: Mapping[str, object] = {}
+        self.served_weights: Path | None = None
         self.desktop_env_sha256 = ""
         self.fingerprint = ""
         self.scorer: OsWorldHarnessScorer | None = None
 
     def configure_compute(self, resolver):
         self.resolver = resolver
+
+    @staticmethod
+    def evaluation_capabilities():
+        return evaluation_capabilities()
+
+    @staticmethod
+    def evaluation_fields():
+        return evaluation_fields()
+
+    def required_gpu_leases(self):
+        """A served target holds one deploy lease per round; an external one holds none."""
+        return [] if self.serve is None else [
+            {"gpu": self.serve.gpu, "role": "deploy", "label": "the target model served for one round"}]
+
+    @staticmethod
+    def required_candidate_producer():
+        """A harness tree, written by the Agent in its own workspace."""
+        return "agent"
+
+    @property
+    def concurrency(self) -> int:
+        """How many task units a round runs at once, as this transport allows.
+
+        Read off the validated transport rather than stored at construction,
+        because the degree a ``shared_file`` endpoint allows is one and the
+        transport is built further down this same constructor.
+        """
+        return concurrency_option(self._concurrency_asked, transport=self.driver_transport)
 
     def prepare(self, context):
         # Refused here, before any source, proxy or lease exists.
@@ -594,21 +805,31 @@ class OsWorldHarnessEvaluation:
         if not (source / "evaluation_examples" / "examples").is_dir():
             raise ValueError("OSWorld source lacks evaluation_examples/examples/")
         pinned = (context.source_pins.get(self.source_name) or {}).get("git_commit")
-        if pinned != self.task_profile["upstream_git_commit"]:
+        if pinned != self.task_sets.upstream_commit():
             raise ValueError("OSWorld task profile and configured source pin differ")
-        self.tasks = tuple(parse_task(source, entry) for entry in self.task_profile["selection"])
+        if self.serve is not None:
+            weights = Path(self.served_model_source).resolve()
+            if not weights.is_dir() or not (weights / "config.json").is_file():
+                raise ValueError("a served OSWorld target needs the model checkpoint directory")
+            self.served_weights = weights
+        self.task_sets.parse(source)
+        # Before any lease: a split whose tasks need the internet in a unit
+        # that has none can only produce hangs and agent errors.
+        self.egress_tasks = {split: assert_egress_for_tasks(self.task_sets.of(split),
+                                                            self.settings.egress, split=split)
+                             for split in self.task_sets.splits}
         self.source_root = source
-        self.input_manifest = task_input_manifest(self.tasks)
         self.desktop_env_sha256 = desktop_env_digest(source)
         evaluation = context.package.host.run_intent.evaluation
         if (evaluation.get("baseline") or {}).get("reference_id") != "generation_harness":
             raise ValueError("OSWorld evaluation requires the generation_harness baseline")
         protocol = {
             "source": _safe_source_pin(context.source_pins.get(self.source_name)),
-            "target_runtime": self.target_runtime, "split": self.split,
-            "task_profile": {key: self.task_profile[key] for key in ("id", "sha256", "upstream_git_commit")},
-            "input_manifest": self.input_manifest, "runner": self.settings.protocol(),
+            "target_runtime": self.target_runtime, "splits": self.task_sets.protocol(),
+            "runner": self.settings.protocol(),
             "desktop_env_sha256": self.desktop_env_sha256,
+            "serve": None if self.serve is None else self.serve.protocol(),
+            "served_model_revision": self.served_model_revision,
             # ``reasoning_allowance`` adds hidden-thinking tokens to the
             # caller's visible limit, so two rounds that differ only in it are
             # two protocols: the target had more room to think in one of them.
@@ -622,12 +843,13 @@ class OsWorldHarnessEvaluation:
         if not any(metric.get("id") == "overall_score_gain" for metric in metrics):
             metrics.append({"id": "overall_score_gain", "direction": "maximize", "public": True})
         return {
-            "adapter": ADAPTER, "split": self.split, "candidate_kind": CANDIDATE_KIND,
-            "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
-            "required_capabilities": ["asynchronous"], "metrics": metrics,
+            **evaluation_fields(), "split": self.split, "metrics": metrics,
             "evaluator_runtime": {"fingerprint": self.fingerprint, "target_runtime": self.target_runtime,
-                                  "task_profile": self.task_profile["id"], "provider_name": self.settings.provider_name,
-                                  "vm_image": self.settings.vm_image, "env_image": self.settings.env_image},
+                                  "task_profiles": list(self.task_sets.splits),
+                                  "gate_split": self.task_sets.gate,
+                                  "provider_name": self.settings.provider_name,
+                                  "vm_image": self.settings.vm_image, "env_image": self.settings.env_image,
+                                  **({} if self.serve is None else {"serve_image": self.serve.image})},
             "baseline": {"required": True, "reference_id": "generation_harness",
                          "comparison": "generation_harness", "metric": "overall_score"},
         }
@@ -637,23 +859,25 @@ class OsWorldHarnessEvaluation:
             raise RuntimeError("OSWorld evaluator has not prepared its source")
         private = Path(context.private_dir)
         (private / "osworld_protocol.json").write_text(json.dumps({
-            "fingerprint": self.fingerprint, "task_profile": self.task_profile,
-            "input_manifest": self.input_manifest,
+            "fingerprint": self.fingerprint, "splits": self.task_sets.protocol(),
+            "serve": None if self.serve is None else self.serve.protocol(),
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return {"candidate_kind": CANDIDATE_KIND, "generation_reference": "generation_harness",
-                "target_runtime": self.target_runtime, "task_profile": self.task_profile["id"],
-                "task_count": len(self.tasks)}
+                "target_runtime": self.target_runtime, **self.task_sets.freeze_record()}
 
     def bind(self, context, registry, workspace):
         if self.source_root is None or not self.fingerprint:
             raise RuntimeError("OSWorld evaluator was not prepared")
         self.container_host = bind_container_host(context, self.container_backend, self.container_unit)
-        self.scorer = OsWorldHarnessScorer(context.host, source_root=self.source_root, tasks=self.tasks,
-                                           settings=self.settings, input_manifest=self.input_manifest,
+        self.scorer = OsWorldHarnessScorer(context.host, source_root=self.source_root,
+                                           task_sets=self.task_sets, settings=self.settings,
                                            driver=self.driver, driver_transport=self.driver_transport,
+                                           serve=self.serve, served_weights=self.served_weights,
                                            forbidden_agent_root=workspace, container_host=self.container_host,
-                                           container_unit=self.container_unit)
-        register_osworld_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint, split=self.split,
+                                           container_unit=self.container_unit,
+                                           concurrency=self.concurrency)
+        register_osworld_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint,
+                                    splits=self.task_sets.splits, gate_split=self.task_sets.gate,
                                     baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json")
 
     def reference_bound(self, reference_id, path):
@@ -676,7 +900,9 @@ class OsWorldHarnessEvaluation:
 
 __all__ = [
     "ADAPTER", "CANDIDATE_KIND", "OsWorldHarnessAdapter", "OsWorldHarnessEvaluation", "OsWorldHarnessScorer",
-    "REQUIRED_DEVICES", "bind_container_host", "container_device_config", "container_lease",
-    "create_container_backend", "evaluator_fingerprint", "pin_runner_images", "register_osworld_evaluation",
+    "MergedRunner", "REQUIRED_DEVICES", "bind_container_host", "concurrency_option",
+    "container_device_config", "container_lease", "container_leases", "evaluate_in_parallel",
+    "create_container_backend", "evaluation_capabilities", "evaluation_fields", "evaluator_fingerprint",
+    "pin_runner_images", "register_osworld_evaluation",
     "runner_settings_and_driver", "task_outcome", "task_outcomes", "task_record_count",
 ]

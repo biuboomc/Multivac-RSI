@@ -1,0 +1,15 @@
+{
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "split": "smoke_n5_v1",
+          "task_profiles": [
+            "smoke_n5_v1"
+          ],
+          "concurrency": 1
+        }
+      }
+    }
+  }
+}

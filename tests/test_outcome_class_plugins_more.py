@@ -51,10 +51,12 @@ def test_an_osworld_task_is_scored_where_the_checker_ran_and_the_receipt_still_n
         def candidate_digest(self, path):
             return "baseline-digest"
 
-        def __call__(self, path, *, baseline, run_dir):
+        def __call__(self, path, *, baseline, run_dir, split):
+            assert split == "unit"
             return _osworld_results(runner)
 
-    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", split="unit",
+    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", splits=("unit",),
+                                                gate_split="unit",
                                                 baseline_receipt_path=tmp_path / "baseline-receipt.json")
     receipt = adapter.score(baseline, {"split": "unit", "execution_context": {"purpose": "reference",
                             "candidate_sha256": "baseline-digest"}}, run_dir=tmp_path / "reference")

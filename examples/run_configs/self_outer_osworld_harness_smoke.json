@@ -84,6 +84,12 @@
           "vm_mem_gb": 6,
           "env_cpus": 2,
           "env_mem_gb": 4,
+          "egress": {
+            "proxy": "{site:egress_proxy}",
+            "no_proxy": [
+              "{site:control_host}"
+            ]
+          },
           "container_compute": {
             "backend": "rjob-container",
             "options": {
@@ -107,7 +113,8 @@
               "job_prefix": "self-outer-osworld-harness-domains-n3-vm"
             }
           },
-          "container_unit": {"image": "{site:container_device_image}", "cpu": 4, "mem_gb": 16},
+          "container_unit": {"image": "{site:container_device_image}", "cpu": 8, "mem_gb": 16},
+          "concurrency": 1,
           "max_steps": 15,
           "task_timeout_s": 900,
           "model_timeout_s": 120,

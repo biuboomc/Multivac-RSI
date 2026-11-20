@@ -23,16 +23,23 @@ fields (score, executed-action count, action kinds, invalid-reply count, a
 fixed error category, timings, and a bounded manifest of what upstream left in
 this task's cache: relative path, size and digest, never contents).
 Instructions, screenshots, model text and typed content stay in this
-container, apart from an explicitly requested first screenshot written to a
+container unless the Host asks for a trajectory (``trajectory_dir``), which is
+how a weights run gets training data at all; the Host decides per split whether
+any of it may be read by an Agent, because a held-out split's trajectory names
+tasks the Agent must not see. Otherwise they stay here, apart from an
+explicitly requested first screenshot written to a
 container path.
 """
 from __future__ import annotations
 
 import base64
+import collections
+import contextlib
 import hashlib
 import json
 from pathlib import Path
 import re
+import signal
 import sys
 import time
 from typing import Mapping, Sequence
@@ -247,25 +254,119 @@ def system_prompt(harness: str) -> str:
     )
 
 
+#: A trajectory is the only place a weights run can get training data from:
+#: the target's own prompts and replies. Nothing else in this loop leaves the
+#: unit, so this is written only when the Host asks for it, and the Host decides
+#: per split where -- if anywhere -- a copy may be read by an Agent. A held-out
+#: split's trajectory names tasks the Agent must not see.
+TRAJECTORY_SCHEMA = "rsiplat.osworld.trajectory.v1"
+
+#: Bounds, so one task cannot fill the unit's disk or the run directory. A step
+#: is a 1920x1080 PNG plus a little text; 60 steps is above max_steps for every
+#: shipped profile.
+MAX_TRAJECTORY_STEPS = 60
+MAX_TRAJECTORY_BYTES = 256 * 1024 * 1024
+
+
+class TrajectoryWriter:
+    """One directory per task: a step's screenshot, its prompt and its reply.
+
+    The reply is written before it is parsed, so a reply that yields no legal
+    action is in the trajectory too -- for a weights run those are exactly the
+    steps worth training away from.
+    """
+
+    def __init__(self, root: object, *, max_steps: int = MAX_TRAJECTORY_STEPS,
+                 max_bytes: int = MAX_TRAJECTORY_BYTES):
+        self.root = Path(str(root))
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.max_steps, self.max_bytes = int(max_steps), int(max_bytes)
+        self.steps = 0
+        self.bytes = 0
+        self.truncated = False
+
+    def step(self, *, instruction: str, harness: str, recent_actions: Sequence[str],
+             screenshot: bytes, reply: str) -> None:
+        if self.steps >= self.max_steps or self.bytes >= self.max_bytes:
+            self.truncated = True
+            return
+        index = self.steps
+        name = "step-%03d" % index
+        shot = self.root / (name + ".png")
+        try:
+            shot.write_bytes(bytes(screenshot))
+            document = {
+                "schema": TRAJECTORY_SCHEMA, "step": index,
+                "instruction": instruction, "harness": harness,
+                "recent_action_kinds": list(recent_actions[-6:]),
+                "screenshot": shot.name, "screenshot_bytes": len(screenshot),
+                "reply": reply,
+            }
+            text = json.dumps(document, ensure_ascii=False, sort_keys=True)
+            (self.root / (name + ".json")).write_text(text, encoding="utf-8")
+        except OSError:
+            # A trajectory is never worth failing a scored task for.
+            self.truncated = True
+            return
+        self.steps += 1
+        self.bytes += len(screenshot) + len(text.encode("utf-8"))
+
+    def facts(self) -> dict[str, object]:
+        """Receipt-safe: counts and bytes, never a prompt or a reply."""
+        return {"steps": self.steps, "bytes": self.bytes, "truncated": self.truncated}
+
+
+def _image_url(screenshot: bytes) -> dict[str, object]:
+    return {"type": "image_url",
+            "image_url": {"url": "data:image/png;base64,"
+                                 + base64.b64encode(screenshot).decode("ascii"), "detail": "high"}}
+
+
 def request_action(model: Mapping[str, object], *, harness: str, instruction: str, screenshot: bytes,
                    recent_actions: Sequence[str], max_tokens: int, width: int, height: int,
-                   timeout_s: float) -> list[tuple[str, str]]:
+                   timeout_s: float, sampling: Mapping[str, object] | None = None,
+                   past=None, tally: dict | None = None,
+                   trajectory: "TrajectoryWriter | None" = None) -> list[tuple[str, str]]:
     """Ask the target model for the next actions through the evaluator's loopback endpoint.
 
     Every action is validated before any runs, so an invalid one spends the
     step without half-executing the reply.
+
+    ``past`` is the bounded deque of earlier (screenshot, reply) pairs, which
+    this function reads to build the request and then appends this step to --
+    the loop owns its length through the deque's ``maxlen``, so a zero-length
+    one keeps no history and the request looks exactly as it did before this
+    option existed. Each pair becomes a user turn holding that screenshot and
+    the assistant turn that answered it; the instruction is not repeated in
+    them, since it is in the final turn where the target is being asked, so the
+    cost of history is one image per pair.
+
+    The reply is appended whether or not it parses, which is upstream's
+    behaviour: the target sees what it actually said.
+
+    ``sampling`` is the request's sampling fields. Absent, it is greedy, which
+    is what this loop used to hard-code.
+
+    ``tally`` collects the server's own token counts: the largest prompt any
+    step of this task sent and the completion tokens it all produced. With
+    three screenshots of history in every request, whether the context fits is
+    a measured quantity rather than an estimate, and it is the first thing to
+    look at when a round of a context-hungry arm fails.
     """
-    image = "data:image/png;base64," + base64.b64encode(screenshot).decode("ascii")
     history = ", ".join(recent_actions[-6:]) if recent_actions else "none"
+    messages: list[dict[str, object]] = [{"role": "system", "content": system_prompt(harness)}]
+    for index, (past_shot, past_reply) in enumerate(past or (), start=1):
+        messages.append({"role": "user", "content": [
+            {"type": "text", "text": "Screenshot before earlier step " + str(index) + ":"},
+            _image_url(past_shot)]})
+        messages.append({"role": "assistant", "content": past_reply})
+    messages.append({"role": "user", "content": [
+        {"type": "text", "text": "Task instruction:\n" + instruction + "\nRecent action kinds: " + history},
+        _image_url(screenshot)]})
     payload = {
-        "model": model["model"], "max_tokens": max_tokens, "temperature": 0,
-        "messages": [
-            {"role": "system", "content": system_prompt(harness)},
-            {"role": "user", "content": [
-                {"type": "text", "text": "Task instruction:\n" + instruction + "\nRecent action kinds: " + history},
-                {"type": "image_url", "image_url": {"url": image, "detail": "high"}},
-            ]},
-        ],
+        "model": model["model"], "max_tokens": max_tokens,
+        **dict(sampling or {"temperature": 0}),
+        "messages": messages,
     }
     request = Request(str(model["base_url"]).rstrip("/") + "/chat/completions",
                       data=json.dumps(payload).encode("utf-8"),
@@ -275,11 +376,30 @@ def request_action(model: Mapping[str, object], *, harness: str, instruction: st
         # The endpoint is loopback or the evaluator's own proxy: never an inherited HTTP proxy.
         with build_opener(ProxyHandler({})).open(request, timeout=timeout_s) as response:
             value = json.loads(response.read().decode("utf-8"))
+        if tally is not None:
+            usage = value.get("usage")
+            if isinstance(usage, Mapping):
+                for name, key in (("prompt_tokens_peak", "prompt_tokens"),
+                                  ("completion_tokens_total", "completion_tokens")):
+                    seen = usage.get(key)
+                    if type(seen) is int and seen >= 0:
+                        tally[name] = (max(tally.get(name, 0), seen) if name.endswith("peak")
+                                       else tally.get(name, 0) + seen)
         text = value["choices"][0]["message"]["content"]
         if not isinstance(text, str):
             raise ValueError("content is not text")
     except (HTTPError, URLError, OSError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
         raise ModelRequestFailure("model_request_failed") from error
+    if past is not None:
+        # Before parsing, for the same reason the trajectory is written here:
+        # what the target said is what the next request should show it, legal
+        # action or not. The deque's maxlen does the trimming.
+        past.append((screenshot, text))
+    if trajectory is not None:
+        # Before parsing: a reply that yields no legal action is a step a
+        # weights run wants in its data, and ``extract_actions`` can raise.
+        trajectory.step(instruction=instruction, harness=harness, recent_actions=recent_actions,
+                        screenshot=screenshot, reply=text)
     return [action_to_command(action, width=width, height=height) for action in extract_actions(text)]
 
 
@@ -404,6 +524,42 @@ def _shell_quote(value: str) -> str:
     return "'" + str(value).replace("'", "'\"'\"'") + "'"
 
 
+class _SetupTimeout(Exception):
+    """The task's own setup ran past the task's deadline."""
+
+
+@contextlib.contextmanager
+def _bounded(seconds: float):
+    """Bound one blocking call by the task's remaining time.
+
+    Measured on 2026-11-19: an OSWorld task whose ``reset`` hangs -- upstream
+    setup that downloads, opens an application, or waits on a guest service --
+    ran 1600 s before failing, with ``task_timeout_s`` at 900. The deadline was
+    only read in the step loop, so nothing between attaching to the VM and the
+    first screenshot was bounded by it; what finally ended the task was the
+    Host's exec bound, ``vm_ready_timeout_s + task_timeout_s + 600``. Thirty
+    such tasks in one arm is most of a day spent on nothing.
+
+    ``SIGALRM`` rather than a thread, because the call being bounded is deep in
+    upstream's own code and there is nothing to cancel: this loop is a
+    standalone script in its own container, on its main thread, and the process
+    ends with the task.
+    """
+    remaining = max(1, int(seconds))
+    previous = signal.getsignal(signal.SIGALRM)
+
+    def fire(signum, frame):
+        raise _SetupTimeout()
+
+    signal.signal(signal.SIGALRM, fire)
+    signal.alarm(remaining)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def _score(environment) -> float:
     raw = environment.evaluate()
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
@@ -425,10 +581,19 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
         raise LoopError("request_needs_model_or_script")
     timings: dict[str, float] = {}
     result: dict[str, object] = {"score": 0.0, "scored": False, "steps": 0, "invalid_replies": 0, "error": None,
-                                 "timings": timings, "action_kinds": {}, "artifacts": None}
+                                 "timings": timings, "action_kinds": {}, "artifacts": None,
+                                 "tokens": {}}
     actions: list[str] = []
+    #: The server's own token counts for this task, reported with the result.
+    tokens: dict[str, int] = {}
     invalid_limit = request.get("max_invalid_replies")
     limits = request.get("screenshot_limits") or {}
+    trajectory = (TrajectoryWriter(request["trajectory_dir"],
+                                   max_steps=int(request.get("trajectory_max_steps")
+                                                 or MAX_TRAJECTORY_STEPS),
+                                   max_bytes=int(request.get("trajectory_max_bytes")
+                                                 or MAX_TRAJECTORY_BYTES))
+                  if request.get("trajectory_dir") else None)
     max_bytes = int(limits.get("max_bytes", _DEFAULT_SCREENSHOT_MAX_BYTES))
 
     sys.path.insert(0, str(request["source_root"]))
@@ -456,11 +621,23 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
         if guest_proxy:
             timings["guest_egress_status"] = configure_guest_proxy(environment, guest_proxy)
         try:
-            observation = environment.reset(task)
+            # Its own bound, not the task's: see ``RunnerSettings``.
+            with _bounded(min(deadline - time.monotonic(),
+                              float(request.get("task_setup_timeout_s") or 300))):
+                observation = environment.reset(task)
+        except _SetupTimeout as error:
+            # Its own category: a setup that ran out of time is a different
+            # fact about the task from a setup that raised, and a round reading
+            # error rates should be able to tell them apart.
+            raise LoopError("task_setup_timeout") from error
         except Exception as error:
             raise LoopError("task_setup_failed") from error
         timings["reset_s"] = round(time.monotonic() - started, 3)
         first = True
+        # Upstream's ``max_trajectory_length``: the request carries this many
+        # earlier screenshots and the replies that answered them. maxlen does
+        # the trimming, and 0 keeps none -- the behaviour before the option.
+        past = collections.deque(maxlen=max(0, int(request.get("history_steps") or 0)))
         try:
             for index in range(max_steps if scripted is None else len(scripted)):
                 if time.monotonic() >= deadline:
@@ -483,7 +660,9 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
                             model, harness=harness, instruction=str(task["instruction"]),
                             screenshot=bytes(screenshot), recent_actions=actions,
                             max_tokens=int(request["model_max_tokens"]), width=width, height=height,
-                            timeout_s=min(float(model["timeout_s"]), max(1.0, deadline - time.monotonic())))
+                            timeout_s=min(float(model["timeout_s"]), max(1.0, deadline - time.monotonic())),
+                            sampling=request.get("sampling"), past=past, tally=tokens,
+                            trajectory=trajectory)
                     except ModelResponseInvalid:
                         # Upstream: no action, the step is spent, ask again.
                         result["invalid_replies"] = int(result["invalid_replies"]) + 1
@@ -504,6 +683,9 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
                 if done or result["error"] is not None:
                     break
             timings["actions_s"] = round(time.monotonic() - started, 3)
+            result["tokens"] = dict(tokens)
+            result["tokens"] = dict(tokens)
+            result["tokens"] = dict(tokens)
             if result["error"] is None:
                 result["score"], result["scored"] = _score(environment), True
         except ModelRequestFailure as failure:
@@ -523,6 +705,8 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
         result["action_kinds"] = {kind: actions.count(kind) for kind in sorted(set(actions))}
         try:
             result["artifacts"] = cache_artifacts(request.get("cache_dir"))
+            if trajectory is not None:
+                result["trajectory"] = trajectory.facts()
         except Exception:
             result["artifacts"] = {"files": [], "count": 0, "bytes": 0, "truncated": False}
         try:
