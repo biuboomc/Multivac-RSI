@@ -277,10 +277,23 @@ def test_the_weights_run_declares_the_measured_prompt_headroom():
     for traceable in ("18314", "4898", "v02gpu-c2-aime26-20261113c", "-20261117a",
                       "LENGTH_FILTER_SOURCE"):
         assert traceable in note, traceable
+    # The projection that sized the margin is an envelope, not a prediction, and
+    # the note has to say so with the measurement that shows it: of 50383
+    # assistant messages in the same datasets none lies in 3900-4096, so those
+    # replies were not written against the old allowance and multiplying them by
+    # the ratio the allowance grew by projects a tail nobody has observed.
+    for envelope in ("50383", "3900-4096", "envelope"):
+        assert envelope in note, envelope
+    # And what the sample does not cover, so its size does not read as coverage:
+    # every one of the five runs served 4096, which is the one dimension the
+    # extrapolation turns on.
+    for uncovered in ("volume, not coverage", "driver"):
+        assert uncovered in note, uncovered
 
-    # 0.0 turns a single over-length record into a failed training job. The
-    # projection in the note puts about one record in a hundred over the
-    # headroom once a reply may be eight times longer than it was in the runs
-    # measured, so the tail is dropped and counted rather than fatal -- and
-    # five per cent still refuses a dataset wholly unlike this measurement.
-    assert weights["training"]["adapter_config"]["max_dropped_fraction"] == 0.05
+    # 0.0, so a record past the floor fails the job loudly on the first one and
+    # the receipt carries the real distribution. A threshold above zero would
+    # license real dropping on the strength of that projected tail, and one
+    # number cannot both buy margin for the headroom and permit the loss -- the
+    # distribution under the new allowance has been measured by nobody, and
+    # 2026-11-19 points an unmeasured distribution at the loud failure.
+    assert weights["training"]["adapter_config"]["max_dropped_fraction"] == 0.0
