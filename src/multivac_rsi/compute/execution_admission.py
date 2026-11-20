@@ -11,6 +11,7 @@ import re
 import uuid
 from multivac_rsi.compute.backend import BackendObservationError
 from multivac_rsi.compute.execution import ExecutionRequest,ExecutionHandle
+from multivac_rsi import legacy_identifiers
 
 
 class DurableExecutionAdmission:
@@ -50,7 +51,7 @@ class DurableExecutionAdmission:
             if (set(document)!={'admission','sha256'} or set(body)!={'schema_version','resource_sha256',
                 'request_id','request_sha256','authority_sha256','handle_id'}
                 or document['sha256']!=hashlib.sha256(self._encoded(body)).hexdigest()
-                or body['schema_version']!='multivac_rsi.execution_admission.v1' or body['resource_sha256']!=digest
+                or legacy_identifiers.current(body['schema_version'])!='multivac_rsi.execution_admission.v1' or body['resource_sha256']!=digest
                 or body['request_id']!=request_id or body['authority_sha256']!=self.authority_sha256
                 or body['handle_id']!='command-'+digest+'-'+request_id):
                 raise ValueError('identity differs')

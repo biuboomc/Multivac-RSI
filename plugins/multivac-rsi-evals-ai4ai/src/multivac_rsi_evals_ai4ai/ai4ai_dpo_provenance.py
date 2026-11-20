@@ -16,6 +16,7 @@ from multivac_rsi.artifacts import ArtifactStore
 from multivac_rsi.candidate import ArtifactRef
 from multivac_rsi_evals_ai4ai.ai4ai_dpo import validate_receipt
 from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import _sha256_file
+from multivac_rsi import legacy_identifiers
 
 
 def _read_member(archive, name):
@@ -117,7 +118,7 @@ def audit_replay(formal_host_root: Path, replay_dir: Path, *, control_dir: Path 
     directory for the configured evaluation.
     """
     manifest = json.loads((replay_dir / "replay_manifest.json").read_text())
-    if manifest.get("schema_version") != "multivac_rsi.ai4ai_replay_manifest.v1" or manifest.get("phase") != "formal":
+    if legacy_identifiers.current(manifest.get("schema_version")) != "multivac_rsi.ai4ai_replay_manifest.v1" or manifest.get("phase") != "formal":
         raise ValueError("Formal replay manifest required")
     token = manifest["token"]
     if not re.fullmatch(r"[0-9a-f]{10}", token):

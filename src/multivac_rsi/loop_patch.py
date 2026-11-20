@@ -104,6 +104,7 @@ from multivac_rsi.loop_structure import (
     read_position,
     require_total,
 )
+from multivac_rsi import legacy_identifiers
 
 PATCH_SCHEMA = "multivac_rsi.loop_patch.v1"
 CHAIN_SCHEMA = "multivac_rsi.loop_structure_versions.v1"
@@ -194,7 +195,7 @@ def read_patch(raw: Any) -> dict[str, Any]:
     unknown = set(raw) - PATCH_KEYS
     if unknown:
         raise LoopPatchError("loop patch declares what nothing reads: " + ", ".join(sorted(unknown)))
-    if raw.get("schema_version") != PATCH_SCHEMA:
+    if legacy_identifiers.current(raw.get("schema_version")) != PATCH_SCHEMA:
         raise LoopPatchError(f"a loop patch has schema_version {PATCH_SCHEMA!r}; "
                              f"this one has {raw.get('schema_version')!r}")
     base = raw.get("base_version")

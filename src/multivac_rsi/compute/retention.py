@@ -9,6 +9,7 @@ from multivac_rsi.compute.lease import LeaseRecord,LeaseSpec,LeaseState,Requeste
 from multivac_rsi.config_snapshot import freeze_json,thaw_json
 from typing import Protocol
 from multivac_rsi.compute.service_scope import ServiceOwner
+from multivac_rsi import legacy_identifiers
 
 
 def resolved_fingerprint(resolved):
@@ -54,7 +55,7 @@ def checkpoint_lease(live,backend_name,*,monotonic_now,wall_now):
 
 def retained_record(snapshot,*,backend_name,task_id,run_id,monotonic_now,wall_now):
     required={'schema_version','backend','task_id','run_id','lease_id','requester','spec','handle','resolved_sha256','exported_at_wall','history','ready_remaining_s','service_owner'}
-    if (not isinstance(snapshot,dict) or set(snapshot)!=required or snapshot['schema_version']!='multivac_rsi.retained_lease.v1'
+    if (not isinstance(snapshot,dict) or set(snapshot)!=required or legacy_identifiers.current(snapshot['schema_version'])!='multivac_rsi.retained_lease.v1'
         or snapshot['backend']!=backend_name or snapshot['task_id']!=task_id or snapshot['run_id']!=run_id):
         raise ValueError('retained resource authority or backend differs')
     if not isinstance(snapshot['lease_id'],str) or not re.fullmatch(r'lease-[a-f0-9]{12}',snapshot['lease_id']):

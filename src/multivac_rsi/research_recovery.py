@@ -17,6 +17,7 @@ from multivac_rsi.candidate_catalog import CandidateCatalog
 from multivac_rsi.candidate import Candidate
 from multivac_rsi.evaluation_handoff import EvaluationHandoffs
 from multivac_rsi.workspace_inputs import workspace_relative
+from multivac_rsi import legacy_identifiers
 
 
 def preflight_terminal_research(config,registry):
@@ -31,7 +32,7 @@ def preflight_research(config,registry,*,recover_running=False):
     path=root/'control/authority.json'
     if path.is_symlink() or not path.is_file():raise ValueError('research recovery authority missing or linked')
     document=json.loads(path.read_text(encoding='utf-8'));authority=RunAuthority(document['configuration'])
-    if document.get('schema_version')!=SCHEMA_VERSION or document.get('sha256')!=authority.fingerprint:
+    if legacy_identifiers.current(document.get('schema_version'))!=SCHEMA_VERSION or document.get('sha256')!=authority.fingerprint:
         raise ValueError('research recovery authority integrity differs')
     ledger_path=root/'ledger.jsonl'
     if ledger_path.is_symlink() or not ledger_path.is_file():raise ValueError('research recovery ledger missing or linked')

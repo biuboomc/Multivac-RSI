@@ -49,6 +49,7 @@ import stat
 import sys
 import threading
 import time
+from multivac_rsi import legacy_identifiers
 
 GIB = 1 << 30
 STORAGE_DEFAULTS = {"min_free_bytes": 300 * GIB, "warn_free_bytes": 500 * GIB, "max_run_bytes": None}
@@ -278,7 +279,7 @@ def selected_run_dirs() -> set:
             continue
         try:
             argv = (entry / "cmdline").read_bytes().split(b"\0")
-            if not any(b"multivac_rsi.run_config" in arg or b"multivac-rsi-run" in arg for arg in argv):
+            if not any(legacy_identifiers.is_controller_command(arg) for arg in argv):
                 continue
             cwd = Path(os.readlink(entry / "cwd"))
         except OSError:
@@ -802,7 +803,8 @@ def _any_controller_alive() -> bool:
     proc = Path("/proc")
     for entry in proc.iterdir() if proc.is_dir() else ():
         try:
-            if entry.name.isdigit() and b"multivac_rsi.run_config" in (entry / "cmdline").read_bytes():
+            if entry.name.isdigit() and legacy_identifiers.is_controller_command(
+                    (entry / "cmdline").read_bytes(), console_script=False):
                 return True
         except OSError:
             continue

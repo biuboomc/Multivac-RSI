@@ -89,6 +89,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 from typing import Mapping
+from multivac_rsi import legacy_identifiers
 
 LINEAGE_SCHEMA = "multivac_rsi.self_iteration.lineage.v1"
 PROMOTION_SCHEMA = "multivac_rsi.self_iteration.promotion.v1"
@@ -519,13 +520,13 @@ def resolve_generation(section: Mapping) -> dict:
         return {"generation": generation, "parent": None, "depth": 0}
     parent_dir = Path(parent_dir)
     lineage = json.loads((parent_dir / "control/self_iteration/lineage.json").read_text(encoding="utf-8"))
-    if lineage.get("schema_version") != LINEAGE_SCHEMA:
+    if legacy_identifiers.current(lineage.get("schema_version")) != LINEAGE_SCHEMA:
         raise ValueError("parent run has no self-iteration lineage")
     promotion_path = parent_dir / "control/self_iteration/promotion.json"
     if not promotion_path.is_file():
         raise ValueError("parent run has not recorded its promotion decision")
     promotion = json.loads(promotion_path.read_text(encoding="utf-8"))
-    if promotion.get("schema_version") != PROMOTION_SCHEMA:
+    if legacy_identifiers.current(promotion.get("schema_version")) != PROMOTION_SCHEMA:
         raise ValueError("parent promotion record is invalid")
     inherited = lineage["generation"]
     generation = {"index": inherited["index"], "origin": "inherited",

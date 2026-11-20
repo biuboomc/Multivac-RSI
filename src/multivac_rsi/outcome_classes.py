@@ -41,6 +41,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import math
+from multivac_rsi import legacy_identifiers
 
 SCHEMA = "multivac_rsi.outcome_classes.v1"
 #: Where an evaluation plugin puts the record in ``EvaluationReceipt.metadata``.
@@ -115,7 +116,7 @@ def read(metadata) -> dict | None:
     if not isinstance(metadata, Mapping) or METADATA_KEY not in metadata:
         return None
     record = metadata[METADATA_KEY]
-    if not isinstance(record, Mapping) or record.get("schema") != SCHEMA:
+    if not isinstance(record, Mapping) or legacy_identifiers.current(record.get("schema")) != SCHEMA:
         raise OutcomeClassError("outcome record has no " + SCHEMA + " schema")
     counts, items = record.get("counts"), record.get("items")
     if (not isinstance(counts, Mapping) or set(counts) != set(CLASSES)

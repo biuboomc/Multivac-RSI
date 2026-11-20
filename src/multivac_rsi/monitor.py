@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from multivac_rsi import legacy_identifiers
 
 
 class MonitorDecision(str, enum.Enum):
@@ -384,7 +385,7 @@ def load_monitor_rules(source: str | Path | Mapping[str, Any], *,
         raise ValueError("monitor rules declare what nothing reads: "
                          + ", ".join(sorted(unknown)))
     version = raw.get("schema_version")
-    if version is not None and str(version) not in MONITOR_RULES_VERSIONS:
+    if version is not None and legacy_identifiers.current(str(version)) not in MONITOR_RULES_VERSIONS:
         raise ValueError(f"unsupported monitor rules schema_version: {version!r}")
     # Optional extend: append extra patterns without replacing defaults.
     extra = raw.get("extra_forbid_patterns") or raw.get("extend_forbid_patterns")

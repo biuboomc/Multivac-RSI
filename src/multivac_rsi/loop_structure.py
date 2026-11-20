@@ -198,6 +198,7 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
+from multivac_rsi import legacy_identifiers
 
 SCHEMA_VERSION = "multivac_rsi.loop_structure.v1"
 
@@ -1333,7 +1334,7 @@ class LoopStructure:
             raise LoopStructureError("loop structure declares what nothing reads: "
                                      + ", ".join(sorted(unknown)))
         version = raw.get("schema_version")
-        if version is not None and str(version) != SCHEMA_VERSION:
+        if version is not None and legacy_identifiers.current(str(version)) != SCHEMA_VERSION:
             raise LoopStructureError(f"unsupported loop schema_version: {version!r}")
         positions = raw.get("positions") or {}
         if not isinstance(positions, Mapping):
@@ -1465,7 +1466,7 @@ def parse_declared_loop(raw: Mapping[str, Any]) -> LoopStructure:
         raise LoopStructureError("loop structure declares what nothing reads: "
                                  + ", ".join(sorted(unknown)))
     version = raw.get("schema_version")
-    if version is not None and str(version) != SCHEMA_VERSION:
+    if version is not None and legacy_identifiers.current(str(version)) != SCHEMA_VERSION:
         raise LoopStructureError(f"unsupported loop schema_version: {version!r}")
     stages = raw.get("stages") or {}
     if not isinstance(stages, Mapping):

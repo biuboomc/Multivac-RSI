@@ -63,6 +63,7 @@ from pathlib import Path
 from typing import Mapping
 
 from multivac_rsi.compute.held_leases import HeldLeases, held_dir
+from multivac_rsi import legacy_identifiers
 
 #: How often a live controller beats its heartbeat. Default only: every number
 #: in this module comes from :class:`OwnershipLimits`, which a run configures.
@@ -623,6 +624,8 @@ def claim_ownership(run_dir, *, force: bool = False, limits=None) -> dict:
     appended to ``control/resume_history.jsonl`` -- including an operator's
     ``force``, which is the one decision this module cannot make itself.
     """
+    # Before anything is written: a run launched before the rename is read, never continued.
+    legacy_identifiers.refuse_run_from_before_rename(run_dir, "start, resume or take over a controller on that run")
     here_boot, here_namespace = boot_id(), pid_namespace()
     if here_boot is None or here_namespace is None:
         # Recording None for either would make every later read of this record

@@ -87,6 +87,7 @@ import re
 import time
 from collections.abc import Iterable, Mapping
 from typing import Any
+from multivac_rsi import legacy_identifiers
 
 SCHEMA = "multivac_rsi.instance_fingerprints.v1"
 #: Host-private, like the held-out fingerprints (``multivac_rsi.heldout_guard``).
@@ -139,7 +140,7 @@ class _Record:
     """A validated fingerprint record and its lookup tables."""
 
     def __init__(self, body: Any, final_splits: Iterable[str] = ()):
-        if not isinstance(body, dict) or body.get("schema_version") != SCHEMA:
+        if not isinstance(body, dict) or legacy_identifiers.current(body.get("schema_version")) != SCHEMA:
             raise ValueError("instance fingerprint record has an unknown schema")
         self.splits = _checked_splits(body.get("splits"))
         self.instances = [_checked_instance(item, index, self.splits)

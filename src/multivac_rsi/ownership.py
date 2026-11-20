@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from multivac_rsi.monitor import improvement_ok
+from multivac_rsi import legacy_identifiers
 
 
 @dataclass(frozen=True)
@@ -83,7 +84,8 @@ def _agent_request(row: Mapping[str, Any]) -> bool:
     # Older gate journals predate the explicit requester field. Keep them
     # auditable when they contain a model-origin marker, while new journals
     # always write requester=agent.
-    return requester in {"agent", "model", "agent-via-gate", "model-via-multivac-rsi-cli", "model-via-gate"}
+    return legacy_identifiers.current(requester) in {"agent", "model", "agent-via-gate", "model-via-multivac-rsi-cli",
+                                                     "model-via-gate"}
 
 
 def _multi_turn(rows: list[Mapping[str, Any]]) -> bool:

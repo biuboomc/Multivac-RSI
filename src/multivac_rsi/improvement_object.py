@@ -118,6 +118,7 @@ import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
+from multivac_rsi import legacy_identifiers
 
 SCHEMA_VERSION = "multivac_rsi.improvement_object.v1"
 
@@ -626,7 +627,7 @@ class ObjectDeclaration:
             raise ImprovementObjectError(
                 "declaration states what nothing reads: " + ", ".join(sorted(unknown)))
         version = raw.get("schema_version")
-        if version is not None and str(version) != SCHEMA_VERSION:
+        if version is not None and legacy_identifiers.current(str(version)) != SCHEMA_VERSION:
             raise ImprovementObjectError(
                 f"unsupported improvement-object schema_version: {version!r}")
         return cls(object_id=str(raw["object_id"]), kind=ObjectKind(str(raw["kind"])),

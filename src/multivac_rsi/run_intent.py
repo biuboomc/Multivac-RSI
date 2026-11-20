@@ -17,6 +17,7 @@ from typing import Any, Mapping
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.iteration_stop import (BUDGET_KEY, BUDGET_KEY_LEGACY, BUDGET_MEANS, STOP_MODES,
                                     IterationStop, budget_mapping, same_budget)
+from multivac_rsi import legacy_identifiers
 
 
 SCHEMA_VERSION = "multivac_rsi.run_intent.v1"
@@ -140,7 +141,7 @@ class RunIntent:
                 object.__setattr__(self, name, freeze_json(value))
             except ValueError as exc:
                 raise RunIntentError(f"invalid {name}: {exc}") from exc
-        if self.schema_version != SCHEMA_VERSION:
+        if legacy_identifiers.current(self.schema_version) != SCHEMA_VERSION:
             raise RunIntentError(f"unsupported run-intent schema: {self.schema_version!r}")
         for name, value in (("run_id", self.run_id), ("task_id", self.task_id), ("candidate_kind", self.candidate_kind)):
             if not str(value).strip():

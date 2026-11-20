@@ -60,6 +60,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any, Iterable, Mapping, Sequence
+from multivac_rsi import legacy_identifiers
 
 SCHEMA_VERSION = "multivac_rsi.eval_levels.v1"
 
@@ -394,7 +395,7 @@ def load_invocation_level(raw: Mapping[str, Any]) -> InvocationLevel:
     if unknown:
         raise EvalLevelError("level declares what nothing reads: " + ", ".join(sorted(unknown)))
     version = raw.get("schema_version")
-    if version is not None and str(version) != SCHEMA_VERSION:
+    if version is not None and legacy_identifiers.current(str(version)) != SCHEMA_VERSION:
         raise EvalLevelError(f"unsupported eval level schema_version: {version!r}")
     open_raw = dict(raw.get("openness") or {})
     access_raw = dict(raw.get("access") or {})

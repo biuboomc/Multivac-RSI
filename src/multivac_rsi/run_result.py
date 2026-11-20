@@ -52,6 +52,7 @@ import uuid
 from pathlib import Path
 
 from multivac_rsi import outcome_classes
+from multivac_rsi import legacy_identifiers
 
 SCHEMA_VERSION = "multivac_rsi.run_result.v1"
 #: Where a run's own result is written when its controller ends.
@@ -253,7 +254,7 @@ def _verdict(run: Path, paths: _Paths) -> dict:
         if isinstance(failure.get("error"), str):
             out["failure_error"] = failure["error"]
     child = _load(run.parent / "child.json") if run.name == "run" else None
-    if isinstance(child, dict) and child.get("schema_version", "").startswith("multivac_rsi.child_run"):
+    if isinstance(child, dict) and legacy_identifiers.current(child.get("schema_version", "")).startswith("multivac_rsi.child_run"):
         out["child_state"] = child.get("state")
     return out
 
@@ -943,7 +944,7 @@ def write_result(run: Path, destination: Path | None = None) -> Path | None:
 def read_result(run: Path) -> dict:
     """The run's own result file when it wrote one, otherwise derived now."""
     recorded = _load(Path(run) / RESULT_FILE)
-    if isinstance(recorded, dict) and recorded.get("schema_version") == SCHEMA_VERSION:
+    if isinstance(recorded, dict) and legacy_identifiers.current(recorded.get("schema_version")) == SCHEMA_VERSION:
         return recorded
     return derive_result(Path(run))
 

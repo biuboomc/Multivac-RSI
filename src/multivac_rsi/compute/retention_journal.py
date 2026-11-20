@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from multivac_rsi.budget import LedgerKind
 from multivac_rsi.config_snapshot import freeze_json,thaw_json
+from multivac_rsi import legacy_identifiers
 
 
 def _encoded(body):
@@ -40,12 +41,12 @@ class RetentionJournal:
 
     def _markers(self,lid):
         return [entry for entry in self.ledger if entry.kind is LedgerKind.NOTE and entry.ref==lid
-                and entry.data.get('compute_retention')=='multivac_rsi.compute_retention.v1'
+                and legacy_identifiers.current(entry.data.get('compute_retention'))=='multivac_rsi.compute_retention.v1'
                 and entry.data.get('authority_sha256')==self.authority_sha256]
 
     def identifiers(self):
         return tuple(sorted({entry.ref for entry in self.ledger if entry.kind is LedgerKind.NOTE
-            and entry.data.get('compute_retention')=='multivac_rsi.compute_retention.v1'
+            and legacy_identifiers.current(entry.data.get('compute_retention'))=='multivac_rsi.compute_retention.v1'
             and entry.data.get('authority_sha256')==self.authority_sha256}))
 
     def append(self,lid,stage,payload):
@@ -84,7 +85,7 @@ class RetentionJournal:
                 or marker.data['sha256']!=sha):raise ValueError('compute retention ledger binding differs')
             body=json.loads(raw)
             if (not isinstance(body,dict) or set(body)!={'schema_version','lease_id','sequence','authority_sha256','previous_sha256','stage','payload'}
-                or body['schema_version']!='multivac_rsi.compute_retention.v1' or body['lease_id']!=lid
+                or legacy_identifiers.current(body['schema_version'])!='multivac_rsi.compute_retention.v1' or body['lease_id']!=lid
                 or type(body['sequence']) is not int or body['sequence']!=sequence
                 or body['authority_sha256']!=self.authority_sha256 or body['previous_sha256']!=previous
                 or body['stage'] not in {'admission','bound','untracked'} or not isinstance(body['payload'],dict)

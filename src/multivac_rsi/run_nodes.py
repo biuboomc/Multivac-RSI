@@ -33,6 +33,7 @@ import uuid
 from typing import Mapping
 
 from multivac_rsi.config_snapshot import thaw_json
+from multivac_rsi import legacy_identifiers
 
 NODE_SCHEMA = "multivac_rsi.run_node.v1"
 NODES_DIR = "control/nodes"
@@ -249,7 +250,7 @@ def load_node(directory: Path) -> dict:
     try:
         node = json.loads((directory / "node.json").read_text(encoding="utf-8"))
         digest = node.pop("sha256")
-        if node.get("schema_version") != NODE_SCHEMA or digest != _digest(node):
+        if legacy_identifiers.current(node.get("schema_version")) != NODE_SCHEMA or digest != _digest(node):
             raise ValueError("node seal differs")
         for relative, expected in node["files"].items():
             path = directory / relative
@@ -309,6 +310,7 @@ class Fork:
 def open_fork(config) -> Fork:
     """Check a fork against its source before any Host state exists."""
     source = Path(config.fork["source_run"])
+    legacy_identifiers.refuse_run_from_before_rename(source, "start a run from a node of that run")
     if source.resolve() == config.run_dir.resolve():
         raise ValueError("a run cannot start from its own node")
     if config.self_iteration or config.child_control:

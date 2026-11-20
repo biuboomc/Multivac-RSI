@@ -31,6 +31,7 @@ from multivac_rsi.observation.roles import OUTER_AGENT, ROLES
 from multivac_rsi.observation.sources import (ENVIRONMENT_STEP, ID, INSTANCE_FILES, MEDIA_TYPES, WORKSPACE_FILES, Source,
                                          load_source, workspace_glob)
 from multivac_rsi.observation.transforms import declared_transform
+from multivac_rsi import legacy_identifiers
 
 SCHEMA = "multivac_rsi.observations.v1"
 #: Hard ceilings no declaration may raise. 10 MiB per image is the driver
@@ -190,7 +191,7 @@ def load_declaration(raw) -> dict:
     """
     if not isinstance(raw, Mapping) or set(raw) - {"schema_version", "channels", "sources", "NOTE"}:
         raise ObservationError("observations must be {schema_version, sources?, channels}")
-    if raw.get("schema_version") != SCHEMA:
+    if legacy_identifiers.current(raw.get("schema_version")) != SCHEMA:
         raise ObservationError("observations.schema_version must be " + SCHEMA)
     declared_sources = raw.get("sources", [])
     if not isinstance(declared_sources, list):

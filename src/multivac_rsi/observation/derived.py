@@ -82,6 +82,7 @@ from multivac_rsi.observation.roles import INNER_MODEL, OUTER_AGENT, ROLES
 from multivac_rsi.observation.sealing import refuse_sealed, sha256_file
 from multivac_rsi.observation.sources import EXTENSIONS, ID, MEDIA_TYPES, WORKSPACE_FILES, sniff_image_bytes
 from multivac_rsi.observation.transforms import AGENT_SCRIPT, PROVENANCE_FIELDS
+from multivac_rsi import legacy_identifiers
 
 CHANNEL_SCHEMA = "multivac_rsi.observation_channel.v1"
 VERSIONS_SCHEMA = "multivac_rsi.observation_versions.v1"
@@ -181,7 +182,7 @@ def read_channel_definition(raw: Any, *, taken=()) -> tuple[dict, dict]:
     if unknown:
         raise DerivedChannelError("a channel definition declares what nothing reads: " + ", ".join(sorted(unknown))
                                   + "; it holds " + ", ".join(sorted(_FIELDS)))
-    if raw.get("schema_version", CHANNEL_SCHEMA) != CHANNEL_SCHEMA:
+    if legacy_identifiers.current(raw.get("schema_version", CHANNEL_SCHEMA)) != CHANNEL_SCHEMA:
         raise DerivedChannelError("a channel definition has schema_version " + CHANNEL_SCHEMA)
     cid = raw.get("id")
     if not isinstance(cid, str) or not ID.fullmatch(cid):

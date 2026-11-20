@@ -68,6 +68,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Mapping
+from multivac_rsi import legacy_identifiers
 
 OPDEF_SCHEMA = "multivac_rsi.opdef.v1"
 
@@ -252,7 +253,7 @@ def read_definition(raw: Any, *, name: str | None = None) -> dict[str, Any]:
                            "those stay the run's own")
     out = dict(raw)
     out.setdefault("schema_version", OPDEF_SCHEMA)
-    if out["schema_version"] != OPDEF_SCHEMA:
+    if legacy_identifiers.current(out["schema_version"]) != OPDEF_SCHEMA:
         raise OpDefError(f"op definition schema_version is {OPDEF_SCHEMA!r}")
     if name is not None:
         out.setdefault("name", name)

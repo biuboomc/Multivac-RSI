@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from multivac_rsi import legacy_identifiers
 
 #: A run id, which is also a directory name under the runs root and the
 #: records root. Nothing here builds a path out of anything looser.
@@ -267,6 +268,13 @@ def stop(site: dict, run_id: str, *, wait_s: float = 0.0, via: str = "command li
         raise ControlError(f"no controller was recorded for {run_id}")
     if not state["alive"]:
         return {**state, "signalled": False, "note": "the controller is already gone"}
+    # A controller started before the rename does not read the request this would
+    # leave for it, so the stop would go unrecorded. Refuse, and say what does work.
+    if site.get("runs_root") and RUN_ID.fullmatch(run_id):
+        try:
+            legacy_identifiers.refuse_run_from_before_rename(Path(site["runs_root"]) / run_id, "stop that run")
+        except legacy_identifiers.RunPredatesRename as error:
+            raise ControlError(str(error)) from None
     recorded = record_stop(site, run_id, via=via, by=by, pid=state.get("pid"))
     try:
         os.kill(int(state["pid"]), signal.SIGTERM)

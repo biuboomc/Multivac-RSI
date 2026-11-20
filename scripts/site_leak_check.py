@@ -65,6 +65,14 @@ NO_PROFILE_FILE = "no-site-profile"
 #: Names profiles explicitly, os.pathsep-separated; set and empty means "none".
 PROFILE_ENV = "MULTIVAC_RSI_SITE_PROFILE"
 LEGACY_DIR = "examples/sites"
+#: The three names these settings had before the package was renamed. Read for
+#: one purpose: to refuse, with the new name, instead of going on as if this
+#: machine had no profile. The table is multivac_rsi/legacy_identifiers.py; this
+#: is its copy for a script that runs with nothing importable, and
+#: tests/test_legacy_identifiers.py pins the two together.
+OLD_CONFIG_DIR_NAME = "rsiplat"  # legacy-name
+OLD_PROFILE_ENV = "RSIPLAT_SITE_PROFILE"  # legacy-name
+OLD_PROFILE_CONFIG = "rsiplat.siteprofile"  # legacy-name
 FOUND = "found"
 DECLARED_NONE = "declared-none"
 UNKNOWN = "unknown"
@@ -77,6 +85,32 @@ def config_home(environ=None) -> Path:
 
 def machine_profile(environ=None) -> Path:
     return config_home(environ) / PROFILE_FILE
+
+
+class SettingRenamed(ValueError):
+    """A setting is still under its old name and nothing is under the new one."""
+
+
+def renamed_settings(root: Path, environ=None) -> list[str]:
+    """One sentence per site setting left under an old name with nothing under the new."""
+    environ = os.environ if environ is None else environ
+    found = []
+    if OLD_PROFILE_ENV in environ and PROFILE_ENV not in environ:
+        found.append("the environment variable %s is set and is no longer read: set %s instead"
+                     % (OLD_PROFILE_ENV, PROFILE_ENV))
+    new_dir = config_home(environ)
+    old_dir = new_dir.parent / OLD_CONFIG_DIR_NAME
+    if old_dir.exists() and not new_dir.exists():
+        found.append("the configuration directory was renamed: move %s to %s (mv %s %s), then check "
+                     "that the credential_files its site.json names do not spell the old directory"
+                     % (old_dir, new_dir, old_dir, new_dir))
+    def is_set(key):
+        return subprocess.run(["git", "-C", str(root), "config", "--get-all", key],
+                              capture_output=True, text=True).returncode == 0
+    if is_set(OLD_PROFILE_CONFIG) and not is_set(PROFILE_CONFIG):
+        found.append("git config %s is set and is no longer read: set %s to the same value and "
+                     "unset the old key" % (OLD_PROFILE_CONFIG, PROFILE_CONFIG))
+    return found
 
 
 def configured_profiles(root: Path) -> list[Path]:
@@ -126,6 +160,9 @@ def find_profiles(root: Path, *, environ=None) -> tuple[list[Path], str, list[Pa
         present = [path for path in paths if path.is_file()]
         # Named and not there is a mistake, not an absence.
         return present, (FOUND if present else UNKNOWN), searched
+    renamed = renamed_settings(root, environ)
+    if renamed:
+        raise SettingRenamed("; ".join(renamed))
     home = config_home(environ)
     one = machine_profile(environ)
     searched.append(one)
@@ -631,7 +668,15 @@ def main(argv: list[str]) -> int:
     # every commit made before this scrub -- which is true, and is a separate
     # decision about history this change does not make.
     shapes = 0 if history else report_shapes(root, quiet)
-    _profiles, state, searched = find_profiles(root)
+    try:
+        _profiles, state, searched = find_profiles(root)
+    except SettingRenamed as error:
+        # Refused, not "no site values": the profile is where it always was, under
+        # a name this check no longer reads. Passing here would compare nothing.
+        print("refused: a site setting is still under its old name, so nothing was compared:")
+        for sentence in str(error).split("; "):
+            print("  " + sentence)
+        return 1
     if state == UNKNOWN:
         # Fail closed. This machine has a multivac-rsi directory, so it was set up as
         # a deployment, and its profile is not there -- so there are values and

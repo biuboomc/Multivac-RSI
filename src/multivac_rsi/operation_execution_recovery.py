@@ -5,6 +5,7 @@ from multivac_rsi.operation_compute import OperationComputeBindings
 from multivac_rsi.compute.service_scope import ServiceOwner
 from multivac_rsi.compute.backend import BackendObservationError
 from multivac_rsi.budget import LedgerKind
+from multivac_rsi import legacy_identifiers
 
 
 class OperationExecutionRecovery:
@@ -40,7 +41,7 @@ class OperationExecutionRecovery:
                 raise ValueError('original resource has no tracked execution evidence')
             tracker=execution['tracker']
             if (not isinstance(tracker,dict) or set(tracker)!={'schema_version','backend','resource','executions'}
-                or tracker['schema_version']!='multivac_rsi.tracked_executions.v1' or tracker['backend']!=lease['backend']
+                or legacy_identifiers.current(tracker['schema_version'])!='multivac_rsi.tracked_executions.v1' or tracker['backend']!=lease['backend']
                 or tracker['resource']!=lease['handle'] or not isinstance(tracker['executions'],list)):
                 raise ValueError('original execution checkpoint resource differs')
             entries={}

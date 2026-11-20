@@ -21,6 +21,7 @@ from multivac_rsi.agent_driver import AgentDriverSpec, driver_env
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV
 from multivac_rsi.runner.session_liveness import SCHEMA as HEARTBEAT_SCHEMA
+from multivac_rsi import legacy_identifiers
 
 DRIVER_CREDENTIAL_ENV = "RSI_AGENT_DRIVER_API_KEY"
 
@@ -281,7 +282,7 @@ def session_report(stdout: str, returncode: int, *, session_id: str, timed_out: 
             continue
         if not isinstance(value, dict):
             continue
-        if value.get("schema_version") == HEARTBEAT_SCHEMA:
+        if legacy_identifiers.current(value.get("schema_version")) == HEARTBEAT_SCHEMA:
             heartbeat = value
             continue
         if "stop" in value and "ok" in value:

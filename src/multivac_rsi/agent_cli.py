@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from multivac_rsi.agent_gate import AGENT_GATE_ENV, call_gate, connect_gate, gate_endpoint_from_env
+from multivac_rsi import legacy_identifiers
 
 # Exit codes (honest, stable for scripts)
 EXIT_OK = 0
@@ -706,6 +707,11 @@ def cmd_run_patch_loop(args: argparse.Namespace) -> int:
                                     check_committed, queue_operator_patch)
     from multivac_rsi.op_definitions import OpDefStore, definer
 
+    try:
+        legacy_identifiers.refuse_run_from_before_rename(args.run_dir, "queue a loop patch for that run")
+    except legacy_identifiers.RunPredatesRename as error:
+        print(json.dumps({"ok": False, "error": str(error)}))
+        return EXIT_ERROR
     loop_dir = Path(args.run_dir) / "loop"
     chain = StructureChain(loop_dir / "structures")
     current = chain.current()
@@ -1193,6 +1199,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     argv_list = list(sys.argv[1:] if argv is None else argv)
+    renamed = legacy_identifiers.renamed_settings(directory=False)
+    if renamed:
+        print(json.dumps({"ok": False, "error": "refused: " + "; ".join(renamed)}))
+        return EXIT_USAGE
     # `lease exec <id> -- cmd…` / `connect <id> -- cmd…`: split so opts parse; argv after --.
     exec_argv: list[str] | None = None
     connect_argv: list[str] | None = None

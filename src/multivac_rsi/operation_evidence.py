@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from multivac_rsi.candidate import ArtifactRef
 from multivac_rsi.config_snapshot import freeze_json,thaw_json
+from multivac_rsi import legacy_identifiers
 
 
 def _encoded(value):
@@ -71,7 +72,7 @@ class OperationEvidence:
             raise ValueError('operation manifest envelope differs')
         body=envelope['manifest']
         required={'schema_version','kind','request_id','binding_sha256','authority_sha256','payload','inputs'}
-        if (not isinstance(body,dict) or set(body)!=required or body['schema_version']!='multivac_rsi.operation_manifest.v1'
+        if (not isinstance(body,dict) or set(body)!=required or legacy_identifiers.current(body['schema_version'])!='multivac_rsi.operation_manifest.v1'
             or body['kind']!=self.kind or body['request_id']!=identifier or body['authority_sha256']!=self.authority_sha256
             or envelope['manifest_sha256']!=expected_sha256 or _digest(body)!=expected_sha256
             or not isinstance(body['payload'],dict) or not isinstance(body['binding_sha256'],str)
@@ -135,7 +136,7 @@ class OperationEvidence:
         body=envelope['terminal'];sha=envelope['terminal_sha256']
         if (not isinstance(sha,str) or not re.fullmatch('[a-f0-9]{64}',sha)
             or not isinstance(body,dict) or set(body)!={'schema_version','kind','request_id','manifest_sha256','result','outputs'}
-            or body['schema_version']!='multivac_rsi.operation_terminal.v1' or body['kind']!=self.kind
+            or legacy_identifiers.current(body['schema_version'])!='multivac_rsi.operation_terminal.v1' or body['kind']!=self.kind
             or body['request_id']!=identifier or _digest(body)!=sha or not isinstance(body['result'],dict)):
             raise ValueError('terminal operation identity or state differs')
         result=body['result']
@@ -204,7 +205,7 @@ class OperationEvidence:
         if (not isinstance(envelope,dict) or set(envelope)!={'collection','collection_sha256'}
             or not isinstance(body,dict) or set(body)!={'schema_version','job_id','manifest_sha256',
                 'binding_sha256','lease_id','request_id','compute_bindings','payload','outputs'}
-            or body['schema_version']!='multivac_rsi.operation_collection.v1' or body['job_id']!=identifier
+            or legacy_identifiers.current(body['schema_version'])!='multivac_rsi.operation_collection.v1' or body['job_id']!=identifier
             or body['manifest_sha256']!=active['state']['manifest_sha256']
             or body['binding_sha256']!=active['manifest']['binding_sha256']
             or _digest(body)!=envelope['collection_sha256'] or not isinstance(body['payload'],dict)

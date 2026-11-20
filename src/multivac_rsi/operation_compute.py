@@ -3,6 +3,7 @@ from dataclasses import dataclass,asdict
 import hashlib,json,os,re,threading
 from multivac_rsi.config_snapshot import freeze_json,thaw_json
 from multivac_rsi.budget import LedgerKind
+from multivac_rsi import legacy_identifiers
 
 
 def encoded(value):
@@ -113,7 +114,7 @@ class OperationComputeBindings:
             owner=link.to_dict();owner.pop('sha256')
             if (not isinstance(envelope,dict) or set(envelope)!={'binding','sha256'} or envelope['sha256']!=link.sha256 or not isinstance(body,dict)
                 or set(body)!={'schema_version',*owner,'resource_binding_sha256','payload'}
-                or body['schema_version']!='multivac_rsi.operation_compute.v1'
+                or legacy_identifiers.current(body['schema_version'])!='multivac_rsi.operation_compute.v1'
                 or any(body[key]!=value for key,value in owner.items()) or hashlib.sha256(encoded(body)).hexdigest()!=link.sha256):
                 raise ValueError('operation compute identity or digest differs')
             payload=body['payload']

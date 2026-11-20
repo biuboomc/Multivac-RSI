@@ -36,6 +36,7 @@ import math
 import os
 import re
 from pathlib import Path
+from multivac_rsi import legacy_identifiers
 
 SCHEMA = "multivac_rsi.heldout_fingerprints.v1"
 RECORD = "control/heldout_fingerprints.json"
@@ -124,7 +125,7 @@ class HeldOutGuard:
     """Refuse training data that carries any recorded held-out fingerprint."""
 
     def __init__(self, record: dict):
-        if record.get("schema_version") != SCHEMA:
+        if legacy_identifiers.current(record.get("schema_version")) != SCHEMA:
             raise ValueError("held-out fingerprint record has an unknown schema")
         self.tolerance = float(record["tolerance"])
         self.instances = [_instance(item, index) for index, item in enumerate(record["instances"])]

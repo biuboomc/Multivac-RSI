@@ -55,6 +55,7 @@ from multivac_rsi.loop_structure import (
     Position,
 )
 from multivac_rsi.write_back import WriteBackTarget, load_targets
+from multivac_rsi import legacy_identifiers
 
 SCHEMA_VERSION = "multivac_rsi.instruction_breakdown.v1"
 
@@ -350,7 +351,7 @@ class Breakdown:
             raise BreakdownError("breakdown states what nothing reads: "
                                  + ", ".join(sorted(unknown)))
         version = raw.get("schema_version")
-        if version is not None and str(version) != SCHEMA_VERSION:
+        if version is not None and legacy_identifiers.current(str(version)) != SCHEMA_VERSION:
             raise BreakdownError(f"unsupported breakdown schema_version: {version!r}")
         rule = raw.get("counts_as_improvement")
         if not isinstance(rule, Mapping):

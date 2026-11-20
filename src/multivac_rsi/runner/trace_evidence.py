@@ -14,6 +14,7 @@ import stat
 import tarfile
 import time
 from typing import Mapping
+from multivac_rsi import legacy_identifiers
 
 SCHEMA = "multivac_rsi.native_trace.v1"
 ARCHIVE_REL = ".rsi/session_evidence.tar.gz"
@@ -384,7 +385,7 @@ def validate_native_trace(path: Path, *, engine: str, session_id: str, max_bytes
         if manifest_item.size > 512 * 1024:
             raise TraceEvidenceError("native trace manifest exceeds limit")
         manifest = json.load(archive.extractfile(manifest_item))
-        if ((manifest.get("schema_version"), manifest.get("engine"), manifest.get("session_id")) != (SCHEMA, engine, session_id)
+        if ((legacy_identifiers.current(manifest.get("schema_version")), manifest.get("engine"), manifest.get("session_id")) != (SCHEMA, engine, session_id)
                 or type(manifest.get("sanitized")) is not bool):
             raise TraceEvidenceError("native trace identity or sanitization mismatch")
         files = manifest["files"]

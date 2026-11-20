@@ -34,6 +34,7 @@ import re
 import time
 from pathlib import Path
 from typing import Iterable, Mapping
+from multivac_rsi import legacy_identifiers
 
 SCHEMA = "multivac_rsi.attempt_disposition.v1"
 #: Relative to the Broker's own root -- the directory holding ``broker_state.json``.
@@ -142,7 +143,7 @@ def entries(broker_root: str | Path) -> list[dict]:
             row = json.loads(line)
         except ValueError:
             continue  # a torn tail, or a row a later version wrote
-        if (isinstance(row, dict) and row.get("schema") == SCHEMA
+        if (isinstance(row, dict) and legacy_identifiers.current(row.get("schema")) == SCHEMA
                 and isinstance(row.get("attempt_id"), str)
                 and row.get("disposition") in DISPOSITIONS):
             rows.append(row)

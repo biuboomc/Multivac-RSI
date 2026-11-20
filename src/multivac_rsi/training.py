@@ -13,6 +13,7 @@ from types import MappingProxyType
 from multivac_rsi.candidate import ArtifactRef
 from multivac_rsi.compute.lease import LeaseSpec, Role
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
+from multivac_rsi import legacy_identifiers
 
 
 def _training_path(value):
@@ -194,7 +195,7 @@ class TrainingPlan:
         # shape, and it is already refused one line further down by its
         # executor digest, which is the one reason that needs explaining.
         if (not isinstance(value,Mapping) or set(value)-{'length_filter'}!=required
-                or value['schema_version']!='multivac_rsi.training_plan.v3'):
+                or legacy_identifiers.current(value['schema_version'])!='multivac_rsi.training_plan.v3'):
             raise ValueError('retained training plan schema differs')
         lease=dict(value['lease']);lease['role']=Role(lease['role'])
         plan=cls(adapter=value['adapter'],algorithm=value['algorithm'],

@@ -16,6 +16,7 @@ from typing import Any, Mapping
 
 from multivac_rsi import library_catalog
 from multivac_rsi.iteration_stop import STOP_MODES, IterationStop
+from multivac_rsi import legacy_identifiers
 
 
 SCHEMA_VERSION = "multivac_rsi.evaluation_config.v1"
@@ -151,7 +152,7 @@ class UnifiedEvaluationConfig:
     composition: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.version != SCHEMA_VERSION:
+        if legacy_identifiers.current(self.version) != SCHEMA_VERSION:
             raise ValueError(f"unsupported evaluation config schema: {self.version!r}")
         if not self.config_id.strip() or not self.benchmark.strip():
             raise ValueError("evaluation config_id and benchmark are required")

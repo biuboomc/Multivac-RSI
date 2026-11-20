@@ -49,6 +49,7 @@ from typing import Any
 
 from multivac_rsi.attempt_disposition import (BURNED, ORPHANED, RESUMABLE_RUNNING, SCORED, SETTLED,
                                          TRUSTED_RECEIPT, latest as latest_dispositions)
+from multivac_rsi import legacy_identifiers
 
 SCHEMA = "multivac_rsi.run_resumability.v1"
 
@@ -218,9 +219,12 @@ def _authority(run_dir: Path) -> Facet:
     """The authority is the only proof of what this run was; without it nothing else matters."""
     from multivac_rsi.run_authority import SCHEMA_VERSION, RunAuthority
     path = run_dir / "control" / "authority.json"
+    if legacy_identifiers.run_predates_rename(run_dir):
+        # Readable, and that is all: see legacy_identifiers.refuse_run_from_before_rename.
+        return Facet("authority", BLOCKED, "predates_rename")
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(document, dict) or document.get("schema_version") != SCHEMA_VERSION:
+        if not isinstance(document, dict) or legacy_identifiers.current(document.get("schema_version")) != SCHEMA_VERSION:
             return Facet("authority", BLOCKED, "invalid_schema")
         stored = RunAuthority(document["configuration"])
         if document.get("sha256") != stored.fingerprint:
@@ -500,7 +504,7 @@ def _receipt_verdict(directory: Path, *, resume_running: bool) -> tuple[str, str
     candidate = context.get("candidate_sha256") if isinstance(context, Mapping) else None
     if not evaluation_state_matches_digest(document):
         return ORPHANED, "evaluation_state_integrity_mismatch", candidate
-    if document.get("state_schema_version") != STATE_VERSION:
+    if legacy_identifiers.current(document.get("state_schema_version")) != STATE_VERSION:
         return ORPHANED, "unsupported_evaluation_state_schema", candidate
     try:
         if document["target_sha256"] != evaluation_state_digest(freeze_json(document["target"])):
@@ -532,7 +536,7 @@ def _broker(run_dir: Path, *, resume_running: bool) -> tuple[Facet, list[Attempt
         return Facet("broker", OK, "no_evaluation_session"), []
     try:
         raw = json.loads(state_path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or raw.get("schema") != BROKER_STATE_SCHEMA:
+        if not isinstance(raw, dict) or legacy_identifiers.current(raw.get("schema")) != BROKER_STATE_SCHEMA:
             return Facet("broker", BLOCKED, "unsupported_state_schema"), []
         history = [str(entry["attempt_id"]) for entry in raw["history"]]
         scores = {str(aid): value for aid, value in (raw.get("scores") or {}).items()}

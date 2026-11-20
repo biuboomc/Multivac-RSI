@@ -29,6 +29,7 @@ import re
 from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlsplit
+from multivac_rsi import legacy_identifiers
 
 SITE_SCHEMA = "multivac_rsi.site.v1"
 # Site field -> RjobRlaunchBackend option.
@@ -173,6 +174,12 @@ def find_profiles(root: str | Path | None = None, *, environ: Mapping | None = N
         present = [path for path in paths if path.is_file()]
         # Named and not there is a mistake, not an absence.
         return present, (FOUND if present else UNKNOWN), searched
+    # Nothing names a profile, so the machine's own is next. A profile still
+    # under the old directory or the old variable is not "no profile": going on
+    # would report "this machine has no site values" having read none of them.
+    renamed = legacy_identifiers.renamed_settings(environ, variables=legacy_identifiers.SITE_PROFILE_VARIABLES)
+    if renamed:
+        raise legacy_identifiers.SettingRenamed("; ".join(renamed))
     home = config_home(environ)
     one = machine_profile(environ)
     searched.append(one)
@@ -203,7 +210,7 @@ def where_to_put_one(environ: Mapping | None = None) -> str:
 
 def load_site(path: str | Path) -> dict:
     site = json.loads(Path(path).read_text(encoding="utf-8"))
-    if site.get("schema_version") != SITE_SCHEMA or not set(site) <= SITE_FIELDS:
+    if legacy_identifiers.current(site.get("schema_version")) != SITE_SCHEMA or not set(site) <= SITE_FIELDS:
         # A run holds the code it was launched with (a ``git archive HEAD``
         # snapshot on PYTHONPATH), so a top-level field this checkout does not
         # know refuses the whole profile for every run still holding older

@@ -43,6 +43,7 @@ from multivac_rsi.monitor import (
     payload_digest,
     resolve_workroot_path,
 )
+from multivac_rsi import legacy_identifiers
 
 
 class EvalBrokerError(LeaseRejected):
@@ -1163,7 +1164,7 @@ class EvalBroker:
             raise EvalBrokerError("saved broker state is missing; cannot resume", "runtime")
         try:
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict) or raw.get("schema") != "multivac_rsi.eval_broker_state.v2":
+            if not isinstance(raw, dict) or legacy_identifiers.current(raw.get("schema")) != "multivac_rsi.eval_broker_state.v2":
                 raise ValueError("unsupported broker state schema")
             started = raw["started_at_wall"]
             if isinstance(started, bool) or not isinstance(started, (int, float)) or not math.isfinite(started) or started <= 0:
@@ -1536,7 +1537,7 @@ class EvalBroker:
                 digest = document.pop("sha256")
                 if digest != _digest(document):
                     raise ValueError("evaluation state integrity mismatch")
-                if ((document["schema_version"], document["state_schema_version"], document["state"])
+                if ((legacy_identifiers.current(document["schema_version"]), legacy_identifiers.current(document["state_schema_version"]), document["state"])
                         != (API_VERSION, STATE_VERSION, "completed") or not isinstance(document["receipt"], dict)):
                     raise ValueError("node reference is not a completed evaluation")
                 context = document["target"]["execution_context"]
@@ -2708,12 +2709,12 @@ class EvalBroker:
     @staticmethod
     def checkpoint_submission_identities(binding):
         """Read original submission identities without starting an evaluator."""
-        if not isinstance(binding,dict) or set(binding)!={'schema_version','state_path','target_sha256'} or binding['schema_version']!='multivac_rsi.eval_broker_binding.v1':
+        if not isinstance(binding,dict) or set(binding)!={'schema_version','state_path','target_sha256'} or legacy_identifiers.current(binding['schema_version'])!='multivac_rsi.eval_broker_binding.v1':
             raise ValueError('Broker recovery binding differs')
         path=Path(binding['state_path'])
         if path.is_symlink() or not path.is_file():raise ValueError('Broker checkpoint missing or linked')
         raw=json.loads(path.read_text(encoding='utf-8'))
-        if raw.get('schema')!='multivac_rsi.eval_broker_state.v2':raise ValueError('Broker checkpoint schema differs')
+        if legacy_identifiers.current(raw.get('schema'))!='multivac_rsi.eval_broker_state.v2':raise ValueError('Broker checkpoint schema differs')
         identities={}
         for record in [*raw['history'],*(item['record'] for item in raw['candidate_evaluations'].values())]:
             ref=record.get('candidate_ref') or {}

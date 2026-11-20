@@ -22,6 +22,7 @@ from typing import Callable, Mapping, Protocol
 from multivac_rsi.adapters import EvaluationReceipt
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.controller_stop import close_pool
+from multivac_rsi import legacy_identifiers
 
 API_VERSION = "multivac_rsi.evaluation_backend.v1"
 STATE_VERSION = 'multivac_rsi.threaded_evaluation_state.v2'
@@ -524,8 +525,8 @@ class ThreadedEvaluationBackend:
             if not evaluation_state_matches_digest(document):
                 raise EvaluationBackendError("evaluation state integrity mismatch")
             document.pop("sha256")
-            if document.get('state_schema_version')!=STATE_VERSION:raise EvaluationBackendError('unsupported evaluation state schema')
-            if (document["schema_version"], document["id"], document["backend"], document["run_dir"]) != (API_VERSION, handle.id, self._capabilities.name, str(handle.run_dir)):
+            if legacy_identifiers.current(document.get('state_schema_version'))!=STATE_VERSION:raise EvaluationBackendError('unsupported evaluation state schema')
+            if (legacy_identifiers.current(document["schema_version"]), document["id"], document["backend"], document["run_dir"]) != (API_VERSION, handle.id, self._capabilities.name, str(handle.run_dir)):
                 raise EvaluationBackendError("evaluation handle identity mismatch")
             target=freeze_json(document['target'])
             if document['target_sha256']!=_digest(target):raise EvaluationBackendError('retained evaluation target differs')

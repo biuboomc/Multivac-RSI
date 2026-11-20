@@ -12,6 +12,7 @@ import re
 import tarfile
 
 from multivac_rsi.runner.trace_evidence import TraceEvidenceError, _decode, _read_source, _relative, _text_values, SK_TOKEN_PATTERN, BEARER_PATTERN
+from multivac_rsi import legacy_identifiers
 
 SCHEMA='multivac_rsi.native_checkpoint.v1'
 ARCHIVE_REL='.rsi/native_checkpoint.tar.gz'
@@ -100,7 +101,7 @@ def validate_native_checkpoint(path,*,session_id,max_bytes,secrets=()):
         entry=archive.getmember('manifest.json')
         if entry.size>512*1024:raise TraceEvidenceError('checkpoint manifest exceeds limit')
         manifest=json.load(archive.extractfile(entry))
-        if not isinstance(manifest,dict) or (manifest.get('schema_version'),manifest.get('engine'),manifest.get('session_id'),manifest.get('format'))!=(SCHEMA,'dsh',session_id,'dsh_native_text'):
+        if not isinstance(manifest,dict) or (legacy_identifiers.current(manifest.get('schema_version')),manifest.get('engine'),manifest.get('session_id'),manifest.get('format'))!=(SCHEMA,'dsh',session_id,'dsh_native_text'):
             raise TraceEvidenceError('checkpoint identity differs')
         relative=_relative(manifest['session_relative_path'])
         if relative.parts[0]!='sessions' or relative.parent.name!=session_id or relative.name!='session.v3.jsonl.zstd':

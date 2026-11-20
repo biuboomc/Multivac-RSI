@@ -33,6 +33,7 @@ from multivac_rsi.training import TrainingPlan
 from multivac_rsi.operation_evidence import OperationEvidence
 from multivac_rsi.operation_record import OperationRecord
 from multivac_rsi_evals_ai4ai.ai4ai_dpo import DpoProtocolError, validate_source_patch
+from multivac_rsi import legacy_identifiers
 
 if TYPE_CHECKING:
     from multivac_rsi.host import Host
@@ -762,7 +763,7 @@ class Ai4aiDpoLeaseRunner:
             or set(binding)!={'schema_version','token','phase','patch','patch_sha256','evaluator_fingerprint',
                 'profile','run_authority_sha256','protected_runtime_sha256'}
             or document['sha256']!=hashlib.sha256(encoded(binding)).hexdigest()
-            or binding['schema_version']!='multivac_rsi.ai4ai_evaluation_execution.v1'
+            or legacy_identifiers.current(binding['schema_version'])!='multivac_rsi.ai4ai_evaluation_execution.v1'
             or binding['phase']!=phase or encoded(binding['profile'])!=encoded(profile.raw)
             or binding['evaluator_fingerprint']!=evaluator_fingerprint
             or binding['patch_sha256']!=candidate_sha256

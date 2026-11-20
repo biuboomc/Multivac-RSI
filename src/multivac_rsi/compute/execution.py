@@ -11,6 +11,7 @@ from typing import Protocol
 from multivac_rsi.config_snapshot import freeze_json,thaw_json
 from multivac_rsi.compute.lease import ExecResult
 from multivac_rsi.compute.backend import BackendObservationError,BackendError
+from multivac_rsi import legacy_identifiers
 
 
 def _locked(method):
@@ -178,7 +179,7 @@ class TrackedExecutions:
     def restore(cls,backend,resource,snapshot):
         tracker=cls(backend,resource)
         if (not isinstance(snapshot,dict) or set(snapshot)!={'schema_version','backend','resource','executions'}
-            or snapshot['schema_version']!='multivac_rsi.tracked_executions.v1' or snapshot['backend']!=backend.capabilities().name
+            or legacy_identifiers.current(snapshot['schema_version'])!='multivac_rsi.tracked_executions.v1' or snapshot['backend']!=backend.capabilities().name
             or snapshot['resource']!=str(resource) or not isinstance(snapshot['executions'],list)):
             raise ValueError('execution checkpoint resource or backend differs')
         for record in snapshot['executions']:

@@ -20,6 +20,7 @@ from urllib.request import Request, urlopen
 import uuid
 
 from multivac_rsi_evals_aar.aar_judge_rpc import AarJudgeProtocolError
+from multivac_rsi import legacy_identifiers
 
 VERDICT_SUFFIX = "\n\nRespond with ONLY 'YES' (correct) or 'NO' (incorrect)."
 USAGE_SCHEMA = 'multivac_rsi.aar_judge_provider_attempt.v1'
@@ -104,7 +105,7 @@ class AarOpenAIJudge:
                 seen = set()
                 for line in self.usage_journal.read_text(encoding='utf-8').splitlines():
                     row = json.loads(line)
-                    if (row.get('schema_version') != USAGE_SCHEMA
+                    if (legacy_identifiers.current(row.get('schema_version')) != USAGE_SCHEMA
                         or not isinstance(row.get('id'),str) or not _ID.fullmatch(row['id'])
                         or type(row.get('attempt')) is not int or row['attempt'] < 1):
                         raise ValueError("AAR judge usage journal is malformed")

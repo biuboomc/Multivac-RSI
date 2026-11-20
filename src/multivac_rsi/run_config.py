@@ -20,6 +20,7 @@ from typing import Mapping
 from multivac_rsi.agent_process import AgentProcessSpec, run_agent_process
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.controller_stop import request_stop
+from multivac_rsi import legacy_identifiers
 
 #: ``loop.rounds`` asking for the stop policy's count rather than a fixed one.
 LOOP_UNTIL_STOP = "until_stop"
@@ -182,7 +183,10 @@ class RunConfig:
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
         _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement", "ownership"), "run config")
         if raw.get("schema_version") != SCHEMA:
-            raise ValueError("unsupported run configuration schema")
+            # A configuration is not stored data: one written before the rename names
+            # modules that no longer exist, so it is refused with what to change.
+            renamed = legacy_identifiers.schema_predates_rename(raw.get("schema_version"))
+            raise ValueError("unsupported run configuration schema" + (": " + renamed if renamed else ""))
         # One placement for every unit the run leases (unit > run > site default):
         # each rjob-backed compute specification inherits what it leaves unsaid.
         from multivac_rsi.placement import apply_placement
@@ -3006,6 +3010,9 @@ def _record_run_result(config, *, heartbeat=None) -> None:
 
 
 def main(argv=None):
+    renamed = legacy_identifiers.renamed_settings(directory=False)
+    if renamed:
+        raise SystemExit("refused: " + "; ".join(renamed))
     parser = argparse.ArgumentParser(description="Run an autonomous Agent from a platform configuration")
     parser.add_argument("config", type=Path)
     parser.add_argument("--check", action="store_true", help="validate config and package without importing plugins or launching resources")

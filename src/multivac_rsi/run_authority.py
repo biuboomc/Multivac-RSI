@@ -16,6 +16,7 @@ from typing import Mapping
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.run_intent import RunIntent
 from multivac_rsi.spec import TaskSpec
+from multivac_rsi import legacy_identifiers
 
 
 SCHEMA_VERSION = "multivac_rsi.run_authority.v1"
@@ -65,7 +66,7 @@ def bind_run_authority(run_dir: str | Path, authority: RunAuthority, *, resume: 
     if resume:
         try:
             document = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(document, dict) or document.get("schema_version") != SCHEMA_VERSION:
+            if not isinstance(document, dict) or legacy_identifiers.current(document.get("schema_version")) != SCHEMA_VERSION:
                 raise RunAuthorityError("invalid authority schema")
             stored = RunAuthority(document["configuration"])
             if document.get("sha256") != stored.fingerprint:

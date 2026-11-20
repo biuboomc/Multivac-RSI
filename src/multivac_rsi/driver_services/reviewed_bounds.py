@@ -33,6 +33,7 @@ any receipt exists.
 import hashlib
 import json
 from pathlib import Path
+from multivac_rsi import legacy_identifiers
 
 #: Receipt schemas this plugin accepts, newest name first. The two describe the
 #: same document; only the first implementation's name is in the older one.
@@ -70,7 +71,7 @@ class ReviewedContextBound:
             raise ValueError('a reviewed context bound requires a local chat-completions driver')
         if driver.output_limit_parameter not in {'max_tokens','max_completion_tokens'}:
             raise ValueError('unsupported output limit dialect')
-        if (proof.get('schema_version') not in RECEIPT_SCHEMAS
+        if (legacy_identifiers.current(proof.get('schema_version')) not in RECEIPT_SCHEMAS
                 or proof.get('base_url')!=driver.base_url or proof.get('model')!=driver.model
                 or proof.get('single_sequence_prompt_limit_verified') is not True
                 or proof.get('completion_limit_verified') is not True):
