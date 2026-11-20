@@ -37,7 +37,10 @@ def stop_flag():
 
 
 def _dsh_session(mount: Path, session_id: str) -> Path:
-    import zstandard
+    # The DSH session file is zstd-compressed, so this fixture needs the
+    # library that reads it. Where it is not installed these tests skip rather
+    # than fail: nothing here is about rsiplat's own behaviour without it.
+    zstandard = pytest.importorskip("zstandard")
     folder = mount / "harness/dsh/profile/sessions/--workspace--" / session_id
     folder.mkdir(parents=True)
     rows = [{"type": "session", "version": 3, "id": session_id},

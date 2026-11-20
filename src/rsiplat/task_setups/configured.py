@@ -203,6 +203,13 @@ DEFAULT_HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure")
 #: The run stop the controller gives an infrastructure ending
 #: (``run_config.INFRASTRUCTURE_FAILURE_STOP``).
 INFRASTRUCTURE_STOP = "infrastructure_failure"
+#: ``fallback.trigger`` when ``unselected_fallback: best_scored`` designated the
+#: gate's best for an Agent that stopped without selecting -- the Host chose.
+#: Runs before 2026-11-19 recorded ``agent_stopped_without_selecting``, which
+#: is now the ending of the opposite case: nothing was designated.
+UNSELECTED_FALLBACK_TRIGGER = "unselected_fallback"
+from rsiplat.monitoring.runtime import (  # noqa: E402 -- beside the other stops
+    AGENT_STOPPED_NO_ATTEMPT_COMPLETED, AGENT_STOPPED_WITHOUT_CANDIDATE, AGENT_STOPPED_WITHOUT_SELECTING)
 #: The run's stop when a session-time hand-over was measured: distinct from
 #: ``selected`` (the Agent chose) and from ``loop_wall_deadline``.
 SESSION_HANDOVER_STOP = "session_handover"
@@ -475,6 +482,19 @@ def _tighten_only_budget(packaged, overrides, ceilings):
               "extra.budget_ceilings to make that field a template rather than a ceiling)")
 
 
+def _agent_stopped(report) -> bool:
+    """Whether the Agent ended its own session.
+
+    ``stop: agent``, or the runner's ``selection_missing`` laid over it: the
+    own loop reports an Agent that stopped with completed attempts and no
+    selection as ``selection_missing`` (no ``session_stop``), and the runner
+    rewrites an Agent stop without a selection to it, keeping ``session_stop:
+    agent``.
+    """
+    stop = report.get("stop")
+    return stop == "agent" or (stop == "selection_missing" and report.get("session_stop") in (None, "agent"))
+
+
 def _loop_wall_deadline(report):
     """Whether the loop's own record says its wall deadline ended it.
 
@@ -523,6 +543,56 @@ def plugin_opening_brief(plugin, context, package_brief: str, parts: list) -> li
     """The plugin's last word on the opening brief's parts, if it has one."""
     hook = getattr(plugin, "opening_brief", None)
     return list(hook(context, package_brief, list(parts))) if callable(hook) else parts
+
+
+def _receipt_label(label: str, repeat: int) -> str:
+    """Where one measurement of ``label`` leaves its receipt (``DesignatedCandidate.receipt_label``)."""
+    return label if repeat == 1 else "%s.repeat-%d" % (label, repeat)
+
+
+def _mean_metrics(rounds) -> dict:
+    """One scalar per metric over repeated measurements of one label.
+
+    Selection, promotion and ``promotion.require`` read one number per metric,
+    and with ``final.repeats`` that number is the mean of the repeats. Every
+    repeat has to report the metric: a mean over the repeats that happen to
+    report it is a number from a different set of measurements than the one
+    beside it, and nothing in the result would say so. A non-numeric value is
+    carried from the repeats (they all have it), because a mean of it would be
+    an invention.
+    """
+    out: dict = {}
+    for name in dict.fromkeys(name for row in rounds for name in row):
+        missing = [index for index, row in enumerate(rounds, 1) if name not in row]
+        if missing:
+            raise ValueError(
+                "%r was reported by %d of %d repeats, not by repeat %s; a mean over only the "
+                "repeats that report a metric compares a different set of measurements"
+                % (name, len(rounds) - len(missing), len(rounds),
+                   ", ".join(str(index) for index in missing)))
+        values = [row[name] for row in rounds]
+        numbers = [float(value) for value in values
+                   if isinstance(value, (int, float)) and not isinstance(value, bool)]
+        out[name] = sum(numbers) / len(numbers) if len(numbers) == len(values) and numbers else values[0]
+    return out
+
+
+def _metric_spread(rounds) -> dict:
+    """What the repeats of one label did, per metric: mean, range and count.
+
+    Beside the mean, never inside it. A reader that only sees the mean cannot
+    tell a harness difference from evaluator noise, which is the reason to
+    repeat a measurement at all.
+    """
+    out: dict = {}
+    for name in dict.fromkeys(name for row in rounds for name in row):
+        numbers = [float(row[name]) for row in rounds if isinstance(row.get(name), (int, float))
+                   and not isinstance(row.get(name), bool)]
+        if not numbers:
+            continue
+        out[name] = {"mean": sum(numbers) / len(numbers), "min": min(numbers),
+                     "max": max(numbers), "range": max(numbers) - min(numbers), "n": len(numbers)}
+    return out
 
 
 class ConfiguredTaskSetup:
@@ -594,8 +664,12 @@ class ConfiguredTaskSetup:
         from rsiplat.eval_levels import load_invocation_level
         self.invocation_levels = tuple(load_invocation_level(row)
                                        for row in tuple(invocation_levels or ()))
-        self.final_config = (_keys(dict(final), ("candidates", "target", "report", "report_targets"), "final")
+        self.final_config = (_keys(dict(final), ("candidates", "target", "report", "report_targets",
+                                                 "repeats"), "final")
                              if final is not None else None)
+        repeats = (self.final_config or {}).get("repeats", 1)
+        if isinstance(repeats, bool) or not isinstance(repeats, int) or not 1 <= repeats <= 32:
+            raise ValueError("final.repeats must be an integer from 1 to 32")
         # Further held-out sets measured on the same final candidates and
         # reported beside the final metrics, never in them: what selection and
         # promotion read is ``metrics``, so a report target cannot steer either.
@@ -667,6 +741,12 @@ class ConfiguredTaskSetup:
             candidates = self.final_config.get("candidates", ["selected"])
             if not candidates or any(label != "selected" and label not in self.references_config for label in candidates):
                 raise ValueError("final.candidates must name selected or declared references")
+            if any(".repeat-" in str(label) for label in candidates):
+                # ``label.repeat-k`` is where repeat k of ``label`` keeps its
+                # receipt, so a label spelled that way would share a directory
+                # with another label's measurement.
+                raise ValueError("final.candidates labels cannot contain '.repeat-': that is where a "
+                                 "repeated measurement of another label keeps its receipt")
         self.evaluation_config = dict(evaluation)
         self._plugin = None
         if not needs_package_root(evaluation["plugin"]):
@@ -1326,7 +1406,9 @@ class ConfiguredTaskSetup:
         # practice instances, and its feedback says so -- a report, never a
         # refusal (``rsiplat.practice_carryover.round_scanner``).
         from rsiplat import practice_carryover
-        held_out = self.final_config is not None or getattr(self.plugin, "final", None) is not None
+        # A plugin's own final is held-out only when it says so: AAR's re-reads
+        # the gate's own receipt, ai4ai's retrains and scores on the formal split.
+        held_out = self.final_config is not None or getattr(self.plugin, "final_on_held_out", False) is True
         self.broker.candidate_scan = practice_carryover.round_scanner(host.run_dir,
                                                                       journal=host.trajectory_journal(),
                                                                       held_out=held_out)
@@ -1413,6 +1495,54 @@ class ConfiguredTaskSetup:
             return None
         return dict(self.broker.selected_identity().get("provenance") or {})
 
+    def _agent_stop_ending(self, report) -> dict | None:
+        """The ending of a session the Agent stopped without a selection, or None when the gate cannot count.
+
+        Counted by the gate, live, at finalization (``EvalBroker.submission_counts``):
+        not the session report's ``completed_attempts``, which is the Agent
+        side's snapshot when its session ended -- an evaluation still running
+        then may have completed since -- and a number the measured side
+        supplied. Submissions still being evaluated now are said separately.
+        """
+        counts = self._submission_counts()
+        if counts is None:
+            return None
+        completed, submitted = counts["completed"], counts["submitted"]
+        running = (" (%d more still being evaluated when the run finalized)" % counts["running"]
+                   if counts["running"] else "")
+        if completed > 0:
+            return {"ending": AGENT_STOPPED_WITHOUT_SELECTING, "completed_attempts": completed,
+                    "submissions": counts,
+                    "reason": ("the Agent stopped its own session without selecting any of its %d completed "
+                               "attempts%s" % (completed, running))}
+        if submitted == 0:
+            return {"ending": AGENT_STOPPED_WITHOUT_CANDIDATE, "completed_attempts": 0, "submissions": counts,
+                    "reason": ("the Agent stopped its own session without submitting a candidate: nothing was "
+                               "measured, so there is nothing to select or hand over")}
+        parts = [text % counts[key] for key, text in (
+            ("refused", "%d refused before evaluation (the Monitor, anti-cheat or the gate's policy)"),
+            ("failed", "%d failed in evaluation"),
+            ("running", "%d still being evaluated when the run finalized"),
+            ("unaccounted", "%d with no record of what became of them")) if counts[key]]
+        return {"ending": AGENT_STOPPED_NO_ATTEMPT_COMPLETED, "completed_attempts": 0, "submissions": counts,
+                "reason": ("the Agent stopped its own session after submitting %d candidates, none of which "
+                           "completed: %s" % (submitted, "; ".join(parts)))}
+
+    def _submission_counts(self) -> dict | None:
+        """The gate's :meth:`EvalBroker.submission_counts`, live; None when it has none."""
+        status = getattr(self.broker, "iteration_status", None)
+        if not callable(status):
+            return None
+        try:
+            counts = (status() or {}).get("submissions")
+        except Exception:  # noqa: BLE001 -- a count, never a reason to fail finalization
+            return None
+        keys = ("submitted", "completed", "running", "failed", "refused", "unaccounted")
+        if not isinstance(counts, Mapping) or not all(
+                isinstance(counts.get(key), int) and not isinstance(counts.get(key), bool) for key in keys):
+            return None
+        return {key: counts[key] for key in keys}
+
     def scored_so_far(self) -> dict:
         """What this run has already measured, for a report that has no selection.
 
@@ -1478,7 +1608,7 @@ class ConfiguredTaskSetup:
             return None
         return self._designate_best_scored(
             host, events="unselected_fallback",
-            trigger="agent_stopped_without_selecting",
+            trigger=UNSELECTED_FALLBACK_TRIGGER,
             agent_stop=report.get("stop"))
 
     def _hand_over_on_deadline(self, host, report):
@@ -1608,6 +1738,15 @@ class ConfiguredTaskSetup:
                         else self._hand_over_on_budget(host, report) if budget_ended
                         else self._hand_over_on_session_time(host, report) if session_time
                         else self._fall_back_to_best_scored(host, report))
+            # The Agent ended its own session and nothing was selected: which of
+            # the three Agent-stop endings it was, decided here and only here
+            # (``rsiplat.monitoring.runtime.AGENT_STOP_ENDINGS``). A run another
+            # trigger ended is that trigger's, whatever the session wrote.
+            if fallback is None and not (infrastructure or deadline or budget_ended or session_time) \
+                    and _agent_stopped(report):
+                ending = self._agent_stop_ending(report)
+                if ending is not None:
+                    return {"ok": False, **ending, **self.scored_so_far()}
             if fallback is None:
                 # Nothing measured, so nothing to hand over -- and the run says
                 # so instead of designating. Designating an unmeasured
@@ -1673,11 +1812,33 @@ class ConfiguredTaskSetup:
             evaluation_backend=self._session_backend(evaluation_backend_from_config, target),
             monitor=Monitor(journal=host.trajectory_journal(), rules=self.broker.monitor.rules))
         self._stamp_observation(final)
-        metrics, same_candidate_as = {}, {}
+        repeats = int(self.final_config.get("repeats", 1))
+        candidates = list(self.final_config.get("candidates", ["selected"]))
         try:
-            for label in self.final_config.get("candidates", ["selected"]):
+            paired_reference = self._paired_reference_label(candidates)
+        except ValueError as error:
+            # Refused before anything is measured: a protocol that pairs its
+            # arms item by item and cannot say which measurement pairs with
+            # which would otherwise report a comparison nobody declared.
+            final.close()
+            return {"ok": False, "reason": "fixed final protocol cannot pair its arms",
+                    "error": str(error), **annotations}
+        metrics, same_candidate_as, rounds = {}, {}, {}
+        try:
+            # Repeat-major: repeat 1 measures the reference and then the
+            # candidate, repeat 2 does it again, and so on. Label-major would
+            # run every reference measurement before any candidate one, and
+            # then "the reference" a candidate is paired with could only be
+            # the last of them -- k candidate measurements against one
+            # reference measurement, with the reference's own spread thrown
+            # away.
+            for index, label in [(step, name) for step in range(1, repeats + 1) for name in candidates]:
+                phase = label if repeats == 1 else "%s repeat %d" % (label, index)
                 try:
-                    designated = self._designate(label, target)
+                    designated = self._designate(
+                        label, target, repeat=index,
+                        paired_with=(None if paired_reference is None or label != "selected"
+                                     else _receipt_label(paired_reference, index)))
                     answer = final.submit_attempt(
                         {"kind": designated.kind, "resume": bool(host.resumed)},
                         designated=designated)
@@ -1690,13 +1851,30 @@ class ConfiguredTaskSetup:
                     # discarded the completed measurement with it, so the run
                     # reported no number at all. This still reports ok False
                     # and selects nothing: an incomplete protocol is not a
-                    # result.
+                    # result. A missing repeat is the same: k-1 measurements
+                    # are not the protocol that was declared.
                     failure = {"ok": False, "reason": "fixed final evaluation failed",
-                               "phase": label, "error": str(error)}
+                               "phase": phase, "error": str(error)}
                     if metrics:
                         failure["measured"] = {key: dict(value) for key, value in metrics.items()}
+                    if repeats != 1 and rounds:
+                        failure["measured_repeats"] = {key: [dict(row) for row in rows]
+                                                       for key, rows in rounds.items()}
                     return {**failure, **annotations}
-                metrics[label] = dict(answer["metrics"])
+                rounds.setdefault(label, []).append(dict(answer["metrics"]))
+                # What selection, promotion and require read stays one scalar
+                # per metric per label: with repeats it is the mean over them.
+                try:
+                    metrics[label] = _mean_metrics(rounds[label])
+                except ValueError as error:
+                    # The repeats did not measure the same thing, so there is
+                    # no mean to report. Refused with what was measured, like
+                    # every other incomplete protocol here.
+                    return {"ok": False, "reason": "fixed final protocol repeats measured different metrics",
+                            "phase": phase, "error": str(error),
+                            "measured_repeats": {key: [dict(row) for row in rows]
+                                                 for key, rows in rounds.items()},
+                            **annotations}
                 if answer.get("same_candidate_as"):
                     # Evaluated once: this label's numbers are the earlier label's receipt.
                     same_candidate_as[label] = str(answer["same_candidate_as"])
@@ -1704,6 +1882,10 @@ class ConfiguredTaskSetup:
             final.close()
         reported = self._report_targets(host, package)
         return {**result, "metrics": metrics, **annotations,
+                **({"repeats": repeats,
+                    "metric_repeats": {label: [dict(row) for row in rows] for label, rows in rounds.items()},
+                    "metric_spread": {label: _metric_spread(rows) for label, rows in rounds.items()}}
+                   if repeats != 1 else {}),
                 **({"same_candidate_as": same_candidate_as} if same_candidate_as else {}),
                 **({"report_metrics": reported} if reported else {}),
                 **thaw_json(self.final_config.get("report", {}))}
@@ -1766,7 +1948,7 @@ class ConfiguredTaskSetup:
             out["practice_carryover"] = found
         return out
 
-    def _designate(self, label, target):
+    def _designate(self, label, target, *, repeat: int = 1, paired_with: str | None = None):
         """The designated candidate a final or report session measures under ``label``.
 
         ``selected`` is the Agent's selection. When that selection is a kept
@@ -1805,7 +1987,8 @@ class ConfiguredTaskSetup:
         # what the evaluator fingerprints; a plugin whose digest is the
         # platform's (most of them) declares one identity, not two.
         return DesignatedCandidate(
-            label=label, attempt_id=str(identity["attempt_id"] or label),
+            label=label, repeat=repeat, paired_with=paired_with,
+            attempt_id=str(identity["attempt_id"] or label),
             kind=str(identity["kind"] or target.get("candidate_kind") or ""),
             source_path=source, recorded_sha256=str(identity["recorded_sha256"]),
             candidate_sha256=self._digest(source),
@@ -1815,6 +1998,28 @@ class ConfiguredTaskSetup:
             # provenance its trusted handoff recorded; the evaluator
             # re-authorizes it as it did at the gate. A reference has none.
             provenance={} if reference_id is not None else identity.get("provenance") or {})
+
+    def _paired_reference_label(self, candidates) -> str | None:
+        """The reference label a paired evaluation compares ``selected`` against.
+
+        An evaluation whose metric pairs the arms item by item says so
+        (``paired_reference_required`` on the evaluation plugin). It then needs
+        one reference, measured before the candidate in every repeat, because
+        the candidate's measurement reads the reference's own per-item records.
+        Nothing else is refused: an evaluation that needs no pairing keeps
+        every order it ever had, and None means no pairing.
+        """
+        if not getattr(self.plugin, "paired_reference_required", False) or "selected" not in candidates:
+            return None
+        references = [name for name in candidates if name != "selected"]
+        if len(references) != 1:
+            raise ValueError("this evaluation pairs the arms item by item, so final.candidates names "
+                             "exactly one reference beside selected; found "
+                             + (", ".join(references) if references else "none"))
+        if candidates.index(references[0]) > candidates.index("selected"):
+            raise ValueError("this evaluation pairs the arms item by item, so final.candidates measures "
+                             + references[0] + " before selected")
+        return references[0]
 
     def _report_targets(self, host, package):
         """Score the final candidates on each ``final.report_targets`` set, for the record only.

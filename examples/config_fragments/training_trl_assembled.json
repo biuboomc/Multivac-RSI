@@ -1,0 +1,56 @@
+{
+  "training": {
+    "adapter_config": {
+      "adapter": "trl",
+      "version": null,
+      "dependencies": null,
+      "python": "/usr/local/bin/python",
+      "lease": {
+        "image": {
+          "assemble": {
+            "base_image": "{site:gpu_base}",
+            "python": "/usr/local/bin/python",
+            "version_package": "trl",
+            "packages": {
+              "trl": "latest",
+              "peft": "latest",
+              "torch": "keep",
+              "transformers": "keep"
+            },
+            "pypi_source": {
+              "index_url": "{site:pypi_index_url}"
+            },
+            "constraints": "{config_dir}/assemble_trl_constraints.txt",
+            "smoke": {
+              "command": [
+                "/usr/local/bin/python",
+                "/opt/rsiplat/smoke/one_step.py"
+              ],
+              "files": {
+                "one_step.py": "{config_dir}/assemble_trl_one_step.py"
+              },
+              "env": {
+                "HF_HUB_OFFLINE": "1",
+                "RSI_SMOKE_MODEL_TYPE": "gpt2",
+                "RSI_SMOKE_MODEL_CONFIG": "{\"n_layer\": 2, \"n_embd\": 64, \"n_head\": 2, \"vocab_size\": 256}",
+                "RSI_SMOKE_IMPORTS": "trl,peft,transformers"
+              },
+              "network": "none",
+              "gpu": 0,
+              "timeout_s": 900,
+              "on_cache_hit": "always"
+            },
+            "disk": {
+              "min_free_gb": 40,
+              "expansion_factor": 3.0
+            }
+          }
+        },
+        "gpu": 1,
+        "cpu": 8,
+        "mem_gb": 64,
+        "disk_gb": 100
+      }
+    }
+  }
+}

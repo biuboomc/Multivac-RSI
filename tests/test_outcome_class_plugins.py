@@ -166,7 +166,7 @@ def test_a_wildclaw_receipt_classes_tasks_beside_its_unchanged_score(tmp_path):
     receipt = adapter.score(baseline, {"split": "smoke", "execution_context": {
         "purpose": "reference", "candidate_sha256": "baseline-digest"}}, run_dir=tmp_path / "reference")
     assert receipt.metrics == {"overall_score": 0.15, "scored_task_rate": 0.5, "agent_error_rate": 0.5,
-                               "overall_score_gain": 0.0}
+                               "overall_score_gain": 0.0, "paired_scored_gain": 0.0}
     record = receipt.metadata["outcomes"]
     assert record["classes"] == {"crashed": "error", "cut-off": "timeout", "graded": "scored", "graded-zero": "scored"}
     # A graded zero is a measurement; a cut-off zero is not.

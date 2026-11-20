@@ -62,7 +62,7 @@ def test_an_osworld_task_is_scored_where_the_checker_ran_and_the_receipt_still_n
                             "candidate_sha256": "baseline-digest"}}, run_dir=tmp_path / "reference")
     # Unchanged: the unscored tasks average in as 0.0.
     assert receipt.metrics == {"overall_score": 0.25, "scored_task_rate": 0.5, "agent_error_rate": 0.75,
-                               "overall_score_gain": 0.0}
+                               "overall_score_gain": 0.0, "paired_scored_gain": 0.0}
     record = receipt.metadata["outcomes"]
     assert record["classes"] == {"task-001": "scored", "task-002": "scored", "task-003": "timeout",
                                  "task-004": "error"}

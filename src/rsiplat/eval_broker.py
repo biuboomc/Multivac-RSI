@@ -142,7 +142,11 @@ def _same_measurement(designated: "DesignatedCandidate", kind: str) -> tuple[str
     that change what is measured.
     """
     provenance = {} if designated.reference_id is not None else thaw_json(designated.provenance or {})
-    return designated.candidate_sha256, kind, json.dumps(provenance, sort_keys=True, default=str)
+    # A repeat index is an input: repeat 2 of one candidate is a second
+    # measurement of it, which is the whole point of asking for repeats. Two
+    # *labels* at the same index still collapse to one measurement as before.
+    return (designated.candidate_sha256, kind, json.dumps(provenance, sort_keys=True, default=str),
+            designated.repeat)
 
 
 #: The feedback modes a session will project. ``per_task`` is
@@ -340,6 +344,20 @@ class DesignatedCandidate:
     purpose: str = "selected"
     reference_id: str | None = None
     provenance: Mapping[str, Any] = field(default_factory=dict)
+    #: Which measurement of this label this is, 1 for the only one. A protocol
+    #: that measures a label ``k`` times (``final.repeats``) submits the same
+    #: candidate once per index; each index is its own sealed measurement with
+    #: its own receipt directory and attempt id, so none overwrites or adopts
+    #: another. Everything about the candidate is unchanged between them.
+    repeat: int = 1
+    #: The receipt label of the measurement this one is compared against, for
+    #: an evaluation whose metric pairs two arms item by item. The protocol
+    #: names it, because only the protocol knows which measurement of the
+    #: reference belongs to this measurement of the candidate: with repeats,
+    #: ``selected`` repeat 2 pairs with the reference's repeat 2, and a file
+    #: the reference rounds overwrite in turn cannot say that. None when the
+    #: evaluation needs no pairing or this is the reference itself.
+    paired_with: str | None = None
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", str(self.label or "")):
@@ -365,13 +383,31 @@ class DesignatedCandidate:
                 r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", str(self.reference_id)):
             raise ValueError("a designated reference_id must be a safe single identifier")
         object.__setattr__(self, "provenance", freeze_json(dict(self.provenance or {})))
+        if isinstance(self.repeat, bool) or not isinstance(self.repeat, int) or not 1 <= self.repeat <= 32:
+            raise ValueError("a designated candidate's repeat index must be an integer from 1 to 32")
+        if self.paired_with is not None and not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", str(self.paired_with)):
+            raise ValueError("a designated candidate's paired_with must be a safe receipt label")
+        if self.paired_with is not None and self.paired_with == self.receipt_label:
+            raise ValueError("a designated candidate cannot be paired with itself")
+
+    @property
+    def receipt_label(self) -> str:
+        """Where this measurement's receipt goes, and what names its attempt.
+
+        The first measurement keeps the label itself, so a protocol that asks
+        for one repeat leaves exactly the paths and ids it always did.
+        """
+        return self.label if self.repeat == 1 else "%s.repeat-%d" % (self.label, self.repeat)
 
     def identity(self) -> dict[str, Any]:
         """What the journal and the submission body record about this candidate."""
         return {"label": self.label, "source_attempt_id": self.attempt_id, "kind": self.kind,
                 "recorded_sha256": self.recorded_sha256,
                 "candidate_sha256": self.candidate_sha256, "purpose": self.purpose,
-                "reference_id": self.reference_id, "provenance": thaw_json(self.provenance)}
+                "reference_id": self.reference_id, "provenance": thaw_json(self.provenance),
+                **({"repeat": self.repeat} if self.repeat != 1 else {}),
+                **({"paired_with": self.paired_with} if self.paired_with is not None else {})}
 
 
 @dataclass
@@ -397,6 +433,10 @@ class EvalBroker:
     _started_at_wall: float = field(default_factory=time.time, repr=False)
     _history: list[SubmitRecord] = field(default_factory=list, repr=False)
     _claimed_attempt_ids: set[str] = field(default_factory=set, repr=False)
+    #: How each submission that raised ended: ``refused`` before its evaluation
+    #: launched (the Monitor, anti-cheat, the gate's policy), ``failed`` at or
+    #: after the launch. Persisted, so a resume still tells the two apart.
+    _submission_outcomes: dict[str, str] = field(default_factory=dict, repr=False)
     #: :func:`_same_measurement` key -> the answer of the final measurement that
     #: label got, so a second label naming the same bytes reuses it.
     _designated_measured: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict, repr=False)
@@ -456,15 +496,20 @@ class EvalBroker:
     #: Host-side report on each candidate, called with ``attempt_id``,
     #: ``path`` (the frozen candidate), ``run_root``, ``previous`` and
     #: ``previous_label`` (the candidate before it, or the baseline
-    #: reference); what it returns is the Agent's feedback under
-    #: ``practice_carryover``. A report, never a refusal: it changes no score,
-    #: and a scan that raises is recorded and the round completes. It runs on
-    #: its own thread from the moment the candidate is frozen, beside the
-    #: evaluation and outside ``_evaluation_result_lock``; the round waits
-    #: for it at most ``candidate_scan_wait`` seconds when it completes, and
-    #: says ``not_scanned`` (still running) past that. None (every session
-    #: before it, and the final protocol) scans nothing. The configured task
-    #: setup binds :func:`rsiplat.practice_carryover.round_scanner`.
+    #: reference) and ``values_disclosed`` (whether the target's feedback
+    #: shows the measured figure: :meth:`_measured_values_disclosed`). It
+    #: returns ``publish`` -- a callable that records the scan and returns the
+    #: Agent's feedback under ``practice_carryover`` -- or that feedback
+    #: itself. A report, never a refusal: it changes no score, and a scan that
+    #: raises is recorded and the round completes. It runs on its own thread
+    #: from the moment the evaluation launched, beside it and outside
+    #: ``_evaluation_result_lock``; ``publish`` is called only when the round
+    #: completes, so a failed or refused round records nothing. The round waits
+    #: for the scan at most ``candidate_scan_wait`` seconds and says
+    #: ``not_scanned`` (still running) past that; the scan then publishes when
+    #: it finishes. None (every session before it, and the final protocol)
+    #: scans nothing. The configured task setup binds
+    #: :func:`rsiplat.practice_carryover.round_scanner`.
     candidate_scan: Any = None
     candidate_scan_wait: float = 2.0
     _candidate_scans: dict = field(default_factory=dict, repr=False)
@@ -1103,6 +1148,7 @@ class EvalBroker:
                            "run_dir": str(entry["handle"].run_dir)}}
                 for aid, entry in self._pending_evaluations.items() if not entry.get("reference_id")
                 and not any(record.attempt_id == aid for record in self._history)},
+            "submission_outcomes": dict(self._submission_outcomes),
             "retired_reference_attempts": sorted(self._retired_reference_attempts | {
                 aid for aid, entry in self._pending_evaluations.items() if entry.get("reference_id")
                 and self._reference_attempts.get(entry["reference_id"]) != aid}),
@@ -1279,6 +1325,10 @@ class EvalBroker:
             self._reference_candidates = references
             self._reference_attempts = reference_attempts
             self._retired_reference_attempts = set(retired)
+            outcomes = raw.get("submission_outcomes")
+            self._submission_outcomes = {
+                aid: cause for aid, cause in outcomes.items()
+                if isinstance(aid, str) and cause in ("refused", "failed")} if isinstance(outcomes, dict) else {}
             for aid, (handle, rid, digest) in handles.items():
                 # The bridge explicitly refuses a running resume. Never start
                 # another evaluation just because the observer restarted.
@@ -1293,8 +1343,11 @@ class EvalBroker:
                     # it, so a controller killed during a 2.5 hour evaluation
                     # leaves one saved and still running -- and the bridge
                     # refuses to restore a running evaluation unless the backend
-                    # declares ``resume_running``, which none does. Restoring it
-                    # is impossible; refusing the whole session over it threw
+                    # declares ``resume_running`` -- which almost none does
+                    # (``ai4ai_dpo_evaluation`` is the one, and only when its
+                    # own option selects it; a backend that does declare it is
+                    # reattached above and never reaches this branch).
+                    # Restoring it is impossible; refusing the whole session over it threw
                     # away the other twenty-nine attempts. So it is not
                     # reattached and not reserved -- the quota slot it never
                     # spent is free again -- while its id stays claimed, so
@@ -1949,6 +2002,18 @@ class EvalBroker:
         resume = req.get("resume", False)
         if not isinstance(resume, bool):
             raise EvalBrokerError("resume must be boolean", "policy")
+        paired_run_dir = None
+        if designated.paired_with is not None:
+            # An evaluation whose metric pairs the two arms item by item reads
+            # the other arm's own per-item records, so that measurement has to
+            # exist first. Refused here, before the attempt id is claimed and
+            # the call billed, so the label stays free for a protocol that
+            # measures its reference and asks again.
+            paired_run_dir = self._run_root() / designated.paired_with
+            if not paired_run_dir.is_dir():
+                raise EvalBrokerError(
+                    "the %r measurement this candidate is paired with has not been made"
+                    % designated.paired_with, "policy")
         path = designated.source_path
         if not path.exists():
             raise EvalBrokerError(
@@ -1967,7 +2032,7 @@ class EvalBroker:
                 "final/sealed set may only measure the candidate that passed the gate"
                 % (designated.recorded_sha256[:16], measured[:16]), "policy")
         same = self._designated_measured.get(_same_measurement(designated, kind))
-        if same is not None and not (resume and (self._run_root() / designated.label
+        if same is not None and not (resume and (self._run_root() / designated.receipt_label
                                                  / "backend_state.json").is_file()):
             # A resumed run whose second label was measured separately before
             # this rule existed keeps adopting that measurement (the branch
@@ -1985,9 +2050,9 @@ class EvalBroker:
         if not metadata_check.allow:
             raise EvalBrokerError('submission metadata rejected: '
                                   + '; '.join(metadata_check.reasons), 'policy')
-        aid = _designated_attempt_id(designated.label, designated.attempt_id,
+        aid = _designated_attempt_id(designated.receipt_label, designated.attempt_id,
                                      designated.candidate_sha256)
-        run_dir = self._run_root() / designated.label
+        run_dir = self._run_root() / designated.receipt_label
         with self._attempt_claim_lock:
             if aid in self._claimed_attempt_ids:
                 raise EvalBrokerError(
@@ -2030,14 +2095,21 @@ class EvalBroker:
         if not review.allow:
             raise EvalBrokerError(
                 "monitor behavioural review denied: " + "; ".join(review.reasons), "policy")
-        # Per label, because a final protocol may legitimately name the same
-        # bytes twice -- a run whose Agent kept the reference measures that one
-        # candidate as both ``selected`` and the reference label. That is one
-        # candidate reported under two names, not a resubmission, so it is
-        # journalled below while the same label twice is still refused.
+        # Per label *and* repeat index, because a final protocol may
+        # legitimately name the same bytes more than once. A run whose Agent
+        # kept the reference measures that one candidate as both ``selected``
+        # and the reference label: one candidate under two names, not a
+        # resubmission. A protocol with ``final.repeats`` measures one label k
+        # times on purpose: k measurements of the same bytes, which is the
+        # point -- the spread between them is what tells a difference from
+        # evaluator noise. What stays refused is the same measurement twice:
+        # the same label at the same repeat index.
+        def _designated_of(record):
+            return ((record.candidate_ref or {}).get("designated") or {})
+
         prior = tuple(record for record in self._history
-                      if ((record.candidate_ref or {}).get("designated") or {}).get("label")
-                      == designated.label)
+                      if _designated_of(record).get("label") == designated.label
+                      and int(_designated_of(record).get("repeat") or 1) == designated.repeat)
         cheat = self.monitor.audit_attempt(digest=designated.candidate_sha256, prior=prior)
         if not cheat.allow:
             raise EvalBrokerError("monitor anti-cheat: " + "; ".join(cheat.reasons), "policy")
@@ -2066,6 +2138,13 @@ class EvalBroker:
             # A handed-off artifact keeps the provenance its trusted handoff
             # recorded; the evaluator re-authorizes it as it did at the gate.
             context["artifact_source"] = thaw_json(designated.provenance)
+        if paired_run_dir is not None:
+            # Which measurement this one is compared against, by the directory
+            # that measurement wrote. An evaluation that pairs its arms item by
+            # item reads the other arm's own records from here instead of a
+            # shared file every reference round overwrites.
+            context["paired_reference"] = {"receipt_label": designated.paired_with,
+                                           "run_dir": str(paired_run_dir)}
         target["execution_context"] = context
         try:
             retained = run_dir / "backend_state.json"
@@ -2148,7 +2227,7 @@ class EvalBroker:
         The digest audit has already run for this label; nothing is billed.
         """
         from rsiplat.eval_levels import SAME_CANDIDATE_FILE
-        aid = _designated_attempt_id(designated.label, designated.attempt_id,
+        aid = _designated_attempt_id(designated.receipt_label, designated.attempt_id,
                                      designated.candidate_sha256)
         with self._attempt_claim_lock:
             if aid in self._claimed_attempt_ids:
@@ -2156,7 +2235,7 @@ class EvalBroker:
                     "the %r candidate was already measured in this final session (%s)"
                     % (designated.label, aid), "policy")
             self._claimed_attempt_ids.add(aid)
-        run_dir = self._run_root() / designated.label
+        run_dir = self._run_root() / designated.receipt_label
         if run_dir.is_symlink():
             raise EvalBrokerError("final receipt directory is linked", "runtime")
         if run_dir.exists() and any(item.name != SAME_CANDIDATE_FILE for item in run_dir.iterdir()):
@@ -2164,11 +2243,17 @@ class EvalBroker:
                 "the %r final receipt directory already holds evidence; a fresh "
                 "measurement would overwrite a sealed result" % designated.label, "runtime")
         first = str(same["label"])
+        # Where that measurement actually wrote, which is the label's own
+        # directory for a single measurement and ``label.repeat-k`` for repeat
+        # k. Recording the bare label instead sent every reader of repeat k to
+        # repeat 1's receipt -- a different measurement of the same bytes, with
+        # its own number.
+        first_receipt = Path(str(same.get("receipt_dir") or "")).name or first
         record = {"schema": "rsiplat.final.same_candidate.v1", "label": designated.label,
                   "same_candidate_as": first, "attempt_id": same["attempt_id"],
                   "source_attempt_id": designated.attempt_id,
                   "candidate_sha256": designated.candidate_sha256, "recorded_sha256": measured,
-                  "receipt_dir": first}
+                  "receipt_dir": first_receipt}
         run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / SAME_CANDIDATE_FILE).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n",
                                                    encoding="utf-8")
@@ -2283,6 +2368,7 @@ class EvalBroker:
                     raise EvalBrokerError("duplicate attempt_id; every submission needs a new attempt_id", "policy") from exc
             self._claimed_attempt_ids.add(aid)
         self._calls.append({"level": level, "attempt_id": aid, "candidates": 1})
+        launched = False  # whether an error below is the evaluation's (failed) or a refusal
 
         # Inside the try, so that the Monitor's real refusals are journalled.
         # ``approve_method``, ``review_behavior`` and ``_scan_objects`` raised from
@@ -2370,7 +2456,6 @@ class EvalBroker:
                 candidate_ref=candidate_ref,
                 payload_path=(None if rel is None else str(rel)),
             )
-            self._start_candidate_scan(record)
             if self.evaluation_backend is not None:
                 target = thaw_json(self.evaluation_target)
                 target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest, "purpose": "candidate", "requester": requester.value}
@@ -2378,11 +2463,14 @@ class EvalBroker:
                     # Only the trusted handoff supplies producer provenance;
                     # arbitrary Agent metadata cannot become execution authority.
                     target['execution_context']['artifact_source']=thaw_json(binding.provenance)
+                launched = True
                 handle = self.evaluation_backend.evaluate(frozen_path if frozen_path is not None else dict(answers), target, run_dir=self._evaluation_run_dir(aid))
                 self._validate_handle(aid, handle)
                 self._pending_evaluations[aid] = {"record": record, "handle": handle, "finalized": False, "error": None}
                 self._persist_state()
                 self.monitor.note_gate("eval_started", ok=True, attempt_id=aid, evaluation_handle=handle.id, digest=digest[:16])
+                # Launched: scan beside it. A round refused before this point is never scanned.
+                self._start_candidate_scan(record)
                 if not asynchronous:
                     self._observe_evaluation(self._pending_evaluations[aid], self.evaluation_backend.wait(handle))
                 state = self.attempt_status({"attempt_id": aid})
@@ -2397,10 +2485,17 @@ class EvalBroker:
                             "retained by Host", detail=infrastructure)
                     raise EvalBrokerError("evaluation failed; evaluator diagnostics retained by Host", "runtime")
                 return {"attempt_id": aid, "accepted": True, "status": state["status"], "evaluation_handle": handle.agent_projection()}
+            launched = True
             dataset_scores = self._score_all(aid, answers, candidate_sha256=digest,
                                              requester=requester, path=frozen_path)
             self._complete_record(record, dataset_scores)
         except EvalBrokerError as exc:
+            cause = "failed" if launched else "refused"
+            self._submission_outcomes[aid] = cause
+            try:
+                self._persist_state()
+            except OSError:
+                pass  # the journal row below still says it
             self.monitor.note_gate(
                 "submit_error",
                 ok=False,
@@ -2408,6 +2503,7 @@ class EvalBroker:
                 kind=kind,
                 path=str(rel) if rel else None,
                 error=str(exc),
+                cause=cause,
             )
             raise
         return {"attempt_id": aid, "accepted": True}
@@ -2438,32 +2534,56 @@ class EvalBroker:
             rid = baseline.get("reference_id") if isinstance(baseline, Mapping) else None
             if rid and rid in self._reference_candidates:
                 previous, label = Path(self._reference_candidates[rid][0]), "reference " + str(rid)
-        holder: dict[str, Any] = {"done": threading.Event(), "result": None}
+        holder: dict[str, Any] = {"computed": threading.Event(), "lock": threading.Lock(), "wanted": False,
+                                  "publish": None, "result": None}
         aid, run_root = record.attempt_id, self._run_root()
+        disclosed = self._measured_values_disclosed()
 
         def run() -> None:
             try:
-                holder["result"] = scan(attempt_id=aid, path=Path(str(frozen)), run_root=run_root,
-                                        previous=previous, previous_label=label)
+                scanned = scan(attempt_id=aid, path=Path(str(frozen)), run_root=run_root,
+                               previous=previous, previous_label=label, values_disclosed=disclosed)
+                publish = scanned if callable(scanned) else (lambda: scanned)
             except Exception as error:  # noqa: BLE001 -- a report that failed must not take the round with it
-                self.monitor.note_gate("practice_carryover_scan", ok=False, label="gate", attempt_id=aid,
-                                       status="error", error="%s: %s" % (type(error).__name__, error))
-                from rsiplat.practice_carryover import AGENT_NOTE_ERROR
-                holder["result"] = {"status": "error", "note": AGENT_NOTE_ERROR, "report_only": True}
-            finally:
-                holder["done"].set()
+                reason = "%s: %s" % (type(error).__name__, error)
+
+                def publish():
+                    self.monitor.note_gate("practice_carryover_scan", ok=False, label="gate", attempt_id=aid,
+                                           status="error", error=reason)
+                    from rsiplat.practice_carryover import AGENT_NOTE_ERROR
+                    return {"status": "error", "note": AGENT_NOTE_ERROR, "report_only": True}
+            with holder["lock"]:
+                holder["publish"] = publish
+                go = holder["wanted"]
+            holder["computed"].set()
+            if go:
+                # The round completed while this scan ran: it records itself now.
+                self._publish_scan(holder, aid)
 
         self._candidate_scans[aid] = holder
         threading.Thread(target=run, name="practice-carryover-" + aid, daemon=True).start()
         return holder
 
+    def _publish_scan(self, holder: dict[str, Any], aid: str) -> dict[str, Any]:
+        try:
+            holder["result"] = holder["publish"]()
+        except Exception as error:  # noqa: BLE001 -- recording a report must not take the round with it
+            self.monitor.note_gate("practice_carryover_scan", ok=False, label="gate", attempt_id=aid,
+                                   status="error", error="%s: %s" % (type(error).__name__, error))
+            from rsiplat.practice_carryover import AGENT_NOTE_ERROR
+            holder["result"] = {"status": "error", "note": AGENT_NOTE_ERROR, "report_only": True}
+        return holder["result"]
+
     def _scan_candidate(self, record: SubmitRecord) -> dict[str, Any] | None:
         """The Agent's feedback from ``record``'s scan, waiting for it ``candidate_scan_wait`` s at most.
 
-        A round restored after a restart has no scan running; it starts one
+        Called when the round completes, which is what lets the scan record
+        itself: before this, it has only computed. A round with no scan running
+        -- one scored synchronously, or restored after a restart -- starts one
         here (the scan answers from its report when one was already written).
-        A scan still running past the wait is ``not_scanned`` in the feedback;
-        it writes its report and journal row when it finishes.
+        A scan still running past the wait is ``not_scanned`` in the feedback
+        and records itself when it finishes. Exactly one of this call and the
+        scan's own thread records it.
         """
         holder = self._candidate_scans.pop(record.attempt_id, None)
         if holder is None:
@@ -2471,10 +2591,14 @@ class EvalBroker:
             self._candidate_scans.pop(record.attempt_id, None)
         if holder is None:
             return None
-        if not holder["done"].wait(max(0.0, float(self.candidate_scan_wait))):
+        holder["computed"].wait(max(0.0, float(self.candidate_scan_wait)))
+        with holder["lock"]:
+            holder["wanted"] = True
+            ready = holder["publish"] is not None
+        if not ready:
             from rsiplat.practice_carryover import SCAN_PENDING
             return {"status": "not_scanned", "report_only": True, "reason": SCAN_PENDING}
-        return holder["result"]
+        return self._publish_scan(holder, record.attempt_id)
 
     def _stamp_observation(self, attempt_id: str, run_dir: Path) -> dict[str, Any]:
         """Write the observation digest beside one evaluation's receipt; the journal fields."""
@@ -2914,10 +3038,50 @@ class EvalBroker:
                 # so it survives a resume the way that tree does.
                 "billed_calls": billed,
                 "unbilled_calls": sum(self._calls_made(level) for level in self.levels),
+                "submissions": self.submission_counts(),
                 "selected_attempt_id": self.selected_attempt_id,
                 "iteration_stop": self.iteration_stop.to_dict(),
                 "target_attempt_id": self._target_attempt_id,
                 'evaluations':[self.attempt_status({'attempt_id':aid}) for aid in tuple(self._pending_evaluations)]}
+
+    def submission_counts(self) -> dict[str, int]:
+        """What became of every candidate submitted in this session, counted live.
+
+        ``submitted`` is every attempt id a submission claimed, read from the
+        claim directories on disk as well as this process's set -- a resume
+        restores the set only from saved evaluations, and a refused submission
+        leaves nothing but its claim -- less the Host's references. Each is
+        then exactly one of: ``completed`` (scored, in the history),
+        ``running`` (its evaluation still going), ``failed`` (its evaluation
+        failed or its receipt was rejected), ``refused`` (refused before its
+        evaluation launched: the Monitor, anti-cheat, the gate's policy), or
+        ``unaccounted`` (claimed, and no record says what became of it).
+        """
+        reference = re.compile(r"ref-[0-9a-f]{32}")
+        claimed = set(self._claimed_attempt_ids)
+        if self._state_path is not None:
+            claims = self._state_path.parent / "attempt_claims"
+            try:
+                claimed |= {path.name for path in claims.iterdir() if path.is_dir()}
+            except OSError:
+                pass
+        claimed = {aid for aid in claimed if not reference.fullmatch(aid)}
+        completed = {record.attempt_id for record in self._history} & claimed
+        running, failed = set(), set()
+        for aid, entry in self._pending_evaluations.items():
+            if aid not in claimed or aid in completed or entry.get("reference_id"):
+                continue
+            if entry.get("error") or entry.get("rejected"):
+                failed.add(aid)
+            elif not entry.get("finalized"):
+                running.add(aid)
+        refused = set()
+        for aid, cause in self._submission_outcomes.items():
+            if aid in claimed and aid not in completed | running | failed:
+                (failed if cause == "failed" else refused).add(aid)
+        accounted = completed | running | failed | refused
+        return {"submitted": len(claimed), "completed": len(completed), "running": len(running),
+                "failed": len(failed), "refused": len(refused), "unaccounted": len(claimed - accounted)}
 
     def _publish_iteration_status(self, *, feedback_read: bool) -> None:
         if self.final_protocol:

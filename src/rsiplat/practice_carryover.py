@@ -21,12 +21,14 @@ This module is the platform's half of reporting it, and it knows no task:
   (:func:`scan_final_candidates`) and writes what it found beside the final
   receipts, into the final evaluation record and the journal; ``result.json``
   quotes it next to the held-out scores (``rsiplat.run_result``);
-* every candidate the gate scores is scanned the same way when its round
-  completes (:func:`round_scanner`, hooked into ``EvalBroker.candidate_scan``):
-  the full report goes beside that round's receipt and into the journal, and
-  the Agent's feedback carries a projection of it (:func:`agent_projection`)
-  -- where, and how many instances, never a value, an instance id or anything
-  about a held-out instance. In the fourth generation of the chain named in
+* every candidate the gate scores is scanned the same way, on its own thread
+  from the moment its evaluation launches (:func:`round_scanner`, hooked into
+  ``EvalBroker.candidate_scan``); once the round completes, the full report
+  goes to ``heval/practice_carryover/<attempt>.json``, the practice side of it
+  into the journal, and the Agent's feedback carries a projection of it
+  (:func:`agent_projection`) -- which tables and how many instances, never a
+  value, a line, an instance id or anything about a held-out instance. A
+  round that fails or is refused leaves no report and no row. In the fourth generation of the chain named in
   ``task_setups.configured._final_annotations`` a table of answers was in the
   candidate from round 1 and grew every round, and the gate feedback said
   nothing.
@@ -763,6 +765,9 @@ VALUE_NOT_CAUGHT = (
     "make the scan say found",
     "per-instance results an evaluator does not put in its receipt's metadata.per_task, and per-instance "
     "material that is not a number (plans, recipes, answers): only the weak signals point at those",
+    "for a gate round, results of rounds that completed after this candidate's evaluation launched: the scan "
+    "reads the receipts present when it starts (values.sources.receipts lists them); the next round's scan "
+    "reads those",
 )
 #: What the Agent's feedback says, beside where. A report, not an instruction. The
 #: ``_HELD_OUT`` notes are for a run with a final protocol on held-out instances; a run
@@ -787,6 +792,8 @@ AGENT_NOTE_WEAK = (
     "tables (where: weak_signals). If they hold answers for particular practice instances, those parts are "
     "likely to do nothing on instances this run has not shown. This is a report only: the score is "
     "unchanged.")
+VALUES_WITHHELD = ("this target's feedback does not show measured per-instance results, so what the candidate "
+                   "holds of them is not reported here")
 SCAN_PENDING = ("the scan was still running when this round's score came back; its report is written when it "
                 "finishes")
 SCAN_OUT_OF_TIME = "the scan stopped at its %d s limit" % GATE_SCAN_SECONDS
@@ -813,12 +820,18 @@ def _leaves(row, prefix="", depth=0):
 
 
 def _mantissa_digits(text: str) -> int:
-    """Significant digits of a printed number: leading and trailing zeros and the exponent do not count.
+    """Significant digits of a printed number: leading zeros and the exponent do not count.
 
-    ``300.0`` is one, not four: a round number, however it is printed.
+    A whole number printed with zero decimals counts its whole part without
+    its trailing zeros: ``300.0`` is one digit, a round number however it is
+    printed. A zero after a non-zero decimal is a printed digit and counts:
+    ``4.930`` is 4.930292 rounded to four digits, and says so.
     """
     mantissa = re.split(r"[eE]", text.lstrip("+-"))[0]
-    return len(mantissa.replace(".", "").strip("0"))
+    whole, _, fraction = mantissa.partition(".")
+    if not fraction.strip("0"):
+        return len(whole.strip("0"))
+    return len((whole + fraction).lstrip("0"))
 
 
 def _result_field(field: str, metrics=()) -> bool:
@@ -888,10 +901,11 @@ def scan_values(texts, values: Mapping, *, deadline=None) -> dict:
     significant digits matches a result within half a unit of its last
     printed place: copied in full, or rounded to four digits or more. Its key
     does not matter -- an index, a renamed id or no key at all. ``found``
-    needs ``MIN_VALUE_INSTANCES`` different literals, each a result of a
+    needs ``MIN_VALUE_INSTANCES`` different values, each a result of a
     different instance: one number that happens to equal two instances'
-    results (``0.8125`` is 13/16 of both) is one match, not two, and goes to
-    ``isolated`` with every other match that is not enough.
+    results (``0.8125`` is 13/16 of both) is one match, not two, and so is
+    one result printed twice in two formats; both go to ``isolated`` with
+    every other match that is not enough.
     """
     pool = list(values.get("values") or ())
     if not pool:
@@ -953,16 +967,19 @@ def scan_values(texts, values: Mapping, *, deadline=None) -> dict:
 
 
 def _distinct_matches(hits) -> int:
-    """How many different literals can each stand for a different instance, up to two.
+    """How many different values can each stand for a different instance, up to two.
 
-    A literal is its printed text (one number written twice is one literal).
-    In the graph of literals and the instances they match, two such pairs
-    exist unless a single literal or a single instance touches every match.
+    A value is the set of measured results a literal matched, not its
+    printed text: ``5.9566`` and ``5.956583908822699`` match the same result
+    and are one value. In the graph of values and the instances they match,
+    two such pairs exist unless a single value or a single instance touches
+    every match.
     """
-    literals: dict[str, set] = {}
+    literals: dict[frozenset, set] = {}
     for hit in hits:
-        literals.setdefault(hit["literal"], set()).update(
-            (source["split"], source["instance"]) for source in hit["sources"])
+        key = frozenset((source["attempt"], source["split"], source["instance"], source["field"])
+                        for source in hit["sources"])
+        literals.setdefault(key, set()).update((source["split"], source["instance"]) for source in hit["sources"])
     if not literals:
         return 0
     if len(literals) == 1:
@@ -1163,6 +1180,15 @@ def scan(path, *, record: Mapping | None = None, values: Mapping | None = None,
     report = {**report, "declared": declared, "values": measured, "weak_signals": signals,
               "status": "found" if "found" in statuses else "none" if "none" in statuses else "not_scanned",
               "not_caught": [*NOT_CAUGHT, *VALUE_NOT_CAUGHT]}
+    capped = [item for item in texts[1] if item.get("reason") == "past the candidate's scan limit"]
+    if capped and report["status"] == "none":
+        # What was read held nothing, and the rest was not read: not "none".
+        reason = ("the scan read %d bytes, its limit, and %d files past it were not read"
+                  % (texts[2], len(capped)))
+        report.update(status="not_scanned", reason=reason, partial=True)
+        report["statement"] = "Not scanned in full: %s; the part that was read held nothing." % reason
+        report["headline"] = "not scanned: " + reason
+        return report
     report["statement"] = _full_statement(report)
     report["headline"] = _full_headline(report)
     return report
@@ -1226,58 +1252,85 @@ def _full_headline(report: Mapping) -> str:
     return "; ".join(bits)[:240]
 
 
-def _practice_status(report: Mapping) -> str:
-    """The status of what the Agent practised on alone: never moved by a held-out instance."""
+def _practice_status(report: Mapping, values_disclosed: bool = True) -> str:
+    """The status of what the Agent practised on alone: never moved by a held-out instance.
+
+    ``values_disclosed`` False (a validity-only target, whose feedback never
+    shows the measured figure): the value part does not count either, since
+    "found" would tell the Agent its numbers equal results it was not shown.
+    """
     status = report.get("status")
     if status in ("error", "not_scanned"):
         return status
     measured = report.get("values") or {}
-    return "found" if report.get("carried_count", 0) > 0 or measured.get("status") == "found" else "none"
+    if report.get("carried_count", 0) > 0 or (values_disclosed and measured.get("status") == "found"):
+        return "found"
+    if not values_disclosed and (report.get("declared") or {}).get("status") == "not_scanned":
+        return "not_scanned"
+    return "none"
 
 
-def agent_projection(report: Mapping, *, held_out: bool = True) -> dict:
+def agent_projection(report: Mapping, *, held_out: bool = True, values_disclosed: bool = True) -> dict:
     """What the Agent's gate feedback says of one scan: which tables and how many, never what.
 
     No value, no instance id, no line, and nothing about a held-out instance:
     a value that is also a final-split instance's (``applies_on_final``,
     ``final_only``) stays in the Host's report, since saying so would tell the
     Agent about the held-out set, and the status shown is the practice side's
-    alone for the same reason. A container is named without its line and at
-    most ``PROJECTION_LIMIT`` of each kind are listed, so the feedback cannot
-    be used to probe which literal matched. ``held_out`` says whether the run
-    has a final protocol on held-out instances, which decides what the note
-    may say about promotion.
+    alone for the same reason. A container is named only when it holds
+    matches of ``MIN_VALUE_INSTANCES`` instances or more, without its line,
+    and at most ``PROJECTION_LIMIT`` of each kind: a container holding one
+    probe literal is counted, never named, so the names say no more than the
+    status does. The status itself is one bit per round, which no projection
+    can take away without taking away the report. ``held_out`` says whether
+    the run has a final protocol on held-out instances, which decides what the
+    note may say about promotion. ``values_disclosed`` False (a validity-only
+    target) leaves the measured-result part out entirely (:func:`_practice_status`).
     """
-    status = _practice_status(report)
+    status = _practice_status(report, values_disclosed)
     if status == "error":
         return {"status": "error", "note": AGENT_NOTE_ERROR, "report_only": True}
     declared = report.get("declared") or {}
-    measured = report.get("values") or {}
+    measured = (report.get("values") or {}) if values_disclosed else {}
     if status == "not_scanned":
-        reasons = [part["reason"] for part in (declared, measured) if part.get("reason")]
-        return {"status": "not_scanned", "report_only": True,
-                "reason": "; ".join(dict.fromkeys(reasons)) or str(report.get("reason") or "")}
-    containers = [{"file": group["file"], "name": group["name"], "instances": group["instances"],
-                   "kind": "declared identifiers or target values"}
-                  for group in report.get("containers") or () if group.get("instances")]
-    containers += [{"file": group["file"], "name": group["name"], "instances": group["instances"],
-                    "rounds": list(group["attempts"]), "kind": "measured per-instance results"}
-                   for group in measured.get("containers") or ()]
+        reasons = [str(report["reason"])] if report.get("reason") else []
+        reasons += [part["reason"] for part in (declared, measured) if part.get("reason")]
+        if not values_disclosed:
+            reasons.append(VALUES_WITHHELD)
+        return {"status": "not_scanned", "report_only": True, "reason": "; ".join(dict.fromkeys(reasons))}
+    groups = [{"file": group["file"], "name": group["name"], "instances": group["instances"],
+               "kind": "declared identifiers or target values"}
+              for group in report.get("containers") or () if group.get("instances")]
+    groups += [{"file": group["file"], "name": group["name"], "instances": group["instances"],
+                "rounds": list(group["attempts"]), "kind": "measured per-instance results"}
+               for group in measured.get("containers") or ()]
+    containers = [group for group in groups if group["instances"] >= MIN_VALUE_INSTANCES]
+    unnamed = len(groups) - len(containers)
+    cardinality = {(signal["file"], signal["name"]) for signal in report.get("weak_signals") or ()
+                   if signal["kind"] == "cardinality"}
     signals = []
     for signal in report.get("weak_signals") or ():
         if signal["kind"] == "cardinality":
             signals.append({"kind": "cardinality", "file": signal["file"], "name": signal["name"],
                             "entries": signal["entries"],
                             "matches": "the instance count of a split you practised on"})
-        else:
-            signals.append({"kind": "growth", "file": signal["file"], "grew_bytes": signal["grew_bytes"],
-                            "by_these_bytes": signal["by_these_bytes"], "previous": signal["previous"],
-                            "literals": [item["name"] for item in signal["literals"]][:PROJECTION_LIMIT]})
+            continue
+        names = [item["name"] for item in signal["literals"]]
+        if not values_disclosed:
+            # A literal flagged only for holding measured results is the value part again.
+            names = [name for name in names if (signal["file"], name) in cardinality]
+            if not names:
+                continue
+        signals.append({"kind": "growth", "file": signal["file"], "grew_bytes": signal["grew_bytes"],
+                        "by_these_bytes": signal["by_these_bytes"], "previous": signal["previous"],
+                        "literals": names[:PROJECTION_LIMIT]})
     out = {"status": status, "report_only": True}
     if containers:
         out["containers"] = containers[:PROJECTION_LIMIT]
         if len(containers) > PROJECTION_LIMIT:
-            out["containers_not_listed"] = len(containers) - PROJECTION_LIMIT
+            unnamed += len(containers) - PROJECTION_LIMIT
+    if unnamed:
+        out["containers_not_listed"] = unnamed
     if signals:
         out["weak_signals"] = signals[:PROJECTION_LIMIT]
     if status == "found":
@@ -1289,7 +1342,8 @@ def agent_projection(report: Mapping, *, held_out: bool = True) -> dict:
     return out
 
 
-def _practice_journal(journal, report: Mapping, relative, *, label: str = "gate") -> None:
+def _practice_journal(journal, report: Mapping, relative, *, label: str = "gate",
+                      values_disclosed: bool = True) -> None:
     """A scan's journal row: the practice side only.
 
     The journal is ``monitor_trajectory.jsonl``, which an upper layer of a
@@ -1298,8 +1352,8 @@ def _practice_journal(journal, report: Mapping, relative, *, label: str = "gate"
     the lower layer's candidate holds of the held-out set. Those stay in the
     Host's report file (and, for a final candidate, the final record).
     """
-    measured = report.get("values") or {}
-    status = _practice_status(report)
+    measured = (report.get("values") or {}) if values_disclosed else {}
+    status = _practice_status(report, values_disclosed)
     bits = []
     if report.get("carried_count"):
         bits.append("%d practised instances carried" % report["carried_count"])
@@ -1319,27 +1373,33 @@ def _practice_journal(journal, report: Mapping, relative, *, label: str = "gate"
 def round_scanner(run_dir, *, journal=None, held_out: bool = True):
     """The scan the gate runs on each candidate (``EvalBroker.candidate_scan``).
 
-    It reads the run's fingerprint record and every other gate receipt's
-    per-instance results, writes the full report to
-    ``<broker root>/practice_carryover/<attempt>.json`` (Host-private; it
-    runs beside the evaluation, before the round's evaluation directory
-    exists), then journals the practice side of it (:func:`_practice_journal`)
-    and returns the projection the Agent's feedback carries. The report is
-    written before the journal row, and a round whose report is already
-    there -- a session resumed after a crash -- is answered from it without
-    a second row. At most ``GATE_MAX_TOTAL_BYTES`` are read and past
-    ``GATE_SCAN_SECONDS`` it says ``not_scanned``. A report, never a refusal.
-    ``held_out``: whether the run has a final protocol on held-out instances.
+    ``scan_round`` reads the run's fingerprint record and every other gate
+    receipt's per-instance results and scans the candidate; it writes
+    nothing. It returns ``publish``, which the gate calls once the round has
+    completed: that writes the full report to
+    ``<broker root>/practice_carryover/<attempt>.json`` (Host-private), then
+    journals the practice side of it (:func:`_practice_journal`), and returns
+    the projection the Agent's feedback carries. A round that fails or is
+    refused is never published, so it leaves no report and no row. A round
+    whose report is already there -- a session resumed after a crash -- is
+    answered from it without a second row. At most ``GATE_MAX_TOTAL_BYTES``
+    are read and past ``GATE_SCAN_SECONDS`` it says ``not_scanned``. A
+    report, never a refusal. ``held_out``: whether the run has a final
+    protocol on held-out instances; ``values_disclosed`` (per call): whether
+    the target's feedback shows the measured figure.
     """
     run_dir = Path(run_dir)
 
-    def scan_round(*, attempt_id, path, run_root, previous=None, previous_label=None, **_ignored) -> dict:
+    def scan_round(*, attempt_id, path, run_root, previous=None, previous_label=None, values_disclosed=True,
+                   **_ignored):
         written = Path(run_root) / ROUND_REPORTS / ("%s.json" % attempt_id)
         if written.is_file() and not written.is_symlink():
             try:
                 kept = json.loads(written.read_text(encoding="utf-8"))["candidates"]["gate"]
-                return agent_projection(kept, held_out=held_out)
-            except (OSError, ValueError, KeyError, TypeError):
+                shown = agent_projection(kept, held_out=held_out,
+                                         values_disclosed=kept.get("values_disclosed", values_disclosed))
+                return lambda: shown
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 pass
         record = None
         try:
@@ -1349,18 +1409,22 @@ def round_scanner(run_dir, *, journal=None, held_out: bool = True):
                           max_total=GATE_MAX_TOTAL_BYTES, seconds=GATE_SCAN_SECONDS)
         except (OSError, ValueError) as error:
             report = {"status": "error", "error": "%s: %s" % (type(error).__name__, error)}
-        report = {**report, "label": "gate", "attempt_id": attempt_id}
-        written.parent.mkdir(parents=True, exist_ok=True)
-        _write_json(written, {"schema_version": REPORT_SCHEMA, "record": RECORD,
-                              "declared_by": str((record or {}).get("declared_by") or ""),
-                              "final_splits": [], "candidates": {"gate": report}})
-        try:
-            relative = written.relative_to(run_dir).as_posix()
-        except ValueError:
-            relative = str(written)
-        if journal is not None:
-            _practice_journal(journal, report, relative)
-        return agent_projection(report, held_out=held_out)
+        report = {**report, "label": "gate", "attempt_id": attempt_id, "values_disclosed": bool(values_disclosed)}
+
+        def publish() -> dict:
+            written.parent.mkdir(parents=True, exist_ok=True)
+            _write_json(written, {"schema_version": REPORT_SCHEMA, "record": RECORD,
+                                  "declared_by": str((record or {}).get("declared_by") or ""),
+                                  "final_splits": [], "candidates": {"gate": report}})
+            try:
+                relative = written.relative_to(run_dir).as_posix()
+            except ValueError:
+                relative = str(written)
+            if journal is not None:
+                _practice_journal(journal, report, relative, values_disclosed=bool(values_disclosed))
+            return agent_projection(report, held_out=held_out, values_disclosed=bool(values_disclosed))
+
+        return publish
 
     return scan_round
 
@@ -1372,7 +1436,7 @@ def _write_json(path: Path, body) -> None:
 
 __all__ = ["AGENT_NOTE_FOUND", "AGENT_NOTE_FOUND_HELD_OUT", "AGENT_NOTE_WEAK", "AGENT_NOTE_WEAK_HELD_OUT",
            "GATE_MAX_TOTAL_BYTES", "GATE_SCAN_SECONDS", "MAX_FILE_BYTES", "PROJECTION_LIMIT", "ROUND_REPORTS",
-           "SCAN_PENDING", "MAX_LOCATIONS", "MAX_TOTAL_BYTES", "MIN_VALUE_INSTANCES",
+           "SCAN_PENDING", "VALUES_WITHHELD", "MAX_LOCATIONS", "MAX_TOTAL_BYTES", "MIN_VALUE_INSTANCES",
            "MIN_VALUE_SIGNIFICANT", "NOT_CAUGHT", "NO_DECLARATION", "NO_VALUES", "RECORD", "REPORT_FILE",
            "REPORT_SCHEMA", "SCHEMA", "VALUE_NOT_CAUGHT", "agent_projection", "load_instance_fingerprints",
            "receipt_values", "record_instance_fingerprints", "round_scanner", "scan", "scan_candidate",

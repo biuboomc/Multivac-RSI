@@ -21,6 +21,7 @@
       "metrics": [
         {"id": "overall_score", "direction": "maximize", "minimum_delta": 0.0, "public": true},
         {"id": "overall_score_gain", "direction": "maximize", "public": true},
+        {"id": "paired_scored_gain", "direction": "maximize", "public": true},
         {"id": "scored_task_rate", "direction": "maximize", "public": true},
         {"id": "agent_error_rate", "direction": "minimize", "public": true}
       ],

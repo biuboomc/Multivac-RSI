@@ -563,9 +563,17 @@ def probe_driver(config: dict, env: dict, config_dir: Path | None = None):
     return OpenAICompatibleDriver(spec, api_key=key).probe()
 
 
-def controller_env(site: dict, snap: Path, run_id: str) -> dict:
+def controller_env(site: dict, snap: Path, run_id: str, profile: Path | None = None) -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(snap / "src")
+    if profile is not None:
+        # The profile this launch was given, not whichever one the controller's
+        # machine would have found for itself. Launched with --site against a
+        # profile other than the machine's default, the controller used to
+        # re-discover the default and could then resolve framework packages
+        # through a different deployment's egress proxy.
+        from rsiplat.site_profile import PROFILE_ENV
+        env[PROFILE_ENV] = str(Path(profile).resolve())
     hosts = ",".join(site.get("no_proxy", []))
     if hosts:
         for name in ("no_proxy", "NO_PROXY"):
@@ -708,7 +716,7 @@ def main(argv=None) -> int:
         raise SystemExit(f"a launch record of that run id already exists: {launch_dir}")
     records = Path(site["records_root"])
     records.mkdir(parents=True, exist_ok=True)
-    env = controller_env(site, snap, args.run_id)
+    env = controller_env(site, snap, args.run_id, args.site)
     profile = site.get("controller_profile") or "/dev/null"
     shell = ['bash', '-c', 'source "$1" >/dev/null 2>&1 || true; shift; exec "$@"', '_', profile]
     command = [site["python"], "-m", "rsiplat.run_config", "launch.json"]

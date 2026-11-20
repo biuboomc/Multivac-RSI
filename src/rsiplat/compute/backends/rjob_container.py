@@ -51,6 +51,7 @@ import re
 import tarfile
 import tempfile
 import threading
+import time
 from typing import Mapping, Sequence
 
 from rsiplat.compute.backend import BackendError, Capabilities, Handle
@@ -63,6 +64,39 @@ MODEL_ID = "rjob-container"
 #: Owner of ``daemon_root``: any uid other than 0 works (research runs as uid 0
 #: without capabilities); ``nobody`` exists in every image.
 GUARD_UID = 65534
+
+#: Staging a payload in or out of a unit is idempotent -- the same tar is
+#: extracted or read again -- so a transport that dies mid-stream is worth
+#: retrying. Only the transport is: ssh exits 255 when it could not carry the
+#: command at all, and ``tar`` never does. A unit that answers with a real
+#: failure (no space, a missing path) is reported on the first attempt.
+STAGING_ATTEMPTS = 3
+#: Seconds before each retry, so a node that is briefly refusing connections
+#: is given time without holding a lease for long.
+STAGING_BACKOFF_S = (2.0, 6.0)
+_SSH_TRANSPORT_EXIT = 255
+_TRANSPORT_STDERR = re.compile(
+    r"kex_exchange_identification|ssh: handshake failed|Connection reset by peer"
+    r"|[Cc]onnection closed by remote host|[Cc]onnection timed out|i/o timeout"
+    r"|Connection refused|No route to host|Broken pipe")
+
+
+#: Lines the archiver itself wrote. ``tar: ...: Broken pipe`` and
+#: ``gzip: stdout: Connection reset by peer`` are the unit's own tool saying
+#: its peer went away, which is also what a full disk or a vanished file looks
+#: like at that end of the pipe -- not evidence that the transport failed. When
+#: the transport is what died, ssh's own 255 or one of its own diagnostics says
+#: so in the same stream, and that is what decides the retry.
+_UNIT_STDERR = re.compile(r"^\s*(?:tar|bsdtar|gzip|gtar):")
+
+
+def _transport_failure(result) -> bool:
+    """Whether a staging result failed in the transport rather than in the unit."""
+    if result.exit_code == _SSH_TRANSPORT_EXIT:
+        return True
+    return any(_TRANSPORT_STDERR.search(line) for line in (result.stderr or "").splitlines()
+               if not _UNIT_STDERR.match(line))
+
 
 #: Started only when ``docker version`` cannot reach a daemon, with the site's
 #: ``dockerd_args`` (a nested unit usually needs ``--storage-driver=vfs``:
@@ -221,16 +255,27 @@ class RjobContainerBackend(RjobRlaunchBackend):
         return self.run_trusted(Handle(handle), argv, timeout_s, stdin_text=stdin_text)
 
     def _trusted_put(self, handle: str, source: str, destination: str) -> None:
-        """Place a Host path at a unit path, as ``copy_in`` does, through a trusted tar stream."""
+        """Place a Host path at a unit path, as ``copy_in`` does, through a trusted tar stream.
+
+        A transport that dies mid-stream is retried (:data:`STAGING_ATTEMPTS`):
+        extracting the same archive again leaves the same tree.
+        """
         target = PurePosixPath(destination)
         with tempfile.TemporaryDirectory(prefix="rsi-container-put-") as temporary:
             archive = Path(temporary) / "payload.tar"
             with tarfile.open(archive, "w") as stream:
                 stream.add(source, arcname=target.name)
-            result = self.run_trusted_io(Handle(handle), ["tar", "-x", "--no-same-owner", "-C", str(target.parent),
-                                                          "-f", "-"], 600, input_path=archive)
+            for attempt in range(STAGING_ATTEMPTS):
+                result = self.run_trusted_io(Handle(handle), ["tar", "-x", "--no-same-owner", "-C",
+                                                              str(target.parent), "-f", "-"], 600,
+                                             input_path=archive)
+                if result.exit_code == 0 or not _transport_failure(result):
+                    break
+                if attempt + 1 < STAGING_ATTEMPTS:
+                    time.sleep(STAGING_BACKOFF_S[min(attempt, len(STAGING_BACKOFF_S) - 1)])
         if result.exit_code != 0:
-            raise BackendError("staging into the unit failed: " + result.stderr[-800:])
+            raise BackendError("staging into the unit failed after " + str(attempt + 1) + " attempt"
+                               + ("" if attempt == 0 else "s") + ": " + result.stderr[-800:])
 
     def _trusted_fetch(self, handle: str, source: str, destination_dir: str) -> None:
         """Place a unit path at ``destination_dir/<basename>``, as ``copy_out`` does; files and directories only."""
@@ -238,10 +283,17 @@ class RjobContainerBackend(RjobRlaunchBackend):
         destination = Path(destination_dir)
         with tempfile.TemporaryDirectory(prefix="rsi-container-fetch-") as temporary:
             archive = Path(temporary) / "payload.tar"
-            result = self.run_trusted_io(Handle(handle), ["tar", "-c", "-C", str(origin.parent), "-f", "-", origin.name],
-                                         600, output_path=archive)
+            for attempt in range(STAGING_ATTEMPTS):
+                result = self.run_trusted_io(Handle(handle),
+                                             ["tar", "-c", "-C", str(origin.parent), "-f", "-", origin.name],
+                                             600, output_path=archive)
+                if result.exit_code == 0 or not _transport_failure(result):
+                    break
+                if attempt + 1 < STAGING_ATTEMPTS:
+                    time.sleep(STAGING_BACKOFF_S[min(attempt, len(STAGING_BACKOFF_S) - 1)])
             if result.exit_code != 0:
-                raise BackendError("staging out of the unit failed: " + result.stderr[-800:])
+                raise BackendError("staging out of the unit failed after " + str(attempt + 1) + " attempt"
+                                   + ("" if attempt == 0 else "s") + ": " + result.stderr[-800:])
             with tarfile.open(archive, "r") as stream:
                 members = stream.getmembers()
                 for member in members:

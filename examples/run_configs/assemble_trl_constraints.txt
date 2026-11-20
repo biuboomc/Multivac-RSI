@@ -1,0 +1,10 @@
+# Held back on purpose, for the assembled training image.
+#
+# "latest" is asked of the site's index, and a library's newest release is not
+# always compatible with the rest of the image. A line here is a version this
+# deployment has decided not to follow yet; delete it when it has been tried.
+#
+# The base image's own torch is held by asking for "keep" in the assemble
+# block, not here: keep reads the version out of the base image, so this file
+# does not have to be edited when the base image changes.
+transformers<6

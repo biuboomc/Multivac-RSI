@@ -92,6 +92,8 @@ class Host:
     _inference_action: object | None = field(default=None, repr=False)
     _storage_guard: object | None = field(default=None, repr=False)
     _layer_action: object | None = field(default=None, repr=False)
+    #: This run's observation writer, so that losing the directory stops it too.
+    _runtime_observer: object | None = field(default=None, repr=False)
     _loop_action: object | None = field(default=None, repr=False)
     _observation_action: object | None = field(default=None, repr=False)
     #: An environment this Host built from configuration and therefore owns.
@@ -527,6 +529,22 @@ class Host:
         if self._agent_gate is not None:
             self._agent_gate.set_storage_guard(guard)
 
+    def bind_runtime_observer(self, observer) -> None:
+        """Trusted startup binds this run's observation writer (``monitoring.runtime``).
+
+        So that one callback can stop everything a lost directory must stop.
+        ``Heartbeat`` announces a lost directory exactly once, to whatever is
+        registered at that moment, so registering a second callback once the
+        observer existed was a no-op whenever the announcement had already
+        happened -- and the observer then went on replacing
+        ``control/monitor_runtime.json`` in the successor's directory for the
+        rest of the session, which is the fault the observer was taught to
+        stop in the first place.
+        """
+        if not callable(getattr(observer, "disown", None)):
+            raise TypeError("runtime observer must provide disown")
+        self._runtime_observer = observer
+
     def bind_layer_action(self, action):
         """Trusted startup binds this run's place in a layer stack (``rsiplat.layer_link``)."""
         if any(not callable(getattr(action, name, None))
@@ -930,6 +948,13 @@ class Host:
                                note="ownership of this run directory was taken over; maintenance stopped")
         except Exception:  # noqa: BLE001 - saying so must not be what stops it
             pass
+        if self._runtime_observer is not None:
+            # Before the maintenance thread, because this one writes: its two
+            # files are replaced whole and land on the successor's.
+            try:
+                self._runtime_observer.disown()
+            except Exception:  # noqa: BLE001 - the sweep still has to be stopped
+                pass
         self.stop_maintenance()
 
     def stop_maintenance(self) -> None:

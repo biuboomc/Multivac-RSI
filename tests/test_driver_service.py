@@ -19,6 +19,38 @@ def service(host):
     return compute,lease,driver,DriverServiceGuard(host,'controller-v1',driver),binding
 
 
+class WatchedLock:
+    """A lease lifecycle lock that says when another thread starts waiting for it.
+
+    Wraps the real ``RLock`` and sets ``waiting`` the moment an acquire from
+    another thread finds it held. That turns "the release is blocked on the
+    open stream" into something a test can wait for instead of something it
+    infers from a span of wall clock.
+    """
+
+    def __init__(self, inner, waiting):
+        self._inner, self._waiting = inner, waiting
+
+    def acquire(self, blocking=True, timeout=-1):
+        if self._inner.acquire(blocking=False):
+            return True  # free, or already held by this very thread (it is an RLock)
+        if not blocking:
+            return False
+        self._waiting.set()
+        return self._inner.acquire(blocking, timeout)
+
+    def release(self):
+        self._inner.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exception):
+        self._inner.release()
+        return False
+
+
 def test_stopped_lease_refuses_without_reserving_or_sending(gpu_host):
     compute,lease,spec,guard,_=service(gpu_host)
     compute.release(lease)
@@ -68,18 +100,28 @@ def test_release_waits_for_stream_to_finish_accounting(gpu_host,monkeypatch):
     monkeypatch.setattr(driver,'_send_stream_request',upstream)
     stream=driver.stream_request(json.dumps({'model':'model','stream':True}).encode())
     next(stream)
-    entered=threading.Event();released=threading.Event()
-    def release():entered.set();compute.release(lease);released.set()
+    # The open stream holds the lease's lifecycle lock for its whole length
+    # (``DriverServiceGuard.request``), and that lock is what a release has to
+    # wait for. Watching it makes "the release is waiting" an event: the
+    # 50 ms sleep that used to stand for it decided this test on a loaded
+    # machine, and the 2 s join behind it was the reported flake (load 15+).
+    live=gpu_host.gateway._live[lease]
+    waiting=threading.Event();released=threading.Event()
+    live.lock=WatchedLock(live.lock,waiting)
+    def release():compute.release(lease);released.set()
     thread=threading.Thread(target=release);thread.start()
-    assert entered.wait(2)
-    assert not released.wait(.05)
-    list(stream)
-    # Waited for, not polled after a fixed join: the assertion is that draining
-    # the stream is what lets the release finish, not that it finishes inside
-    # two seconds. On a loaded machine it does not, and this test failed in the
-    # 2026-11-19 suite with the behaviour underneath it correct.
-    assert released.wait(60)
-    thread.join(60)
+    try:
+        assert waiting.wait(60),'the release reached the lease lock and found it held'
+        assert not released.is_set(),'so it cannot have got any further'
+        list(stream)
+        # Waited for, not polled after a fixed join: the assertion is that
+        # draining the stream is what lets the release finish, not that it
+        # finishes inside a couple of seconds. On a loaded machine it does not,
+        # and this test failed in the 2026-11-19 suite with the behaviour
+        # underneath it correct -- hence 60 rather than 30.
+        assert released.wait(60),'and it goes through once the stream has settled'
+    finally:
+        thread.join(60)
     assert gpu_host.budget.remaining().llm_tokens==gpu_host.task.budget.llm_tokens-2
 
 

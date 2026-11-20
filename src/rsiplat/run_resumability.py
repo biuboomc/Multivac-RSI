@@ -74,8 +74,10 @@ REPORT_TARGETS = "report_targets"
 
 #: What a human has to do about an interrupted sealed measurement. There is no
 #: way through it from here: with its state retained the Broker reattaches the
-#: handle and the bridge refuses a running evaluation (no backend in the tree
-#: declares ``resume_running``), and without it the directory is non-empty, so
+#: handle and the bridge refuses a running evaluation unless that backend
+#: declares ``resume_running`` -- which the sealed protocol's backends do not
+#: (``ai4ai_dpo_evaluation`` is the one backend in the tree that declares it,
+#: and only when its own option selects it), and without it the directory is non-empty, so
 #: ``open_final`` refuses to measure into it -- "a fresh measurement would
 #: overwrite a sealed result".
 SEALED_MANUAL_STEP = ("move the named receipt directories aside and run the final protocol "

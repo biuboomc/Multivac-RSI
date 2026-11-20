@@ -24,7 +24,15 @@ from .evaluation import (
     _judge_transport,
     judge_driver_protocol,
     bind_container_host,
+    PAIRED_GAIN,
+    assert_lease_wall_fits,
+    assert_round_fits_its_units,
+    baseline_round_dir,
+    checked_reference_receipt,
+    concurrency_option,
     container_device_config,
+    paired_reference_round,
+    checked_paired_scored_gain,
     create_container_backend,
     _load_task_profile,
     _safe_source_pin,
@@ -32,6 +40,9 @@ from .evaluation import (
     evaluator_fingerprint as inner_evaluator_fingerprint,
     task_outcomes,
 )
+from rsiplat.deadline import DEADLINE as DEADLINE_OWN
+from rsiplat.deadline import OK, deadline_verdict
+
 from .runner import RunnerSettings, TaskResult, TaskSpec, aggregate_task_results, parse_task, task_input_manifest
 
 
@@ -136,6 +147,11 @@ class OuterWorkerSettings:
 class OuterHarnessScore:
     results: tuple[TaskResult, ...]
     builder_manifest: Mapping[str, object]
+    #: Set when the outer profile used all the time it declares for its own
+    #: builder session: no target harness was produced, so no task ran, and
+    #: this round's score is the zero that says so. Not an error: the profile
+    #: had its time.
+    builder_deadline: bool = False
 
 
 class WildClawBenchOuterHarnessScorer:
@@ -345,7 +361,23 @@ class WildClawBenchOuterHarnessScorer:
                     + "\n",
                     encoding="utf-8",
                 )
-                if result.exit_code != 0 or result.timed_out:
+                # Whose deadline ended the builder session (``rsiplat.deadline``),
+                # by the same rule the target runner uses. The outer profile
+                # declares its own session deadline; the Host's execution bound
+                # is this evaluator's. A session that used all the time the
+                # profile itself allows is that profile's own result -- the
+                # outer candidate failed to build a target harness in its
+                # time -- and not evaluator infrastructure failing, which is
+                # what every timeout here used to be reported as.
+                verdict = deadline_verdict(
+                    timed_out=result.timed_out, failed=result.exit_code != 0 and not result.timed_out,
+                    declared_s=self.worker.session_timeout_s,
+                    effective_s=min(self.worker.session_timeout_s, self.worker.execution_timeout_s))
+                if verdict == DEADLINE_OWN:
+                    return None, {"status": "deadline", "turn_status": "deadline",
+                                  "deadline": "outer_session_timeout_s",
+                                  "session_timeout_s": self.worker.session_timeout_s}
+                if verdict != OK:
                     raise EvaluationExecutionError(
                         "outer harness builder failed; Host worker evidence is retained",
                         kind="provider",
@@ -383,6 +415,10 @@ class WildClawBenchOuterHarnessScorer:
         elif self.forbidden_agent_root is not None and candidate.is_relative_to(self.forbidden_agent_root):
             raise ValueError("score the Host-frozen candidate, never the live Agent tree")
         generated, manifest = self._build_inner_harness(candidate, run_dir=Path(run_dir))
+        if generated is None:
+            # The builder used all the time the outer profile declares. There
+            # is no target harness to measure, which is this profile's result.
+            return OuterHarnessScore((), manifest, builder_deadline=True)
         # This is an inner *candidate* evaluation in both outer baseline and
         # outer candidate cases.  Its baseline is the outer profile's score,
         # not the fixed OpenClaw seed itself.
@@ -407,16 +443,21 @@ class WildClawBenchOuterHarnessAdapter:
         run_dir.mkdir(parents=True, exist_ok=True)
         return run_dir
 
-    def _baseline_score(self) -> float:
+    def _bound_reference_digest(self) -> str | None:
+        reference = getattr(self.scorer, "baseline_reference", None)
+        return None if reference is None else self.scorer.candidate_digest(reference)
+
+    def _baseline_receipt(self) -> Mapping[str, object]:
+        """The outer reference round's own receipt, checked to be this protocol's."""
         if self.baseline_receipt_path is None or not self.baseline_receipt_path.is_file():
             raise ValueError("outer WildClaw candidate evaluation requires a completed baseline receipt")
-        baseline = json.loads(self.baseline_receipt_path.read_text(encoding="utf-8"))
-        if baseline.get("evaluator_fingerprint") != self.fingerprint:
-            raise ValueError("outer WildClaw baseline was measured under a different protocol")
-        if self.scorer.baseline_reference is not None:
-            expected = self.scorer.candidate_digest(self.scorer.baseline_reference)
-            if baseline.get("model_fingerprint") != expected:
-                raise ValueError("outer WildClaw baseline receipt differs from the bound outer profile")
+        return checked_reference_receipt(
+            json.loads(self.baseline_receipt_path.read_text(encoding="utf-8")),
+            fingerprint=self.fingerprint, what="outer baseline receipt",
+            expected_model=self._bound_reference_digest())
+
+    def _baseline_score(self) -> float:
+        baseline = self._baseline_receipt()
         try:
             return float(baseline["metrics"]["overall_score"])
         except (KeyError, TypeError, ValueError) as error:
@@ -433,11 +474,45 @@ class WildClawBenchOuterHarnessAdapter:
         reference = context.get("purpose") == "reference"
         candidate_path = Path(candidate)
         outcome = self.scorer(candidate_path, baseline=reference, run_dir=run_dir)
-        metrics = aggregate_task_results(outcome.results)
-        if reference:
-            metrics["overall_score_gain"] = 0.0
+        paired_tasks = None
+        if outcome.builder_deadline:
+            # One thing was asked of this profile and it ran out of its own
+            # time doing it: a scored zero, like a target task that reaches its
+            # own deadline, not an unmeasured round.
+            # No target task was measured, so no rate over them can be 1.0:
+            # reporting a full scored rate here would have satisfied the
+            # ``scored_task_rate`` floor that the paired gain depends on, and
+            # a round that measured nothing would have read as comparable.
+            metrics = {"overall_score": 0.0, "scored_task_rate": 0.0, "agent_error_rate": 0.0,
+                       "overall_score_gain": 0.0 if reference else -self._baseline_score(),
+                       PAIRED_GAIN: 0.0}
         else:
-            metrics["overall_score_gain"] = metrics["overall_score"] - self._baseline_score()
+            metrics = aggregate_task_results(outcome.results)
+            if reference:
+                metrics["overall_score_gain"] = 0.0
+                # The reference is the arm everything is measured against, so
+                # its own paired gain is zero by construction.
+                metrics[PAIRED_GAIN] = 0.0
+            else:
+                paired = paired_reference_round(context, fingerprint=self.fingerprint,
+                                                expected_model=self._bound_reference_digest())
+                round_dir, baseline = ((None, self._baseline_receipt()) if paired is None else paired)
+                metrics["overall_score_gain"] = metrics["overall_score"] - float(
+                    baseline["metrics"]["overall_score"])
+                # An outer round keeps its target tasks' records one level
+                # down, under ``target_evaluation``, whichever way the
+                # reference round was named: the receipt's own directory
+                # (``baseline_round_dir``) when the protocol named no pairing,
+                # and the named round otherwise. Reading the round directory
+                # itself found no task records at all, so every gate
+                # submission and every report target reported a paired gain of
+                # 0.0 over 0 tasks -- "nothing was compared" printed as "no
+                # change", which are different answers to the only question
+                # the Agent is asking.
+                reference_round = baseline_round_dir(baseline) if round_dir is None else Path(round_dir)
+                metrics[PAIRED_GAIN], paired_tasks = checked_paired_scored_gain(
+                    outcome.results, reference_round / "target_evaluation",
+                    where="outer paired comparison")
         generated = outcome.builder_manifest.get("generated_harness", {})
         metadata = {
             "tasks": len(outcome.results),
@@ -445,7 +520,10 @@ class WildClawBenchOuterHarnessAdapter:
             "agent_errors": sum(result.error is not None for result in outcome.results),
             "purpose": "reference" if reference else "candidate",
             "split": self.split,
-            "outcomes": task_outcomes(outcome.results),
+            **({} if paired_tasks is None else {"paired_scored_tasks": paired_tasks}),
+            **({"builder_deadline": "outer_session_timeout_s"} if outcome.builder_deadline else {}),
+            "outcomes": (task_outcomes(outcome.results) if outcome.results else
+                         {"classes": {"outer_harness_build": "scored"}, "scored_mean": 0.0}),
             # Only a structural manifest crosses into the receipt. Never put
             # the downstream DSH response, scoped key, or target text here.
             "builder": {
@@ -493,7 +571,8 @@ def register_wildclawbench_outer_harness_evaluation(
 ) -> str:
     from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
-    allowed_metrics = {"overall_score", "overall_score_gain", "scored_task_rate", "agent_error_rate"}
+    allowed_metrics = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate",
+                       "agent_error_rate"}
 
     def adapter(target):
         if target.get("adapter") != ADAPTER:
@@ -528,6 +607,12 @@ def register_wildclawbench_outer_harness_evaluation(
 
 class WildClawBenchOuterHarnessEvaluation:
     """Configured plugin for outer DSH harness self-iteration."""
+
+    #: This evaluation's promotion metric pairs the two arms task by task, so
+    #: the final protocol measures one reference before the candidate in every
+    #: repeat and tells the candidate's measurement which reference round is
+    #: its pair.
+    paired_reference_required = True
 
     def __init__(
         self,
@@ -569,6 +654,7 @@ class WildClawBenchOuterHarnessEvaluation:
         egress: Mapping[str, object] | None = None,
         judge_driver_transport: Mapping[str, object] | None = None,
         judge_driver: Mapping[str, object] | None = None,
+        concurrency: object = None,
         outer_python: str = "python3",
         outer_session_timeout_s: int = 7200,
         outer_execution_timeout_s: int = 9000,
@@ -642,6 +728,11 @@ class WildClawBenchOuterHarnessEvaluation:
             raise ValueError("the outer builder reaches its driver over tcp")
         self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
                                                                               cpu=cpu, mem_gb=mem_gb)
+        #: How many target task units a round runs at once, on the inner
+        #: scorer this plugin builds; part of the protocol, so the fingerprint
+        #: carries it.
+        self.concurrency = concurrency_option(concurrency)
+        assert_round_fits_its_units(self.container_unit, self.concurrency)
         self.resolver = self.container_backend = self.container_host = None
         self.target_driver, self.target_driver_transport = target_spec.to_dict(), dict(target_transport)
         self.judge_driver_transport = _judge_transport(judge_driver_transport, target_transport)
@@ -665,6 +756,16 @@ class WildClawBenchOuterHarnessEvaluation:
         self.inner_fingerprint = ""
         self.fingerprint = ""
         self.scorer: WildClawBenchOuterHarnessScorer | None = None
+
+    def required_gpu_leases(self):
+        """The leases one outer round holds at once, for launch readiness.
+
+        The target units, which is the most of them live together: the
+        builder's own worker lease is taken and released before the target
+        round starts, so it never overlaps them.
+        """
+        return [{"gpu": 0, "role": "heval", "label": "container task unit %d" % index}
+                for index in range(1, self.concurrency + 1)]
 
     def configure_compute(self, resolver):
         self.resolver = resolver
@@ -702,6 +803,10 @@ class WildClawBenchOuterHarnessEvaluation:
 
         validate_openclaw_harness(inner_seed)
         self.source_root, self.inner_seed, self.tasks = source, inner_seed, tuple(tasks)
+        # The target rounds this outer round runs are the inner rounds, on the
+        # same unit shape, so the same worst case has to fit the same lease.
+        assert_lease_wall_fits(self.tasks, settings=self.target_settings, unit=self.container_unit,
+                               concurrency=self.concurrency)
         self.input_manifest = task_input_manifest(self.tasks, source_root=source)
         evaluation = context.package.host.run_intent.evaluation
         baseline = evaluation.get("baseline", {})
@@ -723,6 +828,7 @@ class WildClawBenchOuterHarnessEvaluation:
                 else {}
             ),
             "input_manifest": self.input_manifest,
+            "concurrency": self.concurrency,
             "runner": self.target_settings.protocol(),
             "driver": _driver_protocol(self.target_driver),
             "driver_transport": _transport_protocol(self.target_driver_transport),
@@ -802,7 +908,8 @@ class WildClawBenchOuterHarnessEvaluation:
     def bind(self, context, registry, workspace):
         if self.source_root is None or self.inner_seed is None or not self.fingerprint:
             raise RuntimeError("outer WildClaw evaluator was not prepared")
-        self.container_host = bind_container_host(context, self.container_backend, self.container_unit)
+        self.container_host = bind_container_host(context, self.container_backend, self.container_unit,
+                                                   concurrency=self.concurrency)
         self.scorer = WildClawBenchOuterHarnessScorer(
             context.host,
             source_root=self.source_root,
@@ -820,6 +927,7 @@ class WildClawBenchOuterHarnessEvaluation:
             container_unit=self.container_unit,
             judge_driver_transport=self.judge_driver_transport,
             judge_driver=self.judge_driver,
+            concurrency=self.concurrency,
         )
         register_wildclawbench_outer_harness_evaluation(
             registry,

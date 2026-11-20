@@ -134,6 +134,13 @@ class RunConfig:
     #: an inline lower run's -- already carries it in its options; this is the
     #: record, and what a lower run named by path inherits.
     placement: Mapping = field(default_factory=dict)
+    #: This run's ownership limits (``rsiplat.run_takeover.parse_ownership``):
+    #: how often it beats, how many missed intervals make it takeable, and how
+    #: long any ownership operation waits for the lock. Empty means the
+    #: defaults; nothing here may be a constant in the code, because an
+    #: interval that suits a 93-hour run on a shared filesystem is not the one
+    #: that suits a smoke test.
+    ownership: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -148,7 +155,8 @@ class RunConfig:
         object.__setattr__(self, "child_control", freeze_json(self.child_control))
         if self.source_overlay is not None:
             object.__setattr__(self, "source_overlay", freeze_json(self.source_overlay))
-        for name in ("nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement"):
+        for name in ("nodes", "fork", "storage", "loop", "invocation_levels", "observation",
+                     "placement", "ownership"):
             object.__setattr__(self, name, freeze_json(getattr(self, name)))
 
     @classmethod
@@ -172,7 +180,7 @@ class RunConfig:
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement", "ownership"), "run config")
         if raw.get("schema_version") != SCHEMA:
             raise ValueError("unsupported run configuration schema")
         # One placement for every unit the run leases (unit > run > site default):
@@ -313,7 +321,9 @@ class RunConfig:
         if object_store is not None and (object_store == run_dir or object_store.is_relative_to(run_dir)):
             raise ValueError("artifact_object_store must be shared outside a single run_dir")
         from rsiplat.run_nodes import parse_fork, parse_nodes
+        from rsiplat.run_takeover import parse_ownership
         from rsiplat.storage import parse_storage
+        ownership = parse_ownership(raw["ownership"]) if "ownership" in raw else {}
         nodes = parse_nodes(raw["nodes"]) if "nodes" in raw else {}
         fork = parse_fork(raw["fork"], source.parent) if "fork" in raw else {}
         storage = parse_storage(raw["storage"]) if "storage" in raw else {}
@@ -485,7 +495,8 @@ class RunConfig:
                    _names(plugins.get("adapters", []), "plugins.adapters"),
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
                    harness_profile, child_control, overlay, nodes, fork, storage, loop,
-                   invocation_levels, observation=observation, placement=placement)
+                   invocation_levels, observation=observation, placement=placement,
+                   ownership=ownership)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -515,6 +526,8 @@ class RunConfig:
             raw["invocation_levels"] = thaw_json(self.invocation_levels)
         if self.observation:
             raw["observation"] = thaw_json(self.observation)
+        if self.ownership:
+            raw["ownership"] = thaw_json(self.ownership)
         if self.placement:
             raw["placement"] = thaw_json(self.placement)
         return raw
@@ -924,6 +937,9 @@ class RunConfig:
         # so neither the Agent's worker lease nor a managed Driver is held.
         agentless = getattr(plugin, "agentless", False) is True
         run("environment", lambda: readiness.check_environment(required, environ))
+        # Where an image that was never pushed can be, before anything is
+        # built or leased (``rsiplat.image_assembly``).
+        run("framework_images", lambda: _framework_image_readiness(self, factories, environ, providers))
         gate_kind = None
         if (setup is not None and callable(getattr(setup, "gate_target", None))
                 and getattr(plugin, "selection_free", False) is not True):
@@ -998,7 +1014,13 @@ class RunConfig:
         from rsiplat.training_launch import configured_training_adapters
         registry = default_evaluation_registry()
         registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", self.adapter_plugins, self.package))
-        return configured_training_adapters(thaw_json(self.training), registry)
+        from rsiplat.image_assembly import pending_section
+        # A configuration whose lease image is an assemble block has no version
+        # yet: resolution fills it in before a launch builds these adapters for
+        # real (``_run_from_config``). A static check still has to add up the
+        # leases, so it reads the unresolved ones as pending values, which name
+        # nothing a daemon holds.
+        return configured_training_adapters(pending_section(thaw_json(self.training)), registry)
 
     def _effective_budget(self, package):
         """The run's budget after its ``overrides.budget``, and the fields the package declares a ceiling."""
@@ -1094,6 +1116,18 @@ class RunConfig:
         if setup is None:
             return None
         return setup.evaluation_capability_check(package, prepared=False)
+
+
+def _framework_image_readiness(config, factories, environ, providers=()):
+    """Whether this run's unpushed images could be where its work would run.
+
+    Configuration only: it refuses before anything is resolved or built, and a
+    pre-launch check reports it without touching a daemon. The daemon's own
+    identity is compared once a receipt exists, which is still before the first
+    lease (``image_assembly.verify_unpushed_daemon``).
+    """
+    from rsiplat.image_assembly import check_image_endpoints
+    return check_image_endpoints(config, factories=None, environ=environ, providers=providers)
 
 
 def _agent_gpu_roles(package, setup=None) -> list[str]:
@@ -1215,22 +1249,35 @@ def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
     # allowed to replace that run's ``control/result.json`` on its way out.
     if not _initial_run_dir_available(config) or (config.run_dir / self_iteration.GENERATIONS_DIR).exists():
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
-    claim_ownership(config.run_dir)
+    limits = _ownership_limits(config)
+    claim_ownership(config.run_dir, limits=limits)
     try:
-        heartbeat = start_heartbeat(config.run_dir)
+        heartbeat = start_heartbeat(config.run_dir, limits=limits)
     except BaseException:
         # Claimed but unbeaten is the one state nobody can resolve: the record
         # looks held and never expires on its own.
-        release_ownership(config.run_dir)
+        release_ownership(config.run_dir, limits=limits)
         raise
     try:
         return _run_generations(config, adapter_registry=adapter_registry)
     finally:
+        # Before the summary, for the reason given in ``_run_from_config``'s
+        # ``finally``: a beat that outlives the work keeps a wedged teardown
+        # looking like a working controller, and that is the one state nobody
+        # can take over.
+        try:
+            heartbeat.stop()
+        except Exception:  # noqa: BLE001 - the claim still has to go back
+            pass
         try:
             _record_run_result(config, heartbeat=heartbeat)
         finally:
-            heartbeat.stop()
-            release_ownership(config.run_dir)
+            try:
+                heartbeat.stop()
+            finally:
+                # Whatever stopping the beat did: the claim goes back, or no
+                # controller can take this chain's directory again.
+                release_ownership(config.run_dir, limits=limits)
 
 
 def _run_generations(config: RunConfig, *, adapter_registry=None):
@@ -1442,11 +1489,17 @@ def _finalized_report(report, finalization):
     is the run's configured ending, so it is ok with that ending's own stop and
     the session's stop kept as ``agent_stop``; so is a budget that ended the
     session after the Agent had selected, once that selection was measured.
-    Every other ending keeps its verdict.
+    Every other ending keeps its verdict. An Agent that stopped its own
+    session with no selection fails the run under the ending finalization
+    named (``rsiplat.monitoring.runtime.AGENT_STOP_ENDINGS``), not as a final
+    protocol that failed.
     """
     report = {**report, "task_finalization": dict(finalization)}
     if finalization["ok"] is False:
-        return {**report, "ok": False, "agent_stop": report.get("stop"), "stop": "task_finalization_failed"}
+        from rsiplat.monitoring.runtime import AGENT_STOP_ENDINGS
+        ending = finalization.get("ending")
+        stop = ending if isinstance(ending, str) and ending in AGENT_STOP_ENDINGS else "task_finalization_failed"
+        return {**report, "ok": False, "agent_stop": report.get("stop"), "stop": stop}
     if _deadline_handover_completed(report, finalization):
         return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "loop_wall_deadline"}
     if _budget_handover_completed(report, finalization):
@@ -1521,9 +1574,6 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     launch_factories = config._launch_factories()
     registry = adapter_registry if adapter_registry is not None else default_evaluation_registry()
     registry.load_entry_points(entries=_selected_entries("rsiplat.adapters", config.adapter_plugins, config.package))
-    if resume is not None:
-        from rsiplat.research_recovery import preflight_research
-        preflight_research(config,registry,recover_running=resume.research_recovery=='tracked')
     factories = {}
     for entry in _selected_entries("rsiplat.backends", config.compute_plugins, config.package):
         factory = entry.load()
@@ -1536,6 +1586,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         setup = validate_setup(launch_factories["task_setup"](**thaw_json(config.task_setup_options)))
         if config.child_control:
             setup.budget_carved_by_parent = True
+    # Checked here so a task setup that declares a research service it has not
+    # been given refuses before the run directory exists at all, and checked
+    # again after assembling (below) because the configured setup keeps the
+    # configuration it is handed. Both calls are wanted: this one owns the
+    # refusal, that one owns what the setup goes on holding. It is a read of
+    # the configuration either way -- the required names must be present, and
+    # the setup's own validator sees them -- so running it twice costs a second
+    # read and nothing else.
     validate_research_bindings(setup,config)
     observation_plan, observation_checked = config.observation_preflight(package)
     bind_observation = getattr(setup, "bind_observation", None)
@@ -1552,10 +1610,6 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     fork = None
     if (config.fork or config.nodes.get("record")) and not callable(getattr(setup, "before_agent", None)):
         raise ValueError("selected task setup has no startup node to record or start from")
-    if config.fork and resume is None:
-        # A run resumed later already adopted its node; only a new run checks it.
-        from rsiplat.run_nodes import open_fork
-        fork = open_fork(config)
     host = None
     service = None
     episode = None
@@ -1582,7 +1636,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
     # nothing at all -- not even the ``runtime_failure.json`` a failure inside
     # the try would leave in a directory that is not its own.
     from rsiplat.run_takeover import claim_ownership, start_heartbeat
-    claim_ownership(config.run_dir)
+    limits = _ownership_limits(config)
+    claim_ownership(config.run_dir, limits=limits)
     heartbeat = None
     try:
         # Beating from here, not from the Host: everything between the claim and
@@ -1590,7 +1645,45 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # verifying images -- is time in which this directory is held, and an
         # unbeaten held directory reads as a dead controller to anyone on the
         # same host.
-        heartbeat = start_heartbeat(config.run_dir)
+        heartbeat = start_heartbeat(config.run_dir, limits=limits)
+        # Assembling comes after the claim and the first beat, and before any
+        # lease. It writes a wheelhouse and a receipt into the run directory --
+        # the measured one was 70 MB of wheels for a 1.8 GB image -- so before
+        # the claim it would have written into a directory this controller does
+        # not hold yet, and the controller that lost the race would have
+        # written after all. It is minutes of work, so it also has to be inside
+        # the beat: an unbeaten held directory reads as a dead controller.
+        from rsiplat.image_assembly import assemble_run_images, has_image_assembly
+        if has_image_assembly(config):
+            # Once, before any lease: what "latest" meant is resolved, built on
+            # the daemon this run's backend drives, probed and smoked, and from
+            # here on the configuration holds one concrete image and one
+            # concrete version per library -- exactly what a prebuilt run holds.
+            config, _ = assemble_run_images(config)
+        # These three read what resolution fills in, so they stay after it. The
+        # rest of the launch checks above read only the package, the plugin
+        # selections and their options, so they still run before the claim and
+        # a configuration error there still leaves the directory untouched.
+        #   * research_recovery.preflight_research -- reads config.training and
+        #     config.inference (research_recovery.py:29).
+        #   * task_setup.validate_research_bindings -- hands the whole
+        #     configuration to the task setup's own validator, and the
+        #     configured one keeps config.training and config.framework_images
+        #     on itself for the rest of the run
+        #     (task_setups/configured.py:727-730). Also run before the claim,
+        #     where it owns the refusal; this call is what makes the setup hold
+        #     the resolved configuration rather than the placeholder.
+        #   * run_nodes.open_fork -- hashes config.to_dict() and compares it
+        #     with the identity the source run recorded (run_nodes.py:320-324),
+        #     which is written from the resolved configuration below.
+        if resume is not None:
+            from rsiplat.research_recovery import preflight_research
+            preflight_research(config,registry,recover_running=resume.research_recovery=='tracked')
+        validate_research_bindings(setup,config)
+        if config.fork and resume is None:
+            # A run resumed later already adopted its node; only a new run checks it.
+            from rsiplat.run_nodes import open_fork
+            fork = open_fork(config)
         # Creating the backend is itself a write: a local-process backend makes
         # its unit root inside the run directory. So it happens after the claim,
         # which is why the claim is the last statement before this ``try``.
@@ -1616,6 +1709,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             configure_compute(resolver)
         if setup.evaluation_binding == "worker_ready" and config.transport != "compute_worker":
             raise ValueError("worker_ready task setup requires compute_worker transport")
+        # Inside the long window, not at the end of it. Preparing a package
+        # unpacks it and a resume copies weights into the run directory -- tens
+        # of minutes, and the single most expensive thing a controller does
+        # before it has a Host. Asked only once, after all of it, this check let
+        # a controller taken over at the start of a 40-minute copy write the
+        # whole 40 minutes into the successor's directory before stopping.
+        _require_directory(heartbeat, "this run's task package was prepared")
         if resume is not None:
             for name in ('restore_agent','restore_worker'):
                 if not callable(getattr(setup,name,None)):
@@ -1624,10 +1724,19 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             package=restore_package(package,config.run_dir) if callable(restore_package) else setup.prepare_package(package)
         else:
             package = setup.prepare_package(package)
+        _require_directory(heartbeat, "this run's framework images were verified")
         if config.framework_images:
             from rsiplat.framework_images import verify_run_images
             verify_run_images(thaw_json(config.framework_images), training=thaw_json(config.training),
                               inference=thaw_json(config.inference), evaluation=package.host.evaluation_config)
+            from rsiplat.image_assembly import run_docker_argv, verify_unpushed_daemon
+            receipt = thaw_json(config.framework_images)
+            from rsiplat.image_assembly import unpushed_receipt_entries
+            if unpushed_receipt_entries(receipt):
+                # An endpoint string cannot tell one daemon from another behind
+                # the same socket: a resumed run on another machine keeps the
+                # endpoint and loses the image. Still before the first lease.
+                verify_unpushed_daemon(receipt, docker_command=run_docker_argv(config))
         if package.host.evaluation_config and package.host.evaluation_config.final_targets and (
                 'final' not in getattr(setup,'finalization_phases',()) or not callable(getattr(setup,'finalize',None))):
             raise ValueError('final evaluation targets require a selected finalization plugin')
@@ -1635,6 +1744,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             raise ValueError("prepared task must retain agent_owned ownership")
         if config.transport == "local_process" and package.task_spec.isolation_label != "dev-open":
             raise ValueError("prepared local_process task must remain dev-open")
+        # Everything above this line is the window the heartbeat thread was
+        # added to cover -- preparing the package, copying weights for a resume,
+        # verifying images -- and it is minutes to hours long. Checking only
+        # after the Host was built meant a controller taken over during it still
+        # built one: a Host binds the authority, rewrites ``task_spec.json`` and
+        # opens the ledger of whatever directory it is given.
+        _require_directory(heartbeat, "this run's Host was built")
         host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry,
                                       defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None,
                                       invocation_levels=invocation_levels)
@@ -1642,13 +1758,24 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # there is a Host, start the tick that sweeps its leases for timeouts,
         # and give the heartbeat something to tell if ownership is ever lost.
         host.start_maintenance()
+        _require_directory(heartbeat, "this run's maintenance started")
+        from rsiplat.monitoring.runtime import RuntimeObserver
+        monitor_observer = RuntimeObserver(host, limits=limits)
+        # Bound before the heartbeat has anything to tell, and before the
+        # observer's first write: the announcement happens exactly once, to
+        # whatever is registered at that moment, so there is one callback here
+        # and it stops both things -- the sweep and the observation. Two
+        # callbacks could not work: the second registration was a no-op
+        # whenever the first had already fired, and the observer then kept
+        # replacing control/monitor_runtime.json in the successor's directory
+        # every five seconds for the rest of the session.
+        host.bind_runtime_observer(monitor_observer)
+        monitor_observer.start()
         # ``notify``, not an assignment: if the beat has already found the
         # directory gone its thread has ended, and an assignment would register
         # the callback on a thread that will never read it again.
         heartbeat.notify(host.on_ownership_lost)
-        _require_directory(heartbeat, "this run's maintenance started")
-        from rsiplat.monitoring.runtime import RuntimeObserver
-        monitor_observer = RuntimeObserver(host).start()
+        _require_directory(heartbeat, "this run's observation started")
         host.run_config = config
         if fork is not None:
             from rsiplat.run_nodes import begin_fork
@@ -1942,6 +2069,23 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     pass
         raise
     finally:
+        # First of all, before anything that can wedge: stop saying this
+        # controller is alive. The beat exists to keep a successor off a
+        # directory while the run is still *working*, and by here the work is
+        # over -- what remains are teardown writes, and those are guarded by the
+        # ownership lock rather than by the beat. Left beating, a teardown stuck
+        # in a join it cannot leave (an evaluation device, a dead mount) kept the
+        # record fresh for ever, and the verdict reads a fresh record over a live
+        # pid as a working controller: that run directory could then never be
+        # claimed by anybody, with its receipts inside it. Stopped here, the
+        # record simply expires, and a successor takes it over by the ordinary
+        # same-host path. A healthy teardown is seconds, far inside the expiry
+        # window, so this changes nothing except in the case it is for.
+        try:
+            if heartbeat is not None:
+                heartbeat.stop()
+        except Exception:  # noqa: BLE001 - its own try: see release_ownership below
+            pass
         try:
             if failed and host is not None and episode is None and not _lost_ownership(heartbeat):
                 # Initial runs need the same value-free diagnostics as recovery
@@ -1998,6 +2142,12 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     finally:
                         if monitor_observer is not None:
                             import sys
+                            # No check for a lost directory here: this close
+                            # writes the run's result, and whether that write
+                            # happens is decided inside it, under the ownership
+                            # lock. Checking here and writing there is two
+                            # steps, and a declined write leaves a journal row
+                            # rather than nothing.
                             monitor_observer.close(report=report, failed=failed or sys.exc_info()[0] is not None,
                                                    failure_stage=failure_stage)
                 if episode is not None:
@@ -2018,20 +2168,29 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 try:
                     _record_run_result(config, heartbeat=heartbeat)
                 finally:
+                    # Last of all, and whatever went wrong above: this
+                    # directory is only free once everything that writes into
+                    # it has finished, and it must be freed even if one of
+                    # those writes raised. Released any earlier, a successor
+                    # could start while this controller was still closing its
+                    # service, its setup and its monitor -- and the monitor's
+                    # own result would then land on top of the successor's.
+                    # Left unreleased, the next controller is refused by a
+                    # record whose process is gone.
                     try:
-                        # Last of all, and whatever went wrong above: this
-                        # directory is only free once everything that writes into
-                        # it has finished, and it must be freed even if one of
-                        # those writes raised. Released any earlier, a successor
-                        # could start while this controller was still closing its
-                        # service, its setup and its monitor -- and the monitor's
-                        # own result would then land on top of the successor's.
-                        # Left unreleased, the next controller is refused by a
-                        # record whose process is gone.
+                        # Already stopped at the top of this ``finally``; this
+                        # is the belt for a run that never got that far.
                         if heartbeat is not None:
                             heartbeat.stop()
+                    except Exception:
+                        # Its own try: stopping the beat and giving the
+                        # directory back are two things, and the second is the
+                        # one nobody else can do afterwards. Together, a raise
+                        # from ``stop`` left the record held forever.
+                        pass
+                    try:
                         from rsiplat.run_takeover import release_ownership
-                        release_ownership(config.run_dir)
+                        release_ownership(config.run_dir, limits=limits)
                     except Exception:
                         pass
 
@@ -2480,6 +2639,12 @@ def _budget_ended_after_selection(report, finalization):
             and report.get("stop") in BUDGET_STOPS and bool(finalization.get("selected_attempt_id")))
 
 
+def _ownership_limits(config):
+    """This run's ownership limits, from its ``ownership`` section or the defaults."""
+    from rsiplat.run_takeover import OwnershipLimits
+    return OwnershipLimits(**thaw_json(getattr(config, "ownership", None) or {}))
+
+
 def _lost_ownership(heartbeat) -> bool:
     """Whether this run's heartbeat has already found the directory to be somebody else's."""
     return heartbeat is not None and heartbeat.lost.is_set()
@@ -2493,11 +2658,35 @@ def _require_directory(heartbeat, before: str) -> None:
     happened to notice. Without this the thread set ``lost``, nothing read it,
     and the controller went on to build a Host, lease a GPU and run an Agent
     session in a directory a successor was already using.
+
+    What a boundary cannot do is interrupt the step after it. Preparing a
+    package or copying a resume's weights can run for tens of minutes, and a
+    takeover a minute into one is not noticed until it returns: nothing is
+    *continued* in the successor's directory, but what that step had already
+    written is in it. Stopping mid-step would have to be the step's own doing,
+    and those steps are task-setup plugin code. The boundaries are therefore
+    placed so that no two of them have more than one expensive step between
+    them, which bounds that exposure rather than removing it.
     """
+    from rsiplat.run_takeover import OwnershipLost
     if _lost_ownership(heartbeat):
-        from rsiplat.run_takeover import OwnershipLost
         raise OwnershipLost("another controller took this run directory over before %s; stopping "
                             "rather than working on in a directory this one no longer owns" % before)
+    if heartbeat is not None and heartbeat.unbeaten_past_takeover:
+        # A stale beat is a reason to look, never a reason to stop. This used to
+        # raise on the clock alone, and that is a worse failure than the one it
+        # was guarding: a filesystem unwell for ninety seconds would have killed
+        # a 93-hour run that nothing was competing for -- and in the same pid
+        # namespace a successor could not have taken the directory anyway, since
+        # the verdict reads this controller as alive. So the staleness only
+        # prompts the one question that can answer itself: is somebody else's
+        # claim actually on disk?
+        from rsiplat.run_takeover import another_owner
+        if another_owner(heartbeat.run_dir):
+            raise OwnershipLost("this run's heartbeat has not landed for %.0fs and another "
+                                "controller's claim is now on disk; stopping before %s rather "
+                                "than working on in a directory this one no longer owns"
+                                % (heartbeat.unbeaten_s, before))
 
 
 def _record_run_result(config, *, heartbeat=None) -> None:
@@ -2519,13 +2708,26 @@ def _record_run_result(config, *, heartbeat=None) -> None:
     and only while the record on disk is still this process's. A check before
     the write would not do: ``write_result`` is an ``os.replace``, and the gap
     between a check and a replace is all a successor needs.
+
+    Only the ``os.replace`` goes under that lock. Deriving the result reads the
+    ledger, the monitor's result and every report target, and all of it used to
+    happen while the lock was held -- so every beat, claim and release in this
+    directory waited for it, and a slow filesystem turned the summary of a
+    finished run into the thing that stopped its own heartbeat.
     """
     from rsiplat.run_takeover import write_if_owned
     try:
-        from rsiplat.run_result import write_result
-        if write_if_owned(config.run_dir, lambda: write_result(config.run_dir),
-                          what="control/result.json"):
+        from rsiplat.run_result import derive_result, stage_result
+        if not config.run_dir.is_dir():
             return
+        temporary, target = stage_result(config.run_dir, derive_result(config.run_dir))
+        try:
+            if write_if_owned(config.run_dir, lambda: os.replace(temporary, target),
+                              what="control/result.json", limits=_ownership_limits(config)):
+                return
+        finally:
+            # Gone already when the replace happened; left behind when it was declined.
+            temporary.unlink(missing_ok=True)
         print(json.dumps({"result_file": "not written", "reason": "taken over"
                           if _lost_ownership(heartbeat) else "not this controller's directory"}),
               file=sys.stderr)
@@ -2568,6 +2770,7 @@ def main(argv=None):
             report.update(findings)
         else:
             _install_stop_signals()
+            from rsiplat.run_takeover import OwnershipLost as _OwnershipLost
             from rsiplat.run_takeover import OwnershipRefused as _OwnershipRefused
             try:
                 report = run_from_config(config,resume=resume)
@@ -2577,6 +2780,18 @@ def main(argv=None):
                 # ``control/result.json`` would be replaced on a live run. The
                 # refusal is reported here and nowhere else.
                 print(json.dumps({"ok": False, "stop": "ownership_refused", "error": str(refused)},
+                                 ensure_ascii=False))
+                return 1
+            except _OwnershipLost as lost:
+                # The other half of the refusal, and it arrives by a different
+                # route: this controller did own the directory and lost it
+                # mid-run. ``OwnershipLost`` is a ``RuntimeError`` -- outside
+                # the ``(ValueError, KeyError, TypeError, OSError)`` below --
+                # so without this it left a bare traceback on stderr and an
+                # exit code nothing could read. The run wrote no summary
+                # (``write_if_owned`` declined it), so this line is the only
+                # report there will be, and it names the stop.
+                print(json.dumps({"ok": False, "stop": "ownership_lost", "error": str(lost)},
                                  ensure_ascii=False))
                 return 1
             except ControllerStop as stop:

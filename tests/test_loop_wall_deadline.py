@@ -304,7 +304,7 @@ def test_an_agent_that_stopped_without_selecting_keeps_its_own_event(tmp_path):
     report = setup.finalize(_host(noted), None, {'ok': False, 'stop': 'transport_error'})
 
     assert report['ok'] is True and report['selected_by'] == 'host_fallback'
-    assert report['fallback']['trigger'] == 'agent_stopped_without_selecting'
+    assert report['fallback']['trigger'] == 'unselected_fallback'
     assert report['fallback']['agent_stop'] == 'transport_error'
     assert [event for event, _ in noted] == ['unselected_fallback_designated']
 

@@ -107,10 +107,12 @@
               "job_prefix": "self-openclaw-wildclawbench-all-tasks-containers"
             }
           },
-          "container_unit": {"image": "{site:container_device_image}", "cpu": 4, "mem_gb": 16},
-          "task_timeout_s": 900,
-          "model_timeout_s": 120,
-          "model_max_tokens": 8192,
+          "container_unit": {"image": "{site:container_device_image}", "cpu": 8, "mem_gb": 16,
+                             "wall_s": 43200},
+          "concurrency": 4,
+          "task_timeout_s": 1200,
+          "model_timeout_s": 1200,
+          "model_max_tokens": 32768,
           "grader_timeout_s": 180,
           "driver_relay_port": 18790,
           "input_max_bytes": 8589934592,
@@ -130,7 +132,7 @@
           "driver_transport": {
             "kind": "budgeted_proxy",
             "bounds_plugin": "declared-api-limits",
-            "options": {"max_output_tokens": 8192},
+            "options": {"max_output_tokens": 32768},
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
             "port": 0,
@@ -202,14 +204,15 @@
         }
       },
       "final": {
-        "candidates": ["selected", "generation_harness"]
+        "candidates": ["generation_harness", "selected"],
+        "repeats": 3
       },
       "overrides": {
         "budget": {
           "wall_s": 259200,
           "gpu_s": 0,
-          "lease_count": 20,
-          "max_concurrent_leases": 2,
+          "lease_count": 48,
+          "max_concurrent_leases": 6,
           "max_gpu_per_lease": 0,
           "max_concurrent_gpus": 0
         },
@@ -233,8 +236,9 @@
     "promotion": {
       "mode": "after_final",
       "reference": "generation_harness",
-      "metric": "overall_score",
-      "min_delta": 0.0
+      "metric": "paired_scored_gain",
+      "min_delta": 0.031,
+      "require": [{"metric": "scored_task_rate", "min": 0.75}]
     },
     "generations": 1
   },

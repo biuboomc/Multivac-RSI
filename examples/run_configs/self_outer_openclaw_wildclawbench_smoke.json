@@ -102,10 +102,12 @@
               "job_prefix": "self-outer-openclaw-wildclawbench-domains-n2-containers"
             }
           },
-          "container_unit": {"image": "{site:container_device_image}", "cpu": 4, "mem_gb": 16},
-          "task_timeout_s": 900,
-          "model_timeout_s": 120,
-          "model_max_tokens": 8192,
+          "container_unit": {"image": "{site:container_device_image}", "cpu": 4, "mem_gb": 16,
+                             "wall_s": 36000},
+          "concurrency": 1,
+          "task_timeout_s": 1200,
+          "model_timeout_s": 1200,
+          "model_max_tokens": 32768,
           "grader_timeout_s": 180,
           "driver_relay_port": 18790,
           "input_max_bytes": 8589934592,
@@ -125,7 +127,7 @@
           "driver_transport": {
             "kind": "budgeted_proxy",
             "bounds_plugin": "declared-api-limits",
-            "options": {"max_output_tokens": 8192},
+            "options": {"max_output_tokens": 32768},
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
             "port": 0,

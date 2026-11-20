@@ -48,6 +48,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from pathlib import Path
 
 from rsiplat import outcome_classes
@@ -237,6 +238,11 @@ def _verdict(run: Path, paths: _Paths) -> dict:
             out["agent_stop"] = monitor["agent_stop"]
         if monitor.get("failure_stage") is not None:
             out["failure_stage"] = monitor["failure_stage"]
+        from rsiplat.monitoring.runtime import recorded_ending
+        ending = recorded_ending(monitor)
+        if ending is not None:
+            # As finalization recorded it; never inferred here.
+            out["ending"] = ending
     else:
         out.update(ok=None, stop=None)
     failure = paths.load(run / "control" / "runtime_failure.json")
@@ -309,10 +315,56 @@ def _label_receipt(root: Path, label: str, paths: _Paths) -> dict | None:
     """A final label's receipt, following ``same_candidate.json`` to the label that measured it."""
     same = _load(root / label / SAME_CANDIDATE_FILE)
     first = same.get("same_candidate_as") if isinstance(same, dict) else None
+    at = same.get("receipt_dir") if isinstance(same, dict) else None
     if isinstance(first, str) and first and "/" not in first and first != label:
-        item = _receipt(root / first / "receipt.json", paths)
+        # The marker names the label whose measurement this is, and the
+        # directory that measurement wrote. With ``final.repeats`` the two
+        # differ: ``selected.repeat-2`` was measured as
+        # ``generation_harness.repeat-2``, not as repeat 1 of it.
+        where = at if isinstance(at, str) and at and "/" not in at else first
+        item = _receipt(root / where / "receipt.json", paths)
         return None if item is None else {**item, "same_candidate_as": first}
     return _receipt(root / label / "receipt.json", paths)
+
+
+def _repeat_dirs(root: Path, label: str) -> list[str]:
+    """``label.repeat-2`` .. ``label.repeat-k``, in repeat order."""
+    found = []
+    for entry in root.iterdir():
+        suffix = entry.name.partition(label + ".repeat-")[2] if entry.is_dir() else ""
+        if suffix.isdigit() and entry.name.startswith(label + ".repeat-"):
+            found.append((int(suffix), entry.name))
+    return [name for _index, name in sorted(found)]
+
+
+def _label_measurement(root: Path, label: str, paths: _Paths, finalization: dict) -> dict | None:
+    """One final label as the protocol judged it: the mean over its repeats, each repeat beside it.
+
+    A protocol with ``final.repeats`` measures a label k times and hands
+    selection and promotion the mean of the k. Reading only the label's own
+    directory reports repeat 1 as if it were the number the run acted on, and
+    reading ``label.repeat-k`` as further labels reports one arm k times as k
+    baselines. So the k are read together: the recorded mean is the label's
+    metrics, with every per-repeat value and the spread beside it.
+    """
+    first = _label_receipt(root, label, paths)
+    extra = _repeat_dirs(root, label)
+    if first is None or not extra:
+        return first
+    rounds = [first] + [item for item in (_label_receipt(root, name, paths) for name in extra)
+                        if item is not None]
+    out = {**first, "repeats": len(rounds),
+           "repeat_metrics": [dict(item.get("metrics") or {}) for item in rounds],
+           "repeat_receipts": [item.get("receipt") for item in rounds]}
+    means = (finalization.get("metrics") or {}).get(label) if isinstance(finalization, dict) else None
+    if isinstance(means, dict) and means:
+        # What selection and promotion read, as the run recorded it.
+        out["metrics"] = dict(means)
+        out["metrics_are"] = "mean of %d measurements" % len(rounds)
+    spread = (finalization.get("metric_spread") or {}).get(label) if isinstance(finalization, dict) else None
+    if isinstance(spread, dict) and spread:
+        out["metric_spread"] = dict(spread)
+    return out
 
 
 def _held_out(run: Path, finalization: dict, paths: _Paths) -> dict | None:
@@ -320,12 +372,14 @@ def _held_out(run: Path, finalization: dict, paths: _Paths) -> dict | None:
         root = run / root_name
         if not root.is_dir():
             continue
-        selected = _label_receipt(root, "selected", paths)
+        selected = _label_measurement(root, "selected", paths, finalization)
         baselines = []
         for entry in sorted(root.iterdir()):
-            if entry.is_dir() and entry.name != "selected" and (
+            if entry.is_dir() and entry.name != "selected" and ".repeat-" not in entry.name and (
                     (entry / "receipt.json").is_file() or (entry / SAME_CANDIDATE_FILE).is_file()):
-                item = _label_receipt(root, entry.name, paths)
+                # A repeat of a label is one of that label's own measurements,
+                # read with it below, not a further arm to compare against.
+                item = _label_measurement(root, entry.name, paths, finalization)
             elif entry.is_file() and entry.name.endswith("_receipt.json") and "baseline" in entry.name:
                 item = _receipt(entry, paths)
             else:
@@ -852,16 +906,36 @@ def derive_result(run: Path) -> dict:
     return result
 
 
+def stage_result(run: Path, result, destination: Path | None = None):
+    """Put the result in a temporary file and say where it belongs. Returns both paths.
+
+    Split out from :func:`write_result` because of what the placement is
+    guarded by. The run's own summary is written under the ownership lock
+    (``run_takeover.write_if_owned``), and that lock held for the whole of
+    ``write_result`` -- which is to say for ``derive_result``, reading the
+    ledger, the monitor's result and every report target -- with every other
+    ownership operation in the directory, every beat and every claim and every
+    release, queued behind it. The critical section is one ``os.replace``; the
+    reading and the staging belong outside it.
+    """
+    run = Path(run)
+    target = Path(destination) if destination is not None else run / RESULT_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # A pid is not unique: two controllers in different pid namespaces on one
+    # node can both be pid 7, and the predecessor's ``finally`` would then
+    # delete the successor's staged file -- whose ``os.replace`` fails. The
+    # random half makes the name this process's alone.
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:12]}.tmp")
+    temporary.write_text(json.dumps(result, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
+    return temporary, target
+
+
 def write_result(run: Path, destination: Path | None = None) -> Path | None:
     """Write the result atomically: into the run's ``control/`` unless told where."""
     run = Path(run)
     if not run.is_dir():
         return None
-    result = derive_result(run)
-    target = Path(destination) if destination is not None else run / RESULT_FILE
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(result, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
+    temporary, target = stage_result(run, derive_result(run), destination)
     os.replace(temporary, target)
     return target
 
