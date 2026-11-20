@@ -703,3 +703,56 @@ def test_a_parent_carved_budget_may_exceed_the_child_package(tmp_path, plugin):
     setup.budget_carved_by_parent = True
     prepared = setup.prepare_package(package)
     assert prepared.task_spec.budget.lease_count == package.task_spec.budget.lease_count + 100
+
+
+class DeclaresOneKindSetsAnother(FakeEvaluation):
+    """A plugin that contradicts its own capability declaration."""
+    declared_kind = "harness"
+    prepared_kind = "weights"
+
+    def evaluation_fields(self):
+        return {"candidate_kind": self.declared_kind}
+
+    def prepare(self, context):
+        fields = dict(super().prepare(context))
+        fields["candidate_kind"] = self.prepared_kind
+        return fields
+
+
+def _with_plugin(monkeypatch, factory):
+    created = []
+    def load(name, options):
+        created.append(factory(**options))
+        return created[-1]
+    monkeypatch.setattr(configured, "load_task_evaluation", load)
+    resolvable(monkeypatch, factory)
+    return created
+
+
+def test_prepare_may_not_set_a_candidate_kind_the_launch_check_was_not_told_about(tmp_path, monkeypatch):
+    """The launch check reads the declaration; prepare sets the real kind.
+
+    Nothing compared them, so a run could pass "training produces what the gate
+    scores" about one kind and then score another -- found out at the gate,
+    after the training it was meant to protect.
+    """
+    _with_plugin(monkeypatch, DeclaresOneKindSetsAnother)
+    config, package = _package(tmp_path)
+    setup = ConfiguredTaskSetup(**_options(tmp_path))
+    with pytest.raises(ValueError) as refused:
+        setup.prepare_package(package)
+    message = str(refused.value)
+    assert "harness" in message and "weights" in message, message
+    assert "does not score" in message
+
+
+def test_a_prepare_that_keeps_its_declaration_is_prepared_as_before(tmp_path, monkeypatch):
+    """The control: agreeing is not refused, and the kind still reaches the intent."""
+    class Agrees(DeclaresOneKindSetsAnother):
+        prepared_kind = DeclaresOneKindSetsAnother.declared_kind
+
+    _with_plugin(monkeypatch, Agrees)
+    config, package = _package(tmp_path)
+    setup = ConfiguredTaskSetup(**_options(tmp_path))
+    prepared = setup.prepare_package(package)
+    assert prepared.host.run_intent.evaluation["candidate_kind"] == "harness"

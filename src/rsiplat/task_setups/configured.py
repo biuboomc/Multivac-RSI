@@ -879,6 +879,7 @@ class ConfiguredTaskSetup:
         package = self._override(package)
         self.context.package = package
         fields = dict(self.plugin.prepare(self.context))
+        self._check_prepared_candidate_kind(fields)
         raw = package.host.run_intent.to_dict()
         raw["evaluation"].update(fields)
         if "stop" in self.overrides:
@@ -908,6 +909,31 @@ class ConfiguredTaskSetup:
         # would refuse one refuses it here, not when its session opens.
         self.capability_check = self.evaluation_capability_check(package, prepared=True)
         return package
+
+    def _check_prepared_candidate_kind(self, fields) -> None:
+        """Refuse a ``prepare`` whose candidate kind is not the one it declared.
+
+        The launch check decides the training handoff -- that this run's
+        training produces what the gate scores -- on the kind the plugin
+        *declares* its prepare will set (``evaluation_fields``, read through
+        ``rsiplat.evaluation_preflight.declared_fields``), because before
+        ``prepare`` runs there is nothing else to read. ``prepare`` then sets
+        the real one, and nothing compared the two: a plugin that contradicts
+        its own declaration turned that check into a statement about a kind the
+        run does not score, and the run found out at its gate, after training.
+
+        Compared here rather than at the gate because this is the first moment
+        both values exist and nothing has been leased yet.
+        """
+        from rsiplat.evaluation_preflight import declared_fields
+        declared = declared_fields(self.plugin).get("candidate_kind")
+        prepared = dict(fields or {}).get("candidate_kind")
+        if declared and prepared and declared != prepared:
+            raise ValueError(
+                "evaluation plugin %r declares candidate_kind %r and its prepare set %r: the launch"
+                " check reads the declaration to decide that this run's training produces what the"
+                " gate scores, so that check was decided about a kind this run does not score"
+                % (self.evaluation_config["plugin"], declared, prepared))
 
     def evaluation_capability_check(self, package, *, prepared):
         """Check every target this run will open a session on against the plugin's declared backend.
