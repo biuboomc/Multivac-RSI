@@ -237,16 +237,32 @@ def test_nothing_claimed_goes_upstream_after_a_stop(tmp_path):
 
 
 def test_a_breach_is_recorded_even_when_the_caller_raises(tmp_path):
+    """Recorded, and shown to the relay, before the caller is ever called.
+
+    The order is observed where it happens: the caller's own callback looks for
+    the marker at the moment it is called, on the serving thread, and then
+    raises. This test used to wait for ``limit_breach`` and then assert the
+    marker from the test thread -- but ``_breach`` sets ``limit_breach`` two
+    statements before it writes the marker, so the test thread could look in
+    between. It failed 1 run in about 12 on an idle host and took a full suite
+    red on 2026-11-20 with no change to the bridge; the product's order was
+    right all along (the marker is written before ``on_limit`` is called).
+    """
     parent = tmp_path / "shared"
     parent.mkdir()
+    marker_seen_by_caller = []
+
+    def caller(**_breach):
+        marker_seen_by_caller.append((bridge.root / bridge_module.STOP_MARKER).exists())
+        raise ZeroDivisionError("the caller's own failure")
+
     bridge = bridge_module.SharedFileDriverBridge(_Driver(), api_key="scoped", scope_id="scope-1",
                                                    root_parent=parent, poll_s=0.005,
-                                                   on_limit=lambda **f: 1 / 0, **ALL)
+                                                   on_limit=caller, **ALL)
     with bridge:
         (bridge.requests / "x").mkdir()
-        assert _wait(lambda: bridge.limit_breach is not None)
-        # Recorded, and shown to the relay, before the caller was ever called.
-        assert (bridge.root / bridge_module.STOP_MARKER).exists()
+        assert _wait(lambda: marker_seen_by_caller)
+        assert marker_seen_by_caller == [True]
     assert bridge.limit_breach["reason"] == "unexpected_directory"
 
 
