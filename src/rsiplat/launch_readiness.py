@@ -58,6 +58,45 @@ ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 LEASE_ROLES = ("agent", "train", "infer", "env", "worker", "deploy", "heval", "judge")
 #: Candidate kinds nothing but a training run produces.
 TRAINED_KINDS = frozenset({"weights", "final_model"})
+
+#: Every item a readiness report is expected to carry, in the order they run. An
+#: item missing from a report is a fact about this run (it was skipped, or the
+#: platform no longer has that check), and a reader can only see it against a
+#: list of what should be there.
+ITEMS = ("environment", "framework_images", "training_handoff", "candidate_production",
+         "gpu", "leases")
+
+
+def item_status(value) -> str:
+    """What one readiness finding proves: checked, unchecked, empty or absent.
+
+    Four outcomes read alike in a report and must not: a finding with content
+    (**checked**); a check that ran with nothing to look at and said so, through
+    ``checked: false`` with a reason or an ``unchecked`` note (**not-checked** /
+    **unchecked**); a bare ``{}``, which is a check that ran over an empty set
+    without saying so (**empty**); and a key that is not in the report at all
+    (**absent**). "The check passed" has only ever meant the first.
+    """
+    if value is None:
+        return "absent"
+    if not isinstance(value, Mapping):
+        return "checked"
+    if value.get("checked") is False:
+        return "not-checked"
+    if "unchecked" in value:
+        return "unchecked"
+    return "checked" if value else "empty"
+
+
+def item_statuses(findings: Mapping | None, items: Iterable[str] = ITEMS) -> dict:
+    """``{item: status}`` over the expected items plus whatever else the report holds.
+
+    ``warnings`` and ``worst_case`` are not items: they are what the run would
+    demand, reported whether or not anything refused.
+    """
+    findings = findings or {}
+    extra = [key for key in findings if key not in set(items) | {"warnings", "worst_case"}]
+    return {key: item_status(findings.get(key)) for key in (*items, *extra)}
 #: What an evaluation plugin may declare produces the candidates it scores:
 #: the run's configured training service, the Agent in its own workspace, or
 #: the plugin itself (it trains what it scores).
@@ -271,6 +310,11 @@ def check_candidate_production(gate_kind: str | None, training_kinds: Mapping[st
     roles = sorted(agent_gpu_roles)
     out = {"evaluation_candidate_kind": gate_kind, "candidate_producer": producer,
            "training_outputs": sorted(trained), "agent_gpu_roles": roles}
+    if gate_kind is None:
+        # The second refusal below needs the kind the gate will want, so without
+        # one this item proves only the first. ``check_training_handoff`` already
+        # annotates the same input; unannotated, this finding read as a pass.
+        out["unchecked"] = "the evaluation declares no candidate kind before prepare"
     if producer == "training_service" and not training_kinds:
         raise LaunchRefusal(
             "evaluation plugin %r accepts a candidate only from the run's configured training"
