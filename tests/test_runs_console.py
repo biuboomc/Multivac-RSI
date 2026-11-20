@@ -1651,3 +1651,179 @@ def test_the_journal_signature_marks_a_missing_file_absent(tmp_path):
     assert run_facts._signature([tmp_path / "missing.jsonl"]) == (None,)
     assert run_facts._signature([present])[0] == (present.stat().st_size, present.stat().st_mtime)
     assert not any(run_facts._signature([tmp_path / "a", tmp_path / "b"]))
+
+
+def test_a_run_that_ended_with_a_result_lists_as_ok(tmp_path):
+    """Every run that selected a result records a stop, and a stop used to be
+    all ``state`` read: the 97 runs on this site that ended with a result all
+    listed as ``stopped``."""
+    run = plain_run(tmp_path)
+    write(run / "control/monitor_result.json", {"ok": True, "stop": "selected"})
+    facts = read_facts(run)
+    assert facts.stop == "selected" and facts.verdict["ok"] is True
+    assert facts.state == "ok"
+
+
+def test_a_run_that_recorded_no_ending_is_not_called_finished(tmp_path):
+    """``finished`` was the word for "idle, and no stop recorded". Of 107 runs
+    listed that way not one had recorded a successful ending."""
+    run = plain_run(tmp_path)
+    an_hour_ago = time.time() - 3600
+    for name in ("ledger.jsonl", "monitor_trajectory.jsonl"):
+        os.utime(run / name, (an_hour_ago, an_hour_ago))
+    facts = read_facts(run)
+    assert facts.verdict == {} and facts.stop == ""
+    assert facts.state == "unrecorded"
+    # Still writing, and nothing recorded yet: that is a run in progress.
+    os.utime(run / "ledger.jsonl", None)
+    assert read_facts(run).state == "active"
+    # A directory that holds no run at all says the same thing a silent run does.
+    (tmp_path / "left-by-another-tool").mkdir()
+    assert read_facts(tmp_path / "left-by-another-tool").state == "unrecorded"
+
+
+def test_a_run_that_failed_before_it_recorded_a_stop_lists_as_failed(tmp_path):
+    run = plain_run(tmp_path)
+    write(run / "control/runtime_failure.json",
+          {"error_type": "PartEditRefused", "failure_stage": "configured_loop"})
+    facts = read_facts(run)
+    assert facts.stop == "" and facts.verdict["ok"] is False
+    assert facts.state == "failed"
+    # A result that says neither way is the verdict's own third word.
+    write(run / "control/runtime_failure.json", {})
+    write(run / "control/monitor_result.json", {"stop": "something_new"})
+    assert read_facts(run).state == "unknown"
+
+
+def test_the_list_word_is_the_verdicts_word_and_every_word_has_an_ink(tmp_path):
+    from rsiplat import run_facts
+
+    assert "finished" not in run_facts.STATE_INK
+    assert set(run_facts.STATE_INK) == {"running", "active", "released", "stopped",
+                                        "ok", "failed", "unknown", "unrecorded"}
+    run = plain_run(tmp_path)
+    for ok, word in ((True, "ok"), (False, "failed")):
+        write(run / "control/monitor_result.json", {"ok": ok, "stop": "selected" if ok else "x"})
+        facts = read_facts(run)
+        assert facts.state == word and facts.verdict["line"].startswith(word)
+    # Released is a fact about the directory and wins over how the run ended.
+    write(run / "control/storage_release.json", {})
+    assert read_facts(run).state == "released"
+
+
+def test_the_list_draws_the_state_whole(tmp_path):
+    """The column was nine wide and cut the word; ``unrecord`` is not a state."""
+    runs, store = tmp_path / "runs", tmp_path / "store"
+    store.mkdir()
+    run = plain_run(runs)
+    an_hour_ago = time.time() - 3600
+    for name in ("ledger.jsonl", "monitor_trajectory.jsonl"):
+        os.utime(run / name, (an_hour_ago, an_hour_ago))
+    console = Console(runs, store, quiet_s=0.0)
+    console.facts = list_facts(runs)
+    console.live = set()
+    screen = Screen(height=12, width=170)
+    console.draw_list(screen)
+    row = next(line for line in screen.lines.values() if "single-demo" in line)
+    assert " unrecorded " in row
+    header = screen.lines[1]
+    assert header.index("state") == row.index("unrecorded")
+
+
+def test_a_command_the_platform_ran_is_shown_with_what_it_was(tmp_path):
+    """``session_cmd`` entries carry the command, its exit and its duration. The
+    whitelist of fields a ledger entry is shown with named none of the three, so
+    399 of one run's 735 entries reached every screen as the kind and nothing
+    else."""
+    from rsiplat.run_facts import entry_line, spend
+
+    run = plain_run(tmp_path)
+    journal(run / "ledger.jsonl", [
+        {"ts": 10.0, "kind": "session_cmd", "ref": "lease-1", "note": "", "charged": False,
+         "data": {"cmd": "python3 -m serve --port 8000", "exit": 0, "duration_s": 0.7856,
+                  "denied": False}},
+        {"ts": 11.0, "kind": "session_cmd", "ref": "lease-1", "note": "", "charged": False,
+         "data": {"cmd": "bash run_all.sh", "exit": 1, "duration_s": 612.4, "denied": False}},
+        {"ts": 12.0, "kind": "session_cmd", "ref": "lease-1", "note": "denied by policy",
+         "charged": False,
+         "data": {"cmd": "shutdown now", "exit": None, "duration_s": None, "denied": True}},
+        {"ts": 13.0, "kind": "lease", "ref": "lease-1", "note": "role=deploy state=RELEASED",
+         "data": {"state": "RELEASED", "role": "deploy"}}])
+    rows = spend(run, 0)
+    assert rows[0]["about"] == [("cmd", "python3 -m serve --port 8000"), ("exit", "0"),
+                                ("duration_s", "0.79")]
+    assert rows[1]["about"] == [("cmd", "bash run_all.sh"), ("exit", "1"), ("duration_s", "612")]
+    # A refused command has neither an exit nor a duration, and says it was refused.
+    assert rows[2]["about"] == [("cmd", "shutdown now"), ("denied", "true")]
+    # Entries of other kinds read as they did.
+    assert rows[3]["about"] == [("state", "RELEASED"), ("role", "deploy")]
+    # One line is cut at the screen's edge, so what is short comes first.
+    assert entry_line({"note": "", "data": {"cmd": "ls", "exit": 0, "duration_s": 0.01}}) == (
+        "exit 0   duration_s 0.01   cmd ls")
+    assert entry_line({"note": "said so", "data": {"cmd": "ls"}}) == "said so"
+
+    console = Console(tmp_path, tmp_path, quiet_s=0.0)
+    console.message = ""
+    screen = Screen(height=40, width=140)
+    console.draw_run(screen, read_facts(run))
+    drawn = list(screen.lines.values())
+    assert any("session_cmd" in line and "exit 0   duration_s 0.79   cmd python3 -m serve --port 8000"
+               in line for line in drawn), drawn[-8:]
+    shown = console.spend_display(read_facts(run), 140)
+    assert any("cmd python3 -m serve --port 8000" in text for text, _ink in shown)
+
+
+def test_a_shown_command_keeps_its_words_and_loses_its_credentials(monkeypatch):
+    from rsiplat.run_facts import command_text
+
+    monkeypatch.setenv("RSI_DRIVER_KEY", "a-value-this-process-holds")
+    shown = command_text(
+        "env OPENAI_API_KEY=abcdef123456 HTTPS_PROXY='http://proxy.invalid:3128' "
+        "TOKENIZERS_PARALLELISM=false PYTHONPATH=/job/compat "
+        "python3 -c 'print(json.dumps(x, sort_keys=True))' --max-tokens 4096 "
+        "--key a-value-this-process-holds -H 'Authorization: Bearer abc.def.ghi'")
+    for gone in ("abcdef123456", "proxy.invalid", "a-value-this-process-holds", "abc.def.ghi"):
+        assert gone not in shown, gone
+    assert "OPENAI_API_KEY=[REDACTED]" in shown and "HTTPS_PROXY=[REDACTED]" in shown
+    assert "--key [REDACTED]" in shown and "Authorization: Bearer [REDACTED]" in shown
+    # What is not a credential stays as it was run: the rule reads an
+    # assignment's name, and never guesses from the shape of a value.
+    for kept in ("TOKENIZERS_PARALLELISM=false", "PYTHONPATH=/job/compat",
+                 "sort_keys=True", "--max-tokens 4096"):
+        assert kept in shown, kept
+
+
+def test_the_child_prompt_names_what_each_number_opens(tmp_path, monkeypatch):
+    """With two children the prompt offered "[1-2]" and nothing said which was
+    which: the names were written to the status line one over the other, and
+    the prompt was asked before the screen was drawn again."""
+    from rsiplat.child_runs import child_run_id, child_runs
+    from rsiplat.runs import child_choices
+
+    run = layered_run(tmp_path)
+    for name in ("l001-abc", "l001-def"):
+        child = run / "children" / name / "run"
+        write(child / "control/run_config.json", {"package": "/x/rsi_layer"})
+        journal(child / "ledger.jsonl", [{"ts": 10.0, "kind": "note", "wall_s": 0.0}])
+    found = child_runs(run)
+    assert len(found) == 2
+    names = [child_run_id(run, child) for child in found]
+    assert len(set(names)) == 2
+    assert child_choices(run, found) == [f"   1  {names[0]}", f"   2  {names[1]}"]
+
+    console = Console(tmp_path, tmp_path, quiet_s=0.0)
+    console.message = ""
+    screen = Screen(height=20, width=100)
+    asked = []
+
+    def ask(window, prompt):
+        asked.append((prompt, dict(window.lines)))
+        return "2"
+
+    monkeypatch.setattr(console, "ask", ask)
+    opened = console.choose_child(screen, read_facts(run))
+    prompt, drawn = asked[0]
+    assert prompt == "child to open [1-2]:"
+    lines = [line.rstrip() for line in drawn.values()]
+    assert f"   1  {names[0]}" in lines and f"   2  {names[1]}" in lines
+    assert opened.path == found[1]

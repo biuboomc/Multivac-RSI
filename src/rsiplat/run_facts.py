@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -43,6 +44,30 @@ ZONE = "UTC"
 STOP_REQUEST = "control/stop_request.json"
 #: The stop reason an operator's stop is recorded under.
 OPERATOR_STOP = "operator_stop"
+#: The stop reason of a controller that was signalled with no console recording
+#: who did it (:func:`verdict` names it from the failure record).
+CONTROLLER_SIGNAL = "controller_signal"
+#: Stops that mean someone ended the run from outside, as opposed to the run
+#: reaching an ending of its own.
+STOPPED_FROM_OUTSIDE = (OPERATOR_STOP, CONTROLLER_SIGNAL)
+
+#: The one word a list shows for a run (:attr:`RunFacts.state`), and the ink a
+#: console draws it in. ``running`` is not decided here: it needs a process
+#: check, which each console does and then overrides the word with.
+#:
+#: The words for an ending are the verdict's own (``ok``/``failed``/``unknown``,
+#: see :func:`verdict`), so the list and the detail cannot disagree about one
+#: run. ``unrecorded`` is the run-level counterpart of
+#: ``outcome_classes.UNCLASSIFIED`` and of ``run_result``'s ``recorded: false``:
+#: the run left no record of how it ended, and a reader says exactly that
+#: rather than inferring an ending from the silence.
+RUNNING, ACTIVE, RELEASED, STOPPED = "running", "active", "released", "stopped"
+OK, FAILED, UNKNOWN, UNRECORDED = "ok", "failed", "unknown", "unrecorded"
+STATE_INK = {RUNNING: "good", ACTIVE: "accent", OK: "", FAILED: "bad", STOPPED: "warn",
+             UNKNOWN: "warn", UNRECORDED: "warn", RELEASED: "muted"}
+#: Seconds without activity after which a run with no recorded ending stops
+#: being called ``active``.
+ACTIVE_WITHIN_S = 900
 
 _cache: dict = {}
 
@@ -326,14 +351,27 @@ class RunFacts:
 
     @property
     def state(self) -> str:
-        """What this run is, in one word, before any process check."""
+        """What this run is, in one word, before any process check.
+
+        How it ended is read from what it recorded and never from the absence
+        of a record. This used to answer ``stopped`` for any run with a stop
+        reason and ``finished`` for an idle run with none, which read backwards:
+        on this site's 391 runs every one of the 97 that ended with a selected
+        result said ``stopped``, and of the 107 that said ``finished`` not one
+        had recorded a successful ending -- 39 had failed before they recorded
+        a stop, and the rest had recorded nothing at all.
+        """
         if self.released:
-            return "released"
-        if self.stop:
-            return "stopped"
-        if self.idle_s and self.idle_s < 900:
-            return "active"
-        return "finished"
+            return RELEASED
+        recorded = self.verdict or {}
+        if not recorded and not self.stop:
+            if self.idle_s and self.idle_s < ACTIVE_WITHIN_S:
+                return ACTIVE
+            return UNRECORDED
+        if self.stop in STOPPED_FROM_OUTSIDE:
+            return STOPPED
+        ok = recorded.get("ok")
+        return OK if ok is True else FAILED if ok is False else UNKNOWN
 
 
 def _span(run: Path) -> tuple:
@@ -621,9 +659,105 @@ def budget(run: Path) -> dict:
 #: says the truth -- 5s in the scheduler's queue against 3600s "coming up" --
 #: and without it an operator cannot tell a slow boot from a job that was never
 #: scheduled at all.
-SPENT = ("state", "role", "model", "reason", "error", "status",
+#:
+#: ``cmd``, ``exit``, ``duration_s`` and ``denied`` are what a ``session_cmd``
+#: entry is: the command the platform ran on a lease, how it ended and how long
+#: it took (``compute.gateway._on_session_cmd``). They were recorded and not
+#: listed here, so 399 of one run's 735 entries reached every screen as the
+#: bare word ``session_cmd`` -- a reader saw that something was run, over and
+#: over, and never what.
+SPENT = ("cmd", "exit", "duration_s", "denied",
+         "state", "role", "model", "reason", "error", "status",
          "queued_s", "provisioning_s", "scheduler_queue_s", "boot_s",
          "usage", "exit_code", "run_id", "task_id")
+
+#: ``NAME=value`` where the name is an environment-style identifier.
+_ENV_ASSIGNMENT = re.compile(r"\b([A-Z][A-Z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
+#: An ``Authorization`` header's credential, as a command line spells it.
+_AUTHORIZATION = re.compile(r"(?i)(authorization:\s*(?:bearer|basic)\s+)[^\s\"']+")
+
+
+def command_text(text) -> str:
+    """A recorded command line as a console may show it.
+
+    The ledger keeps the command as it was run. Two things are removed before
+    it reaches a screen: every secret value this process itself holds, by value
+    (``failure_text.redact``); and the value of an environment-style assignment
+    whose name says it is a credential or a proxy, by the same rule
+    ``failure_text.SECRET_NAME`` applies to environment names -- a console is
+    not the controller and does not hold the run's own keys, so the name is all
+    it has to go on. The rule reads the *name* of an assignment and never the
+    shape of a value, so ``sort_keys=True`` and ``--max-tokens 4096`` stay as
+    written.
+    """
+    from rsiplat import failure_text
+
+    shown = failure_text.redact(str(text or ""), failure_text.secret_values())
+
+    def masked(match):
+        name, value = match.group(1), match.group(2)
+        if (failure_text.SECRET_NAME.search(name)
+                and len(value.strip("\"'")) >= failure_text.MIN_SECRET_LENGTH):
+            return name + "=" + failure_text.REDACTED
+        return match.group(0)
+
+    shown = _ENV_ASSIGNMENT.sub(masked, shown)
+    return _AUTHORIZATION.sub(lambda match: match.group(1) + failure_text.REDACTED, shown)
+
+
+#: The fields of :data:`SPENT` that describe a command the platform ran.
+_COMMAND_FIELDS = ("cmd", "exit", "duration_s", "denied")
+
+
+def _seconds_text(value: float) -> str:
+    """A duration at the precision a reader can use: 0.79, 58.9, 600."""
+    size = abs(value)
+    return f"{value:.2f}" if size < 10 else f"{value:.1f}" if size < 100 else f"{value:.0f}"
+
+
+def about_entry(row: dict) -> list:
+    """The (name, text) pairs that say what one ledger entry was for.
+
+    Shared for the reason :func:`highlights` is: the charges screen, the page's
+    panel and the terminal's recent pane must not each decide what an entry is
+    about.
+    """
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
+    about = []
+    for name in SPENT:
+        if name not in data:
+            continue
+        value = data[name]
+        if name in _COMMAND_FIELDS and (value is None or value is False):
+            # A refused command has no exit and no duration, and every command
+            # that ran carries ``denied: false``: neither is worth a field.
+            # ``exit`` is an integer, so a zero exit is not caught here.
+            continue
+        if name == "cmd":
+            text = command_text(value).strip()
+        elif name == "duration_s" and isinstance(value, (int, float)) and not isinstance(value, bool):
+            text = _seconds_text(float(value))
+        else:
+            text = _render(value)
+        if text:
+            about.append((name, text[:FIELD_CHARS] + "…"
+                          if len(text) > FIELD_CHARS else text))
+    return about
+
+
+def entry_line(row: dict) -> str:
+    """One ledger entry as one line: its note, else what its data says.
+
+    The command goes last. A line is cut at the screen's edge and a command
+    can be a thousand characters, so with the command first its exit and its
+    duration were the part that never fitted.
+    """
+    note = str(row.get("note") or "").strip()
+    if note:
+        return note
+    about = about_entry(row)
+    about = [pair for pair in about if pair[0] != "cmd"] + [pair for pair in about if pair[0] == "cmd"]
+    return "   ".join(f"{name} {text}" for name, text in about)
 
 
 def spend(run: Path, limit: int = 200) -> list:
@@ -641,15 +775,7 @@ def spend(run: Path, limit: int = 200) -> list:
     rows = tail_lines(path, limit) if limit and limit > 0 else list(stream_lines(path))
     out = []
     for row in rows:
-        data = row.get("data") if isinstance(row.get("data"), dict) else {}
-        about = []
-        for name in SPENT:
-            if name not in data:
-                continue
-            text = _render(data[name])
-            if text:
-                about.append((name, text[:FIELD_CHARS] + "\u2026"
-                              if len(text) > FIELD_CHARS else text))
+        about = about_entry(row)
         out.append({
             "ts": row.get("ts"),
             # Formatted here because clock() is the one formatter every console

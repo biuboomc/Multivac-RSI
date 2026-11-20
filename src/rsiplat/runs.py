@@ -43,15 +43,19 @@ from pathlib import Path
 from rsiplat import storage
 from rsiplat.runs_web import DEFAULT_PORT, ssh_session
 from rsiplat.run_chart import area, axis, sparkline, step_samples, ticks
-from rsiplat.run_facts import (ZONE, AttemptSummaries, RunFacts, ago, budget, chart, clock,
-                               counts, cycle, highlights, human, leases, list_facts, live_runs,
-                               narrative, read_facts, receipts, spend, split_reuse, tail_lines)
+from rsiplat.run_facts import (RUNNING, STATE_INK, ZONE, AttemptSummaries, RunFacts, ago, budget,
+                               chart, clock, counts, cycle, entry_line, highlights, human, leases,
+                               list_facts, live_runs, narrative, read_facts, receipts, spend,
+                               split_reuse, tail_lines)
 
 #: How many trajectory entries the trail screen reads. Waiting collapses, so
 #: this counts things that happened rather than rows that were written.
 TRAIL_ENTRIES = 400
 #: How many ledger entries the charges screen reads, newest last.
 CHARGE_ENTRIES = 400
+#: The list's state column: the longest state word (``unrecorded``) plus the
+#: ``P``/``R`` marks and a space. At nine it cut ``unrecorded`` to ``unrecord``.
+STATE_WIDTH = 15
 #: How a collapsed run of quiet rows is marked. The palette signals nothing by
 #: colour alone, so waiting carries this and the word as well as a dim attribute.
 WAITED = "\u22ef"
@@ -298,6 +302,16 @@ def fit_hints(parts, width: int) -> str:
     if len(kept) < len(parts):
         kept.append("...")
     return SEPARATOR.join(kept)[:room]
+
+
+def child_choices(parent: Path, found) -> list:
+    """One line per child a run can be descended into: its number, then its id.
+
+    The id is the one ``child_runs.child_run_id`` gives, which is also what the
+    page's journal view takes, so the two consoles name a child the same way.
+    """
+    from rsiplat.child_runs import child_run_id
+    return [f"  {index:>2}  {child_run_id(parent, child)}" for index, child in enumerate(found, 1)]
 
 
 class Palette:
@@ -1310,7 +1324,7 @@ class Console:
         elif progress:
             head += " · " + progress
         put(window, 0, 0, head.ljust(width - 1), self.ink("head", curses.A_REVERSE | curses.A_BOLD))
-        columns = (f"{'run':<34}{'task':<22}{'driver':<26}{'L':>2} {'state':<9}"
+        columns = (f"{'run':<34}{'task':<22}{'driver':<26}{'L':>2} {'state':<{STATE_WIDTH}}"
                    f"{'started ' + ZONE:<13}{'h':>5} {'scored':<16}{'trend':<10}")
         if self.show_sizes:
             columns += f"{'size':>7}{'reclaim':>9}"
@@ -1333,20 +1347,22 @@ class Console:
                     attr = curses.A_REVERSE | curses.A_BOLD
                 put(window, line + 2, 0, f"{item:<56}{tail}"[:width - 1].ljust(width - 1), attr)
                 continue
-            state = "running" if self.is_live(item) else item.state
-            marks = ("P" if item.pinned else "") + ("R" if item.released else "")
+            state = RUNNING if self.is_live(item) else item.state
+            marks = (" P" if item.pinned else "") + (" R" if item.released else "")
             hours = f"{item.hours:.1f}" if item.hours is not None else "-"
             picked = "\u25cf" if item.name in self.picked else " "
             text = (f"{picked}{item.name[:32]:<33}{item.task[:21]:<22}"
                     f"{(item.harness + '/' + item.model)[:25]:<26}{item.layers:>2} "
-                    f"{(state + marks)[:8]:<9}{clock(item.started):<13}{hours:>5} "
+                    f"{(state + marks)[:STATE_WIDTH - 1]:<{STATE_WIDTH}}"
+                    f"{clock(item.started):<13}{hours:>5} "
                     f"{score_text(item)[:15]:<16}{sparkline(item.scores, 9):<10}")
             if self.show_sizes:
                 text += f"{human(item.total_bytes):>7}{human(item.reclaim_bytes):>9}"
             selected = self.offset + line == self.cursor
-            attr = self.ink("good" if self.is_live(item) else
-                            "muted" if item.released else
-                            "warn" if item.stop else "")
+            # By how the run ended, not by whether it recorded a stop: every
+            # run that selected a result has a stop, and drawing those in the
+            # warning ink made the list's calm rows the failed ones.
+            attr = self.ink(STATE_INK.get(state, ""))
             if self.is_live(item):
                 attr |= curses.A_BOLD
             if selected:
@@ -1475,8 +1491,8 @@ class Console:
         charged = budget(facts.path)
         curve = chart(facts.path)
         stack_tokens = curve.get("total_tokens") if isinstance(curve.get("total_tokens"), (int, float)) else 0
-        state = "running" if live else facts.state
-        state_ink = "good" if live else ("warn" if facts.stop else "muted")
+        state = RUNNING if live else facts.state
+        state_ink = STATE_INK.get(state, "")
 
         put(window, 0, 0, f" {facts.name} ".ljust(width - 1),
             self.ink("head", curses.A_REVERSE | curses.A_BOLD))
@@ -1541,7 +1557,10 @@ class Console:
         if height - line > 3:
             line = self.pane(window, line, "recent", ZONE)
             for row in tail_lines(facts.path / "ledger.jsonl", limit=max(1, height - line - 2)):
-                note = str(row.get("note") or "")
+                # The note, else what the entry's own data says: a command the
+                # platform ran has no note, and this pane showed it as the
+                # bare word session_cmd, a dozen rows at a time.
+                note = entry_line(row)
                 put(window, line, 2, f"{clock(row.get('ts'), '%H:%M:%S'):<10}"
                                      f"{str(row.get('kind') or ''):<14}{note[:max(0, width - 28)]}",
                     self.ink("warn" if "error" in note or "FAILED" in note else "muted"))
@@ -1765,8 +1784,16 @@ class Console:
         if len(found) == 1:
             chosen = found[0]
         else:
-            for index, child in enumerate(found, 1):
-                self.message = f"[{index}/{len(found)}] {child_run_id(facts.path, child)}"
+            # Each number beside what it opens, drawn above the prompt. The
+            # names used to be assigned to the status line one after another,
+            # each replacing the last, and the prompt was asked before any
+            # redraw -- so it offered "[1-2]" and never said which was which.
+            height, width = window.getmaxyx()
+            lines = child_choices(facts.path, found)[:max(0, height - 2)]
+            top = max(0, height - 1 - len(lines))
+            for offset, text in enumerate(lines):
+                put(window, top + offset, 0, text[:width - 1].ljust(width - 1),
+                    self.ink("accent", curses.A_BOLD))
             answer = self.ask(window, f"child to open [1-{len(found)}]:").strip()
             if not answer.isdigit() or not 1 <= int(answer) <= len(found):
                 self.message = "cancelled"
@@ -2174,8 +2201,8 @@ def main(argv=None) -> int:
                         help=f"the loopback port to serve on (default: {DEFAULT_PORT}); "
                              "use the same port in your SSH LocalForward")
     parser.add_argument("--web-allow-release", action="store_true",
-                        help="let the page reclaim storage, through the same guards and the same"
-                             " typed confirmation; without it the page is read-only")
+                        help="let the page pin runs and reclaim storage, through the same guards"
+                             " and the same typed confirmation; without it the page is read-only")
     parser.add_argument("--web-behind-proxy", action="store_true",
                         help="serve without the secret in the path, for use behind a proxy that "
                              "authenticates; loopback bind only")
@@ -2221,7 +2248,7 @@ def main(argv=None) -> int:
         else:
             print(service.connection_help(destination, public_base=public_base))
         if not args.web_allow_release:
-            print("read-only; pass --web-allow-release to reclaim storage from the page")
+            print("read-only; pass --web-allow-release to pin runs and reclaim storage from the page")
         if not args.web_allow_launch:
             print("pass --web-allow-launch to start, stop and repeat runs from the page")
         open_browser(service.public_url(public_base) or service.url)
@@ -2233,14 +2260,14 @@ def main(argv=None) -> int:
         return 0
     if args.list:
         live = live_runs()
-        print(f"{'run':<36}{'task':<24}{'driver':<28}{'L':>2} {'state':<10}{'started':<13}"
+        print(f"{'run':<36}{'task':<24}{'driver':<28}{'L':>2} {'state':<11}{'started':<13}"
               f"{'h':>6} scored")
         for item in list_facts(runs_root):
             hours = f"{item.hours:.1f}" if item.hours is not None else "-"
-            state = "running" if item.path.resolve() in live else item.state
+            state = RUNNING if item.path.resolve() in live else item.state
             print(f"{item.name[:35]:<36}{item.task[:23]:<24}"
                   f"{(item.harness + '/' + item.model)[:27]:<28}{item.layers:>2} "
-                  f"{state:<10}{clock(item.started):<13}{hours:>6} {score_text(item)}")
+                  f"{state:<11}{clock(item.started):<13}{hours:>6} {score_text(item)}")
         return 0
     console = Console(runs_root, store, quiet_s=args.quiet_s, sizes=args.sizes,
                       cache=cache_path(runs_root, store),
