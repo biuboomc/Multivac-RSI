@@ -938,7 +938,7 @@ class RunConfig:
         # A stack host / score-only evaluation runs with no Agent: no session,
         # so neither the Agent's worker lease nor a managed Driver is held.
         agentless = getattr(plugin, "agentless", False) is True
-        run("environment", lambda: readiness.check_environment(required, environ))
+        run("environment", lambda: readiness.check_environment(required, environ, providers=providers))
         # Where an image that was never pushed can be, before anything is
         # built or leased (``rsiplat.image_assembly``).
         run("framework_images", lambda: _framework_image_readiness(self, factories, environ, providers))
