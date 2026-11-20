@@ -37,6 +37,11 @@ AISLE = {"candidate_transport": {"options": {"max_output_tokens": 32768}}}
 HARBOR = {"proxy": {"fixed": {"max_tokens": 32768}, "max_context": 131072, "max_prompt": 98304}}
 
 
+#: A decline long enough to be an argument rather than a word.
+DECLINE = ("nothing this evaluation states enters these numbers: the cap is read from the field "
+           "the evaluation enforces and the headroom is one prompt's own length")
+
+
 def _options(bound, **rest):
     """An evaluation declaration: the bound beside the plugin's own options.
 
@@ -46,6 +51,12 @@ def _options(bound, **rest):
     ``PlanHarnessEvaluation.__init__() got an unexpected keyword argument
     'training_sequence_bound'``.
     """
+    bound = dict(bound)
+    # A bound block has to say what it assumes, and most tests here are about
+    # the sum rather than about the coupling declaration, so the helper fills
+    # in the decline. The tests that are about the declaration build the block
+    # without this helper.
+    bound.setdefault("assumes", {"coupled": False, "reason": DECLINE})
     return {"plugin": "some-evaluation", "options": dict(rest),
             "training_sequence_bound": bound}
 
@@ -487,7 +498,10 @@ def test_a_run_that_does_not_decline_resolves_its_bound_through_the_same_method(
     config = RunConfig.load(path, overlay=site_patch(path))
     body = json.loads(path.read_text(encoding="utf-8"))
     declaration = dict(body["task_setup"]["options"]["evaluation"])
-    declaration["training_sequence_bound"] = {"prompt_headroom_tokens": 8192}
+    # With the declaration a bound block has to carry; this test is about the
+    # method that resolves the bound, not about the coupling declaration.
+    declaration["training_sequence_bound"] = {"prompt_headroom_tokens": 8192,
+                                              "assumes": {"coupled": False, "reason": DECLINE}}
 
     class Setup:
         evaluation_config = declaration
@@ -684,3 +698,74 @@ def test_a_malformed_assumption_block_is_refused():
         with pytest.raises(TrainingInputError, match="assumes"):
             evaluation_training_bound(_options(
                 {"prompt_headroom_tokens": 32744, "assumes": bad}, **OSWORLD))
+
+
+# ------------------------------------------------- the declaration is required
+def _bare(bound, **rest):
+    """An evaluation declaration with exactly the bound block given, helper aside."""
+    return {"plugin": "some-evaluation", "options": dict(rest), "training_sequence_bound": bound}
+
+
+def test_a_bound_block_that_says_nothing_about_its_assumptions_is_refused():
+    """Silence read like the decline below and meant either it or an open question.
+
+    The OSWorld block is the case that made the difference visible: its
+    headroom is right for the default arm and 24568 tokens short for the
+    thinking one, and the two blocks -- the one that was computed under an arm
+    and the one that depends on no arm -- looked identical as long as saying so
+    was optional.
+    """
+    with pytest.raises(TrainingInputError, match="has to state assumes"):
+        evaluation_training_bound(_bare({"prompt_headroom_tokens": 32744}, **OSWORLD))
+
+
+def test_a_block_may_decline_coupling_in_writing_and_the_decline_is_recorded():
+    out = evaluation_training_bound(_bare(
+        {"prompt_headroom_tokens": 1024, "assumes": {"coupled": False, "reason": DECLINE}}, **AISLE))
+    assert out["assumes"] == {"coupled": False, "reason": DECLINE}
+    assert out["floor"] == 1024 + 32768
+
+
+def test_a_decline_without_an_argument_in_it_is_refused():
+    """The reason is the whole content of a decline: there is nothing else to check."""
+    for bad in ({"coupled": False},
+                {"coupled": False, "reason": ""},
+                {"coupled": False, "reason": "n/a"},
+                {"coupled": False, "reason": DECLINE, "model_max_tokens": 8192},
+                {"coupled": True, "reason": DECLINE}):
+        with pytest.raises(TrainingInputError, match="assumes"):
+            evaluation_training_bound(_bare({"prompt_headroom_tokens": 1024, "assumes": bad}, **AISLE))
+
+
+def test_every_committed_bound_block_states_its_assumptions():
+    """The configurations are where staleness bites, so the guard runs over them.
+
+    A new weights configuration that copies a headroom from another one reddens
+    here unless it says which arm that number belongs to, or says that it
+    belongs to all of them and why.
+    """
+    import json
+
+    found = []
+    for config in sorted(CONFIGS.glob("*.json")):
+        raw = json.loads(config.read_text(encoding="utf-8"))
+
+        def walk(node):
+            if isinstance(node, dict):
+                if "training_sequence_bound" in node:
+                    found.append((config.name, node["training_sequence_bound"]))
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        walk(raw)
+    assert len(found) >= 2, "the guard would be vacuous without the committed bound blocks"
+    for name, block in found:
+        assumes = block.get("assumes")
+        assert isinstance(assumes, dict) and assumes, name + " declares no assumes"
+        if "coupled" in assumes:
+            assert assumes["coupled"] is False and len(str(assumes.get("reason", "")).strip()) >= 40, name
+        else:
+            assert all(isinstance(key, str) and key for key in assumes), name
