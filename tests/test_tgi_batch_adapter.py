@@ -11,11 +11,11 @@ module. It serves exactly what the real one served on the pinned digest:
 These stub TGI, so none of them can see anything that needs TGI itself.
 """
 import json
-import socket
 import stat
 
 import pytest
 
+from loopback_ports import a_free_port
 from rsiplat.candidate import Candidate, CandidateKind
 from rsiplat.inference_runtime import inference_adapter_from_config
 from test_configured_training import prepared  # noqa: F401  (fixture)
@@ -100,14 +100,19 @@ class AutoTokenizer:
 
 
 def _free_port():
-    """A port the kernel just said was free.
+    """A port the kernel just said was free -- which is the most this one can get.
 
-    Three other agents run tests on this host, so a port derived from a
-    constant would collide with theirs rather than with mine.
+    Three other agents run tests on this host, so a port derived from a constant
+    would collide with theirs rather than with mine. What this cannot do is keep
+    the port: the launcher is started inside the adapter under test, so unlike
+    the servers in loopback_ports there is nothing here that could retry on a
+    fresh port. The consolation is that losing it fails loudly rather than
+    quietly -- src/rsiplat/inferencers/tgi.py checks the launcher's poll()
+    during startup and raises "tgi launcher exited during startup" -- instead of
+    the silent stranger that cost test_driver_file_bridge_relay.py a
+    thirty-second mystery on 2026-11-20.
     """
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        return probe.getsockname()[1]
+    return a_free_port()
 
 
 @pytest.fixture

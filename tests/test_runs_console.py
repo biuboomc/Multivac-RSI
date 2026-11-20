@@ -478,7 +478,7 @@ def test_the_volume_is_never_read_on_the_drawing_path(tmp_path, monkeypatch):
 
 def test_remote_banner_offers_connection_help_without_assuming_forwarding_is_missing(tmp_path, monkeypatch):
     runs, store = two_tasks(tmp_path)
-    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 93.184.216.34 22")
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 55000 203.0.113.4 22")
     monkeypatch.setenv("USER", "operator")
     console = Console(runs, store, quiet_s=0.0)
     console.web_console(True)
@@ -511,7 +511,7 @@ def test_the_tunnel_names_the_destination_the_site_recorded(tmp_path, monkeypatc
     the server can see it. The route in belongs to the deployment, so when the
     profile states one it is what the banner prints."""
     runs, store = two_tasks(tmp_path)
-    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 100.64.0.1 22")
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 55000 100.64.0.1 22")
     monkeypatch.setenv("USER", "operator")
     console = Console(runs, store, quiet_s=0.0, operator_ssh="the-alias-that-works")
     console.web_console(True)
@@ -539,7 +539,7 @@ def test_with_a_proxy_in_front_the_banner_gives_one_address_and_no_tunnel(tmp_pa
     look at the page. Where the deployment fronts the machine with something
     authenticated, there is nothing to tunnel."""
     runs, store = two_tasks(tmp_path)
-    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 55000 93.184.216.34 22")
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 55000 203.0.113.4 22")
     console = Console(runs, store, quiet_s=0.0, operator_ssh="an-alias",
                       public_base="https://console.example.org/jupyter/proxy/{port}/")
     console.web_console(True)

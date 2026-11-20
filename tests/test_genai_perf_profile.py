@@ -24,12 +24,13 @@ import http.server
 import json
 from importlib.metadata import version
 from pathlib import Path
-import socket
 import stat
 import sys
 import threading
 
 import pytest
+
+from loopback_ports import a_port_nothing_listens_on, serve_on_a_port_of_its_own
 
 from rsiplat.evaluation_runtime import (EvaluationRuntimeError,
                                         default_evaluation_registry,
@@ -148,10 +149,7 @@ def endpoint():
         def log_message(self, *a):
             pass
 
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    server = http.server.HTTPServer(("127.0.0.1", port), Handler)
+    server, port = serve_on_a_port_of_its_own(Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield "http://127.0.0.1:%d/v1" % port
@@ -405,14 +403,15 @@ def test_the_receipt_records_which_proxy_variables_the_profile_ran_with(stub, tm
 
 
 def test_an_unreachable_endpoint_says_what_is_usually_wrong(stub, tmp_path):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    target = make_target(stub, reach_timeout_s=1)
-    adapter = GenaiPerfProfileAdapter.from_target(target)
-    with pytest.raises(EvaluationRuntimeError, match="gives it the proxy"):
-        adapter.score(write_deployment(tmp_path, static("http://127.0.0.1:%d/v1" % port)),
-                      target, run_dir=tmp_path / "run")
+    # The port stays reserved for the whole test: a port chosen and released
+    # can be bound by another suite, and then the endpoint is reachable and
+    # this test is testing nothing.
+    with a_port_nothing_listens_on() as port:
+        target = make_target(stub, reach_timeout_s=1)
+        adapter = GenaiPerfProfileAdapter.from_target(target)
+        with pytest.raises(EvaluationRuntimeError, match="gives it the proxy"):
+            adapter.score(write_deployment(tmp_path, static("http://127.0.0.1:%d/v1" % port)),
+                          target, run_dir=tmp_path / "run")
 
 
 def test_the_streaming_crash_is_reported_as_the_endpoint_shape_it_is(stub, tmp_path, endpoint):

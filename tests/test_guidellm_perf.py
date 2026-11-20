@@ -16,12 +16,13 @@ import http.server
 import json
 from importlib.metadata import version
 from pathlib import Path
-import socket
 import stat
 import sys
 import threading
 
 import pytest
+
+from loopback_ports import a_port_nothing_listens_on, serve_on_a_port_of_its_own
 
 from rsiplat.evaluation_runtime import (EvaluationRuntimeError,
                                         default_evaluation_registry,
@@ -300,10 +301,7 @@ def test_a_static_deployment_is_reached_and_measured(stub, tmp_path):
         def log_message(self, *a):
             pass
 
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    server = http.server.HTTPServer(("127.0.0.1", port), Handler)
+    server, port = serve_on_a_port_of_its_own(Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         target = make_target(stub)
@@ -322,15 +320,15 @@ def test_a_static_deployment_is_reached_and_measured(stub, tmp_path):
 
 
 def test_an_unreachable_static_deployment_says_what_is_usually_wrong(stub, tmp_path):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    target = make_target(stub, reach_timeout_s=1)
-    adapter = GuidellmPerfAdapter.from_target(target)
-    deployment = {"deployment": {"kind": "static", "model": "served",
-                                 "base_url": "http://127.0.0.1:%d" % port}}
-    with pytest.raises(EvaluationRuntimeError, match="no egress"):
-        adapter.score(write_deployment(tmp_path, deployment), target, run_dir=tmp_path / "run")
+    # Reserved for the whole test, not merely chosen: see the note in the
+    # genai-perf twin of this one.
+    with a_port_nothing_listens_on() as port:
+        target = make_target(stub, reach_timeout_s=1)
+        adapter = GuidellmPerfAdapter.from_target(target)
+        deployment = {"deployment": {"kind": "static", "model": "served",
+                                     "base_url": "http://127.0.0.1:%d" % port}}
+        with pytest.raises(EvaluationRuntimeError, match="no egress"):
+            adapter.score(write_deployment(tmp_path, deployment), target, run_dir=tmp_path / "run")
 
 
 def test_a_run_with_no_successful_request_is_not_a_measurement(stub, tmp_path):

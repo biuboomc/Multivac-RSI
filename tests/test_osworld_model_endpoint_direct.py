@@ -32,17 +32,17 @@ def _module(name):
 runner = _module("runner")
 
 
-PROXY = EgressProxy("http://100.127.255.1:3128", ("203.0.113.9",))
+PROXY = EgressProxy("http://100.64.0.11:3128", ("203.0.113.9",))
 
 
 def test_no_egress_means_nothing_to_check():
     """Without a proxy there is no hop to keep the model off."""
-    assert runner.assert_model_endpoint_direct(None, "http://1.2.3.4:8000/v1") == "1.2.3.4"
+    assert runner.assert_model_endpoint_direct(None, "http://203.0.113.11:8000/v1") == "203.0.113.11"
 
 
 def test_a_managed_server_on_the_cluster_is_direct_by_default():
     """A lease address is carrier-grade NAT, which the defaults always keep direct."""
-    assert runner.assert_model_endpoint_direct(PROXY, "http://100.100.0.7:8000/v1") == "100.100.0.7"
+    assert runner.assert_model_endpoint_direct(PROXY, "http://100.64.0.12:8000/v1") == "100.64.0.12"
 
 
 def test_loopback_is_direct():
@@ -63,7 +63,7 @@ def test_the_same_endpoint_is_accepted_when_the_caller_keeps_it_direct():
 
 def test_a_declared_no_proxy_entry_also_satisfies_it():
     """The configuration can say it, rather than relying on the caller."""
-    proxy = EgressProxy("http://100.127.255.1:3128", ("api.example.com",))
+    proxy = EgressProxy("http://100.64.0.11:3128", ("api.example.com",))
     assert runner.assert_model_endpoint_direct(proxy, "https://api.example.com/v1") == "api.example.com"
 
 
@@ -74,7 +74,7 @@ def test_the_refusal_names_the_host_and_what_to_do():
     assert "api.example.com" in message
     assert "egress no_proxy" in message
     # Never the address of the site's proxy.
-    assert "100.127.255.1" not in message
+    assert "100.64.0.11" not in message
     assert "3128" not in message
 
 

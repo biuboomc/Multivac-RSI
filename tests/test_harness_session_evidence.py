@@ -287,7 +287,7 @@ def test_the_gpqa_harness_keeps_traces_before_release_and_records_tokens(tmp_pat
 
     @contextlib.contextmanager
     def driver(self):
-        yield {"base_url": "http://10.9.9.8:4321/v1", "model": "m"}, {}, None
+        yield {"base_url": "http://10.0.0.4:4321/v1", "model": "m"}, {}, None
     monkeypatch.setattr(GpqaHarnessScorer, "_session_driver", driver)
 
     adapter = GpqaEvaluationAdapter(scorer, profile, "fp", baseline_score=0.0)
@@ -344,7 +344,7 @@ def test_the_plan_harness_keeps_traces_before_release(tmp_path, monkeypatch):
     run_dir = tmp_path / "heval/evaluation_runs/att-2"
     run_dir.mkdir(parents=True)
     rows = scorer._sessions(tmp_path / "harness", "validation", ids, run_dir,
-                            {"base_url": "http://10.9.9.9:4321/v1"}, {}, None)
+                            {"base_url": "http://10.0.0.5:4321/v1"}, {}, None)
     assert compute.released == ["L1"] and [row["id"] for row in rows] == ids
     assert (run_dir / "sessions/b/s1" / TRACE_NAME).is_file()
     assert not (run_dir / "sessions/c").exists()

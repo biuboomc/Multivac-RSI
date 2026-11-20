@@ -90,7 +90,7 @@ def test_agent_cpu_promotes_nails_into_policy_env(gpu_host, tmp_path: Path):
         timeout_s=120,
         gate_endpoint="tcp://127.0.0.1:9400",
         gate_token="tok",
-        advertise_host="10.1.2.3",
+        advertise_host="10.0.0.2",
         host_home=home,
         env={
             "RSI_TURN_TIMEOUT_S": "0",
@@ -104,7 +104,7 @@ def test_agent_cpu_promotes_nails_into_policy_env(gpu_host, tmp_path: Path):
     policy_env = gpu_host.backend.provisioned[-1].policy.env
     assert policy_env["RSI_TURN_TIMEOUT_S"] == "0"
     assert policy_env["RSI_CODEX_COMPUTE_HINT"] == "0"
-    assert policy_env[AGENT_GATE_ENV] == "tcp://10.1.2.3:9400"
+    assert policy_env[AGENT_GATE_ENV] == "tcp://10.0.0.2:9400"
     # Exec merge also carries nails (and drops OPENAI_*).
     assert "RSI_TURN_TIMEOUT_S=0" in res.stdout
     assert "RSI_CODEX_COMPUTE_HINT=0" in res.stdout
@@ -250,7 +250,7 @@ def test_merge_and_rjob_export_carry_nails_and_gate():
     gate_env = agent_cpu_container_env(
         gate_endpoint="tcp://0.0.0.0:9400",
         gate_token="tok",
-        advertise_host="10.1.2.3",
+        advertise_host="10.0.0.2",
         host_home=Path("/tmp/rsi-fake-home-no-match"),
     )
     policy = {
@@ -269,13 +269,13 @@ def test_merge_and_rjob_export_carry_nails_and_gate():
     merged = PolicyGateway._merge_env(policy, agent)
     assert merged["RSI_TURN_TIMEOUT_S"] == "0"
     assert merged["RSI_CODEX_COMPUTE_HINT"] == "0"
-    assert merged[AGENT_GATE_ENV] == "tcp://10.1.2.3:9400"
+    assert merged[AGENT_GATE_ENV] == "tcp://10.0.0.2:9400"
     assert "OPENAI_API_KEY" not in merged
     export = rjob_style_exec_export(merged)
     assert "RSI_TURN_TIMEOUT_S=0" in export
     assert "RSI_CODEX_COMPUTE_HINT=0" in export
     assert "RSI_AGENT_GATE=" in export
-    assert "10.1.2.3" in export
+    assert "10.0.0.2" in export
 
 
 def test_agent_cpu_pulls_live_env_before_release(gpu_host, tmp_path: Path):
@@ -289,7 +289,7 @@ def test_agent_cpu_pulls_live_env_before_release(gpu_host, tmp_path: Path):
         timeout_s=120,
         gate_endpoint="tcp://127.0.0.1:9400",
         gate_token="tok",
-        advertise_host="10.1.2.3",
+        advertise_host="10.0.0.2",
         host_home=home,
         evidence_dir=evid,
         env={
@@ -378,7 +378,7 @@ def test_live_env_pull_failure_dumps_exec_stdout(gpu_host, tmp_path: Path):
             timeout_s=120,
             gate_endpoint="tcp://127.0.0.1:9400",
             gate_token="tok",
-            advertise_host="10.1.2.3",
+            advertise_host="10.0.0.2",
             host_home=home,
             evidence_dir=evid,
             require_live_env=True,
@@ -427,7 +427,7 @@ def test_timed_out_session_reports_timeout_instead_of_live_env_breach(gpu_host, 
     began = time.time()
     res = run_agent_cpu_worker(
         gpu_host.host_compute(), harness="dsh", prompt="killed at limit", timeout_s=1200,
-        gate_endpoint="tcp://127.0.0.1:9400", gate_token="tok", advertise_host="10.1.2.3",
+        gate_endpoint="tcp://127.0.0.1:9400", gate_token="tok", advertise_host="10.0.0.2",
         host_home=home, evidence_dir=tmp_path / "evid", require_live_env=True,
         env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0", "RSI_LLM_API_KEY": "sk-test"},
     )
@@ -453,7 +453,7 @@ def test_configured_session_grace_sets_the_runner_deadline(gpu_host, tmp_path: P
     began = time.time()
     run_agent_cpu_worker(
         gpu_host.host_compute(), harness="dsh", prompt="grace", timeout_s=1200, session_grace_s=300,
-        gate_endpoint="tcp://127.0.0.1:9400", gate_token="tok", advertise_host="10.1.2.3",
+        gate_endpoint="tcp://127.0.0.1:9400", gate_token="tok", advertise_host="10.0.0.2",
         host_home=home, evidence_dir=tmp_path / "evid",
         env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0", "RSI_LLM_API_KEY": "sk-test"},
     )

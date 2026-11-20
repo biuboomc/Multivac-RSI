@@ -369,7 +369,7 @@ def test_dsh_keyless_local_serve_sends_a_placeholder_bearer(tmp_path: Path, monk
     monkeypatch.setenv("RSI_DSH_CONTEXT_WINDOW", "131072")
     monkeypatch.setenv("RSI_MAX_TOKENS", "16384")
     monkeypatch.setenv("RSI_TEST_DRIVER_KEY", "sk-test-real")
-    driver = {"kind": "local_serve", "base_url": "http://10.1.2.3:8000/v1", "model": "minicpm-driver"}
+    driver = {"kind": "local_serve", "base_url": "http://10.0.0.2:8000/v1", "model": "minicpm-driver"}
     if api_key_env:
         driver["api_key_env"] = api_key_env
     h = DshHarness()

@@ -1337,11 +1337,11 @@ def test_the_profile_named_in_the_environment_is_the_one_read(tmp_path):
         "schema_version": "rsiplat.site.v1", "control_host": "controller.invalid",
         "snapshots_root": "/srv/s", "runs_root": "/srv/r", "records_root": "/srv/rec",
         "python": "/usr/bin/python3", "tmp_root": "/tmp",
-        "egress_proxy": "http://proxy.invalid:3128", "no_proxy": ["10.1.2.3"]}),
+        "egress_proxy": "http://proxy.invalid:3128", "no_proxy": ["10.0.0.2"]}),
         encoding="utf-8")
     loaded = _load_site(None, None, {PROFILE_ENV: str(profile)})
     assert loaded["egress_proxy"] == "http://proxy.invalid:3128"
-    assert list(loaded["no_proxy"]) == ["10.1.2.3"]
+    assert list(loaded["no_proxy"]) == ["10.0.0.2"]
 
 
 def test_a_profile_that_will_not_load_is_refused_not_skipped(tmp_path):
