@@ -359,8 +359,13 @@
     }
   },
   "training": {
+    "sequence_length_floor": {
+      "applies": false,
+      "reason": "temporary, and it is here so that this configuration can be read rather than so that it can run: there is no traceable measured value yet for how large one training sample's prompt is on this evaluation. The figure cited for it earlier, 98304, is proxy.max_prompt -- the longest prompt harbor will accept from a whole multi-turn session, which is max_context minus the fixed completion allowance -- and not the prompt length of one training sample. Declaring it puts the bound back at 131072, the sequence length a 27B model cannot be trained at on a single H200 (the logits alone are 40 to 80 GiB), which is the requirement the 2026-11-20 rule was changed to remove. An AIME episode is multi-turn, so the real number has to come from the measured distribution of packed episodes and cannot be derived from a single-turn ceiling; the lane is measuring it. When that distribution lands this declaration is replaced by a training_sequence_bound block with the measured headroom. Until then no AIME 27B weights run may start on this configuration."
+    },
     "adapter_config": {
       "adapter": "trl",
+      "max_dropped_fraction": 0.0,
       "version": "1.17.1",
       "python": "/usr/local/bin/python",
       "triton_cache_manager": "same_directory",

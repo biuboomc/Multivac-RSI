@@ -22,7 +22,45 @@ from rsiplat.training import TrainingInputError, TrainingRecipePolicy, prepare_t
 from rsiplat.training_runtime import training_adapter_from_config
 
 
-CLI = '''import json,pathlib,sys
+#: A stand-in ``torch``, on the fixture's ``PYTHONPATH`` ahead of site-packages.
+#:
+#: The program imports torch to apply its fla compatibility shim, and these
+#: tests run the program for real in a unit. Importing the actual torch cost
+#: 8.7s per test here (the file ran 160s) and fails outright on a machine that
+#: has no torch, while the program and fla between them reach exactly two
+#: names in it. So the fixture supplies those two: ``torch.cuda.device``,
+#: which the shim copies, and ``torch.cpu`` *without* ``device``, which is the
+#: torch 2.10 state the shim exists for.
+TORCH = '''"""Only what the program's shim and fla's call touch."""
+import sys
+import types
+
+cpu = types.ModuleType('torch.cpu')
+cuda = types.ModuleType('torch.cuda')
+
+
+class _Device:
+    """``torch.cuda.device``: a context manager over a device index."""
+
+    def __init__(self, index=None):
+        self.index = index
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception):
+        return False
+
+
+cuda.device = _Device
+# Deliberately absent from ``cpu``: that is the removal the shim answers.
+sys.modules['torch.cpu'] = cpu
+sys.modules['torch.cuda'] = cuda
+__version__ = '2.10.0+test-stand-in'
+'''
+
+CLI = '''import json,os,pathlib,subprocess,sys,tempfile
+import torch
 
 
 def main(argv=None):
@@ -42,6 +80,18 @@ def main(argv=None):
     rows=sorted(dataset.glob('*.jsonl'))
     assert rows,'the data directory has to hold the data files'
     assert json.loads(rows[0].read_text().splitlines()[0])['messages']
+    # What flash-linear-attention 0.4.1 does on every backward pass through a
+    # gated-delta-rule layer. Without the program's shim this is the
+    # AttributeError the 27B training died with, so every test in this file
+    # now also says the shim reached this process.
+    torch.cpu.device(0)
+    # And this is where TRL really trains: accelerate's simple_launcher runs
+    # the training script in another interpreter, which the calling process's
+    # own patch cannot reach. The child makes the same fla call.
+    child=pathlib.Path(tempfile.mkdtemp())/'training_script.py'
+    child.write_text('import torch'+chr(10)+'torch.cpu.device(0)'+chr(10))
+    done=subprocess.run([sys.executable,str(child)],capture_output=True,text=True)
+    assert done.returncode==0,'the training child failed: '+done.stderr[-800:]
     output=pathlib.Path(recipe['output_dir']);output.mkdir(parents=True,exist_ok=True)
     if recipe.get('use_peft'):
         (output/'adapter_config.json').write_text(json.dumps({'peft_type':'LORA','r':recipe['lora_r']}))
@@ -51,6 +101,56 @@ def main(argv=None):
         (output/'model.safetensors').write_bytes(b'protocol-produced-weights')
     return 0
 '''
+
+#: A stand-in ``transformers``, beside the fixture's ``torch``. The executor
+#: measures every dataset row before the trainer starts, in the unit, with the
+#: unit's own tokenizer and chat template -- see ``LENGTH_FILTER_SOURCE``. This
+#: fixture's model directory is two files and its library is a stub, so the
+#: tokenizer is a stub too: one token per character, which is all the
+#: measurement needs to be a measurement. Without it the pre-scan would refuse
+#: the job for having no tokenizer, which is the right refusal in a real image
+#: and the wrong one here.
+TRANSFORMERS = '''
+class _Encoding(dict):
+    """A mapping, like a BatchEncoding: list() of it gives keys, not ids."""
+
+
+class _Tokenizer:
+    def __call__(self, text, add_special_tokens=True):
+        return _Encoding({"input_ids": list(range(len(str(text)))),
+                          "attention_mask": [1] * len(str(text))})
+
+    def apply_chat_template(self, messages, tokenize=True, return_dict=True,
+                            add_generation_prompt=False):
+        # A mapping whatever return_dict says, because the trl configurations
+        # pin transformers 5 and that is what it returns. A stub that returned
+        # a bare list here agreed with the version on a dev box and with no
+        # version a run uses, and so could not fail when the filter measured
+        # the mapping's key count instead of its ids.
+        total = 0
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, list):
+                total += sum(len(str(part.get("text", ""))) for part in content
+                             if isinstance(part, dict))
+            else:
+                total += len(str(content))
+        ids = list(range(total))
+        return _Encoding({"input_ids": ids, "attention_mask": [1] * len(ids)})
+
+
+class AutoTokenizer:
+    @staticmethod
+    def from_pretrained(path):
+        return _Tokenizer()
+
+
+class AutoProcessor:
+    @staticmethod
+    def from_pretrained(path):
+        return _Tokenizer()
+'''
+
 
 RECIPE = {'use_peft': True, 'lora_r': 8, 'lora_alpha': 16,
           'lora_target_modules': ['q_proj', 'v_proj'], 'dtype': 'float32',
@@ -79,13 +179,17 @@ def prepared(tmp_path):
     (fixture / 'trl/cli').mkdir(parents=True)
     (fixture / 'trl/__init__.py').write_text('')
     (fixture / 'trl/cli/__init__.py').write_text(CLI, encoding='utf-8')
+    (fixture / 'torch').mkdir()
+    (fixture / 'torch/__init__.py').write_text(TORCH, encoding='utf-8')
+    (fixture / 'transformers').mkdir()
+    (fixture / 'transformers/__init__.py').write_text(TRANSFORMERS, encoding='utf-8')
     metadata = fixture / 'trl-1.17.1.dist-info'
     metadata.mkdir()
     (metadata / 'METADATA').write_text('Metadata-Version: 2.1\nName: trl\nVersion: 1.17.1\n')
     store = host.artifacts
     refs = {'model': store.add_path(model), 'data': store.add_path(dataset),
             'fixture': store.add_path(fixture)}
-    adapter = training_adapter_from_config({'adapter': 'trl', 'version': '1.17.1',
+    adapter = training_adapter_from_config({'adapter': 'trl', 'version': '1.17.1', 'max_dropped_fraction': 0.0,
         'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
         'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft']})
     try:
@@ -264,7 +368,7 @@ def test_a_dataset_that_is_not_json_lines_is_refused(prepared, tmp_path):
 
 def test_the_offline_pin_cannot_be_configured_away(prepared):
     with pytest.raises(ValueError, match='HF_HUB_OFFLINE'):
-        training_adapter_from_config({'adapter': 'trl', 'version': '1.17.1',
+        training_adapter_from_config({'adapter': 'trl', 'version': '1.17.1', 'max_dropped_fraction': 0.0,
             'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
             'env': {'HF_HUB_OFFLINE': '0'}, 'required_algorithms': ['sft']})
 
@@ -314,3 +418,186 @@ def test_a_failing_subcommand_is_not_reported_as_success(prepared):
     plan = plan_for(host, adapter, refs)
     result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
     assert not result.ok and result.exec.exit_code == 3
+
+
+def test_the_program_shims_fla_before_trl_runs(prepared):
+    """End to end, in a unit, through the program the plan really carries.
+
+    The fixture's cli calls ``torch.cpu.device(0)`` -- fla's own call -- and
+    the fixture's torch does not define it. So this passes only if the
+    program's shim ran in that process before TRL was imported.
+    """
+    host, adapter, refs, _ = prepared
+    plan = plan_for(host, adapter, refs)
+    result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert result.ok, result.exec.stderr[-2000:]
+
+
+def test_without_the_shim_that_call_dies_the_way_the_27b_training_did(prepared):
+    """The defect, reproduced through the same path, with the shim taken out.
+
+    A configuration may bind its own ``command``; this one is the program
+    without its prelude. It fails with the AttributeError that ended the first
+    Qwen3.8-27B training run on its first backward pass, which is what says
+    the test above is measuring the shim and not something else.
+    """
+    host, _, refs, _ = prepared
+    shimless = training_adapter_from_config({
+        'adapter': 'trl', 'version': '1.17.1', 'max_dropped_fraction': 0.0,
+        'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
+        'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft'],
+        'command': ['/usr/bin/python3', '-c',
+                    "import sys\nfrom trl.cli import main\nsys.exit(main(['sft','--config',sys.argv[1]]))",
+                    '{config:recipe}']})
+    plan = plan_for(host, shimless, refs)
+    result = shimless.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert not result.ok
+    assert "has no attribute 'device'" in result.exec.stderr, result.exec.stderr[-2000:]
+
+
+def test_the_shim_reaches_the_process_accelerate_would_have_started(prepared):
+    """The defect the review found, and the fix, without a card.
+
+    TRL 1.17.1 does not train in the process that calls ``trl.cli.main``:
+    ``TrainingCommand.run`` hands the script to ``accelerate``'s
+    ``simple_launcher``, which is ``subprocess.Popen``. The fixture's cli now
+    starts such a child and makes fla's call in it, so this passes only if the
+    ``sitecustomize`` the plan ships reached that child -- the program's own
+    prelude cannot.
+    """
+    host, adapter, refs, _ = prepared
+    plan = plan_for(host, adapter, refs)
+    assert plan.env['PYTHONPATH'].startswith('{input:compat}'), plan.env['PYTHONPATH']
+    assert 'compat' in plan.inputs
+    result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert result.ok, result.exec.stderr[-2000:]
+
+
+def test_the_compat_input_ships_even_with_the_native_cache_manager(prepared):
+    """The fla shim has nothing to do with the Triton cache manager.
+
+    It used to travel in an input that only shipped when the cache manager was
+    not native, which is why the shim was written into the program instead --
+    and the program is the wrong process.
+    """
+    host, _, refs, _ = prepared
+    native = training_adapter_from_config({
+        'adapter': 'trl', 'version': '1.17.1', 'max_dropped_fraction': 0.0, 'triton_cache_manager': 'native',
+        'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
+        'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft']})
+    plan = plan_for(host, native, refs)
+    assert 'compat' in plan.inputs
+    assert 'TRITON_CACHE_MANAGER' not in plan.env
+    result = native.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert result.ok, result.exec.stderr[-2000:]
+
+
+def test_a_configured_pythonpath_is_kept_behind_the_compat_directory(prepared):
+    """Overwriting it would take the fixture's own fake TRL off the path.
+
+    The compat directory goes first, because its ``sitecustomize`` has to be
+    the one ``site`` finds; whatever the configuration asked for follows.
+    """
+    host, adapter, refs, _ = prepared
+    plan = plan_for(host, adapter, refs)
+    assert plan.env['PYTHONPATH'] == '{input:compat}:{input:fixture}'
+
+
+def test_the_child_fails_when_the_shipped_hook_is_not_armed(prepared):
+    """What says the test above measures the hook and not something else.
+
+    This program patches its own process exactly as the real one does, then
+    clears the trigger before handing over. The parent's fla call therefore
+    succeeds and the child's does not -- which is the defect the review found,
+    isolated to the one process it lives in.
+    """
+    host, _, refs, _ = prepared
+    program = chr(10).join([
+        "import os,sys",
+        "import torch",
+        "_cpu = getattr(torch, 'cpu', None)",
+        "if _cpu is not None and not hasattr(_cpu, 'device'):",
+        "    _cpu.device = torch.cuda.device",
+        "os.environ.pop('RSI_TRL_FLA_SHIM', None)",
+        "from trl.cli import main",
+        "sys.exit(main(['sft','--config',sys.argv[1]]))",
+    ])
+    disarmed = training_adapter_from_config({
+        'adapter': 'trl', 'version': '1.17.1', 'max_dropped_fraction': 0.0,
+        'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
+        'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft'],
+        'command': ['/usr/bin/python3', '-c', program, '{config:recipe}']})
+    plan = plan_for(host, disarmed, refs)
+    result = disarmed.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert not result.ok
+    assert 'the training child failed' in result.exec.stderr, result.exec.stderr[-2000:]
+    assert "has no attribute 'device'" in result.exec.stderr
+
+
+def test_the_pre_scan_measures_this_dataset_on_the_lease_and_drops_nothing(prepared):
+    """The sequence-length filter on the real path: a lease, the plan's own interpreter.
+
+    The rows here are two tokens against a 256-token recipe, so the number this
+    asserts is zero -- which is the number a configuration whose length comes
+    from what its evaluation allows should always produce. What is being tested
+    is that the measurement happened and was recorded, not that it dropped
+    something.
+    """
+    host, adapter, refs, _ = prepared
+    plan = plan_for(host, adapter, refs)
+    assert dict(plan.length_filter)['max_length'] == 256
+    result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert result.ok
+    note = result.data_filter
+    assert note is not None, 'the filter note is the receipt evidence; it has to come back'
+    assert note['samples'] == 4 and note['kept'] == 4
+    assert note['dropped_over_length']['count'] == 0
+    # The length it measured against, in the receipt. This is what makes a
+    # mutable /max_length auditable rather than a hole: an Agent that raises
+    # its own sequence length gets its samples measured against the number it
+    # raised it to -- which is correct, nothing is truncated at the length that
+    # will be used -- and the receipt says which number that was, beside the
+    # count. A reader can see the bound move; they do not have to trust it.
+    assert note['max_length'] == 256
+    # Nothing dropped, so the trainer read the verified input itself.
+    assert note['rebound'] is False
+    assert 'filtered_path' not in note
+
+
+def test_a_dataset_that_does_not_fit_refuses_the_job_on_the_lease(prepared):
+    """And the count comes back with the refusal, because it is what explains it."""
+    host, adapter, refs, _ = prepared
+    plan = plan_for(host, adapter, refs, recipe={**RECIPE, 'max_length': 1})
+    result = adapter.train(plan, service=host.agent_context().train, artifacts=host.artifacts)
+    assert not result.ok
+    assert 'does not fit the configured sequence length' in result.exec.stderr
+    assert result.data_filter['dropped_over_length']['count'] == 4
+    assert result.data_filter['longest_sample_tokens'] == 2
+
+
+def test_a_recipe_with_no_sequence_length_is_refused_before_a_lease(prepared):
+    """It used to declare no filter and train, which is the case that truncates.
+
+    "SFTTrainer's own default then applies" described a job that silently
+    truncates its samples -- the thing the filter exists to prevent -- so the
+    recipe that states nothing is the one that most needs stopping, not the one
+    that needs no filter. Refused in ``prepare``, so no card is taken.
+    """
+    host, adapter, refs, _ = prepared
+    recipe = {key: value for key, value in RECIPE.items() if key != 'max_length'}
+    with pytest.raises(TrainingInputError, match='has to state max_length'):
+        plan_for(host, adapter, refs, recipe=recipe)
+    assert not host.gateway._live
+
+
+def test_a_configuration_that_has_not_chosen_is_refused_before_a_lease(prepared):
+    """The other half: a stated length and no answer to what a drop means."""
+    host, _, refs, _ = prepared
+    undecided = training_adapter_from_config({
+        'adapter': 'trl', 'version': '1.17.1',
+        'lease': {'image': 'cpu-label', 'gpu': 0, 'cpu': 1, 'mem_gb': 1, 'timeout_s': 60},
+        'env': {'PYTHONPATH': '{input:fixture}'}, 'required_algorithms': ['sft']})
+    with pytest.raises(TrainingInputError, match='not max_dropped_fraction'):
+        undecided.prepare(model=refs['model'], data=refs['data'], recipe=RECIPE,
+                          artifacts=host.artifacts)
+    assert not host.gateway._live

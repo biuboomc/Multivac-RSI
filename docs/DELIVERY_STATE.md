@@ -348,3 +348,258 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 - `rsiplat-storage reclaim` 从未 `--apply` 过。
 - 另外 5 个能 push 的 checkout 没装 pre-push 钩子，它们的 HEAD 仍带 358–612 个含站点值的文件；
   装法 `cd <checkout> && scripts/install_git_hooks.sh`（见[部署指南](DEPLOYMENT_GUIDE.md) §3.1）。
+
+## 五、2026-11-19 改了训练引导程序（一次，两个原因）：改动之前保留的训练计划读不回来
+
+`TrainingPlan.executor_sha256` 是 `TRAINING_BOOTSTRAP` 全文的 sha256（`src/rsiplat/training.py`）。
+那段引导程序是**框架无关的一份**，每个训练适配器的单元跑的都是它。所以对它的任何一次改动——
+无论多小、无论是为哪个适配器改的——都会改掉这个摘要，而 `TrainingPlan.from_dict` 会用
+`retained training executor differs` 拒绝**改动之前**保留下来的每一份计划。
+
+这是设计如此：摘要存在的理由就是「一份计划不会在它没被核对过的程序下被重放」。这里记下它的
+后果，因为后果是操作性的而不是理论性的。
+
+- **这次改的是什么（两件，同一次）**：
+  1. 把引导程序里的 `expand` 拆成 `expand` 和 `expand_env`，让「在字符串内部替换路径绑定」
+     只发生在 **`PYTHONPATH` 这一个变量**上（`SUBSTRING_ENV`），因为它是个路径表，平台目录要
+     放在配置自己的值前面。别处——包括其他环境变量——都是「整个值相等才替换」：recipe 的提示
+     模板里 `{output}` 是一个花括号字段而不是路径，命令元素可能是程序正文或 JSON，而一个环境
+     变量的值完全可能因为同样的理由带着花括号。按变量名限定，是因为「对所有环境变量值做子串
+     替换」仍然会改写本来不该被动的文本，也就是这个函数当初要修的那个毛病，只是范围小一圈。
+  2. 加了**序列长度预扫**：计划可以声明 `length_filter`，引导程序就在训练命令之前、用单元自己的
+     tokenizer 和 chat template（带图的样本还要用图像处理器）量每一行的 token 数，把放不进
+     `max_length` 的行**丢掉并计数**，而不是让 trainer 去截断。截断砍掉的是序列末尾，也就是要学
+     的那部分，而且截断前缀上的 loss 看起来就是 loss——没有任何东西会报出来。丢弃比例超过
+     `max_dropped_fraction`（**没有默认值，必须由配置说出来**，见下）时作业**显式失败**，
+     而不是在一个悄悄缩小了的数据集上训练。
+     计数写进作业的 `state.json`（`data_length_filter`），`LENGTH_FILTER_SOURCE` 以 JSON 字面量
+     嵌进引导程序，所以摘要盖的就是真正跑的那份程序。
+  这两件事**合在一次改动里**，是故意的：摘要移动一次就会拒掉所有保留计划，移动两次就是拒两遍。
+  促成第 2 件的具体事实是 OSWorld 权重那条链的 recipe 里 `max_length` 是 4096，而一张
+  1920×1080 截图单独就是 2042 token、一步要发四张。
+- **过滤出来的那份拷贝保持数据集的形状**：一个输入文件对一个输出文件，同名。
+  `datasets.load_dataset` 读一个目录时是**按目录里的文件推断 split** 的，所以把它们拼成一个
+  文件的拷贝会把「`train.jsonl` + `validation.jsonl`」变成「一个 train split，里面装着
+  validation 的行」——而且只在**有东西被丢掉之后**才会这样，也就是最难被发现的那种版本。一个
+  为了「不让任何样本被截断」而加的过滤器，不能变成那个让运行在自己留出集上训练的东西。
+  被清空的文件不写出去（空文件会被读成一个空 split），`length_filter.json` 里用
+  `emptied_files` 说明是哪些；`filtered_files` 是每个文件剩下多少行；`filtered_sha256` 覆盖
+  被重写文件的文件名和内容，**也覆盖被带过去的那些条目**（`carried_over`）——它摘的是
+  「trainer 会读到的那个目录」，而一个带过去的条目就是那个目录的一部分，漏掉它就等于摘要
+  范围小于实际读到的范围。带过去的条目是链接而不是拷贝，它们的字节属于数据集输入本身、
+  由上游那份输入的摘要钉住，所以这里加进去的是**目录的成员构成**（哪些条目被带过去了），
+  而不是给一个故意不拷贝的图片集再做一份摘要。扫文件用的是 `iterdir`，和 lease 之前做预检的 `trl._data_files` 同一个集合，
+  也就是 `load_dataset` 会读的那个集合——用 `rglob` 会去量 trainer 根本看不到的文件。
+- **2026-11-20 复审找到的那条：在真正钉住的 transformers 版本下，这个过滤器整个是空转的。**
+  `Measure.conversation` 的纯文本分支调的是
+  `apply_chat_template(messages, tokenize=True, …)`，**没有传 `return_dict`**，然后把返回值
+  交给 `flat()`。`flat()` 对不是 list/tuple 的东西做 `list(ids)`——而 `list()` 一个映射得到的
+  是**它的键**。transformers 5 的 `apply_chat_template` 返回映射，于是**每一行都量成 2 个
+  token**（`input_ids` 和 `attention_mask`），无论它多长：什么都不会被丢，记录里
+  `count: 0`，而收据**肯定地声称数据已经被测量过**。这比「守卫拦不住」更坏一档——它报告
+  自己拦过了，而它一个都没量。
+  这件事能活下来是因为**钉住的版本和验证时用的版本不是一个**：三条已提交的 trl 路径钉的是
+  transformers 5.2.0 / 5.22.1（`rsibench_aime26_weights_27b_self` 的 trl 适配器干脆没钉，
+  跟镜像里是什么就是什么），而开发和测试都在这台机器的 4.55.4 上做，那个版本
+  `return_dict` 默认 `False`、返回裸 list，**本地永远跑不出这个缺陷**。两个测试桩也都返回
+  裸 list，所以它们和本机版本一致、和任何一次运行用的版本都不一致。
+  三处修法：纯文本分支显式传 `return_dict=True` 并取 `["input_ids"]`（形状由这个程序决定，
+  不由装的是哪个版本决定）；`flat()` 遇到映射直接拒绝而不是展平（调用方必须指明要哪个键，
+  一个同时带 mask 的映射没有「它的 ids」这种默认）；以及每一行都过一道**合理性下界**——
+  一行不可能少于某个 token 数，低于这个就不是「短样本」而是「这次测量
+  没有发生」，拒绝而不是采用。这个下界是**推导出来的，不是猜的**：第一版猜 64 字符一个
+  token，而这个 checkpoint 把 10000 个空格变成 79 个 token、合 126.6 字符一个，于是一行带长
+  空白的真实数据（缩进代码块、对齐表格、无障碍树）会被误拒。真正谁都赢不过的界是**词表里
+  最长那一条**——字母表是字节级的，一条 N 个字符的词条最多覆盖 N 个字节、因而最多 N 个
+  字符——再乘以 2 留余量（要抓的是「每行都返回两个 token」这种既小又恒定的值，乘 2 不影响
+  抓它，而把界压在最坏真实情况上会在 tokenizer 报词表的方式稍有不同时误拒一个真作业）。
+  **带图的行还要把图算进去**：`text_chars` 给一个 image part 记 0（它数的是字符，没错），
+  所以一行 OSWorld 数据——八个字符加三张截图——按文本算出来的界是 1，一个每行都返回两个
+  token 的处理器正好能过，而**那恰恰是这个过滤器存在的理由**。每张图自己占一段，所以界里
+  按图计数：每张图的最小 token 数优先从处理器自己声明的最小像素预算推导
+  （`min_pixels // (patch_size² × merge_size²)`），推不出来时退到 2（一张图至少有自己的内容
+  token 和一个边界标记）。测试桩改成返回映射，也就是**按钉住的那个版本的行为写**，
+  所以一旦过滤器又回到数键，`test_a_mapping_return_is_measured_by_its_ids_and_not_its_keys`
+  会红。
+  **一般教训：凡是钉了版本的依赖，测试桩要按钉住的那个版本写，不是按本机装的那个。**
+- **阈值按源文件算，因为一个文件就是一个 split。** 原来 `fraction = 丢弃数 / 总行数` 是整个
+  数据集的：train.jsonl 两行全超长、validation.jsonl 三十行正常，整体比例 1/16 低于任何
+  常用阈值，于是不拒绝——而过滤后的目录里只剩 validation.jsonl，recipe 里
+  `dataset_train_split` 指的那个 split **已经不存在了**。现在整体和逐文件都算，任一超过阈值
+  就拒绝，记录里 `dropped_per_file` / `dropped_fraction_per_file` 说明是哪个文件。
+- **过滤后的拷贝带上数据集里不是数据文件的东西。** 重绑定的是那个目录，所以凡是没被带过去
+  的东西对 trainer 就不存在了——一个 `train.jsonl` + `images/` 的数据集，零丢弃时训练正常，
+  一条丢弃就重绑到一个没有 `images/` 的目录，而图片路径是相对数据集根的。现在按名字做符号
+  链接带过去（图片集可能很大，而 trainer 在同一个单元里读它），记录里 `carried_over` 列出
+  带了什么。
+- **两件事不再有默认值，必须由配置说出来。** 一是 `max_length`：原来「没写就不装过滤器，
+  SFTTrainer 自己的默认值生效」——那句话描述的是一个**静默截断**的作业，也就是这个过滤器
+  存在要防的那件事，于是最需要被拦的那份配置恰好是唯一不被拦的。现在没写就在读配置时拒绝。
+  二是 `max_dropped_fraction`：`0.0`（丢一条就让作业失败）和正数（丢掉、计数、用剩下的训练）
+  是对同一个问题的两个不同回答，平台不知道该选哪个,而原来的默认值 0.0 **在每一条已提交的
+  路径上都悄悄回答了「失败」**，而用户要的是「丢弃并计数」。现在没写就拒绝。
+  三份已提交的 trl 配置（`aisle_color_001_self_weights`、`rsibench_aime26_weights_27b_self`、
+  `val_gpqa_two_training_libraries` 的 trl 备选）都加了 `"max_dropped_fraction": 0.0`——
+  **这恰好是它们原来从默认值拿到的行为，一行一个键，语义不变**，只是从继承变成明说。哪条
+  车道想要「丢弃并计数」，改自己那个数即可；OSWorld 权重那条在它自己的分支上写的是 0.5。
+- **`/max_length` 作为可变字段：复审建议拒绝，这里不拒绝，理由记下来。** 它不是一个指标，
+  是一个训练设置；Agent 把自己的序列长度调大，得到的就是一个在那个长度上训练的模型和相应
+  的显存代价，而过滤器按它调到的那个数去量——这是**正确**的行为，「在实际会用的长度上没有
+  任何样本被截断」仍然成立。会出问题的情形是「被测对象顺手决定了结论可信」，而这里要的审计
+  性已经有了：记录里 `max_length` 就是这次测量用的那个数，和计数并排放着
+  （`test_the_pre_scan_measures_this_dataset_on_the_lease_and_drops_nothing` 钉住了这一点）。
+  读的人能看到这个界被动过，不需要相信它没被动过。如果仍然要拒绝，那是一个策略决定而不是
+  缺陷修复,请明确告诉我。
+- **这个缺陷为什么当初一道检查都没拦住**，记在这里因为它的一般形式比这一处修复重要。
+  引导程序重绑定的是一个**常量目录**（`FILTERED_DIR`），不是记录里的 `filtered_path`，
+  所以修复前后 trainer 拿到的都是一个目录——那个目录里恰好只有一个叫 `data.jsonl` 的文件，
+  `datasets.load_dataset` 把它读成单独一个 `train` split，于是留出集的行变成训练行。
+  **下游没有任何一层有机会说不**：绑定是个合法目录，数据加载成功，训练正常收敛，分数也有，
+  退出码 0。一般形式是——**凡是经由一次「形状被静默重新解释」发生的缺陷（一个目录被读成一个
+  split、一个文件名被当成语义），它对它下游的每一道检查都是不可见的**，因为每一层拿到的都是
+  一个合法的对象，没有任何东西是畸形的。「绑一个常量目录」看上去很干净，而它干净的外观正是
+  这个缺陷能活下来的原因；真正让它正确的是另一端**按源文件分别写**，不是重绑定这一侧。
+  这段话也写在 `training.py` 重绑定那几行旁边，因为下一个读到那段代码的人会先觉得它干净。
+- **记录里一个字段描述的东西和实际发生的事不同，本身就是收据缺陷**。修复前 `filtered_path`
+  指的是那个单文件，而实际被绑定的是它所在的目录——两者不是一回事。现在它指目录，和重绑定
+  一致。这不是笔误：收据里的每个值都要能回答「这个值为什么是这样」，一个描述错对象的字段
+  回答不了。
+- **声明了长度但声明得不能用，在读配置的时候就被拒**：`max_length` 在 recipe 里出现、却不是一个
+  正整数（JSON 里 `65536.0` 是个数但不是序列长度），`TrlSftAdapter._length_filter` 抛
+  `TrainingInputError`。之前这种 recipe 得到的是「没有过滤器、也没有任何抱怨」，于是样本没被
+  量过、trainer 按自己的默认值截断——恰好是过滤器存在要防的那个状态，只不过是由一份**看起来
+  已经限定了样本长度**的配置走到的。`max_length` 整个不写是另一回事：那是 SFTTrainer 自己的
+  默认值在起作用，适配器不去猜，返回 `None`。
+- **恢复出来的作业带着它那份计数**：`validate_retained_snapshots` 从 `state.json` 把
+  `data_length_filter` 读回条目的 `data_filter`。少了这一步，一个恢复出来的作业经
+  `train.status` 报出来就是「没有 `data_length_filter`」，而下一次 `_persist` 会把那个仍然躺在
+  状态文件里的字段**抹掉**——和 collected 那条路径同一个毛病，高一层。
+- **读不出那份记录会报出来，不是沉默**：计划声明了 `length_filter` 却读不到
+  `length_filter.json` 时，`TrainService._length_filter_note` 返回
+  `{'unreadable': …, 'note_path': …}`，而不是 `None`。它仍然不会让一个已经训完的作业失败——这份
+  记录是关于数据的证据，不是决定作业成败的东西——所以失败信息就落在本该是计数的地方。
+- **影响范围**：所有适配器，不只 trl——`trl`、`ms_swift`、`python_method`、`self_lora`、
+  `pinned_program` 的保留计划一样读不回来；活着的作业和终态作业一样；两条 research_recovery
+  路径一样。
+- **不受影响**：从自己的 launch snapshot 恢复的运行。快照里是那一刻的引导程序，摘要自洽。
+- **为什么不能只给 trl 单开一份**：那会让「每个适配器的单元跑同一个被核对过的程序」这件事不再
+  成立，而这正是这个摘要能说明问题的前提。
+
+### 训练长度的下界：提示余量 + 输出上限
+
+用户 2026-11-19 的决定（修订后）：一份训练样本的 `max_length` 要装得下**评测可能发给模型的提示**
+加上**评测允许它生成的回复**。**不是服务端上下文**——`max_context` 是一段多轮会话累积到的上限，
+而一条训练样本是一个提示加一个回复；而且 27B 在单张 H200 上根本训不到 131072（光 logits 就
+40 到 80 GiB），所以按上下文设下界，等于设了一个这套硬件上没有运行能满足的下界。
+
+**字段**。两个数声明在**评测声明里、`options` 的旁边**，而不是 `options` 里面：
+
+```json
+"evaluation": {
+  "plugin": "...",
+  "options": { ... },
+  "training_sequence_bound": {
+    "prompt_headroom_tokens": 8192,
+    "output_cap_tokens": 32768
+  }
+}
+```
+
+为什么在旁边而不在里面：`load_task_evaluation` 把 `options` 当**关键字参数**交给评测插件的工厂
+（`factory(**dict(options))`），所以声明在 `options` 里的数就得是**每一个**评测插件的参数。
+第一版正是这样挂掉的——`PlanHarnessEvaluation.__init__() got an unexpected keyword argument
+'training_sequence_bound'`。`configured.py` 的 `_keys(evaluation, ("plugin", "options",
+"training_sequence_bound"), "evaluation")` 只在这一处允许它，放错地方会在读配置时就被拒，
+而不是等到控制器启动。
+
+- `prompt_headroom_tokens`：**必填**。一条样本里提示可以占多少。平台推导不出它。
+- `assumes`：**选填，但凡这两个数依赖评测的执行值就该填**。形如
+  `{"model_max_tokens": 8192, "history_steps": 3}`（键支持 `proxy.fixed.max_tokens` 这样的点
+  路径），解析时和评测**当前**的值比一遍，不一致、或者评测根本没有这个字段，就直接拒。
+- `output_cap_tokens`：**只在评测自己没有声明补全上限时才填**。平台优先从评测**自己在执行的那个
+  字段**读，并且在两者都有且不一致时直接拒——否则填进去的那个数是**没有任何代码读的数**，
+  而这正是这个检查存在要防的毛病（第一版解析器读 `serve.context`，而 AIME 车道实际传的是
+  `proxy.max_context`，为过检查加上去的 `serve.context` 会是一个没人读的数）。
+
+实际在执行的那两个字段：
+
+| 评测 | 字段 | 执行它的代码 |
+|---|---|---|
+| AISLE | `candidate_transport.options.max_output_tokens` | `declared-api-limits` 用它构造 `DeclaredApiBound`，超过允许量的请求被拒 |
+| harbor（AIME 线） | `proxy.fixed.max_tokens` | `token_sampling_proxy` 用 `max_context - fixed.max_tokens` 算出它肯接受的提示长度 |
+| OSWorld | `model_max_tokens` | `unit_loop` 用它做问动作那次调用的 `max_tokens=int(request["model_max_tokens"])` |
+
+多处声明补全上限时取最小的：无论候选被交到哪一个后面，超过最小那个的回复总有一环不接受。
+
+**余量和上限不是两个独立的数——这是 `assumes` 存在的理由**。提示随自己的补全上限一起长的评测，
+一条样本的下界不是「余量 + 上限」里那两个可以各自替换的数。OSWorld 一步的真实下界是
+`harness + (history_steps + 1) * screenshot_tokens + (history_steps + 1) * model_max_tokens`
+（`runner.step_token_floor`）——历史里那几条回复受的是**同一个**上限——所以把上限从 8192 翻到
+16384，下界动的是它的四倍：默认臂 40936，思考臂 73704。而平台只会从
+`model_max_tokens` 读出多出来的那 8192，算到 49128 就**通过**了，比那条臂一步能占的少 24568。
+两个数本身看不出它们是在哪条臂上算的，所以 block 另外写出它假定的执行值，解析时比一遍；
+一个把思考打开的 fragment 就在应用的那一刻变红，而不是带着一个本来不属于它的下界跑完。
+
+**正确的修法是让插件自己报下界**（OSWorld 的 `runner.step_token_floor` 已经算得出来），
+这条登记为后续；AIME 的多轮 episode 是同一个形状，两者值得一起设计。`assumes` 是在那之前
+把这个假定变成**看得见、可被推翻**的东西，而不是留一个「对一条臂成立、对另一条臂静悄悄错」的数。
+
+**两条路径调用同一个函数**。`rsiplat.training.evaluation_training_bound` 解析出下界，
+`check_training_sequence_length` 比较并拒绝。`RunConfig.launch_readiness` 在任何东西被租用之前
+跑它；`prepare_training_request` 在 `policy.apply(changes)` **之后**跑同一个函数——那里才是
+`mutable_fields` 生效的地方，提交时刻，而它从不经过启动校验。少了后者，下界只对运行启动时的那个
+值成立，而不对 Agent 要求的那个值成立，后者才是真正参与训练的值。Agent 把值改到下界以下被拒，
+改到下界以上允许（抬高是正当的：过滤器就按抬高后的数去量，用到的长度上没有任何截断）。
+
+**启动报告写出比较用到的三个数**，不只是和：`{"checked": true, "floor": …,
+"prompt_headroom_tokens": …, "output_cap_tokens": …, "output_cap_from": …}`。
+一个不同意这个下界的人需要看出自己不同意的是哪一半，而提示余量正是平台无法核验的那一半。
+
+**提示余量是自己声明的数，平台没法验证它够不够**。这里没有任何东西能检查声明的余量真的覆盖了
+评测实际发出的提示。所以**过滤器丢弃的计数是唯一的事后证据**：**如果丢弃比例高，说明声明的余量
+偏小**。这也是为什么 `max_dropped_fraction` 必须显式声明而不是有个默认值——计数要有人看，
+而不是在一个默认阈值下被吞掉。
+
+**书面声明不适用**。`training.sequence_length_floor` 只接受
+`{"applies": false, "reason": <非空字符串>}`：没有任何能填数字的形式（下界属于评测，训练块能给
+自己定下界就等于考生自己定及格线），且不允许出现在 `mutable_fields` 里——Agent 若能写它，
+根本不必去降 `max_length`，直接关掉检查即可，而每一份回执都还是对的。`launch_readiness` 对声明
+不适用的运行报 `{"checked": false, "reason": …}`，报告里带的是决定而不是空缺。
+声明不适用的目前是两份，有测试把这个集合连同各自的理由钉住，再加一份是可见的改动：
+
+- `val_gpqa_two_training_libraries`：**永久**。那条评测既不传补全上限也不传上下文，没有任何
+  东西能给下界提供哪怕一半。
+- `rsibench_aime26_weights_27b_self`：**临时**。这条线上「一条训练样本的提示有多长」还没有可
+  追溯的实测值。之前为它引用的 98304 是 `proxy.max_prompt`——harbor 愿意接受的**整段多轮会话**
+  的提示上限，即 `max_context` 减掉固定补全量——不是一条训练样本的提示长度；把它声明进去等于把
+  下界放回 131072，而 131072 正是 2026-11-20 改这条规则要去掉的那个要求（27B 在单张 H200 上
+  练不了，只 logits 就是 40–80 GiB）。真实的数只能来自**打包后 episode 的实测分布**，不能从
+  单轮上限推。**在那个分布落地之前，这份配置上不允许起任何 AIME 27B 权重运行。**
+
+**范围**。只在声明了 length filter 的 adapter 上触发，目前只有 `trl`
+（`_lengths_the_platform_reads`）。其余适配器的长度在该库自己的词汇下（llamafactory 的
+`cutoff_len`），本文件把它记作适配器自己的义务，而不是平台去猜——是**写明的范围，不是跳过**。
+按 13 份带 `training` 的配置算，`trl` 只占 4 份，另外 9 份的训练长度不受这个下界约束。
+- **操作上怎么办**：这次改动之后，不要用改动之前保留的计划 resume；重新提交一份请求，或者从那条
+  运行自己的 launch snapshot 起。
+- **只有 `TrlSftAdapter` 声明了 `length_filter`**。`llamafactory` / `ms_swift` / `pinned_program` /
+  `python_method` 都还没有，所以它们的样本仍然是没被量过的。这不是平台能代劳的事：哪个 recipe 键
+  表示序列长度属于各个库自己的词汇（TRL 的 `max_length`、llamafactory 的 `cutoff_len`……），平台
+  去猜要么漏掉一个、要么因为一个它不认识的字段去拒绝一份配方。所以「声明」是适配器的义务，写在
+  `TrainingPlan.length_filter` 的文档里；平台这边负责机制和计划级校验。同理，没有任何东西把
+  `max_length` 和服务上下文绑在一起——多数运行根本不起服务，两者都存在时这个关系属于那条评测
+  自己的配置和测试（OSWorld 权重那条在 `tests/test_osworld_training_alignment.py` 里绑住）。
+- **`length_filter` 本身是可选的**：`TrainingPlan.from_dict` 把它当可选键读（改动之前保留的
+  计划在形状上仍然是这个形状），所以拒绝那些计划的理由只有一个——executor 摘要，而不是两个。
+  没有声明它的适配器什么都不会多跑。
+- `tests/test_training_bootstrap_identity.py` 把这几句话钉住：摘要就是引导程序本身、旧摘要被
+  拒绝、拒绝与适配器无关、匹配的摘要能来回读、以及本文确实写了这件事。
+  `tests/test_training_length_filter.py` 用一个桩 `transformers`（图像一张记 2042 token，就是
+  实测值）跑**真的那份**预扫程序：丢弃、计数、阈值失败、以及多轮和带图样本是按 trainer 看到的
+  样子量的。
+- **回执写出它用的是哪一个按图下界**。`tokens_per_image` 和 `tokens_per_image_from` 只在真的
+  有某一行带图时才出现（下界是用到才解析的，纯文本数据集不会为了写一句话去加载视觉处理器）。
+  要这两个键是因为那个回退是**静默**的：`min_pixels // (patch_size ** 2 * merge_size ** 2)`
+  推不出来时就落到常量 2，而 2 是两者里**更松**的那个。只有 `max_chars_per_token` 的时候，
+  拿两次运行的丢弃计数做比较的人看不出各自用的是哪一个，而看不出的那一次恰好是放过去更多的
+  那一次。

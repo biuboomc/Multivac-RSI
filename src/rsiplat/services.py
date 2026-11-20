@@ -65,6 +65,11 @@ class TrainResult:
     exec: ExecResult
     receipt: LeaseReceipt | None
     log_tail: str
+    #: What the plan's sequence-length filter recorded in the unit, when the
+    #: plan declared one: how many samples did not fit the trainer's sequence
+    #: length and were dropped rather than truncated. ``None`` when no filter
+    #: ran, which is every adapter that does not declare one.
+    data_filter: Mapping[str,object] | None = None
 
     @property
     def ok(self) -> bool:
@@ -155,6 +160,7 @@ class TrainService:
             if self._plan_preparation is not None:self._plan_preparation(plan=plan,lease=lease,compute=self._compute)
             result=self._execution.execute(self._compute,lease,[plan.python,'-c',TRAINING_BOOTSTRAP,root+'/request.json'],
                                       timeout_s=plan.lease.timeout_s,env=dict(plan.env))
+            data_filter=self._length_filter_note(plan,lease)
             if self._execution_observer is not None:self._execution_observer(plan=plan,lease=lease,result=result)
             candidate=self._collect_plan_output(plan,lease,result,parent)
             if self._collection_observer is not None:
@@ -162,7 +168,32 @@ class TrainService:
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:
             receipt=self._compute.release(lease)
-        return TrainResult(candidate,result,receipt,tail)
+        return TrainResult(candidate,result,receipt,tail,data_filter)
+
+    def _length_filter_note(self,plan,lease):
+        """What the plan's sequence-length filter recorded, or None.
+
+        Fetched whether or not the training command succeeded, because the case
+        the count explains best is the job that stopped early because too much
+        of the dataset did not fit. It is evidence about the Agent's data and
+        never decides the job, so a note that cannot be read leaves the receipt
+        without it rather than failing a run that trained.
+        """
+        if not getattr(plan,'length_filter',None):return None
+        from rsiplat.training import _FILTER_NOTE
+        try:
+            body=json.loads(self._artifacts.resolve(self._compute.get(lease,_FILTER_NOTE)).read_text(encoding='utf-8'))
+        except Exception as error:
+            # Not silence: the plan declared a filter, so a receipt without the
+            # count is a receipt that cannot say whether the data was measured.
+            # It still does not fail a job that trained -- the note is evidence
+            # about the data, not the thing that decides the job -- so the
+            # failure goes where the count would have been.
+            return {'unreadable':type(error).__name__+': '+str(error)[:200],
+                    'note_path':_FILTER_NOTE}
+        if not isinstance(body,Mapping):
+            return {'unreadable':'the filter note is not an object','note_path':_FILTER_NOTE}
+        return body
 
     def _collect_plan_output(self,plan,lease,result,parent):
         if not result.ok:return None
@@ -196,9 +227,13 @@ class TrainService:
             candidate=self._collect_plan_output(plan,lease,result,parent)
             if self._collection_observer is not None:
                 self._collection_observer(plan=plan,lease=lease,result=result,candidate=candidate)
+            data_filter=self._length_filter_note(plan,lease)
             tail='\n'.join(list(self._compute.logs(lease))[-40:])
         finally:receipt=self._compute.release(lease)
-        return TrainResult(candidate,result,receipt,tail)
+        # The collected path carries it too: a resumed job's receipt said
+        # nothing about how much of the dataset did not fit, because this
+        # computed the note and returned without it.
+        return TrainResult(candidate,result,receipt,tail,data_filter)
 
     def train(self, data: ArtifactRef, base_ref: str, config: Mapping | None = None, *,
               gpu: int | None = None, timeout_s: int = 3600, parent: Candidate | None = None,

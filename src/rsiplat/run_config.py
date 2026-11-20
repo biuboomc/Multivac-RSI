@@ -969,6 +969,10 @@ class RunConfig:
                 gate_kind, produced, str(evaluation),
                 producer=readiness.declared_candidate_producer(evaluation_label, plugin),
                 plugin_leases=plugin_leases, agent_gpu_roles=_agent_gpu_roles(package, setup)))
+        # The Agent's own override of /max_length is checked again where it is
+        # applied (rsiplat.training.prepare_training_request), because that
+        # path does not come through here.
+        run("training_sequence_length", lambda: self._check_training_sequence_length(setup))
         run("gpu", lambda: self._gpu_demand(package, training_adapters, factories or {},
                                             plugin_leases=plugin_leases, parallel=parallel,
                                             agentless=agentless))
@@ -1019,6 +1023,161 @@ class RunConfig:
                                            # As in _gpu_demand: the deploy handover is keyed by
                                            # the rsi_id only a self-iteration run sets.
                                            rsi_identity=bool(self.self_iteration))
+
+    def _evaluation_options(self, setup):
+        options = self._evaluation_declaration(setup).get("options")
+        return options if isinstance(options, Mapping) else {}
+
+    def _evaluation_declaration(self, setup):
+        """The whole evaluation declaration: the plugin's options and the
+        platform's own fields beside them, ``training_sequence_bound`` among
+        them."""
+        return dict(getattr(setup, "evaluation_config", {}) or {}) if setup is not None else {}
+
+    #: Why a run has no bound to check. Both are legitimate and they are not
+    #: the same thing, so neither is reported as a bare ``{}``.
+    UNREADABLE_LENGTH = ("no training recipe whose sequence length the platform reads"
+                         " -- every adapter that declares a length filter, currently trl")
+    UNRESOLVED_EVALUATION = ("the evaluation declaration is not resolved here, so whether this run"
+                             " declares the bound cannot be read; the controller path checks it"
+                             " against the setup it builds")
+
+    def _bound_unavailable(self, setup):
+        """Why the bound cannot be resolved here, or None when it can.
+
+        ``setup is None`` means the caller has not built one -- a check that
+        runs before the setup exists. The configuration may declare the bound
+        perfectly well; nothing here can see it. Refusing on that would be
+        deciding on the configuration's behalf from the one place that cannot
+        read it, which is how this branch's own guard turned into a false
+        refusal on a configuration that does declare the bound.
+        """
+        if not self.training or not self._lengths_the_platform_reads():
+            return self.UNREADABLE_LENGTH
+        if not self._evaluation_declaration(setup):
+            return self.UNRESOLVED_EVALUATION
+        return None
+
+    def training_sequence_bound(self, setup):
+        """What one training sample has to hold, or None.
+
+        None when this run trains through no adapter whose sequence length the
+        platform can read -- which is every adapter that declares a length
+        filter, currently trl. For the others the length lives under a key in
+        that library's own vocabulary (llamafactory's ``cutoff_len``), which
+        ``docs/DELIVERY_STATE.md`` records as the adapter's obligation rather
+        than something the platform guesses at. Stated scope, not a skip.
+
+        None also when the run declines the bound in writing. That is read
+        here and not only in the launch check, because this method's value is
+        the argument the two bind sites below hand to
+        ``bind_configured_training`` and nothing wraps those calls: while only
+        ``launch_readiness`` read the decline, a declining run whose evaluation
+        states no bound passed ``--check-only`` and then raised at startup, in
+        the argument expression itself. ``check_examples`` runs only
+        ``launch_readiness``, so no sweep of the committed configurations could
+        have shown it.
+        """
+        from rsiplat.training import evaluation_training_bound
+        from rsiplat.training_launch import parse_sequence_length_floor
+
+        if self._bound_unavailable(setup) is not None:
+            return None
+        if parse_sequence_length_floor(thaw_json(self.training)) is not None:
+            return None
+        return evaluation_training_bound(self._evaluation_declaration(setup))
+
+    def _lengths_the_platform_reads(self, problems=None):
+        """Every permitted training recipe whose sequence length is readable here.
+
+        ``problems`` collects ``{where: why}`` for a recipe the adapter refuses
+        outright -- a trl recipe naming ``max_length`` but no
+        ``max_dropped_fraction``, say. Those used to be swallowed and left out
+        of the result, so the launch report carried nothing about that
+        configuration and the run went on to lease; the refusal arrived at the
+        Agent's first ``train.submit``, after the GPUs were held. The adapter's
+        own check does report it, but only then.
+
+        Recorded rather than raised, because this method's value is also read
+        where a raise would crash a bind site -- the shape of F1.
+        """
+        out = {}
+        for name, adapter in (self._training_adapters() if self.training else {}).items():
+            declare = getattr(adapter, "_length_filter", None)
+            if declare is None:
+                continue
+            for where, recipe in self._training_recipes(name):
+                try:
+                    declared = declare(recipe)
+                except Exception as error:
+                    if problems is not None:
+                        problems[where] = str(error)
+                    continue
+                if declared and isinstance(declared, Mapping) and "max_length" in declared:
+                    out[where] = int(declared["max_length"])
+        return out
+
+    def _training_recipes(self, adapter_name):
+        """``(where, recipe)`` for every path through one named adapter."""
+        body = thaw_json(self.training) if self.training else {}
+        default = body.get("adapter_config") or {}
+        base = body.get("recipe") or {}
+        out = []
+        if default.get("adapter") == adapter_name:
+            out.append(("training.recipe", base))
+        for index, entry in enumerate(body.get("alternative_adapters") or []):
+            if not isinstance(entry, Mapping):
+                continue
+            configured = entry.get("adapter_config") if "adapter_config" in entry else entry
+            if not isinstance(configured, Mapping) or configured.get("adapter") != adapter_name:
+                continue
+            recipe = entry.get("recipe")
+            out.append(("training.alternative_adapters[%d].recipe" % index,
+                        recipe if isinstance(recipe, Mapping) else base))
+        return out
+
+    def _check_training_sequence_length(self, setup):
+        """Every readable training length covers what the evaluation allows."""
+        from rsiplat.training import TrainingInputError, check_training_sequence_length
+
+        problems = {}
+        lengths = self._lengths_the_platform_reads(problems)
+        if problems:
+            # Before anything is leased, and naming the path: a recipe the
+            # training library will not accept cannot become the Agent's
+            # problem at its first submission.
+            from rsiplat import launch_readiness as readiness
+            raise readiness.LaunchRefusal("; ".join(
+                "%s: %s" % (where, why) for where, why in sorted(problems.items())))
+        unavailable = self._bound_unavailable(setup)
+        if unavailable is not None:
+            # Not a bare {}: "nothing to check" and "checked, nothing wrong"
+            # read alike in a report and are different facts, which is what
+            # launch_readiness.item_status exists to separate.
+            return {"checked": False, "reason": unavailable,
+                    **({"declared": lengths} if lengths else {})}
+        from rsiplat.training_launch import parse_sequence_length_floor
+
+        declined = parse_sequence_length_floor(thaw_json(self.training) if self.training else {})
+        if declined is not None:
+            # Recorded, not skipped: the launch report carries that the bound
+            # was not checked and the reason the configuration gave, so an
+            # operator reading it sees the decision rather than an absence.
+            return {"checked": False, "reason": declined["reason"], "declared": lengths}
+        try:
+            bound = _readiness_bound(self, setup)
+            for where, value in sorted(lengths.items()):
+                check_training_sequence_length({"max_length": value}, bound=bound, where=where)
+        except TrainingInputError as error:
+            from rsiplat import launch_readiness as readiness
+            raise readiness.LaunchRefusal(str(error))
+        # The three numbers the comparison used, not just the sum: a reader who
+        # disagrees with the floor needs to see which half they disagree with,
+        # and the prompt headroom is the half nothing here can verify.
+        return {"checked": True, "floor": bound["floor"],
+                "prompt_headroom_tokens": bound["prompt_headroom_tokens"],
+                "output_cap_tokens": bound["output_cap_tokens"],
+                "output_cap_from": bound["output_cap_from"], "declared": lengths}
 
     def _training_adapters(self):
         """Every training library this run permits, built as the run builds them.
@@ -1132,6 +1291,13 @@ class RunConfig:
         if setup is None:
             return None
         return setup.evaluation_capability_check(package, prepared=False)
+
+
+def _readiness_bound(config, setup):
+    """One resolution, used by the launch check and by the bind sites."""
+    from rsiplat.training import evaluation_training_bound
+
+    return evaluation_training_bound(config._evaluation_declaration(setup))
 
 
 def _framework_image_readiness(config, factories, environ, providers=()):
@@ -1896,7 +2062,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 raise ValueError("local_process setup must prepare the Host workspace")
             if config.training:
                 from rsiplat.training_launch import bind_configured_training
-                bind_configured_training(host,thaw_json(config.training),registry)
+                bind_configured_training(host,thaw_json(config.training),registry,
+                    sequence_bound=config.training_sequence_bound(setup))
             if config.inference:
                 from rsiplat.inference_launch import bind_configured_inference
                 bind_configured_inference(host,thaw_json(config.inference),registry)
@@ -1953,6 +2120,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 if config.training:
                     from rsiplat.training_launch import bind_configured_training
                     bind_configured_training(host,thaw_json(config.training),registry,
+                        sequence_bound=config.training_sequence_bound(setup),
                         restore_running=resume is not None and resume.research_recovery=='tracked')
                 if config.inference:
                     from rsiplat.inference_launch import bind_configured_inference
