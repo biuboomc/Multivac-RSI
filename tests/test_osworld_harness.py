@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import inspect
+import pathlib
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +39,11 @@ def _runner_module():
 def _outer_module():
     module = _adapter_module()
     return importlib.import_module(module.__package__ + ".outer_harness_evaluation")
+
+
+def _serving_module():
+    module = _adapter_module()
+    return importlib.import_module(module.__package__ + ".target_serving")
 
 
 def _outer_worker_module():
@@ -199,14 +206,15 @@ def test_inner_adapter_compares_a_reference_without_task_level_feedback(tmp_path
         def candidate_digest(self, path):
             return "baseline-digest" if Path(path) == baseline else "candidate-digest"
 
-        def __call__(self, path, *, baseline, run_dir):
+        def __call__(self, path, *, baseline, run_dir, split):
+            assert split == "unit"
             score = 0.4 if baseline else 0.7
             _task_record(run_dir, "unit-task", score)
             return [runner.TaskResult("chrome", "unit-task", score, True, 2, 0.1, None)]
 
     receipt_path = tmp_path / "baseline-receipt.json"
-    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", split="unit",
-                                                baseline_receipt_path=receipt_path)
+    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", splits=("unit",),
+                                                gate_split="unit", baseline_receipt_path=receipt_path)
     adapter.score(baseline, {"split": "unit", "execution_context": {"purpose": "reference",
                   "candidate_sha256": "baseline-digest"}}, run_dir=tmp_path / "reference")
     candidate_receipt = adapter.score(candidate, {"split": "unit", "execution_context": {"purpose": "candidate",
@@ -260,9 +268,10 @@ def test_inner_and_outer_plugins_prepare_a_pinned_synthetic_protocol(tmp_path):
         source_pins={"osworld": {"git_commit": "unit-pin"}, "seed": {}},
         package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=run_evaluation))),
     )
-    inner = evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+    inner = evaluation.OsWorldHarnessEvaluation(source="osworld", split="domains_n3_v1", driver=_driver(),
                                                  driver_transport=_transport(), **_device_options(tmp_path))
-    inner.task_profile = profile
+    inner.split = "unit"
+    inner.task_sets = _serving_module().TaskSets({"unit": profile}, gate="unit")
     resolver, created = _resolver()
     inner.configure_compute(resolver)
     fields = inner.prepare(context)
@@ -327,7 +336,7 @@ def test_outer_builder_returns_only_a_target_harness_manifest(tmp_path, monkeypa
 def test_osworld_target_runtime_is_not_an_outer_profile_runtime(tmp_path):
     evaluation = _adapter_module()
     with pytest.raises(ValueError, match="target_runtime=osworld"):
-        evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+        evaluation.OsWorldHarnessEvaluation(source="osworld", split="domains_n3_v1", driver=_driver(),
                                              driver_transport=_transport(), target_runtime="codex",
                                              **_device_options(tmp_path))
 
@@ -337,7 +346,7 @@ def test_the_vm_runs_on_a_container_device_with_kvm_never_the_control_host(tmp_p
     from rsiplat.compute.devices import DeviceRequirementError
 
     evaluation = _adapter_module()
-    plugin = evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+    plugin = evaluation.OsWorldHarnessEvaluation(source="osworld", split="domains_n3_v1", driver=_driver(),
                                                   driver_transport=_transport(), **_device_options(tmp_path))
     assert not hasattr(plugin, "validate_backend")  # nothing is checked on the control host
     resolver, _ = _resolver(devices=("container",))
@@ -346,11 +355,11 @@ def test_the_vm_runs_on_a_container_device_with_kvm_never_the_control_host(tmp_p
     with pytest.raises(DeviceRequirementError, match="fake-container-device.*device kvm"):
         plugin.prepare(context)
     with pytest.raises(ValueError, match="mem_gb"):
-        evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+        evaluation.OsWorldHarnessEvaluation(source="osworld", split="domains_n3_v1", driver=_driver(),
                                              driver_transport=_transport(),
                                              **_device_options(tmp_path, container_unit={"image": "u", "mem_gb": 8}))
     with pytest.raises(ValueError, match="provider_name=docker"):
-        evaluation.OsWorldHarnessEvaluation(source="osworld", split="unit", driver=_driver(),
+        evaluation.OsWorldHarnessEvaluation(source="osworld", split="domains_n3_v1", driver=_driver(),
                                              driver_transport=_transport(),
                                              **_device_options(tmp_path, provider_name="aws"))
 
@@ -448,7 +457,13 @@ def test_the_unit_loop_attaches_to_the_sibling_vm_and_reports_structure_only():
         {"score": 1, "scored": True, "steps": 2, "error": None, "timings": {"x": 1}, "instruction": "dropped"}))
     assert parsed == {"score": 1.0, "scored": True, "steps": 2, "invalid_replies": 0, "error": None,
                       "screenshot_invalid": None, "timings": {"x": 1.0}, "action_kinds": {},
-                      "artifacts": {"files": [], "count": 0, "bytes": 0, "truncated": False}}
+                      "artifacts": {"files": [], "count": 0, "bytes": 0, "truncated": False},
+                      # A loop that was not asked for a trajectory reports none; one that
+                      # was reports counts only, never a prompt or a reply.
+                      "trajectory": {},
+                      # An endpoint that reported no usage leaves the tally empty; it
+                      # is attribution and never ends a task.
+                      "tokens": {}}
     assert runner.parse_loop_result(loop.RESULT_MARKER + json.dumps(
         {"score": 0, "scored": True, "steps": 1, "invalid_replies": 3, "error": None}))["invalid_replies"] == 3
     with pytest.raises(runner.OsWorldRunnerError, match="loop_result_invalid"):
@@ -894,19 +909,23 @@ def test_the_scorer_gives_each_round_its_own_record_directory(tmp_path, monkeypa
             return [runner.TaskResult("chrome", "unit-task", 0.25, True, 1, 0.1, None)]
 
     @contextmanager
-    def _lease(container_host, unit, *, label="osworld"):
-        yield "compute", "lease", "boxes"
+    def _leases(container_host, unit, *, count=1, label="osworld"):
+        yield [("compute", "lease-" + str(index + 1), "boxes") for index in range(count)]
 
-    monkeypatch.setattr(evaluation, "container_lease", _lease)
-    monkeypatch.setattr(evaluation.OsWorldHarnessScorer, "_session_driver",
-                        lambda self, compute=None, lease=None: nullcontext("endpoint"))
+    monkeypatch.setattr(evaluation, "container_leases", _leases)
+    monkeypatch.setattr(evaluation, "session_endpoint",
+                        lambda *args, **kwargs: nullcontext("endpoint"))
     settings = runner.RunnerSettings(vm_image=VM_IMAGE, env_image=ENV_IMAGE, path_to_vm="/data/vms/Ubuntu.qcow2")
-    scorer = evaluation.OsWorldHarnessScorer(object(), source_root=source, tasks=(task,), settings=settings,
-                                             input_manifest=runner.task_input_manifest((task,)), driver=_driver(),
+    task_sets = _serving_module().TaskSets({"unit": {"selection": (), "sha256": "a" * 64,
+                                                     "upstream_git_commit": "unit-pin"}}, gate="unit")
+    task_sets.tasks["unit"] = (task,)
+    task_sets.manifests["unit"] = runner.task_input_manifest((task,))
+    scorer = evaluation.OsWorldHarnessScorer(object(), source_root=source, task_sets=task_sets, settings=settings,
+                                             driver=_driver(),
                                              driver_transport=_transport(), runner_factory=_Runner,
                                              container_host=object(), container_unit={"image": "unit:1"})
     scorer.baseline_reference = harness
-    results = scorer(harness, baseline=True, run_dir=tmp_path / "evaluation_runs/ref-1")
+    results = scorer(harness, baseline=True, run_dir=tmp_path / "evaluation_runs/ref-1", split="unit")
     assert results[0].score == 0.25
     assert captured["record_dir"] == tmp_path / "evaluation_runs/ref-1"
 
@@ -923,12 +942,13 @@ def test_the_receipt_counts_a_rounds_records_without_naming_a_task(tmp_path):
         def candidate_digest(self, path):
             return "baseline-digest"
 
-        def __call__(self, path, *, baseline, run_dir):
+        def __call__(self, path, *, baseline, run_dir, split):
             result = runner.TaskResult("chrome", "unit-task", 0.5, True, 1, 0.2, None)
             runner.write_task_record(Path(run_dir) / runner.task_record_dirname(task), runner.task_record(result))
             return [result]
 
-    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", split="unit",
+    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", splits=("unit",),
+                                                gate_split="unit",
                                                 baseline_receipt_path=tmp_path / "baseline-receipt.json")
     receipt = adapter.score(baseline, {"split": "unit", "execution_context": {"purpose": "reference",
                             "candidate_sha256": "baseline-digest"}}, run_dir=tmp_path / "reference")
@@ -1056,7 +1076,7 @@ def test_the_candidate_is_paired_with_the_reference_round_the_protocol_names(tmp
         def candidate_digest(self, path):
             return "baseline-digest" if Path(path) == baseline else "candidate-digest"
 
-        def __call__(self, path, *, baseline, run_dir):
+        def __call__(self, path, *, baseline, run_dir, split):
             score = 0.4 if baseline else 0.7
             return [runner.TaskResult("chrome", "unit-task", score, True, 2, 0.1, None)]
 
@@ -1069,7 +1089,8 @@ def test_the_candidate_is_paired_with_the_reference_round_the_protocol_names(tmp
         return directory
 
     receipt_path = tmp_path / "heval/baseline-receipt.json"
-    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", split="unit",
+    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp",
+                                                splits=("unit",), gate_split="unit",
                                                 baseline_receipt_path=receipt_path)
     reference = {"split": "unit", "execution_context": {"purpose": "reference",
                                                         "candidate_sha256": "baseline-digest"}}
@@ -1104,10 +1125,11 @@ def test_a_pairing_the_protocol_names_badly_is_refused(tmp_path):
         def candidate_digest(self, path):
             return "candidate-digest"
 
-        def __call__(self, path, *, baseline, run_dir):
+        def __call__(self, path, *, baseline, run_dir, split):
             return [runner.TaskResult("chrome", "unit-task", 0.7, True, 2, 0.1, None)]
 
-    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp", split="unit",
+    adapter = evaluation.OsWorldHarnessAdapter(FakeScorer(), fingerprint="inner-fp",
+                                                splits=("unit",), gate_split="unit",
                                                 baseline_receipt_path=tmp_path / "baseline-receipt.json")
     def _score(paired, where):
         return adapter.score(baseline, {"split": "unit", "execution_context": {
@@ -1234,3 +1256,132 @@ def test_an_outer_osworld_builder_that_runs_out_of_its_own_time_scores_zero_and_
     assert receipt.metrics["paired_scored_gain"] == 0.0
     assert receipt.metadata["builder_deadline"] == "outer_session_timeout_s"
     assert outer.OsWorldOuterHarnessEvaluation.paired_reference_required is True
+
+
+# ---------------- "not measured" is not zero, and the outer profile's split
+def _paired_gain_fakes(tmp_path, evaluation, runner, scores):
+    """An inner adapter over two splits, with a fake scorer returning ``scores``."""
+    baseline = _target_harness(tmp_path / "baseline")
+    candidate = _target_harness(tmp_path / "candidate")
+
+    class FakeScorer:
+        baseline_reference = baseline
+
+        def candidate_digest(self, path):
+            return "baseline-digest" if Path(path) == baseline else "candidate-digest"
+
+        def __call__(self, path, *, baseline, run_dir, split):
+            return [runner.TaskResult("chrome", "unit-task", scores[bool(baseline)], True, 2, 0.1, None)]
+
+    adapter = evaluation.OsWorldHarnessAdapter(
+        FakeScorer(), fingerprint="inner-fp", splits=("unit", "heldout"), gate_split="unit",
+        baseline_receipt_path=tmp_path / "heval/baseline-receipt.json")
+    return adapter, baseline, candidate
+
+
+def _scored_round(directory, runner, score):
+    task = directory / "task-chrome"
+    task.mkdir(parents=True)
+    (task / runner.TASK_RECORD_FILE).write_text(json.dumps({
+        "schema_version": runner.TASK_RECORD_SCHEMA, "task_id": "unit-task", "score": score,
+        "scored": True, "domain": "chrome"}), encoding="utf-8")
+    return directory
+
+
+def test_a_held_out_split_reports_no_measured_gain_rather_than_zero(tmp_path):
+    """The one thing this branch keeps of its own gain handling.
+
+    A held-out split has no reference round, so there is nothing to subtract.
+    Writing 0.0 would be indistinguishable afterwards from a candidate that
+    really did not move, so no numeric gain is written at all and
+    ``gain_basis`` says why.
+    """
+    evaluation, runner = _adapter_module(), _runner_module()
+    adapter, _, candidate = _paired_gain_fakes(tmp_path, evaluation, runner, {False: 0.7, True: 0.4})
+    receipt = adapter.score(candidate, {"split": "heldout", "execution_context": {
+        "purpose": "candidate", "candidate_sha256": "candidate-digest"}},
+        run_dir=_scored_round(tmp_path / "heldout", runner, 0.7))
+    assert receipt.metadata["gain_basis"].startswith("none")
+    assert "overall_score_gain" not in receipt.metrics, receipt.metrics
+    assert "paired_scored_gain" not in receipt.metrics, receipt.metrics
+    # The score itself is still measured; it is only the comparison that is not.
+    assert receipt.metrics["overall_score"] == pytest.approx(0.7)
+    assert receipt.metadata["split"] == "heldout"
+
+
+def test_the_gate_split_still_gets_trunk_s_paired_gain(tmp_path):
+    """The other half: on the gate split the mechanism is trunk's, unchanged."""
+    evaluation, runner = _adapter_module(), _runner_module()
+    adapter, baseline, candidate = _paired_gain_fakes(tmp_path, evaluation, runner,
+                                                      {False: 0.7, True: 0.4})
+    reference = {"split": "unit", "execution_context": {"purpose": "reference",
+                                                        "candidate_sha256": "baseline-digest"}}
+    adapter.score(baseline, reference, run_dir=_scored_round(tmp_path / "reference", runner, 0.4))
+    receipt = adapter.score(candidate, {"split": "unit", "execution_context": {
+        "purpose": "candidate", "candidate_sha256": "candidate-digest"}},
+        run_dir=_scored_round(tmp_path / "candidate", runner, 0.7))
+    assert receipt.metadata["gain_basis"] == "gate_split_reference"
+    assert receipt.metrics["overall_score_gain"] == pytest.approx(0.7 - 0.4)
+    assert receipt.metrics["paired_scored_gain"] == pytest.approx(0.7 - 0.4)
+
+
+def test_a_reference_round_on_the_gate_split_has_both_gains_at_zero(tmp_path):
+    """Zero *is* the right answer here: the reference is what everything else is measured against."""
+    evaluation, runner = _adapter_module(), _runner_module()
+    adapter, baseline, _ = _paired_gain_fakes(tmp_path, evaluation, runner, {False: 0.7, True: 0.4})
+    receipt = adapter.score(baseline, {"split": "unit", "execution_context": {
+        "purpose": "reference", "candidate_sha256": "baseline-digest"}},
+        run_dir=_scored_round(tmp_path / "reference", runner, 0.4))
+    assert receipt.metrics["overall_score_gain"] == 0.0
+    assert receipt.metrics["paired_scored_gain"] == 0.0
+    assert receipt.metadata["gain_basis"] == "gate_split_reference"
+
+
+def _outer_scorer(outer, monkeypatch, *, generated, split="held-out"):
+    """An outer scorer with only what its ``__call__`` touches, so the call site is the test."""
+    import rsiplat.self_iteration as self_iteration
+
+    monkeypatch.setattr(self_iteration, "validate_harness", lambda *a, **k: None)
+    scorer = object.__new__(outer.OsWorldOuterHarnessScorer)
+    scorer.baseline_reference = None
+    scorer.forbidden_agent_root = None
+    scorer.split = split
+    scorer._build_inner_harness = lambda candidate, *, run_dir: (generated, {"built": generated is not None})
+    return scorer
+
+
+def test_the_outer_profile_hands_its_own_split_to_the_target_scorer(tmp_path, monkeypatch):
+    """trunk's call omitted ``split``; this branch made it required.
+
+    So the merged call does not score the wrong split -- it would raise
+    TypeError. This pins that what reaches the target scorer is the profile's
+    own split.
+    """
+    generated = tmp_path / "generated"
+    generated.mkdir()
+    scorer = _outer_scorer(_outer_module(), monkeypatch, generated=generated)
+    seen = {}
+
+    def target_scorer(path, *, baseline, run_dir, split):
+        seen.update(baseline=baseline, split=split)
+        return []
+
+    scorer.target_scorer = target_scorer
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    outcome = scorer(candidate, baseline=False, run_dir=tmp_path / "round")
+    assert seen["split"] == "held-out", seen
+    assert seen["baseline"] is False
+    assert outcome.builder_deadline is False
+
+
+def test_an_outer_builder_that_ran_out_of_time_never_reaches_the_target_scorer(tmp_path, monkeypatch):
+    """trunk's early return, kept: no target harness means there is nothing to score."""
+    scorer = _outer_scorer(_outer_module(), monkeypatch, generated=None)
+    called = []
+    scorer.target_scorer = lambda *a, **k: (called.append(1), [])[1]
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    outcome = scorer(candidate, baseline=False, run_dir=tmp_path / "round")
+    assert outcome.builder_deadline is True
+    assert called == [], "the target scorer must not be called at all"

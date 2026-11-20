@@ -50,7 +50,11 @@ TARGET_RUNTIME = "osworld"
 TASK_PROFILE_SCHEMA = "rsiplat.osworld.task-profile.v1"
 UPSTREAM_REPOSITORY = "https://github.com/xlang-ai/OSWorld.git"
 UPSTREAM_COMMIT = "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"
-_PROFILE_FILES = {"domains_n3_v1": "profile_domains_n3_v1.json"}
+_PROFILE_FILES = {"domains_n3_v1": "profile_domains_n3_v1.json",
+                  "practice_n1_v1": "profile_practice_n1_v1.json",
+                  # Five tasks for a settings and timing measurement. Not a score:
+                  # these five are the first five of the practice profile.
+                  "smoke_n5_v1": "profile_smoke_n5_v1.json"}
 _CREDENTIAL_SETUP_TYPES = frozenset({"googledrive", "login"})
 #: Where the loop container keeps the upstream tree, the loop and per-task files.
 _LOOP_ROOT = "/opt/rsi-osworld"
@@ -65,6 +69,14 @@ _VM_DISK = "/System.qcow2"
 _NETWORKS = frozenset({"default", "none"})
 #: One record per task, in the round's own evaluation directory.
 TASK_RECORD_SCHEMA = "rsiplat.osworld.task-record.v1"
+
+#: What a trajectory directory may contain once it is out of the unit. The unit
+#: writes ``step-000.png`` and ``step-000.json``; anything else in there did not
+#: come from :class:`unit_loop.TrajectoryWriter`, and a scored run does not copy
+#: unexamined bytes out of a unit into its run directory.
+TRAJECTORY_MEMBER = re.compile(r"^step-\d{3}\.(png|json)$")
+MAX_TRAJECTORY_FILES = 2 * 60
+MAX_TRAJECTORY_BYTES = 256 * 1024 * 1024
 TASK_RECORD_FILE = "result.json"
 #: A record holds scalars and references only; this bounds it even so.
 MAX_TASK_RECORD_ARTIFACTS = 64
@@ -85,6 +97,10 @@ class TaskSpec:
     task_id: str
     task_path: str
     sha256: str
+    #: The upstream setup action types this task declares, sorted. Read at
+    #: preparation so a run can be refused for needing something the unit does
+    #: not have -- the internet, for one -- before it leases anything.
+    setup_kinds: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -127,6 +143,15 @@ class RunnerSettings:
     screen_height: int = 1080
     max_steps: int = 15
     task_timeout_s: int = 900
+    #: What the task's own setup may take, separately from the whole task.
+    #:
+    #: Reusing the task bound for the setup is wrong in both directions: a task
+    #: allowed an hour for fifty model steps would let a setup that cannot
+    #: finish hang for that hour, and a short task bound would cut a setup that
+    #: was making progress. Upstream setup is seconds to a couple of minutes
+    #: when the network it needs is there; when it is not, this is what the
+    #: round pays per unreachable task instead of the whole task bound.
+    task_setup_timeout_s: int = 300
     model_timeout_s: int = 120
     model_max_tokens: int = 4096
     action_pause_s: float = 1.0
@@ -140,6 +165,32 @@ class RunnerSettings:
     env_mem_gb: int = 4
     network: str = "default"
     relay_port: int = 18790
+    #: Per-request sampling, which this loop used to hard-code: temperature 0
+    #: and no top_p, so a run could not say what it sampled and could not be
+    #: compared with a published number. Upstream OSWorld's ``run.py`` uses
+    #: temperature 1.0 with top_p 0.9; the Qwen3.8-27B card asks for 0.7/0.80
+    #: with top_k 20 and presence_penalty 1.5 without thinking, and 1.0/0.95
+    #: with top_k 20 and no penalty with thinking. None leaves the field out of
+    #: the request, which is the server's own default.
+    #:
+    #: Greedy (temperature 0) is still a legitimate choice for a paired n=1
+    #: comparison -- it removes sampling noise from a difference measured once
+    #: -- but it is a deviation from every published setting and has to be
+    #: stated rather than inherited from a constant in the loop.
+    temperature: float = 0.0
+    top_p: float | None = None
+    top_k: int | None = None
+    min_p: float | None = None
+    presence_penalty: float | None = None
+    #: How many earlier (screenshot, reply) pairs travel with the current
+    #: screenshot, as upstream's ``max_trajectory_length`` (3 by default there).
+    #: 0 is what this loop did: one screenshot and a list of recent action
+    #: kinds, which tells the target what it pressed but not what it saw.
+    #:
+    #: Each pair is one more image in the request, so the server's
+    #: ``--limit-mm-per-prompt image`` must allow ``history_steps + 1`` and the
+    #: context has to hold them.
+    history_steps: int = 0
     #: Unparseable or disallowed model replies a task tolerates before it ends.
     #: ``None`` is upstream OSWorld's behaviour: each such reply spends one of
     #: ``max_steps`` and the model is asked again, with no other cap. ``0`` ends
@@ -169,12 +220,39 @@ class RunnerSettings:
         if (disk is None or not disk.is_absolute() or ".." in disk.parts
                 or any(char in self.path_to_vm for char in ":,\x00\r\n")):
             raise ValueError("OSWorld path_to_vm must be an absolute path to the VM disk as the unit sees it")
+        if type(self.task_setup_timeout_s) is not int or self.task_setup_timeout_s <= 0:
+            raise ValueError("OSWorld task_setup_timeout_s must be a positive integer")
+        if self.task_setup_timeout_s > self.task_timeout_s:
+            raise ValueError("OSWorld task_setup_timeout_s cannot exceed task_timeout_s: the setup "
+                             "happens inside the task's own time")
         for name in ("screen_width", "screen_height", "max_steps", "task_timeout_s", "model_timeout_s",
                      "model_max_tokens", "vm_cpus", "vm_ram_gb", "vm_mem_gb", "vm_disk_size_gb",
                      "vm_ready_timeout_s", "env_mem_gb", "relay_port"):
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError("OSWorld " + name + " must be a positive integer")
+        if isinstance(self.temperature, bool) or not isinstance(self.temperature, (int, float)):
+            raise ValueError("OSWorld temperature must be a number")
+        if not 0.0 <= float(self.temperature) <= 2.0:
+            raise ValueError("OSWorld temperature must be between 0 and 2")
+        for name, lower, upper in (("top_p", 0.0, 1.0), ("min_p", 0.0, 1.0),
+                                   ("presence_penalty", -2.0, 2.0)):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("OSWorld " + name + " must be null or a number")
+            if not lower <= float(value) <= upper:
+                raise ValueError("OSWorld " + name + " must be between %g and %g" % (lower, upper))
+        if self.top_p is not None and float(self.top_p) <= 0.0:
+            raise ValueError("OSWorld top_p must be above 0")
+        if self.top_k is not None and (type(self.top_k) is not int or self.top_k < 1):
+            raise ValueError("OSWorld top_k must be null or a positive integer")
+        if type(self.history_steps) is not int or self.history_steps < 0:
+            raise ValueError("OSWorld history_steps must be a non-negative integer")
+        if self.history_steps >= self.max_steps:
+            raise ValueError("OSWorld history_steps must be fewer than max_steps: a request cannot "
+                             "carry more earlier steps than the task is allowed to take")
         for name in ("action_pause_s", "env_cpus"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
@@ -192,6 +270,17 @@ class RunnerSettings:
             raise ValueError("OSWorld max_invalid_replies must be null or an integer from 0 to max_steps")
         if not isinstance(self.enable_proxy, bool) or self.enable_proxy:
             raise ValueError("the pinned OSWorld profile excludes proxy tasks: enable_proxy must be false")
+
+    def sampling(self) -> dict[str, object]:
+        """The sampling fields one request carries; an unset one is left out."""
+        values: dict[str, object] = {"temperature": float(self.temperature)}
+        for name in ("top_p", "min_p", "presence_penalty"):
+            value = getattr(self, name)
+            if value is not None:
+                values[name] = float(value)
+        if self.top_k is not None:
+            values["top_k"] = int(self.top_k)
+        return values
 
     def protocol(self) -> dict[str, object]:
         """Every setting, with egress described but its address left out of fingerprints and receipts."""
@@ -231,6 +320,11 @@ class TaskResult:
     artifacts: Mapping[str, object] | None = None
     #: The task ran out of its own time, in the unit or at the Host's exec bound.
     timed_out: bool = False
+    #: The server's own token counts: the largest prompt any step of this task
+    #: sent and the completion tokens it all produced. Empty when the endpoint
+    #: reported no usage. With screenshot history in every request this is how
+    #: the context a setting really needs is known rather than estimated.
+    tokens: Mapping[str, int] = field(default_factory=dict)
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -340,7 +434,129 @@ def parse_task(source_root: str | Path, entry: Mapping[str, str]) -> TaskSpec:
     if not isinstance(task, Mapping):
         raise ValueError("OSWorld selected task is not an object")
     _validate_task_metadata(task, task_id=entry["task_id"])
-    return TaskSpec(category=entry["category"], task_id=entry["task_id"], task_path=entry["task_path"], sha256=entry["sha256"])
+    kinds = tuple(sorted({str(action.get("type")) for action in (task.get("config") or ())
+                          if isinstance(action, Mapping) and isinstance(action.get("type"), str)}))
+    return TaskSpec(category=entry["category"], task_id=entry["task_id"], task_path=entry["task_path"],
+                    sha256=entry["sha256"], setup_kinds=kinds)
+
+
+#: The upstream setup action that needs the internet. A task carrying one
+#: cannot be set up in a unit with no egress, and the way it fails is a long
+#: hang followed by ``task_setup_timeout``: measured on 2026-11-19, two of the
+#: first five practice tasks spent 1600 s each arriving at that.
+EGRESS_SETUP_TYPE = "download"
+
+
+def host_of(url_or_host: str) -> str:
+    """The host part of a URL, read the way the proxy environment reads it."""
+    from rsiplat.compute.egress import host_of as _host_of
+
+    return _host_of(url_or_host)
+
+
+#: The target's image patch size and spatial merge factor, from the base
+#: checkpoint's own ``preprocessor_config.json`` (``patch_size`` 16,
+#: ``merge_size`` 2, ``Qwen2VLImageProcessorFast``). One visual token therefore
+#: covers a 32x32 block of pixels, and the processor rounds each side up to a
+#: multiple of that before it tokenizes.
+IMAGE_PATCH_SIZE = 16
+IMAGE_MERGE_SIZE = 2
+#: Each image also costs its two delimiter tokens in the chat template.
+IMAGE_DELIMITER_TOKENS = 2
+
+
+def screenshot_tokens(width: int, height: int) -> int:
+    """How many tokens one screenshot of this size becomes in the target's prompt.
+
+    Not an estimate and not a measurement of a run: it is the arithmetic the
+    model's own image processor does. A step of this evaluation sends one
+    screenshot per observation, so the training sequence length that must hold
+    a step is a multiple of this plus the text -- and the configured 1920x1080
+    screen is the single largest term in it, which is why a 4096-token training
+    recipe was training on truncated prefixes with the action cut off.
+    """
+    cell = IMAGE_PATCH_SIZE * IMAGE_MERGE_SIZE
+    if int(width) <= 0 or int(height) <= 0:
+        raise ValueError("a screenshot has a positive width and height")
+    across = -(-int(width) // cell)
+    down = -(-int(height) // cell)
+    return across * down + IMAGE_DELIMITER_TOKENS
+
+
+def step_token_floor(settings, *, harness_tokens: int = 0) -> int:
+    """The smallest sequence length that can hold one step of this evaluation, images included.
+
+    One step's prompt is the harness, then ``history_steps`` past
+    (screenshot, reply) pairs, then the current screenshot; its completion is
+    bounded by ``model_max_tokens``. A training recipe whose length is under
+    this cannot represent a step the evaluation allowed, and truncating it
+    removes the end of the sequence -- which is the action being learned.
+    """
+    one = screenshot_tokens(settings.screen_width, settings.screen_height)
+    images = (int(settings.history_steps) + 1) * one
+    replies = (int(settings.history_steps) + 1) * int(settings.model_max_tokens)
+    return int(harness_tokens) + images + replies
+
+
+def tasks_needing_egress(tasks: Sequence[TaskSpec]) -> tuple[str, ...]:
+    """The selected tasks whose upstream setup downloads something."""
+    return tuple(task.task_id for task in tasks if EGRESS_SETUP_TYPE in task.setup_kinds)
+
+
+def assert_egress_for_tasks(tasks: Sequence[TaskSpec], egress, *, split: str) -> int:
+    """Refuse a split whose tasks need the internet in a unit that has none.
+
+    The profiles exclude tasks that need a proxy, a fixed IP or a credentialed
+    login, but not tasks whose setup downloads a file -- and four of the ten
+    practice tasks and ten of the thirty held-out ones do. With no egress each
+    of them hangs for its setup bound and then fails, so the round pays the
+    bound for nothing and reports an agent error that has no agent in it. At
+    four of ten the round is over RoundValidity's error ceiling and carries no
+    gain at all, which means a run configured this way can never promote
+    anything.
+
+    Checked at preparation, before a card or a device is leased, because the
+    answer is in the task files and the configuration.
+    """
+    needs = tasks_needing_egress(tasks)
+    if needs and egress is None:
+        raise ValueError(
+            "OSWorld split " + repr(split) + " has " + str(len(needs)) + " of " + str(len(tasks))
+            + " tasks whose upstream setup downloads a file, and this evaluator is configured with "
+            "no egress: each of them would hang for its setup bound and fail. Configure egress "
+            "({\"proxy\": URL, \"no_proxy\": [...]}) or select a profile of tasks that need none")
+    return len(needs)
+
+
+def assert_model_endpoint_direct(egress, base_url: str, *, bypass=()) -> str:
+    """Refuse an endpoint whose traffic would leave through the egress proxy; the host kept direct.
+
+    The loop container is given the site's proxy for one reason: a task's own
+    setup downloads its files from the internet. The model is not that. Its
+    traffic is this evaluation's measurement -- every prompt and every reply --
+    and sending it through a shared HTTP proxy would put it through a hop
+    nobody in this configuration chose, change its latency, and, when the
+    endpoint is a managed server on a lease, usually not arrive at all.
+
+    ``egress`` keeps loopback and every private and carrier-grade range direct
+    by default, which is where a managed server on this cluster lives, and the
+    caller adds the endpoint itself to ``bypass``. This asserts the result
+    rather than trusting it: an endpoint on a public address with a bypass list
+    that does not reach it is refused here, before the first task, instead of
+    being discovered as a round of timeouts.
+    """
+    if egress is None:
+        return host_of(base_url)
+    host = host_of(base_url)
+    # The declared list plus what the caller keeps direct, matched by the same
+    # exact / suffix / CIDR rule the environment's NO_PROXY is read with.
+    effective = type(egress)(proxy=egress.proxy, no_proxy=egress.bypass(bypass))
+    if not effective.covers(host):
+        raise ValueError(
+            "the OSWorld loop container has declared egress, and its model endpoint " + host
+            + " is not kept off that proxy: the model's own traffic would go through it. Add the "
+            "endpoint's host to the evaluator's egress no_proxy")
+    return host
 
 
 def task_input_manifest(tasks: Sequence[TaskSpec]) -> dict[str, object]:
@@ -454,6 +670,20 @@ def _action_kinds(value: object) -> dict[str, int]:
             if isinstance(key, str) and _ACTION_KIND.fullmatch(key) and type(item) is int and item >= 0}
 
 
+def _token_tally(value: object) -> dict[str, int]:
+    """The server's own token counts for one task, kept only where well formed.
+
+    Attribution rather than score: a tally the loop could not produce -- an
+    endpoint that reports no usage, an older loop -- is empty, and never ends a
+    task the way an unreadable score does.
+    """
+    if not isinstance(value, dict):
+        return {}
+    return {key: item for key, item in sorted(value.items())
+            if key in ("prompt_tokens_peak", "completion_tokens_total")
+            and type(item) is int and item >= 0}
+
+
 def _artifact_reference(value: object) -> str | None:
     """A cached file's relative path as the unit named it, or ``None``.
 
@@ -518,16 +748,57 @@ def parse_loop_result(stdout: str) -> dict[str, object]:
     invalid = value.get("invalid_replies", 0)
     if type(invalid) is not int or invalid < 0:
         raise OsWorldRunnerError("loop_result_invalid")
+    tokens = _token_tally(value.get("tokens"))
     facts = value.get("screenshot_invalid")
     if facts is not None:
         facts = _screenshot_facts(facts)
     timings = value.get("timings") if isinstance(value.get("timings"), dict) else {}
     return {"score": float(score), "scored": scored, "steps": steps, "invalid_replies": invalid,
+            "tokens": tokens,
             "error": error[:80] if isinstance(error, str) else None, "screenshot_invalid": facts,
             "action_kinds": _action_kinds(value.get("action_kinds")),
             "artifacts": _artifact_manifest(value.get("artifacts")),
+            "trajectory": _trajectory_facts(value.get("trajectory")),
             "timings": {str(key): float(item) for key, item in timings.items()
                         if isinstance(item, (int, float)) and not isinstance(item, bool)}}
+
+
+def _trajectory_facts(value: object) -> dict[str, object]:
+    """The unit's own counts, in their structural shape only."""
+    if not isinstance(value, Mapping):
+        return {}
+    steps, size = value.get("steps"), value.get("bytes")
+    return {"steps": steps if type(steps) is int and steps >= 0 else 0,
+            "bytes": size if type(size) is int and size >= 0 else 0,
+            "truncated": bool(value.get("truncated"))}
+
+
+def validate_trajectory_export(root: str | Path) -> dict[str, object]:
+    """What the Host actually received, or a refusal.
+
+    A unit is the least trusted thing in a round, so the export is checked
+    rather than believed: every entry a regular file whose name the unit's
+    writer produces, no symlink, no directory, and both counts bounded. A
+    trajectory that fails this is left where it is for inspection and reported
+    as a failure; it is never deleted and never made Agent-visible.
+    """
+    base = Path(root)
+    entries = sorted(base.iterdir()) if base.is_dir() else []
+    files, size = 0, 0
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_file():
+            raise OsWorldRunnerError("trajectory_member_not_a_file")
+        if not TRAJECTORY_MEMBER.match(entry.name):
+            raise OsWorldRunnerError("trajectory_member_unexpected")
+        files += 1
+        size += entry.stat().st_size
+        if files > MAX_TRAJECTORY_FILES or size > MAX_TRAJECTORY_BYTES:
+            raise OsWorldRunnerError("trajectory_too_large")
+    shots = sum(1 for entry in entries if entry.name.endswith(".png"))
+    documents = sum(1 for entry in entries if entry.name.endswith(".json"))
+    if shots != documents:
+        raise OsWorldRunnerError("trajectory_step_incomplete")
+    return {"steps": documents, "files": files, "bytes": size}
 
 
 def task_record_dirname(task: TaskSpec) -> str:
@@ -551,6 +822,7 @@ def task_record(result: TaskResult, *, timings: Mapping[str, float] | None = Non
         "score": result.score, "scored": result.scored, "error": result.error, "timed_out": result.timed_out,
         "steps": result.steps, "action_kinds": dict(result.action_kinds or {}),
         "invalid_replies": result.invalid_replies, "elapsed_s": result.elapsed_s,
+        "tokens": dict(result.tokens or {}),
         "timings": {str(key): float(item) for key, item in dict(timings or {}).items()},
         "screenshot_invalid": dict(result.screenshot_invalid) if result.screenshot_invalid else None,
         "artifacts": dict(result.artifacts) if result.artifacts else _empty_artifacts(),
@@ -601,6 +873,9 @@ class OsWorldUnitRunner:
         #: Records written and records a filesystem refused, for the round's receipt.
         self.records_written = 0
         self.records_failed = 0
+        self.trajectories_written = 0
+        self.trajectories_failed = 0
+        self.trajectory_steps = 0
 
     # ---------------------------------------------------------------- pieces
     def _exec(self, name: str, argv: Sequence[str], *, timeout_s: float, input_text: str | None = None,
@@ -654,6 +929,11 @@ class OsWorldUnitRunner:
         # model relay is on its loopback (always direct) or, over TCP, at the
         # endpoint's host, which is kept off the egress proxy.
         bypass = (endpoint.base_url,) if endpoint is not None and endpoint.transport != "shared_file" else ()
+        if endpoint is not None:
+            # What the loop will actually open, which for a shared_file
+            # endpoint is the relay on its own loopback.
+            assert_model_endpoint_direct(settings.egress, str(self._model(endpoint)["base_url"]),
+                                         bypass=bypass)
         with self.containers.lease(name, settings.env_image, cpus=settings.env_cpus, mem_gb=settings.env_mem_gb,
                                    network=settings.network, mounts=mounts, secrets=secrets,
                                    egress=settings.egress, egress_bypass=bypass):
@@ -674,7 +954,8 @@ class OsWorldUnitRunner:
     def run_task(self, loop: str, task: TaskSpec, *, harness: str, endpoint: DriverEndpoint | None = None,
                  scripted_actions: Sequence[Mapping[str, object]] | None = None,
                  screenshot_to: str | Path | None = None,
-                 record_dir: str | Path | None = None) -> TaskResult:
+                 record_dir: str | Path | None = None,
+                 trajectory_to: str | Path | None = None) -> TaskResult:
         """One task on a fresh VM container; ``scripted_actions`` replaces the model (smoke tests only).
 
         ``screenshot_to`` copies the task's first screenshot out of the unit --
@@ -683,6 +964,11 @@ class OsWorldUnitRunner:
         ``record_dir``, when given, receives this task's own record
         (:func:`task_record`): without it a round keeps only its aggregate, and
         which task changed between two rounds cannot be told afterwards.
+
+        ``trajectory_to``, when given, receives this task's prompts, screenshots
+        and replies. It is the only way a weights run can obtain training data,
+        and it is the caller's business -- not this runner's -- whether the split
+        being scored may be shown to an Agent.
         """
         if (endpoint is None) == (scripted_actions is None):
             raise ValueError("an OSWorld task runs with a model endpoint or a scripted action list")
@@ -694,7 +980,9 @@ class OsWorldUnitRunner:
         secrets = _secrets(endpoint)
         timings: dict[str, float] = {}
         steps, score, scored, error, invalid = 0, 0.0, False, None, 0
+        tokens: Mapping[str, int] = {}
         shot = None
+        trajectory: Mapping[str, object] | None = None
         kinds: Mapping[str, int] = {}
         artifacts: Mapping[str, object] = _empty_artifacts()
         timed_out = False
@@ -704,14 +992,17 @@ class OsWorldUnitRunner:
                 "task_path": work + "/task.json", "source_root": _SOURCE_DIR, "cache_dir": work + "/cache",
                 "harness": harness, "screen_width": settings.screen_width, "screen_height": settings.screen_height,
                 "max_steps": settings.max_steps, "task_timeout_s": settings.task_timeout_s,
+                "task_setup_timeout_s": settings.task_setup_timeout_s,
                 "action_pause_s": settings.action_pause_s, "model_max_tokens": settings.model_max_tokens,
                 "vm_ready_timeout_s": settings.vm_ready_timeout_s,
                 "max_invalid_replies": settings.max_invalid_replies,
+                "sampling": settings.sampling(), "history_steps": settings.history_steps,
                 "screenshot_limits": {"max_bytes": MAX_INLINE_IMAGE_BYTES},
                 "guest_proxy": settings.guest_proxy_environment(),
                 "model": self._model(endpoint) if endpoint is not None else None,
                 "scripted_actions": list(scripted_actions) if scripted_actions is not None else None,
                 "screenshot_path": work + "/first.png" if screenshot_to is not None else None,
+                "trajectory_dir": work + "/trajectory" if trajectory_to is not None else None,
             }
             self._put_text(loop, work + "/task.json", payload.decode("utf-8"))
             self._put_text(loop, work + "/request.json", json.dumps(request), secrets=secrets)
@@ -729,12 +1020,27 @@ class OsWorldUnitRunner:
                 parsed = parse_loop_result(result.stdout)
                 steps, score, scored, error = parsed["steps"], parsed["score"], parsed["scored"], parsed["error"]
                 invalid = parsed["invalid_replies"]
+                tokens = parsed["tokens"]
                 shot = parsed["screenshot_invalid"]
                 kinds, artifacts = parsed["action_kinds"], parsed["artifacts"]
                 timed_out = timed_out or error == "task_timeout"
                 timings.update(parsed["timings"])
                 if screenshot_to is not None:
                     self.containers.copy_out(loop, work + "/first.png", Path(screenshot_to), secrets=secrets)
+                if trajectory_to is not None:
+                    # Out before the work directory is removed, then checked
+                    # before anything is said about it. In its own handler: a
+                    # trajectory is an observation of the task and must not be
+                    # able to change what the task scored, or a refused export
+                    # would move agent_error_rate.
+                    try:
+                        target = Path(trajectory_to)
+                        target.mkdir(parents=True, exist_ok=True)
+                        self.containers.copy_out(loop, work + "/trajectory", target,
+                                                 contents=True, secrets=secrets)
+                        trajectory = validate_trajectory_export(target)
+                    except (OsWorldRunnerError, ContainerCommandError, OSError):
+                        trajectory = None
         except OsWorldRunnerError as failure:
             error = str(failure)
         except ContainerCommandError:
@@ -745,9 +1051,16 @@ class OsWorldUnitRunner:
             self._exec(loop, ["rm", "-rf", "--", work], timeout_s=60, check=False)
         timings["task_s"] = round(time.monotonic() - started, 3)
         self.timings.append(timings)
+        if trajectory_to is not None:
+            if trajectory is None:
+                self.trajectories_failed += 1
+            else:
+                self.trajectories_written += 1
+                self.trajectory_steps += int(trajectory.get("steps") or 0)
         outcome = TaskResult(category=task.category, task_id=task.task_id, score=score, scored=scored, steps=steps,
                              elapsed_s=timings["task_s"], error=error, invalid_replies=invalid,
-                             screenshot_invalid=shot, action_kinds=kinds, artifacts=artifacts, timed_out=timed_out)
+                             screenshot_invalid=shot, action_kinds=kinds, artifacts=artifacts,
+                             timed_out=timed_out, tokens=tokens)
         if record_dir is not None:
             written = write_task_record(record_dir, task_record(outcome, timings=timings))
             self.records_written += int(written)
@@ -755,14 +1068,25 @@ class OsWorldUnitRunner:
         return outcome
 
     def evaluate(self, harness_path: str | Path, tasks: Sequence[TaskSpec], endpoint: DriverEndpoint, *,
-                 record_dir: str | Path | None = None) -> list[TaskResult]:
-        """Every task of one candidate, each leaving its own record under ``record_dir``."""
+                 record_dir: str | Path | None = None,
+                 trajectory_root: str | Path | None = None) -> list[TaskResult]:
+        """Every task of one candidate, each leaving its own record under ``record_dir``.
+
+        With ``trajectory_root``, each task also leaves its prompts, screenshots
+        and replies under ``<root>/<task directory>/trajectory``. Whether the
+        split being scored may be exported at all, and whether any of it may be
+        read by an Agent, is decided by the caller.
+        """
         harness = _harness_prompt(Path(harness_path).resolve())
         root = Path(record_dir) if record_dir is not None else None
+        trajectories = Path(trajectory_root) if trajectory_root is not None else None
         with self.loop(endpoint) as loop:
-            return [self.run_task(loop, task, harness=harness, endpoint=endpoint,
-                                  record_dir=None if root is None else root / task_record_dirname(task))
-                    for task in tasks]
+            return [self.run_task(
+                loop, task, harness=harness, endpoint=endpoint,
+                record_dir=None if root is None else root / task_record_dirname(task),
+                trajectory_to=(None if trajectories is None
+                               else trajectories / task_record_dirname(task) / "trajectory"))
+                for task in tasks]
 
 
 def aggregate_task_results(results: Sequence[TaskResult]) -> dict[str, float]:
@@ -777,7 +1101,8 @@ def aggregate_task_results(results: Sequence[TaskResult]) -> dict[str, float]:
 
 
 __all__ = [
-    "DriverEndpoint", "MAX_TASK_RECORD_ARTIFACTS", "MAX_TASK_RECORD_BYTES", "ModelRequestFailure",
+    "DriverEndpoint", "MAX_TASK_RECORD_ARTIFACTS", "MAX_TASK_RECORD_BYTES",
+    "MAX_TRAJECTORY_BYTES", "MAX_TRAJECTORY_FILES", "ModelRequestFailure",
     "OsWorldProviderUnavailable", "OsWorldRunnerError", "OsWorldUnitRunner", "RunnerSettings",
     "TASK_PROFILE_SCHEMA", "TASK_RECORD_FILE", "TASK_RECORD_SCHEMA", "TARGET_RUNTIME", "TaskResult", "TaskSpec",
     "UPSTREAM_COMMIT", "UPSTREAM_REPOSITORY", "aggregate_task_results", "desktop_env_digest", "load_task_profile",

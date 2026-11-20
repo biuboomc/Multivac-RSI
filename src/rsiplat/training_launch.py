@@ -12,14 +12,43 @@ from rsiplat.workspace_inputs import workspace_relative
 from rsiplat.operation_startup import startup_sources
 
 
+#: The one shape ``training.sequence_length_floor`` may take: a run saying in
+#: writing that the evaluation's context bound does not apply to it, and why.
+#: There is no form that supplies a number -- the bound belongs to the
+#: evaluation, and a training block that could name its own would be naming the
+#: thing it is measured against.
+def parse_sequence_length_floor(value):
+    """``{'applies': False, 'reason': str}``, or absent. Anything else refused."""
+    if not isinstance(value,Mapping) or 'sequence_length_floor' not in value:
+        return None
+    body=value['sequence_length_floor']
+    if (not isinstance(body,Mapping) or set(body)!={'applies','reason'}
+            or body['applies'] is not False):
+        raise ValueError("training.sequence_length_floor takes {'applies': false, 'reason': <why>}: "
+                         'the only thing it can say is that this run does not need the bound')
+    reason=body['reason']
+    if not isinstance(reason,str) or not reason.strip():
+        raise ValueError('training.sequence_length_floor needs a non-empty reason: a run declining '
+                         'a check has to say why, in writing, where a reader will find it')
+    # Not the Agent's to turn off. A mutable pointer into this would let the
+    # subject switch off the check that bounds what it may train on, which is
+    # the whole reason the bound exists.
+    for pointer in value.get('mutable_fields') or ():
+        if str(pointer).startswith('/sequence_length_floor'):
+            raise ValueError('training.sequence_length_floor cannot be a mutable field: the Agent '
+                             'would be able to switch off the bound on its own training length')
+    return {'applies':False,'reason':reason.strip()}
+
+
 def parse_training_launch(value,config_dir):
     allowed={'adapter_config','alternative_adapters','model','recipe','mutable_fields','data_roots','assets','max_parallel',
              'max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes','max_terminal_bytes',
-             'failure_feedback'}
+             'failure_feedback','sequence_length_floor'}
     if not isinstance(value,Mapping) or set(value)-allowed:raise ValueError('unknown training launch fields')
     if not isinstance(value.get('adapter_config'),Mapping) or not isinstance(value['adapter_config'].get('adapter'),str):
         raise ValueError('training adapter_config must select an adapter')
     TrainingRecipePolicy(value.get('recipe'),value.get('mutable_fields',[]))
+    parse_sequence_length_floor(value)
     result=thaw_json(freeze_json(value))
     result['alternative_adapters']=_alternative_adapters(value)
     def source(raw,*,optional=False):
@@ -133,7 +162,8 @@ def configured_training_adapters(configuration,registry):
     return adapters
 
 
-def bind_configured_training(host,configuration,registry,*,restore_running=False):
+def bind_configured_training(host,configuration,registry,*,restore_running=False,
+                             sequence_bound=None):
     adapters=configured_training_adapters(configuration,registry)
     policies=configured_training_policies(configuration)
     default=configuration['adapter_config']['adapter']
@@ -151,7 +181,7 @@ def bind_configured_training(host,configuration,registry,*,restore_running=False
         startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
         restore_running=restore_running,recovery_host=host if restore_running else None,
         fixed_inputs=fixed,failure_feedback=configuration.get('failure_feedback','code'),
-        held_out_guard=HeldOutGuard.load(host.run_dir),
+        held_out_guard=HeldOutGuard.load(host.run_dir),sequence_bound=sequence_bound,
         **{name:configuration[name] for name in ('data_roots','max_parallel','max_data_bytes','max_request_bytes','allow_model_evolution','max_manifest_bytes','max_terminal_bytes')})
     host.bind_training_action(action)
     action.bind_evaluator(broker)

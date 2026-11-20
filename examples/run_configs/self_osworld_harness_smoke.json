@@ -70,7 +70,7 @@
         "plugin": "osworld_harness=package:adapters:OsWorldHarnessEvaluation",
         "options": {
           "source": "osworld",
-          "task_profile": "domains_n3_v1",
+          "task_profiles": ["domains_n3_v1"],
           "split": "domains_n3_v1",
           "target_runtime": "{self_harness_runtime}",
           "provider_name": "{site:osworld_provider}",
@@ -82,6 +82,12 @@
           "vm_mem_gb": 6,
           "env_cpus": 2,
           "env_mem_gb": 4,
+          "egress": {
+            "proxy": "{site:egress_proxy}",
+            "no_proxy": [
+              "{site:control_host}"
+            ]
+          },
           "container_compute": {
             "backend": "rjob-container",
             "options": {
@@ -105,7 +111,8 @@
               "job_prefix": "self-osworld-harness-domains-n3-vm"
             }
           },
-          "container_unit": {"image": "{site:container_device_image}", "cpu": 4, "mem_gb": 16},
+          "container_unit": {"image": "{site:container_device_image}", "cpu": 8, "mem_gb": 16},
+          "concurrency": 1,
           "max_steps": 15,
           "task_timeout_s": 900,
           "model_timeout_s": 120,

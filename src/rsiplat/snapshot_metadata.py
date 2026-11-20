@@ -384,6 +384,33 @@ def differences(tree, expected=None) -> list[tuple[str, str]]:
     return found
 
 
+def orphan_metadata(tree, expected=None) -> list[str]:
+    """``*.egg-info`` directories this tree declares no distribution for.
+
+    ``differences`` only walks what is expected, so a distribution that was
+    deleted left its generated metadata on disk and the check stayed green at
+    ``N/N``: the tree still held an ``entry_points.txt`` for a distribution that
+    is gone, and entry points resolve out of exactly those files, so the stale
+    name still loaded. Only whole orphaned directories are reported -- an extra
+    file inside a live distribution's metadata is what an editable install
+    leaves, and refusing that would make the check unusable on a machine that
+    has one.
+    """
+    tree = Path(tree)
+    expected = generated_files(tree) if expected is None else expected
+    declared = {path.rsplit("/", 1)[0] for path in expected}
+    roots = [tree / "src"] + [plugin / "src" for plugin in plugin_trees(tree)]
+    found = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for item in sorted(root.glob("*.egg-info")):
+            relative = item.relative_to(tree).as_posix()
+            if item.is_dir() and relative not in declared:
+                found.append(relative)
+    return found
+
+
 def distribution_identity(body: bytes) -> tuple[str | None, str | None]:
     """``(name, version)`` from a ``PKG-INFO`` header block, or ``(None, None)``.
 
@@ -481,11 +508,14 @@ def main(argv=None) -> int:
         print(f"{args.tree} declares no distribution to generate metadata for")
         return 1
     found = differences(args.tree)
+    orphans = orphan_metadata(args.tree, expected)
     if args.check:
         for path, why in found:
             print(f"{why}: {path}")
+        for path in orphans:
+            print(f"orphan: {path} (no distribution in this tree declares it)")
         print(f"{len(expected) - len(found)}/{len(expected)} generated files already match")
-        return 1 if found else 0
+        return 1 if found or orphans else 0
     for path in write(args.tree):
         print("wrote " + path)
     print(f"{len(expected)} generated files in {args.tree}")

@@ -44,6 +44,28 @@ class FakeEvaluation:
         self.calls.append(("close",))
 
 
+def resolvable(monkeypatch, factory, name="fake"):
+    """Make ``name`` resolve to ``factory``, the way an installed plugin resolves.
+
+    A fixture that replaces ``configured.load_task_evaluation`` leaves the name
+    unresolvable, and ``check()`` now refuses a name it cannot resolve -- a
+    misspelled plugin used to turn two checks off instead (the options check and
+    the evaluated-session half of the observation preflight, both of which
+    swallow the resolution failure). Production resolves through
+    ``resolve_task_evaluation`` on its way into the loader, so a stub that wants
+    its run checked rather than waved through has to answer there too.
+    """
+    class Entry:
+        def __init__(self):
+            self.name = name
+
+        def load(self):
+            return factory
+
+    monkeypatch.setattr("rsiplat.task_evaluation.resolve_task_evaluation",
+                        lambda given, options=None, *, package_root=None: (Entry(), dict(options or {})))
+
+
 @pytest.fixture
 def plugin(monkeypatch):
     created = []
@@ -52,6 +74,7 @@ def plugin(monkeypatch):
         created.append(FakeEvaluation(**options))
         return created[-1]
     monkeypatch.setattr(configured, "load_task_evaluation", load)
+    resolvable(monkeypatch, FakeEvaluation)
     return created
 
 

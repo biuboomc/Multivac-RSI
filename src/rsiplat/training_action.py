@@ -1,4 +1,5 @@
 """Agent-requested training jobs under frozen startup authority."""
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout,Future
 from dataclasses import replace,asdict
 import hashlib
@@ -38,7 +39,12 @@ class TrainingAction:
                  data_roots=('data',),fixed_inputs=None,max_data_bytes=268435456,
                  max_request_bytes=65536,max_parallel=1,allow_model_evolution=False,max_manifest_bytes=4194304,
                  max_terminal_bytes=8388608,restore_terminal=False,ledger=None,restore_running=False,recovery_host=None,
-                 failure_feedback='code',held_out_guard=None):
+                 failure_feedback='code',held_out_guard=None,sequence_bound=None):
+        if sequence_bound is not None and (not isinstance(sequence_bound,Mapping)
+                                           or type(sequence_bound.get('floor')) is not int
+                                           or sequence_bound['floor']<=0):
+            raise ValueError('training sequence bound must carry a positive integer floor')
+        self.sequence_bound=dict(sequence_bound) if sequence_bound is not None else None
         if type(restore_terminal) is not bool:raise ValueError('terminal restore selection must be boolean')
         if type(restore_running) is not bool or restore_running and (ledger is None or recovery_host is None):
             raise ValueError('running restoration requires the original Host and ledger')
@@ -226,6 +232,13 @@ class TrainingAction:
                 'manifest_sha256':state['manifest_sha256'],'terminal_sha256':state['terminal_sha256'],
                 'candidate':candidate,'parent':Candidate.from_dict(payload['parent']) if payload['parent'] else None,
                 'usage':state['usage'],'resource_receipts':state['resource_receipts'],'compute_bindings':state['compute_bindings'],
+                # Carried across the restore, because _project writes it only
+                # when the entry has it: a restored job that dropped the field
+                # would report no data_length_filter through train.status, and
+                # the next persist would erase it from the state file that
+                # still holds it. The same defect as the collected path, one
+                # level up.
+                'data_filter':state.get('data_length_filter'),
                 'future':future,'request':payload['request']}
         for entry in restored.values():
             base=entry['request'].get('base_job_id')
@@ -342,6 +355,10 @@ class TrainingAction:
         result['manifest_sha256']=entry['manifest_sha256']
         if entry.get('terminal_sha256') is not None:result['terminal_sha256']=entry['terminal_sha256']
         if entry.get('candidate') is not None:result['candidate']=entry['candidate'].to_dict()
+        # How much of the Agent's dataset did not fit the trainer's sequence
+        # length. Zero is the number this run expects, and a nonzero one is a
+        # fact about the submitted data that no other field carries.
+        if entry.get('data_filter') is not None:result['data_length_filter']=entry['data_filter']
         result['usage']=entry.get('usage')
         result['resource_receipts']=entry.get('resource_receipts',[])
         result['compute_bindings']=entry.get('compute_bindings',[])
@@ -413,6 +430,7 @@ class TrainingAction:
                 return self._project(existing)
             try:
                 plan=prepare_training_request(adapter,policy=policy,changes=body.get('changes',{}),
+                                              sequence_bound=self.sequence_bound,
                     model=model,data=data,artifacts=self.artifacts)
             except TrainingInputError as error:
                 raise TaskActionError('training data or recipe does not satisfy the adapter input contract: '+str(error)) from None
@@ -458,6 +476,14 @@ class TrainingAction:
                 try:result=adapter.collect(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'],lease=lid,request_id=request_id)
                 finally:capture.compute.release(lid)
             candidate=result.candidate if result.ok else None
+            # Read, not getattr with a default: every adapter's train and
+            # collect return a TrainResult, which declares data_filter, so a
+            # missing attribute means the field was renamed or dropped. With a
+            # None default that rename lands in the receipt as "no filter ran",
+            # which is the same shape as the collect_plan defect -- a value
+            # that quietly went away -- and the whole point of this field is
+            # that nobody has to take its absence on trust.
+            entry['data_filter']=result.data_filter
             state='completed' if result.ok else 'failed'
             if not result.ok:self._retain_failure(entry,result)
         except Exception as error:

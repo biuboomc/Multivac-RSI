@@ -80,8 +80,24 @@ def test_no_tracked_file_carries_a_site_value(profile):
 
 def test_the_script_and_this_test_agree_about_this_checkout():
     """One implementation, so a hook on a branch without this test still checks
-    the same thing. Disagreement here means the two have drifted apart."""
-    assert check.leaks(ROOT) == [], check.leaks(ROOT)[:10]
+    the same thing. Disagreement here means the two have drifted apart.
+
+    Asserted on the script's **decision**, not on ``leaks()``. ``leaks()`` returns
+    an empty list as soon as no profile yields a value, so on a machine with no
+    profile -- CI, somebody else's checkout -- this test was vacuously true while
+    the other test above skipped: the suite said nothing at all about site values
+    and read as if it had checked them. The script itself fails closed, so its
+    exit code is the thing worth agreeing with.
+    """
+    decision = check.main([str(ROOT), "--quiet"])
+    if site_profiles():
+        assert decision == 0, check.leaks(ROOT)[:10]
+        assert check.leaks(ROOT) == [], check.leaks(ROOT)[:10]
+    else:
+        # No profile: either this machine was never set up as a deployment (the
+        # script says so and exits 0) or it was and the profile is missing, which
+        # it refuses. Both are decisions; neither is an empty list.
+        assert decision in (0, 1)
 
 
 # ------------------------------------------------------------------ the hook

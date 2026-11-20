@@ -113,6 +113,23 @@ _OFFLINE = {'HF_HUB_OFFLINE': '1'}
 #: triton/runtime/cache.py -- after the dataset has loaded and the model is on
 #: the device, with the progress bar at 0/6. That is what the trl smoke hit.
 _TRITON_COMPAT = Path(__file__).parents[1] / 'runtime_compat' / 'triton_cache.py'
+#: Shipped as ``sitecustomize.py`` in the compat input, so that it runs at the
+#: start of every interpreter inside the unit -- including the one
+#: ``accelerate`` starts, which is where the training really happens. See its
+#: own docstring for the measurement that made this necessary.
+_FLA_COMPAT = Path(__file__).parents[1] / 'runtime_compat' / 'fla_device.py'
+#: One directory on ``PYTHONPATH`` carries both compat modules, and it ships on
+#: every run rather than only when the Triton cache manager is not native: the
+#: fla shim in it has nothing to do with the cache manager, and the process it
+#: has to reach is the one ``accelerate`` starts.
+#:
+#: One input rather than two because the two modules are one ``sitecustomize``
+#: and one cache manager, and a stable input list is easier to read in a plan.
+#: Two would now work: the training bootstrap substitutes bindings inside an
+#: env value (``rsiplat.training`` ``expand_env``), so ``'{input:a}:{input:b}'``
+#: expands. It does not do that anywhere else, which is why this is the only
+#: place a binding stands beside other text.
+_COMPAT_INPUT = 'compat'
 
 #: SFTTrainer's own accepted row shapes. ``dataset_text_field`` renames the
 #: last one, so the recipe's value is read rather than assumed.
@@ -121,7 +138,50 @@ _COMPLETION = ('completion',)
 #: Calls TRL's own console-script entry point. ``trl.cli`` is a package with no
 #: ``__main__``, so ``python -m trl.cli`` cannot run it, and ``main`` returns
 #: the subcommand's status rather than raising, so it has to be propagated.
-_RUN = '''import sys
+#:
+#: The program opens with one compatibility shim, and arms the one that runs
+#: in the process that actually trains.
+#:
+#: ``trl sft`` does not train here. Read off TRL 1.17.1's own source in the
+#: training image on 2026-11-19: ``trl.cli.main`` dispatches to
+#: ``TrainingCommand.run``, which calls
+#: ``cli.accelerate_launcher.launch_training_script`` ->  accelerate's
+#: ``launch_command`` -> ``simple_launcher``, and that is
+#: ``subprocess.Popen(cmd, env=current_env)``. So the prelude below patches
+#: *this* process, and ``RSI_TRL_FLA_SHIM`` tells the ``sitecustomize`` shipped
+#: in the compat input to patch the child, which is the one whose backward pass
+#: would otherwise die. Both are idempotent and both leave an existing
+#: ``torch.cpu.device`` alone.
+#:
+#: flash-linear-attention 0.4.1
+#: binds ``device_torch_lib = getattr(torch, device)`` *before* its own
+#: ``device = 'cuda' if device == 'cpu' else device`` correction runs, so that
+#: attribute stays ``torch.cpu``; its ``custom_device_ctx`` then calls
+#: ``torch.cpu.device(index)``, and torch 2.10 removed that name while
+#: ``torch.cuda.device`` remains. Every backward pass through a
+#: gated-delta-rule layer dies with ``AttributeError: module 'torch.cpu' has no
+#: attribute 'device'``. Measured on one H200 in the TRL+PEFT image on
+#: 2026-11-19: Qwen3.8-27B loads, a LoRA adapter attaches, the dataset decodes,
+#: the adapter saves and reloads, and the first training step fails there. The
+#: Qwen3.5 family is hybrid -- of 64 layers only 16 are full self-attention and
+#: the rest are linear-attention layers through fla -- so this is the main path
+#: for that family, not a corner.
+#:
+#: It lives here rather than in the Triton compat input because that input only
+#: ships when ``triton_cache_manager != 'native'`` while this defect is
+#: independent of the cache manager, and here it also cannot be shadowed by a
+#: ``sitecustomize`` the image happens to carry. An existing
+#: ``torch.cpu.device`` is left alone, so a torch that restores the name wins.
+#:
+#: Delete the shim once the image carries fla newer than 0.4.1 with that
+#: binding fixed, or a torch that defines ``torch.cpu.device`` again.
+_RUN = '''import os
+import sys
+os.environ['RSI_TRL_FLA_SHIM'] = '1'
+import torch
+_cpu = getattr(torch, 'cpu', None)
+if _cpu is not None and not hasattr(_cpu, 'device'):
+    _cpu.device = torch.cuda.device
 from trl.cli import main
 sys.exit(main(['sft','--config',sys.argv[1]]))
 '''
@@ -177,10 +237,25 @@ class TrlSftAdapter:
     command: tuple[str,...] | None = None
     env: Mapping[str,str] = field(default_factory=dict)
     triton_cache_manager: str = 'native'
+    #: How much of the dataset may be dropped for not fitting the recipe's
+    #: ``max_length`` before the job refuses to train. Zero -- any drop at all
+    #: is a refusal -- because a recipe whose sequence length is derived from
+    #: what the evaluation allows should have nothing to drop, so a drop is a
+    #: fact about the submitted data rather than routine trimming.
+    #: What a sample that does not fit the sequence length means for the
+    #: job: ``0.0`` refuses it, anything higher drops that fraction and
+    #: continues. ``None`` is "the configuration has not said", which is
+    #: refused rather than resolved -- see ``_length_filter``.
+    max_dropped_fraction: float | None = None
 
     def __post_init__(self):
         if self.triton_cache_manager not in ('native','same_directory'):
             raise ValueError('triton_cache_manager must be native or same_directory')
+        if self.max_dropped_fraction is not None:
+            if (type(self.max_dropped_fraction) not in (int,float)
+                    or not 0.0<=float(self.max_dropped_fraction)<=1.0):
+                raise ValueError('max_dropped_fraction is a fraction between 0 and 1')
+            object.__setattr__(self,'max_dropped_fraction',float(self.max_dropped_fraction))
         if not isinstance(self.version,str) or not self.version.strip():raise ValueError('TRL version must be pinned')
         if not isinstance(self.lease,LeaseSpec) or self.lease.role is not Role.TRAIN:raise ValueError('TRL requires a TRAIN resource request')
         pins=dict(self.dependencies)
@@ -199,18 +274,32 @@ class TrlSftAdapter:
 
     @property
     def plan_env(self):
-        if self.triton_cache_manager == 'native':
-            return self.env
-        # Same mechanism as the pinned-program adapter: the compat module
-        # travels as a frozen input and publishes every Triton cache artifact
-        # in one directory, so no rename crosses a directory boundary.
-        return freeze_json({**thaw_json(self.env),'PYTHONPATH':'{input:triton_compat}',
-                            'TRITON_CACHE_MANAGER':'triton_same_directory:SameDirectoryFileCacheManager'})
+        # The compat input ships unconditionally, because the fla shim in it has
+        # nothing to do with the Triton cache manager: it is on PYTHONPATH so
+        # that its ``sitecustomize`` runs in the process accelerate starts.
+        #
+        # So every run of this adapter now sets PYTHONPATH, including the ones
+        # that used to leave it alone. The bootstrap updates a copy of the
+        # unit's environment, so this *replaces* a PYTHONPATH the image set for
+        # itself rather than adding to it. An image that needs its own entries
+        # has to say so in the configuration's env, which is then kept behind
+        # ours.
+        configured = str(thaw_json(self.env).get('PYTHONPATH') or '').strip()
+        # Ours first: the sitecustomize in it has to be the one ``site`` finds,
+        # and it chains to whatever other one is further along the path.
+        compat = '{input:'+_COMPAT_INPUT+'}'
+        environment = {**thaw_json(self.env),
+                       'PYTHONPATH':compat if not configured else compat+':'+configured}
+        if self.triton_cache_manager != 'native':
+            # Same mechanism as the pinned-program adapter: the compat module
+            # travels as a frozen input and publishes every Triton cache artifact
+            # in one directory, so no rename crosses a directory boundary.
+            environment['TRITON_CACHE_MANAGER'] = 'triton_same_directory:SameDirectoryFileCacheManager'
+        return freeze_json(environment)
 
     @property
     def input_names(self):
-        return {'model','data','recipe',
-                *(() if self.triton_cache_manager == 'native' else ('triton_compat',))}
+        return {'model','data','recipe',_COMPAT_INPUT}
 
     def capabilities(self):
         # `trl sft` only. TRL's DPO, GRPO, KTO, RLOO and reward trainers are
@@ -244,6 +333,57 @@ class TrlSftAdapter:
     def _output_is_full_model(self,recipe):
         return not bool(recipe.get('use_peft'))
 
+    def _length_filter(self,recipe):
+        """The sequence-length filter this recipe implies, or None.
+
+        A recipe with no ``max_length`` states no sequence length, and there is
+        then nothing to measure a sample against: SFTTrainer's own default
+        applies and this adapter does not guess at it. A recipe that does state
+        one gets every row measured with the unit's tokenizer and chat template
+        before the trainer starts.
+        """
+        if 'max_length' not in recipe:
+            # Refused, not defaulted. "SFTTrainer's own default applies" is a
+            # true sentence about a configuration that trains with silent
+            # truncation, which is the thing this filter exists to prevent --
+            # so a recipe that leaves the length to the library is the one
+            # configuration that most needs to be stopped, not the one that
+            # needs no filter. Every committed trl path states it already.
+            raise TrainingInputError(
+                'a trl recipe has to state max_length: without it SFTTrainer truncates at its '
+                'own default, truncation removes the end of the sequence, which is the part '
+                'being learned, and nothing in the run reports it')
+        value=recipe['max_length']
+        if type(value) is not int or value<=0:
+            # Stated but unusable. 65536.0 is a number in JSON and not a
+            # sequence length, and the old behaviour here -- no filter, no
+            # complaint -- meant a recipe that looked as if it bounded its
+            # samples was trained with TRL's silent truncation instead. A
+            # configuration error, refused where configurations are read.
+            raise TrainingInputError(
+                'max_length states this recipe\'s sequence length, so it must be a positive '
+                'integer; ' + repr(value) + ' leaves the trainer truncating at its own default '
+                'with nothing measuring the samples against it')
+        if self.max_dropped_fraction is None:
+            # The two answers are not interchangeable and the platform cannot
+            # pick between them. 0.0 fails the job on the first sample that
+            # does not fit: right when a drop means the submission is
+            # malformed. A positive fraction drops those samples, counts them
+            # in the receipt and trains on the rest: right when a drop is
+            # expected and the remainder is still the dataset. Defaulting to
+            # either one answers a question about this run's data that only its
+            # configuration knows, and the old default (0.0) quietly answered
+            # "fail" on every committed path while what was asked for was
+            # "drop and count".
+            raise TrainingInputError(
+                'this trl configuration states max_length ' + str(value) + ' but not '
+                'max_dropped_fraction, so it has not said what a sample that does not fit '
+                'means: 0.0 refuses the job, a positive fraction drops that share of the '
+                'samples, counts them in the receipt and trains on the rest')
+        return {'dataset_input':'data','tokenizer_input':'model','max_length':value,
+                'text_field':self._text_field(recipe),
+                'max_dropped_fraction':self.max_dropped_fraction}
+
     def prepare(self,*,model: ArtifactRef,data: ArtifactRef,recipe: Mapping[str,object],artifacts):
         if not isinstance(model,ArtifactRef) or not model.is_dir:
             raise ValueError('TRL requires a model directory artifact')
@@ -273,14 +413,19 @@ class TrlSftAdapter:
         document=json.dumps(prepared,ensure_ascii=False,allow_nan=False)
         ref=artifacts.add_text(document,'trl_recipe.json')
         inputs={'model':model,'data':data,'recipe':ref}
-        if self.triton_cache_manager != 'native':
-            with tempfile.TemporaryDirectory() as staging:
-                compat=Path(staging)/'triton_compat'
-                compat.mkdir()
+        with tempfile.TemporaryDirectory() as staging:
+            compat=Path(staging)/_COMPAT_INPUT
+            compat.mkdir()
+            # ``site`` imports this by name at the start of every interpreter
+            # in the unit; it chains to the image's own sitecustomize and only
+            # touches torch when the program armed it.
+            (compat/'sitecustomize.py').write_bytes(_FLA_COMPAT.read_bytes())
+            if self.triton_cache_manager != 'native':
                 (compat/'triton_same_directory.py').write_bytes(_TRITON_COMPAT.read_bytes())
-                inputs['triton_compat']=artifacts.add_path(compat,'triton_compat')
+            inputs[_COMPAT_INPUT]=artifacts.add_path(compat,_COMPAT_INPUT)
         return TrainingPlan('trl','sft',inputs,self.command,self.lease,
             json_inputs=('recipe',),python=self.python,env=self.plan_env,dependencies=self.dependencies,
+            length_filter=self._length_filter(prepared),
             metadata={'recipe_sha256':ref.sha256,
                       'output_format':'hf-full-model' if self._output_is_full_model(prepared) else 'peft-adapter'})
 
@@ -307,6 +452,8 @@ class TrlSftAdapter:
             raise ValueError('training recipe managed paths or flags were rebound')
         if set(body)&set(_REFUSED) or 'env' in body:
             raise ValueError('training recipe reintroduced a refused field')
+        if thaw_json(plan.length_filter) != self._length_filter(body):
+            raise ValueError('training sequence-length filter differs from the selected environment')
         if plan.metadata.get('output_format')!=('hf-full-model' if self._output_is_full_model(body) else 'peft-adapter'):
             raise ValueError('training recipe PEFT selection differs from the declared output format')
 

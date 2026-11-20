@@ -68,6 +68,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from rsiplat.agent_driver import COULD_NOT_BILL  # noqa: E402
+from rsiplat.launch_readiness import item_statuses  # noqa: E402
 from rsiplat.site_profile import bind_values, load_site, rjob_options  # noqa: E402
 from rsiplat.snapshot_metadata import differences as metadata_differences  # noqa: E402
 from rsiplat.snapshot_metadata import generated_files as metadata_files  # noqa: E402
@@ -617,22 +618,55 @@ def resolve_site(explicit: Path | None, repo: Path | None = None) -> Path:
 MISSING_SITE_VALUE = re.compile(r"(\{[a-z_:]+\}|\{site:[A-Za-z0-9_]+\}) needs the site profile's ([A-Za-z0-9_.]+)")
 
 
+def check_report(log_text: str) -> dict:
+    """The controller's own ``--check-plugins`` report: the last JSON line it printed."""
+    for line in reversed(log_text.splitlines()):
+        if line.startswith("{"):
+            try:
+                report = json.loads(line)
+            except ValueError:
+                return {}
+            return report if isinstance(report, dict) else {}
+    return {}
+
+
 def check_warnings(log_text: str) -> list[str]:
     """``launch_readiness.warnings`` from the controller's ``--check-plugins`` report, if it gave any.
 
     A passing check can still warn (the worst case added up past a ceiling);
     its log goes away with the staging directory, so the summary carries them.
     """
-    for line in reversed(log_text.splitlines()):
-        if line.startswith("{"):
-            try:
-                report = json.loads(line)
-            except ValueError:
-                return []
-            readiness = report.get("launch_readiness") if isinstance(report, dict) else None
-            warnings = readiness.get("warnings") if isinstance(readiness, dict) else None
-            return [str(item) for item in warnings] if isinstance(warnings, list) else []
-    return []
+    readiness = check_report(log_text).get("launch_readiness")
+    warnings = readiness.get("warnings") if isinstance(readiness, dict) else None
+    return [str(item) for item in warnings] if isinstance(warnings, list) else []
+
+
+#: Report keys that say something about the run without refusing it. The
+#: controller prints them at the top level of its ``--check-plugins`` report (and
+#: ``ignored_agent_env`` to its stderr as well), which is exactly as far as they
+#: got: neither is a readiness finding, so neither was in the summary, and both
+#: went away with the staging directory.
+CHECK_NOTES = ("ignored_agent_env", "observation_digest")
+
+
+def check_notes(log_text: str) -> dict:
+    """The report keys that report without refusing, kept with the summary."""
+    report = check_report(log_text)
+    return {key: report[key] for key in CHECK_NOTES if key in report}
+
+
+def check_items(log_text: str) -> dict:
+    """What each readiness item proved, since the report dies with the staging directory.
+
+    ``check_ok`` is the check subprocess's exit code and nothing else. The
+    controller's report does carry every readiness finding, but only the warnings
+    were ever read out of it -- so a sweep over the examples could say that N
+    check subprocesses exited 0 and nothing more: an item that was skipped, that
+    ran over an empty set, or that was not in the report at all read exactly like
+    one that passed.
+    """
+    readiness = check_report(log_text).get("launch_readiness")
+    return item_statuses(readiness) if isinstance(readiness, dict) else {}
 
 
 def configuration_failure(args, commit: str, snap: Path, error: ValueError) -> dict:
@@ -756,9 +790,15 @@ def main(argv=None) -> int:
                    "launch": str(launch_dir / "launch.json"), "check_ok": checked.returncode == 0,
                    "parent_run": args.parent_run, "patches": args.patch, "from_node": args.from_node,
                    "recorded": False, **storage, **caller}
-        warnings = check_warnings((stage / "check.log").read_text(encoding="utf-8", errors="replace"))
+        check_text = (stage / "check.log").read_text(encoding="utf-8", errors="replace")
+        warnings = check_warnings(check_text)
         if warnings:
             summary["check_warnings"] = warnings
+        # Always, passing or not: this is the only place the per-item result survives.
+        summary["check_items"] = check_items(check_text)
+        notes = check_notes(check_text)
+        if notes:
+            summary["check_notes"] = notes
         if checked.returncode != 0 or args.check_only:
             # Nothing is kept, so the run id is still free -- which is also why a
             # failed check reports its own last lines here: its log goes with it.

@@ -1,0 +1,22 @@
+{
+  "task_setup": {
+    "options": {
+      "evaluation": {
+        "options": {
+          "max_steps": 50,
+          "history_steps": 3,
+          "model_max_tokens": 16384,
+          "temperature": 1.0,
+          "top_p": 0.95,
+          "top_k": 20,
+          "min_p": 0.0,
+          "presence_penalty": 0.0,
+          "serve": {
+            "thinking": true,
+            "context": 131072
+          }
+        }
+      }
+    }
+  }
+}

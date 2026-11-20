@@ -115,6 +115,10 @@
     "options": {
       "evaluation": {
         "plugin": "checked-plan-weights",
+        "training_sequence_bound": {
+          "prompt_headroom_tokens": 8192,
+          "note": "the prompt one AISLE episode may hand the candidate. Declared, not derived: nothing in the platform can confirm it covers the prompts this evaluation really sends, so the length filter's dropped count is the evidence after the fact -- a high dropped fraction means this number is too small. The completion cap is not declared here: it is read from candidate_transport.options.max_output_tokens, which the declared-api-limits bounds plugin enforces."
+        },
         "options": {
           "evaluator_compute": {
             "backend": "rjob",
@@ -378,6 +382,7 @@
   "training": {
     "adapter_config": {
       "adapter": "trl",
+      "max_dropped_fraction": 0.0,
       "version": "1.17.1",
       "triton_cache_manager": "same_directory",
       "python": "/usr/bin/python3",

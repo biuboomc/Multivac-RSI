@@ -111,12 +111,17 @@ def test_release_waits_for_stream_to_finish_accounting(gpu_host,monkeypatch):
     def release():compute.release(lease);released.set()
     thread=threading.Thread(target=release);thread.start()
     try:
-        assert waiting.wait(30),'the release reached the lease lock and found it held'
+        assert waiting.wait(60),'the release reached the lease lock and found it held'
         assert not released.is_set(),'so it cannot have got any further'
         list(stream)
-        assert released.wait(30),'and it goes through once the stream has settled'
+        # Waited for, not polled after a fixed join: the assertion is that
+        # draining the stream is what lets the release finish, not that it
+        # finishes inside a couple of seconds. On a loaded machine it does not,
+        # and this test failed in the 2026-11-19 suite with the behaviour
+        # underneath it correct -- hence 60 rather than 30.
+        assert released.wait(60),'and it goes through once the stream has settled'
     finally:
-        thread.join(30)
+        thread.join(60)
     assert gpu_host.budget.remaining().llm_tokens==gpu_host.task.budget.llm_tokens-2
 
 
