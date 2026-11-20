@@ -641,6 +641,20 @@ def check_warnings(log_text: str) -> list[str]:
     return [str(item) for item in warnings] if isinstance(warnings, list) else []
 
 
+#: Report keys that say something about the run without refusing it. The
+#: controller prints them at the top level of its ``--check-plugins`` report (and
+#: ``ignored_agent_env`` to its stderr as well), which is exactly as far as they
+#: got: neither is a readiness finding, so neither was in the summary, and both
+#: went away with the staging directory.
+CHECK_NOTES = ("ignored_agent_env", "observation_digest")
+
+
+def check_notes(log_text: str) -> dict:
+    """The report keys that report without refusing, kept with the summary."""
+    report = check_report(log_text)
+    return {key: report[key] for key in CHECK_NOTES if key in report}
+
+
 def check_items(log_text: str) -> dict:
     """What each readiness item proved, since the report dies with the staging directory.
 
@@ -782,6 +796,9 @@ def main(argv=None) -> int:
             summary["check_warnings"] = warnings
         # Always, passing or not: this is the only place the per-item result survives.
         summary["check_items"] = check_items(check_text)
+        notes = check_notes(check_text)
+        if notes:
+            summary["check_notes"] = notes
         if checked.returncode != 0 or args.check_only:
             # Nothing is kept, so the run id is still free -- which is also why a
             # failed check reports its own last lines here: its log goes with it.

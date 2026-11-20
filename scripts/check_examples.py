@@ -66,6 +66,9 @@ def main(argv=None) -> int:
         if summary.get("check_warnings"):
             # A passing check may still warn (``launch_readiness.warnings``).
             row["warnings"] = summary["check_warnings"]
+        if summary.get("check_notes"):
+            # Said, not refused: ignored agent env, the observation digest.
+            row["notes"] = summary["check_notes"]
         if not ok:
             row["tail"] = (summary.get("check_tail")
                            or [line for line in (done.stderr or done.stdout).splitlines() if line.strip()][-5:])
