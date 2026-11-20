@@ -1791,3 +1791,39 @@ def test_a_shown_command_keeps_its_words_and_loses_its_credentials(monkeypatch):
     for kept in ("TOKENIZERS_PARALLELISM=false", "PYTHONPATH=/job/compat",
                  "sort_keys=True", "--max-tokens 4096"):
         assert kept in shown, kept
+
+
+def test_the_child_prompt_names_what_each_number_opens(tmp_path, monkeypatch):
+    """With two children the prompt offered "[1-2]" and nothing said which was
+    which: the names were written to the status line one over the other, and
+    the prompt was asked before the screen was drawn again."""
+    from rsiplat.child_runs import child_run_id, child_runs
+    from rsiplat.runs import child_choices
+
+    run = layered_run(tmp_path)
+    for name in ("l001-abc", "l001-def"):
+        child = run / "children" / name / "run"
+        write(child / "control/run_config.json", {"package": "/x/rsi_layer"})
+        journal(child / "ledger.jsonl", [{"ts": 10.0, "kind": "note", "wall_s": 0.0}])
+    found = child_runs(run)
+    assert len(found) == 2
+    names = [child_run_id(run, child) for child in found]
+    assert len(set(names)) == 2
+    assert child_choices(run, found) == [f"   1  {names[0]}", f"   2  {names[1]}"]
+
+    console = Console(tmp_path, tmp_path, quiet_s=0.0)
+    console.message = ""
+    screen = Screen(height=20, width=100)
+    asked = []
+
+    def ask(window, prompt):
+        asked.append((prompt, dict(window.lines)))
+        return "2"
+
+    monkeypatch.setattr(console, "ask", ask)
+    opened = console.choose_child(screen, read_facts(run))
+    prompt, drawn = asked[0]
+    assert prompt == "child to open [1-2]:"
+    lines = [line.rstrip() for line in drawn.values()]
+    assert f"   1  {names[0]}" in lines and f"   2  {names[1]}" in lines
+    assert opened.path == found[1]

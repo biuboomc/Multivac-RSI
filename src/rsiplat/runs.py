@@ -304,6 +304,16 @@ def fit_hints(parts, width: int) -> str:
     return SEPARATOR.join(kept)[:room]
 
 
+def child_choices(parent: Path, found) -> list:
+    """One line per child a run can be descended into: its number, then its id.
+
+    The id is the one ``child_runs.child_run_id`` gives, which is also what the
+    page's journal view takes, so the two consoles name a child the same way.
+    """
+    from rsiplat.child_runs import child_run_id
+    return [f"  {index:>2}  {child_run_id(parent, child)}" for index, child in enumerate(found, 1)]
+
+
 class Palette:
     """Named colours, and the same names as plain attributes where there are none.
 
@@ -1774,8 +1784,16 @@ class Console:
         if len(found) == 1:
             chosen = found[0]
         else:
-            for index, child in enumerate(found, 1):
-                self.message = f"[{index}/{len(found)}] {child_run_id(facts.path, child)}"
+            # Each number beside what it opens, drawn above the prompt. The
+            # names used to be assigned to the status line one after another,
+            # each replacing the last, and the prompt was asked before any
+            # redraw -- so it offered "[1-2]" and never said which was which.
+            height, width = window.getmaxyx()
+            lines = child_choices(facts.path, found)[:max(0, height - 2)]
+            top = max(0, height - 1 - len(lines))
+            for offset, text in enumerate(lines):
+                put(window, top + offset, 0, text[:width - 1].ljust(width - 1),
+                    self.ink("accent", curses.A_BOLD))
             answer = self.ask(window, f"child to open [1-{len(found)}]:").strip()
             if not answer.isdigit() or not 1 <= int(answer) <= len(found):
                 self.message = "cancelled"
