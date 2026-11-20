@@ -22,6 +22,16 @@ fixture命令/metadata，不代表实际LlamaFactory、MiniCPM或GPU已验收。
 适配器构造计划时不带这个字段，于是 `TrainService._length_filter_note` 对它们返回
 `None`——**不是丢了零条，是从未度量**。
 
+收据这一层**分得清**这两者，而且是故意分清的：从未度量是 `data_length_filter`
+**字段缺席**，丢了零条是 `{kept: N, dropped: 0}`，两者不同形，并有一条提交了的对照测试
+钉着（`tests/test_training_agent_entry.py::test_a_job_whose_plan_declares_no_filter_reports_no_count`，
+注释写明"absent is not measured 0"）。
+
+**但缺席的原因不在收据里**：读到没有 `data_length_filter` 的人，无法区分"这个适配器
+根本不度量"和"这份计划恰好没声明过滤器"，除非他另外知道跑的是哪个适配器。这同样是
+范围声明：若 `trl` 是往后唯一用于权重运行的适配器，这件事写在这里让人读到即可，不必
+在收据里补。
+
 所以："超长样本丢弃并计数、不截断"这条规矩，以及拒绝 `assistant_only_loss` /
 `packing` / `chat_template_path` / `skip_prepare_dataset` / `eos_token` 这类会改变一条样本
 渲染长度的字段，**走另外四个适配器的训练运行都不受其保护**。它们的同类开关没有任何
