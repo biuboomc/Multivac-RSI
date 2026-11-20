@@ -257,7 +257,15 @@ EXAMPLE_V4 = ("192.0.2.", "198.51.100.", "203.0.113.")
 #: The first /24 of each RFC 1918 range is this repository's example
 #: convention: 10.0.0.x is what every sample config and test uses. The rest of
 #: those ranges is somebody's actual network, which is the thing being guarded.
-EXAMPLE_PRIVATE = ("10.0.0.", "172.16.0.", "192.168.0.")
+EXAMPLE_PRIVATE = ("10.0.0.", "172.16.0.", "192.168.0.",
+                   # The first /24 of the carrier-grade NAT range, on the same
+                   # convention as the three above. It earns a place because
+                   # which range an address sits in is sometimes the thing being
+                   # tested: tests/test_osworld_model_endpoint_direct.py asserts
+                   # that EgressProxy keeps loopback, private and carrier-grade
+                   # ranges direct, and an example for that case cannot be
+                   # 203.0.113.x without changing what is measured.
+                   "100.64.0.")
 #: Addresses that name no host: loopback, "any", and broadcast.
 NON_HOSTS = ("127.", "0.0.0.0", "255.255.255.255")
 #: A range written with its own canonical prefix length names the range itself,
@@ -283,11 +291,6 @@ ALLOWED_ADDRESSES = {
     # the only example address that is both published as an example and
     # routable, so it is the only one that test can use.
     "93.184.216.34",
-    # The first host of RFC 6598 carrier-grade NAT space. Tests assert that the
-    # range is bypassed, and a range cannot be tested without an address in it.
-    # Any *other* address in 100.64/10 is flagged, which is the case that
-    # matters: this deployment's own machines live there.
-    "100.64.0.1",
 }
 #: Host-name suffixes that name no organization: reserved for documentation
 #: (RFC 2606, RFC 6761) or generic cluster-internal naming.
