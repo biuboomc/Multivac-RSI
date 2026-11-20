@@ -92,9 +92,68 @@ from rsiplat.training import TrainingCapabilities, TrainingInputError, TrainingP
 #: Recipe fields the adapter binds; a recipe that sets one is refused.
 _MANAGED = ('model_name_or_path', 'dataset_name', 'output_dir', 'push_to_hub')
 
-#: Refused outright: TRL reads this instead of the bound dataset, and warns
-#: rather than failing, so the verified input would simply go unused.
-_REFUSED = ('datasets',)
+#: Refused outright. The first reads a dataset of its own instead of the bound
+#: one, warning rather than failing, so the verified input would simply go
+#: unused. The rest share one property: each changes **what one sample's length
+#: is**, or what ``max_length`` means -- and the platform's filter measures the
+#: length itself, with this unit's tokenizer and chat template, to decide what
+#: is dropped and counted. A field that moves the length without moving the
+#: measurement turns "dropped: 0" into a sentence about a different dataset.
+#:
+#: * ``chat_template_path`` / ``assistant_only_loss``: both make TRL tokenize
+#:   with a template other than the tokenizer's own. ``assistant_only_loss``
+#:   looks harmless -- it selects which tokens carry loss -- but TRL swaps in
+#:   ``get_training_chat_template()`` when the template has no generation
+#:   markers, and Qwen3's training variant is not the same text: it drops the
+#:   "only the last query's thinking" condition and **always includes the
+#:   thinking block**. Measured on a four-message conversation whose earlier
+#:   turn carries 4000 characters of thinking: 4195 characters rendered by
+#:   ``qwen3.jinja`` against 8214 by ``qwen3_training.jinja``, +4019, one
+#:   ``</think>`` against two. A multi-turn sample with four 8k thinking turns
+#:   would measure roughly 32k tokens short, pass as fitting, and be truncated
+#:   from the end -- which removes the answer being learned, while the receipt
+#:   says nothing was dropped. Both weights configurations target Qwen3.
+#: * ``packing``: ``max_length`` becomes the packed chunk length, so the number
+#:   the filter compares against stops being one sample's bound.
+#: * ``skip_prepare_dataset``: the rows reach the trainer already tokenized, so
+#:   what the filter measured and what TRL trains on are no longer the same
+#:   thing.
+#: * ``eos_token``: TRL appends EOS *before* truncating (non-conversational
+#:   rows), so a row measured at exactly ``max_length`` loses its EOS. Narrow --
+#:   it needs that one value -- and reachable today, because
+#:   ``aisle_color_001_self_weights`` sets ``max_length`` to exactly its floor.
+#:   The measurement fix (count +1 on the text and prompt+completion paths) is
+#:   the real answer; refusing a *custom* EOS keeps a second variable out of it
+#:   meanwhile.
+#:
+#: None of these is reachable today: all five are zero hits across ``src/`` and
+#: every committed configuration, and ``TrainingRecipePolicy.apply`` refuses a
+#: pointer outside ``mutable_fields``, whose widest committed scope is
+#: ``/max_length``. This closes a gap in the refusal list, whose only reachable
+#: path is the next hand-written configuration. Whoever wants one of them adds
+#: the matching support to the filter's ``Measure`` -- for
+#: ``assistant_only_loss`` that means measuring with TRL's own
+#: ``get_training_chat_template`` result.
+_REFUSED = ('datasets', 'chat_template_path', 'assistant_only_loss', 'packing',
+            'skip_prepare_dataset', 'eos_token')
+
+#: One clause each, so a refusal says which field and why rather than naming a
+#: list. An author who set one of these wanted something; the clause is what
+#: tells them whether to drop it or to add the measurement it needs.
+_REFUSED_WHY = {
+    'datasets': 'TRL would ignore the bound dataset input and read this instead, warning '
+                'rather than failing, so the verified input would go unread',
+    'chat_template_path': 'the samples would be tokenized with a template the filter did not '
+                          'measure with',
+    'assistant_only_loss': 'TRL switches to get_training_chat_template(), and a model whose '
+                           'training template differs -- Qwen3 always includes the thinking block '
+                           'there -- renders longer than the filter measured',
+    'packing': 'max_length becomes the packed chunk length, so it stops being one sample\'s bound',
+    'skip_prepare_dataset': 'the rows reach the trainer already tokenized, so what was measured and '
+                            'what is trained on are no longer the same thing',
+    'eos_token': 'TRL appends EOS before truncating, so a row measured at exactly max_length loses '
+                 'its EOS; the filter counts no drop for it',
+}
 
 #: Extensions ``datasets`` has a packaged builder for and this adapter checks a
 #: record out of. A directory may hold several; the first by name is read.
@@ -394,9 +453,15 @@ class TrlSftAdapter:
         if not isinstance(recipe,Mapping):raise ValueError('TRL recipe must be an object')
         prepared=thaw_json(freeze_json(recipe))
         if set(prepared)&set(_MANAGED):raise TrainingInputError('model, dataset, output and hub fields are bound by the adapter')
-        if set(prepared)&set(_REFUSED):
-            raise TrainingInputError('the datasets field makes TRL ignore the bound dataset input; '
-                                     'name the rows in the dataset file instead')
+        refused=sorted(set(prepared)&set(_REFUSED))
+        if refused:
+            raise TrainingInputError(
+                'this trl recipe sets '+', '.join(refused)+', which this adapter refuses: '
+                +'; '.join(_REFUSED_WHY[name] for name in refused)
+                +'. Refused rather than ignored: the platform measures every sample against '
+                 'max_length with this unit\'s tokenizer and chat template to decide what is '
+                 'dropped and counted, so a field that moves a sample\'s length without moving '
+                 'that measurement turns the drop count into a statement about another dataset')
         # TrlParser pops `env` from the config and exports every key in it, so
         # a recipe could otherwise set environment the plan never declared.
         if 'env' in prepared:
