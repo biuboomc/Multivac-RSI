@@ -385,3 +385,88 @@ def test_input_contract_rejection_tells_the_agent_what_to_fix(entry, info, messa
     assert not response['ok'] and 'input contract' in json.dumps(response) and message in json.dumps(response)
     assert 'private diagnostics' not in json.dumps(response)
     assert not action._jobs and not host.gateway._live
+
+
+# ---- the drop count, under the name its readers read ------------------------
+#: What the filter writes into /job/training/length_filter.json, trimmed to the
+#: fields a reader acts on. Its shape is pinned by tests/test_training_length_filter.py;
+#: what is pinned here is that it arrives, under this name, at all three places
+#: that claim to carry it.
+DROP_NOTE={'max_length':64,'samples':10,'kept':9,'longest_sample_tokens':70,
+           'max_dropped_fraction':0.5,'rebound':True,
+           'dropped_over_length':{'count':1,'fraction':0.1,'longest_dropped_tokens':70,
+                                  'rows':[{'file':'train.json','row':3,'tokens':70}]}}
+
+
+def _reporting_the_note(monkeypatch):
+    """Make the training service report a filter note, whatever the fixture trains.
+
+    The CPU protocol fixture declares no length filter, so nothing downstream of
+    it would ever carry a count; patching the one method that fetches the note
+    puts the plumbing under test without pretending this fixture tokenizes
+    anything.
+    """
+    from rsiplat.services import TrainService
+    monkeypatch.setattr(TrainService,'_length_filter_note',
+                        lambda self,plan,lease:dict(DROP_NOTE))
+
+
+def test_the_drop_count_reaches_the_status_the_state_file_and_the_restore(entry,monkeypatch):
+    """"The platform writes the count" is the whole reason the Agent is not asked to.
+
+    The count travels three hops -- the service's result, the job's state file,
+    and ``train.status`` -- and the field is renamed on the way
+    (``data_filter`` inside, ``data_length_filter`` out). Before this test no
+    test named ``data_length_filter`` at all: the shipped tests stopped at the
+    service's own return value, one hop short of every reader. A missed
+    assignment on any later hop, or a rename of the key, would have left a
+    receipt that says nothing while every test stayed green -- which is the
+    defect this run already hit once (a renamed drop-count field) and the
+    reason the 27B weights gate asks for the platform to carry the number.
+    """
+    host,action,cli,write=entry
+    _reporting_the_note(monkeypatch)
+    write('request.json')
+    cli('submit','--path','request.json','--request-id','counted')
+    finished=cli('wait','counted','--timeout','30')['result']
+    assert finished['state']=='completed'
+    # Hop 3: what the Agent is handed.
+    assert finished['data_length_filter']==DROP_NOTE
+    assert cli('status','counted')['result']['data_length_filter']==DROP_NOTE
+    # Hop 2: sealed with the rest of the body, so a later persist cannot lose it.
+    persisted=json.loads((action.root/'counted/state.json').read_text())
+    assert persisted['data_length_filter']==DROP_NOTE
+    # Hop 2 -> 3 across a controller restart: the restore carries the field, and
+    # the projection of the restored entry still reports it.
+    snapshots=action.evidence.terminal_snapshots(artifacts=host.artifacts,ledger=host.ledger)
+    restored=action.validate_retained_snapshots(snapshots,adapter=action.adapter,adapters=action.adapters,
+        policy=action.policy,policies=action.policies or None,
+        allow_model_evolution=action.allow_model_evolution)
+    assert restored['counted']['data_filter']==DROP_NOTE
+    assert action._project(restored['counted'])['data_length_filter']==DROP_NOTE
+
+
+def test_a_failed_job_still_carries_the_count_that_explains_it(entry,prepared,monkeypatch):
+    """The case the count explains best is the job that did not finish."""
+    host,action,cli,write=entry
+    _reporting_the_note(monkeypatch)
+    script=prepared[3]
+    script.write_text(script.read_text().replace("output/'model.safetensors'","output/'adapter_model.safetensors'"))
+    action.fixed_inputs={'fixture':host.artifacts.add_path(script.parent)}
+    write('request.json')
+    cli('submit','--path','request.json','--request-id','shortfall')
+    result=cli('wait','shortfall')['result']
+    assert result['state']=='failed'
+    assert result['data_length_filter']==DROP_NOTE
+    assert json.loads((action.root/'shortfall/state.json').read_text())['data_length_filter']==DROP_NOTE
+
+
+def test_a_job_whose_plan_declares_no_filter_reports_no_count(entry):
+    """The control: the field is absent rather than zero, and absent is not "measured 0"."""
+    host,action,cli,write=entry
+    write('request.json')
+    cli('submit','--path','request.json','--request-id','unfiltered')
+    finished=cli('wait','unfiltered','--timeout','30')['result']
+    assert finished['state']=='completed'
+    assert 'data_length_filter' not in finished
+    assert 'data_length_filter' not in json.loads((action.root/'unfiltered/state.json').read_text())
