@@ -109,17 +109,20 @@ python3 -m pytest                            # the full suite
 python3 -m rsiplat.run_config examples/run_configs/library_arc_cpu.json --check   # check a configuration; nothing is launched
 ```
 
-Point the platform at your site — one file per machine, outside every checkout — and launch:
+Point the platform at your site — one file per machine, outside every checkout — and launch. That file is the only
+copy of your site's real values, so the copy below refuses to replace one that exists:
 
 ```bash
-mkdir -p ~/.config/rsiplat && cp examples/sites/example.json ~/.config/rsiplat/site.json   # fill in your site's values
+mkdir -p ~/.config/rsiplat
+cp -n examples/sites/example.json ~/.config/rsiplat/site.json   # -n: never overwrites a site file you already have; then fill in your values
 python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run --check-only   # checks everything, starts nothing
 python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run
 ```
 
-Watch it:
+Watch it (in a new shell, set `PYTHONPATH=src` again — every `python3 -m rsiplat…` command on this page needs it):
 
 ```bash
+export PYTHONPATH=src
 python3 -m rsiplat.runs                                                                                     # the run console, in the terminal
 python3 -m rsiplat.monitoring.server --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765    # read-only web console, 127.0.0.1 only
 ```
