@@ -1,78 +1,221 @@
-"""The training sequence length covers what the evaluation allows.
+"""Training length has to hold one sample: prompt headroom + output cap.
 
-The Agent may raise its own ``max_length``; lowering it is what this stops. An
-episode the evaluation allows that no longer fits is dropped by the length
-filter, and under a nonzero drop threshold the run trains on what is left --
-the samples that go are the longest ones, which are the hard ones. So a subject
-able to lower this bound can remove the part of its own measurement it does
-worst on, and the count in the receipt records that rather than preventing it.
+The user's 2026-11-19 decision, revised: a training ``max_length`` covers the
+prompt the evaluation may send plus the completion it may generate -- not the
+served context. ``max_context`` is what a multi-turn session accumulates to
+over many exchanges, while one training sample is one prompt and one reply, and
+a 27B model cannot be trained at 131072 on a single H200 (the logits alone are
+40-80 GiB). A floor set at the context was a floor no run on this hardware
+could satisfy.
 
-The bound is a floor the evaluation sets (the user's 2026-11-19 decision:
-training length covers the whole episode the evaluation allows), so it is
-checked in two places that are genuinely different paths: the launch check,
-which sees the configuration the run starts with, and the submission path,
-where ``mutable_fields`` is applied and which never comes through the launch
-check.
+The Agent may raise its own ``max_length``; lowering it is what this stops. A
+sample that no longer fits is dropped by the length filter, and under a nonzero
+drop threshold the run trains on what is left -- the samples that go are the
+longest ones, which are the hard ones. So a subject able to lower this bound can
+remove the part of its own measurement it does worst on, and the count in the
+receipt records that rather than preventing it.
+
+Checked in two places that are genuinely different paths: the launch check,
+which sees the configuration the run starts with, and the submission path, where
+``mutable_fields`` is applied and which never comes through the launch check.
 """
 import json
+from pathlib import Path
 
 import pytest
 
 from rsiplat.training import (TrainingInputError, TrainingRecipePolicy,
-                              check_training_sequence_length, evaluation_sequence_floor,
+                              check_training_sequence_length, evaluation_training_bound,
                               prepare_training_request)
 from test_trl_training import RECIPE, prepared  # noqa: F401
 
+CONFIGS = Path(__file__).resolve().parents[1] / "examples/run_configs"
 
-# ------------------------------------------------------- what states the bound
-def test_the_bound_comes_from_the_evaluation_s_own_configuration():
-    assert evaluation_sequence_floor({"serve": {"context": 65536}}) == 65536
-    assert evaluation_sequence_floor({"serve": {"max_model_len": 8192}}) == 8192
-    assert evaluation_sequence_floor({"context": 4096}) == 4096
-    assert evaluation_sequence_floor({"max_model_len": 2048}) == 2048
+#: An AISLE-shaped evaluation: the cap is the one declared-api-limits enforces.
+AISLE = {"candidate_transport": {"options": {"max_output_tokens": 32768}}}
+#: A harbor-shaped evaluation: the cap is the fixed completion allowance.
+HARBOR = {"proxy": {"fixed": {"max_tokens": 32768}, "max_context": 131072, "max_prompt": 98304}}
 
 
-def test_an_evaluation_that_states_no_bound_is_refused_not_skipped():
+def _options(bound, **rest):
+    """An evaluation declaration: the bound beside the plugin's own options.
+
+    It cannot go *inside* ``options``: those become the evaluation plugin
+    factory's keyword arguments, so a bound declared there would have to be a
+    parameter of every plugin. The first attempt died exactly that way, with
+    ``PlanHarnessEvaluation.__init__() got an unexpected keyword argument
+    'training_sequence_bound'``.
+    """
+    return {"plugin": "some-evaluation", "options": dict(rest),
+            "training_sequence_bound": bound}
+
+
+# ------------------------------------------------- the bound is a sum, not a context
+def test_the_bound_is_the_prompt_headroom_plus_the_output_cap():
+    out = evaluation_training_bound(_options({"prompt_headroom_tokens": 24576}, **HARBOR))
+    assert out["floor"] == 24576 + 32768
+    assert out["prompt_headroom_tokens"] == 24576
+    assert out["output_cap_tokens"] == 32768
+
+
+def test_the_served_context_is_not_the_bound():
+    """The whole point of the revision.
+
+    ``HARBOR`` states ``max_context`` 131072 and ``max_prompt`` 98304 as well.
+    Those describe what a multi-turn session may accumulate to; one training
+    sample is one prompt and one reply, so neither is what a sample has to
+    hold, and a 27B model cannot be trained at 131072 on one H200 anyway.
+    """
+    out = evaluation_training_bound(_options({"prompt_headroom_tokens": 8192}, **HARBOR))
+    assert out["floor"] == 8192 + 32768
+    assert out["floor"] < HARBOR["proxy"]["max_context"]
+    assert out["floor"] < HARBOR["proxy"]["max_prompt"]
+
+
+# --------------------------- the output cap comes from where it is enforced
+def test_the_output_cap_is_read_from_the_field_each_evaluation_enforces():
+    """A cap declared where nothing reads it is a cap nothing obeys.
+
+    * ``candidate_transport.options.max_output_tokens`` -- AISLE. The
+      ``declared-api-limits`` bounds plugin builds ``DeclaredApiBound`` from it
+      and refuses a request whose output allowance exceeds it.
+    * ``proxy.fixed.max_tokens`` -- harbor. ``token_sampling_proxy`` subtracts
+      it from the context to size the prompt it will accept.
+
+    This ordering exists because the check already got this wrong once: the
+    first resolver read ``serve.context`` while the AIME lane was passing
+    ``proxy.max_context``, so a number added to satisfy the check would have
+    been one nothing read.
+    """
+    aisle = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE))
+    assert aisle["output_cap_tokens"] == 32768
+    assert "candidate_transport.options.max_output_tokens" in aisle["output_cap_from"]
+    assert "declared-api-limits" in aisle["output_cap_from"]
+
+    harbor = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **HARBOR))
+    assert harbor["output_cap_tokens"] == 32768
+    assert "proxy.fixed.max_tokens" in harbor["output_cap_from"]
+
+
+def test_the_smallest_enforced_cap_wins_when_more_than_one_is_stated():
+    out = evaluation_training_bound(_options(
+        {"prompt_headroom_tokens": 1024},
+        candidate_transport={"options": {"max_output_tokens": 8192}},
+        proxy={"fixed": {"max_tokens": 32768}}))
+    assert out["output_cap_tokens"] == 8192
+
+
+def test_a_declared_cap_is_taken_only_when_the_evaluation_states_none():
+    out = evaluation_training_bound(_options(
+        {"prompt_headroom_tokens": 1024, "output_cap_tokens": 4096}))
+    assert out["floor"] == 1024 + 4096
+    assert "declared here" in out["output_cap_from"]
+    assert "states no completion cap of its own" in out["output_cap_from"]
+
+
+def test_a_declared_cap_that_contradicts_the_enforced_one_is_refused():
+    """Otherwise the declared number is one nothing reads -- the same defect again."""
+    with pytest.raises(TrainingInputError, match="is one nothing reads"):
+        evaluation_training_bound(_options(
+            {"prompt_headroom_tokens": 1024, "output_cap_tokens": 4096}, **HARBOR))
+    # Agreeing is fine: it is then documentation, not a second source of truth.
+    out = evaluation_training_bound(_options(
+        {"prompt_headroom_tokens": 1024, "output_cap_tokens": 32768}, **HARBOR))
+    assert out["output_cap_tokens"] == 32768
+
+
+# ------------------------------------- neither number may be missing or guessed
+def test_an_evaluation_that_declares_no_bound_block_is_refused_not_skipped():
     """The case that would otherwise leave a guard doing nothing.
 
-    A configuration whose evaluation declares no context has nothing to require
-    the training length to cover. Skipping the check there would mean the guard
-    holds on exactly the runs somebody already thought about and does nothing
-    on the ones nobody did.
+    Skipping the check here would mean the guard holds on exactly the runs
+    somebody already thought about and does nothing on the ones nobody did.
     """
-    for options in ({}, {"eval_image": "registry.example/x"}, {"serve": {}},
-                    {"serve": {"context": 0}}, {"serve": {"context": "65536"}}):
-        with pytest.raises(TrainingInputError, match="states no context bound"):
-            evaluation_sequence_floor(options)
-    # No options at all is its own message, because it is a different thing to
-    # fix: the evaluation declares nothing rather than declaring no bound.
-    with pytest.raises(TrainingInputError, match="declares no options"):
-        evaluation_sequence_floor(None)
+    for declaration in ({}, {"options": {"eval_image": "registry.example/x"}},
+                        {"options": dict(HARBOR)},
+                        {"options": {}, "training_sequence_bound": None},
+                        {"options": {}, "training_sequence_bound": 57344}):
+        with pytest.raises(TrainingInputError, match="does not declare training_sequence_bound"):
+            evaluation_training_bound(declaration)
+    with pytest.raises(TrainingInputError, match="declares no evaluation"):
+        evaluation_training_bound(None)
+
+
+def test_the_prompt_headroom_has_to_be_stated_and_be_a_token_count():
+    """Nothing here can derive it, so there is no default to fall back on."""
+    for headroom in (None, 0, -1, "24576", 24576.0, True):
+        body = {"prompt_headroom_tokens": headroom} if headroom is not None else {}
+        with pytest.raises(TrainingInputError, match="prompt_headroom_tokens has to be a positive"):
+            evaluation_training_bound(_options(body, **HARBOR))
+
+
+def test_an_evaluation_with_no_cap_anywhere_is_refused():
+    with pytest.raises(TrainingInputError, match="states no completion cap"):
+        evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}))
+
+
+def test_a_declared_cap_that_is_not_a_token_count_is_refused():
+    for cap in (0, -1, "4096", 4096.0):
+        with pytest.raises(TrainingInputError, match="output_cap_tokens has to be a positive"):
+            evaluation_training_bound(_options(
+                {"prompt_headroom_tokens": 1024, "output_cap_tokens": cap}))
+
+
+def test_an_unknown_key_in_the_block_is_refused():
+    """A misspelled key would otherwise be a number nobody reads, silently."""
+    with pytest.raises(TrainingInputError, match="takes prompt_headroom_tokens"):
+        evaluation_training_bound(_options(
+            {"prompt_headroom_tokens": 1024, "prompt_headroom": 2048}, **HARBOR))
+
+
+def test_the_bound_is_not_a_plugin_option():
+    """Declared inside ``options`` it would reach the plugin's factory.
+
+    ``configured.py`` allows it beside ``options`` and nowhere else, so a
+    configuration that puts it in the wrong place is refused at load rather
+    than at controller start -- which is where the first attempt failed.
+    """
+    from rsiplat.task_setups.configured import _keys
+
+    _keys({"plugin": "p", "options": {}, "training_sequence_bound": {}},
+          ("plugin", "options", "training_sequence_bound"), "evaluation")
+    with pytest.raises(ValueError):
+        _keys({"plugin": "p", "options": {}, "training_sequence_bounds": {}},
+              ("plugin", "options", "training_sequence_bound"), "evaluation")
 
 
 # --------------------------------------------------------------- the comparison
 def test_a_length_at_or_above_the_bound_passes():
-    assert check_training_sequence_length({"max_length": 65536}, floor=65536) == 65536
-    assert check_training_sequence_length({"max_length": 131072}, floor=65536) == 131072
+    bound = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE))
+    assert check_training_sequence_length({"max_length": 33792}, bound=bound) == 33792
+    assert check_training_sequence_length({"max_length": 65536}, bound=bound) == 65536
 
 
-def test_a_length_below_the_bound_is_refused_and_says_why():
-    with pytest.raises(TrainingInputError, match="is below the 65536 tokens"):
-        check_training_sequence_length({"max_length": 40960}, floor=65536)
-    with pytest.raises(TrainingInputError, match="the hard ones"):
-        check_training_sequence_length({"max_length": 1}, floor=65536)
+def test_a_length_below_the_bound_is_refused_and_names_all_three_numbers():
+    """The refusal has to show which half of the floor to argue with."""
+    bound = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE))
+    with pytest.raises(TrainingInputError) as raised:
+        check_training_sequence_length({"max_length": 8192}, bound=bound, where="training.recipe")
+    text = str(raised.value)
+    assert "is below the 33792 tokens" in text
+    assert "1024 prompt headroom" in text
+    assert "32768 output cap" in text
+    assert "candidate_transport.options.max_output_tokens" in text
+    assert "the hard ones" in text
 
 
 def test_a_recipe_with_no_length_cannot_be_compared_and_is_refused():
+    bound = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE))
     for recipe in ({}, {"max_length": None}, {"max_length": 65536.0}, {"max_length": "65536"}):
         with pytest.raises(TrainingInputError, match="positive integer"):
-            check_training_sequence_length(recipe, floor=65536)
+            check_training_sequence_length(recipe, bound=bound)
 
 
-def test_the_floor_itself_has_to_be_a_length():
-    for floor in (0, -1, None, "65536", 65536.0):
-        with pytest.raises(TrainingInputError, match="floor must be a positive integer"):
-            check_training_sequence_length({"max_length": 65536}, floor=floor)
+def test_the_bound_itself_has_to_carry_a_floor():
+    """A bare number is no longer the bound: the record carries the three values."""
+    for bad in (0, -1, None, "57344", 57344, 57344.0, {}, {"floor": 0}, {"floor": "57344"}):
+        with pytest.raises(TrainingInputError, match="carry a positive floor"):
+            check_training_sequence_length({"max_length": 65536}, bound=bad)
 
 
 # ------------------------- the path an Agent's own override actually takes
@@ -80,16 +223,19 @@ def test_an_agent_override_below_the_bound_is_refused_before_a_lease(prepared):
     """The half the launch check cannot cover.
 
     ``mutable_fields`` is applied here, at submission time, by
-    ``prepare_training_request``. A bound enforced only at launch would hold
-    for the value the run started with and not for the value the Agent asked
-    for -- and the Agent's value is the one that trains.
+    ``prepare_training_request``. A bound enforced only at launch would hold for
+    the value the run started with and not for the value the Agent asked for --
+    and the Agent's value is the one that trains.
     """
     host, adapter, refs, _ = prepared
     policy = TrainingRecipePolicy(base_recipe=RECIPE, mutable_fields=("/max_length",))
     with pytest.raises(TrainingInputError, match="the requested recipe"):
         prepare_training_request(adapter, policy=policy, changes={"/max_length": 128},
                                  model=refs["model"], data=refs["data"],
-                                 artifacts=host.artifacts, sequence_length_floor=256)
+                                 artifacts=host.artifacts,
+                                 sequence_bound={"floor": 256, "prompt_headroom_tokens": 128,
+                                                 "output_cap_tokens": 128,
+                                                 "output_cap_from": "a test"})
     assert not host.gateway._live, 'refused before anything was leased'
 
 
@@ -99,7 +245,10 @@ def test_an_agent_override_above_the_bound_is_allowed(prepared):
     policy = TrainingRecipePolicy(base_recipe=RECIPE, mutable_fields=("/max_length",))
     plan = prepare_training_request(adapter, policy=policy, changes={"/max_length": 512},
                                     model=refs["model"], data=refs["data"],
-                                    artifacts=host.artifacts, sequence_length_floor=256)
+                                    artifacts=host.artifacts,
+                                    sequence_bound={"floor": 256, "prompt_headroom_tokens": 128,
+                                                    "output_cap_tokens": 128,
+                                                    "output_cap_from": "a test"})
     body = json.loads(host.artifacts.read_text(plan.inputs["recipe"]))
     assert body["max_length"] == 512
     assert dict(plan.length_filter)["max_length"] == 512
@@ -113,16 +262,19 @@ def test_the_base_value_is_checked_too_when_the_agent_changes_nothing(prepared):
     with pytest.raises(TrainingInputError, match="is below the 256 tokens"):
         prepare_training_request(adapter, policy=policy, changes={},
                                  model=refs["model"], data=refs["data"],
-                                 artifacts=host.artifacts, sequence_length_floor=256)
+                                 artifacts=host.artifacts,
+                                 sequence_bound={"floor": 256, "prompt_headroom_tokens": 128,
+                                                 "output_cap_tokens": 128,
+                                                 "output_cap_from": "a test"})
 
 
-def test_without_a_floor_the_submission_path_is_unchanged(prepared):
+def test_without_a_bound_the_submission_path_is_unchanged(prepared):
     """A run whose adapter's length the platform cannot read is not blocked here.
 
-    The floor is resolved at launch and passed down; None means this run trains
+    The bound is resolved at launch and passed down; None means this run trains
     through no adapter whose sequence length the platform reads, which
-    DELIVERY_STATE records as the adapter's own obligation rather than
-    something guessed at here.
+    DELIVERY_STATE records as the adapter's own obligation rather than something
+    guessed at here.
     """
     host, adapter, refs, _ = prepared
     policy = TrainingRecipePolicy(base_recipe=RECIPE, mutable_fields=("/max_steps",))
@@ -132,53 +284,74 @@ def test_without_a_floor_the_submission_path_is_unchanged(prepared):
     assert dict(plan.length_filter)["max_length"] == RECIPE["max_length"]
 
 
-def test_the_action_refuses_a_floor_that_is_not_a_length(prepared):
+def test_the_action_refuses_a_bound_that_carries_no_floor(prepared):
     from rsiplat.training_action import TrainingAction
 
     host, adapter, refs, _ = prepared
     policy = TrainingRecipePolicy(base_recipe=RECIPE, mutable_fields=())
-    with pytest.raises(ValueError, match="floor must be a positive integer"):
-        TrainingAction(adapter=adapter, service=host.agent_context().train,
-                       artifacts=host.artifacts, model=refs["model"], policy=policy,
-                       workroot=host.run_dir, run_dir=host.run_dir / "control/training",
-                       journal=host.trajectory_journal(), startup_authority={},
-                       sequence_length_floor=0)
+    for bad in ({"floor": 0}, {}, 57344, [57344]):
+        with pytest.raises(ValueError, match="positive integer floor"):
+            TrainingAction(adapter=adapter, service=host.agent_context().train,
+                           artifacts=host.artifacts, model=refs["model"], policy=policy,
+                           workroot=host.run_dir, run_dir=host.run_dir / "control/training",
+                           journal=host.trajectory_journal(), startup_authority={},
+                           sequence_bound=bad)
 
 
-# --------------------- the bound is read where the server is actually told it
-def test_the_bound_is_read_from_the_field_each_evaluation_enforces():
-    """Four evaluations, four places, each one the number vLLM is handed.
+# ------------------------------- the launch report carries the three numbers
+AISLE_WEIGHTS = CONFIGS / "aisle_color_001_self_weights.json"
 
-    A canonical field would have been a bound nobody passes. Measured against
-    the code that launches each server:
 
-    * ``serve.context`` -- the OSWorld harness passes it as ``--max-model-len``
-      in ``target_serving.py`` and then checks the served model's own card
-      reports that number;
-    * ``proxy.max_context`` -- harbor passes it as ``--max-model-len`` in
-      ``harbor_weights.py``. This is the field the AIME runs really use, and a
-      ``serve.context`` added to one of those configurations to satisfy this
-      check would have gone unread;
-    * ``candidate_service.server_args`` -- AISLE states it as the literal
-      ``--max-model-len`` flag, and the list is handed to vLLM as it stands.
+def _report(tmp_path, capsys, monkeypatch, path, extra):
+    """``--check-plugins`` on an example, with ``extra`` overlaid."""
+    from rsiplat.child_runs import merge_overlay
+    from rsiplat.run_config import main
+    from site_examples import site_patch
+
+    name = (json.loads(path.read_text(encoding="utf-8"))["agent"].get("driver") or {}).get("api_key_env")
+    if name:
+        monkeypatch.setenv(name, "driver-key-for-the-check")
+    patch = site_patch(path)
+    patch = merge_overlay(patch, extra) if patch else extra
+    overlay = tmp_path / "overlay.json"
+    overlay.write_text(json.dumps([patch]), encoding="utf-8")
+    code = main([str(path), "--check-plugins", "--overlay", str(overlay)])
+    return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_the_launch_report_states_the_three_numbers_the_comparison_used(tmp_path, capsys,
+                                                                       monkeypatch):
+    """A reader who disagrees with the floor needs to see which half to argue with.
+
+    The prompt headroom is the half nothing here can verify, so the report has
+    to name it rather than only the sum. The AISLE weights configuration trains
+    at ``max_length`` 40960, which is exactly 8192 of prompt headroom plus the
+    32768 completion cap ``declared-api-limits`` enforces -- a floor this run
+    can actually satisfy on one H200, which the served context never was.
     """
-    assert evaluation_sequence_floor({"serve": {"context": 65536}}) == 65536
-    assert evaluation_sequence_floor({"proxy": {"max_context": 131072}}) == 131072
-    assert evaluation_sequence_floor(
-        {"candidate_service": {"server_args": ["--max-model-len", "131072",
-                                               "--gpu-memory-utilization", "0.85"]}}) == 131072
-    assert evaluation_sequence_floor({"serve": {"server_args": ["--max-model-len=8192"]}}) == 8192
+    extra = {"task_setup": {"options": {"evaluation": {
+        "training_sequence_bound": {"prompt_headroom_tokens": 8192}}}}}
+    code, report = _report(tmp_path, capsys, monkeypatch, AISLE_WEIGHTS, extra)
+    entry = (report.get("launch_readiness") or {}).get("training_sequence_length")
+    assert entry, "the launch report has no training_sequence_length entry: %s" % sorted(report)
+    assert entry["checked"] is True
+    assert entry["floor"] == 40960
+    assert entry["prompt_headroom_tokens"] == 8192
+    assert entry["output_cap_tokens"] == 32768
+    assert "candidate_transport.options.max_output_tokens" in entry["output_cap_from"]
+    assert entry["declared"] == {"training.recipe": 40960}
+    assert code == 0, report
 
 
-def test_the_smallest_stated_bound_wins_when_a_configuration_states_several():
-    """Whichever the server is told, an episode past the smallest is refused somewhere."""
-    assert evaluation_sequence_floor(
-        {"serve": {"context": 65536}, "proxy": {"max_context": 131072}}) == 65536
-
-
-def test_a_model_length_flag_that_is_not_a_length_is_refused():
-    with pytest.raises(TrainingInputError, match="is not a length"):
-        evaluation_sequence_floor({"serve": {"server_args": ["--max-model-len", "lots"]}})
+def test_the_launch_report_records_a_decline_rather_than_an_absence(tmp_path, capsys, monkeypatch):
+    """A declining run carries the decision, not a missing entry."""
+    code, report = _report(tmp_path, capsys, monkeypatch,
+                           CONFIGS / "val_gpqa_two_training_libraries.json", {})
+    entry = (report.get("launch_readiness") or {}).get("training_sequence_length")
+    assert entry, "the launch report has no training_sequence_length entry: %s" % sorted(report)
+    assert entry["checked"] is False
+    assert "two-library comparison" in entry["reason"]
+    assert code == 0, report
 
 
 # ----------------------------------------- declining the bound, in writing
@@ -220,10 +393,9 @@ def test_there_is_no_form_that_supplies_a_number():
 def test_the_agent_cannot_be_given_the_power_to_decline_it():
     """A mutable pointer into the decline would hand the subject the off switch.
 
-    The bound exists to stop an Agent lowering what it trains on below what it
-    is measured on. An Agent that could write ``sequence_length_floor`` would
-    not need to lower max_length at all -- it would turn off the check instead,
-    and every receipt would still look correct.
+    An Agent that could write ``sequence_length_floor`` would not need to lower
+    max_length at all -- it would turn off the check instead, and every receipt
+    would still look correct.
     """
     from rsiplat.training_launch import parse_sequence_length_floor
 
@@ -237,14 +409,10 @@ def test_the_agent_cannot_be_given_the_power_to_decline_it():
 
 def test_the_committed_configuration_that_declines_gives_its_reason():
     """``val_gpqa_two_training_libraries`` is the one that declines, and says why."""
-    import json
-    from pathlib import Path
-
     from rsiplat.training_launch import parse_sequence_length_floor
 
-    root = Path(__file__).resolve().parents[1] / "examples/run_configs"
     declining = {}
-    for path in sorted(root.glob("*.json")):
+    for path in sorted(CONFIGS.glob("*.json")):
         body = json.loads(path.read_text(encoding="utf-8"))
         training = body.get("training")
         if not isinstance(training, dict):
@@ -256,7 +424,5 @@ def test_the_committed_configuration_that_declines_gives_its_reason():
         "a run declining this bound is a decision somebody should see, so the set of them is "
         "named here: %s" % sorted(declining))
     reason = declining["val_gpqa_two_training_libraries"]
-    # Not a placeholder: it says what the run is and what the evaluation does.
     assert "two-library comparison" in reason
-    assert "--max-model-len" in reason
     assert len(reason) > 120

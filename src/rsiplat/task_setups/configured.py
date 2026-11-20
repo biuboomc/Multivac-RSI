@@ -534,7 +534,10 @@ class ConfiguredTaskSetup:
                  staging_prefix="/workspace/mount_space", overrides=None,
                  baseline_before_agent=False, improvement_objects=None,
                  invocation_levels=None, monitor_rules=None):
-        _keys(evaluation, ("plugin", "options"), "evaluation")
+        # ``training_sequence_bound`` is the platform's, not the plugin's: options
+        # become the factory's keyword arguments, so a bound declared in there
+        # would have to be a parameter of every evaluation plugin.
+        _keys(evaluation, ("plugin", "options", "training_sequence_bound"), "evaluation")
         if type(baseline_before_agent) is not bool:
             raise ValueError("baseline_before_agent must be a boolean")
         self.baseline_before_agent = baseline_before_agent

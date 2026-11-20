@@ -468,6 +468,77 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 - **不受影响**：从自己的 launch snapshot 恢复的运行。快照里是那一刻的引导程序，摘要自洽。
 - **为什么不能只给 trl 单开一份**：那会让「每个适配器的单元跑同一个被核对过的程序」这件事不再
   成立，而这正是这个摘要能说明问题的前提。
+
+### 训练长度的下界：提示余量 + 输出上限
+
+用户 2026-11-19 的决定（修订后）：一份训练样本的 `max_length` 要装得下**评测可能发给模型的提示**
+加上**评测允许它生成的回复**。**不是服务端上下文**——`max_context` 是一段多轮会话累积到的上限，
+而一条训练样本是一个提示加一个回复；而且 27B 在单张 H200 上根本训不到 131072（光 logits 就
+40 到 80 GiB），所以按上下文设下界，等于设了一个这套硬件上没有运行能满足的下界。
+
+**字段**。两个数声明在**评测声明里、`options` 的旁边**，而不是 `options` 里面：
+
+```json
+"evaluation": {
+  "plugin": "...",
+  "options": { ... },
+  "training_sequence_bound": {
+    "prompt_headroom_tokens": 8192,
+    "output_cap_tokens": 32768
+  }
+}
+```
+
+为什么在旁边而不在里面：`load_task_evaluation` 把 `options` 当**关键字参数**交给评测插件的工厂
+（`factory(**dict(options))`），所以声明在 `options` 里的数就得是**每一个**评测插件的参数。
+第一版正是这样挂掉的——`PlanHarnessEvaluation.__init__() got an unexpected keyword argument
+'training_sequence_bound'`。`configured.py` 的 `_keys(evaluation, ("plugin", "options",
+"training_sequence_bound"), "evaluation")` 只在这一处允许它，放错地方会在读配置时就被拒，
+而不是等到控制器启动。
+
+- `prompt_headroom_tokens`：**必填**。一条样本里提示可以占多少。平台推导不出它。
+- `output_cap_tokens`：**只在评测自己没有声明补全上限时才填**。平台优先从评测**自己在执行的那个
+  字段**读，并且在两者都有且不一致时直接拒——否则填进去的那个数是**没有任何代码读的数**，
+  而这正是这个检查存在要防的毛病（第一版解析器读 `serve.context`，而 AIME 车道实际传的是
+  `proxy.max_context`，为过检查加上去的 `serve.context` 会是一个没人读的数）。
+
+实际在执行的那两个字段：
+
+| 评测 | 字段 | 执行它的代码 |
+|---|---|---|
+| AISLE | `candidate_transport.options.max_output_tokens` | `declared-api-limits` 用它构造 `DeclaredApiBound`，超过允许量的请求被拒 |
+| harbor（AIME 线） | `proxy.fixed.max_tokens` | `token_sampling_proxy` 用 `max_context - fixed.max_tokens` 算出它肯接受的提示长度 |
+
+多处声明补全上限时取最小的：无论候选被交到哪一个后面，超过最小那个的回复总有一环不接受。
+
+**两条路径调用同一个函数**。`rsiplat.training.evaluation_training_bound` 解析出下界，
+`check_training_sequence_length` 比较并拒绝。`RunConfig.launch_readiness` 在任何东西被租用之前
+跑它；`prepare_training_request` 在 `policy.apply(changes)` **之后**跑同一个函数——那里才是
+`mutable_fields` 生效的地方，提交时刻，而它从不经过启动校验。少了后者，下界只对运行启动时的那个
+值成立，而不对 Agent 要求的那个值成立，后者才是真正参与训练的值。Agent 把值改到下界以下被拒，
+改到下界以上允许（抬高是正当的：过滤器就按抬高后的数去量，用到的长度上没有任何截断）。
+
+**启动报告写出比较用到的三个数**，不只是和：`{"checked": true, "floor": …,
+"prompt_headroom_tokens": …, "output_cap_tokens": …, "output_cap_from": …}`。
+一个不同意这个下界的人需要看出自己不同意的是哪一半，而提示余量正是平台无法核验的那一半。
+
+**提示余量是自己声明的数，平台没法验证它够不够**。这里没有任何东西能检查声明的余量真的覆盖了
+评测实际发出的提示。所以**过滤器丢弃的计数是唯一的事后证据**：**如果丢弃比例高，说明声明的余量
+偏小**。这也是为什么 `max_dropped_fraction` 必须显式声明而不是有个默认值——计数要有人看，
+而不是在一个默认阈值下被吞掉。
+
+**书面声明不适用**。`training.sequence_length_floor` 只接受
+`{"applies": false, "reason": <非空字符串>}`：没有任何能填数字的形式（下界属于评测，训练块能给
+自己定下界就等于考生自己定及格线），且不允许出现在 `mutable_fields` 里——Agent 若能写它，
+根本不必去降 `max_length`，直接关掉检查即可，而每一份回执都还是对的。`launch_readiness` 对声明
+不适用的运行报 `{"checked": false, "reason": …}`，报告里带的是决定而不是空缺。
+`val_gpqa_two_training_libraries` 是目前唯一声明不适用的一份，有测试把这个集合钉住，
+再加一份是可见的改动。
+
+**范围**。只在声明了 length filter 的 adapter 上触发，目前只有 `trl`
+（`_lengths_the_platform_reads`）。其余适配器的长度在该库自己的词汇下（llamafactory 的
+`cutoff_len`），本文件把它记作适配器自己的义务，而不是平台去猜——是**写明的范围，不是跳过**。
+按 13 份带 `training` 的配置算，`trl` 只占 4 份，另外 9 份的训练长度不受这个下界约束。
 - **操作上怎么办**：这次改动之后，不要用改动之前保留的计划 resume；重新提交一份请求，或者从那条
   运行自己的 launch snapshot 起。
 - **只有 `TrlSftAdapter` 声明了 `length_filter`**。`llamafactory` / `ms_swift` / `pinned_program` /

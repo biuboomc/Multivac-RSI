@@ -993,12 +993,17 @@ class RunConfig:
                                            rsi_identity=bool(self.self_iteration))
 
     def _evaluation_options(self, setup):
-        body = dict(getattr(setup, "evaluation_config", {}) or {}) if setup is not None else {}
-        options = body.get("options")
+        options = self._evaluation_declaration(setup).get("options")
         return options if isinstance(options, Mapping) else {}
 
-    def training_sequence_floor(self, setup):
-        """The bound this run's training length has to cover, or None.
+    def _evaluation_declaration(self, setup):
+        """The whole evaluation declaration: the plugin's options and the
+        platform's own fields beside them, ``training_sequence_bound`` among
+        them."""
+        return dict(getattr(setup, "evaluation_config", {}) or {}) if setup is not None else {}
+
+    def training_sequence_bound(self, setup):
+        """What one training sample has to hold, or None.
 
         None only when this run trains through no adapter whose sequence length
         the platform can read -- which is every adapter that declares a length
@@ -1007,11 +1012,11 @@ class RunConfig:
         ``docs/DELIVERY_STATE.md`` records as the adapter's obligation rather
         than something the platform guesses at. Stated scope, not a skip.
         """
-        from rsiplat.training import evaluation_sequence_floor
+        from rsiplat.training import evaluation_training_bound
 
         if not self.training or not self._lengths_the_platform_reads():
             return None
-        return evaluation_sequence_floor(self._evaluation_options(setup))
+        return evaluation_training_bound(self._evaluation_declaration(setup))
 
     def _lengths_the_platform_reads(self):
         """Every permitted training recipe whose sequence length is readable here."""
@@ -1066,13 +1071,19 @@ class RunConfig:
             # operator reading it sees the decision rather than an absence.
             return {"checked": False, "reason": declined["reason"], "declared": lengths}
         try:
-            floor = _readiness_floor(self, setup)
+            bound = _readiness_bound(self, setup)
             for where, value in sorted(lengths.items()):
-                check_training_sequence_length({"max_length": value}, floor=floor, where=where)
+                check_training_sequence_length({"max_length": value}, bound=bound, where=where)
         except TrainingInputError as error:
             from rsiplat import launch_readiness as readiness
             raise readiness.LaunchRefusal(str(error))
-        return {"checked": True, "floor": floor, "declared": lengths}
+        # The three numbers the comparison used, not just the sum: a reader who
+        # disagrees with the floor needs to see which half they disagree with,
+        # and the prompt headroom is the half nothing here can verify.
+        return {"checked": True, "floor": bound["floor"],
+                "prompt_headroom_tokens": bound["prompt_headroom_tokens"],
+                "output_cap_tokens": bound["output_cap_tokens"],
+                "output_cap_from": bound["output_cap_from"], "declared": lengths}
 
     def _training_adapters(self):
         """Every training library this run permits, built as the run builds them.
@@ -1182,11 +1193,11 @@ class RunConfig:
         return setup.evaluation_capability_check(package, prepared=False)
 
 
-def _readiness_floor(config, setup):
+def _readiness_bound(config, setup):
     """One resolution, used by the launch check and by the bind sites."""
-    from rsiplat.training import evaluation_sequence_floor
+    from rsiplat.training import evaluation_training_bound
 
-    return evaluation_sequence_floor(config._evaluation_options(setup))
+    return evaluation_training_bound(config._evaluation_declaration(setup))
 
 
 def _agent_gpu_roles(package, setup=None) -> list[str]:
@@ -1815,7 +1826,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             if config.training:
                 from rsiplat.training_launch import bind_configured_training
                 bind_configured_training(host,thaw_json(config.training),registry,
-                    sequence_length_floor=config.training_sequence_floor(setup))
+                    sequence_bound=config.training_sequence_bound(setup))
             if config.inference:
                 from rsiplat.inference_launch import bind_configured_inference
                 bind_configured_inference(host,thaw_json(config.inference),registry)
@@ -1872,7 +1883,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 if config.training:
                     from rsiplat.training_launch import bind_configured_training
                     bind_configured_training(host,thaw_json(config.training),registry,
-                        sequence_length_floor=config.training_sequence_floor(setup),
+                        sequence_bound=config.training_sequence_bound(setup),
                         restore_running=resume is not None and resume.research_recovery=='tracked')
                 if config.inference:
                     from rsiplat.inference_launch import bind_configured_inference

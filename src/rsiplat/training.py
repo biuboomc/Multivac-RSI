@@ -263,125 +263,175 @@ class TrainingRecipePolicy:
         return result
 
 
-#: Where a configuration states the longest episode its evaluation allows --
-#: and, for each, the code that passes that number to the server, because a
-#: bound nobody passes is a bound nothing obeys:
+#: What one training sample has to hold: the prompt the evaluation may hand the
+#: model, plus the completion it may generate.
 #:
-#: * ``serve.context`` -- the OSWorld harness, ``target_serving.py``'s
-#:   ``--max-model-len``, re-checked against the served model's own card;
-#: * ``proxy.max_context`` -- harbor, ``harbor_weights.py``'s
-#:   ``--max-model-len``. This is the field the AIME lane's runs really use;
-#: * ``context`` / ``max_model_len`` -- a plugin that names it plainly.
+#: Deliberately *not* the served context. ``max_context`` is what a multi-turn
+#: session accumulates to over many exchanges, while one training sample is one
+#: prompt and one reply -- and a 27B model cannot be trained at 131072 on a
+#: single H200 (the logits alone are 40-80 GiB), so a floor set at the context
+#: was a floor no run on this hardware could satisfy.
+TRAINING_BOUND_BLOCK='training_sequence_bound'
+PROMPT_HEADROOM_KEY='prompt_headroom_tokens'
+OUTPUT_CAP_KEY='output_cap_tokens'
+
+#: The completion cap, read from the field the evaluation itself enforces, with
+#: the code that enforces it. Read here before anything the training side
+#: declares, because a number stated where nothing reads it is a number nothing
+#: obeys -- the defect that already bit this check once, when the resolver
+#: looked at ``serve.context`` while the AIME lane was passing
+#: ``proxy.max_context``.
 #:
-#: ``candidate_service.server_args`` and ``serve.server_args`` are read too,
-#: because AISLE states its bound as the literal ``--max-model-len`` flag in
-#: that list and the list is handed to vLLM verbatim. A flag is as enforced as
-#: a number can get: it *is* the thing the server is told.
-EVALUATION_FLOOR_FIELDS=(('serve','context'),('proxy','max_context'),('serve','max_model_len'),
-                         ('context',),('max_model_len',))
-#: Argument lists passed to the server as they stand.
-EVALUATION_FLOOR_ARGV=(('candidate_service','server_args'),('serve','server_args'))
-MODEL_LEN_FLAGS=('--max-model-len','--max_model_len')
+#: * ``candidate_transport.options.max_output_tokens`` -- AISLE. The
+#:   ``declared-api-limits`` bounds plugin builds ``DeclaredApiBound`` from it
+#:   and refuses a request whose output allowance exceeds it.
+#: * ``proxy.fixed.max_tokens`` -- harbor. ``token_sampling_proxy`` subtracts
+#:   it from the context to size the prompt it will accept, so it is the
+#:   completion allowance the candidate actually gets.
+ENFORCED_OUTPUT_CAPS=((('candidate_transport','options','max_output_tokens'),
+                       'the declared-api-limits bounds plugin'),
+                      (('proxy','fixed','max_tokens'),
+                       "harbor's token sampling proxy"))
 
 
-def _argv_model_len(options):
-    """``--max-model-len`` out of an argument list a configuration hands over."""
-    out=[]
-    for path in EVALUATION_FLOOR_ARGV:
-        node=options
-        for key in path:
-            node=node.get(key) if isinstance(node,Mapping) else None
-        if not isinstance(node,(list,tuple)):continue
-        items=[str(item) for item in node]
-        for index,item in enumerate(items):
-            name=item.split('=',1)[0]
-            if name not in MODEL_LEN_FLAGS:continue
-            raw=item.split('=',1)[1] if '=' in item else (items[index+1] if index+1<len(items) else '')
-            try:
-                value=int(str(raw).strip())
-            except ValueError:
-                raise TrainingInputError('.'.join(path)+' passes '+name+' '+repr(raw)
-                                         +', which is not a length')
-            if value>0:out.append(value)
-    return out
+def _dig(options,path):
+    """One value out of nested mappings, or None where the path does not exist."""
+    node=options
+    for key in path:
+        node=node.get(key) if isinstance(node,Mapping) else None
+    return node
 
 
-def evaluation_sequence_floor(options):
-    """The longest episode this evaluation allows, from its own configuration.
+def _token_count(value):
+    """A token count is a positive int. ``65536.0`` is a number, not a count."""
+    return type(value) is int and value>0
 
-    Raised rather than defaulted when nothing declares it. A training length
-    that does not cover the evaluation's own episodes drops the long ones --
-    and the long ones are the hard ones -- so a run that cannot say what its
-    evaluation allows cannot say whether its training covers it. Silently
-    skipping the check there would leave a guard that does nothing on exactly
-    the configurations nobody checked.
+
+def evaluation_training_bound(evaluation):
+    """What one training sample of this evaluation has to hold.
+
+    ``evaluation`` is the run's evaluation declaration -- ``{'plugin',
+    'options', 'training_sequence_bound'}``. The bound sits *beside* the
+    plugin's options rather than inside them: ``load_task_evaluation`` hands
+    the options to the plugin's factory as keyword arguments, so a bound
+    declared in there would have to be a parameter of every evaluation plugin.
+    The enforced completion cap is still read out of ``options``, where the
+    evaluation itself states it.
+
+    Returns ``{'floor', 'prompt_headroom_tokens', 'output_cap_tokens',
+    'output_cap_from'}``, where ``floor`` is the sum: a sample has to hold the
+    prompt the evaluation may send plus the completion it may generate.
+
+    Raised, never defaulted, when either number is missing. A guard that passes
+    when it cannot find its own bound does nothing on exactly the
+    configurations nobody has thought about.
+
+    The prompt headroom is a number the configuration states about itself, and
+    nothing here can check that it covers the prompts the evaluation really
+    sends -- so the filter's drop count is the only evidence after the fact. A
+    high dropped fraction means the declared headroom was too small.
     """
-    if not isinstance(options,Mapping):
-        raise TrainingInputError('the evaluation declares no options, so nothing states the '
-                                 'longest episode it allows')
-    found=[]
-    for path in EVALUATION_FLOOR_FIELDS:
-        node=options
-        for key in path:
-            node=node.get(key) if isinstance(node,Mapping) else None
-        if type(node) is int and node>0:
-            found.append(node)
-    found.extend(_argv_model_len(options))
-    if found:
-        # The smallest, when a configuration states it in more than one place:
-        # whichever the server is told, an episode longer than the smallest
-        # stated bound is one some part of this evaluation will not accept.
-        return min(found)
-    raise TrainingInputError(
-        'this evaluation states no context bound, so there is nothing to require the training '
-        'sequence length to cover; declare one of '
-        +', '.join('.'.join(path) for path in EVALUATION_FLOOR_FIELDS)
-        +', a --max-model-len in '
-        +' or '.join('.'.join(path) for path in EVALUATION_FLOOR_ARGV)
-        +', or state in writing that this run does not need the bound '
-        '(training.sequence_length_floor {"applies": false, "reason": ...})')
+    if not isinstance(evaluation,Mapping):
+        raise TrainingInputError('this run declares no evaluation, so nothing states the prompt '
+                                 'headroom or the output cap one training sample has to hold')
+    options=evaluation.get('options')
+    options=options if isinstance(options,Mapping) else {}
+    block=evaluation.get(TRAINING_BOUND_BLOCK)
+    if not isinstance(block,Mapping):
+        raise TrainingInputError(
+            'this evaluation does not declare '+TRAINING_BOUND_BLOCK+', so nothing states what one '
+            'training sample has to hold; declare {"'+PROMPT_HEADROOM_KEY+'": <tokens>} there (and "'
+            +OUTPUT_CAP_KEY+'" only when the evaluation states no completion cap of its own), or '
+            'state in writing that this run does not need the bound '
+            '(training.sequence_length_floor {"applies": false, "reason": ...})')
+    unknown=set(block)-{PROMPT_HEADROOM_KEY,OUTPUT_CAP_KEY}
+    if unknown:
+        raise TrainingInputError(TRAINING_BOUND_BLOCK+' takes '+PROMPT_HEADROOM_KEY+' and '
+                                 +OUTPUT_CAP_KEY+' only, not '+', '.join(sorted(unknown)))
+    headroom=block.get(PROMPT_HEADROOM_KEY)
+    if not _token_count(headroom):
+        raise TrainingInputError(
+            TRAINING_BOUND_BLOCK+'.'+PROMPT_HEADROOM_KEY+' has to be a positive integer of tokens: '
+            'it is how much of one training sample the prompt may take, and nothing here can '
+            'derive it from the evaluation')
+    declared=block.get(OUTPUT_CAP_KEY)
+    if OUTPUT_CAP_KEY in block and not _token_count(declared):
+        raise TrainingInputError(TRAINING_BOUND_BLOCK+'.'+OUTPUT_CAP_KEY+' has to be a positive '
+                                 'integer of tokens when it is stated at all')
+    enforced=[]
+    for path,who in ENFORCED_OUTPUT_CAPS:
+        value=_dig(options,path)
+        if _token_count(value):
+            enforced.append(('.'.join(path),value,who))
+    if enforced:
+        # The smallest, when more than one of them states a cap: whichever the
+        # candidate is handed, a completion past the smallest is one some part
+        # of this evaluation will not accept.
+        where,cap,who=min(enforced,key=lambda row:row[1])
+        if _token_count(declared) and declared!=cap:
+            raise TrainingInputError(
+                TRAINING_BOUND_BLOCK+'.'+OUTPUT_CAP_KEY+' says '+str(declared)+' but '+where+' says '
+                +str(cap)+', and '+where+' is the one '+who+' enforces -- so the declared number is '
+                'one nothing reads; drop it, or make them agree')
+        from_where=where+' (enforced by '+who+')'
+    elif _token_count(declared):
+        from_where=(TRAINING_BOUND_BLOCK+'.'+OUTPUT_CAP_KEY
+                    +' (declared here; this evaluation states no completion cap of its own)')
+        cap=declared
+    else:
+        raise TrainingInputError(
+            'this evaluation states no completion cap -- none of '
+            +', '.join('.'.join(path) for path,_ in ENFORCED_OUTPUT_CAPS)
+            +' -- so '+TRAINING_BOUND_BLOCK+'.'+OUTPUT_CAP_KEY+' has to state it')
+    return {'floor':headroom+cap,'prompt_headroom_tokens':headroom,'output_cap_tokens':cap,
+            'output_cap_from':from_where}
 
 
-def check_training_sequence_length(recipe,*,floor,where=''):
-    """``max_length`` has to cover the whole episode the evaluation allows.
+def check_training_sequence_length(recipe,*,bound,where=''):
+    """``max_length`` has to hold one whole sample: prompt headroom + output cap.
 
-    A lower bound, not a target. The Agent may raise its own sequence length
-    and the filter then measures against the number it raised it to, which is
-    correct -- nothing is truncated at the length that will be used. Lowering
-    it is the problem: an episode the evaluation allows then does not fit, the
+    A lower bound, not a target. The Agent may raise its own sequence length and
+    the filter then measures against the number it raised it to, which is
+    correct -- nothing is truncated at the length that will be used. Lowering it
+    is the problem: a sample the evaluation produces then does not fit, the
     filter drops it, and under a nonzero drop threshold the run trains on
     whatever is left. The samples that go are the longest ones, which are the
     hard ones, so a subject that can lower this bound can quietly remove the
     part of its own measurement it does least well on. The count in the receipt
-    records that it happened; it does not stop it happening.
+    records that it happened; it does not stop it happening -- which is why this
+    is checked before a lease rather than read off a receipt afterwards.
     """
-    if type(floor) is not int or floor<=0:
-        raise TrainingInputError('the training sequence length floor must be a positive integer')
+    if not isinstance(bound,Mapping) or not _token_count(bound.get('floor')):
+        raise TrainingInputError('the training sequence bound has to carry a positive floor; '
+                                 'evaluation_training_bound builds it')
+    floor=bound['floor']
     value=recipe.get('max_length') if isinstance(recipe,Mapping) else None
     if type(value) is not int or value<=0:
         raise TrainingInputError(
-            (where+': ' if where else '')+'max_length has to be a positive integer to be '
-            'compared with the '+str(floor)+' tokens this evaluation allows')
+            (where+': ' if where else '')+'max_length has to be a positive integer to be compared '
+            'with the '+str(floor)+' tokens one sample of this evaluation has to hold')
     if value<floor:
         raise TrainingInputError(
             (where+': ' if where else '')+'max_length '+str(value)+' is below the '+str(floor)
-            +' tokens this evaluation allows in one episode, so every episode longer than '
-            +str(value)+' would be dropped before training -- the longest episodes, which are '
-            'the hard ones. Training length is a floor the evaluation sets: raise it, or lower '
-            'what the evaluation allows')
+            +' tokens one sample has to hold ('+str(bound['prompt_headroom_tokens'])
+            +' prompt headroom + '+str(bound['output_cap_tokens'])+' output cap, taken from '
+            +str(bound['output_cap_from'])+'), so every sample longer than '+str(value)
+            +' would be dropped before training -- the longest ones, which are the hard ones. '
+            'Training length is a floor the evaluation sets: raise it, or lower what the '
+            'evaluation allows')
     return value
 
 
-def prepare_training_request(adapter,*,policy,changes,model,data,artifacts,sequence_length_floor=None):
+def prepare_training_request(adapter,*,policy,changes,model,data,artifacts,sequence_bound=None):
     """Compile Agent changes against startup authority, not a replacement recipe."""
     if not isinstance(policy,TrainingRecipePolicy):raise TypeError('training requires a typed recipe policy')
     recipe=policy.apply(changes)
-    if sequence_length_floor is not None and 'max_length' in recipe:
+    if sequence_bound is not None and 'max_length' in recipe:
         # The same function the launch check calls. This path is the one an
         # Agent's own change takes -- mutable_fields is applied here, at
         # submission time, and never passes through the launch check -- so
         # without this the bound held only for the value the run started with.
-        check_training_sequence_length(recipe,floor=sequence_length_floor,
+        check_training_sequence_length(recipe,bound=sequence_bound,
                                        where='the requested recipe')
     plan=adapter.prepare(model=model,data=data,recipe=recipe,artifacts=artifacts)
     if not isinstance(plan,TrainingPlan):raise TypeError('training adapter must return a typed plan')
