@@ -147,6 +147,15 @@
     "options": {
       "evaluation": {
         "plugin": "harbor-weights",
+        "training_sequence_bound": {
+          "prompt_headroom_tokens": 16384,
+          "assumes": {
+            "proxy.fixed.max_tokens": 32768,
+            "agent.kwargs.model_info.max_input_tokens": 98304,
+            "agent.kwargs.max_turns": 200
+          },
+          "note": "the prompt one packed AIME26 episode hands the candidate, measured and not derived. The sample is the 15 training datasets the Agents of five finished AIME26 weights runs actually submitted -- v02gpu-c2-aime26-20261113c, -20261115a, -20261115c, -20261115d, -20261117a -- 18314 records in all, each one a whole episode: the problem, then alternating terminal observations and replies, ending on the reply being learned, 7 messages at the median and 13 at most. Measured with this run's own target checkpoint and chat template through the platform's own filter code, the Measure class of rsiplat.training.LENGTH_FILTER_SOURCE, so these are the numbers that filter will produce: prompt p50 689, p90 1128, p99 2237, max 4898; whole record max 4995. 16384 is 3.3x that measured maximum rather than a percentile, because the filter drops per record and a bound set at p99 drops one record in a hundred of a distribution that is already known. The margin covers the one thing that changed since those runs: they ran at proxy.fixed.max_tokens 4096 and this run allows 32768, and a prior reply inside a record is a completion, so the part of a prompt that is prior replies (p99 1865, max 4453) grows with the allowance. Scaling that part alone by the 8x the allowance grew, and leaving the problem and the terminal output as measured, projects p50 2851, p99 15324, max 36069 -- 16384 covers the projected p99. Floor 49152 = 16384 + 32768, against this recipe's max_length of 49152, and under the 98304 that agent.kwargs.model_info.max_input_tokens trims every prompt to, so no record's prompt can pass it however long an episode runs. The completion cap is not declared here: the platform reads proxy.fixed.max_tokens, the field harbor's token sampling proxy enforces. Nothing in the platform can confirm this headroom covers the prompts the evaluation really sends, so the filter's dropped count is the evidence after the fact -- a high dropped fraction means this number is too small, and max_dropped_fraction is 0.05 rather than 0.0 so the projected tail is dropped and counted instead of failing the job."
+        },
         "options": {
           "agent": {
             "name": "terminus-2",
@@ -359,13 +368,9 @@
     }
   },
   "training": {
-    "sequence_length_floor": {
-      "applies": false,
-      "reason": "temporary, and it is here so that this configuration can be read rather than so that it can run: there is no traceable measured value yet for how large one training sample's prompt is on this evaluation. The figure cited for it earlier, 98304, is proxy.max_prompt -- the longest prompt harbor will accept from a whole multi-turn session, which is max_context minus the fixed completion allowance -- and not the prompt length of one training sample. Declaring it puts the bound back at 131072, the sequence length a 27B model cannot be trained at on a single H200 (the logits alone are 40 to 80 GiB), which is the requirement the 2026-11-20 rule was changed to remove. An AIME episode is multi-turn, so the real number has to come from the measured distribution of packed episodes and cannot be derived from a single-turn ceiling; the lane is measuring it. When that distribution lands this declaration is replaced by a training_sequence_bound block with the measured headroom. Until then no AIME 27B weights run may start on this configuration."
-    },
     "adapter_config": {
       "adapter": "trl",
-      "max_dropped_fraction": 0.0,
+      "max_dropped_fraction": 0.05,
       "version": "1.17.1",
       "python": "/usr/local/bin/python",
       "triton_cache_manager": "same_directory",
@@ -399,7 +404,7 @@
       "per_device_train_batch_size": 1,
       "gradient_accumulation_steps": 8,
       "learning_rate": 0.0001,
-      "max_length": 40960,
+      "max_length": 49152,
       "dtype": "bfloat16",
       "bf16": true,
       "gradient_checkpointing": true,
