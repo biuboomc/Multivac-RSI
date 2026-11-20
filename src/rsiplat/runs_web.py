@@ -750,6 +750,14 @@ def _handler(service: Service):
                 self.catalog.measure(bool(payload.get("on")))
                 self._json(200, {"ok": True, "on": self.catalog.show_sizes})
                 return
+            if route == "/api/pin" and not service.allow_release:
+                # A pin is a write into the run directory, and unpinning one is
+                # what lets a release take the run. It was routed above the
+                # permission checks, so a console that announced itself as
+                # read-only still wrote the marker for anyone who clicked.
+                self._json(403, {"error": "this console is read-only; start it with"
+                                          " --web-allow-release to pin or unpin from here"})
+                return
             if route == "/api/pin":
                 facts = self._named_run(payload)
                 if facts is None:
@@ -1792,7 +1800,7 @@ function drawDetail(data) {
       : '<li class="dim">none scored yet</li>'}</ol>
     <h3>run</h3>
     <div class="row" id="actions">
-      <button data-act="pin">${f.pinned ? "unpin" : "pin"}</button>
+      ${data.can_release ? `<button data-act="pin">${f.pinned ? "unpin" : "pin"}</button>` : ""}
       <button data-act="compare">${state.picked.has(f.name) ? "unpick" : "pick for compare"}</button>
       ${data.can_launch ? `<button data-act="clone">clone</button>` : ""}
       ${data.can_launch && ctl.alive ? `<button class="danger" data-act="stop">stop</button>` : ""}
@@ -1802,21 +1810,24 @@ function drawDetail(data) {
         <option value="delete">delete</option>
       </select>
       <button data-act="plan">what would it free</button>`
-      : '<span class="dim">reclaim is read-only</span>'}
+      : '<span class="dim">read-only: pinning and reclaim are off</span>'}
     </div>
     <div id="plan"></div>
     ${data.nodes.length ? `<h3>recorded nodes</h3>
     <ul class="nodes">${data.nodes.map(n => `<li>
-      <button class="link" data-node="${esc(n.node_id)}"
-        aria-pressed="${String(!!n.pinned)}">${esc(n.node_id)}</button>
+      ${data.can_release ? `<button class="link" data-node="${esc(n.node_id)}"
+        aria-pressed="${String(!!n.pinned)}">${esc(n.node_id)}</button>`
+      : `<span class="name">${esc(n.node_id)}</span>`}
       <span class="dim">${esc(n.kind || "")}${n.bytes ? " \u00b7 " + esc(bytes(n.bytes)) : ""}
         ${n.pinned ? "\u00b7 kept" : ""}</span></li>`).join("")}</ul>
-    <div class="row">
+    ${data.can_release ? `<div class="row">
       <input id="node-reason" size="26" placeholder="why keep it (optional)"
-        autocomplete="off"></div>
+        autocomplete="off"></div>` : ""}
     <p class="note">A node is a point a new run can be started from \u2014 the launcher
-      offers these \u2014 and pinning one keeps it when the run is released. Clicking a node
-      pins it, or unpins one already kept. Pinning a node does not pin the run.</p>` : ""}
+      offers these \u2014 and pinning one keeps it when the run is released.
+      ${data.can_release ? `Clicking a node pins it, or unpins one already kept.
+      Pinning a node does not pin the run.` : `This console is read-only, so it lists
+      them and cannot pin one.`}</p>` : ""}
     <h3>leases it held</h3>
     ${data.leases.length ? `<ol class="traj">${data.leases.map(row => `
       <li class="said"><span class="when">${esc(row.when)}</span>

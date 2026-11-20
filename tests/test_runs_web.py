@@ -217,8 +217,20 @@ def test_a_request_can_only_name_a_run_never_a_path(service):
         status, _body = fetch(service.url + "api/run/" + name)
         assert status == 404
     for name in ("../../etc", ""):
-        status, _body = fetch(service.url + "api/pin", {"run": name})
+        status, _body = fetch(service.url + "api/compare", {"runs": [name]})
         assert status == 404
+
+
+def test_a_pin_can_only_name_a_run_never_a_path(tmp_path):
+    a_run(tmp_path / "runs")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_release=True)
+    try:
+        for name in ("../../etc", ""):
+            status, _body = fetch(running.url + "api/pin", {"run": name})
+            assert status == 404
+    finally:
+        running.stop()
 
 
 def test_the_page_loads_nothing_from_anywhere_else(service):
@@ -1159,7 +1171,7 @@ def test_a_recorded_node_is_pinned_and_unpinned_through_the_same_route(tmp_path)
     run = a_run(tmp_path / "runs")
     node = a_node(run)
     (tmp_path / "store").mkdir()
-    running = serve(tmp_path / "runs", tmp_path / "store")
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_release=True)
     try:
         status, body = fetch(running.url + "api/pin",
                              {"run": "web-demo", "node": "node-7",
@@ -1185,7 +1197,7 @@ def test_pinning_a_node_that_was_never_recorded_is_refused_not_created(tmp_path)
     run = a_run(tmp_path / "runs")
     a_node(run)
     (tmp_path / "store").mkdir()
-    running = serve(tmp_path / "runs", tmp_path / "store")
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_release=True)
     try:
         status, body = fetch(running.url + "api/pin", {"run": "web-demo", "node": "nope"})
         assert status == 409 and "not recorded" in body["error"]
@@ -1196,11 +1208,58 @@ def test_pinning_a_node_that_was_never_recorded_is_refused_not_created(tmp_path)
         running.stop()
 
 
-def test_the_run_pin_still_toggles_with_no_node_named(service):
-    status, body = fetch(service.url + "api/pin", {"run": "web-demo"})
-    assert status == 200 and body["pinned"] is True and body["node"] == ""
-    status, body = fetch(service.url + "api/pin", {"run": "web-demo"})
-    assert status == 200 and body["pinned"] is False
+def test_the_run_pin_still_toggles_with_no_node_named(tmp_path):
+    run = a_run(tmp_path / "runs")
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store", allow_release=True)
+    try:
+        status, body = fetch(running.url + "api/pin", {"run": "web-demo"})
+        assert status == 200 and body["pinned"] is True and body["node"] == ""
+        assert (run / "control/storage_pin.json").is_file()
+        status, body = fetch(running.url + "api/pin", {"run": "web-demo"})
+        assert status == 200 and body["pinned"] is False
+        assert not (run / "control/storage_pin.json").exists()
+    finally:
+        running.stop()
+
+
+def test_a_read_only_console_does_not_pin_or_unpin_anything(tmp_path):
+    """``/api/pin`` was routed above the permission checks. A console opened
+    with no rights printed "read-only" and still wrote the pin marker into the
+    run directory for whoever clicked, and removed one the same way -- and an
+    unpin is what lets a later release take the run."""
+    from rsiplat import storage
+    from rsiplat.run_nodes import PIN
+
+    run = a_run(tmp_path / "runs")
+    node = a_node(run)
+    (tmp_path / "store").mkdir()
+    running = serve(tmp_path / "runs", tmp_path / "store")
+    try:
+        before = sorted(str(path.relative_to(run)) for path in run.rglob("*"))
+        for payload in ({"run": "web-demo"}, {"run": "web-demo", "node": "node-7"}):
+            status, body = fetch(running.url + "api/pin", payload)
+            assert status == 403 and "--web-allow-release" in body["error"], payload
+        assert sorted(str(path.relative_to(run)) for path in run.rglob("*")) == before
+        # And it does not take away a pin somebody with the rights put there.
+        storage.pin(run, reason="kept on the host")
+        storage.pin(run, node="node-7", reason="kept on the host")
+        for payload in ({"run": "web-demo"}, {"run": "web-demo", "node": "node-7"}):
+            status, _body = fetch(running.url + "api/pin", payload)
+            assert status == 403, payload
+        assert (run / "control/storage_pin.json").is_file() and (node / PIN).is_file()
+        # The page is told, so it offers neither button.
+        _status, detail = fetch(running.url + "api/run/web-demo")
+        assert detail["can_release"] is False
+    finally:
+        running.stop()
+
+
+def test_the_page_offers_a_pin_only_where_the_console_may_pin():
+    at = PAGE.index('data-act="pin"')
+    assert "data.can_release ?" in PAGE[at - 60:at], "the pin button is drawn whatever the rights"
+    at = PAGE.index('data-node="')
+    assert "data.can_release ?" in PAGE[at - 60:at], "a node's pin button is drawn whatever the rights"
 
 
 def test_the_page_offers_the_two_new_operations_it_has_routes_for(service):

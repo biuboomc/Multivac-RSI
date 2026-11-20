@@ -2174,8 +2174,8 @@ def main(argv=None) -> int:
                         help=f"the loopback port to serve on (default: {DEFAULT_PORT}); "
                              "use the same port in your SSH LocalForward")
     parser.add_argument("--web-allow-release", action="store_true",
-                        help="let the page reclaim storage, through the same guards and the same"
-                             " typed confirmation; without it the page is read-only")
+                        help="let the page pin runs and reclaim storage, through the same guards"
+                             " and the same typed confirmation; without it the page is read-only")
     parser.add_argument("--web-behind-proxy", action="store_true",
                         help="serve without the secret in the path, for use behind a proxy that "
                              "authenticates; loopback bind only")
@@ -2221,7 +2221,7 @@ def main(argv=None) -> int:
         else:
             print(service.connection_help(destination, public_base=public_base))
         if not args.web_allow_release:
-            print("read-only; pass --web-allow-release to reclaim storage from the page")
+            print("read-only; pass --web-allow-release to pin runs and reclaim storage from the page")
         if not args.web_allow_launch:
             print("pass --web-allow-launch to start, stop and repeat runs from the page")
         open_browser(service.public_url(public_base) or service.url)
