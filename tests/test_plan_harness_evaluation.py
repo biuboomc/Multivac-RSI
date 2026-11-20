@@ -396,17 +396,17 @@ def _managed_scorer(tmp_path, *, managed):
     from rsiplat.agent_driver import AgentDriverSpec
     from rsiplat.compute.lease import LeaseState
     scorer = backend_module.PlanHarnessScorer.__new__(backend_module.PlanHarnessScorer)
-    binding = SimpleNamespace(lease_id="D1", base_url="http://10.1.2.3:8000/v1", model="qwen-driver")
+    binding = SimpleNamespace(lease_id="D1", base_url="http://10.0.0.2:8000/v1", model="qwen-driver")
     journal = SimpleNamespace(entries=[], append=lambda kind, **fields: journal.entries.append(kind))
     host = SimpleNamespace(run_dir=tmp_path, _driver_service_bindings={"configured-driver": binding},
                            gateway=SimpleNamespace(_live={"D1": SimpleNamespace(rec=SimpleNamespace(state=LeaseState.RUNNING))}),
                            trajectory_journal=lambda: journal)
     if managed:
-        spec = AgentDriverSpec(kind="local_serve", base_url="http://10.1.2.3:8000/v1", model="qwen-driver",
+        spec = AgentDriverSpec(kind="local_serve", base_url="http://10.0.0.2:8000/v1", model="qwen-driver",
                                timeout_s=600, api_protocol="chat_completions", output_limit_parameter="max_tokens")
         host._managed_driver_spec = SimpleNamespace(driver=spec, driver_transport={
             "kind": "budgeted_proxy", "bounds_plugin": "vllm-reviewed-context", "options": {"context": 4096},
-            "listen_host": "0.0.0.0", "advertise_host": "10.9.9.9", "port": 0,
+            "listen_host": "0.0.0.0", "advertise_host": "10.0.0.5", "port": 0,
             "service_binding": "configured-driver", "service_identity": "process"})
     scorer.host = host
     scorer.session = {"service": "configured-driver", "image_input": True, "request_timeout_s": 600}
@@ -435,10 +435,10 @@ def test_managed_driver_sessions_go_through_the_metered_proxy(tmp_path, monkeypa
     monkeypatch.setattr(driver_transport, "configured_model_client", client)
     monkeypatch.setattr(driver_proxy, "DriverStreamProxy", Proxy)
     with scorer._session_driver() as (driver, environment, credential):
-        assert driver["base_url"] == "http://10.9.9.9:4321/v1" and driver["kind"] == "openai_compatible"
+        assert driver["base_url"] == "http://10.0.0.5:4321/v1" and driver["kind"] == "openai_compatible"
         assert driver["image_input"] is True and driver["model"] == "qwen-driver"
         assert environment == {driver_transport.SCOPE_ENV: "scope-1"} and credential == "proxy-key"
-        assert "10.1.2.3" not in driver["base_url"]
+        assert "10.0.0.2" not in driver["base_url"]
     assert seen["upstream"] == "metered-client" and seen["closed"] is True
     assert seen["transport"]["service_binding"] == "configured-driver"
     assert seen["transport"]["bounds_plugin"] == "vllm-reviewed-context"

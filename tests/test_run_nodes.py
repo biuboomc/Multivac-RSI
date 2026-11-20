@@ -374,7 +374,7 @@ def test_session_time_counts_lease_startup_and_inherited_node_time(gpu_host, tmp
     run_agent_cpu_worker(
         gpu_host.host_compute(), harness="dsh", prompt="node", timeout_s=1200, session_grace_s=100,
         image="registry.example/agent@sha256:" + "a" * 64,
-        gate_endpoint="tcp://127.0.0.1:9400", gate_token="tok", advertise_host="10.1.2.3",
+        gate_endpoint="tcp://127.0.0.1:9400", gate_token="tok", advertise_host="10.0.0.2",
         host_home=home, evidence_dir=tmp_path / "evid", on_ready=lambda compute, lease: 300.0,
         env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0", "RSI_LLM_API_KEY": "sk-test"},
     )

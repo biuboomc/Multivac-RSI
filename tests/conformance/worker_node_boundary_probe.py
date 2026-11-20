@@ -41,7 +41,7 @@ except PermissionError: pass
 else: raise AssertionError('outside write permitted')
 with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as connection:
  connection.settimeout(.2)
- try: connection.connect(('1.1.1.1',53))
+ try: connection.connect(('203.0.113.2',53))
  except OSError as error: assert error.errno in [errno.ENETUNREACH,errno.EHOSTUNREACH]
  else: raise AssertionError('external network reachable')
 print('combined-boundary-verified')

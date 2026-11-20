@@ -141,10 +141,10 @@ def test_agent_cpu_worker_refuses_missing_compute():
 
 
 def test_container_gate_endpoint_is_dialable_tcp():
-    assert container_gate_endpoint("tcp://10.1.2.3:9400") == "tcp://10.1.2.3:9400"
+    assert container_gate_endpoint("tcp://10.0.0.2:9400") == "tcp://10.0.0.2:9400"
     assert (
-        container_gate_endpoint("tcp://0.0.0.0:9", advertise_host="10.9.8.7")
-        == "tcp://10.9.8.7:9"
+        container_gate_endpoint("tcp://0.0.0.0:9", advertise_host="10.0.0.3")
+        == "tcp://10.0.0.3:9"
     )
     with pytest.raises(ValueError, match="tcp://"):
         container_gate_endpoint("/tmp/agent.gate.sock")
@@ -169,7 +169,7 @@ def test_cpu_worker_injects_tcp_gate_not_host_home(gpu_host, tmp_path: Path, mon
         timeout_s=60,
         gate_endpoint="tcp://127.0.0.1:9400",
         gate_token="sekrit-token",
-        advertise_host="10.1.2.3",
+        advertise_host="10.0.0.2",
         max_turns=2,
         host_home=home,
     )
@@ -181,7 +181,7 @@ def test_cpu_worker_injects_tcp_gate_not_host_home(gpu_host, tmp_path: Path, mon
     assert spec.gpu == 0
     assert spec.image == TEST_RUNNER_IMAGE
     policy_env = provisioned[-1].policy.env
-    assert policy_env[AGENT_GATE_ENV] == "tcp://10.1.2.3:9400"
+    assert policy_env[AGENT_GATE_ENV] == "tcp://10.0.0.2:9400"
     assert "sekrit-token" not in "".join(policy_env.values())
     assert all(not str(getattr(m, "src", "")).startswith(str(home)) for m in provisioned[-1].policy.mounts)
     lines = res.stdout.splitlines()
@@ -193,7 +193,7 @@ def test_cpu_worker_injects_tcp_gate_not_host_home(gpu_host, tmp_path: Path, mon
     assert "--max-turns" not in argv_line
     assert "sekrit-token" not in argv_line
     assert str(home) not in argv_line
-    assert f"{AGENT_GATE_ENV}=tcp://10.1.2.3:9400" in env_blob
+    assert f"{AGENT_GATE_ENV}=tcp://10.0.0.2:9400" in env_blob
     assert "RSI_AGENT_GATE_TOKEN=sekrit-token" in env_blob
     assert str(sock) not in res.stdout
     assert str(home) not in res.stdout
@@ -226,7 +226,7 @@ def test_cpu_worker_refuses_home_and_unix_gate_before_lease(gpu_host, tmp_path: 
         run_agent_cpu_worker(
             compute,
             harness="dsh", prompt="x",
-            gate_endpoint="tcp://10.1.2.3:9400",
+            gate_endpoint="tcp://10.0.0.2:9400",
             gate_token="t",
             host_home=home,
         )
@@ -238,7 +238,7 @@ def test_cpu_worker_refuses_home_and_unix_gate_before_lease(gpu_host, tmp_path: 
             compute,
             harness="dsh", prompt="x",
             workdir=str(home / "ws"),
-            gate_endpoint="tcp://10.1.2.3:9",
+            gate_endpoint="tcp://10.0.0.2:9",
             gate_token="t",
             host_home=home,
         )
@@ -249,7 +249,7 @@ def test_cpu_worker_refuses_home_and_unix_gate_before_lease(gpu_host, tmp_path: 
             compute,
             harness="dsh", prompt="x",
             env={"HOME": str(home)},
-            gate_endpoint="tcp://10.1.2.3:9",
+            gate_endpoint="tcp://10.0.0.2:9",
             gate_token="t",
             host_home=home,
         )
@@ -259,7 +259,7 @@ def test_cpu_worker_refuses_home_and_unix_gate_before_lease(gpu_host, tmp_path: 
         run_agent_cpu_worker(
             compute,
             harness="dsh", prompt="x",
-            gate_endpoint="tcp://10.1.2.3:9",
+            gate_endpoint="tcp://10.0.0.2:9",
             gate_token="  ",
             host_home=home,
         )
@@ -307,7 +307,7 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
         gpu_host.host_compute(),
         harness="dsh", prompt="Read AGENTS.md",
         timeout_s=60,
-        gate_endpoint="tcp://10.1.2.3:9400",
+        gate_endpoint="tcp://10.0.0.2:9400",
         gate_token="sekrit-token",
         host_home=home,
         stage_dir=stage,
@@ -372,7 +372,7 @@ def test_run_agent_cpu_seeds_git_without_stage_dir(gpu_host, tmp_path: Path):
         gpu_host.host_compute(),
         harness="dsh", prompt="explore",
         timeout_s=60,
-        gate_endpoint="tcp://10.1.2.3:9400",
+        gate_endpoint="tcp://10.0.0.2:9400",
         gate_token="sekrit-token",
         host_home=home,
     )

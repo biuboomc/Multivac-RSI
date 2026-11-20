@@ -58,13 +58,13 @@ class FakeCompute:
 
 
 MANAGED_TRANSPORT = {"kind": "budgeted_proxy", "bounds_plugin": "vllm-reviewed-context", "options": {},
-                     "listen_host": "0.0.0.0", "advertise_host": "10.9.9.8", "port": 0,
+                     "listen_host": "0.0.0.0", "advertise_host": "10.0.0.4", "port": 0,
                      "service_binding": "configured-driver", "service_identity": "process"}
 
 
 def _host(tmp_path, compute, *, state=LeaseState.RUNNING, managed=True):
     from rsiplat.agent_driver import AgentDriverSpec
-    binding = SimpleNamespace(lease_id="D1", base_url="http://10.1.2.3:8000/v1", model="minicpm-driver")
+    binding = SimpleNamespace(lease_id="D1", base_url="http://10.0.0.2:8000/v1", model="minicpm-driver")
     host = SimpleNamespace(run_dir=tmp_path / "run", host_compute=lambda: compute,
                            _driver_service_bindings={"configured-driver": binding},
                            gateway=SimpleNamespace(_live={"D1": SimpleNamespace(rec=SimpleNamespace(state=state))}),
@@ -73,7 +73,7 @@ def _host(tmp_path, compute, *, state=LeaseState.RUNNING, managed=True):
     if managed:
         # What prepare_managed_driver records: the Agent's own bound spec and metered transport.
         host._managed_driver_spec = SimpleNamespace(
-            driver=AgentDriverSpec(kind="local_serve", base_url="http://10.1.2.3:8000/v1", model="minicpm-driver",
+            driver=AgentDriverSpec(kind="local_serve", base_url="http://10.0.0.2:8000/v1", model="minicpm-driver",
                                    timeout_s=60, api_protocol="chat_completions",
                                    output_limit_parameter="max_tokens"),
             driver_transport=MANAGED_TRANSPORT)
@@ -134,14 +134,14 @@ def test_scorer_sends_questions_only_and_scores_on_host(tmp_path, staged, metere
     assert [set(row) for row in sent] == [{"id", "prompt"}] * 2
     config = json.loads(compute.puts["/job/config.json"])
     # The managed service is reached through the run's metered transport, never directly.
-    assert config["driver"] == {"kind": "openai_compatible", "base_url": "http://10.9.9.8:4321/v1",
+    assert config["driver"] == {"kind": "openai_compatible", "base_url": "http://10.0.0.4:4321/v1",
                                 "model": "minicpm-driver", "api_key_env": "RSI_AGENT_DRIVER_API_KEY", "timeout_s": 60,
                                 "api_protocol": "chat_completions", "output_limit_parameter": "max_tokens"}
     assert metered["clients"] == [("minicpm-driver", "vllm-reviewed-context", "configured-driver")]
     assert metered["proxies"][0].closed and "RSI_DRIVER_PROXY_SCOPE_ID=scope-1" in compute.argv
     assert compute.specs[0].role is Role.ENV and compute.specs[0].gpu == 0
-    assert "NO_PROXY=localhost,127.0.0.1,10.9.9.8" in compute.argv
-    assert not any("10.1.2.3" in part for part in compute.argv)
+    assert "NO_PROXY=localhost,127.0.0.1,10.0.0.4" in compute.argv
+    assert not any("10.0.0.2" in part for part in compute.argv)
     assert compute.argv[-2:] == ["rsiplat_evals_harness_support.dsh_harness_worker", "/job/config.json"]
     assert compute.released == ["L1"]
     evidence = next((host.run_dir / "heval").glob("gpqa-harness-*"))
@@ -275,7 +275,7 @@ def test_scorer_never_scores_the_live_tree_or_a_stopped_driver(tmp_path, staged)
 EXTERNAL_DRIVER = {"kind": "openai_compatible", "base_url": "http://gateway.test:3888/v1", "model": "external-model",
                    "api_key_env": "RSI_TEST_UPSTREAM_KEY", "timeout_s": 900}
 EXTERNAL_TRANSPORT = {"kind": "budgeted_proxy", "bounds_plugin": "declared-api-limits",
-                      "options": {"max_output_tokens": 32768}, "listen_host": "0.0.0.0", "advertise_host": "10.9.9.9"}
+                      "options": {"max_output_tokens": 32768}, "listen_host": "0.0.0.0", "advertise_host": "10.0.0.5"}
 
 
 def test_external_driver_sessions_go_through_a_scoped_host_proxy(tmp_path, staged, monkeypatch):
@@ -316,13 +316,13 @@ def test_external_driver_sessions_go_through_a_scoped_host_proxy(tmp_path, stage
     assert clients == [("external-model", "RSI_TEST_UPSTREAM_KEY", "declared-api-limits")]
     assert proxies[0].listen == "0.0.0.0" and proxies[0].closed
     config = json.loads(compute.puts["/job/config.json"])
-    assert config["driver"] == {"kind": "openai_compatible", "base_url": "http://10.9.9.9:4321/v1", "model": "external-model",
+    assert config["driver"] == {"kind": "openai_compatible", "base_url": "http://10.0.0.5:4321/v1", "model": "external-model",
                                 "api_key_env": "RSI_AGENT_DRIVER_API_KEY", "timeout_s": 900,
                                 "api_protocol": "chat_completions", "output_limit_parameter": "max_tokens"}
     assert config["credential_file"] == "/job/driver_credential"
     assert compute.puts["/job/driver_credential"] == "scoped-proxy-credential"
     assert "RSI_DRIVER_PROXY_SCOPE_ID=scope-1" in compute.argv
-    assert "NO_PROXY=localhost,127.0.0.1,10.9.9.9" in compute.argv
+    assert "NO_PROXY=localhost,127.0.0.1,10.0.0.5" in compute.argv
     assert not any("scoped-proxy-credential" in part for part in compute.argv)
 
 
@@ -395,7 +395,7 @@ def test_plugin_declares_harness_candidates_and_generation_baseline(tmp_path):
                                      reference_id="generation_harness", driver=EXTERNAL_DRIVER,
                                      driver_transport=EXTERNAL_TRANSPORT)
     assert external.service is None and external.protocol["driver"]["model"] == "external-model"
-    assert external.protocol["driver_transport"]["advertise_host"] == "10.9.9.9"
+    assert external.protocol["driver_transport"]["advertise_host"] == "10.0.0.5"
     with pytest.raises(ValueError, match="together"):
         GpqaHarnessEvaluation(worker_image="i", runtime_source_root=".", reference_id="r", driver=EXTERNAL_DRIVER)
     with pytest.raises(ValueError, match="advertise_host"):
