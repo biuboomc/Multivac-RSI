@@ -101,6 +101,11 @@ QUOTED = {
     # past tense ("As this was written ... held"). Its directory was called rsiplat, and only
     # `import rsiplat` reached it; the rest of that paragraph is general advice and takes the new name.
     "CONTRIBUTING.md": ("site-packages/rsiplat/", "hits that September copy"),
+    # The comment above ``TRACE_FORMAT``, which says that a trace archive written before
+    # the rename has the old name in front of the format and a later one has the new name.
+    # The code compares only the part after it (``native_trace.v1``), so the old spelling
+    # here describes those archives instead of naming anything this package looks for.
+    "src/multivac_rsi/activity/__init__.py": ("before the product was renamed",),
 }
 #: An image that already exists in a registry keeps its name until it is rebuilt.
 EXISTING_IMAGE = re.compile(r"\{site:[A-Za-z0-9_]+\}[/:][A-Za-z0-9_.\-/]*rsiplat-")
