@@ -240,7 +240,14 @@ STILL_SHOWN_IN_OUTPUT = [
 def test_what_an_output_still_shows_as_written_is_caught_only_by_value(item):
     text, want = item if isinstance(item, tuple) else (item, item)
     assert shown(text, secrets=()) == want
-    assert KEY not in shown(text, secrets=(KEY,))
+    # By value, what is left visible goes too: the whole key, or for the half-hidden entry the half after ", ".
+    left = KEY[8:] if isinstance(item, tuple) else KEY
+    assert left in want and left not in shown(text, secrets=(left,))
+
+
+def test_exactly_one_entry_is_shown_only_in_part():
+    # A (text, shown) pair is a deliberate exception to "shown as written"; one more must be added on purpose.
+    assert sum(isinstance(i, tuple) for i in STILL_SHOWN_IN_OUTPUT) == 1
 
 
 @pytest.mark.parametrize("text", HIDDEN)
